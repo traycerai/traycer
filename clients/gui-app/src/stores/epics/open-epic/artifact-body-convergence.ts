@@ -32,7 +32,11 @@ export type BodyProgressResult =
 
 export interface BodyProgressHeldContext {
   getHeldBody(): HeldArtifactBody | null;
-  adoptHeldBody(held: HeldArtifactBody, publish: () => void): boolean;
+  adoptHeldBody(
+    held: HeldArtifactBody,
+    publish: () => void,
+    accept: (() => boolean) | undefined,
+  ): boolean;
   readCarrySources(): readonly OpenEpicStoreHandle[];
   retireCoveredSource(source: OpenEpicStoreHandle): void;
 }
@@ -167,10 +171,16 @@ export function createArtifactBodyConvergence<
             scope.proofEpoch === proofEpoch &&
             !attempt.signal.aborted
           ) {
-            retire(covered.filter((cut) => stagedCuts.has(cut)));
+            retire(
+              covered.filter(
+                (cut) =>
+                  stagedCuts.has(cut) ||
+                  (owed.has(cut) && options.getOrigin?.(cut) !== undefined),
+              ),
+            );
           }
         },
-        (cut) => (stagedCuts.has(cut) ? options.getOrigin?.(cut) : undefined),
+        (cut) => (owed.has(cut) ? options.getOrigin?.(cut) : undefined),
       );
     } catch (cause: unknown) {
       if (current !== scope || scope.attempt !== attempt) return;

@@ -86,6 +86,11 @@ import {
 } from "@/lib/registries/epic-session-controller";
 import { observeArtifactBodyEditorMount } from "@/lib/registries/epic-session-body-carry";
 import {
+  registerRecordingBodyEditorHandoff,
+  type RecordingBodyEditorHandoff,
+} from "@/lib/registries/test-support/recording-body-editor-handoff";
+import { appLogger } from "@/lib/logger";
+import {
   __getOpenEpicRegistryForTests,
   disposeAllOpenEpicSessions,
   EpicSessionContext,
@@ -118,8 +123,11 @@ import {
 } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import type {
+  BodyEditorBinding,
+  BodyEditorHandoff,
   OpenEpicBodyCarryPin,
   OpenEpicStoreHandle,
+  PreparedBodyEditorInstall,
 } from "@/stores/epics/open-epic/store";
 import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
@@ -1746,6 +1754,7 @@ interface DirtyComputerBodyRigOptions {
     readonly title: string;
   }[];
   readonly mountedSourceHold?: boolean;
+  readonly recordMountedSourceEditor?: boolean;
   readonly wrapSourceWorker?: (worker: RuntimeWorkerLike) => RuntimeWorkerLike;
 }
 
@@ -1839,6 +1848,14 @@ async function openCleanMountedComputerBodyRig(
     .getState()
     .getArtifactFragment(artifactId);
   assertTestFixture(sourceFragment, "expected the mounted source fragment");
+  if (options.recordMountedSourceEditor !== false) {
+    const sourceHandoff = registerRecordingBodyEditorHandoff(
+      sourceHandle,
+      artifactId,
+      () => true,
+    );
+    onTestFinished(() => sourceHandoff.unregister());
+  }
   expect(sourceLane.updates).toHaveLength(0);
   expect(firstArtifactParagraphText(sourceFragment).toDelta()).toEqual([
     {
@@ -1922,7 +1939,10 @@ async function openDirtyComputerBodyRig(
     options.mountedSourceHold === false
       ? undefined
       : sourceHandle.observeMountedBody?.(artifactId);
-  if (options.mountedSourceHold !== false) {
+  if (
+    options.mountedSourceHold !== false &&
+    options.recordMountedSourceEditor !== false
+  ) {
     assertTestFixture(unmountBody, "expected the outgoing mounted body");
   }
   onTestFinished(() => {
@@ -1964,6 +1984,17 @@ async function openDirtyComputerBodyRig(
     .getState()
     .getArtifactFragment(artifactId);
   assertTestFixture(sourceFragment, "expected the outgoing computer body");
+  if (
+    options.mountedSourceHold !== false &&
+    options.recordMountedSourceEditor !== false
+  ) {
+    const sourceHandoff = registerRecordingBodyEditorHandoff(
+      sourceHandle,
+      artifactId,
+      () => true,
+    );
+    onTestFinished(() => sourceHandoff.unregister());
+  }
   if (sourceEdit !== null) {
     appendArtifactParagraph(sourceFragment, sourceEdit);
     await act(async () => {
@@ -4958,6 +4989,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getState()
         .getArtifactFragment(artifactId);
       assertTestFixture(fragment, "expected the open editor's fragment");
+      const outgoingHandoff = registerRecordingBodyEditorHandoff(
+        outgoing,
+        artifactId,
+        () => true,
+      );
+      onTestFinished(() => outgoingHandoff.unregister());
       act(() => appendArtifactParagraph(fragment, word));
       const stalled = await heldSave.promise;
       await waitFor(() => expect(registry.hasUnsyncedEdits(epicId)).toBe(true));
@@ -8603,9 +8640,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         artifactId: rig.artifactId,
         sourceAttachment: sourceTarget.attachment,
         sourceDocGuid: sourceGuid,
-        receipt: snapshotCoverage(sourceGuid, coveredSeed),
+        receipt: snapshotCoverage(sourceGuid, source.doc),
       },
     ]);
+    const coveredUpdate = sourceRequirements?.[0]?.coveredUpdate;
+    assertTestFixture(coveredUpdate, "expected the covered source update");
+    expect(Array.from(coveredUpdate)).toEqual(
+      Array.from(Y.encodeStateAsUpdate(coveredSeed)),
+    );
     const requirement = vi.spyOn(rig.sourceHandle, "readBodySeedRequirements");
     requirement.mockRejectedValueOnce(
       new Error("first retained source requirement read failed"),
@@ -8746,6 +8788,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       .getState()
       .getArtifactFragment(ARTIFACT_ID);
     assertTestFixture(outgoingFragment, "expected the outgoing editor body");
+    const handoff = registerRecordingBodyEditorHandoff(
+      outgoingHandle,
+      ARTIFACT_ID,
+      () => true,
+    );
+    onTestFinished(() => handoff.unregister());
     const sourceWorker = spy.workers.at(0);
     assertTestFixture(sourceWorker, "expected the outgoing runtime worker");
     const sourceVector = Y.encodeStateVector(sourceSeed);
@@ -9132,6 +9180,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getState()
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(outgoingFragment, "expected the clean outgoing body");
+      const handoff = registerRecordingBodyEditorHandoff(
+        outgoingHandle,
+        ARTIFACT_ID,
+        () => true,
+      );
+      onTestFinished(() => handoff.unregister());
       const sourceWorker = spy.workers.at(0);
       assertTestFixture(sourceWorker, "expected the clean outgoing worker");
       const staleReceipt = snapshotCoverage(SOURCE_GUID, sourceSeed);
@@ -9656,6 +9710,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getState()
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(outgoingFragment, "expected outgoing editor body");
+      const handoff = registerRecordingBodyEditorHandoff(
+        sourceHandle,
+        ARTIFACT_ID,
+        () => true,
+      );
+      onTestFinished(() => handoff.unregister());
       const sourceWorker = spy.workers.at(0);
       assertTestFixture(sourceWorker, "expected outgoing worker");
       const vectorBeforeHostUpdate = Y.encodeStateVector(sourceSeed);
@@ -12642,6 +12702,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   });
 
   it("keeps a malformed same-GUID seed unchanged when a held carry cannot be staged", async () => {
+    const stageError = vi.spyOn(appLogger, "error");
+    onTestFinished(() => stageError.mockRestore());
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-malformed-held-heading",
       tabId: "tab-carry-malformed-held-heading",
@@ -12658,6 +12720,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const sourceDoc = sourceFragment.doc;
     assertTestFixture(sourceDoc, "expected the source Y.Doc");
     const sourceBaseUpdate = Y.encodeStateAsUpdate(sourceDoc);
+    const sourceBase = new Y.Doc();
+    Y.applyUpdate(sourceBase, sourceBaseUpdate);
+    onTestFinished(() => sourceBase.destroy());
     appendArtifactHeading(sourceFragment, "local heading");
     const sourceWorker = rig.spy.workers.at(0);
     assertTestFixture(sourceWorker, "expected the source runtime worker");
@@ -12668,7 +12733,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
 
     const targetEpoch = "carry-malformed-heading-target-epoch";
-    const targetGuid = "carry-malformed-heading-same-guid";
+    const targetGuid = "carry-malformed-heading-source-guid";
     const admissionGatePromise =
       gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, []);
     const successor = await openPoolCarrySuccessor(rig, targetEpoch);
@@ -12682,12 +12747,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       "local heading",
     );
     onTestFinished(() => malformedSeed.destroy());
-    deliverArtifactDoc(
-      successor.firstLane,
-      targetEpoch,
-      targetGuid,
-      malformedSeed,
-    );
+    deliverArtifactDocWithCoverage(successor.firstLane, targetEpoch, {
+      docGuid: targetGuid,
+      doc: malformedSeed,
+      seedCoverage: snapshotCoverage(
+        "carry-malformed-heading-source-guid",
+        sourceBase,
+      ),
+    });
     await successor.worker.flush();
     const admissionGate = await admissionGatePromise;
     await waitFor(() => {
@@ -12715,50 +12782,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ),
     ).toContain("local heading");
 
-    const pinController = new AbortController();
-    onTestFinished(() => pinController.abort());
-    const sourcePin = rig.sourceHandle.pinBodyCarry?.(pinController.signal, {
-      artifactId: rig.artifactId,
+    await waitFor(() => {
+      expect(
+        rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
+      ).toMatchObject({ awaiting: "proof" });
+      expect(stageError).toHaveBeenCalledWith(
+        "[open-epic] could not stage a held body carry",
+        { artifactId: rig.artifactId },
+        expect.any(Error),
+      );
     });
-    assertTestFixture(sourcePin, "expected a pinned source carry");
-    const sourceManifest = await sourcePin.manifest;
-    const pinnedSource = sourceManifest.bodies.find(
-      (body) => body.artifactId === rig.artifactId,
-    );
-    assertTestFixture(pinnedSource, "expected the pinned heading source");
-    let coveredCount = 0;
-    const generation =
-      successor.handle.store.getState().artifactRooms
-        .bodyGenerationByArtifactId?.[rig.artifactId];
-    assertTestFixture(generation, "expected the installed body generation");
-    const placementPromise = successor.handle.placeHeldBodyCarry?.(
-      rig.artifactId,
-      {
-        generation,
-        docGuid: targetGuid,
-        update: Y.encodeStateAsUpdate(beforeDoc),
-        receipt: undefined,
-      },
-      [
-        {
-          artifactId: rig.artifactId,
-          source: pinnedSource.source,
-          covered: () => {
-            coveredCount += 1;
-          },
-        },
-      ],
-      {
-        ownsCut: () => true,
-        adopt: (publish) => {
-          publish();
-          return true;
-        },
-      },
-    );
-    assertTestFixture(placementPromise, "expected the held carry route");
-    expect(await placementPromise).toBe(false);
-    await successor.worker.flush();
 
     const afterFragment = successor.handle.store
       .getState()
@@ -12774,7 +12807,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(successor.session.bodyLanes.flatMap((lane) => lane.updates)).toEqual(
       [],
     );
-    expect(coveredCount).toBe(0);
     expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
       rig.sourceHandle,
     );
@@ -12903,8 +12935,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const finalFragment = successor.handle.store
       .getState()
       .getArtifactFragment(rig.artifactId);
-    expect(finalFragment).toBe(initialFragment);
-    const finalParagraph = initialDoc
+    assertTestFixture(finalFragment, "expected the installed successor body");
+    const finalDoc = finalFragment.doc;
+    assertTestFixture(finalDoc, "expected the installed successor Y.Doc");
+    const finalParagraph = finalDoc
       .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
       .get(0);
     if (!(finalParagraph instanceof Y.XmlElement)) {
@@ -12912,8 +12946,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     }
     const finalSiblings = finalParagraph.toArray();
     expect(finalSiblings).toHaveLength(2);
-    expect(finalSiblings[0]).toBe(initialSiblings[0]);
-    expect(finalSiblings[1]).toBe(initialSiblings[1]);
+    expect(finalSiblings[0]).toBeInstanceOf(Y.XmlText);
+    expect(finalSiblings[1]).toBeInstanceOf(Y.XmlText);
     expect(finalSiblings.map((sibling) => sibling.toJSON())).toEqual(
       initialSiblingJson,
     );
@@ -12934,7 +12968,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
   });
 
-  it("a late cancel for an earlier reservation cannot revoke a later attempt on the same attachment", async () => {
+  it("retries a reservation after a peer update on the same attachment", async () => {
+    const sourceBase: { doc: Y.Doc | null } = { doc: null };
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-stale-cancel-same-attachment",
       tabId: "tab-carry-stale-cancel-same-attachment",
@@ -12942,6 +12977,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceEpoch: "carry-stale-cancel-source-epoch",
       sourceGuid: "carry-stale-cancel-source-guid",
       sourceClientId: 881,
+      sourceSeed: (artifactId, clientId) => {
+        const doc = paragraphBodyDoc(artifactId, "published words", clientId);
+        sourceBase.doc = doc;
+        return doc;
+      },
     });
     const targetEpoch = "carry-stale-cancel-target-epoch";
     const targetGuid = "carry-stale-cancel-target-guid";
@@ -12955,7 +12995,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const successor = await openPoolCarrySuccessor(rig, targetEpoch);
     const seedDoc = paragraphBodyDoc(rig.artifactId, "published words", 882);
     onTestFinished(() => seedDoc.destroy());
-    deliverArtifactDoc(successor.firstLane, targetEpoch, targetGuid, seedDoc);
+    assertTestFixture(sourceBase.doc, "expected the source base seed");
+    const sourceReceipt = snapshotCoverage(
+      "carry-stale-cancel-source-guid",
+      sourceBase.doc,
+    );
+    deliverArtifactDocWithCoverage(successor.firstLane, targetEpoch, {
+      docGuid: targetGuid,
+      doc: seedDoc,
+      seedCoverage: sourceReceipt,
+    });
     await successor.worker.flush();
     await waitFor(() =>
       expect(
@@ -12969,53 +13018,39 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(attemptN.admission).toBe("prepare");
     expect(attemptN.attemptId).toEqual(expect.any(String));
 
-    const pinController = new AbortController();
-    onTestFinished(() => pinController.abort());
-    const sourcePin = rig.sourceHandle.pinBodyCarry?.(pinController.signal, {
-      artifactId: rig.artifactId,
+    const beforePeer = Y.encodeStateVector(seedDoc);
+    appendArtifactParagraph(
+      seedDoc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+      "peer word",
+    );
+    deliverArtifactDocUpdate(
+      successor.firstLane,
+      targetEpoch,
+      targetGuid,
+      Y.encodeStateAsUpdate(seedDoc, beforePeer),
+    );
+    await successor.worker.flush();
+    admissionGate.release(0);
+    await waitFor(() => {
+      expect(
+        admissionGate.observedRequests().map((request) => request.admission),
+      ).toContain("cancel");
     });
-    assertTestFixture(sourcePin, "expected a pin for the held carry source");
-    const manifest = await sourcePin.manifest;
-    const sourceBody = manifest.bodies.find(
-      (body) => body.artifactId === rig.artifactId,
-    );
-    assertTestFixture(sourceBody, "expected the pinned source body");
-    let coveredCount = 0;
-    const captures = [
-      {
-        artifactId: rig.artifactId,
-        source: sourceBody.source,
-        covered: () => {
-          coveredCount += 1;
-        },
-      },
-    ];
-    const generation =
-      successor.handle.store.getState().artifactRooms
-        .bodyGenerationByArtifactId?.[rig.artifactId];
-    assertTestFixture(generation, "expected the current body generation");
-    const secondSeed = {
-      generation,
-      docGuid: targetGuid,
-      update: Y.encodeStateAsUpdate(seedDoc),
-      receipt: undefined,
-    };
-    const attemptNPlusOnePromise = successor.handle.placeHeldBodyCarry?.(
-      rig.artifactId,
-      secondSeed,
-      captures,
-      {
-        ownsCut: () => true,
-        adopt: (publish) => {
-          publish();
-          return true;
-        },
-      },
-    );
-    assertTestFixture(
-      attemptNPlusOnePromise,
-      "expected the direct later carry attempt",
-    );
+    const staleCancel = await admissionGate.waitUntilHeld(2);
+    expect(staleCancel.admission).toBe("cancel");
+    expect(staleCancel.attemptId).toBe(attemptN.attemptId);
+    expect(staleCancel.binding).toBe(attemptN.binding);
+    expect(staleCancel.target).toEqual(attemptN.target);
+    admissionGate.release(2);
+    await successor.worker.flush();
+
+    await waitFor(() => {
+      expect(
+        admissionGate
+          .observedRequests()
+          .filter((request) => request.admission === "prepare"),
+      ).toHaveLength(2);
+    });
     const attemptNPlusOne = await admissionGate.waitUntilHeld(1);
     expect(attemptNPlusOne.admission).toBe("prepare");
     expect(attemptNPlusOne.attemptId).toEqual(expect.any(String));
@@ -13023,15 +13058,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(attemptNPlusOne.binding).toBe(attemptN.binding);
     expect(attemptNPlusOne.target).toEqual(attemptN.target);
 
-    admissionGate.release(0);
-    const staleCancel = await admissionGate.waitUntilHeld(2);
-    expect(staleCancel.admission).toBe("cancel");
-    expect(staleCancel.attemptId).toBe(attemptN.attemptId);
-    expect(staleCancel.binding).toBe(attemptN.binding);
-    expect(staleCancel.target).toEqual(attemptN.target);
-
-    admissionGate.release(2);
-    await successor.worker.flush();
     admissionGate.release(1);
     const currentCommit = await admissionGate.waitUntilHeld(3);
     expect(currentCommit.admission).toBe("commit");
@@ -13044,13 +13070,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
 
     admissionGate.release(3);
-    await attemptNPlusOnePromise;
     await successor.worker.flush();
     await waitFor(() => expect(successor.firstLane.updates).toHaveLength(1));
     const currentUpdate = successor.firstLane.updates.at(0);
     assertTestFixture(currentUpdate, "expected the current attempt's write");
     expect(currentUpdate.docGuid).toBe(targetGuid);
-    expect(coveredCount).toBe(0);
     expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(
       rig.sourceHandle,
     );
@@ -13062,6 +13086,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     );
     expect(artifactParagraphTexts(hostBody)).toEqual([
       "published words",
+      "peer word",
       "outage word",
     ]);
     expect(hostBody.toJSON().match(/outage word/g)).toHaveLength(1);
@@ -13075,11 +13100,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await successor.worker.flush();
     });
     await waitFor(() => {
-      expect(coveredCount).toBe(1);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
     });
   });
 
-  it("releases the held source before synchronous carry reentry fences the old commit", async () => {
+  it("publishes the accepted carry before synchronous handoff reentry drains", async () => {
     const rig = await openDirtyComputerBodyRig({
       epicId: "epic-carry-synchronous-adoption-reentry",
       tabId: "tab-carry-synchronous-adoption-reentry",
@@ -13087,6 +13112,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceEpoch: "carry-reentry-source-epoch",
       sourceGuid: "carry-reentry-source-guid",
       sourceClientId: 891,
+      recordMountedSourceEditor: false,
     });
     const targetEpoch = "carry-reentry-target-epoch";
     const targetGuid = "carry-reentry-target-guid";
@@ -13112,22 +13138,52 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(prepared.admission).toBe("prepare");
     expect(prepared.docGuid).toBe(targetGuid);
 
-    const destinationFragment = successor.handle.store
-      .getState()
-      .getArtifactFragment(rig.artifactId);
-    assertTestFixture(destinationFragment, "expected the destination body");
-    const destinationDoc = destinationFragment.doc;
-    assertTestFixture(destinationDoc, "expected the destination Y.Doc");
+    const sourceState = rig.sourceHandle.store.getState();
+    const sourceFragment = sourceState.getArtifactFragment(rig.artifactId);
+    assertTestFixture(sourceFragment, "expected the outgoing body");
+    const sourceDoc = sourceFragment.doc;
+    assertTestFixture(sourceDoc, "expected the outgoing Y.Doc");
+    const sourceAwareness = sourceState.getArtifactBodyAwareness(
+      rig.artifactId,
+    );
+    assertTestFixture(sourceAwareness, "expected the outgoing awareness");
+    let currentBinding: BodyEditorBinding = {
+      doc: sourceDoc,
+      fragment: sourceFragment,
+      awareness: sourceAwareness,
+    };
     let reentered = false;
     let heldAtReentry: unknown = "observer did not run";
-    const onDestinationUpdate = (): void => {
-      if (reentered) return;
-      reentered = true;
-      heldAtReentry = rig.registry.heldArtifactBody(rig.epicId, rig.artifactId);
-      rig.registry.drainUnsyncedEdits(rig.epicId);
+    const outgoingHandoff: BodyEditorHandoff = {
+      drain: () => true,
+      onInputSettled: () => () => undefined,
+      ownsBinding: (binding) =>
+        binding.doc === currentBinding.doc &&
+        binding.fragment === currentBinding.fragment &&
+        binding.awareness === currentBinding.awareness,
+      prepareInstall: (binding): PreparedBodyEditorInstall => ({
+        install: () => {
+          currentBinding = binding;
+          if (reentered) return;
+          reentered = true;
+          heldAtReentry = rig.registry.heldArtifactBody(
+            rig.epicId,
+            rig.artifactId,
+          );
+          rig.registry.drainUnsyncedEdits(rig.epicId);
+        },
+        fallback: (error) => {
+          throw error;
+        },
+        dispose: () => undefined,
+      }),
     };
-    destinationDoc.on("update", onDestinationUpdate);
-    onTestFinished(() => destinationDoc.off("update", onDestinationUpdate));
+    const unregister = rig.sourceHandle.registerBodyEditorInstall?.(
+      rig.artifactId,
+      outgoingHandoff,
+    );
+    assertTestFixture(unregister, "expected the outgoing handoff registration");
+    onTestFinished(() => unregister());
 
     admissionGate.release(0);
     const oldCommit = await admissionGate.waitUntilHeld(1);
@@ -13135,11 +13191,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(oldCommit.docGuid).toBe(targetGuid);
     expect(reentered).toBe(true);
     expect(heldAtReentry).toBeNull();
+    admissionGate.release(1);
+    await successor.worker.flush();
     expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
 
-    admissionGate.release(1);
-    await successor.worker.flush();
     expect(successor.firstLane.updates).toHaveLength(0);
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
   });
@@ -13886,6 +13942,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       .getState()
       .getArtifactFragment(ARTIFACT_ID);
     assertTestFixture(sourceFragment, "expected the source pool body");
+    const sourceHandoff = registerRecordingBodyEditorHandoff(
+      sourceHandle,
+      ARTIFACT_ID,
+      () => true,
+    );
+    onTestFinished(() => sourceHandoff.unregister());
     appendArtifactParagraph(sourceFragment, "outage word");
     await sourceWorker.flush();
     await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
@@ -14174,8 +14236,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       };
       const pinCurrentPublicCut = async (at: string): Promise<void> => {
         const controller = new AbortController();
+        const cuts = rig.sourceHandle.readOwedBodyCuts?.(rig.artifactId) ?? [];
+        if (cuts.length === 0) {
+          throw new Error(
+            `[progress witness] ${event(at)} invariant=no owed source cuts available for the held prefix`,
+          );
+        }
         const pin = rig.sourceHandle.pinBodyCarry?.(controller.signal, {
           artifactId: rig.artifactId,
+          cuts,
+          heldPrefix: true,
         });
         assertTestFixture(
           pin,
@@ -15352,10 +15422,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           );
           await secondComputerWorker.flush();
         });
-        expect(
-          registry.hasUnsyncedEdits(rig.epicId),
-          event("attributed current attachment ACK"),
-        ).toBe(false);
+        await waitFor(() => {
+          expect(
+            registry.hasUnsyncedEdits(rig.epicId),
+            event("attributed current attachment ACK"),
+          ).toBe(false);
+        });
         owed.clear();
         const placementCountsAfterCurrentAck = new Map(
           allBodyLanes().map((lane) => [lane, lane.updates.length] as const),
@@ -17693,8 +17765,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
     const aPinController = new AbortController();
     onTestFinished(() => aPinController.abort());
+    const aCuts = rig.sourceHandle.readOwedBodyCuts?.(ARTIFACT_ID) ?? [];
+    expect(aCuts.length).toBeGreaterThan(0);
     const aPin = rig.sourceHandle.pinBodyCarry?.(aPinController.signal, {
       artifactId: ARTIFACT_ID,
+      cuts: aCuts,
+      heldPrefix: true,
     });
     assertTestFixture(aPin, "expected A's pinned renderer cut");
     const aManifest = await aPin.manifest;
@@ -18019,6 +18095,289 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await b.worker.flush();
     await waitFor(() => {
       expect(rig.registry.bodyCarrySources(EPIC_ID)).not.toContain(b.handle);
+    });
+  });
+
+  it("defers reentry and carries B's clean-follow correction with C's peer insertion", async () => {
+    const EPIC_ID = "epic-reentrant-body-handoff-controller-candidate";
+    const TAB_ID = "tab-reentrant-body-handoff-controller-candidate";
+    const ARTIFACT_ID = "spec-reentrant-body-handoff-controller-candidate";
+    const A_EPOCH = "reentrant-body-handoff-a-epoch";
+    const A_GUID = "reentrant-body-handoff-a-guid";
+    const B_EPOCH = "reentrant-body-handoff-b-epoch";
+    const B_GUID = "reentrant-body-handoff-b-guid";
+    const C_EPOCH = "reentrant-body-handoff-c-epoch";
+    const C_GUID = "reentrant-body-handoff-c-guid";
+    const rig = await openDirtyComputerBodyRig({
+      epicId: EPIC_ID,
+      tabId: TAB_ID,
+      artifactId: ARTIFACT_ID,
+      sourceEpoch: A_EPOCH,
+      sourceGuid: A_GUID,
+      sourceClientId: 951,
+      sourceEdit: "A renderer-owned edit",
+      recordMountedSourceEditor: false,
+    });
+    const sourceState = rig.sourceHandle.store.getState();
+    const sourceFragment = sourceState.getArtifactFragment(ARTIFACT_ID);
+    assertTestFixture(sourceFragment, "expected A's mounted body");
+    const sourceDoc = sourceFragment.doc;
+    assertTestFixture(sourceDoc, "expected A's renderer document");
+    const sourceAwareness = sourceState.getArtifactBodyAwareness(ARTIFACT_ID);
+    assertTestFixture(sourceAwareness, "expected A's body awareness");
+    const outgoing: BodyEditorBinding = {
+      doc: sourceDoc,
+      fragment: sourceFragment,
+      awareness: sourceAwareness,
+    };
+    let currentBinding = outgoing;
+    let installCount = 0;
+    let candidateReady = false;
+    let installCallbackActive = false;
+    let bDrainCount = 0;
+    let bRegistrationUnsubscribe: (() => void) | null = null;
+    const bHandoff: { current: RecordingBodyEditorHandoff | null } = {
+      current: null,
+    };
+    let bInstalledFragment: Y.XmlFragment | null = null;
+    let b: PoolCarrySuccessorRig | null = null;
+    let cSession: CapturedPoolTaskSession | null = null;
+    const controller = getEpicSessionController();
+    const duringInstallCallback = (install: () => void): void => {
+      installCallbackActive = true;
+      try {
+        install();
+      } finally {
+        installCallbackActive = false;
+      }
+    };
+    const outgoingHandoff: BodyEditorHandoff = {
+      drain: () => true,
+      onInputSettled: () => () => undefined,
+      ownsBinding: (binding) =>
+        binding.doc === currentBinding.doc &&
+        binding.fragment === currentBinding.fragment &&
+        binding.awareness === currentBinding.awareness,
+      prepareInstall: (binding): PreparedBodyEditorInstall => ({
+        install: () =>
+          duringInstallCallback(() => {
+            currentBinding = binding;
+            installCount += 1;
+            if (installCount !== 1) return;
+            const successor = b;
+            assertTestFixture(successor, "expected B before A's install");
+            const installedFragment = successor.handle.store
+              .getState()
+              .getArtifactFragment(ARTIFACT_ID);
+            assertTestFixture(installedFragment, "expected B's resident body");
+            const unmountB = successor.handle.observeMountedBody?.(ARTIFACT_ID);
+            assertTestFixture(unmountB, "expected B's mounted editor");
+            onTestFinished(unmountB);
+            bInstalledFragment = installedFragment;
+            expect(installedFragment.doc).toBe(binding.doc);
+            bHandoff.current = registerRecordingBodyEditorHandoff(
+              successor.handle,
+              ARTIFACT_ID,
+              () => {
+                bDrainCount += 1;
+                if (bDrainCount !== 1) return true;
+                const paragraphs = artifactParagraphTexts(installedFragment);
+                const aParagraph = paragraphs.indexOf("A renderer-owned edit");
+                assertTestFixture(
+                  aParagraph >= 0,
+                  "expected B's installed prefix to contain A's edit",
+                );
+                const paragraph: unknown = installedFragment.get(aParagraph);
+                if (!(paragraph instanceof Y.XmlElement)) {
+                  throw new Error("expected A's installed paragraph");
+                }
+                const line: unknown = paragraph.get(0);
+                if (!(line instanceof Y.XmlText)) {
+                  throw new Error("expected A's installed paragraph text");
+                }
+                line.delete(0, line.length);
+                line.insert(0, "A renderer-owned edit corrected by B");
+                return false;
+              },
+            );
+            bRegistrationUnsubscribe = () => bHandoff.current?.unregister();
+            onTestFinished(() => bHandoff.current?.unregister());
+
+            const candidate = cSession;
+            assertTestFixture(
+              candidate,
+              "expected the third controller session",
+            );
+            assertPoolTaskLanes(
+              candidate,
+              "expected the third controller session",
+            );
+            candidate.status.onConnectionStatus("open", null, null, null);
+            candidate.state.onConnectionStatus("open", null, null, null);
+            candidate.status.onSnapshot(statusLaneSnapshot(C_EPOCH), true);
+            candidate.state.onSnapshot(
+              poolStateSnapshotWithArtifact({
+                authorityEpoch: C_EPOCH,
+                title: "Reentrant body handoff",
+                artifactId: ARTIFACT_ID,
+                artifactKind: undefined,
+                includeParent: undefined,
+                additionalArtifacts: rig.additionalArtifacts,
+              }),
+            );
+            candidateReady = true;
+            expect(rig.registry.peek(EPIC_ID)).toBe(successor.handle);
+            expect(
+              controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
+            ).not.toBe("failed");
+          }),
+        fallback: (error) => {
+          throw error;
+        },
+        dispose: () => undefined,
+      }),
+    };
+    const unregisterSource = rig.sourceHandle.registerBodyEditorInstall?.(
+      ARTIFACT_ID,
+      outgoingHandoff,
+    );
+    assertTestFixture(
+      unregisterSource,
+      "expected A's body handoff registration",
+    );
+    onTestFinished(() => unregisterSource());
+    onTestFinished(() => bRegistrationUnsubscribe?.());
+
+    b = await openPoolCarrySuccessor(rig, B_EPOCH);
+    expect(rig.registry.peek(EPIC_ID)).toBe(b.handle);
+    setTestEffectiveHost("host-b", true);
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
+    cSession = rig.spy.sessions.at(2) ?? null;
+    assertTestFixture(cSession, "expected C's pending controller session");
+    const cWorker = rig.spy.workers.at(2);
+    assertTestFixture(cWorker, "expected C's real worker");
+    const cInstallTransitions: OpenEpicStoreHandle[] = [];
+    const cInstalled = Promise.withResolvers<void>();
+    let previous = rig.registry.peek(EPIC_ID);
+    const stopRegistry = rig.registry.subscribe(() => {
+      const current = rig.registry.peek(EPIC_ID);
+      if (current !== previous && current?.hostId === "host-b") {
+        expect(installCallbackActive).toBe(false);
+        cInstallTransitions.push(current);
+        cInstalled.resolve();
+      }
+      previous = current;
+    });
+    onTestFinished(() => stopRegistry());
+
+    const bSeed = paragraphBodyDoc(ARTIFACT_ID, "published words", 952);
+    onTestFinished(() => bSeed.destroy());
+    deliverArtifactDoc(b.firstLane, B_EPOCH, B_GUID, bSeed);
+    await act(async () => {
+      await b.worker.flush();
+    });
+    await cInstalled.promise;
+    expect(candidateReady).toBe(true);
+    expect(installCount).toBe(1);
+    expect(rig.registry.peek(EPIC_ID)?.hostId).toBe("host-b");
+    expect(cInstallTransitions).toHaveLength(1);
+    const cHandle = rig.registry.peek(EPIC_ID);
+    assertTestFixture(cHandle, "expected the third controller candidate");
+    expect(cHandle).not.toBe(b.handle);
+    expect(rig.registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)?.source).toBe(
+      b.handle,
+    );
+    expect(
+      controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
+    ).not.toBe("failed");
+
+    await waitFor(() => {
+      expect(
+        cSession.bodyLanes.some(
+          (lane) =>
+            lane.artifactId === ARTIFACT_ID &&
+            lane.authorityEpoch === C_EPOCH &&
+            !lane.closed,
+        ),
+      ).toBe(true);
+    });
+    const cLane = cSession.bodyLanes.find(
+      (lane) =>
+        lane.artifactId === ARTIFACT_ID &&
+        lane.authorityEpoch === C_EPOCH &&
+        !lane.closed,
+    );
+    assertTestFixture(cLane, "expected C's active body lane");
+    const bInstalledDoc = b.handle.store
+      .getState()
+      .getArtifactFragment(ARTIFACT_ID)?.doc;
+    assertTestFixture(bInstalledDoc, "expected B's installed document");
+    const cSeed = new Y.Doc();
+    cSeed.clientID = 953;
+    Y.applyUpdate(cSeed, Y.encodeStateAsUpdate(bInstalledDoc));
+    appendArtifactParagraph(
+      cSeed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)),
+      "C peer insertion",
+    );
+    onTestFinished(() => cSeed.destroy());
+    deliverArtifactDocWithCoverage(cLane, C_EPOCH, {
+      docGuid: C_GUID,
+      doc: cSeed,
+      seedCoverage: snapshotCoverage(B_GUID, bInstalledDoc),
+    });
+    await act(async () => {
+      await cWorker.flush();
+    });
+    await waitFor(() => {
+      expect(bDrainCount).toBeGreaterThan(0);
+      assertTestFixture(bInstalledFragment, "expected B's installed body");
+      expect(artifactParagraphTexts(bInstalledFragment)).toContain(
+        "A renderer-owned edit corrected by B",
+      );
+    });
+    assertTestFixture(bHandoff.current, "expected B's recorded handoff");
+    bHandoff.current.notifyInputSettled();
+    await act(async () => {
+      await cWorker.flush();
+    });
+    await waitFor(() => expect(cLane.updates.length).toBeGreaterThan(0));
+    for (const write of cLane.updates) Y.applyUpdate(cSeed, write.update);
+    const finalBody = cSeed.getXmlFragment(
+      artifactBodyFragmentName(ARTIFACT_ID),
+    );
+    expect(artifactParagraphTexts(finalBody)).toContain(
+      "A renderer-owned edit corrected by B",
+    );
+    expect(artifactParagraphTexts(finalBody)).toContain("C peer insertion");
+    expect(
+      artifactParagraphTexts(finalBody).filter(
+        (paragraph) => paragraph === "A renderer-owned edit corrected by B",
+      ),
+    ).toHaveLength(1);
+    expect(artifactParagraphTexts(finalBody)).not.toContain(
+      "A renderer-owned edit",
+    );
+    expect(
+      artifactParagraphTexts(finalBody).filter(
+        (paragraph) => paragraph === "C peer insertion",
+      ),
+    ).toHaveLength(1);
+    expect(bDrainCount).toBeGreaterThan(1);
+
+    await act(async () => {
+      deliverArtifactDocAck(
+        cLane,
+        C_EPOCH,
+        C_GUID,
+        encodeDocStateVectorBase64(cSeed),
+      );
+      await cWorker.flush();
+    });
+    await waitFor(() => {
+      expect(rig.registry.bodyCarrySources(EPIC_ID)).not.toContain(
+        rig.sourceHandle,
+      );
+      expect(rig.registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
     });
   });
 });
@@ -21786,12 +22145,14 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           };
           readonly b: PoolCarrySuccessorRig;
           readonly aGuid: string;
+          readonly bPosition: number | undefined;
         }
 
         /** A: tk1 confirmed, no position. B serves the base and confirms its own word. */
         async function openTwoSources(
           name: string,
           clientId: number,
+          bPosition: number | undefined,
         ): Promise<TwoSources> {
           const rig = await openMountedRig(name, clientId);
           const writer = registerWriter(rig);
@@ -21833,7 +22194,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
             deliverPositionedDocAck(b.firstLane, bEpoch, {
               docGuid: bGuid,
               coverageStateVectorBase64: encodeDocStateVectorBase64(bCopy),
-              publishedSeq: undefined,
+              publishedSeq: bPosition,
             });
             await b.worker.flush();
           });
@@ -21844,12 +22205,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           expect(
             b.handle.readAcknowledgedBodyCarry?.(rig.artifactId),
           ).toHaveLength(1);
-          return { rig, writer, b, aGuid };
+          return { rig, writer, b, aGuid, bPosition };
         }
 
         /** C serves a read-only copy of both words, with A's receipt. */
-        async function takeOverFromB(opened: TwoSources, name: string) {
-          const { rig, b, aGuid } = opened;
+        async function takeOverFromB(
+          opened: TwoSources,
+          name: string,
+          beforeSeed: (() => void) | undefined,
+        ) {
+          const { rig, b, aGuid, bPosition } = opened;
           const epoch = `${name}-c-epoch`;
           const guid = `${name}-c-guid`;
           const seed = new Y.Doc();
@@ -21862,6 +22227,12 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
             aGuid,
             shownDoc(rig.sourceHandle, rig),
           );
+          if (bPosition !== undefined) {
+            appendArtifactParagraph(
+              seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+              B_WORD,
+            );
+          }
           setTestEffectiveHost("host-b", true);
           await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
           const session = rig.spy.sessions.at(2);
@@ -21919,6 +22290,9 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
               docGuid: guid,
               stateVectorBase64: encodeDocStateVectorBase64(seed),
               ...(readOnly ? { readOnly: true } : {}),
+              ...(bPosition === undefined
+                ? {}
+                : { publishedSeq: bPosition + 1 }),
               seedCoverage: receipt,
             });
             if (frame.kind !== "doc") throw new Error("expected doc frame");
@@ -21931,15 +22305,16 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
             });
             await flushSuccessor(pool);
           };
+          beforeSeed?.();
           await serve(true);
           return { pool, epoch, guid, seed, serve };
         }
 
         it("is released without sealing its writer and both archives settle with no write", async () => {
           const name = "unpositioned-two-settle";
-          const opened = await openTwoSources(name, 1441);
+          const opened = await openTwoSources(name, 1441, undefined);
           const { rig, writer } = opened;
-          const { pool, guid } = await takeOverFromB(opened, name);
+          const { pool, guid } = await takeOverFromB(opened, name, undefined);
           await waitFor(() =>
             expect(
               rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
@@ -21958,24 +22333,26 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           ]);
         });
 
-        it("keeps a word typed after the release and before the rebind until a writable copy takes it once", async () => {
+        it("keeps a word typed before a read-only handoff until a writable copy takes it once", async () => {
           const name = "unpositioned-two-rebind";
           const word = "typed before the rebind";
-          const opened = await openTwoSources(name, 1451);
+          const opened = await openTwoSources(name, 1451, 5);
           const { rig, writer } = opened;
-          const served = await takeOverFromB(opened, name);
-          const { pool, guid } = served;
-          await waitFor(() =>
+          const served = await takeOverFromB(opened, name, () => {
             expect(
-              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-            ).toBeNull(),
-          );
+              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)?.source,
+            ).toBe(rig.sourceHandle);
+            appendArtifactParagraph(sourceFragment(rig), word);
+          });
+          const { pool, guid } = served;
+          expect(
+            rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+          ).not.toBeNull();
           await flushSuccessor(pool);
           expect(
             rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
           ).not.toBe(true);
           expect(writer.suspensions).not.toContain(true);
-          appendArtifactParagraph(sourceFragment(rig), word);
           await flushSource(rig);
           writer.stop();
           await flushSource(rig);
@@ -22032,10 +22409,10 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
 
         it("is released without sealing when the writer-open capture goes stale while it is read", async () => {
           const name = "unpositioned-two-stale";
-          const opened = await openTwoSources(name, 1461);
+          const opened = await openTwoSources(name, 1461, undefined);
           const { rig, writer } = opened;
           const seen = goStaleOnce(opened);
-          const served = await takeOverFromB(opened, name);
+          const served = await takeOverFromB(opened, name, undefined);
           const { pool, guid } = served;
           await waitFor(() =>
             expect(seen.staleReads).toBeGreaterThanOrEqual(1),
@@ -22063,30 +22440,32 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           ]);
         });
 
-        it("keeps a word typed after a stale writer-open capture released the display until a writable copy takes it once", async () => {
+        it("keeps a word typed before a stale writer-open capture until a writable copy takes it once", async () => {
           const name = "unpositioned-two-stale-rebind";
           const word = "typed before the rebind";
-          const opened = await openTwoSources(name, 1471);
+          const opened = await openTwoSources(name, 1471, 5);
           const { rig, writer } = opened;
           const seen = goStaleOnce(opened);
-          const served = await takeOverFromB(opened, name);
+          const served = await takeOverFromB(opened, name, () => {
+            expect(
+              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)?.source,
+            ).toBe(rig.sourceHandle);
+            appendArtifactParagraph(sourceFragment(rig), word);
+          });
           const { pool, guid } = served;
           await waitFor(() =>
             expect(seen.staleReads).toBeGreaterThanOrEqual(1),
           );
           await served.serve(true);
-          await waitFor(() =>
-            expect(
-              rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-            ).toBeNull(),
-          );
+          expect(
+            rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
+          ).not.toBeNull();
           expect(seen.staleReads).toBeGreaterThanOrEqual(1);
           await flushSuccessor(pool);
           expect(
             rig.sourceHandle.isBodyWriterSealed?.(rig.artifactId),
           ).not.toBe(true);
           expect(writer.suspensions).not.toContain(true);
-          appendArtifactParagraph(sourceFragment(rig), word);
           await flushSource(rig);
           writer.stop();
           await flushSource(rig);

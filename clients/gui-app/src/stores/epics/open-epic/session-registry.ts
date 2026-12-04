@@ -991,6 +991,8 @@ export class OpenEpicSessionRegistry {
    */
   private readonly bodyCutRevisions = new Map<string, number>();
   private readonly bodyProgressFences = new Set<string>();
+  private readonly bodyHandoffs = new Set<string>();
+  private readonly bodyHandoffWaiters = new Map<string, Set<() => void>>();
   private readonly bodyCarryScans = new Map<
     OpenEpicStoreHandle,
     { readonly abort: AbortController; requested: boolean }
@@ -1250,8 +1252,23 @@ export class OpenEpicSessionRegistry {
     const port =
       handle.bodyProgressDestination?.(artifactId, {
         getHeldBody: () => room.heldBody,
-        adoptHeldBody: (held, publish) =>
-          this.releaseHeldArtifactBody(held, handle, publish),
+        adoptHeldBody: (held, publish, accept) => {
+          const adopted = this.releaseHeldArtifactBody(
+            held,
+            handle,
+            publish,
+            accept,
+          );
+          if (!adopted && this.bodyHandoffs.has(epicId)) {
+            // Another body's synchronous install can wake this driver before
+            // the epic handoff releases its guard. Its refusal must be woken
+            // when the guard ends, even if no further server frame arrives.
+            this.onBodyHandoffReleased(epicId, () =>
+              room.driver.notify("proof"),
+            );
+          }
+          return adopted;
+        },
         readCarrySources: () =>
           this.peek(epicId) === handle && !this.isBodyProgressFenced(epicId)
             ? [...room.carrySources].filter(
@@ -1480,7 +1497,10 @@ export class OpenEpicSessionRegistry {
       const ownsSource =
         room.carrySources.has(handle) &&
         handle.getBodyWriteBinding?.() === event.binding;
-      if (ownsCut || ownsSource) room.driver.notify("capture");
+      if (ownsCut || ownsSource) {
+        room.driver.notify("capture");
+        if (event.proofChanged === true) room.driver.notify("proof");
+      }
     }
     if (this.bodyCarrySources(handle.epicId).includes(handle))
       this.scanBodyCarrySource(handle);
@@ -2011,6 +2031,7 @@ export class OpenEpicSessionRegistry {
     nextHandle: OpenEpicStoreHandle,
     previousDisposition: ReplacedHandleDisposition,
   ): boolean {
+    if (this.bodyHandoffs.has(epicId)) return false;
     return this.sessions.transact(() => {
       const entry = this.sessions.peekEntry(epicId);
       if (entry === null || entry.session.handle !== previousHandle) {
@@ -2336,33 +2357,79 @@ export class OpenEpicSessionRegistry {
     );
   }
 
+  /** Subscribe only while a synchronous body handoff owns this epic. */
+  onBodyHandoffReleased(
+    epicId: string,
+    listener: () => void,
+  ): (() => void) | null {
+    if (!this.bodyHandoffs.has(epicId)) return null;
+    const listeners = this.bodyHandoffWaiters.get(epicId) ?? new Set();
+    listeners.add(listener);
+    this.bodyHandoffWaiters.set(epicId, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (
+        listeners.size === 0 &&
+        this.bodyHandoffWaiters.get(epicId) === listeners
+      )
+        this.bodyHandoffWaiters.delete(epicId);
+    };
+  }
+
   releaseHeldArtifactBody(
     body: HeldArtifactBody,
     successor: OpenEpicStoreHandle,
     publish: () => void,
+    accept: (() => boolean) | undefined,
   ): boolean {
     const epicId = body.source.epicId;
-    return this.sessions.transact(() => {
-      const room = this.bodyProgress.get(epicId)?.get(body.artifactId);
-      if (
-        this.peek(epicId) !== successor ||
-        room?.heldBody !== body ||
-        !body.ownsBinding() ||
-        this.isBodyProgressFenced(epicId)
-      ) {
-        return false;
+    if (this.bodyHandoffs.has(epicId)) return false;
+    this.bodyHandoffs.add(epicId);
+    try {
+      return this.sessions.transact(() => {
+        const room = this.bodyProgress.get(epicId)?.get(body.artifactId);
+        if (
+          this.peek(epicId) !== successor ||
+          room?.heldBody !== body ||
+          !body.ownsBinding() ||
+          this.isBodyProgressFenced(epicId)
+        ) {
+          return false;
+        }
+        if (accept !== undefined && !accept()) return false;
+        room.heldBody = null;
+        try {
+          publish();
+        } finally {
+          try {
+            body.release();
+          } finally {
+            this.updateBodyProgress(epicId, body.artifactId, room);
+          }
+        }
+        return true;
+      });
+    } finally {
+      this.bodyHandoffs.delete(epicId);
+      const listeners = this.bodyHandoffWaiters.get(epicId);
+      this.bodyHandoffWaiters.delete(epicId);
+      for (const listener of listeners ?? []) {
+        // Finish the entire synchronous commit before another replacement or
+        // body handoff enters. A disposer can still cancel this queued wake.
+        queueMicrotask(() => {
+          if (listeners?.delete(listener) !== true) return;
+          try {
+            listener();
+          } catch {
+            appLogger.error(
+              "[open-epic-session-registry] deferred replacement failed",
+              { epicId },
+              new Error("Synthetic deferred handoff fault"),
+            );
+          }
+        });
       }
-      room.heldBody = null;
-      // Publish after removing the exact hold. Synchronous document observers
-      // can replace the session, and then see the authorized successor.
-      try {
-        publish();
-      } finally {
-        body.release();
-        this.updateBodyProgress(epicId, body.artifactId, room);
-      }
-      return true;
-    });
+    }
   }
 
   bodyCarrySources(epicId: string): readonly OpenEpicStoreHandle[] {
@@ -2483,8 +2550,11 @@ export class OpenEpicSessionRegistry {
         room.heldBody?.source !== source &&
         !excluded.has(artifactId) &&
         room.carrySources.delete(source)
-      )
+      ) {
         this.updateBodyProgress(epicId, artifactId, room);
+        if (this.bodyProgress.get(epicId)?.get(artifactId) === room)
+          room.driver.notify("proof");
+      }
     }
   }
 

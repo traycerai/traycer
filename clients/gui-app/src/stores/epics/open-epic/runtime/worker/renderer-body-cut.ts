@@ -48,6 +48,8 @@ export type RendererBodyCutEvent =
       readonly kind: "capture-ready";
       readonly artifactId: string;
       readonly binding: WriteBinding;
+      /** A source acknowledgement changed the evidence used by a proof. */
+      readonly proofChanged?: boolean;
     }
   | { readonly kind: "fenced"; readonly binding: WriteBinding }
   /**

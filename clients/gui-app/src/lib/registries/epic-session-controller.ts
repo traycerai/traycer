@@ -2162,6 +2162,23 @@ function createEpicSessionController(): EpicSessionController {
       });
     }
     let settled = false;
+    let cancelHandoffWait: (() => void) | null = null;
+    let handoffWaitOwnsCandidate = false;
+    function deferUntilHandoffEnds(
+      action: () => void,
+      ownsCandidate: boolean,
+    ): boolean {
+      if (cancelHandoffWait !== null) return true;
+      const cancel = registry.onBodyHandoffReleased(epicId, () => {
+        cancelHandoffWait = null;
+        handoffWaitOwnsCandidate = false;
+        action();
+      });
+      if (cancel === null) return false;
+      cancelHandoffWait = cancel;
+      handoffWaitOwnsCandidate = ownsCandidate;
+      return true;
+    }
     /** The deadline has passed, and the return goes on behind the pool. */
     let returnHeld = false;
     /** The computer's session ended, and the next try is still to come. */
@@ -2336,7 +2353,12 @@ function createEpicSessionController(): EpicSessionController {
       }
       presentWithoutPool();
       if (!candidateReady() || waitsOnPool()) return;
+      if (deferUntilHandoffEnds(commitReplacement, false)) return;
       settled = true;
+      transferOutgoingBeforeReplacement();
+    };
+
+    function transferOutgoingBeforeReplacement(): void {
       const transfer =
         current !== null && shouldTransferRoot(current)
           ? transferLegacyRoot(current.handle)
@@ -2354,36 +2376,43 @@ function createEpicSessionController(): EpicSessionController {
         transfer ?? Promise.resolve(false),
         creations ?? Promise.resolve(null),
       ]).then(([transferred, read]) => {
-        // The candidate's updates were not looked at while the outgoing
-        // session was read, and the pool watcher only sees transitions after
-        // install, so a pool candidate's readiness is decided again here.
-        if (
-          !run.cancelled &&
-          entries.get(epicId) === entry &&
-          targetHostId === POOL_HOST_ID
-        ) {
-          settled = false;
-          if (!candidateReady()) return;
-          settled = true;
-        }
-        // A key, an opened document or a new batch can have come in while the
-        // chats were read. The wait decides again, in the turn of the swap.
-        if (
-          !run.cancelled &&
-          entries.get(epicId) === entry &&
-          returnWait !== null
-        ) {
-          settled = false;
-          if (lostComputer()) {
-            beginReturnAgain();
-            return;
-          }
-          if (waitsOnPool()) return;
-          settled = true;
-        }
-        completeReplacement(current, transferred, read);
+        completeAfterOutgoingRead(transferred, read);
       });
-    };
+    }
+
+    function completeAfterOutgoingRead(
+      transferred: boolean,
+      read: PendingChatCreationsRead | null,
+    ): void {
+      // The candidate's updates were not looked at while the outgoing
+      // session was read, and the pool watcher only sees transitions after
+      // install, so a pool candidate's readiness is decided again here.
+      if (
+        !run.cancelled &&
+        entries.get(epicId) === entry &&
+        targetHostId === POOL_HOST_ID
+      ) {
+        settled = false;
+        if (!candidateReady()) return;
+        settled = true;
+      }
+      // A key, an opened document or a new batch can have come in while the
+      // chats were read. The wait decides again, in the turn of the swap.
+      if (
+        !run.cancelled &&
+        entries.get(epicId) === entry &&
+        returnWait !== null
+      ) {
+        settled = false;
+        if (lostComputer()) {
+          beginReturnAgain();
+          return;
+        }
+        if (waitsOnPool()) return;
+        settled = true;
+      }
+      completeReplacement(current, transferred, read);
+    }
 
     function mountedWinner(): OpenEpicStoreHandle | null {
       const mounted = registry.peek(epicId);
@@ -2508,6 +2537,18 @@ function createEpicSessionController(): EpicSessionController {
         disposeRepointCandidate();
         return;
       }
+      if (
+        deferUntilHandoffEnds(
+          () =>
+            completeReplacement(
+              outgoing,
+              editsTransferredToReplacement,
+              pendingChatCreations,
+            ),
+          true,
+        )
+      )
+        return;
       // A SECOND liveness question: not whether this re-point is still
       // wanted, but whether the thing it is about to install still exists.
       if (isEpicSessionHandleDead(nextHandle)) {
@@ -2722,6 +2763,10 @@ function createEpicSessionController(): EpicSessionController {
       stopReadinessWatch?.();
       unsubscribe();
       unsubscribeRegistry();
+      cancelHandoffWait?.();
+      cancelHandoffWait = null;
+      if (handoffWaitOwnsCandidate) settled = false;
+      handoffWaitOwnsCandidate = false;
       disposePending();
     };
     commitReplacement();

@@ -606,8 +606,13 @@ export function createNamedBodyObligations(options: Options) {
     for (const observer of [...cutObservers]) observer(event);
   }
 
-  function wakeCapture(room: Room): void {
-    publishCut({ kind: "capture-ready", artifactId: room.key, binding });
+  function wakeCapture(room: Room, proofChanged: boolean): void {
+    publishCut({
+      kind: "capture-ready",
+      artifactId: room.key,
+      binding,
+      ...(proofChanged ? { proofChanged: true } : {}),
+    });
   }
 
   /**
@@ -758,6 +763,10 @@ export function createNamedBodyObligations(options: Options) {
         edit.publishedSeq === null && edit.docGuid === acknowledgement?.docGuid,
     );
     for (const edit of uncovered) edit.publishedSeq = publishedSeq;
+    if (uncovered.length > 0) {
+      acknowledgedRevision += 1;
+      acknowledgedRevisions.set(key, acknowledgedRevision);
+    }
     return uncovered.length > 0;
   }
 
@@ -891,7 +900,7 @@ export function createNamedBodyObligations(options: Options) {
       }
     }
     workChanged();
-    wakeCapture(room);
+    wakeCapture(room, false);
     if (room.holders.size === 0) afterLastHolder(room, "linger");
   }
 
@@ -1079,7 +1088,7 @@ export function createNamedBodyObligations(options: Options) {
       return;
     } finally {
       room.installing = null;
-      if (room.edits.size > 0) wakeCapture(room);
+      if (room.edits.size > 0) wakeCapture(room, false);
     }
     room.unreadable = null;
     reportUnreadable(room, null);
@@ -1414,14 +1423,14 @@ export function createNamedBodyObligations(options: Options) {
               confirmEdits(room, [edit.sequence], receipt, target.attachment);
               workChanged();
             }
-            wakeCapture(room);
+            wakeCapture(room, false);
           },
           (error: unknown) => {
             if (!roomIsCurrent(room, expected)) return;
             const retained = room.edits.get(edit.sequence);
             if (retained !== undefined) retained.inFlight = false;
             options.reportEditFailure(room.key, error);
-            wakeCapture(room);
+            wakeCapture(room, false);
           },
         );
     };
@@ -1497,7 +1506,16 @@ export function createNamedBodyObligations(options: Options) {
       );
       if (raised) publishDelivery();
       const room = rooms.get(coverage.docKey);
-      if (room === undefined) return;
+      if (room === undefined) {
+        if (raised)
+          publishCut({
+            kind: "capture-ready",
+            artifactId: coverage.docKey,
+            binding,
+            proofChanged: true,
+          });
+        return;
+      }
       let retired = raised;
       for (const sequence of coverage.sequences) {
         const edit = room.edits.get(sequence);
@@ -1509,7 +1527,7 @@ export function createNamedBodyObligations(options: Options) {
       }
       if (!retired) return;
       workChanged();
-      wakeCapture(room);
+      wakeCapture(room, true);
       if (room.holders.size === 0) afterLastHolder(room, "linger");
     },
     noteBodyOffered({ docKey, offered }: BodyOffered): void {
@@ -1629,6 +1647,12 @@ export function createNamedBodyObligations(options: Options) {
       }
       return false;
     },
+    hasMissingRendererBasis(key: string): boolean {
+      const room = rooms.get(key);
+      return [...(room?.edits.values() ?? [])].some(
+        (edit) => edit.cut === undefined,
+      );
+    },
     detach(): void {
       attached = false;
       for (const room of rooms.values()) {
@@ -1701,7 +1725,7 @@ export function createNamedBodyObligations(options: Options) {
         if (room.pending !== null) room.pending.dirtyRevision = null;
         for (const edit of room.edits.values()) edit.dirtyRevision = null;
         settleAcquires(room, "unavailable");
-        if (room.edits.size > 0) wakeCapture(room);
+        if (room.edits.size > 0) wakeCapture(room, false);
       }
       publishBindingProgress();
       return unreflectedOwnership;

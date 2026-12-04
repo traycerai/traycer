@@ -22,6 +22,7 @@ import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dir
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
@@ -331,6 +332,8 @@ export interface ReleaseRigOptions {
   readonly minors: { readonly pool: number; readonly computer: number };
   /** The window never moves to the pool; only the computer's `sameComputer*` calls apply. */
   readonly staysOnComputer: boolean;
+  /** A test-owned recording handoff is registered separately when false. */
+  readonly recordMountedEditor?: boolean;
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -504,8 +507,14 @@ export async function openReleaseRig(
   const tile: {
     handle: OpenEpicStoreHandle | null;
     release: () => void;
+    ensureHandoff: () => void;
     readonly suspensions: string[];
-  } = { handle: null, release: () => {}, suspensions: [] };
+  } = {
+    handle: null,
+    release: () => {},
+    ensureHandoff: () => {},
+    suspensions: [],
+  };
   // The person closed the document's tile: nothing shows or writes the body.
   const tileClosed = { now: false };
   const followTile = () => {
@@ -513,22 +522,52 @@ export async function openReleaseRig(
     const current = registry.peek(epicId);
     const shownBy =
       registry.heldArtifactBody(epicId, artifactId)?.source ?? current;
-    if (shownBy === null || shownBy === tile.handle) return;
+    if (shownBy === null) return;
+    if (shownBy === tile.handle) {
+      tile.ensureHandoff();
+      return;
+    }
     const releasePrevious = tile.release;
     const releaseLease = shownBy.store
       .getState()
       .acquireArtifactBodyLease(artifactId);
     const unmount = shownBy.observeMountedBody?.(artifactId);
+    let unregisterHandoff: (() => void) | null = null;
+    let unsubscribeForBody: (() => void) | null = null;
+    const ensureHandoff = (): boolean => {
+      if (options.recordMountedEditor === false || unregisterHandoff !== null)
+        return true;
+      if (shownBy.store.getState().getArtifactFragment(artifactId) === null)
+        return false;
+      const registration = registerRecordingBodyEditorHandoff(
+        shownBy,
+        artifactId,
+        () => true,
+      );
+      unregisterHandoff = () => registration.unregister();
+      unsubscribeForBody?.();
+      unsubscribeForBody = null;
+      return true;
+    };
+    if (!ensureHandoff()) {
+      const subscribe = shownBy.store.subscribe;
+      unsubscribeForBody = subscribe.call(shownBy.store, ensureHandoff);
+      ensureHandoff();
+    }
     const stopWriter = shownBy.registerBodyWriter?.(artifactId, (suspended) =>
       tile.suspensions.push(`${shownBy.hostId}:${String(suspended)}`),
     );
     tile.handle = shownBy;
+    tile.ensureHandoff = ensureHandoff;
     tile.release = () => {
+      unsubscribeForBody?.();
+      unregisterHandoff?.();
       stopWriter?.();
       unmount?.();
       releaseLease();
     };
     releasePrevious();
+    tile.ensureHandoff();
   };
   onTestFinished(() => tile.release());
   const shownFragment = () => {
