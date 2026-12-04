@@ -7,6 +7,7 @@ import {
   type HostTokenMintOutcome,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
+import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
 import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import {
   hostRpcRegistry,
@@ -132,6 +133,13 @@ const TOKEN_B1 = { token: "token-of-b", expiresAtMs: 9_000_000_000 };
 const TOKEN_A1 = { token: "token-a-host-1", expiresAtMs: 9_000_000_000 };
 const TOKEN_A2 = { token: "token-a-host-2", expiresAtMs: 9_000_000_000 };
 
+function bearerForFamily(familyId: string): string {
+  const payload = Buffer.from(JSON.stringify({ familyId })).toString(
+    "base64url",
+  );
+  return `header.${payload}.signature`;
+}
+
 async function heldTokens(): Promise<HostTokenSource> {
   const tokens = createHostTokenSource({
     persistence: createMemoryHostTokenPersistence(),
@@ -224,62 +232,122 @@ afterEach(() => {
 });
 
 describe("the hostTokensSnapshot handler", () => {
-  it("keeps the returning account's token when a stale renderer also reports its departure", async () => {
+  it("retires the captured old family and keeps the returned family's pass after a late sign-out", async () => {
     const userId = "user-a";
     const hostId = "host-1";
+    const oldFamilyId = "family-before-return";
+    const returnedFamilyId = "family-after-return";
+    let activeBearer = bearerForFamily(oldFamilyId);
     const memory = createMemoryHostTokenPersistence();
-    const startupSweep = Promise.withResolvers<void>();
+    const mintedTokens = [
+      { token: "old-family-pass", expiresAtMs: 9_000_000_000 },
+      { token: "returned-family-pass", expiresAtMs: 9_000_000_000 },
+    ];
     const tokens = createHostTokenSource({
       persistence: {
-        ...memory,
-        updateForCurrentUser: (change) => {
-          const updated = memory.update((table) => change(table, userId));
-          void updated.then(() => startupSweep.resolve());
-          return updated;
-        },
+        load: () => memory.load(),
+        update: (change) => memory.update(change),
+        writeSession: async (_userId, _familyId, change) => ({
+          table: await memory.update(change),
+          current: true,
+        }),
       },
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
+      mint: async () => {
+        const token = mintedTokens.shift();
+        if (token === undefined) throw new Error("unexpected host-token mint");
+        return { kind: "ok", token };
+      },
+      signIn: () => activeBearer,
       now: () => 0,
     });
-    await tokens.adopt(
-      userId,
-      hostId,
-      TOKEN_A1,
-      tokens.era(userId),
-      () => true,
+    await expect(
+      tokens.obtain(userId, hostId, false, { signal: null, owner: null }),
+    ).resolves.toEqual({
+      kind: "ok",
+      token: { token: "old-family-pass", expiresAtMs: 9_000_000_000 },
+    });
+    const oldPartition = hostTokenSessionKey(userId, oldFamilyId);
+    expect((await memory.load()).get(oldPartition)?.get(hostId)?.token).toBe(
+      "old-family-pass",
     );
-    const authTokenStore = new FakeAuthTokenStore(async () =>
-      buildStoredCredentials(userId, "new-sign-in"),
+
+    let activeCredentials = buildStoredCredentials(userId, activeBearer);
+    const authTokenStore = new FakeAuthTokenStore(
+      async () => activeCredentials,
     );
     const bridge = registerWithStore(tokens, authTokenStore, window);
     try {
-      await startupSweep.promise;
-      const fresh = { ...TOKEN_A1, token: "fresh-token" };
-      await memory.update(
-        () => new Map([[userId, new Map([[hostId, fresh]])]]),
-      );
-      const watcherSettled = new Promise<void>((resolve) => {
-        const stop = tokens.subscribe((change) => {
-          if (change.hostId === hostId) {
-            stop();
-            resolve();
-          }
-        });
+      await vi.waitFor(() => expect(authTokenStore.readSettledCount).toBe(1));
+
+      activeBearer = bearerForFamily(returnedFamilyId);
+      activeCredentials = buildStoredCredentials(userId, activeBearer);
+      await expect(
+        tokens.obtain(userId, hostId, false, { signal: null, owner: null }),
+      ).resolves.toEqual({
+        kind: "ok",
+        token: { token: "returned-family-pass", expiresAtMs: 9_000_000_000 },
       });
-      authTokenStore.emit({ present: false, userId: null, revision: 1 });
-      await watcherSettled;
-      const afterWatcher = await snapshot();
-      expect(afterWatcher).toEqual({
+      expect(tokens.current(userId, hostId)?.token).toBe(
+        "returned-family-pass",
+      );
+
+      const forgetSession = tokens.forgetSession;
+      if (forgetSession === undefined)
+        throw new Error("session-scoped source must expose forgetSession");
+      let cleanup: Promise<void> | undefined;
+      const forgetSpy = vi
+        .spyOn(tokens, "forgetSession")
+        .mockImplementation((departingUserId, familyId) => {
+          cleanup = forgetSession(departingUserId, familyId);
+          return cleanup;
+        });
+      authTokenStore.emit({ present: true, userId, revision: 1 });
+      await vi.waitFor(() =>
+        expect(forgetSpy).toHaveBeenCalledWith(userId, oldFamilyId),
+      );
+      const awaitedCleanup = cleanup;
+      if (awaitedCleanup === undefined)
+        throw new Error("the family watcher did not start cleanup");
+      await awaitedCleanup;
+
+      expect((await memory.load()).has(oldPartition)).toBe(false);
+      expect(tokens.current(userId, hostId)?.token).toBe(
+        "returned-family-pass",
+      );
+      await expect(snapshot()).resolves.toEqual({
         userId,
-        era: 1,
-        tokens: [{ hostId, token: fresh }],
+        era: tokens.era(userId),
+        tokens: [
+          {
+            hostId,
+            token: {
+              token: "returned-family-pass",
+              expiresAtMs: 9_000_000_000,
+            },
+          },
+        ],
+      });
+
+      const readsBeforeLateSignOut = authTokenStore.readSettledCount;
+      authTokenStore.emit({ present: false, userId: null, revision: 2 });
+      await vi.waitFor(() =>
+        expect(authTokenStore.readSettledCount).toBe(
+          readsBeforeLateSignOut + 1,
+        ),
+      );
+      expect(forgetSpy).toHaveBeenCalledTimes(1);
+      await expect(snapshot()).resolves.toMatchObject({
+        userId,
+        tokens: [{ hostId, token: { token: "returned-family-pass" } }],
       });
 
       await expect(
         invokeHandler(RunnerHostInvoke.hostTokensForgetUser)(RENDERER, userId),
-      ).resolves.toEqual({ era: 1 });
-      await expect(snapshot()).resolves.toEqual(afterWatcher);
+      ).resolves.toEqual({ era: tokens.era(userId) });
+      await expect(snapshot()).resolves.toMatchObject({
+        userId,
+        tokens: [{ hostId, token: { token: "returned-family-pass" } }],
+      });
     } finally {
       bridge.dispose();
     }

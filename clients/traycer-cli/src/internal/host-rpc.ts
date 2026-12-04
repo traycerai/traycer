@@ -1690,6 +1690,21 @@ function mapHostRpcError(err: HostRpcError): CliError {
       exitCode: 1,
     });
   }
+  // Released hosts send this catalog setup refusal under the generic wire
+  // code. The method and fixed reply identify it on those hosts.
+  if (
+    err.method === "agent.listHarnessModels" &&
+    err.code === "RPC_ERROR" &&
+    err.message ===
+      "Cursor needs an API key. Add one in Settings → Providers, or export CURSOR_API_KEY in your shell."
+  ) {
+    return cliError({
+      code: CLI_ERROR_CODES.PROVIDER_CREDENTIAL_REQUIRED,
+      message: err.message,
+      details: null,
+      exitCode: 1,
+    });
+  }
   // A request that names a managed profile the host cannot use (removed, not
   // registered, still being set up, wrong provider) is the person's own
   // selection and expected. The host sends it as `RPC_ERROR` with a fixed

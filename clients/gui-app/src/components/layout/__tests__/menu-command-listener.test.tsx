@@ -159,7 +159,10 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => null,
-  useAuthService: () => authMock,
+  useAuthService: () => ({
+    ...authMock,
+    prepareSignOut: () => authMock.signOut,
+  }),
 }));
 
 interface FakeDesktopMenu {

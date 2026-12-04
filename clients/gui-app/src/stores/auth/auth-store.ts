@@ -419,6 +419,17 @@ function coalesceUserName(
   return userName ?? email ?? "";
 }
 
+/**
+ * The account's saved address, or `null` when it has none: authn leaves a
+ * second account on an address with none, which `/api/v3/user` sends as null
+ * or blank and the profile carries as `""`. Nullable for the same runtime
+ * reason as {@link coalesceUserName}.
+ */
+export function savedEmailOrNull(email: string | undefined): string | null {
+  if (email === undefined) return null;
+  return email.trim().length > 0 ? email : null;
+}
+
 export const useAuthStore = create<AuthState>()((set) => ({
   signInStorageLow: false,
   setSignInStorageLow: (low) => set({ signInStorageLow: low }),
@@ -481,7 +492,10 @@ export const useAuthStore = create<AuthState>()((set) => ({
     // Email is the one person property sent (deliberate product decision so
     // PostHog dashboards can look users up); the final sanitizer drops
     // everything else the SDK stages on $identify.
-    Analytics.getInstance().identify(contextMetadata.userId, safeProfile.email);
+    Analytics.getInstance().identify(
+      contextMetadata.userId,
+      savedEmailOrNull(safeProfile.email),
+    );
   },
   setSubscriptionStatus: (status: SubscriptionStatus | null) => {
     set({ subscriptionStatus: status });

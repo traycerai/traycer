@@ -27,16 +27,21 @@ import {
   type HostTokenSource,
   type HostTokenMintOutcome,
   type IdentifiedMintOutcome,
-  type IdentifyingHostTokenSource,
   type HostTokenPersistence,
   type MintPurchase,
   type OrderedMintAnswer,
 } from "@traycer-clients/shared/auth/host-token-source";
-import { isUsableHostToken } from "@traycer-clients/shared/auth/host-token-store";
 import {
   hostTokenNamesTeam,
+  readAccessTokenFamilyId,
   readHostTokenOrderClaims,
 } from "@traycer-clients/shared/auth/jwt-exp";
+import {
+  hostTokenSessionKey,
+  hostTokenSessionUser,
+  isUsableHostToken,
+  type HostToken,
+} from "@traycer-clients/shared/auth/host-token-store";
 import type { DoorAdmissionRelease } from "@traycer-clients/shared/host-transport/host-door-state";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
@@ -50,9 +55,7 @@ import {
   type SignInRefusal,
   processReleasedHosts,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
-import { readCredentialsFile } from "@traycer/protocol/config/credentials";
 import type { CredentialsMutationStore } from "@traycer/protocol/config/credentials-mutation";
-import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { config } from "../config";
 import {
   CREDENTIALS_LOCK_WAIT_MS,
@@ -212,9 +215,8 @@ function processSignInFacts(userId: string): SignInFacts {
   }
   return facts;
 }
-// People this process has found the credentials file no longer holds. Never
-// cleared: from then on nothing asks authn or sends the sign-in for them.
-const leftTheFile = new Set<string>();
+// Leases retired by a local cleanup or observed session change.
+const leftTheFile = new WeakSet<BearerLease>();
 
 const noteSignIn = (facts: Set<string>, signInToken: string): void => {
   const key = hostSignInKey(signInToken);
@@ -581,15 +583,11 @@ export interface CliHostTokens {
   forgetHeldRefusal(hostId: string): void;
 }
 
-const hostTokenFile = (
-  beforeChange: (() => Promise<void>) | undefined,
-  lockWaitMs: number,
-): HostTokenPersistence =>
+const hostTokenFile = (lockWaitMs: number): HostTokenPersistence =>
   createHostTokenFilePersistence({
     environment: config.environment,
     lockWaitMs,
     lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
-    beforeChange,
   });
 
 // An identified mint's answer, as the tracker reads it.
@@ -662,6 +660,20 @@ function createPersonTokens(
   store: CredentialsMutationStore,
 ): PersonTokens {
   const userId = lease.identity.userId;
+  const initialBearer = readLeaseBearer(lease);
+  const familyId =
+    initialBearer === null ? null : readAccessTokenFamilyId(initialBearer);
+  const bearerForFamily = (): string | null => {
+    const bearer = readLeaseBearer(lease);
+    if (bearer === null) return null;
+    if (readAccessTokenFamilyId(bearer) !== familyId) {
+      leftTheFile.add(lease);
+      return null;
+    }
+    return bearer;
+  };
+  const sessionBearer = (): string | null =>
+    leftTheFile.has(lease) ? null : bearerForFamily();
   const hosts = processReleasedHosts;
   const facts = processSignInFacts(userId);
   // Every handle's revalidator reads the file into this one lease, so any
@@ -763,34 +775,16 @@ function createPersonTokens(
     };
     for (const listener of Array.from(handle.listeners)) listener(evidence);
   };
-  // Stored only for the person (by id) the locked credentials file holds now.
-  let fileHolds:
-    | { readonly kind: "read"; readonly userId: string | null }
-    | { readonly kind: "unreadable"; readonly cause: unknown } = {
-    kind: "read",
-    userId: null,
-  };
   const stored = createHostTokenSource({
-    persistence: hostTokenFile(async () => {
-      const path = cliCredentialsPath(config.environment);
-      try {
-        const held = await readCredentialsFile(path);
-        fileHolds = { kind: "read", userId: held?.user.id ?? null };
-      } catch (cause) {
-        fileHolds = { kind: "unreadable", cause };
-      }
-    }, CREDENTIALS_LOCK_WAIT_MS),
+    persistence: hostTokenFile(CREDENTIALS_LOCK_WAIT_MS),
     mint: (hostId, signInToken, signal) =>
-      sharedMint(userId, hostId, signInToken, signal),
-    signIn: (id) =>
-      id === userId && !leftTheFile.has(id) ? readLeaseBearer(lease) : null,
+      sessionBearer() === null
+        ? Promise.resolve({ kind: "no-sign-in" })
+        : sharedMint(userId, hostId, signInToken, signal),
+    signIn: (id) => (id === userId ? bearerForFamily() : null),
     now: Date.now,
-    // Thrown at the write, not the read: a forget reads the file too, and
-    // must still go through.
-    mayStore: (id) => {
-      if (fileHolds.kind === "unreadable") throw fileHolds.cause;
-      if (id !== fileHolds.userId) leftTheFile.add(id);
-      return !leftTheFile.has(id);
+    retireSignIn: () => {
+      leftTheFile.add(lease);
     },
   });
   // The source syncs with the credentials file before it compares and records
@@ -798,7 +792,7 @@ function createPersonTokens(
   // there and never recorded against the stored one.
   stored.bindSignInSync(adoptStored);
   // The key of the sign-in stored now: the lease's, which follows the file.
-  const storedKey = (): string | null => hostSignInKey(readLeaseBearer(lease));
+  const storedKey = (): string | null => hostSignInKey(sessionBearer());
   // The host process an ask observes now. An ask whose exit has ended (the
   // one it leaves its count on, see `waitForMint`) observes none, so the
   // source's own check declines its write and its purchase. An ask whose
@@ -1154,7 +1148,7 @@ function createPersonTokens(
     const outcome = await tracked.obtain(id, hostId, fresh, ask);
     const asked = askedBy.get(ask);
     askedBy.delete(ask);
-    if (leftTheFile.has(userId))
+    if (leftTheFile.has(lease))
       return {
         outcome: { kind: "no-sign-in" },
         refusal: null,
@@ -1273,7 +1267,10 @@ function createPersonTokens(
     release: (handle) => {
       live.delete(handle);
     },
-    forgetUser: () => stored.forgetUser(userId),
+    forgetUser: () => {
+      leftTheFile.add(lease);
+      return stored.forgetSession(userId, familyId);
+    },
     handle: function tokensFor(handle: TokensHandle): CliHostTokens {
       // A renewal's copy of a handle (see `renew`) reads no file for the person.
       if (!renewalCopies.has(handle)) live.add(handle);
@@ -1745,10 +1742,10 @@ function createPersonTokens(
         refreshSignIn: () => refreshSignIn(handle),
         adoptStoredSignIn: () => handle.revalidator.adoptStoredSignIn(),
         hostTokenUnobtainable: (hostId) =>
-          !leftTheFile.has(userId) &&
+          !leftTheFile.has(lease) &&
           hostTokenUnobtainable(source, userId, hostId),
         ownerSignInEligible: (hostId) =>
-          !leftTheFile.has(userId) &&
+          !leftTheFile.has(lease) &&
           ownerSignInEligible(source, userId, hostId),
         heldTokenRefused: (instance, presented) =>
           heldTokenRefused(source, userId, instance, presented),
@@ -1853,7 +1850,12 @@ export async function acquireCliSignIn(
   auth: HostAuth,
   signal: AbortSignal | null,
 ): Promise<CliSignInHandle> {
-  let entry = persons.get(auth.userId);
+  const familyId = readAccessTokenFamilyId(auth.token);
+  const key =
+    familyId === null
+      ? auth.userId
+      : hostTokenSessionKey(auth.userId, familyId);
+  let entry = persons.get(key);
   if (entry === undefined) {
     const lease = new MutableBearerLease(auth.token, auth.userId);
     const store = createCliCredentialsStore();
@@ -1863,7 +1865,7 @@ export async function acquireCliSignIn(
       tokens: createPersonTokens(lease, store),
       handles: 0,
     };
-    persons.set(auth.userId, entry);
+    persons.set(key, entry);
   }
   const person = entry;
   person.handles += 1;
@@ -1892,7 +1894,7 @@ export async function acquireCliSignIn(
     person.tokens.release(handle);
     person.handles -= 1;
     if (person.handles > 0) return;
-    if (persons.get(auth.userId) === person) persons.delete(auth.userId);
+    if (persons.get(key) === person) persons.delete(key);
     person.store.dispose();
   };
   try {
@@ -1939,12 +1941,10 @@ export function cliReleasedSignOn(
 ): ReleasedSignOn {
   return {
     signIn: () =>
-      leftTheFile.has(lease.identity.userId) || readLeaseBearer(lease) === null
-        ? null
-        : lease,
+      leftTheFile.has(lease) || readLeaseBearer(lease) === null ? null : lease,
     // No row is held, so none refuses it, as `opensReleasedWayOnThisMachine`
     // reads a missing row.
-    mayPresentSignIn: () => !leftTheFile.has(lease.identity.userId),
+    mayPresentSignIn: () => !leftTheFile.has(lease),
     // The tokens' one recovery: a refusal of a sign-in the person no longer
     // holds refreshes nothing ("adopted"), and the redial presents the
     // stored one.
@@ -2035,67 +2035,50 @@ export async function openCliHostSession(
   return { kind: "failed", failure: minted.failure };
 }
 
-export async function forgetCliHostTokens(userId: string): Promise<void> {
-  // A live entry hides the person's tokens in every handle at once. With none,
-  // nothing in this process holds them: the file's go through a source kept
-  // for this one forget, which mints nothing.
-  const person = persons.get(userId);
-  if (person !== undefined) return person.tokens.forgetUser();
-  await tokenCleanupSource(undefined).forgetUser(userId);
-}
-
-export async function forgetOtherCliHostTokens(
-  currentUserId: string,
+export async function forgetCliHostTokens(
+  userId: string,
+  familyId: string | null,
 ): Promise<void> {
-  const source = tokenCleanupSource(async () => {
-    const held = await readCredentialsFile(
-      cliCredentialsPath(config.environment),
-    );
-    if (held?.user.id !== currentUserId)
-      throw new Error("The stored sign-in changed before token cleanup");
+  const key =
+    familyId === null ? userId : hostTokenSessionKey(userId, familyId);
+  const person = persons.get(key);
+  if (person !== undefined) return person.tokens.forgetUser();
+  if (familyId === null) return;
+  const persistence = hostTokenFile(CREDENTIALS_LOCK_WAIT_MS);
+  await persistence.update((latest) => {
+    if (!latest.has(key)) return latest;
+    const next = new Map(latest);
+    next.delete(key);
+    return next;
   });
-  await source.forgetOtherUsers(() => currentUserId);
 }
 
-/**
- * The token saved for a computer its person has taken back from a team,
- * discarded under the lock a sign-out's removal takes. Only one that names a
- * team goes: authn names none once the computer is the person's, so a token
- * any process bought since stays, whichever order the two are written in. One
- * of a later ownership than `endedGeneration` stays too: the computer has been
- * given to a team again.
- */
+/** Drop the ended team ownership's passes across this person's sign-ins. */
 export async function forgetCliTeamHostToken(
   userId: string,
   hostId: string,
   endedGeneration: number | null,
   lockWaitMs: number,
 ): Promise<void> {
-  await hostTokenFile(undefined, lockWaitMs).update((latest) => {
-    const held = latest.get(userId);
-    const saved = held?.get(hostId);
-    if (
-      held === undefined ||
-      saved === undefined ||
-      !hostTokenNamesTeam(saved.token) ||
-      (endedGeneration !== null &&
-        (readHostTokenOrderClaims(saved.token)?.sharingGeneration ??
-          endedGeneration) > endedGeneration)
-    )
-      return latest;
-    const kept = new Map(held);
-    kept.delete(hostId);
-    return new Map(latest).set(userId, kept);
-  });
-}
-
-function tokenCleanupSource(
-  beforeChange: (() => Promise<void>) | undefined,
-): IdentifyingHostTokenSource {
-  return createHostTokenSource({
-    persistence: hostTokenFile(beforeChange, CREDENTIALS_LOCK_WAIT_MS),
-    mint: async () => ({ kind: "no-sign-in" }),
-    signIn: null,
-    now: Date.now,
+  await hostTokenFile(lockWaitMs).update((latest) => {
+    let updated: Map<string, ReadonlyMap<string, HostToken>> | null = null;
+    for (const [session, held] of latest) {
+      if (hostTokenSessionUser(session) !== userId) continue;
+      const saved = held.get(hostId);
+      if (
+        saved === undefined ||
+        !hostTokenNamesTeam(saved.token) ||
+        (endedGeneration !== null &&
+          (readHostTokenOrderClaims(saved.token)?.sharingGeneration ??
+            endedGeneration) > endedGeneration)
+      )
+        continue;
+      const kept = new Map(held);
+      kept.delete(hostId);
+      updated ??= new Map(latest);
+      if (kept.size === 0) updated.delete(session);
+      else updated.set(session, kept);
+    }
+    return updated ?? latest;
   });
 }
