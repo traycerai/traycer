@@ -1,4 +1,5 @@
 import { Editor } from "@tiptap/core";
+import { TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -146,6 +147,48 @@ describe("prepared collaboration state", () => {
     expect(find.currentIndex).toBe(1);
     expect(find.decorations.find()).toHaveLength(2);
     expect(find.matches[1].from).toBe(23);
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("carries selection direction and stored marks to the new document", () => {
+    const first = body("red alpha blue");
+    const second = body("prefix red alpha blue");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    editor.view.dispatch(
+      editor.state.tr.setSelection(
+        TextSelection.create(editor.state.doc, 10, 5),
+      ),
+    );
+    const range = prepareCollaborationState(editor, second, user);
+    if (range === null) throw new Error("Expected prepared range");
+    expect(range.state.selection.anchor).toBe(17);
+    expect(range.state.selection.head).toBe(12);
+    range.dispose();
+    editor.view.dispatch(
+      editor.state.tr
+        .setSelection(TextSelection.create(editor.state.doc, 5))
+        .setStoredMarks([editor.schema.marks.bold.create()]),
+    );
+    const caret = prepareCollaborationState(editor, second, user);
+    if (caret === null) throw new Error("Expected prepared caret");
+    expect(caret.state.selection.head).toBe(12);
+    expect(caret.state.storedMarks?.map((mark) => mark.type.name)).toEqual([
+      "bold",
+    ]);
+    caret.dispose();
     editor.destroy();
     first.awareness.destroy();
     second.awareness.destroy();

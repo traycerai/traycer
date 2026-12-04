@@ -43,6 +43,31 @@ export interface EditorHandoff {
   ) => PreparedEditorInstall | null;
 }
 
+function destroyFailedEditor(
+  editor: Editor,
+  prepared: PreparedCollaborationState,
+  recreate: () => void,
+): void {
+  try {
+    captureReportIssueError({
+      error: new Error("Editor installation failed"),
+      componentStack: null,
+      errorCode: null,
+      sourceAction: "Canvas tile",
+    });
+  } finally {
+    try {
+      editor.destroy();
+    } finally {
+      try {
+        prepared.dispose();
+      } finally {
+        recreate();
+      }
+    }
+  }
+}
+
 function createEditorCallbackBridge(initial: {
   readonly isWriteSealed: (() => boolean) | undefined;
   readonly onCommentShortcut: ((editor: Editor) => boolean) | null;
@@ -335,9 +360,10 @@ export function useCollabTileEditor(
       try {
         if (scroller !== null && scroller.clientHeight > 0) {
           const rect = scroller.getBoundingClientRect();
+          const contentRect = editor.view.dom.getBoundingClientRect();
           const point = editor.view.posAtCoords({
-            left: rect.left + 20,
-            top: rect.top + 4,
+            left: Math.max(rect.left, contentRect.left) + 1,
+            top: Math.max(rect.top, contentRect.top) + 1,
           });
           if (point !== null) {
             const oldPosition = TextSelection.near(
@@ -375,21 +401,9 @@ export function useCollabTileEditor(
         fallback: (error) => {
           setFallbackBinding(binding);
           void error;
-          try {
-            captureReportIssueError({
-              error: new Error("Editor installation failed"),
-              componentStack: null,
-              errorCode: null,
-              sourceAction: "Canvas tile",
-            });
-          } finally {
-            try {
-              editor.destroy();
-            } finally {
-              prepared.dispose();
-              setGeneration((value) => value + 1);
-            }
-          }
+          destroyFailedEditor(editor, prepared, () =>
+            setGeneration((value) => value + 1),
+          );
         },
       };
     },
