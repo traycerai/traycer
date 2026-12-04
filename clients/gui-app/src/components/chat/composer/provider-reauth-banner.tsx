@@ -1111,8 +1111,8 @@ interface TokenPut {
 /**
  * A pasted token on a tab host in an environment: the variable is the
  * environment's, saved there the way the Providers page saves it, and the
- * computer reads it at once. `save` answers false only on a computer known to
- * be Local, where the caller saves through the host. Save waits while the
+ * computer reads it at once. `save` answers false only when not `enabled` or
+ * on a computer known to be Local, where the caller saves through the host. Save waits while the
  * host's placement is read, and sends nothing when that read fails or names
  * no environment for a host placed in one.
  */
@@ -1171,6 +1171,8 @@ function useEnvironmentTokenSave(enabled: boolean): {
     afterWrite: () => void,
   ): boolean => {
     setIssue(null);
+    // A provider with its own key store saves through the host.
+    if (!enabled) return false;
     if (environmentId === null && own.local) return false;
     // A failed read, or a host placed in an environment its reads do not
     // name: nothing is sent.

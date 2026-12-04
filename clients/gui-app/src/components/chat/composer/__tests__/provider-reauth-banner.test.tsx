@@ -281,21 +281,24 @@ vi.mock(
         ...args: Parameters<typeof actual.useHostOwnEnvironment>
       ) => {
         const own = actual.useHostOwnEnvironment(...args);
-        return environmentSaveFixture.enabled
-          ? {
-              environmentId:
-                environmentSaveFixture.placement === "environment"
-                  ? "env-test"
-                  : null,
-              resolved:
-                environmentSaveFixture.placement === "environment" ||
-                environmentSaveFixture.placement === "local" ||
-                environmentSaveFixture.placement === "unmatched",
-              local: environmentSaveFixture.placement === "local",
-              failed: environmentSaveFixture.placement === "failed",
-              retry: environmentSaveFixture.retry,
-            }
-          : { ...own, resolved: true, failed: false, local: true };
+        // A disabled call (a provider with its own key store) keeps the
+        // real hook's answer.
+        if (!args[2]) return own;
+        if (!environmentSaveFixture.enabled)
+          return { ...own, resolved: true, failed: false, local: true };
+        return {
+          environmentId:
+            environmentSaveFixture.placement === "environment"
+              ? "env-test"
+              : null,
+          resolved:
+            environmentSaveFixture.placement === "environment" ||
+            environmentSaveFixture.placement === "local" ||
+            environmentSaveFixture.placement === "unmatched",
+          local: environmentSaveFixture.placement === "local",
+          failed: environmentSaveFixture.placement === "failed",
+          retry: environmentSaveFixture.retry,
+        };
       },
     };
   },
