@@ -132,6 +132,45 @@ async function attachPng(
   }
 }
 
+async function checkBufferedImageBudget(draftId: string): Promise<void> {
+  const { hasLandingImageBytes, releaseSession, startImageWrite } =
+    await import("@/lib/composer/landing-image-store");
+  const { LANDING_IMAGE_BUDGET_BYTES, reserveLandingImageBudget } =
+    await import("@/lib/composer/landing-image-budget");
+  const {
+    holdPendingIngestImageHash,
+    mintPendingIngestHolderId,
+    releasePendingIngestImageHashes,
+  } = await import("@/lib/composer/pending-ingest-image-roots");
+  const reservation = reserveLandingImageBudget(draftId, [
+    { hash: null, bytes: PNG.byteLength },
+  ]);
+  if (reservation === null) throw new Error("expected the first PNG admission");
+  const holder = mintPendingIngestHolderId("composer-hash-ingest");
+  try {
+    const hash = await startImageWrite().put(PNG);
+    holdPendingIngestImageHash(holder, hash);
+    reservation.settleStored(0, hash);
+    const remaining = reserveLandingImageBudget(draftId, [
+      { hash: null, bytes: LANDING_IMAGE_BUDGET_BYTES - PNG.byteLength },
+    ]);
+    if (remaining === null)
+      throw new Error("expected the buffered PNG to count once");
+    try {
+      expect(
+        reserveLandingImageBudget(draftId, [{ hash: null, bytes: 1 }]),
+      ).toBeNull();
+    } finally {
+      remaining.release();
+    }
+    releaseSession(hash);
+    expect(hasLandingImageBytes(hash)).toBe(false);
+  } finally {
+    reservation.release();
+    releasePendingIngestImageHashes(holder);
+  }
+}
+
 it.each(["paste", "drop", "picker"] as const)(
   "keeps a PNG from %s on disk through a restart with the import index held",
   async (entry) => {
@@ -202,6 +241,7 @@ it.each(["paste", "drop", "picker"] as const)(
           expect(landingLiveImageRootHashes).toThrow(
             "The image roots could not be read",
           );
+          if (entry === "paste") await checkBufferedImageBudget(draftId);
           const hash = await attachPng(entry, draftId, setImages);
           expect(
             store.getState().drafts.find(({ id }) => id === draftId)?.content,
