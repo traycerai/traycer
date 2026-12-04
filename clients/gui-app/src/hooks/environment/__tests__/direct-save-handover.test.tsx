@@ -12,6 +12,9 @@ import {
 import { useTeamEnvironmentReviewApply } from "@/hooks/environment/use-team-environment-review";
 import { useEnvironmentUndoMutation } from "@/hooks/environment/use-environment-undo-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { OwnEnvironmentAuthProvider } from "./own-environment-auth-provider";
 import {
   createOwnEnvironmentAuthRuntime,
@@ -125,14 +128,21 @@ function holdAnswers() {
   };
 }
 
-/** The personal hooks learn their environment's id from the directory. */
+/**
+ * The personal hooks learn their environment's id from the directory read
+ * (`environment.list`); a press before it answers sends nothing.
+ */
 async function directoryRead(): Promise<void> {
+  const directoryKey = hostQueryKeys.method<
+    HostRpcRegistry,
+    "environment.list"
+  >(ENVIRONMENT_CLOUD_QUERY_SCOPE, "environment.list", {});
   await waitFor(() =>
     expect(
       client
         .getQueryCache()
-        .findAll()
-        .some((q) => q.state.data !== undefined),
+        .findAll({ queryKey: directoryKey })
+        .some((query) => query.state.status === "success"),
     ).toBe(true),
   );
 }
