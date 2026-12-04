@@ -231,7 +231,7 @@ describe("main owns retirement: cross-window projection", () => {
   );
 
   it(
-    "7a. undoing A fences its held inbound validation in a window with no bearer",
+    "7a. signing out A fences its held inbound validation in a window with no bearer",
     async () => {
       const signingKey = createSigningKey("r7-receiver-undo-a", "bearer");
       const token = signingKey.sign(
@@ -277,7 +277,9 @@ describe("main owns retirement: cross-window projection", () => {
           return Promise.resolve(shared.profileResponse("user-1"));
         },
       );
+      const disposeRemoval = shared.registerDesktopStateRemovalIpc(pair);
       const mainIpc = shared.registerMainAuthIpc(pair, false);
+      pair.file.gate.open = false;
       try {
         await expect(
           mainIpc.invoke(
@@ -304,9 +306,7 @@ describe("main owns retirement: cross-window projection", () => {
           ).toBeNull();
         });
 
-        await expect(
-          mainIpc.invoke(RunnerHostInvoke.authTokenStoreDeleteIfToken, token),
-        ).resolves.toBe("deleted");
+        await expect(pair.first.service.signOut()).resolves.toBe(true);
         await vi.waitFor(() => {
           expect(pair.session.get().status).toBe("signed-out");
         });
@@ -322,6 +322,7 @@ describe("main owns retirement: cross-window projection", () => {
         heldResponse.resolve(shared.profileResponse("user-1"));
         w2ProjectionSpy.mockRestore();
         mainIpc.dispose();
+        disposeRemoval();
       }
     },
     shared.TEST_TIMEOUT_MS,
