@@ -1357,6 +1357,78 @@ describe("config env direct environment storage", () => {
     expect(await configFileContents()).toBeNull();
   });
 
+  it.each(["desktop", "agent"] as const)(
+    "asks the Local host to save when placement is unreachable from %s",
+    async (session) => {
+      await signInAndEnroll();
+      if (session === "desktop") h.runByDesktop.mockReturnValue(true);
+      else {
+        vi.stubEnv("TRAYCER_AGENT_ID", "agent-fixture");
+        h.isAgentSession.mockReturnValue(true);
+      }
+      try {
+        failFetch();
+        runHost("host-test-1", {
+          "config.env.set": { key: "OFFLINE_KEY", value: "value" },
+        });
+        const result = await buildConfigEnvSetCommand({
+          key: "OFFLINE_KEY",
+          value: "value",
+        })(makeCtx());
+        expect(result.data).toMatchObject({
+          key: "OFFLINE_KEY",
+          value: "value",
+        });
+        expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledWith(
+          "config.env.set",
+          { key: "OFFLINE_KEY", value: "value", executableWriteGrant: null },
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(await configFileContents()).toBeNull();
+      } finally {
+        if (session === "agent") vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("reports an unreachable placement when Desktop's host refuses the save", async () => {
+    await signInAndEnroll();
+    h.runByDesktop.mockReturnValue(true);
+    failFetch();
+    runHost("host-test-1", {
+      "config.env.set": new HostRpcError({
+        code: "RPC_ERROR",
+        message: "Change this in the dashboard.",
+        requestId: "request-1",
+        method: "config.env.set",
+        fatalDetails: null,
+      }),
+    });
+    const error = await buildConfigEnvSetCommand({
+      key: "OFFLINE_KEY",
+      value: "value",
+    })(makeCtx()).catch((value: unknown) => value);
+    expect(error).toMatchObject({ code: CLI_ERROR_CODES.CLOUD_UNREACHABLE });
+    expect(h.callHostRpcAtResolvedEndpoint).toHaveBeenCalledOnce();
+    expect(await configFileContents()).toBeNull();
+  });
+
+  it("saves to the shared file without asking the host when Desktop has Local placement", async () => {
+    await signInAndEnroll();
+    h.runByDesktop.mockReturnValue(true);
+    hostPlacements = [{ hostId: "host-test-1", environmentId: null }];
+    runHost("host-test-1", {
+      "config.env.set": { key: "LOCAL_KEY", value: "host-value" },
+    });
+    await buildConfigEnvSetCommand({ key: "LOCAL_KEY", value: "file-value" })(
+      makeCtx(),
+    );
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(await getEnvOverride("LOCAL_KEY")).toBe("file-value");
+  });
+
   it("reports authn unreachable when placement fails and the host refuses the save", async () => {
     await signInAndEnroll();
     failFetch();

@@ -55,7 +55,10 @@ import {
   createCliEnvironmentCloud,
   type CliEnvironmentCloud,
 } from "./cli-environment-cloud";
-import { handSaveToRunningHost } from "./config-host-write";
+import {
+  askedWhilePlacementUnread,
+  handSaveToRunningHost,
+} from "./config-host-write";
 import {
   AUTHN_UNREACHABLE_MESSAGE,
   ownershipUnconfirmedCliError,
@@ -493,11 +496,11 @@ async function handOver(signIn: SignIn, environmentId: string): Promise<void> {
  * way: `viaHost`, then `toFile` when no host answered (`viaHost` is null).
  * `viaHost` gets the sign-in to ask the host under, or null for the stored
  * one (no sign-in is held). When authn could not be reached on the read of
- * this computer's placement, a running host takes the save: it saves it as
- * its own on a Local computer and refuses it in an environment, where the
- * unreachable error is what the command says. Once the computer is known to
- * be in an environment, or with no host running, the unreachable error
- * stands and the shared file is not written.
+ * this computer's placement, a running host takes the save, also from Desktop
+ * and an agent session: it saves it as its own on a Local computer and refuses
+ * it in an environment, where the unreachable error is what the command says.
+ * Once the computer is known to be in an environment, or with no host
+ * running, the unreachable error stands and the shared file is not written.
  */
 export async function saveConfig<T>(save: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
@@ -529,7 +532,7 @@ export async function saveConfig<T>(save: {
       if (!unreachableBeforeChange.has(error)) throw error;
       if (placement?.kind === "environment") throw error;
       const answered = await placedByHost(
-        () => save.viaHost(pinnedHostAuth(signIn)),
+        () => save.viaHost(askedWhilePlacementUnread(pinnedHostAuth(signIn))),
         error,
       );
       if (answered === null) throw error;
@@ -565,14 +568,14 @@ async function placedByHost<T>(
 
 /**
  * A read of what is in force. A running host answers first, under this
- * command's sign-in (`viaHost`, null when no host answers): its answer is what
- * it gives its children at spawn, wherever the computer is placed. With no
- * host answering, in an environment it is read at authn (`inEnvironment`), and
- * elsewhere it is the shared file: a host no longer copies its environment's
- * values into that file, so the file alone answers only where no host does. A
- * placement this command cannot read and authn unreachable stay the command's
- * error. With no sign-in held (also Desktop and an agent session) it is the
- * shared file (`fromFile`), as no host can be asked.
+ * command's sign-in (`viaHost`, null when no host answers, and from Desktop or
+ * an agent session): its answer is what it gives its children at spawn,
+ * wherever the computer is placed. With no host answering, in an environment
+ * it is read at authn (`inEnvironment`), and elsewhere it is the shared file:
+ * a host no longer copies its environment's values into that file, so the
+ * file alone answers only where no host does. A placement this command cannot
+ * read and authn unreachable stay the command's error. With no sign-in held it
+ * is the shared file (`fromFile`), as no host can be asked.
  */
 export async function readConfig<T>(read: {
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;

@@ -102,7 +102,7 @@ export interface MemorySaveIo {
   /**
    * Turns it on in `environmentId` with the person's own call to the
    * configuration: what that call did there, or `"unsent"` when there was no
-   * sign-in to send it on.
+   * sign-in to send it on or the act's host changed before it was sent.
    */
   readonly set: (
     environmentId: string,

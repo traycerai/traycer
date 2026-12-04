@@ -266,7 +266,7 @@ export function useOnboardingAgentMemories(input: {
         return reread.status === "success" ? reread.data : null;
       },
       lookUp: async () => (await statusRead.refetch()).data ?? null,
-      set: (environmentId) => turnOnInConfiguration(environmentId),
+      set: (environmentId) => turnOnInConfiguration(target, environmentId),
       writeProvider: (row) => writeProvider(target, row),
       evidence: () =>
         evidenceRef.current.get(target.hostId) ?? NO_SAVE_EVIDENCE,
@@ -281,9 +281,11 @@ export function useOnboardingAgentMemories(input: {
   /**
    * Traycer memories on in `environmentId`, at the revision of the row read
    * just before, on the person's own sign-in; the tour's computer is told to
-   * read it at once and every other learns it from the configuration.
+   * read it at once and every other learns it from the configuration. Unsent
+   * when the act's host changes during that read.
    */
   async function turnOnInConfiguration(
+    target: SaveTarget,
     environmentId: string,
   ): Promise<Exclude<TraycerWriteEvidence, { kind: "held" }> | "unsent"> {
     if (cloudSource === null) return "unsent";
@@ -293,6 +295,7 @@ export function useOnboardingAgentMemories(input: {
       const { items } = await send("environment.configuration.items", {
         environmentId,
       });
+      if (!sendsTo(target)) return "unsent";
       const row = items.find(
         (item) => item.kind === "agent_memory" && item.key === "memory",
       );

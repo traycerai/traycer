@@ -78,7 +78,11 @@ import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refus
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
-import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
+import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
+import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   configurationWriteIssue,
   type ConfigurationWriteIssue,
@@ -1095,17 +1099,26 @@ function PastedKeyCustody(props: {
   );
 }
 
+const SAVE_FAILED = "Couldn't save these settings.";
+
+/** The pasted token's put: the token itself is read at dispatch, never kept. */
+interface TokenPut {
+  readonly environmentId: string;
+  readonly key: string;
+  readonly revision: number | null;
+}
+
 /**
  * A pasted token on a tab host in an environment: the variable is the
  * environment's, saved there the way the Providers page saves it, and the
- * computer reads it at once. Until that environment is known, and on a Local
- * host, `save` sends nothing and the caller saves through the host, which
- * keeps it on a Local computer and refuses it in an environment.
+ * computer reads it at once. `save` answers false only on a computer known to
+ * be Local, where the caller saves through the host. Save waits while the
+ * host's placement is read, and sends nothing when that read fails.
  */
 function useEnvironmentTokenSave(enabled: boolean): {
   readonly busy: boolean;
   readonly issue: ConfigurationWriteIssue;
-  /** Whether it was sent to the environment; `afterWrite` runs once it is saved there. */
+  /** Whether this took the save; `afterWrite` runs once it is saved there. */
   readonly save: (
     key: string,
     value: string,
@@ -1126,7 +1139,30 @@ function useEnvironmentTokenSave(enabled: boolean): {
     enabled: environmentId !== null,
     poll: false,
   });
-  const { put } = useConfigurationItemMutations();
+  const submitted = useSubmittedSecretInput<string>(SAVE_FAILED);
+  const queryClient = useQueryClient();
+  const put = useSecretsOperationMutation<
+    EnvironmentConfigurationItemWriteResponse,
+    TokenPut
+  >({
+    mutationKey: environmentMutationKeys.configurationItemsPut(),
+    mutationFn: (request, send) =>
+      send("environment.configuration.items.put", {
+        environmentId: request.environmentId,
+        kind: "env_override",
+        key: request.key,
+        os: null,
+        value: { value: submitted.read() },
+        revision: request.revision,
+      }),
+    onSettled: (_result, _error, request) => {
+      submitted.clear();
+      invalidateConfigurationReads(queryClient, request.environmentId, [
+        "environment.configuration.items",
+      ]);
+    },
+    onError: (error) => toastFromHostError(error, SAVE_FAILED),
+  });
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
   const save = (
     key: string,
@@ -1134,6 +1170,11 @@ function useEnvironmentTokenSave(enabled: boolean): {
     afterWrite: () => void,
   ): boolean => {
     setIssue(null);
+    if (own.failed) {
+      own.retry();
+      setIssue({ kind: "refused", line: SAVE_FAILED });
+      return true;
+    }
     if (environmentId === null) return false;
     const row = items.data?.find(
       (item) =>
@@ -1141,15 +1182,9 @@ function useEnvironmentTokenSave(enabled: boolean): {
         item.key === key &&
         (item.os === null || item.os === "any"),
     );
+    submitted.set(value);
     put.mutate(
-      {
-        environmentId,
-        kind: "env_override",
-        key,
-        os: null,
-        value: { value },
-        revision: row?.revision ?? null,
-      },
+      { environmentId, key, revision: row?.revision ?? null },
       {
         onSuccess: (result) => {
           setIssue(configurationWriteIssue(result));
@@ -1160,7 +1195,10 @@ function useEnvironmentTokenSave(enabled: boolean): {
     return true;
   };
   return {
-    busy: put.isPending || (environmentId !== null && items.isLoading),
+    busy:
+      put.isPending ||
+      (enabled && !own.resolved && !own.failed) ||
+      (environmentId !== null && items.isLoading),
     issue,
     save,
   };

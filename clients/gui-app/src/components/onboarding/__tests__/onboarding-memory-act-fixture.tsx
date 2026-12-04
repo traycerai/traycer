@@ -124,6 +124,9 @@ interface World {
    * first read, which is what an act holding an old list sees.
    */
   applyNativeWrites: boolean;
+  /** Holds the cloud items read and signals when it starts. */
+  cloudReadGate: Deferred | null;
+  cloudReadStarted: Deferred | null;
   /** Holds a cloud write open until resolved. */
   setGate: Deferred | null;
   /** Holds `providers.setNativeMemory` open until resolved. */
@@ -167,6 +170,8 @@ function freshWorld(): World {
     nativeFailureKind: "refused",
     applyNativeWrites: false,
     chatSettingsGate: null,
+    cloudReadGate: null,
+    cloudReadStarted: null,
     setGate: null,
     nativeGate: null,
     sessionImport: true,
@@ -798,19 +803,23 @@ export function resetMemoryActFixture(): void {
     );
   });
   cloudFake = createFakeEnvironmentAuthn({
-    "environment.configuration.items": () => ({
-      items: [
-        {
-          kind: "agent_memory",
-          key: "memory",
-          os: null,
-          value: { enabled: world.memoriesOn },
-          revision: world.revision,
-          updatedAt: 1,
-          writtenBy: { source: "test", hostId: null, hostName: null },
-        },
-      ],
-    }),
+    "environment.configuration.items": async () => {
+      world.cloudReadStarted?.resolve();
+      if (world.cloudReadGate !== null) await world.cloudReadGate.promise;
+      return {
+        items: [
+          {
+            kind: "agent_memory",
+            key: "memory",
+            os: null,
+            value: { enabled: world.memoriesOn },
+            revision: world.revision,
+            updatedAt: 1,
+            writtenBy: { source: "test", hostId: null, hostName: null },
+          },
+        ],
+      };
+    },
     "environment.configuration.items.put": async () => {
       const answer =
         world.setAnswers[Math.min(setCalls, world.setAnswers.length - 1)];

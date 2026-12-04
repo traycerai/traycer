@@ -100,6 +100,40 @@ function methodsSentTo(hostId: string): string[] {
 }
 
 describe("the Memory act: the host is picked while a save is running", () => {
+  it.each([false, true])(
+    "does not put after the host changes during the cloud read (return to first: %s)",
+    async (returnToFirst) => {
+      world.cloudReadGate = deferred();
+      world.cloudReadStarted = deferred();
+      let latest: MemoryProbe | null = null;
+      const current = (): MemoryProbe => {
+        if (latest === null) throw new Error("the hook has not rendered yet");
+        return latest;
+      };
+      renderInHost(
+        <MemoryHookHost
+          onRender={(probe) => {
+            latest = probe;
+          }}
+        />,
+      );
+      await waitFor(() => expect(current().memory.rows).toHaveLength(2));
+      act(() => current().memory.choose());
+      await waitFor(() => expect(current().memory.chosen).toBe(true));
+      let saved: Promise<boolean> = Promise.resolve(true);
+      act(() => {
+        saved = current().memory.save();
+      });
+      await world.cloudReadStarted.promise;
+      act(() => current().pickHost(OTHER_HOST.hostId));
+      if (returnToFirst) act(() => current().pickHost(HOST_ID));
+      act(() => world.cloudReadGate?.resolve());
+      await expect(saved).resolves.toBe(false);
+      expect(cloudPuts()).toEqual([]);
+      expect(paramsOf("providers.setNativeMemory")).toEqual([]);
+    },
+  );
+
   it("sends no provider write to either host once the act shows another", async () => {
     world.otherHosts = [OTHER_HOST];
     world.setGate = deferred();
