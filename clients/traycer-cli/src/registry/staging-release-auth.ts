@@ -27,12 +27,17 @@ export async function registryFetch(
   init: RequestInit,
 ): Promise<Response> {
   if (config.environment !== "staging") return fetch(url, init);
-  // A managed machine, or one whose mode marker cannot be read, gets its grant
-  // from authn, never from a GitHub credential, and is never told to supply one.
-  const managed = currentCliAuthMode() !== "interactive";
-  if (policy === null) throw authenticationCliError(managed);
+  // A managed machine reads staging releases from the CDN alone, with a grant
+  // from authn, and never uses or asks for a GitHub credential. A mode marker
+  // that cannot be read confirms neither kind of machine, so it sends none.
+  const mode = currentCliAuthMode();
+  const managed = mode !== "interactive";
+  if (policy === null || mode === "unreadable")
+    throw authenticationCliError(managed);
+  const parsed = new URL(url);
+  if (managed && parsed.origin !== STAGING_CDN_ORIGIN)
+    throw authenticationCliError(true);
   try {
-    const parsed = new URL(url);
     if (parsed.origin === STAGING_CDN_ORIGIN) {
       const grants = managed
         ? managedHostStagingCdnGrants(config.authnBaseUrl, readManagedHostToken)

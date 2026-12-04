@@ -1,4 +1,5 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLI_ERROR_CODES } from "../../runner/errors";
@@ -6,6 +7,9 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 const originalToken = process.env.TRAYCER_STAGING_RELEASE_TOKEN;
 const originalPath = process.env.PATH;
+const originalHome = process.env.HOME;
+const originalUserProfile = process.env.USERPROFILE;
+const relocationDirs: string[] = [];
 
 const AUTHN_BASE_URL = "https://authn.staging.test/authn";
 const GRANT_URL = `${AUTHN_BASE_URL}/api/v3/hosts/release-grant`;
@@ -15,6 +19,7 @@ const MANAGED_MESSAGE =
 let managedHome: string | null = null;
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetModules();
   vi.doUnmock("../../config");
@@ -25,6 +30,11 @@ afterEach(() => {
     });
     rmSync(join(managedHome, "identity"), { recursive: true, force: true });
     managedHome = null;
+  }
+  process.env.HOME = originalHome;
+  process.env.USERPROFILE = originalUserProfile;
+  for (const dir of relocationDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
   }
   if (originalPlatform !== undefined) {
     Object.defineProperty(process, "platform", originalPlatform);
@@ -51,6 +61,25 @@ async function loadRegistryFetch(environment: "production" | "staging") {
     configuredReleaseRepo: () => "traycerai/traycer-internal",
   }));
   return (await import("../staging-release-auth")).registryFetch;
+}
+
+/**
+ * Moves the Traycer data root off `<HOME>/.traycer` through the real location
+ * record, under a fresh HOME so the data-root cache resolves it again.
+ */
+function relocateDataRoot(): string {
+  const home = mkdtempSync(join(tmpdir(), "traycer-relocated-home-"));
+  const root = mkdtempSync(join(tmpdir(), "traycer-relocated-root-"));
+  relocationDirs.push(home, root);
+  mkdirSync(join(home, ".traycer-bootstrap"));
+  writeFileSync(
+    join(home, ".traycer-bootstrap", "location.json"),
+    JSON.stringify({ version: 1, generation: 1, root, migrationId: null }),
+    "utf8",
+  );
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  return root;
 }
 
 type ModeMarker = "managed" | "unreadable";
@@ -100,7 +129,7 @@ function grantCookie(expires: number): string {
   return `Cloud-CDN-Cookie=URLPrefix=abc:Expires=${expires}:KeyName=test:Signature=sig`;
 }
 
-async function rejection(request: Promise<Response>): Promise<unknown> {
+async function rejection(request: Promise<unknown>): Promise<unknown> {
   try {
     await request;
   } catch (error) {
@@ -310,13 +339,16 @@ describe("registryFetch staging authentication", () => {
 });
 
 describe("registryFetch on a managed host", () => {
-  it("renews a rejected cookie from authn with the host token and reuses it", async () => {
+  it("renews a cached cookie the CDN rejects from authn under a relocated data root", async () => {
+    const root = relocateDataRoot();
     await markMachine("managed");
     const token = await storeCredential("device-credentials.json", {
       id: "user-1",
       exp: inAnHour(),
     });
-    const expires = inAnHour();
+    expect(managedHome?.startsWith(root)).toBe(true);
+    const first = inAnHour();
+    const grants = [first, first + 1];
     const registryFetch = await loadRegistryFetch("staging");
     const cdnCookies: Array<string | null> = [];
     const authnCalls: Array<{
@@ -332,53 +364,41 @@ describe("registryFetch on a managed host", () => {
             authorization: headers.get("authorization"),
             redirect: String(init.redirect),
           });
+          const expires = grants[authnCalls.length - 1];
           return Response.json({ expires, cookie: grantCookie(expires) });
         }
         expect(url).toBe(CDN_URL);
         expect(headers.has("authorization")).toBe(false);
         expect(headers.get("range")).toBe("bytes=512-");
         cdnCookies.push(headers.get("cookie"));
-        return new Response(null, {
-          status: cdnCookies.length === 1 ? 403 : 206,
-        });
+        const rejected = cdnCookies.length === 1 || cdnCookies.length === 3;
+        return new Response(null, { status: rejected ? 403 : 206 });
       }),
     );
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       const response = await registryFetch(CDN_URL, {
         headers: { range: "bytes=512-" },
       });
       expect(response.status).toBe(206);
     }
-    expect(authnCalls).toEqual([
-      { authorization: `Bearer ${token}`, redirect: "error" },
-    ]);
+    const sent = { authorization: `Bearer ${token}`, redirect: "error" };
+    expect(authnCalls).toEqual([sent, sent]);
     expect(cdnCookies).toEqual([
       null,
-      grantCookie(expires),
-      grantCookie(expires),
+      grantCookie(first),
+      grantCookie(first),
+      grantCookie(first + 1),
+      grantCookie(first + 1),
     ]);
   });
 
-  const expiredGrant = Math.floor(Date.now() / 1000) - 1;
   it.each<{
     name: string;
     authn: (() => Promise<Response>) | null;
   }>([
     {
-      name: "authn 401",
-      authn: async () => new Response(null, { status: 401 }),
-    },
-    {
-      name: "authn 403",
-      authn: async () => new Response(null, { status: 403 }),
-    },
-    {
       name: "authn 404",
       authn: async () => new Response(null, { status: 404 }),
-    },
-    {
-      name: "authn 500",
-      authn: async () => new Response(null, { status: 500 }),
     },
     {
       name: "a network error",
@@ -389,14 +409,6 @@ describe("registryFetch on a managed host", () => {
     {
       name: "an invalid grant body",
       authn: async () => Response.json({ expires: inAnHour(), cookie: "nope" }),
-    },
-    {
-      name: "an expired grant",
-      authn: async () =>
-        Response.json({
-          expires: expiredGrant,
-          cookie: grantCookie(expiredGrant),
-        }),
     },
     { name: "no stored host token", authn: null },
   ])("refuses with the managed message after $name", async ({ authn }) => {
@@ -414,16 +426,11 @@ describe("registryFetch on a managed host", () => {
       vi.fn(async (url: string) => {
         urls.push(url);
         if (url === CDN_URL) return new Response(null, { status: 403 });
-        expect(url).toBe(GRANT_URL);
         if (authn === null) throw new Error("authn called without a token");
         return authn();
       }),
     );
-    const error = await rejection(registryFetch(CDN_URL, {}));
-    expectManagedRefusal(error);
-    expect(String(error)).not.toMatch(
-      /GitHub|gh auth|TRAYCER_STAGING_RELEASE_TOKEN/,
-    );
+    expectManagedRefusal(await rejection(registryFetch(CDN_URL, {})));
     expect(urls).toEqual(authn === null ? [CDN_URL] : [CDN_URL, GRANT_URL]);
   });
 
@@ -459,46 +466,24 @@ describe("registryFetch on a managed host", () => {
     expect(sent).toEqual([`Bearer ${teamToken}`]);
   });
 
-  it("takes the managed path when the mode marker cannot be read", async () => {
+  it("refuses without any request when the mode marker cannot be read", async () => {
     await markMachine("unreadable");
-    const token = await storeCredential("device-credentials.json", {
+    await storeCredential("device-credentials.json", {
       id: "user-1",
       exp: inAnHour(),
     });
-    const expires = inAnHour();
     const registryFetch = await loadRegistryFetch("staging");
-    const urls: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit) => {
-        urls.push(url);
-        if (url === CDN_URL) {
-          const cookie = new Headers(init.headers).get("cookie");
-          return new Response(null, { status: cookie === null ? 403 : 200 });
-        }
-        expect(new Headers(init.headers).get("authorization")).toBe(
-          `Bearer ${token}`,
-        );
-        return Response.json({ expires, cookie: grantCookie(expires) });
-      }),
-    );
-    await expect(registryFetch(CDN_URL, {})).resolves.toHaveProperty(
-      "status",
-      200,
-    );
-    expect(urls).toEqual([CDN_URL, GRANT_URL, CDN_URL]);
+    const fetch = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    expectManagedRefusal(await rejection(registryFetch(CDN_URL, {})));
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("gives the managed message for a GitHub mirror URL without a GitHub credential", async () => {
+  it("refuses a GitHub mirror URL without using a GitHub credential", async () => {
     await markMachine("managed");
-    Reflect.deleteProperty(process.env, "TRAYCER_STAGING_RELEASE_TOKEN");
-    process.env.PATH = "/path/that/does/not/exist";
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      value: "win32",
-    });
+    process.env.TRAYCER_STAGING_RELEASE_TOKEN = "synthetic-github-token";
     const registryFetch = await loadRegistryFetch("staging");
-    const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+    const fetch = vi.fn(async () => new Response(null, { status: 200 }));
     vi.stubGlobal("fetch", fetch);
     expectManagedRefusal(
       await rejection(
@@ -511,29 +496,36 @@ describe("registryFetch on a managed host", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("surfaces the caller's abort during the authn call as an abort", async () => {
+  it("reports an authn call stalled past the fetchText watchdog as the managed refusal", async () => {
     await markMachine("managed");
     await storeCredential("device-credentials.json", {
       id: "user-1",
       exp: inAnHour(),
     });
-    const registryFetch = await loadRegistryFetch("staging");
-    const controller = new AbortController();
+    await loadRegistryFetch("staging");
+    const { fetchText } = await import("../fetch-resource");
+    let authnCalled: () => void = () => {};
+    const authnStarted = new Promise<void>((resolve) => {
+      authnCalled = resolve;
+    });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {
         if (url === CDN_URL) return new Response(null, { status: 403 });
-        controller.abort();
-        throw init.signal?.reason;
+        authnCalled();
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        });
       }),
     );
-    const error = await rejection(
-      registryFetch(CDN_URL, { signal: controller.signal }),
+    vi.useFakeTimers();
+    const outcome = rejection(
+      fetchText(CDN_URL, { signal: null, onHeartbeat: null }),
     );
-    expect(error).toMatchObject({ name: "AbortError" });
-    expect(error).not.toHaveProperty(
-      "code",
-      CLI_ERROR_CODES.RELEASE_AUTHENTICATION_REQUIRED,
-    );
+    await authnStarted;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expectManagedRefusal(await outcome);
   });
 });

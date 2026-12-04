@@ -26,9 +26,9 @@ const signedGrant = z.object({
     ),
 });
 
-export type StagingCdnGrant = z.infer<typeof signedGrant>;
+type StagingCdnGrant = z.infer<typeof signedGrant>;
 /** Reads one fresh grant. The caching and the 403 retry around it are shared. */
-export type StagingCdnGrantSource = (
+type StagingCdnGrantSource = (
   signal: AbortSignal | null,
 ) => Promise<StagingCdnGrant>;
 
@@ -101,8 +101,10 @@ const MANAGED_GRANT_REFUSED =
 /**
  * A managed host has no GitHub credential. Authn, which knows the host, signs
  * it a grant against the host's own token. The token goes to `authnBaseUrl`
- * and nowhere else. Every way of not getting a grant, other than the caller's
- * own abort, is an `AuthenticationRequiredError`.
+ * and nowhere else. Every way of not getting a grant, an aborted signal
+ * included, is an `AuthenticationRequiredError`: a stalled authn call ended by
+ * a registry watchdog is a failure to get a grant, and a caller that cancelled
+ * tells that apart by its own signal.
  */
 export function managedHostStagingCdnGrants(
   authnBaseUrl: string,
@@ -110,35 +112,37 @@ export function managedHostStagingCdnGrants(
 ): StagingCdnGrantSource {
   return async (signal) => {
     const token = await readHostToken();
-    if (token === null)
-      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
-    const route = new URL(
-      "api/v3/hosts/release-grant",
-      authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
-    );
-    let response: Response;
-    try {
-      response = await fetch(route.href, {
-        headers: {
-          accept: "application/json",
-          authorization: `Bearer ${token}`,
-        },
-        redirect: "error",
-        signal,
-      });
-    } catch {
-      signal?.throwIfAborted();
-      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
-    }
-    if (!response.ok) {
-      await cancelResponseBody(response);
-      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
-    }
-    const grant = await parseGrant(response, signal);
+    const grant =
+      token === null
+        ? null
+        : await requestManagedGrant(authnBaseUrl, token, signal).catch(
+            () => null,
+          );
     if (grant === null)
       throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
     return grant;
   };
+}
+
+async function requestManagedGrant(
+  authnBaseUrl: string,
+  token: string,
+  signal: AbortSignal | null,
+): Promise<StagingCdnGrant | null> {
+  const route = new URL(
+    "api/v3/hosts/release-grant",
+    authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
+  );
+  const response = await fetch(route.href, {
+    headers: { accept: "application/json", authorization: `Bearer ${token}` },
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) {
+    await cancelResponseBody(response);
+    return null;
+  }
+  return parseGrant(response, signal);
 }
 
 /** `null` for a body that is not a current, self-consistent grant. */
