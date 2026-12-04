@@ -107,7 +107,6 @@ import {
   DESKTOP_LOCK_POLL_INTERVAL_MS,
   DESKTOP_LOCK_WAIT_MS,
   HostController,
-  type HostControllerSupervisorRun,
 } from "../../host/host-controller";
 import { __resetHostRemovalStateForTest } from "../../host/host-removal-state";
 import { setAppliedLocalHostCapability } from "../../host/local-host-capability";
@@ -116,6 +115,7 @@ import {
   createDesktopLocalHostEnsurePort,
   DesktopHostFleetSource,
 } from "../desktop-selection-ports";
+import { NO_SUPERVISOR_RUN } from "../../host/__tests__/fixtures/no-supervisor-run";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -348,15 +348,6 @@ describe("createDesktopLocalHostEnsurePort in none mode", () => {
 });
 
 describe("createDesktopLocalHostEnsurePort against a quiesced real controller", () => {
-  const NO_SUPERVISOR_RUN: HostControllerSupervisorRun = {
-    readSupervisorRun: async () => ({
-      state: "not-running",
-      supervisorPid: null,
-      admittedAs: null,
-      cliVersion: null,
-    }),
-  };
-
   function newRealController(): HostController {
     return new HostController({
       environment: "production",

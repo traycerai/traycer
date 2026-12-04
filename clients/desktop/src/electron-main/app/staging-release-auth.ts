@@ -3,6 +3,7 @@ import {
   currentStagingCdnCookie,
   discardStagingCdnGrant,
   fetchStagingCdn,
+  gitHubStagingCdnGrants,
   stagingCdnCookie,
   STAGING_CDN_ORIGIN,
 } from "@traycer-clients/shared/github-release-auth/staging-cdn";
@@ -66,8 +67,7 @@ function configureStagingCdnSession(): void {
       if (key.toLowerCase() === "authorization") delete headers[key];
     }
     void stagingCdnCookie(
-      resolver,
-      authPolicy,
+      gitHubStagingCdnGrants(resolver, authPolicy),
       AbortSignal.timeout(20_000),
     ).then(
       (cookie) => callback({ requestHeaders: { ...headers, Cookie: cookie } }),
@@ -92,7 +92,11 @@ export async function fetchDesktopReleaseObject(
   ) {
     return fetch(url, init);
   }
-  const response = await fetchStagingCdn(target, init, resolver, policy);
+  const response = await fetchStagingCdn(
+    target,
+    init,
+    gitHubStagingCdnGrants(resolver, policy),
+  );
   if (response.ok && currentStagingCdnCookie() !== null)
     configureStagingCdnSession();
   return response;

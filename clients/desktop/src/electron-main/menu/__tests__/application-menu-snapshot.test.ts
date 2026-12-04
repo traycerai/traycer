@@ -42,6 +42,7 @@ vi.mock("electron", () => ({
 import {
   executeApplicationMenuItem,
   readApplicationMenuSnapshot,
+  resolveMouseMenuReload,
 } from "../application-menu-snapshot";
 
 function menuItem(
@@ -117,6 +118,24 @@ function buildApplicationMenu(click: (...args: readonly unknown[]) => void): {
     items: fileItems,
     getMenuItemById: () => null,
   };
+  const viewItems = [
+    menuItem("Reload", "normal", {
+      enabled: true,
+      visible: true,
+      checked: false,
+      click,
+    }),
+    menuItem("Force Reload", "normal", {
+      enabled: true,
+      visible: true,
+      checked: false,
+      click,
+    }),
+  ];
+  const viewSubmenu: FakeMenu = {
+    items: viewItems,
+    getMenuItemById: () => null,
+  };
   const topLevel = new Map<string, FakeMenuItem>();
   const topLabels = [
     ["file", "File"],
@@ -132,7 +151,12 @@ function buildApplicationMenu(click: (...args: readonly unknown[]) => void): {
         enabled: true,
         visible: true,
         checked: false,
-        submenu: id === "file" ? populatedFileSubmenu : fileSubmenu,
+        submenu:
+          id === "file"
+            ? populatedFileSubmenu
+            : id === "view"
+              ? viewSubmenu
+              : fileSubmenu,
       }),
     );
   }
@@ -181,6 +205,34 @@ describe("application menu snapshots", () => {
       enabled: true,
     });
     expect(file?.items.some((item) => item.label === "Hidden")).toBe(false);
+  });
+
+  it("resolves only the current sender's first two View items as reload actions", () => {
+    const application = buildApplicationMenu(() => undefined);
+    electronState.applicationMenu = application.menu;
+    const snapshot = readApplicationMenuSnapshot(sender);
+
+    expect(
+      resolveMouseMenuReload(sender, snapshot.revision, "view/0"),
+    ).toMatchObject({
+      window: electronState.browserWindow,
+      ignoreCache: false,
+    });
+    expect(
+      resolveMouseMenuReload(sender, snapshot.revision, "view/1"),
+    ).toMatchObject({
+      window: electronState.browserWindow,
+      ignoreCache: true,
+    });
+    expect(() =>
+      resolveMouseMenuReload(sender, snapshot.revision + 1, "view/0"),
+    ).toThrow("The application menu changed. Open it again to continue.");
+    expect(() =>
+      resolveMouseMenuReload(sender, snapshot.revision, "file/0"),
+    ).toThrow("This application menu action is unavailable.");
+    expect(() =>
+      resolveMouseMenuReload({} as WebContents, snapshot.revision, "view/0"),
+    ).toThrow("This application menu action is unavailable.");
   });
 
   it("projects and executes a normal entry whose submenu is null", () => {

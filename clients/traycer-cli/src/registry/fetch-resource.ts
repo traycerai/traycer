@@ -186,7 +186,8 @@ export async function fetchTextFromOrigins<T>(
             if (shutdownCode !== null)
               throw httpClientShutdownError(url, shutdownCode);
             lastError = err;
-            if (signal.aborted) throw networkError(url, err);
+            // A cancellation is reported as one, whatever the attempt made of it.
+            if (signal.aborted) throw networkError(url, signal.reason);
             if (
               isCliError(err) ||
               (err instanceof HttpStatusError && !err.retryable)
@@ -418,7 +419,7 @@ async function downloadWithRetries(
       }
       // Preserve partial bytes on transport and authentication failures.
       if (opts.signal?.aborted === true)
-        throw networkError(attemptOpts.url, err);
+        throw networkError(attemptOpts.url, opts.signal.reason);
       if (
         isCliError(err) ||
         (err instanceof HttpStatusError && !err.retryable)

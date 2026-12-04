@@ -6,6 +6,7 @@ import {
   UNAIMED_CLICK,
   aimedAt,
   armRequests,
+  armViaGesture,
   fireDragMove,
   firePointerDown,
   firePointerPress,
@@ -1038,6 +1039,96 @@ describe("a press in the letterbox beside a painted frame", () => {
     expect(aimedAt(mounted.sent)).toEqual([
       ["down", 7, null],
       ["up", 7, null],
+    ]);
+  });
+});
+
+describe("chorded mouse buttons", () => {
+  const mouse = {
+    ...POINT,
+    pointerId: 1,
+    pointerType: "mouse",
+    isPrimary: true,
+  };
+
+  it.each([
+    ["already granted", true],
+    ["granted after the gesture", false],
+  ] as const)(
+    "releases the first button while the second stays down, %s",
+    (_phase, armed) => {
+      const mounted = unarmedTile();
+      if (armed) armViaGesture(mounted, 1);
+      const { controller, overlay, sent } = mounted;
+
+      fireEvent.pointerDown(overlay, { ...mouse, button: 0, buttons: 1 });
+      fireEvent.pointerMove(overlay, { ...mouse, button: 2, buttons: 3 });
+      const firstRelease = { ...mouse, clientX: 250 };
+      fireEvent.pointerMove(overlay, {
+        ...firstRelease,
+        button: -1,
+        buttons: 3,
+      });
+      fireEvent.pointerMove(overlay, {
+        ...firstRelease,
+        button: 0,
+        buttons: 2,
+      });
+      if (armed) {
+        expect(pointerFrames(sent).at(-1)).toMatchObject({
+          type: "up",
+          button: "left",
+          buttons: 2,
+        });
+      }
+      const lastRelease = { ...mouse, clientX: 260 };
+      fireEvent.pointerMove(overlay, {
+        ...lastRelease,
+        button: -1,
+        buttons: 2,
+      });
+      fireEvent.pointerUp(overlay, { ...lastRelease, button: 2, buttons: 0 });
+      if (!armed) controller.noteArmed(1);
+
+      expect(
+        pointerFrames(sent).map(({ type, button, buttons }) => [
+          type,
+          button,
+          buttons,
+        ]),
+      ).toEqual([
+        ["down", "left", 1],
+        ["down", "right", 3],
+        ["move", "none", 3],
+        ["up", "left", 2],
+        ["move", "none", 2],
+        ["up", "right", 0],
+      ]);
+    },
+  );
+
+  it("keeps the drag and composition when a companion button is pressed before the grant", () => {
+    const { controller, imeInput, overlay, sent } = unarmedTile();
+    fireEvent.pointerDown(overlay, { ...mouse, button: 0, buttons: 1 });
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "文";
+
+    fireEvent.pointerMove(overlay, { ...mouse, button: 1, buttons: 5 });
+    fireEvent.compositionEnd(imeInput, { data: "文" });
+    fireEvent.pointerMove(overlay, { ...mouse, button: 0, buttons: 4 });
+    fireEvent.pointerUp(overlay, { ...mouse, button: 1, buttons: 0 });
+    controller.noteArmed(1);
+
+    expect(
+      sent.filter(
+        (frame) => frame.kind === "pointer" || frame.kind === "insertText",
+      ),
+    ).toMatchObject([
+      { kind: "pointer", type: "down", button: "left", buttons: 1 },
+      { kind: "pointer", type: "down", button: "middle", buttons: 5 },
+      { kind: "insertText", text: "文" },
+      { kind: "pointer", type: "up", button: "left", buttons: 4 },
+      { kind: "pointer", type: "up", button: "middle", buttons: 0 },
     ]);
   });
 });

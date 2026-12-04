@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -706,6 +707,165 @@ describe("HostLifecyclePolicyStore.readSupervisorRun", () => {
       admittedAs: null,
       cliVersion: null,
     });
+  });
+});
+
+describe("HostLifecyclePolicyStore proving reads and terminal hold", () => {
+  it("reports a held supervisor record in motion and keeps the live pid held", async () => {
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    await writeFile(
+      recordClaimPath(store.supervisorPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "record",
+      "utf8",
+    );
+
+    expect(await store.readSupervisorRunProvingAbsence()).toBe("in-motion");
+    expect(await store.terminalRunHolds(process.pid)).toBe(true);
+  });
+
+  it("keeps a running terminal run whose record a dead claimer left aside in motion until that run ends", async () => {
+    const start = async (): Promise<{
+      readonly pid: number;
+      readonly stop: () => Promise<void>;
+    }> => {
+      const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+      const exited = new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+      });
+      await new Promise<void>((resolve, reject) => {
+        child.once("error", reject);
+        child.once("spawn", resolve);
+      });
+      if (child.pid === undefined)
+        throw new Error("test fixture: child had no pid");
+      return {
+        pid: child.pid,
+        stop: async () => {
+          child.kill("SIGTERM");
+          await exited;
+        },
+      };
+    };
+    const claimer = await start();
+    await claimer.stop();
+    const supervisor = await start();
+    try {
+      const store = makeStore(OWN_IDENTITY);
+      await mkdir(hostHome, { recursive: true });
+      await writeFile(
+        recordClaimPath(store.supervisorPath, "release", {
+          pid: claimer.pid,
+          fingerprint: null,
+        }),
+        JSON.stringify({
+          v: 1,
+          pid: supervisor.pid,
+          cliVersion: "1.0.0",
+          capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+          startedAt: "2026-09-24T09:00:00.000Z",
+          startIdentity: null,
+          admittedAs: "foreground",
+        }),
+        "utf8",
+      );
+
+      expect(await store.readSupervisorRunProvingAbsence()).toBe("in-motion");
+      await supervisor.stop();
+      expect(await store.readSupervisorRunProvingAbsence()).toMatchObject({
+        state: "not-running",
+        supervisorPid: null,
+      });
+    } finally {
+      await supervisor.stop();
+    }
+  });
+
+  it("treats a lasting symlink as no run while retaining the hold for a live pid", async () => {
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    await symlink("missing-target", store.supervisorPath);
+
+    expect(await store.readSupervisorRunProvingAbsence()).toMatchObject({
+      state: "not-running",
+      supervisorPid: null,
+    });
+    expect(await store.terminalRunHolds(process.pid)).toBe(true);
+  });
+
+  it("ends a terminal hold on a proven absence", async () => {
+    const store = makeStore(OWN_IDENTITY);
+
+    expect(await store.readSupervisorRunProvingAbsence()).toMatchObject({
+      state: "not-running",
+      supervisorPid: null,
+    });
+    expect(await store.terminalRunHolds(process.pid)).toBe(false);
+  });
+
+  it("ends a hold when the unreadable record's held pid has exited", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    if (child.pid === undefined)
+      throw new Error("test fixture: child had no pid");
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+    });
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    await symlink("missing-target", store.supervisorPath);
+
+    child.kill("SIGTERM");
+    await exited;
+
+    expect(await store.terminalRunHolds(child.pid)).toBe(false);
+  });
+
+  it("ends a hold when a different identified supervisor is recorded", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    if (child.pid === undefined)
+      throw new Error("test fixture: child had no pid");
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    await writeFile(
+      store.supervisorPath,
+      JSON.stringify({
+        v: 1,
+        pid: process.pid,
+        cliVersion: "1.0.0",
+        capabilities: [SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1],
+        startedAt: "2026-09-24T09:00:00.000Z",
+        startIdentity: OWN_IDENTITY,
+        admittedAs: "service",
+      }),
+      "utf8",
+    );
+    __setAsyncProcessLivenessReaderForTest(() => Promise.resolve("alive"));
+    __setAsyncProcessStartIdentityReaderForTest(() =>
+      Promise.resolve(OWN_IDENTITY),
+    );
+
+    try {
+      expect(await store.terminalRunHolds(child.pid)).toBe(false);
+    } finally {
+      const exited = new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+      });
+      child.kill("SIGTERM");
+      await exited;
+      __setAsyncProcessLivenessReaderForTest(null);
+      __setAsyncProcessStartIdentityReaderForTest(null);
+    }
   });
 });
 
