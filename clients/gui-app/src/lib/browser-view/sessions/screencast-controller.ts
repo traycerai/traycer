@@ -138,7 +138,7 @@ export interface ScreencastOverlayHandlers {
 
 export interface ScreencastImeHandlers {
   readonly onFocus: (event: ReactFocusEvent<HTMLInputElement>) => void;
-  readonly onBlur: () => void;
+  readonly onBlur: (event: ReactFocusEvent<HTMLInputElement>) => void;
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onKeyUp: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onPaste: (event: ReactClipboardEvent<HTMLInputElement>) => void;
@@ -693,6 +693,7 @@ export function createScreencastController(options: {
   let openComposition: LocalComposition | null = null;
   /** The old proxy can still deliver terminal events during its focus handoff. */
   let spentMirroredInput: HTMLInputElement | null = null;
+  let mirroredImeHandoffFrom: HTMLInputElement | null = null;
   let compositionCapability: CompositionCapability | null = null;
   let nextCompositionId = 0;
   /** Which hidden input typing goes to: the one of the two that last took focus. */
@@ -1043,6 +1044,8 @@ export function createScreencastController(options: {
 
   const resetLocalArmRefs = (): number | null => {
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
+    const composition = openComposition;
+    const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
     desiredArmEpoch = null;
     activeArmEpoch = null;
     lastMuxInputSeq = null;
@@ -1055,8 +1058,9 @@ export function createScreencastController(options: {
       activeDialog = null;
       listeners.onDialogSettled();
     }
-    composing = false;
+    if (!endsMirroredWord) composing = false;
     resetTransientInput();
+    if (endsMirroredWord) resetMirroredComposition(composition);
     return armEpoch;
   };
 
@@ -1100,6 +1104,8 @@ export function createScreencastController(options: {
    * epoch matches it any more).
    */
   const armForGesture = (): void => {
+    // The proxy move can run even after its arm was revoked.
+    if (mirroredImeHandoffFrom !== null) return;
     if (activeArmEpoch !== null) {
       engageControl();
       return;
@@ -1455,8 +1461,15 @@ export function createScreencastController(options: {
     composing = false;
     openComposition = null;
     listeners.onComposingChange(false);
-    if (openComposition === null && document.activeElement === input)
-      focusOtherImeInput(input);
+    if (openComposition === null && document.activeElement === input) {
+      const previousHandoff = mirroredImeHandoffFrom;
+      mirroredImeHandoffFrom = input;
+      try {
+        focusOtherImeInput(input);
+      } finally {
+        mirroredImeHandoffFrom = previousHandoff;
+      }
+    }
     if (spentMirroredInput === input) input.value = "";
   };
 
@@ -1541,15 +1554,7 @@ export function createScreencastController(options: {
       heldFrames >= MAX_HELD_COMPOSITION_FRAMES ||
       heldText > PENDING_TEXT_LIMIT
     ) {
-      // No frame from this generation has left this pending arm. Discard it
-      // whole so a later grant cannot replay only the prefix or its terminal.
-      pendingInput = pendingInput.filter(
-        (entry) =>
-          entry.kind !== "composition" ||
-          entry.armEpoch !== mirror.armEpoch ||
-          entry.frame.compositionId !== mirror.compositionId,
-      );
-      mirror.phase = "retired";
+      discardOverLimitComposition(mirror);
       return false;
     }
     pendingInput.push({
@@ -1558,6 +1563,20 @@ export function createScreencastController(options: {
       frame,
     });
     return true;
+  };
+
+  const discardOverLimitComposition = (mirror: MirroredComposition): void => {
+    // No frame from this generation has left this pending arm. Discard it
+    // whole so a later grant cannot replay only the prefix or its terminal.
+    pendingInput = pendingInput.filter(
+      (entry) =>
+        entry.kind !== "composition" ||
+        entry.armEpoch !== mirror.armEpoch ||
+        entry.frame.compositionId !== mirror.compositionId,
+    );
+    mirror.phase = "retired";
+    const composition = openComposition;
+    if (composition?.mirror === mirror) resetMirroredComposition(composition);
   };
 
   const updateMirroredComposition = (composition: LocalComposition): void => {
@@ -2934,8 +2953,14 @@ export function createScreencastController(options: {
         if (isWindowFocusRestore(event.target)) return;
         armForGesture();
       },
-      onBlur: () => {
+      onBlur: (event) => {
         setPendingKey(null);
+        // A pending arm keeps its held input during the paired move.
+        if (
+          activeArmEpoch === null &&
+          event.currentTarget === mirroredImeHandoffFrom
+        )
+          return;
         // The document can still identify physical keys by code after focus
         // leaves. An empty code cannot identify a glyph changed by Shift
         // outside the IME, so release it from the frame we actually sent.

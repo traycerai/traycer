@@ -525,24 +525,34 @@ describe("marked text on an authorized route", () => {
     ["text budget", ["a".repeat(2048), "b".repeat(2049)]],
     ["frame budget", Array.from({ length: 129 }, (_, index) => String(index))],
   ])(
-    "discards an over-limit held generation in full under the %s",
+    "discards and resets only the over-limit held word under the %s",
     (_budget, values) => {
-      const { controller, imeInput, sent } = mountController(undefined);
-      fireEvent.focus(imeInput);
+      const { controller, imeInput, imeSpareInput, sent } =
+        mountController(undefined);
+      imeInput.focus();
       advertiseCompositionTarget(controller);
+      fireEvent.keyDown(imeInput, { key: "Enter", code: "Enter" });
       compose(imeInput, "keep");
       fireEvent.compositionEnd(imeInput, { data: "keep" });
       fireEvent.compositionStart(imeInput);
       for (const value of values) composeTo(imeInput, value);
-      fireEvent.compositionEnd(imeInput, { data: "discard" });
+
+      expect(document.activeElement).toBe(imeSpareInput);
+      compose(imeSpareInput, "next");
       controller.noteArmed(1);
-      compose(imeInput, "next");
-      fireEvent.compositionEnd(imeInput, { data: "next" });
-      expect(mirroredInput(sent)).toEqual([
+      fireEvent.compositionEnd(imeSpareInput, { data: "next" });
+      fireEvent.keyUp(imeSpareInput, { key: "Enter", code: "Enter" });
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "keyboard" ? [frame.type] : mirroredInput([frame]),
+        ),
+      ).toEqual([
+        "rawKeyDown",
         "update keep",
         "commit keep",
         "update next",
         "commit next",
+        "keyUp",
       ]);
     },
   );
