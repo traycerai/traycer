@@ -405,6 +405,24 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
   });
 
+  it("asks for no part of a held head once the chat is set aside", async () => {
+    const pending = await startDeferredPoolCopyRead("held-head-set-aside");
+    const fixture = fixtureState.cloudResolverFixture;
+    if (fixture === null)
+      throw new Error("expected the published chat fixture");
+
+    act(() => markCanvasChatSetAside());
+    expect(
+      await screen.findByText(
+        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+      ),
+    ).not.toBeNull();
+    pending.deferred.resolve(servingBehaviour(fixture).resolve());
+    await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
+
+    expect(cloudPartRequests).toEqual([]);
+  });
+
   it("starts no owner read beside the copy of a chat set aside when its owner returns", async () => {
     await renegotiateCurrentPoolSession(chatSubscribeV17.schemaVersion);
     installRealPoolTransportForFirstStream();
