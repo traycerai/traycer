@@ -41,6 +41,7 @@ import {
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
 import { migratePreferenceState } from "@/lib/persist/preference-migrations";
+import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import {
   accountPreferenceOperationRoute,
   isAccountPreferenceOperation,
@@ -5384,7 +5385,7 @@ export class DesktopStateService {
           draftEditId: slot.editId,
         });
       this.applyOrdinary(unit, {
-        version: 0,
+        version: CURRENT_PERSIST_VERSION,
         ...value,
         state: {
           ...state,
