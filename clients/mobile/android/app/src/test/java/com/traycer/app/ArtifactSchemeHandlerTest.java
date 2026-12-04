@@ -51,8 +51,8 @@ public class ArtifactSchemeHandlerTest {
 
     /** The handler's span size, which is private to it. */
     private static final int SPAN_BYTES = 4 * 1024 * 1024;
-    /** Too big to be buffered whole ahead of its reader. */
-    private static final int UNREAD_FILE_BYTES = 256 * 1024;
+    /** Larger than one span, so each reader also asks the page for a later span while the others wait. */
+    private static final int JAM_FILE_BYTES = SPAN_BYTES + 1;
     /** More files than readers, and more than a small fixed pool could feed. */
     private static final int FILES_IN_FLIGHT = 8;
     /** Fewer readers than files, which is how the WebView drains bodies. */
@@ -84,7 +84,7 @@ public class ArtifactSchemeHandlerTest {
         byte[][] files = new byte[FILES_IN_FLIGHT][];
         InputStream[] bodies = new InputStream[FILES_IN_FLIGHT];
         for (int i = 0; i < FILES_IN_FLIGHT; i++) {
-            files[i] = fileBytes(UNREAD_FILE_BYTES, i + 1);
+            files[i] = fileBytes(JAM_FILE_BYTES, i + 1);
             bodies[i] = open("f" + i + ".bin", files[i]);
         }
         // Submit last-first onto two threads, so they start on the files
