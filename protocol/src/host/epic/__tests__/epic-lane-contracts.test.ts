@@ -40,7 +40,7 @@ import {
 } from "@traycer/protocol/host/epic/subscribe";
 import {
   ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR,
-  ARTIFACT_SUBSCRIBE_PUBLISHED_POSITION_MINOR,
+  ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
   artifactSubscribeClientFrameSchemaV10,
   artifactSubscribeOpenRequestSchemaV10,
   artifactSubscribeSeedOfferSchema,
@@ -91,11 +91,11 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `epic.status.subscribe` grew `@1.1` and `@1.2` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
-    // `@1.5` for the optional chain position.
+    // `@1.5` for the optional chain position and `@1.6` for a client position request.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 7],
       ["epic.status.subscribe", 2],
-      ["artifact.subscribe", 5],
+      ["artifact.subscribe", 6],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
       expect(majorLine.latestMinor).toBe(latestMinor);
@@ -114,7 +114,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       EPIC_STATUS_ARTIFACT_SYNC_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
-      ARTIFACT_SUBSCRIBE_PUBLISHED_POSITION_MINOR,
+      ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
     );
   });
 
