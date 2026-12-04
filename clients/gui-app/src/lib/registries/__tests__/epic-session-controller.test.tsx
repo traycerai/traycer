@@ -11657,6 +11657,34 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await replayUnacknowledgedSourceUpdateFromBaseSeed("undeclared");
   });
 
+  function ensureMountedEditorHandoff(
+    source: OpenEpicStoreHandle,
+    artifactId: string,
+    fragment: Y.XmlFragment | null,
+  ): void {
+    assertTestFixture(fragment, "expected the mounted display");
+    const doc = fragment.doc;
+    const awareness = source.store
+      .getState()
+      .getArtifactBodyAwareness(artifactId);
+    assertTestFixture(doc, "expected the mounted display document");
+    assertTestFixture(awareness, "expected the mounted display awareness");
+    const handoffs = source.readBodyEditorHandoffs?.(artifactId);
+    assertTestFixture(handoffs, "expected the editor handoff reader");
+    if (
+      handoffs.some((editor) =>
+        editor.ownsBinding({ doc, fragment, awareness }),
+      )
+    )
+      return;
+    const handoff = registerRecordingBodyEditorHandoff(
+      source,
+      artifactId,
+      () => true,
+    );
+    onTestFinished(() => handoff.unregister());
+  }
+
   async function carrySourceAckedRendererEdit({
     mounted,
     comparable,
@@ -11766,6 +11794,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const displayAtTakeover = rig.sourceHandle.store
       .getState()
       .getArtifactFragment(ARTIFACT_ID);
+    if (mounted)
+      ensureMountedEditorHandoff(
+        rig.sourceHandle,
+        ARTIFACT_ID,
+        displayAtTakeover,
+      );
     if (!mounted) rig.releaseSourceBody?.();
     const successor = await openPoolCarrySuccessor(rig, POOL_EPOCH);
     expect(rig.sourceLane.closed).toBe(true);
