@@ -393,6 +393,29 @@ describe("host restart - foreground-run guard", () => {
     });
   });
 
+  it("refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildHostRestartCommand } = await import("../host-restart");
+    const caught: unknown = await buildHostRestartCommand({
+      ifIdle: false,
+      force: false,
+      deferIfParked: false,
+      expectedHost: null,
+      lifecycleOrigin: "desktop",
+    } as Parameters<typeof buildHostRestartCommand>[0])(fakeCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.controllerCalls).toEqual([]);
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+  });
+
   // `--force` must NOT bypass the guard - unlike
   // `host stop --force` (which legitimately kills a terminal-owned host
   // directly), `host restart --force` only widens the busy gate on the

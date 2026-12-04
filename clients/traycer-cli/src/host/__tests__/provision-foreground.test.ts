@@ -461,6 +461,25 @@ describe("provisionHost - foreground-run guard", () => {
     );
   });
 
+  it("desktop ensure refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const caught: unknown = await provisionHost(
+      makeOpts({ lifecycleOrigin: "desktop", force: true }),
+    ).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+    expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+  });
+
   // Test 2 (control): the exact same live foreground run, but
   // `lifecycleOrigin: "terminal"` - proceeds to a completed install exactly
   // as it does today. Must PASS on current code AND after the fix, proving
