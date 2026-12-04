@@ -51,6 +51,31 @@ import type { EditorFocusHandover } from "./editor-focus-handover";
 
 const installingEditors = new WeakSet<Editor>();
 
+const ArtifactHandoffGuard = Extension.create({
+  name: "artifactHandoffGuard",
+  addProseMirrorPlugins() {
+    const guardedEditor = this.editor;
+    return [
+      new Plugin({
+        filterTransaction(transaction) {
+          if (installingEditors.has(guardedEditor) && transaction.docChanged)
+            throw new Error("Document transaction during editor handoff");
+          return true;
+        },
+      }),
+    ];
+  },
+});
+
+function withHandoffGuard(editor: Editor, install: () => void): void {
+  installingEditors.add(editor);
+  try {
+    install();
+  } finally {
+    installingEditors.delete(editor);
+  }
+}
+
 function isUnchangedEmptyComposition(
   editor: Editor,
   event: InputEvent,
@@ -310,26 +335,7 @@ export function useCollabTileEditor(
           placeholderText: latest.placeholder,
           titlePlaceholderText: latest.titlePlaceholder,
         }),
-        Extension.create({
-          name: "artifactHandoffGuard",
-          addProseMirrorPlugins() {
-            const guardedEditor = this.editor;
-            return [
-              new Plugin({
-                filterTransaction(transaction) {
-                  if (
-                    installingEditors.has(guardedEditor) &&
-                    transaction.docChanged
-                  )
-                    throw new Error(
-                      "Document transaction during editor handoff",
-                    );
-                  return true;
-                },
-              }),
-            ];
-          },
-        }),
+        ArtifactHandoffGuard,
         Extension.create({
           name: "artifactBodyWriteSeal",
           addProseMirrorPlugins() {
@@ -512,8 +518,7 @@ export function useCollabTileEditor(
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
           focusHandover?.capture(editor);
-          installingEditors.add(editor);
-          try {
+          withHandoffGuard(editor, () => {
             // Stop outgoing Yjs observers before ProseMirror retires cursor views.
             outgoingBinding?.destroy();
             editor.view.updateState(prepared.state);
@@ -534,9 +539,7 @@ export function useCollabTileEditor(
                 ? undefined
                 : { previous, outgoing, successor: binding.doc },
             );
-          } finally {
-            installingEditors.delete(editor);
-          }
+          });
         },
         dispose: () => {
           if (status !== "prepared") return;
