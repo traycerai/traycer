@@ -16,6 +16,8 @@ import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { submitCapture } from "./chat-tile-queue-edit-captures";
@@ -24,7 +26,7 @@ import {
   CHAT_ARTIFACT,
   chatHarness,
   cleanUpQueueEditTileTest,
-  emitChatSnapshot,
+  emitPendingQuestion,
   EPIC_ID,
   hostState,
   renderChatTile,
@@ -244,96 +246,6 @@ describe("what a chat with a reason refuses", () => {
   );
 });
 
-/** The host's snapshot with a question the running turn is waiting on. */
-function askQuestion(): void {
-  const callbacks = chatHarness.callbacks();
-  act(() => {
-    emitChatSnapshot(
-      {
-        ...callbacks,
-        onSnapshot: (frame) => {
-          callbacks.onSnapshot({
-            ...frame,
-            snapshot: {
-              ...frame.snapshot,
-              chat: {
-                ...frame.snapshot.chat,
-                messages: [
-                  ...frame.snapshot.chat.messages,
-                  {
-                    role: "assistant",
-                    messageId: "message-question",
-                    startedAt: 2,
-                    sender: {
-                      type: "agent",
-                      harnessId: "claude",
-                      agentId: "claude",
-                      displayName: "Claude",
-                      reply: { expectsReply: false },
-                      inReplyTo: null,
-                    },
-                    blocks: [
-                      {
-                        type: "interview",
-                        blockId: "question-1",
-                        status: "streaming",
-                        timestamp: 3,
-                        toolName: "AskUserQuestion",
-                        title: "Need input",
-                        description: "One decision is required.",
-                        questions: [
-                          {
-                            questionId: null,
-                            question: "Which path should we take?",
-                            header: null,
-                            options: [
-                              {
-                                label: "Option A",
-                                description: null,
-                                preview: null,
-                              },
-                              {
-                                label: "Option B",
-                                description: null,
-                                preview: null,
-                              },
-                            ],
-                            multiSelect: false,
-                            allowsCustomAnswer: null,
-                          },
-                        ],
-                        answers: [],
-                        error: null,
-                        metadata: null,
-                        outcome: null,
-                        draftAnswers: [],
-                        settlement: null,
-                        diagnostics: [],
-                        delivery: null,
-                        settlementExtensions: {},
-                      },
-                    ],
-                    timestamp: 3,
-                    turnId: "turn-1",
-                    usage: null,
-                    reasoningEffort: null,
-                    serviceTier: null,
-                    envCredentialVar: null,
-                    imageResolutions: [],
-                  },
-                ],
-              },
-              pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
-            },
-          });
-        },
-      },
-      "owner",
-      [],
-    );
-  });
-}
-
 function requestApproval(): void {
   act(() => {
     chatHarness.callbacks().onApprovalRequested({
@@ -370,7 +282,7 @@ describe("what a chat with a reason keeps", () => {
       hostState.turnRunning = true;
       await openTile();
       giveReason(result);
-      askQuestion();
+      emitPendingQuestion("Which path should we take?");
 
       const card = await screen.findByRole("region", { name: "Question" });
       expect(screen.getByText(notice)).not.toBeNull();
@@ -381,6 +293,32 @@ describe("what a chat with a reason keeps", () => {
       ]);
     },
   );
+
+  it("keeps Try again and Report above a question drawn in full on a chat not checked", async () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    hostState.turnRunning = true;
+    await openTile();
+    const handle = liveHandle();
+    const laneHostId = getEpicSessionHandleHostId(handle);
+    if (laneHostId === null) throw new Error("expected the session's host");
+    recordNegotiatedHostManifest(laneHostId, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    const retry = vi.fn();
+    act(() => {
+      handle.store.setState({ retryChatMigration: retry });
+    });
+    giveReason({ uncheckedChatIds: NAMED });
+
+    emitPendingQuestion("Which path should we take?");
+
+    await screen.findByTestId("interview-card");
+    expect(screen.getByText(UNCHECKED_NOTICE)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Report issue" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
 
   it.each(REASONS)(
     "decides a pending approval of a chat %s",

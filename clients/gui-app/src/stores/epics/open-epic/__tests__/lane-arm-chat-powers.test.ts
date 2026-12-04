@@ -103,7 +103,8 @@ async function deliver(
 }
 
 function powersOf(rig: LaneRig, chatId: string): ChatPowers {
-  return chatPowersIn(rig.handle.store.getState(), HOST, chatId);
+  // The lane's host, and the host the chat is read on, are one here.
+  return chatPowersIn(rig.handle.store.getState(), HOST, chatId, HOST);
 }
 
 describe("a chat's powers through the status apply path", () => {
