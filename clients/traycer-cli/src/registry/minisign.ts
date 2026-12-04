@@ -3,6 +3,11 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
+  parseMldsaSidecar,
+  verifyMldsaCountersignature,
+  type ParsedMldsaPublicKey,
+} from "./mldsa";
+import {
   trustedKeysOverlayPath,
   type ParsedMinisignPublicKey,
 } from "./trusted-keys";
@@ -145,6 +150,16 @@ export interface VerifyMinisignArchiveOptions {
   readonly signatureText: string;
   readonly signatureSourceLabel: string;
   readonly trustedKeys: readonly ParsedMinisignPublicKey[];
+  // The required ML-DSA countersignature, or null in a build that bakes no
+  // ML-DSA key.
+  readonly mldsa: MldsaSidecarCheck | null;
+}
+
+export interface MldsaSidecarCheck {
+  // The sidecar beside the signature, or null when there is none.
+  readonly sidecarText: string | null;
+  readonly sidecarSourceLabel: string;
+  readonly keys: readonly ParsedMldsaPublicKey[];
 }
 
 export interface VerifyMinisignArchiveResult {
@@ -155,8 +170,9 @@ export interface VerifyMinisignArchiveResult {
 
 // Verify a detached minisign signature against a local archive on
 // disk. Streams the archive through BLAKE2b-512 so we never load the
-// full file into memory. Fails closed (HOST_VERIFY_FAILED) if either
-// the file or the trusted-comment signature doesn't verify.
+// full file into memory. Fails closed (HOST_VERIFY_FAILED) if the file
+// signature, the trusted-comment signature or a required ML-DSA
+// countersignature doesn't verify.
 export async function verifyMinisignArchive(
   opts: VerifyMinisignArchiveOptions,
 ): Promise<VerifyMinisignArchiveResult> {
@@ -211,12 +227,29 @@ export async function verifyMinisignArchive(
     }
     archiveMessage = await readFileBuffer(opts.archivePath);
   }
-  return verifyMessage(
+  const verified = verifyMessage(
     archiveMessage,
     parsed,
     publicKey,
     opts.signatureSourceLabel,
   );
+  if (opts.mldsa !== null) {
+    const { sidecarText, sidecarSourceLabel, keys } = opts.mldsa;
+    verifyMldsaCountersignature({
+      signature:
+        sidecarText === null
+          ? null
+          : parseMldsaSidecar(sidecarText, sidecarSourceLabel),
+      sourceLabel: sidecarSourceLabel,
+      contentDigest:
+        parsed.algorithm === "prehashed"
+          ? archiveMessage
+          : createHash("blake2b512").update(archiveMessage).digest(),
+      minisignSignature: Buffer.from(opts.signatureText, "utf8"),
+      keys,
+    });
+  }
+  return verified;
 }
 
 export function verifyMinisignPayload(

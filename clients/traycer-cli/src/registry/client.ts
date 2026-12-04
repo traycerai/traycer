@@ -9,11 +9,15 @@ import {
 } from "./download-cache";
 import {
   downloadToFile,
+  fetchOptionalSidecarText,
   fetchText,
   fetchTextFromOrigins,
+  type FetchOptions,
   type NetworkHeartbeat,
   type NetworkHeartbeatListener,
 } from "./fetch-resource";
+import type { MldsaSidecarCheck } from "./minisign";
+import { MLDSA_SIDECAR_SUFFIX } from "./mldsa";
 import { resolveCliVersion } from "../cli-version";
 import {
   evaluateHostClientFloor,
@@ -390,6 +394,32 @@ export async function createRegistryClient(
             emitRegistryHeartbeat(opts.onProgress, "archive", heartbeat),
         });
         transferred = true;
+        const fetchDocument =
+          opts.transport === null
+            ? null
+            : (url: string, options: FetchOptions) =>
+                transport.fetchText({ url, onHeartbeat: options.onHeartbeat });
+        const onSignatureHeartbeat = (heartbeat: NetworkHeartbeat): void =>
+          emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat);
+        // The countersignature comes from the origin that served the
+        // minisign signature it covers.
+        const readMldsaSidecarCheck = async (
+          signatureUrl: string,
+          signal: AbortSignal,
+        ): Promise<MldsaSidecarCheck | null> => {
+          const keys = trustedKeySet.mldsaKeys;
+          if (keys === null) return null;
+          const sidecarUrl = `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
+          return {
+            sidecarText: await fetchOptionalSidecarText(
+              sidecarUrl,
+              { signal, onHeartbeat: onSignatureHeartbeat },
+              fetchDocument,
+            ),
+            sidecarSourceLabel: sidecarUrl,
+            keys,
+          };
+        };
         const verified = await fetchTextFromOrigins(
           [
             asset.signatureUrl,
@@ -398,10 +428,9 @@ export async function createRegistryClient(
           {
             signal: null,
             resource: "metadata",
-            onHeartbeat: (heartbeat) =>
-              emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat),
+            onHeartbeat: onSignatureHeartbeat,
           },
-          async (signatureText, signatureSourceLabel) =>
+          async (signatureText, signatureSourceLabel, signal) =>
             verifyLocalAsset({
               archivePath,
               sizeBytes: asset.sizeBytes,
@@ -410,11 +439,9 @@ export async function createRegistryClient(
               signatureText,
               signatureSourceLabel,
               trustedKeys: trustedKeySet.keys,
+              mldsa: await readMldsaSidecarCheck(signatureSourceLabel, signal),
             }),
-          opts.transport === null
-            ? null
-            : (url, options) =>
-                transport.fetchText({ url, onHeartbeat: options.onHeartbeat }),
+          fetchDocument,
         );
         succeeded = true;
         logger.info("Registry download and verification completed", {
@@ -594,8 +621,9 @@ function registryHeartbeatMessage(
 // Whether a post-transfer failure condemns the bytes on disk. The verify
 // chain reports `HOST_VERIFY_FAILED` for everything that makes an archive
 // untrustworthy (a signature that does not check out, a keyId the manifest
-// does not pin); a network failure fetching the signature reports
-// `REGISTRY_UNAVAILABLE` and says nothing about the archive itself.
+// does not pin, a required ML-DSA sidecar the origin does not have); a
+// network failure fetching a signature reports `REGISTRY_UNAVAILABLE` and
+// says nothing about the archive itself.
 function isTrustFailure(err: unknown): boolean {
   return (
     err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_VERIFY_FAILED

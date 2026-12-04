@@ -1,8 +1,9 @@
 import { readFile, rm, stat } from "node:fs/promises";
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
 import { hashFileSha256 } from "../installer/sha256";
+import { MLDSA_SIDECAR_MAX_BYTES } from "./mldsa";
 import { registryFetch } from "./staging-release-auth";
 
 // Tiny resource fetcher used by the registry client. Supports the two
@@ -32,6 +33,7 @@ import { registryFetch } from "./staging-release-auth";
 const FETCH_TEXT_MAX_BYTES = {
   metadata: 1024 * 1024,
   "feed-envelope": 8 * 1024 * 1024,
+  "mldsa-sidecar": MLDSA_SIDECAR_MAX_BYTES,
 } as const;
 
 // Small absolute slack added on top of `expectedSizeBytes` when
@@ -124,6 +126,73 @@ export async function fetchText(
     { ...opts, resource: "metadata" },
     async (body) => body,
     null,
+  );
+}
+
+// Whether a sidecar exists is the caller's trust verdict, not a transport
+// failure: an origin answering 404 or 410, or a file:// path that does not
+// exist, yields null. Every other failure is retried and reported like any
+// registry read.
+export async function fetchOptionalSidecarText(
+  url: string,
+  opts: FetchOptions,
+  fetchDocument: ((url: string, opts: FetchOptions) => Promise<string>) | null,
+): Promise<string | null> {
+  if (fetchDocument === null && isFileUrl(url)) return readLocalSidecar(url);
+  let missing = false;
+  let attempt = 0;
+  const read = async (
+    target: string,
+    readOpts: FetchOptions,
+  ): Promise<string> => {
+    attempt += 1;
+    try {
+      return fetchDocument === null
+        ? await fetchTextAttempt(
+            target,
+            { ...readOpts, resource: "mldsa-sidecar" },
+            attempt,
+            4,
+          )
+        : await fetchDocument(target, readOpts);
+    } catch (err) {
+      missing = isMissingDocument(err);
+      throw err;
+    }
+  };
+  try {
+    return await fetchTextFromOrigins(
+      [url],
+      { ...opts, resource: "mldsa-sidecar" },
+      async (body) => body,
+      read,
+    );
+  } catch (err) {
+    if (missing) return null;
+    throw err;
+  }
+}
+
+async function readLocalSidecar(url: string): Promise<string | null> {
+  let raw: Buffer;
+  try {
+    raw = await readFile(fileUrlToPath(url));
+  } catch (err) {
+    if (isErrnoException(err) && err.code === "ENOENT") return null;
+    throw networkError(url, err);
+  }
+  const maxBytes = FETCH_TEXT_MAX_BYTES["mldsa-sidecar"];
+  if (raw.byteLength > maxBytes) {
+    throw oversizeError(url, raw.byteLength, maxBytes);
+  }
+  return raw.toString("utf8");
+}
+
+function isMissingDocument(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    "status" in err &&
+    (err.status === 404 || err.status === 410)
   );
 }
 
@@ -770,9 +839,11 @@ async function httpStatusFailure(
 }
 
 class HttpStatusError extends Error {
+  readonly status: number;
   readonly retryable: boolean;
   constructor(url: string, status: number, statusText: string) {
     super(`host registry: GET ${url} returned ${status} ${statusText}`);
+    this.status = status;
     this.retryable = status === 408 || status === 429 || status >= 500;
   }
 }

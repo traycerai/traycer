@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { hashFileSha256 } from "../installer/sha256";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
-import { verifyMinisignArchive } from "./minisign";
+import { verifyMinisignArchive, type MldsaSidecarCheck } from "./minisign";
 import type { ParsedMinisignPublicKey } from "./trusted-keys";
 
 // Both acquisition paths prove the bytes on disk before extraction. This does
@@ -14,6 +14,7 @@ export async function verifyLocalAsset(opts: {
   readonly signatureText: string;
   readonly signatureSourceLabel: string;
   readonly trustedKeys: readonly ParsedMinisignPublicKey[];
+  readonly mldsa: MldsaSidecarCheck | null;
 }): Promise<{
   readonly archiveSha256: string;
   readonly signatureKeyId: string;

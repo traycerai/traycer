@@ -3,8 +3,12 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { config } from "../config";
 import { currentHostPlatformKey } from "../registry/platform-key";
-import { loadTrustedKeys } from "../registry/trusted-keys";
-import { verifyMinisignArchive } from "../registry/minisign";
+import { loadTrustedKeys, type TrustedKeySet } from "../registry/trusted-keys";
+import {
+  verifyMinisignArchive,
+  type MldsaSidecarCheck,
+} from "../registry/minisign";
+import { MLDSA_SIDECAR_SUFFIX, readMldsaSidecarFile } from "../registry/mldsa";
 import { verifyLocalAsset } from "../registry/verify-local-asset";
 import {
   evaluateHostClientFloor,
@@ -37,6 +41,20 @@ const descriptorSchema = z
 
 export type BundledHostDescriptor = z.infer<typeof descriptorSchema>;
 
+// A bundled countersignature sits beside the minisign signature it covers.
+async function readMldsaSidecarCheck(
+  signaturePath: string,
+  trusted: TrustedKeySet,
+): Promise<MldsaSidecarCheck | null> {
+  if (trusted.mldsaKeys === null) return null;
+  const sidecarPath = `${signaturePath}${MLDSA_SIDECAR_SUFFIX}`;
+  return {
+    sidecarText: await readMldsaSidecarFile(sidecarPath),
+    sidecarSourceLabel: sidecarPath,
+    keys: trusted.mldsaKeys,
+  };
+}
+
 export async function readBundledHostDescriptor(
   archivePath: string,
 ): Promise<BundledHostDescriptor> {
@@ -47,11 +65,13 @@ export async function readBundledHostDescriptor(
   );
   try {
     const trusted = await loadTrustedKeys();
+    const signaturePath = `${descriptorPath}.minisig`;
     const signature = await verifyMinisignArchive({
       archivePath: descriptorPath,
-      signatureText: await readFile(`${descriptorPath}.minisig`, "utf8"),
-      signatureSourceLabel: `${descriptorPath}.minisig`,
+      signatureText: await readFile(signaturePath, "utf8"),
+      signatureSourceLabel: signaturePath,
       trustedKeys: trusted.keys,
+      mldsa: await readMldsaSidecarCheck(signaturePath, trusted),
     });
     const raw: unknown = JSON.parse(await readFile(descriptorPath, "utf8"));
     const descriptor = descriptorSchema.parse(raw);
@@ -101,12 +121,14 @@ export async function verifyBundledHostArchive(
   }
   try {
     const trusted = await loadTrustedKeys();
+    const signaturePath = `${archivePath}.minisig`;
     return await verifyLocalAsset({
       archivePath,
       ...descriptor,
-      signatureText: await readFile(`${archivePath}.minisig`, "utf8"),
-      signatureSourceLabel: `${archivePath}.minisig`,
+      signatureText: await readFile(signaturePath, "utf8"),
+      signatureSourceLabel: signaturePath,
       trustedKeys: trusted.keys,
+      mldsa: await readMldsaSidecarCheck(signaturePath, trusted),
     });
   } catch (cause) {
     if (cause instanceof CliError) throw cause;

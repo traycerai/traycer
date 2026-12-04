@@ -37,6 +37,7 @@ describe("verifyMinisignArchive", () => {
       signatureText,
       signatureSourceLabel: "test://ok",
       trustedKeys: [key.trustedPublicKey],
+      mldsa: null,
     });
     expect(result.algorithm).toBe("prehashed");
     expect(result.keyId).toBe(key.trustedPublicKey.keyId);
@@ -58,6 +59,7 @@ describe("verifyMinisignArchive", () => {
       signatureText,
       signatureSourceLabel: "test://ok-pure",
       trustedKeys: [key.trustedPublicKey],
+      mldsa: null,
     });
     expect(result.algorithm).toBe("pure");
   });
@@ -79,6 +81,7 @@ describe("verifyMinisignArchive", () => {
         signatureText,
         signatureSourceLabel: "test://untrusted",
         trustedKeys: [otherKey.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(CliError);
   });
@@ -101,6 +104,7 @@ describe("verifyMinisignArchive", () => {
         signatureText,
         signatureSourceLabel: "test://tampered",
         trustedKeys: [key.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(/did not verify/);
   });
@@ -125,6 +129,7 @@ describe("verifyMinisignArchive", () => {
         signatureText: tampered,
         signatureSourceLabel: "test://tampered-comment",
         trustedKeys: [key.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(/global signature/);
   });
@@ -145,6 +150,7 @@ describe("verifyMinisignArchive", () => {
         signatureText,
         signatureSourceLabel: "test://empty",
         trustedKeys: [],
+        mldsa: null,
       }),
     ).rejects.toThrow(/no trusted public keys/);
   });
