@@ -1,3 +1,4 @@
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { EnvironmentSecretsRotationResponse } from "@traycer/protocol/host/environment-schemas";
 import { autoPolicyReadStateFor } from "@/components/settings/panels/auto-policy-document";
@@ -62,11 +63,8 @@ function SupportEnvironmentHost(props: { readonly hostId: string }): ReactNode {
     "environment.reachDiagnostics",
   );
   const epicId = useActiveEpicId();
-  const status = useHostQuery<HostRpcRegistry, "environment.status">({
-    cacheKeyIdentity: undefined,
+  const status = useEnvironmentStatusQuery(hostId, {
     client,
-    method: "environment.status",
-    params: NO_PARAMS,
     // The status declares a condition poll, which a reader takes unless it
     // says otherwise: this one adds no cadence of its own, it reads whatever
     // the Settings pages last asked for.

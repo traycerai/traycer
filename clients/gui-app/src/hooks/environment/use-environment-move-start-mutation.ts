@@ -1,3 +1,4 @@
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -21,8 +22,6 @@ import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundar
 import { environmentMutationKeys } from "@/lib/query-keys";
 
 const METHOD = "environment.move.start";
-
-const MOVE_READS = ["environment.status", "environment.move.plan"] as const;
 
 interface PressedMove {
   readonly operation: EnvironmentCloud | null;
@@ -70,8 +69,9 @@ export function useEnvironmentMoveStartMutation(
           throw environmentCloudHostError(METHOD, error);
         }
       }),
-    onSettled: () => {
-      void invalidateEnvironmentReads(queryClient, MOVE_READS);
+    onSettled: (_data, _error, accepted) => {
+      refreshComputerPlacementReads(queryClient, accepted.hostId);
+      void invalidateEnvironmentReads(queryClient, ["environment.move.plan"]);
     },
     onError: (error) => {
       if (errorMessage !== null) toastFromHostError(error, errorMessage(error));

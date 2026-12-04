@@ -171,7 +171,12 @@ vi.mock("@/lib/host", async (importOriginal) => {
     ...actual,
     useHostBinding: () => ({
       auth: mocks.auth,
-      directory: { refresh: mocks.refreshDirectory },
+      directory: {
+        refresh: mocks.refreshDirectory,
+        findById: () => null,
+        getLocalHostId: () => null,
+        onChange: () => ({ dispose: () => undefined }),
+      },
     }),
   };
 });
@@ -609,17 +614,28 @@ describe("HostEnvironmentSection", () => {
       },
     ]);
     expect(
-      acceptanceRequests.map(({ method, url, body }) => ({
-        method,
-        path: new URL(url).pathname,
-        body,
-      })),
+      acceptanceRequests
+        .filter(({ method }) => method !== "GET")
+        .map(({ method, url, body }) => ({
+          method,
+          path: new URL(url).pathname,
+          body,
+        })),
     ).toEqual([
       {
         method: "POST",
         path: "/api/v3/hosts/host-a/move-acceptances",
         body: { ...GIVE_STAGE.evidence, disclosureHash: GIVE_DISCLOSURE_HASH },
       },
+    ]);
+    expect(
+      acceptanceRequests
+        .filter(({ method }) => method === "GET")
+        .map(({ url }) => new URL(url).pathname)
+        .sort(),
+    ).toEqual([
+      `/api/v3/environments/${PERSONAL.environmentId}/hosts`,
+      `/api/v3/environments/${TEAM.environmentId}/hosts`,
     ]);
     expect(ownershipReads[1]).toEqual({
       hostId: "host-a",
@@ -671,7 +687,9 @@ describe("HostEnvironmentSection", () => {
       expect(events).toContain("status:done");
       expect(events).toContain("ownership-readback");
       expect(calls.starts).toHaveLength(1);
-      expect(acceptanceRequests).toHaveLength(1);
+      expect(
+        acceptanceRequests.filter(({ method }) => method !== "GET"),
+      ).toHaveLength(1);
       expect(ownershipReads).toHaveLength(2);
       expect(mocks.refreshDirectory).not.toHaveBeenCalled();
     },
@@ -715,7 +733,9 @@ describe("HostEnvironmentSection", () => {
     expect(screen.queryByText(/now belongs to Acme/)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(calls.starts).toHaveLength(1);
-    expect(acceptanceRequests).toHaveLength(1);
+    expect(
+      acceptanceRequests.filter(({ method }) => method !== "GET"),
+    ).toHaveLength(1);
     expect(ownershipReads).toHaveLength(2);
     expect(mocks.refreshDirectory).not.toHaveBeenCalled();
   });

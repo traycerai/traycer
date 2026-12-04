@@ -13,6 +13,7 @@ import type {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
+import { useEnvironmentStatusLifecycle } from "./use-environment-status-lifecycle";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
@@ -27,12 +28,8 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 const METHOD = "environment.status";
 const EMPTY_PARAMS = {};
 
-/**
- * Long, because the Environment dropdown is the only reader that asks every
- * computer (`isEnvironmentComputer`): a Local row changes when a person moves that
- * computer's settings, which they do from this window or from that
- * computer's own, and the one host this window shows is polled by its page.
- */
+// Reopening a reader can use the held answer. Owner and placement changes
+// replace it immediately through the shared lifecycle.
 const STATUS_STALE_MS = 5 * 60_000;
 
 type StatusAnswer = ResponseOfMethod<HostRpcRegistry, typeof METHOD>;
@@ -72,6 +69,7 @@ export function useRegisteredHostEnvironmentStatuses(
     readonly connectable: boolean;
   }>,
 ): ReadonlyMap<string, EnvironmentStatusResponseV12 | null> {
+  useEnvironmentStatusLifecycle(hosts.map((host) => host.hostId));
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const coordinator = getConditionPollEpisodeCoordinator(queryClient);

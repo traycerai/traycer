@@ -1,4 +1,11 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
+import { useUnplacedAccountComputer } from "@/hooks/environment/use-environment-status-lifecycle";
 import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostMaintenanceMutationKeys } from "@/lib/query-keys";
@@ -216,24 +223,14 @@ export function useHostScope(): SettingsHostScope {
     configurationPicked ? pick : { kind: "personal" },
     configurationPicked,
   );
-  const membershipState = settingsMembershipState(pick, membership.state);
-  const ready = membershipState === "ready";
-  const members = useMemo(() => {
-    if (!ready) return [];
-    const memberIds = new Set(
-      pick.kind === "local"
-        ? [pick.hostId]
-        : membership.hosts.map((host) => host.hostId),
-    );
-    return options.hosts.filter((host) => memberIds.has(host.hostId));
-  }, [ready, pick, membership.hosts, options.hosts]);
-  const held = heldForConfirmation({
-    selection,
-    pick,
-    membershipReady: ready,
-    memberIds: membership.hosts.map((host) => host.hostId),
+  const { membershipState, members, held } = useScopeMembership({
     options,
+    pick,
+    selection,
+    pendingHostId,
+    membership,
   });
+  const ready = membershipState === "ready";
   const retryLists = (): void => {
     options.retryLists();
     membership.retry();
@@ -342,6 +339,85 @@ export function useHostScope(): SettingsHostScope {
   };
 }
 
+function useScopeMembership(input: {
+  readonly options: HostOptions;
+  readonly pick: EnvironmentPick;
+  readonly selection: SettingsHostSelection | null;
+  readonly pendingHostId: string | null;
+  readonly membership: HostsRunningConfiguration;
+}): {
+  readonly membershipState: HostsRunningConfiguration["state"];
+  readonly members: readonly HostScopeOption[];
+  readonly held: boolean;
+} {
+  const { options, pick, selection, pendingHostId, membership } = input;
+  const accountSelection = findHostOption(
+    options.hosts,
+    selection?.hostId ?? null,
+  );
+  const ownSettings = useUnplacedAccountComputer(
+    configurationOf(pick) !== null &&
+      pendingHostId === null &&
+      options.listsResolved &&
+      !options.listsFailed
+      ? accountSelection
+      : null,
+  );
+  useCarryUnplacedSelection(pick, ownSettings);
+  const membershipState =
+    ownSettings === null
+      ? settingsMembershipState(pick, membership.state)
+      : "ready";
+  const members = useMemo(() => {
+    if (ownSettings !== null) return [ownSettings];
+    if (membershipState !== "ready") return [];
+    const memberIds = new Set(
+      pick.kind === "local"
+        ? [pick.hostId]
+        : membership.hosts.map((host) => host.hostId),
+    );
+    return options.hosts.filter((host) => memberIds.has(host.hostId));
+  }, [ownSettings, membershipState, pick, membership.hosts, options.hosts]);
+  return {
+    membershipState,
+    members,
+    held: heldForConfirmation({
+      selection: ownSettings === null ? selection : null,
+      pick,
+      membershipReady: membershipState === "ready",
+      memberIds: membership.hosts.map((host) => host.hostId),
+      options,
+    }),
+  };
+}
+
+/** Carry the selected computer to its own settings once placement is known. */
+function useCarryUnplacedSelection(
+  previous: EnvironmentPick,
+  host: HostScopeOption | null,
+): void {
+  useLayoutEffect(() => {
+    if (host === null) return;
+    const picks = useSettingsEnvironmentPickStore.getState();
+    const scope = useSettingsHostScopeStore.getState();
+    const previousKey = environmentPickValue(previous);
+    if (
+      environmentPickValue(picks.pick ?? picks.defaultPick) !== previousKey ||
+      scope.pendingHostId !== null ||
+      scope.hostByEnvironment[previousKey]?.hostId !== host.hostId
+    )
+      return;
+    const pick: EnvironmentPick = {
+      kind: "local",
+      hostId: host.hostId,
+      hostName: host.name,
+    };
+    scope.selectHost(pick, { hostId: host.hostId, name: host.name });
+    scope.selectHost(previous, null);
+    picks.setPickUnprompted(pick);
+  }, [host, previous]);
+}
+
 /** What the account's own lists say, whichever configuration is picked. */
 function accountFacts(
   options: HostOptions,
@@ -358,11 +434,9 @@ function accountFacts(
 const NO_HOSTS: readonly HostScopeOption[] = [];
 
 /**
- * Whether the chosen computer waits to be confirmed gone: on a configuration
- * it leaves with (a team), its list or the account's lists no longer name it.
- * Until `EnvironmentPickUpkeep` drops the choice on a fresh answer, or a fresh
- * answer names it again, the page holds rather than show another computer in
- * its place or say "<name> is no longer here."
+ * A computer still listed by the account can be waiting for placement even
+ * after it leaves this configuration. A team selection also waits for the
+ * fresh membership answer that lets EnvironmentPickUpkeep drop it.
  */
 function heldForConfirmation(input: {
   readonly selection: SettingsHostSelection | null;
@@ -373,17 +447,16 @@ function heldForConfirmation(input: {
 }): boolean {
   const { selection, options } = input;
   const configuration = configurationOf(input.pick);
+  if (selection === null || configuration === null || !input.membershipReady)
+    return false;
+  const accountHost = findHostOption(options.hosts, selection.hostId);
   if (
-    selection === null ||
-    configuration === null ||
-    !leavesWithConfiguration(configuration) ||
-    !input.membershipReady
+    !leavesWithConfiguration(configuration) &&
+    accountHost?.registered !== true
   )
     return false;
   const leftAccount =
-    options.listsResolved &&
-    !options.listsFailed &&
-    findHostOption(options.hosts, selection.hostId) === null;
+    options.listsResolved && !options.listsFailed && accountHost === null;
   return !input.memberIds.includes(selection.hostId) || leftAccount;
 }
 

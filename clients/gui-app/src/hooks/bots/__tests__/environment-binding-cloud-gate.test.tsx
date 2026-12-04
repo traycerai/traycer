@@ -74,6 +74,8 @@ const bindingRef = vi.hoisted(() => ({
     directory: {
       refresh: () => Promise<void>;
       list: () => Promise<ReadonlyArray<HostDirectoryEntry>>;
+      findById: (hostId: string) => HostDirectoryEntry | null;
+      getLocalHostId: () => null;
       onChange: () => { dispose: () => void };
     };
   } | null,
@@ -182,6 +184,10 @@ function mount(initialBinding: EnvironmentHostBinding) {
   const directory = {
     refresh: vi.fn(() => Promise.resolve()),
     list: () => Promise.resolve([targetEntry, otherEntry]),
+    findById: (hostId: string) =>
+      [targetEntry, otherEntry].find((entry) => entry.hostId === hostId) ??
+      null,
+    getLocalHostId: () => null,
     onChange: () => ({ dispose: () => undefined }),
   };
   const runnerHost = dashboardRunnerHost();

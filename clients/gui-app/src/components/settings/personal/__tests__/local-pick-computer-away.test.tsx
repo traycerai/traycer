@@ -1367,7 +1367,7 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     expect(harness.paramsOf("environment.list")).toEqual([]);
   });
 
-  it("Personal keeps its page, its notice and its choice when the computer leaves Personal but stays in the account", async () => {
+  it("keeps the Personal choice unresolved while the listed computer’s placement is unknown", async () => {
     recordRegionManifests();
     answerPersonalMembers(OTHER_HOST_ID);
     setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
@@ -1378,11 +1378,11 @@ describe("A computer chosen inside a configuration that stops running it: Host p
     const { tree } = mountHostPage(false);
     render(tree());
 
-    const notice = await screen.findByTestId("host-scope-vanished");
-    expect(
-      within(notice).getByText(`${AWAY_HOST_NAME} is no longer here.`),
-    ).not.toBeNull();
-    expect(screen.getByTestId("host-scope-forget-vanished")).not.toBeNull();
+    expect(await screen.findByTestId("host-scope-empty")).not.toBeNull();
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
     expect(chosenInside()).toEqual({ personal: CHOICE });
   });
 });
