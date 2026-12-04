@@ -28,10 +28,7 @@ import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directo
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
-import {
-  sendSettings,
-  settingsRefusal,
-} from "@traycer-clients/shared/environment/environment-cloud";
+import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   MobileVoiceAudio,
   type MicrophonePermissionState,
@@ -852,22 +849,23 @@ describe("MobileRunnerHost", () => {
     );
     vi.stubGlobal("fetch", sandboxFetch);
 
-    nativeMocks.httpAnswers.push({
-      status: 403,
-      data: { message: "forbidden" },
-    });
-    const environmentAnswer = await sendSettings(
+    nativeMocks.httpAnswers.push(
+      { status: 200, data: { items: [] } },
+      { status: 200, data: { deleted: true } },
+    );
+    const environmentOutcome = await deleteConfigurationMcpServer(
       {
         authnBaseUrl: "http://localhost:32350",
         bearer: { kind: "cloud", getBearerToken: () => "fake-bearer" },
         transport: host.environmentTransport,
         onOriginSignIn: () => true,
       },
-      "DELETE",
-      "/api/v3/environments/env-1/items/secret",
-      null,
+      {
+        environmentId: "env-1",
+        serverId: "mcp-test-server",
+      },
     );
-    expect(settingsRefusal(environmentAnswer).kind).toBe("forbidden");
+    expect(environmentOutcome).toEqual({ outcome: "saved", reason: null });
 
     await host.listTeamComputers("fake-bearer", "env-1");
     const create = await host.createSandbox("fake-bearer", {
@@ -904,8 +902,8 @@ describe("MobileRunnerHost", () => {
         message: "This sandbox is already changing.",
       });
     }
-    expect(nativeMocks.httpRequests[0]).toMatchObject({
-      url: "http://localhost:32350/api/v3/environments/env-1/items/secret",
+    expect(nativeMocks.httpRequests[1]).toMatchObject({
+      url: "http://localhost:32350/api/v3/environments/env-1/mcp-servers/mcp-test-server",
       method: "DELETE",
       data: {},
       headers: {
