@@ -84,6 +84,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import {
   HELD_PREVIOUS_ACCOUNT,
   previousAccountRestartRefusal,
+  previousAccountStoppedRecordRefusal,
 } from "@traycer-clients/shared/test-fixtures/previous-account";
 import { previousAccountReadFailed } from "@/components/host/__tests__/previous-account-read-support";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -2146,5 +2147,54 @@ describe("a second computer that still holds the previous account's settings", (
       ).toBeNull();
     });
     expect(removes).toBe(1);
+  });
+
+  it("withdraws the notice and its Remove… when the read after Remove is refused as a stopped record", async () => {
+    let reads = 0;
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-b",
+      isLocalMachine: false,
+      effectiveName: "Studio computer",
+      overrideHandlers: {
+        "host.previousAccount.read": () => {
+          reads += 1;
+          if (reads === 1) return HELD_PREVIOUS_ACCOUNT;
+          throw previousAccountStoppedRecordRefusal();
+        },
+        "host.previousAccount.remove": () => ({ outcome: "removed" }),
+      },
+    });
+    record("host-b", [
+      ...ALL_OVERVIEW_METHODS,
+      "host.previousAccount.read",
+      "host.previousAccount.remove",
+    ]);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-b", fixture, {
+      name: "Studio computer",
+      isLocalMachine: false,
+      isActive: false,
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    renderPanelOver(queryClient);
+
+    const notice = await screen.findByTestId(
+      "host-overview-previous-account-notice",
+    );
+    fireEvent.click(within(notice).getByRole("button", { name: "Remove…" }));
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove the previous account's settings?",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await previousAccountReadFailed(queryClient);
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("host-overview-previous-account-notice"),
+      ).toBeNull();
+    });
+    expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
   });
 });

@@ -4635,6 +4635,46 @@ describe("<WindowHostModalHost />", () => {
       expect(sent("host.previousAccount.remove")).toHaveLength(1);
     });
 
+    it("drops the held card and shows the stopped-record card when the read after Remove is refused as a stopped record", async () => {
+      let reads = 0;
+      const { queryClient } = await launchOnHeldComputer(
+        HELD_METHODS,
+        "connecting",
+        {
+          "host.previousAccount.read": () => {
+            reads += 1;
+            if (reads === 1) return HELD_PREVIOUS_ACCOUNT;
+            const refusal = previousAccountRestartRefusal();
+            throw new RetryableTransportError({
+              code: refusal.code,
+              message: refusal.message,
+              method: refusal.method,
+              requestId: refusal.requestId,
+              fatalDetails: RECORD_STALL,
+              replaySafetyFromKey: false,
+            });
+          },
+        },
+      );
+
+      fireEvent.click(await screen.findByRole("button", { name: "Remove…" }));
+      // The door's own refusal reaches the window while the last answer still
+      // holds: the held card keeps precedence until a read is refused too.
+      act(() => appHostDoorObserver(REMOTE_HOST_ID).refused(RECORD_STALL));
+      expect(
+        screen.getByTestId("window-host-startup-card-title").textContent,
+      ).toBe("Remove the previous account's settings?");
+      fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+      await previousAccountReadFailed(queryClient);
+
+      expect(
+        (await screen.findByRole("heading", { name: START_FAILED }))
+          .textContent,
+      ).toBe(START_FAILED);
+      expect(screen.queryByTestId("previous-account-card-line")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Remove…" })).toBeNull();
+    });
+
     it("asks the computer again when Remove loses its reply", async () => {
       let removed = false;
       await launchOnHeldComputer(HELD_METHODS, "connecting", {

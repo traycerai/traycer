@@ -36,6 +36,25 @@ export function previousAccountRestartRefusal(): HostRpcError {
   });
 }
 
+/** The restart refusal of a computer whose start stopped on an unreadable record. */
+export function previousAccountStoppedRecordRefusal(): HostRpcError {
+  const refusal = previousAccountRestartRefusal();
+  return new HostRpcError({
+    code: refusal.code,
+    message: refusal.message,
+    requestId: "previous-account-stopped-record",
+    method: refusal.method,
+    fatalDetails: {
+      code: HOST_RESTARTING_FATAL_CODE,
+      reason: refusal.message,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+      retryable: true,
+      doorReason: "local_record_stalled",
+    },
+  });
+}
+
 /** A previous-account read whose connection failed before it was written. */
 export function previousAccountDialFailure(): RetryableTransportError {
   return new RetryableTransportError({

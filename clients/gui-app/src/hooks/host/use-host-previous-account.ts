@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type { PreviousAccountHeld } from "@traycer-clients/shared/host-client/previous-account-words";
-import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
+import {
+  doorStateRefusesForGood,
+  hostRefusalOf,
+} from "@traycer-clients/shared/host-transport/host-door-state";
 import type {
   HostRpcError,
   RequestOfMethod,
@@ -58,6 +61,13 @@ export function useHostPreviousAccount(
     if (enabled) void refetch();
   }, [enabled, leaseStatus, refetch]);
   if (!enabled || query.error?.code === "E_HOST_UNSUPPORTED") return null;
+  // A computer stopped on an unreadable record holds nothing Remove can act
+  // on, even when the last answer was a hold (Remove may have cleared it).
+  if (
+    query.error !== null &&
+    hostRefusalOf(query.error)?.doorReason === "local_record_stalled"
+  )
+    return null;
   const answer = query.data;
   return answer !== undefined && answer.held ? answer : null;
 }
