@@ -68,7 +68,7 @@ describe("the chat migration row", () => {
     renderRow(stateOf({ outcome: "waiting-for-next-open" }), {});
 
     expect(screen.getByRole("status").textContent).toBe(
-      "Some older chats are read-only for now. They update after this task has been idle for a few minutes, or when Traycer restarts on its computer.",
+      "Some older chats are read-only for now. They update the next time Traycer restarts on its computer.",
     );
     expect(tryAgain()).toBeNull();
     expect(report()).toBeNull();

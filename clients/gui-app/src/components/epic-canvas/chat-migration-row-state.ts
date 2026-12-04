@@ -19,7 +19,7 @@ export type ChatMigrationRowState =
     };
 
 const WAITING_COPY =
-  "Some older chats are read-only for now. They update after this task has been idle for a few minutes, or when Traycer restarts on its computer.";
+  "Some older chats are read-only for now. They update the next time Traycer restarts on its computer.";
 
 const COULD_NOT_FINISH_COPY =
   "Couldn't finish updating this task's chats. The task is still usable.";
