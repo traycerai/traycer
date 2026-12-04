@@ -326,7 +326,8 @@ function createDesktopTabsPersistenceController(
             "Desktop did not acknowledge a durable tab projection",
           );
         }
-        if (acknowledgement.revision <= revisionFloor) {
+        // Main can durably acknowledge an unchanged projection at the same revision.
+        if (acknowledgement.revision < revisionFloor) {
           throw new Error(
             "Desktop acknowledged a stale tab projection revision",
           );

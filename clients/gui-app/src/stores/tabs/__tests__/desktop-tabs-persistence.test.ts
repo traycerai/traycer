@@ -1,8 +1,8 @@
+import { PerWindowState } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
-  DesktopPerWindowStateUpdateAcknowledgement,
   DesktopWindowsBridge,
 } from "@/lib/windows/types";
 import {
@@ -62,18 +62,15 @@ function tabsStorageKey(): string {
 function acknowledgedBridge(
   updates: DesktopPerWindowStatePatch[],
 ): DesktopTabsBridge {
-  let revision = 0;
+  const main = new PerWindowState(null);
+  const windowId = "window-1";
   return {
     perWindowState: {
-      get: () => Promise.resolve(emptySnapshot()),
-      capabilities: () => Promise.resolve(CAPABILITIES),
+      get: () => Promise.resolve(main.landingProjection(windowId)),
+      capabilities: () => Promise.resolve(main.capabilities()),
       update: (patch) => {
         updates.push(patch);
-        const acknowledgement: DesktopPerWindowStateUpdateAcknowledgement = {
-          capabilities: CAPABILITIES,
-          revision: (revision += 1),
-        };
-        return Promise.resolve(acknowledgement);
+        return main.update(windowId, patch);
       },
       onChange: () => ({ dispose: () => undefined }),
     },
@@ -268,6 +265,33 @@ describe("desktop tabs persistence", () => {
     await expect(flushDesktopTabsPersistence()).rejects.toThrow(
       "disabled after a failed write",
     );
+  });
+
+  it("keeps saving after main acknowledges an unchanged projection at the same revision", async () => {
+    const { tabA, tabB } = openTwoEpicTabs();
+    const tabs = useTabsStore.getState();
+    const refA = { kind: "epic", id: tabA } as const;
+    const refB = { kind: "epic", id: tabB } as const;
+    tabs.setStripOrder([refA, refB]);
+    tabs.focusRef(refA);
+    const updates: DesktopPerWindowStatePatch[] = [];
+    const bridge = acknowledgedBridge(updates);
+    installDesktopTabsPersistence(bridge, 0);
+    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    const first = await flushDesktopTabsPersistence();
+
+    updateDesktopTabsActiveRoute("/epics/epic-a/tab-a");
+    await expect(flushDesktopTabsPersistence()).resolves.toEqual(first);
+    expect(updates).toEqual([updates[0], updates[0]]);
+
+    tabs.focusRef(refB);
+    updateDesktopTabsActiveRoute("/epics/epic-b/tab-b");
+    const changed = await flushDesktopTabsPersistence();
+    expect(changed.revision).toBeGreaterThan(first.revision);
+    await expect(bridge.perWindowState.get()).resolves.toMatchObject({
+      activeRoute: "/epics/epic-b/tab-b",
+      tabStripLayout: { activeItemId: "tab:epic:tab-b" },
+    });
   });
 
   it("rejects a well-formed acknowledgement older than the negotiated revision", async () => {

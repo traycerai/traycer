@@ -1,4 +1,9 @@
 import "fake-indexeddb/auto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DesktopStateStore } from "../../../../desktop/src/electron-main/windows/desktop-state-store";
+import { PerWindowState } from "../../../../desktop/src/electron-main/windows/per-window-state";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -42,6 +47,11 @@ import {
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import { emptyTabStripLayout, flattenLayoutRefs } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  consumeDesktopRestoredRoute,
+  flushDesktopTabsPersistence,
+  updateDesktopTabsActiveRoute,
+} from "@/stores/tabs/desktop-tabs-persistence";
 import { getTabSplitCompatibility } from "@/stores/tabs/tab-split-compatibility";
 import {
   __resetEpicParkingForTests,
@@ -498,6 +508,103 @@ describe("<WindowsBridgeProvider />", () => {
         "hydrated",
       );
     });
+  });
+
+  it("saves and restores the reordered, split window after an unchanged launch probe", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "desktop-tab-layout-"));
+    const filePath = join(directory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const fake = createDesktopWindowsBridge();
+    const windowId = fake.bridge.windowId;
+    const mountWindow = (main: PerWindowState) => {
+      const bridge: DesktopWindowsBridge = {
+        ...fake.bridge,
+        perWindowState: {
+          ...fake.bridge.perWindowState,
+          get: () => Promise.resolve(main.landingProjection(windowId)),
+          capabilities: () => Promise.resolve(main.capabilities()),
+          update: (patch) => main.update(windowId, patch),
+        },
+      };
+      return render(
+        <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
+          <WindowsBridgeProvider>
+            <HydrationProbe />
+          </WindowsBridgeProvider>
+        </RunnerHostProvider>,
+      );
+    };
+    const tabA = { kind: "epic", id: "tab-a" } as const;
+    const tabB = { kind: "epic", id: "tab-b" } as const;
+    const tabC = { kind: "epic", id: "tab-c" } as const;
+    const route = "/epics/epic-c/tab-c";
+    try {
+      const disk = new DesktopStateStore({ filePath, logger });
+      await disk.load();
+      const main = new PerWindowState(disk);
+      const legacy = await main.update(windowId, {
+        epicTabs: [
+          { id: tabA.id, epicId: "epic-a", name: "Alpha" },
+          { id: tabB.id, epicId: "epic-b", name: "Beta" },
+          { id: tabC.id, epicId: "epic-c", name: "Gamma" },
+        ],
+        activeTabId: tabA.id,
+      });
+      const before = await readFile(filePath, "utf8");
+      const mounted = mountWindow(main);
+      await waitFor(() => {
+        expect(screen.getByTestId("hydration-state").textContent).toBe(
+          "hydrated",
+        );
+      });
+      expect(getTabSplitCompatibility().supported).toBe(true);
+      expect(main.landingProjection(windowId).revision).toBe(legacy.revision);
+      expect(await readFile(filePath, "utf8")).toBe(before);
+
+      const savedLayout = await act(async () => {
+        const tabs = useTabsStore.getState();
+        tabs.setStripOrder([tabC, tabA, tabB]);
+        tabs.pair({
+          left: tabA,
+          right: tabB,
+          splitId: "saved-split",
+          leftRatio: 0.4,
+        });
+        tabs.focusRef(tabC);
+        updateDesktopTabsActiveRoute(route);
+        await flushDesktopTabsPersistence();
+        return useTabsStore.getState().items;
+      });
+      expect(savedLayout.map(({ kind }) => kind)).toEqual(["tab", "split"]);
+      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
+        tabC,
+        tabA,
+        tabB,
+      ]);
+      await disk.flush();
+      mounted.unmount();
+      resetStores();
+
+      const restartedDisk = new DesktopStateStore({ filePath, logger });
+      await restartedDisk.load();
+      const restarted = new PerWindowState(restartedDisk);
+      expect(restarted.landingProjection(windowId)).toMatchObject({
+        tabStripLayout: { items: savedLayout },
+        activeRoute: route,
+      });
+      mountWindow(restarted);
+      await waitFor(() => {
+        expect(screen.getByTestId("hydration-state").textContent).toBe(
+          "hydrated",
+        );
+      });
+      expect(getTabSplitCompatibility().supported).toBe(true);
+      expect(useTabsStore.getState().items).toEqual(savedLayout);
+      expect(consumeDesktopRestoredRoute()).toBe(route);
+    } finally {
+      cleanup();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it("fails closed when the capability handshake acknowledges an older revision", async () => {

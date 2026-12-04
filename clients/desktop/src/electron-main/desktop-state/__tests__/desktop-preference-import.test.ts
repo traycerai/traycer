@@ -1,12 +1,25 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   ACCOUNT_PREFERENCE_KEYS,
   DEVICE_PREFERENCE_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
+import { useHistorySearchStore } from "@/stores/home/history-search-store";
+import { useTeamHostDisclosureSeenStore } from "@/stores/hosts/team-host-disclosure-seen-store";
+import { useLocalSnapshotClearStore } from "@/stores/settings/local-snapshot-clear-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   DesktopPreferenceBridge,
@@ -726,24 +739,6 @@ async function openWindow(
   return bridge;
 }
 
-async function seedInstall(): Promise<void> {
-  const settings = await import("@/stores/settings/settings-store");
-  settings.useSettingsStore.getState().setTheme("dark");
-  const themes = await import("@/stores/settings/theme-library-store");
-  const saved = await themes.useThemeLibraryStore
-    .getState()
-    .saveTheme(theme(THEME_ID));
-  if (!saved) throw new Error("the theme was not saved");
-  const history = await import("@/stores/home/history-search-store");
-  history.useHistorySearchStore.getState().update({ query: "kept-query" });
-  const seen = await import("@/stores/hosts/team-host-disclosure-seen-store");
-  seen.useTeamHostDisclosureSeenStore.getState().markSeen("alice", "host-1");
-  const clears = await import("@/stores/settings/local-snapshot-clear-store");
-  clears.useLocalSnapshotClearStore
-    .getState()
-    .markCleared("user-1", "host-1", CLEARED_AT, 0);
-}
-
 async function readInstall(): Promise<SeededInstall> {
   const settings = await import("@/stores/settings/settings-store");
   const themes = await import("@/stores/settings/theme-library-store");
@@ -1029,15 +1024,43 @@ async function openWithUncommittedLedger(
 }
 
 describe("desktop preference import", () => {
+  const legacyInstall = new Map<string, string>();
+
+  beforeAll(async () => {
+    // The collection-time stores write the fixture once. Each test opens
+    // separate renderer stores over its own copy of these legacy records.
+    window.localStorage.clear();
+    useSettingsStore.getState().setTheme("dark");
+    const saved = await useThemeLibraryStore
+      .getState()
+      .saveTheme(theme(THEME_ID));
+    if (!saved) throw new Error("the theme was not saved");
+    useHistorySearchStore.getState().update({ query: "kept-query" });
+    useTeamHostDisclosureSeenStore.getState().markSeen("alice", "host-1");
+    useLocalSnapshotClearStore
+      .getState()
+      .markCleared("user-1", "host-1", CLEARED_AT, 0);
+    for (const key of SEEDED_KEYS) {
+      const value = window.localStorage.getItem(key);
+      if (value === null) throw new Error(`missing legacy fixture for ${key}`);
+      legacyInstall.set(key, value);
+    }
+  });
+
   beforeEach(() => {
     window.localStorage.clear();
     vi.resetModules();
   });
 
+  function seedInstall(): void {
+    for (const [key, value] of legacyInstall) {
+      window.localStorage.setItem(key, value);
+    }
+  }
+
   it("opens today's local records from files and drops the retired keys", async () => {
     window.localStorage.setItem(UNRELATED_KEY, "leave-me");
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     await openWindow(createService(fs, new FakeClock()), new SaveGate());
     expect(await readInstall()).toEqual(SEEDED);
@@ -1127,7 +1150,7 @@ describe("desktop preference import", () => {
   });
 
   it("serves the same records from files when local storage is cleared", async () => {
-    await seedInstall();
+    seedInstall();
     const fs = new MemoryFs();
     await openWindow(createService(fs, new FakeClock()), new SaveGate());
     window.localStorage.clear();
@@ -1137,8 +1160,7 @@ describe("desktop preference import", () => {
   });
 
   it("stays on local storage when the scan fails, then imports on the next launch", async () => {
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     const clock = new FakeClock();
     const reads = new LocalReads();
@@ -1159,8 +1181,7 @@ describe("desktop preference import", () => {
   });
 
   it("keeps a failed scan's keys in local storage when another window's scan completes", async () => {
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     const clock = new FakeClock();
     const service = createService(fs, clock);
@@ -1206,8 +1227,7 @@ describe("desktop preference import", () => {
   });
 
   it("finishes an import already in flight when a failed scan arrives", async () => {
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     const clock = new FakeClock();
     const service = createService(fs, clock);
@@ -1252,8 +1272,7 @@ describe("desktop preference import", () => {
   });
 
   it("freezes an undecided key when a complete open hits its deadline", async () => {
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     const clock = new FakeClock();
     const service = createService(fs, clock);
@@ -1348,8 +1367,7 @@ describe("desktop preference import", () => {
   });
 
   it("a clear in a failed-scan launch drops the edit made before the notice", async () => {
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     const clock = new FakeClock();
     const service = createService(fs, clock);
@@ -1435,8 +1453,7 @@ describe("desktop preference import", () => {
   });
 
   it("a local-storage remove stays in the browser and the next edit is imported", async () => {
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     const service = createService(fs, new FakeClock());
     const reads = new LocalReads();
@@ -1525,7 +1542,7 @@ describe("desktop preference import", () => {
   });
 
   it("serves filed records when a later scan fails", async () => {
-    await seedInstall();
+    seedInstall();
     const fs = new MemoryFs();
     await openWindow(createService(fs, new FakeClock()), new SaveGate());
     poisonDeviceKeys();
@@ -1983,8 +2000,7 @@ describe("desktop preference import", () => {
   });
 
   it("holds settings and theme edits until the same launch can read the ledger", async () => {
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     fs.failImportWrites = true;
     await openWithUncommittedLedger(fs, new FakeClock());
@@ -2254,8 +2270,7 @@ describe("desktop preference import", () => {
   });
 
   it("deletes an open window's legacy copy only after the ledger retirement commits", async () => {
-    await seedInstall();
-    vi.resetModules();
+    seedInstall();
     const fs = new MemoryFs();
     const clock = new FakeClock();
     fs.failImportWrites = true;
