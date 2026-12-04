@@ -480,6 +480,73 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(screen.queryByText("Older")).toBeNull();
   });
 
+  it("says there are no versions yet and offers no restore on an empty history", () => {
+    openHistory();
+
+    expect(screen.getByText("No versions yet.")).toBeTruthy();
+    const list = screen.getByTestId("artifact-version-history-list");
+    expect(list.parentElement?.classList).toContain("grid-cols-1");
+    expect(list.classList).not.toContain("border-r");
+    expect(screen.queryByText("Select a version to inspect it.")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+  });
+
+  it("counts the older versions that are unavailable instead of listing them", () => {
+    state.historyEntries = [
+      observation("observation-kept", "Kept snapshot"),
+      { ...observation("observation-gone", "Gone snapshot"), available: false },
+    ];
+
+    openHistory();
+
+    expect(screen.getByText("1 older version is unavailable.")).toBeTruthy();
+    expect(screen.queryByText("Gone snapshot")).toBeNull();
+  });
+
+  it("drops a picked version that a refresh makes unavailable, for the first available one or for the list alone", () => {
+    const first = observation("observation-first", "First snapshot");
+    const picked = observation("observation-picked", "Picked snapshot");
+    state.historyEntries = [first, picked];
+    state.blobByObservationId.set("observation-first", {
+      contentHash: HASH_A,
+      markdown: "first body",
+    });
+    state.blobByObservationId.set("observation-picked", {
+      contentHash: HASH_A,
+      markdown: "picked body",
+    });
+    const result = openHistory();
+    fireEvent.click(
+      screen.getByTestId("artifact-version-observation-observation-picked"),
+    );
+    expect(screen.getByTestId("diff-content").textContent).toContain(
+      "picked body",
+    );
+
+    state.historyEntries = [first, { ...picked, available: false }];
+    result.rerender(historyTree(epicHandle));
+
+    expect(screen.getByTestId("diff-content").textContent).toContain(
+      "first body",
+    );
+
+    state.historyEntries = [
+      { ...first, available: false },
+      { ...picked, available: false },
+    ];
+    result.rerender(historyTree(epicHandle));
+
+    expect(
+      screen.getByTestId("artifact-version-history-list").parentElement
+        ?.classList,
+    ).toContain("grid-cols-1");
+    expect(
+      screen.queryByRole("button", { name: "Restore this version" }),
+    ).toBeNull();
+  });
+
   it("shows a retry control when history loading fails", () => {
     state.historyIsError = true;
     openHistory();
@@ -958,6 +1025,9 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
     expect(historyText).not.toContain("private-user-value");
     expect(historyText).not.toContain("named-host");
     expect(historyText).not.toContain("unnamed-host");
+    expect(
+      screen.getAllByRole("button", { name: /^User edit, / }),
+    ).toHaveLength(3);
   });
 
   it("keeps frozen versions browsable below the off-state explanation", () => {
@@ -1511,11 +1581,12 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       });
       openHistory();
 
-      expect(
-        screen
-          .getByTestId("artifact-version-history-list")
-          .className.split(/\s+/),
-      ).not.toContain("hidden");
+      const list = screen.getByTestId("artifact-version-history-list");
+      expect(list.classList).not.toContain("hidden");
+      expect(list.parentElement?.classList).toContain(
+        "grid-cols-[minmax(13rem,0.7fr)_minmax(0,1.3fr)]",
+      );
+      expect(list.classList).toContain("border-r");
       expect(
         screen.getByRole("button", { name: "Restore this version" }),
       ).toBeTruthy();
