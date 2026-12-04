@@ -4,9 +4,11 @@ import { streamReportsOutboundDebt } from "./logical-stream";
 import { TunnelStreamEndpoint } from "./tunnel-stream";
 
 /**
- * The opening side of one `host.tunnel.open` stream: binds a subscribed
- * `IStreamSession` to a {@link TunnelStreamEndpoint} and turns the session's
- * status projection into the one thing a TCP tunnel can use - a reset.
+ * The opening side of one tunnel stream (`host.tunnel.open`, or the phone's
+ * `loopbackTunnel.open`, which shares its frames and window): binds a
+ * subscribed `IStreamSession` to a {@link TunnelStreamEndpoint} and turns the
+ * session's status projection into the one thing a TCP tunnel can use - a
+ * reset.
  *
  * A tunnel NEVER survives a reconnect. The shared session re-subscribes every
  * live stream after a redial, which is right for a resumable subscription and

@@ -83,7 +83,9 @@ async function refuseIfForegroundHostSurvived(
   origin: HostStartOrigin,
 ): Promise<void> {
   const foreground = await findForegroundHostRun(environment);
-  if (foreground === null) return;
+  // Positive evidence only: the service supervisor this stop ended claims its
+  // records aside on the way out, which reads `in-motion`.
+  if (foreground === null || foreground === "in-motion") return;
   await clearStopIntent(environment);
   throw foregroundRunRefusal("host stop", foreground, origin);
 }

@@ -5,6 +5,8 @@ import {
   selectHostActiveSurfaceRefs,
   selectHostFocusedRef,
 } from "@/stores/tabs/selectors";
+import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
+import { TopLevelSurfaceOwnActivationContext } from "@/components/layout/top-level-surface-activation-context";
 import {
   PaneFocusProbeContext,
   PanePortalContainerContext,
@@ -39,13 +41,26 @@ export function LandingTerminalPaneAnchor(props: {
   const activity = use(PaneSurfaceActivityContext);
   const portalContainer = use(PanePortalContainerContext);
   const isPaneFocusedNow = use(PaneFocusProbeContext);
+  const surfaceActivation = use(TopLevelSurfaceOwnActivationContext);
   const ref = useCallback(
     (element: HTMLDivElement | null) => setAnchor(draftId, element),
     [draftId, setAnchor],
   );
   useEffect(() => {
-    setPresentation(draftId, { activity, portalContainer, isPaneFocusedNow });
-  }, [activity, draftId, isPaneFocusedNow, portalContainer, setPresentation]);
+    setPresentation(draftId, {
+      activity,
+      portalContainer,
+      isPaneFocusedNow,
+      surfaceActivation,
+    });
+  }, [
+    activity,
+    draftId,
+    isPaneFocusedNow,
+    portalContainer,
+    setPresentation,
+    surfaceActivation,
+  ]);
   // Retraction is its own effect keyed on identity alone: folding it into the
   // publish effect's cleanup would delete and re-add the entry on every pane
   // state change, and the host would portal the panel through a frame of
@@ -92,6 +107,10 @@ export function LandingTerminalPaneAnchor(props: {
  *   grab gate on `usePaneFocused()`, so an unprojected panel would keep them
  *   eligible while sitting behind an epic tab.
  *
+ * - A press or focus in the panel must activate the hosting surface (the
+ *   unfocused side of a split) and nothing else. The surface's own capture
+ *   handlers are not React ancestors of the portal, so the bridge applies them.
+ *
  * Mirrors `hosted-chat-surface-context-bridge`, which solves the same
  * displaced-surface problem for hosted chat tiles.
  */
@@ -107,7 +126,26 @@ function LandingTerminalPresentationBridge(props: {
           <PanePortalContainerContext.Provider
             value={presentation.portalContainer}
           >
-            {props.children}
+            {presentation.surfaceActivation === null ? (
+              props.children
+            ) : (
+              <PaneActivationFocusIntentContext.Provider
+                value={presentation.surfaceActivation.focusIntent}
+              >
+                <div
+                  className="contents"
+                  onFocusCapture={presentation.surfaceActivation.onFocusCapture}
+                  onPointerDownCapture={
+                    presentation.surfaceActivation.onPointerDownCapture
+                  }
+                  onPointerCancelCapture={
+                    presentation.surfaceActivation.onPointerCancelCapture
+                  }
+                >
+                  {props.children}
+                </div>
+              </PaneActivationFocusIntentContext.Provider>
+            )}
           </PanePortalContainerContext.Provider>
         </PaneFocusProbeContext.Provider>
       </PaneVisibilityContext.Provider>

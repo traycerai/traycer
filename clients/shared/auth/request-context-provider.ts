@@ -194,6 +194,12 @@ export interface RequestContextProvider {
    * onto a socket that was about to be replaced anyway.
    */
   onCloudVerdictChanged(listener: () => void): RequestContextSubscription;
+  /**
+   * Fires each time a due renewal of the live bearer could not reach the
+   * sign-in service. The bearer is untouched and the auth boundary keeps
+   * retrying; the retry that succeeds is an `onBearerRotated`.
+   */
+  onBearerRenewalDelayed(listener: () => void): RequestContextSubscription;
 }
 
 export interface MintRequestContextOptions {
@@ -288,6 +294,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
   private readonly bearerRotationListeners = new Set<() => void>();
   private readonly sessionVerifiedListeners = new Set<(era: AuthEra) => void>();
   private readonly cloudVerdictListeners = new Set<() => void>();
+  private readonly bearerRenewalDelayedListeners = new Set<() => void>();
   /**
    * Bumped by every method below that changes the live credential, ALWAYS
    * before that change is announced — see `emitContextChange` /
@@ -349,6 +356,31 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
     return () => {
       this.cloudVerdictListeners.delete(listener);
     };
+  }
+
+  onBearerRenewalDelayed(listener: () => void): RequestContextSubscription {
+    if (this.disposed) {
+      return () => {};
+    }
+    this.bearerRenewalDelayedListeners.add(listener);
+    return () => {
+      this.bearerRenewalDelayedListeners.delete(listener);
+    };
+  }
+
+  /**
+   * See {@link RequestContextProvider.onBearerRenewalDelayed}. Driven by the
+   * auth boundary, which alone knows a renewal was tried. A no-op while signed
+   * out.
+   */
+  announceBearerRenewalDelayed(): void {
+    this.assertNotDisposed();
+    if (this.currentContext === null) {
+      return;
+    }
+    for (const listener of [...this.bearerRenewalDelayedListeners]) {
+      listener();
+    }
   }
 
   /**
@@ -567,6 +599,7 @@ export class DefaultRequestContextProvider implements RequestContextProvider {
     this.bearerRotationListeners.clear();
     this.sessionVerifiedListeners.clear();
     this.cloudVerdictListeners.clear();
+    this.bearerRenewalDelayedListeners.clear();
   }
 
   private assertNotDisposed(): void {

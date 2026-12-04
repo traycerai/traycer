@@ -63,7 +63,7 @@ function TitleStrip(props: {
           onPromote={() => undefined}
           onClose={() => undefined}
           onEscapeKeyDown={() => undefined}
-          onOpenAutoFocus={undefined}
+          focusOnOpen
         >
           {null}
         </PromotableModalFrame>

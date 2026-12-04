@@ -59,8 +59,19 @@ function manifestFatal(): FatalErrorDetails {
 }
 
 describe("worktree-delete fatal close -> CLI guidance", () => {
+  it("sends a below-floor host to host update even when its refusal asks for a client upgrade", () => {
+    const refusal = epochFatal();
+    const error = fatalCloseToCliError(refusal, "1.5.4");
+    expect(error).toMatchObject({
+      code: "E_HOST_INCOMPATIBLE",
+      exitCode: 1,
+      message:
+        "traycer: the host is out of date - run 'traycer host update' to reinstall the latest host.",
+    });
+  });
+
   it("never tells a user to update the host on an EPOCH rejection", () => {
-    const error = fatalCloseToCliError(epochFatal());
+    const error = fatalCloseToCliError(epochFatal(), null);
     // The contradiction, asserted as an absence rather than by matching the
     // whole string: the host already said updating it will not help.
     expect(error.message).not.toContain("update the host or CLI");
@@ -68,7 +79,7 @@ describe("worktree-delete fatal close -> CLI guidance", () => {
   });
 
   it("names the observed version, the required generation, and the generic CLI remedy", () => {
-    const error = fatalCloseToCliError(epochFatal());
+    const error = fatalCloseToCliError(epochFatal(), null);
     expect(error.message).toContain("1.1.10");
     expect(error.message).toContain("generation 1");
     expect(error.message).toContain("requires 2");
@@ -81,7 +92,7 @@ describe("worktree-delete fatal close -> CLI guidance", () => {
   });
 
   it("exits nonzero once with the incompatibility code", () => {
-    const error = fatalCloseToCliError(epochFatal());
+    const error = fatalCloseToCliError(epochFatal(), null);
     expect(error.exitCode).toBe(1);
     expect(error.code).toBe("E_HOST_INCOMPATIBLE");
   });
@@ -89,63 +100,78 @@ describe("worktree-delete fatal close -> CLI guidance", () => {
   it("KEEPS the generic tail for a manifest incompatibility", () => {
     // The fix must not widen. Here either side may be the stale one, and the
     // host's reason says nothing about which.
-    const error = fatalCloseToCliError(manifestFatal());
+    const error = fatalCloseToCliError(manifestFatal(), null);
     expect(error.message).toContain("update the host or CLI");
     expect(error.code).toBe("E_HOST_INCOMPATIBLE");
   });
 
   it("keeps the generic tail when a host predating the gate sends no requirement", () => {
-    const error = fatalCloseToCliError({
-      code: "INCOMPATIBLE",
-      reason: "versions disagree",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    });
+    const error = fatalCloseToCliError(
+      {
+        code: "INCOMPATIBLE",
+        reason: "versions disagree",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      null,
+    );
     expect(error.message).toContain("update the host or CLI");
   });
 
   it("maps a reasonless non-retryable UNAUTHORIZED as an older host", () => {
-    const auth = fatalCloseToCliError({
-      code: "UNAUTHORIZED",
-      reason: "bad bearer",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-      retryable: false,
-    });
+    const auth = fatalCloseToCliError(
+      {
+        code: "UNAUTHORIZED",
+        reason: "bad bearer",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: false,
+      },
+      null,
+    );
     expect(auth.code).toBe("E_HOST_INCOMPATIBLE");
     expect(auth.message).toBe(
       "The host is out of date. Reinstall the latest host with 'traycer host update'.",
     );
     expect(auth.message).not.toContain("traycer login");
-    const retryable = fatalCloseToCliError({
-      code: "UNAUTHORIZED",
-      reason: "bad bearer",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-      retryable: true,
-    });
+    const retryable = fatalCloseToCliError(
+      {
+        code: "UNAUTHORIZED",
+        reason: "bad bearer",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+      null,
+    );
     expect(retryable.code).toBe("E_AUTH_REJECTED");
     expect(retryable.message).toBe(
       "traycer: host rejected the credential for worktree delete - run `traycer login` and retry.",
     );
-    const membership = fatalCloseToCliError({
-      code: "TEAM_MEMBERSHIP_REQUIRED",
-      reason: "legacy host refusal",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-      retryable: false,
-    });
+    const membership = fatalCloseToCliError(
+      {
+        code: "TEAM_MEMBERSHIP_REQUIRED",
+        reason: "legacy host refusal",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: false,
+      },
+      null,
+    );
     expect(membership.code).toBe("E_HOST_INCOMPATIBLE");
     expect(membership.message).toContain("traycer host update");
   });
 
   it("keeps unrelated protocol closes unexpected", () => {
-    const other = fatalCloseToCliError({
-      code: "STREAM_PROTOCOL_ERROR",
-      reason: "malformed frame",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    });
+    const other = fatalCloseToCliError(
+      {
+        code: "STREAM_PROTOCOL_ERROR",
+        reason: "malformed frame",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+      null,
+    );
     expect(other.code).toBe("E_UNEXPECTED");
   });
 });

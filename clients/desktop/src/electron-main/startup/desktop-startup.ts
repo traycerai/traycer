@@ -1475,6 +1475,8 @@ function localHostLaneStarters(
           readLiveness: undefined,
           readLiveSupervisorPid: () =>
             services.hostLifecycle.readIdentifiedSupervisorPid(),
+          terminalRunHolds: (heldPid) =>
+            services.hostLifecycle.terminalRunHolds(heldPid),
           onHostUnresponsive: publishLocalHostUnresponsive,
         });
         setLocalHostStillUnresponsiveCheck((offer) =>
@@ -1802,8 +1804,7 @@ function wireAppLifecycle(
     lifecycle: services.hostLifecycle,
     controller: services.hostController,
     isLocalHostRunning: () => isLocalHostRunningForQuit(services.host),
-    isForegroundHostRun: async () =>
-      (await services.hostLifecycle.readRunAdmission()) === "foreground",
+    isForegroundHostRun: () => services.hostLifecycle.readRunIsTerminal(),
     probeHostActivity: () =>
       probeLocalHostActivity(getHostFsLayout(state.config.environment)),
     requestDecision: (prompt) =>

@@ -1,11 +1,13 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { access } from "node:fs/promises";
@@ -22,7 +24,10 @@ import {
   recordClaimPath,
   removeStaleRecordClaims,
   republishOwnRecord,
+  RECORD_MOTION_CAUSES,
+  unreadableRecordVerdict,
 } from "../record-claim";
+import { NOT_REGULAR_CAUSES } from "../host-update-attempt-fs";
 
 const hooks = vi.hoisted(() => ({
   beforeLink: null as (() => Promise<void>) | null,
@@ -263,28 +268,55 @@ describe("record absence proof", () => {
     });
   });
 
-  it.each(["gone record", "not a record"])(
-    "does not count a stale claim holding a %s as presence",
-    async (text) => {
-      const path = join(workDir, "record.json");
-      writeFileSync(claim(path, await exitedPid()), text);
-      expect(await readRecordProvingAbsence(path, async () => true)).toEqual({
-        kind: "absent",
-      });
-    },
-  );
-
-  it("counts a claim that cannot be read as presence", async () => {
+  it("does not count a stale claim holding a gone record as presence", async () => {
     const path = join(workDir, "record.json");
-    const held = claim(path, await exitedPid());
-    mkdirSync(held);
-    expect(
-      await readRecordProvingAbsence(path, async () => true),
-    ).toMatchObject({
+    writeFileSync(claim(path, await exitedPid()), "gone record");
+    expect(await readRecordProvingAbsence(path, async () => true)).toEqual({
+      kind: "absent",
+    });
+  });
+
+  it("reads a dead claimer's claim that cannot be read as unreadable for that claim's own cause, unless another claim is presence", async () => {
+    const path = join(workDir, "record.json");
+    mkdirSync(claim(path, await exitedPid()));
+    const alone = await readRecordProvingAbsence(path, async () => false);
+    writeFileSync(claim(path, process.pid), "held");
+    const besideHeld = await readRecordProvingAbsence(path, async () => false);
+
+    expect(alone).toEqual({
+      kind: "unreadable",
+      cause: "attempt-record-not-a-regular-file",
+    });
+    expect(besideHeld).toEqual({
       kind: "unreadable",
       cause: "record-claimed-aside",
     });
   });
+
+  it.each([
+    {
+      shown: "a record published",
+      expected: { kind: "text", text: "published" },
+      publish: (path: string) => writeFileSync(path, "published"),
+    },
+    {
+      shown: "a claim made",
+      expected: { kind: "unreadable", cause: "record-claimed-aside" },
+      publish: (path: string) =>
+        writeFileSync(claim(path, process.pid), "published"),
+    },
+  ])(
+    "counts $shown after the listing beside a dead claimer's claim that cannot be read",
+    async ({ expected, publish }) => {
+      const path = join(workDir, "record.json");
+      mkdirSync(claim(path, await exitedPid()));
+      hooks.afterRead = async () => publish(path);
+
+      expect(await readRecordProvingAbsence(path, async () => true)).toEqual(
+        expected,
+      );
+    },
+  );
 
   it("does not treat a claim removed after the listing as presence", async () => {
     const path = join(workDir, "record.json");
@@ -396,6 +428,27 @@ describe("record absence proof", () => {
     await expect(access(first)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("reads a record the first listing showed as moved when the second listing fails", async () => {
+    const path = join(workDir, "supervisor.json");
+    const { rename } =
+      await vi.importActual<typeof import("node:fs/promises")>(
+        "node:fs/promises",
+      );
+    writeFileSync(claim(path, await exitedPid()), "gone");
+    hooks.beforeRead = async () => writeFileSync(path, "successor");
+    hooks.afterRead = async () => {
+      await rename(path, claim(path, process.pid));
+      hooks.beforeRead = async () => {
+        throw Object.assign(new Error("listing failed"), { code: "EIO" });
+      };
+    };
+
+    expect(await readRecordProvingAbsence(path, async () => true)).toEqual({
+      kind: "unreadable",
+      cause: "record-moved-during-read",
+    });
+  });
+
   it("does not read a record as absent when its listed claimer puts it back and exits and another claims it before the claimer is judged", async () => {
     const path = join(workDir, "supervisor.json");
     const departed = claim(path, await exitedPid());
@@ -465,5 +518,102 @@ describe("removeStaleRecordClaims", () => {
     await expect(access(stale)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(access(theirs)).resolves.toBeUndefined();
     await expect(access(held)).resolves.toBeUndefined();
+  });
+});
+
+describe("unreadableRecordVerdict", () => {
+  it.each(NOT_REGULAR_CAUSES)("classifies %s", (cause) => {
+    const inMotion =
+      cause === "attempt-record-appeared-at-open" ||
+      cause === "attempt-record-swapped-at-open";
+    expect(unreadableRecordVerdict(cause)).toBe(
+      inMotion ? "in-motion" : "lasting",
+    );
+  });
+
+  it.each(RECORD_MOTION_CAUSES)(
+    "classifies %s as an in-motion record",
+    (cause) => {
+      expect(unreadableRecordVerdict(cause)).toBe("in-motion");
+    },
+  );
+
+  it("classifies an errno cause as lasting", () => {
+    expect(unreadableRecordVerdict("EIO")).toBe("lasting");
+  });
+
+  it("reads a held claim as in motion", async () => {
+    const path = join(workDir, "supervisor.json");
+    writeFileSync(
+      recordClaimPath(path, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "owner",
+    );
+
+    const read = await readRecordProvingAbsence(path, async () => true);
+    expect(read).toMatchObject({
+      kind: "unreadable",
+      cause: "record-claimed-aside",
+    });
+    if (read.kind === "unreadable")
+      expect(unreadableRecordVerdict(read.cause)).toBe("in-motion");
+  });
+
+  describe("a lasting filesystem cause the proving read produces", () => {
+    const asRoot =
+      typeof process.getuid === "function" && process.getuid() === 0;
+    const onWindows = process.platform === "win32";
+
+    async function expectLasting(path: string, cause: string): Promise<void> {
+      expect(await readRecordProvingAbsence(path, async () => true)).toEqual({
+        kind: "unreadable",
+        cause,
+      });
+      expect(unreadableRecordVerdict(cause)).toBe("lasting");
+    }
+
+    it("a directory", async () => {
+      const path = join(workDir, "supervisor.json");
+      mkdirSync(path);
+      await expectLasting(path, "attempt-record-not-a-regular-file");
+    });
+
+    it.skipIf(onWindows)("a symlink", async () => {
+      const path = join(workDir, "supervisor.json");
+      symlinkSync("missing-target", path);
+      await expectLasting(path, "attempt-record-is-symlink");
+    });
+
+    it.skipIf(onWindows)("a FIFO", async () => {
+      const path = join(workDir, "supervisor.json");
+      execFileSync("mkfifo", [path]);
+      await expectLasting(path, "attempt-record-not-a-regular-file");
+    });
+
+    it.skipIf(onWindows || asRoot)(
+      "a file without read permission",
+      async () => {
+        const path = join(workDir, "supervisor.json");
+        writeFileSync(path, "record");
+        chmodSync(path, 0);
+        await expectLasting(path, "EACCES");
+      },
+    );
+
+    it.skipIf(onWindows || asRoot)(
+      "a vacant name in a directory that cannot be listed",
+      async () => {
+        const home = join(workDir, "unlistable");
+        mkdirSync(home);
+        chmodSync(home, 0o300);
+        try {
+          await expectLasting(join(home, "supervisor.json"), "EACCES");
+        } finally {
+          chmodSync(home, 0o700);
+        }
+      },
+    );
   });
 });

@@ -22,6 +22,7 @@ import {
 import {
   createHostTokenSource,
   hostSignInKey,
+  signInOutlivesHostToken,
   type HostTokenAsk,
   type HostTokenSource,
   type HostTokenMintOutcome,
@@ -30,10 +31,16 @@ import {
   type MintPurchase,
   type OrderedMintAnswer,
 } from "@traycer-clients/shared/auth/host-token-source";
-import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import {
+  hostTokenNamesTeam,
+  readAccessTokenFamilyId,
+  readHostTokenOrderClaims,
+} from "@traycer-clients/shared/auth/jwt-exp";
 import {
   hostTokenSessionKey,
+  hostTokenSessionUser,
   isUsableHostToken,
+  type HostToken,
 } from "@traycer-clients/shared/auth/host-token-store";
 import type { DoorAdmissionRelease } from "@traycer-clients/shared/host-transport/host-door-state";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
@@ -477,9 +484,12 @@ export interface CliHostTokens {
   heldTokenEnd(hostId: string): number | null;
   /**
    * Renews a usable held token that ends within
-   * {@link HOST_TOKEN_RENEWAL_LEAD_MS}: one fresh mint and, when its token
-   * still ends that soon (it ends with the sign-in that bought it), one
-   * refresh of that sign-in and one more. One per host process at a time
+   * {@link HOST_TOKEN_RENEWAL_LEAD_MS}. A sign-in that does not outlive the
+   * held token by that lead is refreshed first, and the host minted once
+   * with the refreshed one (none when the refresh neither rotates nor
+   * adopts); one that does is minted with at once. One whose end is unknown
+   * is minted with, and when the token bought still ends that soon, refreshed
+   * once and minted with once more. One per host process at a time
    * for this handle. Its asks tell this handle's listeners nothing, so it
    * ends no command: one that fails leaves the held token in force to its
    * end. Answers {@link heldTokenEnd} after it.
@@ -573,10 +583,10 @@ export interface CliHostTokens {
   forgetHeldRefusal(hostId: string): void;
 }
 
-const hostTokenFile = (): HostTokenPersistence =>
+const hostTokenFile = (lockWaitMs: number): HostTokenPersistence =>
   createHostTokenFilePersistence({
     environment: config.environment,
-    lockWaitMs: CREDENTIALS_LOCK_WAIT_MS,
+    lockWaitMs,
     lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
   });
 
@@ -766,7 +776,7 @@ function createPersonTokens(
     for (const listener of Array.from(handle.listeners)) listener(evidence);
   };
   const stored = createHostTokenSource({
-    persistence: hostTokenFile(),
+    persistence: hostTokenFile(CREDENTIALS_LOCK_WAIT_MS),
     mint: (hostId, signInToken, signal) =>
       sessionBearer() === null
         ? Promise.resolve({ kind: "no-sign-in" })
@@ -1577,8 +1587,25 @@ function createPersonTokens(
         const renewal = async (): Promise<number | null> => {
           if (!dueForRenewal(hostId)) return heldTokenEnd(hostId);
           const renewer = quietly();
-          const minted = await renewer.mintFresh(hostId, null);
-          if (minted.kind === "ok" && dueForRenewal(hostId)) {
+          // A mint with a sign-in that does not outlive the held token by the
+          // lead buys one due at once: the sign-in is refreshed first, and the
+          // host minted once, never with the sign-in being replaced. A
+          // sign-in whose end is unknown is found out by the mint.
+          const held = source.current(userId, hostId);
+          const signInEnding =
+            held !== null &&
+            !signInOutlivesHostToken(
+              stored.signInEndsAt(userId),
+              held,
+              HOST_TOKEN_RENEWAL_LEAD_MS,
+            );
+          const minted = signInEnding
+            ? null
+            : await renewer.mintFresh(hostId, null);
+          if (
+            minted === null ||
+            (minted.kind === "ok" && dueForRenewal(hostId))
+          ) {
             const rotation = await refreshSignIn(handle);
             if (rotation === "rotated" || rotation === "adopted")
               await renewer.mintFresh(hostId, null);
@@ -2017,11 +2044,41 @@ export async function forgetCliHostTokens(
   const person = persons.get(key);
   if (person !== undefined) return person.tokens.forgetUser();
   if (familyId === null) return;
-  const persistence = hostTokenFile();
+  const persistence = hostTokenFile(CREDENTIALS_LOCK_WAIT_MS);
   await persistence.update((latest) => {
     if (!latest.has(key)) return latest;
     const next = new Map(latest);
     next.delete(key);
     return next;
+  });
+}
+
+/** Drop the ended team ownership's passes across this person's sign-ins. */
+export async function forgetCliTeamHostToken(
+  userId: string,
+  hostId: string,
+  endedGeneration: number | null,
+  lockWaitMs: number,
+): Promise<void> {
+  await hostTokenFile(lockWaitMs).update((latest) => {
+    let updated: Map<string, ReadonlyMap<string, HostToken>> | null = null;
+    for (const [session, held] of latest) {
+      if (hostTokenSessionUser(session) !== userId) continue;
+      const saved = held.get(hostId);
+      if (
+        saved === undefined ||
+        !hostTokenNamesTeam(saved.token) ||
+        (endedGeneration !== null &&
+          (readHostTokenOrderClaims(saved.token)?.sharingGeneration ??
+            endedGeneration) > endedGeneration)
+      )
+        continue;
+      const kept = new Map(held);
+      kept.delete(hostId);
+      updated ??= new Map(latest);
+      if (kept.size === 0) updated.delete(session);
+      else updated.set(session, kept);
+    }
+    return updated ?? latest;
   });
 }

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeJsonFileAtomic } from "@traycer/protocol/config/credentials-fs";
 import {
@@ -20,6 +20,7 @@ import { CLI_CLIENT_IDENTITY } from "../../cli-version";
 import { config } from "../../config";
 import {
   acquireCliSignIn,
+  forgetCliHostTokens,
   requireCliHostSession,
   type CliHostSession,
 } from "../../internal/cli-host-tokens";
@@ -184,6 +185,10 @@ function signInForUser(userId: string, tag: string): string {
 }
 
 const home = vi.hoisted((): HomeRef => ({ path: null }));
+const credentialsReadFault = vi.hoisted(() => ({
+  path: null as string | null,
+  hitPath: null as string | null,
+}));
 /** What the case saw of the production code's own calls. */
 const observed = vi.hoisted(() => ({
   /** Every renewal asked through a session's `tokens`: the stream's timer. */
@@ -197,6 +202,23 @@ const askedAuthn: string[] = [];
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => home.path ?? actual.homedir() };
+});
+vi.mock("@traycer/protocol/config/credentials", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@traycer/protocol/config/credentials")
+    >();
+  return {
+    ...actual,
+    readCredentialsFile: async (path: string) => {
+      if (path === credentialsReadFault.path) {
+        credentialsReadFault.hitPath = path;
+        credentialsReadFault.path = null;
+        throw new Error("credentials file is unreadable");
+      }
+      return actual.readCredentialsFile(path);
+    },
+  };
 });
 vi.mock("../../logger", async () =>
   (await import("./expired-host-token-seams")).loggerModule(),
@@ -261,6 +283,8 @@ vi.mock("../../../../shared/host-transport/whatwg-ws-factory", async () =>
 let opened: World | null = null;
 
 beforeEach(() => {
+  credentialsReadFault.path = null;
+  credentialsReadFault.hitPath = null;
   observed.timerRenewals.length = 0;
   observed.sessions.length = 0;
   askedAuthn.length = 0;
@@ -868,18 +892,19 @@ describe("a stream still open as its held token nears its end", () => {
         await vi.advanceTimersByTimeAsync(
           untilLeadBefore(held.expiresAtMs) - 2,
         );
-        // Only the later-issued of the two ends soon enough for the case to
-        // reach its renewal: a timer armed on the other one's end stays quiet.
+        // The later-issued token also expires later. A timer armed on the
+        // earlier expiry would mint before the expected renewal.
         const savedIsLater = savedIssuedAgoMs < mintedIssuedAgoMs;
         const keptEndsInMs = LEAD_MS + 8_000;
+        const otherEndsInMs = LEAD_MS + 4_000;
         const saved = mintedEndingIn(
           "another-program",
-          savedIsLater ? keptEndsInMs : 3_600_000,
+          savedIsLater ? keptEndsInMs : otherEndsInMs,
           savedIssuedAgoMs,
         );
         const minted = mintedEndingIn(
           "own",
-          savedIsLater ? 3_600_000 : keptEndsInMs,
+          savedIsLater ? otherEndsInMs : keptEndsInMs,
           mintedIssuedAgoMs,
         );
         const kept = savedIsLater ? saved : minted;
@@ -1364,6 +1389,37 @@ describe("a unary call whose held token ends within the lead", () => {
         await first?.catch(() => undefined);
         await second?.catch(() => undefined);
       }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "before a unary call on a held token ending with the sign-in: refreshes the sign-in first, and mints once, with the refreshed one",
+    async () => {
+      const { held, world, unary, call } = await unaryCase();
+      // Authn capped the held token at the stored sign-in's end.
+      const heldClaims = claimsOf(held.token);
+      if (heldClaims === null) throw new Error("the held token has no claims");
+      const endingSignIn = jwtToken({
+        ...heldClaims,
+        tag: "sign-in-ending-with-the-held-token",
+        familyId: TEST_SIGN_IN_FAMILY_ID,
+      });
+      await signInAs(world.userId, endingSignIn);
+      const renewed = mintedEndingIn("renewed", 3_600_000, 0);
+      const refresh = acceptRefresh(world, renewed);
+      world.mint.respond("ok");
+      unary.openAt.set(0, ANSWERS_AT_ONCE("admit"));
+
+      expect(await whenDone("the call's end", call())).toMatchObject({
+        bots: [],
+      });
+
+      expect(
+        world.mint.requests.map((request) => request.authorization),
+      ).toEqual([`Bearer ${REFRESHED_SIGN_IN}`]);
+      expect(refresh.accepted()).toBe(1);
+      expect(unary.opens.map((open) => open.token)).toEqual([renewed]);
     },
     TIMEOUT,
   );
@@ -2568,15 +2624,8 @@ describe("a unary call whose token is answered when the credentials file cannot 
       const unary = invitingDoor(world);
       const call = (): Promise<unknown> =>
         endingOf(callHostRpcAtEndpoint("bot.list", {}, seams.endpoint));
-
-      const ending = await answeredAfter(world, call, async () => {
-        // A directory where the file was: a read fails, and not as missing.
-        const path = madeUpCredentialsPath();
-        await rm(path);
-        await mkdir(path);
-        await expect(readCredentialsFile(path)).rejects.toMatchObject({
-          code: "EISDIR",
-        });
+      const first = await answeredAfter(world, call, async () => {
+        credentialsReadFault.path = madeUpCredentialsPath();
       });
 
       expect(await leftBehind(world, unary)).toEqual({
@@ -2585,7 +2634,36 @@ describe("a unary call whose token is answered when the credentials file cannot 
         opens: ["minted token"],
       });
       expect(askedAuthn).toEqual(ONLY_THE_DROPPED_SAVES_MINT);
-      expect(ending).toEqual({ answered: { bots: [], mainBotIds: null } });
+      expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
+      world.mint.respond("ok");
+      const next = await whenDone("the next call's end", call());
+
+      expect(await leftBehind(world, unary)).toEqual({
+        row: FRESH_HOST_TOKEN,
+        framesWithTheStoredSignIn: 0,
+        opens: ["minted token", "minted token"],
+      });
+      expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "forgets a live person's host tokens while the credentials file is unreadable",
+    async () => {
+      const world = await useWorld(heldEndingIn(WITHIN_LEAD_MS));
+      const auth = await resolveHostAuth("required");
+      if (auth === null) throw new Error("the case is not signed in");
+      const handle = await acquireCliSignIn(auth, null);
+      try {
+        credentialsReadFault.path = madeUpCredentialsPath();
+
+        await forgetCliHostTokens(world.userId, TEST_SIGN_IN_FAMILY_ID);
+
+        expect(await world.heldToken()).toBeNull();
+      } finally {
+        handle.dispose();
+      }
     },
     TIMEOUT,
   );

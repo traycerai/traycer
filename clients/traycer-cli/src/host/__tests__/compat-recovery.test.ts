@@ -76,8 +76,25 @@ describe("resolveCompatRecovery", () => {
     expect(plan.summary).toContain("traycer host restart");
   });
 
+  it.each(["2.0.0", "2.0.0-staging.374.gabcdef0", "unreadable", null])(
+    "keeps the host's client-only verdict when version %s does not prove it is below the floor",
+    (version) => {
+      expect(
+        effectiveUpgradeGuidance(
+          "INCOMPATIBLE",
+          guidance(false, true),
+          version,
+        ),
+      ).toEqual(guidance(false, true));
+    },
+  );
+
   it("DOWNGRADE_UNSUPPORTED with null guidance normalizes to host-stale", () => {
-    const normalized = effectiveUpgradeGuidance("DOWNGRADE_UNSUPPORTED", null);
+    const normalized = effectiveUpgradeGuidance(
+      "DOWNGRADE_UNSUPPORTED",
+      null,
+      null,
+    );
     expect(normalized).toEqual(guidance(true, false));
 
     const plan = resolveCompatRecovery(normalized, "manual");

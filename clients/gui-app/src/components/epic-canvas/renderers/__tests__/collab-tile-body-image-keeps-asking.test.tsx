@@ -64,8 +64,13 @@ import {
 } from "@/lib/attachments/__tests__/artifact-attachment-fixtures";
 import { CollabTileBody } from "../collab-tile-body";
 
+/** What the tile reads of its session's host client. */
+interface TileHostClient extends ArtifactAttachmentReadClient {
+  readonly getActiveHostId: () => string;
+}
+
 const { hostClientRef } = vi.hoisted(() => ({
-  hostClientRef: { current: null as ArtifactAttachmentReadClient | null },
+  hostClientRef: { current: null as TileHostClient | null },
 }));
 
 const TEST_ID = "collab-tile";
@@ -106,12 +111,19 @@ vi.mock("@/editor-core", async (importOriginal) => {
 vi.mock("@/hooks/comments/use-activate-comment-thread", () => ({
   useActivateCommentThread: () => () => undefined,
 }));
-vi.mock("@/hooks/comments/use-epic-comment-threads", () => ({
-  useEpicCommentThreadsForClient: () => ({
-    data: undefined,
-    dataUpdatedAt: 0,
-  }),
-}));
+vi.mock("@/hooks/comments/use-epic-comment-threads", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/comments/use-epic-comment-threads")
+    >();
+  return {
+    ...actual,
+    useEpicCommentThreadsForClient: () => ({
+      data: undefined,
+      dataUpdatedAt: 0,
+    }),
+  };
+});
 vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
   resolveArtifactCommentThreads: () => ({ threads: null }),
   useEpicLaneCommentThreads: () => null,
@@ -119,8 +131,11 @@ vi.mock("@/hooks/comments/use-lane-comment-threads", () => ({
 }));
 // The host client is the boundary: the tile builds its own attachment scope
 // from it, the epic and the node it shows.
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => hostClientRef.current,
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => hostClientRef.current,
+}));
+vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
+  useEpicSessionHostId: () => "host-1",
 }));
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "host-1",
@@ -586,8 +601,9 @@ const foreignAsks: Array<{ epicId: string; artifactId: string }> = [];
  * The host client the tile resolves, answering only for the epic and artifact
  * the tile owns: any other id is answered `missing` and recorded.
  */
-function clientFor(host: ImageHost): ArtifactAttachmentReadClient {
+function clientFor(host: ImageHost): TileHostClient {
   return {
+    getActiveHostId: () => "host-1",
     requestWithSignal: (method, params, signal) => {
       if (params.epicId !== EPIC_ID || params.artifactId !== NODE.id) {
         foreignAsks.push({

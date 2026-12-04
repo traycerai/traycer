@@ -19,7 +19,9 @@ import {
   type HostTokenMintOutcome,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { NoiseChannel } from "../remote/noise-channel";
 import { createRemoteHostTransport } from "../remote/create-remote-transport";
 import { retireAllRemoteSessions } from "../remote/active-remote-sessions";
 import { RemoteMuxTestPeer } from "./remote-mux-test-peer";
@@ -253,6 +255,7 @@ function signInRelayHarness(
     peer,
   );
   const lease = new MutableBearerLease(SIGN_IN_TOKEN, USER_ID);
+  let currentLease = lease;
   const sentSignIns: Array<string | null> = [];
   vi.stubGlobal(
     "fetch",
@@ -277,7 +280,7 @@ function signInRelayHarness(
     relayAttachUrl: entry.websocketUrl ?? "",
     authnBaseUrl: "https://authn.test",
     hostPublicKey: entry.publicKey,
-    bearer: () => lease,
+    bearer: () => currentLease,
     hostTokens,
     door: null,
     showsNobodySignedIn: false,
@@ -306,6 +309,10 @@ function signInRelayHarness(
   return {
     entry,
     peer,
+    hostTokens,
+    switchAccount: () => {
+      currentLease = new MutableBearerLease("other-sign-in", "other-user");
+    },
     sentSignIns,
     states,
     transport,
@@ -909,6 +916,144 @@ describe("remote RPC relay OPEN host-token frame", () => {
       retireAllRemoteSessions();
     }
   });
+
+  it.each(["a second window", "a reconnect"])(
+    "uses the sandbox grant minted for %s when both grants were issued in the same second",
+    async (nextOpen) => {
+      const peer = new RemoteMuxTestPeer();
+      peer.refuseSpentGrants = true;
+      const hostId = "relay-sandbox-single-use";
+      const issuedAt = Math.floor(Date.now() / 1000);
+      const grants = [300, 600].map((lifetime) =>
+        unsignedJwt({
+          iat: issuedAt,
+          exp: issuedAt + lifetime,
+          jti: String(lifetime),
+        }),
+      );
+      const mints: Array<string | null> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (_url, init) => {
+          const grant = grants[mints.length];
+          mints.push(new Headers(init?.headers).get("Authorization"));
+          if (grant === undefined) throw new Error("unexpected attach mint");
+          return new Response(
+            JSON.stringify({
+              grant: `relay-pass-${mints.length}`,
+              role: "client",
+              expires_in: 300,
+              session_grant: grant,
+              session_grant_expires_in: 600,
+            }),
+            { headers: { "Content-Type": "application/json" } },
+          );
+        }),
+      );
+      const hostTokens = createHostTokenSource({
+        persistence: createMemoryHostTokenPersistence(),
+        mint: () => Promise.resolve({ kind: "no-sign-in" }),
+        signIn: null,
+        now: Date.now,
+      });
+      const lease = new MutableBearerLease(SIGN_IN_TOKEN, USER_ID);
+      const sockets: StreamWebSocketLike[] = [];
+      const openWindow = () => {
+        const remote = createRemoteHostTransport({
+          opensReleasedWay: () => false,
+          confirmRowBeforeSignIn: null,
+          hostId,
+          userId: USER_ID,
+          relayAttachUrl: RELAY_URL,
+          authnBaseUrl: "https://authn.test",
+          hostPublicKey: peer.hostPublicKey,
+          bearer: () => lease,
+          hostTokens,
+          door: null,
+          showsNobodySignedIn: false,
+          onState: () => undefined,
+          cloudAuthorized: () => true,
+          auth: null,
+          clock: null,
+          rpcRegistry: hostRpcRegistry,
+          streamRegistry: hostStreamRpcRegistry,
+          webSocketFactory: {
+            create: (url, priority) => {
+              const socket = peer.factory.create(url, priority);
+              sockets.push(socket);
+              return socket;
+            },
+          },
+          requestId: () => "request-relay-open",
+          evidence: NO_TRANSPORT_EVIDENCE,
+          clientIdentity: TEST_CLIENT_IDENTITY,
+          proactiveWakeEligible: false,
+        });
+        if (remote === null) throw new Error("remote transport did not build");
+        remote.session.start();
+        return remote.session;
+      };
+
+      const first = openWindow();
+      await vi.waitFor(() => expect(first.isReady()).toBe(true), WAIT);
+      lease.rotate("rotated-sign-in");
+      let second = first;
+      if (nextOpen === "a second window") {
+        first.close();
+        retireAllRemoteSessions();
+        second = openWindow();
+      } else {
+        sockets[0]?.onclose?.({ code: 1006, reason: "", wasClean: false });
+      }
+
+      await vi.waitFor(() => expect(peer.openCount).toBe(2), WAIT);
+      expect(peer.opens.map((open) => open.authz)).toEqual(
+        grants.map((grant) => ({ v: OPEN_AUTHZ_SESSION_GRANT_VERSION, grant })),
+      );
+      await vi.waitFor(() => expect(second.isReady()).toBe(true), WAIT);
+      expect(mints).toEqual([
+        `Bearer ${SIGN_IN_TOKEN}`,
+        "Bearer rotated-sign-in",
+      ]);
+      expect(hostTokens.current(USER_ID, hostId)?.token).toBe(grants[0]);
+      expect(peer.errors).toEqual([]);
+      second.close();
+    },
+  );
+
+  it.each(["retired token era", "changed account"])(
+    "drops a host-token OPEN sealed before a %s",
+    async (transition) => {
+      const test = signInRelayHarness(
+        (call) =>
+          call === 1
+            ? new Response(RELAY_GRANT_BODY, {
+                headers: { "Content-Type": "application/json" },
+              })
+            : new Response("", { status: 503 }),
+        false,
+        () => false,
+      );
+      const encrypt = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+        async function (this: NoiseChannel, frame) {
+          const sealed = await encrypt.call(this, frame);
+          if (transition === "retired token era")
+            await test.hostTokens.forgetUser(USER_ID);
+          else test.switchAccount();
+          return sealed;
+        },
+      );
+      test.transport.session.start();
+      await vi.waitFor(() => {
+        if (test.peer.openCount === 0)
+          expect(test.peer.closeReasons).not.toHaveLength(0);
+      }, WAIT);
+      expect(test.peer.openCount).toBe(0);
+      expect(test.peer.errors).toEqual([]);
+      test.transport.session.close();
+    },
+  );
 
   it("ends after a second contract-level not_admitted OPEN refusal before admission", async () => {
     const peer = new RemoteMuxTestPeer();

@@ -80,15 +80,32 @@ function sha256(filename) {
     .digest("hex");
 }
 
+function isStagingToolsMirror(base) {
+  if (!base) return false;
+  return new URL(base).href === "https://releases.dev.traycer.ai/";
+}
+
+function mirrorTransport(base) {
+  const header = process.env.CI_TOOLS_STAGING_HEADER_FILE;
+  if (header && isStagingToolsMirror(base)) {
+    return {
+      base: "https://storage.googleapis.com/traycer-releases-dev",
+      privateReadOptions: ["--max-redirs", "0", "--header", `@${header}`],
+    };
+  }
+  return { base: base?.replace(/\/$/, ""), privateReadOptions: [] };
+}
+
 function download(entry, destination, mirror) {
   if (mirror !== null && !secureOrigin(mirror))
     throw new Error("Unsafe CI mirror origin");
+  const transport = mirrorTransport(mirror);
   const stage = `${destination}.partial`;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   for (const [origin, url, seconds] of [
     ...(mirror === null
       ? []
-      : [["mirror", `${mirror.replace(/\/$/, "")}/${objectKey(entry)}`, 30]]),
+      : [["mirror", `${transport.base}/${objectKey(entry)}`, 30]]),
     ["upstream", entry.upstreamUrl, 180],
   ]) {
     try {
@@ -105,6 +122,8 @@ function download(entry, destination, mirror) {
           String(seconds),
           "--output",
           stage,
+          ...(origin === "mirror" ? transport.privateReadOptions : []),
+          "--url",
           url,
         ],
         { stdio: ["ignore", "ignore", "pipe"], timeout: (seconds + 5) * 1000 },
@@ -117,6 +136,11 @@ function download(entry, destination, mirror) {
       return url;
     } catch (error) {
       fs.rmSync(stage, { force: true });
+      // The trusted outage check must prove that the private mirror supplied the bytes.
+      if (origin === "mirror" && transport.privateReadOptions.length > 0)
+        throw new Error(
+          `Private staging mirror failed for ${objectKey(entry)}`,
+        );
       // Never forward curl stderr: a transport's response may include credentials.
       console.log(
         `[ci-tools] ${entry.name}: ${origin} failed verification or transport`,
@@ -156,6 +180,7 @@ function downloadHookArchive(hook, destination, mirror) {
     throw new Error("Hook mirror origin cannot contain a query or fragment");
   const stage = `${destination}.partial`;
   fs.mkdirSync(path.dirname(destination), { recursive: true });
+  const transport = mirrorTransport(mirror);
   try {
     execFileSync(
       "curl",
@@ -170,7 +195,9 @@ function downloadHookArchive(hook, destination, mirror) {
         "180",
         "--output",
         stage,
-        `${mirror.replace(/\/$/, "")}/${hook.objectKey}`,
+        ...transport.privateReadOptions,
+        "--url",
+        `${transport.base}/${hook.objectKey}`,
       ],
       { stdio: ["ignore", "ignore", "pipe"], timeout: 185000 },
     );
@@ -524,6 +551,7 @@ function main(args) {
 }
 
 module.exports = {
+  isStagingToolsMirror,
   readLock,
   objectKey,
   download,

@@ -23,6 +23,7 @@ describe("routeIncompatibleRecovery", () => {
       "INCOMPATIBLE",
       guidance(true, false),
       "manual",
+      null,
     );
     expect(r.fixAction).toBe("host-install-latest");
     expect(r.terminalCommand).toBe("traycer host update");
@@ -33,6 +34,7 @@ describe("routeIncompatibleRecovery", () => {
       "INCOMPATIBLE",
       guidance(true, true),
       "homebrew",
+      null,
     );
     // The host is stale, so the actionable fix is an update even though the
     // client is stale too. The client side rides along as copy in the summary.
@@ -47,6 +49,7 @@ describe("routeIncompatibleRecovery", () => {
       "INCOMPATIBLE",
       guidance(false, true),
       "homebrew",
+      null,
     );
     expect(r.fixAction).toBeNull();
     expect(r.terminalCommand).toBeNull();
@@ -58,6 +61,7 @@ describe("routeIncompatibleRecovery", () => {
       "DOWNGRADE_UNSUPPORTED",
       null,
       "manual",
+      null,
     );
     // Client newer than host with no bridge ⇒ host is the stale side and
     // must update. A restart would loop forever under the softened trigger.
@@ -67,7 +71,7 @@ describe("routeIncompatibleRecovery", () => {
   });
 
   it("INCOMPATIBLE with no guidance → conservative host-restart fallback", () => {
-    const r = routeIncompatibleRecovery("INCOMPATIBLE", null, "manual");
+    const r = routeIncompatibleRecovery("INCOMPATIBLE", null, "manual", null);
     expect(r.fixAction).toBe("host-restart");
     expect(r.terminalCommand).toBe("traycer host restart");
   });

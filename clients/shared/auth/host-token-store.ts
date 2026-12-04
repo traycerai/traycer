@@ -33,20 +33,20 @@ export function hostTokenSessionKey(userId: string, familyId: string): string {
   return JSON.stringify([userId, familyId]);
 }
 
-function isSessionKey(key: string): boolean {
+export function hostTokenSessionUser(key: string): string | null {
   try {
     const parts: unknown = JSON.parse(key);
-    return (
-      Array.isArray(parts) &&
+    return Array.isArray(parts) &&
       parts.length === 2 &&
       typeof parts[0] === "string" &&
       parts[0].length > 0 &&
       typeof parts[1] === "string" &&
       parts[1].length > 0 &&
       hostTokenSessionKey(parts[0], parts[1]) === key
-    );
+      ? parts[0]
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -73,7 +73,11 @@ export function parseHostTokenFile(
   if (version !== 2 || sessions === null || typeof sessions !== "object")
     return table;
   for (const [session, hosts] of Object.entries(sessions)) {
-    if (!isSessionKey(session) || hosts === null || typeof hosts !== "object")
+    if (
+      hostTokenSessionUser(session) === null ||
+      hosts === null ||
+      typeof hosts !== "object"
+    )
       continue;
     const forUser = new Map<string, HostToken>();
     for (const [hostId, entry] of Object.entries(hosts)) {
@@ -100,7 +104,7 @@ export function serializeHostTokenFile(table: HostTokenTable): HostTokenFileV2 {
     Record<string, { readonly token: string; readonly expiresAt: number }>
   > = {};
   for (const [session, hosts] of table) {
-    if (hosts.size === 0 || !isSessionKey(session)) continue;
+    if (hosts.size === 0 || hostTokenSessionUser(session) === null) continue;
     const forUser: Record<
       string,
       { readonly token: string; readonly expiresAt: number }

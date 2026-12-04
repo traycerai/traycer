@@ -43,6 +43,7 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
@@ -437,6 +438,7 @@ probeWindow.__playProbe = {
 /** Holds the canvas back until the host client has its request context. */
 function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
+  const sessionHostClient = useHostClientForHostId(HOST_ID);
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (ready || binding === null) return;
@@ -447,7 +449,7 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
     return unsubscribe;
   }, [binding, ready]);
   return ready && binding !== null ? (
-    <EpicSessionHostClientContext value={binding.hostClient}>
+    <EpicSessionHostClientContext value={sessionHostClient}>
       {props.children}
     </EpicSessionHostClientContext>
   ) : null;

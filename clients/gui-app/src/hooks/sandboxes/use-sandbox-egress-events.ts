@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   SANDBOX_EGRESS_SNAPSHOT_MAX_EVENTS,
   sandboxEgressSubscribeServerFrameSchemaV10,
   type SandboxEgressEvent,
 } from "@traycer/protocol/host/sandbox-egress";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useStreamMethodSupportFor } from "@/lib/host/stream-runtime-context";
 
@@ -58,7 +59,14 @@ export function useSandboxEgressEvents(
     "host.sandbox.egress.subscribe",
   );
   const [held, setHeld] = useState<HeldEvents | null>(null);
+  const stoppedRef = useRef(false);
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    hostId,
+    () => stoppedRef.current,
+  );
   useEffect(() => {
+    void hostUpdateRetries;
+    stoppedRef.current = false;
     if (client === null || hostId === null || support === "unsupported") {
       return undefined;
     }
@@ -86,10 +94,13 @@ export function useSandboxEgressEvents(
         }));
       }
     });
+    session.onStatusChange((status) => {
+      if (active) stoppedRef.current = status === "closed";
+    });
     return () => {
       active = false;
       session.close();
     };
-  }, [client, hostId, support]);
+  }, [client, hostId, support, hostUpdateRetries]);
   return held !== null && held.hostId === hostId ? held.events : NO_EVENTS;
 }

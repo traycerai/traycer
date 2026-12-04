@@ -51,6 +51,7 @@ function host(): MobileRunnerHost {
     authnBaseUrl: "http://localhost:32350",
     hostLabel: "test-slot",
     relayBaseUrl: "ws://localhost:8787/attach",
+    poolBaseUrl: "",
     serverBaseUrl: "http://localhost:5010",
     sandboxControlUnavailableReason: null,
     fleetHostIds: null,
@@ -69,6 +70,7 @@ function host(): MobileRunnerHost {
     appBadge: null,
     deliveredNotifications: null,
     voiceAudio: null,
+    hostPageView: null,
   });
 }
 

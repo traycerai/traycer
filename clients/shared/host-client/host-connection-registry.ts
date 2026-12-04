@@ -282,6 +282,7 @@ function readLease(hostId: string): HostLeaseSnapshot | null {
  */
 function reconcileAllRows(): void {
   const changed: HostRecord[] = [];
+  const updated: HostRecord[] = [];
   for (const record of records.values()) {
     const nextEntry = readEntry(record.hostId);
     const nextLease = readLease(record.hostId);
@@ -291,10 +292,18 @@ function reconcileAllRows(): void {
     ) {
       continue;
     }
+    const nextVersion = nextEntry?.version ?? null;
+    if (
+      nextVersion !== null &&
+      nextVersion !== (record.entry?.version ?? null)
+    ) {
+      updated.push(record);
+    }
     record.entry = nextEntry;
     record.lease = nextLease;
     changed.push(record);
   }
+  for (const record of updated) record.reconnect.reopenRefused();
   // Snapshot the listener sets before delivering. A listener that subscribes
   // or unsubscribes during the fan-out (a React consumer re-rendering into a
   // different host is the ordinary case) must not mutate the set being walked.

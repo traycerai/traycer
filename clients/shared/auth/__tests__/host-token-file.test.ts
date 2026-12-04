@@ -11,7 +11,12 @@ import {
   type HostTokenPersistence,
   type HostTokenMintOutcome,
 } from "../host-token-source";
-import { hostTokenSessionKey, type HostTokenTable } from "../host-token-store";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
+import {
+  hostTokenSessionKey,
+  type HostTokenChange,
+  type HostTokenTable,
+} from "../host-token-store";
 import {
   createHostTokenFilePersistence,
   hostTokensPath,
@@ -174,6 +179,107 @@ describe("host-token file persistence", () => {
     ).toEqual([]);
   });
 
+  it("announces sibling writes only from the current sign-in's partition", async () => {
+    const environment = "host-token-file-family-announces-held";
+    const persistence = filePersistence(environment);
+    const family = "family-a";
+    const signIn = familyBearer(family);
+    await writeSessionCredentials(environment, signIn);
+    const tokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: () => signIn,
+      now: () => 0,
+    });
+    const heldToken = { token: "held-a", expiresAtMs: 10_000 };
+    const laterToken = { token: "external-a", expiresAtMs: 20_000 };
+    const departedToken = { token: "external-b", expiresAtMs: 30_000 };
+    await tokens.adopt(
+      USER_A,
+      "computer-a",
+      heldToken,
+      tokens.era(USER_A),
+      () => true,
+    );
+    const changes: HostTokenChange[] = [];
+    tokens.subscribe((change) => changes.push(change));
+
+    await filePersistence(environment).update((table) => {
+      const next = new Map(table);
+      next.set(
+        hostTokenSessionKey(USER_A, family),
+        new Map([["computer-a", laterToken]]),
+      );
+      next.set(
+        hostTokenSessionKey(USER_A, "departed"),
+        new Map([["computer-b", departedToken]]),
+      );
+      return next;
+    });
+    await tokens.adopt(
+      USER_A,
+      "computer-c",
+      { token: "adopted-c", expiresAtMs: 40_000 },
+      tokens.era(USER_A),
+      () => true,
+    );
+
+    expect(changes).toEqual([
+      { userId: USER_A, hostId: "computer-a", replaced: heldToken.token },
+      { userId: USER_A, hostId: "computer-c", replaced: null },
+    ]);
+    expect(tokens.current(USER_A, "computer-a")).toEqual(laterToken);
+  });
+
+  it("persists a later-issued recovery token with a higher access revision and a shorter lifetime", async () => {
+    const hostId = "computer-a";
+    const environment = "host-token-file-access-recovery";
+    const persistence = filePersistence(environment);
+    const family = "family-a";
+    const signIn = familyBearer(family);
+    const session = hostTokenSessionKey(USER_A, family);
+    await writeSessionCredentials(environment, signIn);
+    const claims = { tokenVersion: 1, sharingGeneration: 2 };
+    const held = {
+      token: unsignedJwt({
+        ...claims,
+        iat: 1_000,
+        exp: 4_600,
+        team: { accessRevision: 4 },
+      }),
+      expiresAtMs: 4_600_000,
+    };
+    const revised = {
+      token: unsignedJwt({
+        ...claims,
+        iat: 1_001,
+        exp: 1_600,
+        team: { accessRevision: 5 },
+      }),
+      expiresAtMs: 1_600_000,
+    };
+    await persistence.update(
+      () => new Map([[session, new Map([[hostId, held]])]]),
+    );
+    const source = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "ok", token: revised }),
+      signIn: () => signIn,
+      now: () => 1_001_000,
+    });
+
+    const recovered = await source.obtain(USER_A, hostId, true, {
+      signal: null,
+      owner: null,
+    });
+
+    expect(recovered).toEqual({ kind: "ok", token: revised });
+    expect(source.current(USER_A, hostId)).toEqual(revised);
+    expect((await persistence.load()).get(session)?.get(hostId)).toEqual(
+      revised,
+    );
+  });
+
   it("applies a file update while holding the credentials lock", async () => {
     const environment = "host-token-file-lock";
     const lockPath = `${cliCredentialsPath(environment)}.lock`;
@@ -183,7 +289,7 @@ describe("host-token file persistence", () => {
       expect(existsSync(lockPath)).toBe(true);
       const users = new Map(table);
       users.set(
-        USER_A,
+        hostTokenSessionKey(USER_A, "family-a"),
         new Map([
           ["computer-a", { token: "locked-token", expiresAtMs: 50_000 }],
         ]),

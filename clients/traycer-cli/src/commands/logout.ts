@@ -1,4 +1,6 @@
 import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import { config } from "../config";
 import {
   isManagedSignIn,
   managedSignInRefusal,
@@ -32,6 +34,9 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   const { hadSession, signedOutUserId, signedOutFamily, signOut } =
     await runWithCliStore(async (store) => {
       const before = await store.read();
+      if (before !== null) {
+        await signOutSessionViaHttp(config.authnBaseUrl, before.refreshToken);
+      }
       const outcome = await withCommitRetry(() => store.signOut(null), null);
       return {
         hadSession: before !== null,
@@ -58,9 +63,8 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
       exitCode: 1,
     });
   }
-  // The person's host-only tokens leave with their sign-in. A failure leaves
-  // tokens no host-bound command can use without that sign-in, and the next
-  // sign-in of another account removes them; it does not undo the sign-out.
+  // This cleanup addresses the departed sign-in's partition. Other sign-ins
+  // cannot use those rows if the cleanup fails.
   if (signedOutUserId !== null)
     await forgetCliHostTokens(signedOutUserId, signedOutFamily).catch(
       () => undefined,

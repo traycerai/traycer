@@ -29,11 +29,19 @@
  * a guarantee the store already owns and stating it in a second, weaker place.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
+import type { RetainedChatCreation } from "../../pending-chat-creations";
 import {
   inertMutationResult,
+  type ArtifactBodyCarryManifest,
+  type ArtifactBodyTakeoverSeed,
+  type RuntimeWorkerCallRequest,
+  type HoldId,
+  type WriteBinding,
+  type RuntimeWorkerCallResponse,
   type EpicMutation,
   type EpicMutationResult,
   type RuntimeCommand,
+  type RuntimeWriteAdoptionRequest,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type {
   ArtifactBodyMaterialization,
@@ -113,22 +121,20 @@ export interface EpicRuntimeCorePorts {
   };
   /** The cold-byte tier: encoded bodies in, encoded bodies out. */
   readonly bodies: {
+    readTakeoverSeed?(
+      input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+    ): Promise<ArtifactBodyTakeoverSeed | null>;
+    acceptCarry?(
+      input: RuntimeWorkerCallRequest<"body/accept-carry">,
+    ): Promise<boolean>;
+    readCarryManifest?(
+      input: RuntimeWorkerCallRequest<"body/read-carry">,
+    ): ArtifactBodyCarryManifest;
+    pauseSending?(paused: boolean): void;
     materialize(
-      artifactId: string,
+      request: RuntimeWorkerCallRequest<"body/materialize">,
     ): Promise<ArtifactBodyMaterialization | null>;
-    settle(input: {
-      readonly docKey: string;
-      readonly generation: number;
-      /**
-       * The identity the caller materialized at. The tier refuses a settle
-       * whose guid has moved, which is a DIFFERENT refusal from the generation
-       * check above it: generation is the main thread's lifetime counter, guid
-       * is the doc's own identity, and a body replaced underneath a live
-       * editor moves the second without moving the first.
-       */
-      readonly docGuid: string;
-      readonly update: Uint8Array;
-    }): Promise<{
+    settle(input: RuntimeWorkerCallRequest<"body/demote">): Promise<{
       readonly accepted: boolean;
       readonly settledBytes: number;
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
@@ -142,7 +148,11 @@ export interface EpicRuntimeCorePorts {
      * to; this returns MEMORY and needs no identity at all. Reading the
      * identity rule as governing both is what leaked every `@1` body.
      */
-    release(docKey: string): {
+    release(
+      docKey: string,
+      binding: WriteBinding | undefined,
+      hold: HoldId | undefined,
+    ): {
       readonly released: boolean;
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
     };
@@ -164,12 +174,15 @@ export interface EpicRuntimeCorePorts {
       docKey: string,
       frame: Uint8Array,
       localClientId: number,
+      docGuid: string | null,
     ): void;
     /** Hand a local edit to the body lane. The lane's verdict is the answer. */
-    sendUpdate(input: {
-      readonly docKey: string;
-      readonly update: Uint8Array;
-    }): Promise<SendOutcome>;
+    sendUpdate(
+      input: RuntimeWorkerCallRequest<"body/update">,
+    ): Promise<SendOutcome>;
+    admitUpdate?(
+      input: RuntimeWorkerCallRequest<"body/update">,
+    ): RuntimeWorkerCallResponse<"body/update">;
   };
   /**
    * The replica's metadata mutations and its optimistic overlay.
@@ -183,6 +196,7 @@ export interface EpicRuntimeCorePorts {
   };
   /** The fire-and-forget commands, applied in arrival order. */
   readonly commands: {
+    adoptReplacement(request: RuntimeWriteAdoptionRequest): boolean;
     apply(command: RuntimeCommand): void;
     /** The queue mints the id and decides the refusal; both come back. */
     enqueueWrite(intent: unknown): EnqueuedWriteCommand;
@@ -202,6 +216,10 @@ export interface EpicRuntimeCorePorts {
    * and wrong about what this corner has to cover.
    */
   releaseAllBodyHolds(): void;
+  /** The chat creations held open, read when the session is swapped. */
+  readonly chatCreations: {
+    read(): readonly RetainedChatCreation[];
+  };
   /** The root replica's state, in and out, for session-to-session transfers. */
   readonly root: {
     encode(): Promise<Uint8Array>;
@@ -336,10 +354,11 @@ export function createEpicRuntimeWorkerCore(
       return ports.attachments.read(hash);
     },
     async materializeBody(
-      artifactId,
+      request,
     ): Promise<ArtifactBodyMaterialization | null> {
       if (!serving) return null;
-      const materialized = await ports.bodies.materialize(artifactId);
+      const materialized = await ports.bodies.materialize(request);
+      if (request.binding !== undefined) return materialized;
       // A new lifetime for this doc starts a new generation sequence, so the
       // previous lifetime's settled answer must not shadow it. The epoch bump
       // is the same statement made durably: it also invalidates any settle
@@ -363,6 +382,8 @@ export function createEpicRuntimeWorkerCore(
           reason: "not-held" as const,
         });
       }
+
+      if (input.binding !== undefined) return ports.bodies.settle(input);
 
       // A resend whose twin is still in flight gets the TWIN, not a second
       // settle - see `demotesInFlight`.
@@ -411,6 +432,12 @@ export function createEpicRuntimeWorkerCore(
     cancelAttachmentAwait(awaitId) {
       return ports.attachments.cancel(awaitId);
     },
+    readPendingChatCreations() {
+      // None while shutting down: a swap that reads nothing carries nothing,
+      // which loses a row rather than putting back one already removed.
+      if (!serving) return [];
+      return ports.chatCreations.read();
+    },
     encodeRootState() {
       // Empty rather than a throw while shutting down: the caller is a
       // transfer, and its `applied` check is what decides whether the source
@@ -422,17 +449,24 @@ export function createEpicRuntimeWorkerCore(
       if (!serving) return Promise.resolve(false);
       return ports.root.apply(update, asLocalEdit);
     },
+    adoptReplacementWrites(request) {
+      return serving && ports.commands.adoptReplacement(request);
+    },
     enqueueWriteCommand(intent) {
       // Refused while shutting down, for the same reason a demote is: the
       // caller must not be handed an id for work this replica will not do.
       if (!serving) return Promise.resolve({ outcome: "refused" as const });
       return Promise.resolve(ports.commands.enqueueWrite(intent));
     },
-    applyBodyAwareness(docKey, frame, localClientId): void {
+    applyBodyAwareness(docKey, frame, localClientId, docGuid): void {
       if (!serving) return;
-      ports.bodies.applyAwareness(docKey, frame, localClientId);
+      ports.bodies.applyAwareness(docKey, frame, localClientId, docGuid);
     },
-    releaseBody(docKey): {
+    releaseBody(
+      docKey,
+      binding,
+      hold,
+    ): {
       readonly released: boolean;
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
     } {
@@ -441,7 +475,7 @@ export function createEpicRuntimeWorkerCore(
       // do and must not resurrect bookkeeping the shutdown just finished.
       // `not-held` is the honest answer - there is no hold here any more.
       if (!serving) return { released: false, reason: "not-held" };
-      return ports.bodies.release(docKey);
+      return ports.bodies.release(docKey, binding, hold);
     },
     heldBodyDocKeysForTests(): readonly string[] {
       return ports.bodies.heldDocKeys();
@@ -453,6 +487,29 @@ export function createEpicRuntimeWorkerCore(
       if (!serving) return;
       ports.commands.apply(command);
     },
+    readBodyTakeoverSeed(input) {
+      return (
+        (serving ? ports.bodies.readTakeoverSeed?.(input) : undefined) ??
+        Promise.resolve(null)
+      );
+    },
+    acceptBodyCarry(input) {
+      return (
+        (serving ? ports.bodies.acceptCarry?.(input) : undefined) ??
+        Promise.resolve(false)
+      );
+    },
+    readBodyCarryManifest(input) {
+      return (
+        (serving ? ports.bodies.readCarryManifest?.(input) : undefined) ?? {
+          bodies: [],
+          complete: false,
+        }
+      );
+    },
+    pauseBodySending(paused): void {
+      if (serving) ports.bodies.pauseSending?.(paused);
+    },
     async updateBody(input) {
       if (!serving) {
         return {
@@ -460,9 +517,16 @@ export function createEpicRuntimeWorkerCore(
             kind: "dropped",
             reason: "runtime worker is shutting down",
           },
+          ...(input.binding === undefined
+            ? {}
+            : { admission: { kind: "refused" as const } }),
         };
       }
-      return { outcome: await ports.bodies.sendUpdate(input) };
+      return (
+        ports.bodies.admitUpdate?.(input) ?? {
+          outcome: await ports.bodies.sendUpdate(input),
+        }
+      );
     },
     dispose(): void {
       if (!serving) return;
