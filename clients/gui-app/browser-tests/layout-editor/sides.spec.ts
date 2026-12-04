@@ -45,10 +45,10 @@ import {
 // through the fixture's probe. That is four loads where the driver made ten.
 //
 //   A11. Every strip part is the hit target at its own centre: the top
-//        block's buttons, Home, a row, the active row's close, every foot
-//        control and the resize handle. Nothing (a band, the inspector, the
-//        surface's corner, an overlay) sits over the strip where it takes
-//        input.
+//        block's buttons, a task row's tab, a split pair's member, a hovered
+//        row's close, every foot control and the resize handle. Nothing (a
+//        band, the inspector, the surface's corner, an overlay) sits over the
+//        strip where it takes input.
 //   A13. What the title band does to the layout, from the chrome it
 //        simulates: where it is drawn it is the 40px floor
 //        (`--app-title-band-height`) and the strip starts where it ends; the
@@ -223,7 +223,10 @@ async function assertStripHits(page: Page, desktop: boolean): Promise<void> {
       ["history", q('[data-testid="history-button"]')],
       ["new task", q('[data-testid="header-tab-strip-scroll"] button[aria-label="New task"]')],
       ["collapse", q('[data-testid="side-tab-strip-collapse"]')],
-      ["row", [...strip.querySelectorAll('[data-testid="header-tab-strip-scroll"] [data-side-tab]')].find((row) => row.getAttribute("data-active") !== "true") ?? null],
+      // An ordinary task row's tab element, and apart from it a split pair's
+      // member, which the list still draws as the strip's own row.
+      ["row", q('[data-task-list-row]:not([data-selected]) [role="tab"]')],
+      ["split member", q('[data-testid^="split-tab-group-"] [role="tab"]')],
       ["handle", q('[data-testid="side-tab-strip-resize-handle"]')],
     ];
     const foot = q('[data-testid="side-strip-foot"]');
