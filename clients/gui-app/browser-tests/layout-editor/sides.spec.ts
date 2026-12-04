@@ -219,11 +219,11 @@ async function assertStripHits(page: Page, desktop: boolean): Promise<void> {
     const strayArrows = ${String(desktop)} ? 0 : strip.querySelectorAll('[data-testid^="history-nav-"]').length;
     const named = [
       ...arrows,
-      ["new task", q('[data-testid="side-strip-new-task"]')],
+      ["environments", q('[data-testid="task-list-environment-switcher"]')],
+      ["history", q('[data-testid="history-button"]')],
+      ["new task", q('[data-testid="header-tab-strip-scroll"] button[aria-label="New task"]')],
       ["collapse", q('[data-testid="side-tab-strip-collapse"]')],
-      ["home", q('[data-testid="tab-home"]')],
       ["row", [...strip.querySelectorAll('[data-testid="header-tab-strip-scroll"] [data-side-tab]')].find((row) => row.getAttribute("data-active") !== "true") ?? null],
-      ["close", q('[data-revealed="always"] [data-testid^="tab-close-"]')],
       ["handle", q('[data-testid="side-tab-strip-resize-handle"]')],
     ];
     const foot = q('[data-testid="side-strip-foot"]');
@@ -278,8 +278,31 @@ async function assertStripHits(page: Page, desktop: boolean): Promise<void> {
       `${part.name}: elementFromPoint(${part.x.toFixed(0)}, ${part.y.toFixed(0)}) is ${String(part.hit)} (inside the strip: ${String(part.inStrip)})`,
     );
   }
+  // A row's Close shows while the row is hovered: reveal one, then probe it
+  // alone, since the row's card opens beside it as it is hovered.
+  const row = page
+    .locator(
+      '[data-testid="side-tab-strip"] [data-task-list-row]:not([data-selected])',
+    )
+    .first();
+  await row.hover();
+  const close = row.locator('[data-testid^="tab-close-"]');
+  await expect(close).toBeVisible();
+  const closeHit = await close.evaluate((node) => {
+    const r = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      r.x + r.width / 2,
+      r.y + r.height / 2,
+    );
+    return hit !== null && (hit === node || node.contains(hit));
+  });
+  violations.check(
+    closeHit,
+    "close: a hovered row's revealed Close is not the hit target at its centre",
+  );
+  await page.mouse.move(0, 0);
   note(
-    `${String(parts.length)} parts hit-tested: ${parts.map((part) => part.name + (part.disabled ? " (disabled)" : "")).join(", ")}`,
+    `${String(parts.length + 1)} parts hit-tested: ${parts.map((part) => part.name + (part.disabled ? " (disabled)" : "")).join(", ")}, close`,
   );
   violations.assertNone(
     "A11: a strip part is not the hit target at its centre",
@@ -791,7 +814,8 @@ async function assertRowKit(page: Page): Promise<void> {
     };
     const block = strip.querySelector('[data-testid^="side-tab-group-block-"]');
     if (block === null) return { block: null, fill: "", header: null, rows: [] };
-    const header = block.querySelector('[data-testid^="side-tab-group-header-"]');
+    // The desktop list draws the group's label as its header.
+    const header = block.querySelector('[data-testid^="side-tab-group-label-"]');
     return {
       block: rect(block),
       fill: getComputedStyle(block).backgroundColor,
