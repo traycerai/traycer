@@ -1855,6 +1855,67 @@ describe("<ProviderReauthBanner />", () => {
     });
   });
 
+  it.each([
+    ["a plain Google code", "4/0AbCdEf-gh_IjKl"],
+    [
+      "the full callback URL",
+      "https://antigravity.google/oauth-callback?state=s1&code=4/0AbCd-ef&scope=email%20profile",
+    ],
+  ])("submits %s unchanged for Antigravity", async (_name, value) => {
+    mockStartLoginAlwaysSucceeds();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="antigravity"
+        state={{
+          ...claudeState({
+            ...ANTIGRAVITY_ACP_AUTH_CAP,
+            codePaste: {},
+          }),
+          providerId: "antigravity",
+        }}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+
+    await clickAuthenticate();
+    fireEvent.paste(screen.getByRole("textbox"), {
+      clipboardData: { getData: () => value },
+    });
+
+    expect(mocks.submitLoginCodeMutate.mock.calls.at(-1)?.[0]).toMatchObject({
+      providerId: "antigravity",
+      code: value,
+    });
+  });
+
+  it("does not submit a Claude code without #", async () => {
+    mockStartLoginAlwaysSucceeds();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={claudeState(CODE_PASTE_CLAUDE_CAP)}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+
+    await clickAuthenticate();
+    fireEvent.paste(screen.getByLabelText("Paste the code"), {
+      clipboardData: { getData: () => "abc123" },
+    });
+
+    expect(mocks.submitLoginCodeMutate).not.toHaveBeenCalled();
+  });
+
   it("offers Authenticate with a paste field on a remote host when codePaste is set", async () => {
     mocks.hostKind = "remote";
     mockStartLoginAlwaysSucceeds();

@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
       }) => void
     >(),
   cancelLoginMutate: vi.fn(),
+  submittedCodes: vi.fn<(code: string) => void>(),
   startMinor: 5,
   /** What `useHostCredentialRefusal` answers; `null` is a host that takes sign-ins. */
   credentialRefusal: null as string | null,
@@ -74,8 +75,8 @@ vi.mock("@/hooks/providers/use-providers-cancel-login-mutation", () => ({
   }),
 }));
 vi.mock("@/hooks/providers/use-providers-submit-login-code-mutation", () => ({
-  useProvidersSubmitLoginCode: () => ({
-    mutate: vi.fn(),
+  useProvidersSubmitLoginCode: (readCode: () => string) => ({
+    mutate: () => mocks.submittedCodes(readCode()),
     isPending: false,
     isSuccess: false,
     data: undefined,
@@ -245,3 +246,60 @@ it("awaits the login handle returned for a witnessed listed start", async () => 
     );
   });
 });
+
+const ANTIGRAVITY_PASTES = [
+  ["a plain Google code", "4/0AbCdEf-gh_IjKl"],
+  [
+    "the full callback URL",
+    "https://antigravity.google/oauth-callback?state=s1&code=4/0AbCd-ef&scope=email%20profile",
+  ],
+] as const;
+
+it.each(ANTIGRAVITY_PASTES)(
+  "relays %s unchanged from the Antigravity reauth panel",
+  async (_name, value) => {
+    mocks.startLoginAsync.mockResolvedValueOnce({
+      started: true,
+      url: "https://synthetic.test/login",
+      profileId: "profile-managed",
+      userCode: null,
+      failure: null,
+      pending: null,
+      pack: null,
+      targetRefusal: null,
+    });
+    const profile = managedProfile();
+    const base = codexState(profile);
+    render(
+      <TooltipProvider>
+        <ProviderProfileReauthPanel
+          state={{
+            ...base,
+            providerId: "antigravity",
+            loginCapability: {
+              oauthArgs: [],
+              token: null,
+              codePaste: {},
+              terminalLogin: null,
+              remoteSafe: null,
+              selfOpensBrowser: null,
+            },
+          }}
+          profile={profile}
+          recordEnvironmentId={undefined}
+          isLocalHost={false}
+          onSameAccountReconnected={null}
+          onCancel={() => undefined}
+          onDone={() => undefined}
+          signInOutcomes={null}
+        />
+      </TooltipProvider>,
+    );
+
+    fireEvent.paste(await screen.findByRole("textbox"), {
+      clipboardData: { getData: () => value },
+    });
+
+    expect(mocks.submittedCodes.mock.calls).toEqual([[value]]);
+  },
+);

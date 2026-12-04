@@ -176,6 +176,7 @@ export const ADD_FLOW_DEFAULTS = {
   authService: null,
   recordEnvironment: false,
   listEnvironmentId: undefined,
+  harness: "claude",
 } satisfies {
   readonly echoedProfiles: readonly ProviderProfile[] | undefined;
   readonly echoedExistingProfileId: string | null | undefined;
@@ -199,6 +200,7 @@ export const ADD_FLOW_DEFAULTS = {
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
   readonly listEnvironmentId: string | undefined;
+  readonly harness: "claude" | "antigravity";
 };
 
 afterEach(() => {
@@ -456,6 +458,7 @@ export function renderAddFlow(input: {
   readonly authService: AuthService | null;
   readonly recordEnvironment: boolean;
   readonly listEnvironmentId: string | undefined;
+  readonly harness: "claude" | "antigravity";
 }): AddFlowHarness {
   const calls: RecordedCall[] = [];
   const created = vi.fn<(profileId: string) => void>();
@@ -471,7 +474,17 @@ export function renderAddFlow(input: {
   let released = false;
   const failuresAfterAwait = input.listFailuresAfterAwait;
   const readList = (profiles: readonly ProviderProfile[]): ListResponse => {
-    const result = listBody(input.offers, profiles, input.codePaste);
+    const listed = listBody(input.offers, profiles, input.codePaste);
+    const result: ListResponse =
+      input.harness === "claude"
+        ? listed
+        : {
+            ...listed,
+            providers: listed.providers.map((state) => ({
+              ...state,
+              providerId: "antigravity" as const,
+            })),
+          };
     return input.listEnvironmentId === undefined
       ? result
       : { ...result, profileRecordsEnvironmentId: input.listEnvironmentId };
@@ -650,7 +663,7 @@ export function renderAddFlow(input: {
   }
   useProviderProfileAddFlowStore
     .getState()
-    .openForHarness("claude", null, created);
+    .openForHarness(input.harness, null, created);
   render(
     createElement(
       QueryClientProvider,
