@@ -38,6 +38,21 @@ function permitsMode(
   }
 }
 
+function subscribeActionReadiness(
+  handle: OpenEpicStoreHandle,
+  observeController: boolean,
+  listener: () => void,
+): () => void {
+  const stopStore = handle.store.subscribe(listener);
+  const stopController = observeController
+    ? getEpicSessionController().subscribe(listener)
+    : () => undefined;
+  return () => {
+    stopStore();
+    stopController();
+  };
+}
+
 /** The displayed body can outlive its server; only local editing uses that grant. */
 export function useArtifactServerActions(args: {
   readonly handle: OpenEpicStoreHandle;
@@ -126,17 +141,8 @@ export function useArtifactServerActions(args: {
     [handle, epicId, viewTabId, artifactId, artifactKind, presentation],
   );
   const subscribeReadiness = useCallback(
-    (listener: () => void) => {
-      const stopStore = handle.store.subscribe(listener);
-      const stopController =
-        presentation === null
-          ? () => undefined
-          : getEpicSessionController().subscribe(listener);
-      return () => {
-        stopStore();
-        stopController();
-      };
-    },
+    (listener: () => void) =>
+      subscribeActionReadiness(handle, presentation !== null, listener),
     [handle, presentation],
   );
   const canWriteNow = useCallback(() => check("write"), [check]);
