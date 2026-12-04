@@ -1603,7 +1603,7 @@ describe("<ProviderReauthBanner />", () => {
     ).toBeNull();
   });
 
-  function mountAntigravityReconnect(minor: 0 | 1) {
+  function mountAntigravityReconnect(minor: 0 | 1, initialCount: number) {
     mocks.useRealAwaitLogin = true;
     mockStartLoginAlwaysSucceeds();
     const initial = antigravityState(CLAUDE_CAP);
@@ -1634,10 +1634,11 @@ describe("<ProviderReauthBanner />", () => {
       providers: [initial],
       native: null,
     });
-    const screenFor = (showBanner: boolean) => (
+    const screenFor = (count: number) => (
       <QueryClientProvider client={queryClient}>
-        {showBanner ? (
+        {Array.from({ length: count }, (_, index) => (
           <ProviderReauthBanner
+            key={index}
             epicId={null}
             viewTabId={null}
             providerId="antigravity"
@@ -1647,15 +1648,15 @@ describe("<ProviderReauthBanner />", () => {
             profileLabel={null}
             onContinueOnAmbient={null}
           />
-        ) : null}
+        ))}
       </QueryClientProvider>
     );
-    const view = baseRender(screenFor(true));
+    const view = baseRender(screenFor(initialCount));
     return {
       initial,
       queryClient,
       replies,
-      showBanner: (show: boolean) => view.rerender(screenFor(show)),
+      showBanner: (show: boolean) => view.rerender(screenFor(show ? 1 : 0)),
       wireWaits: () =>
         messenger.calls.filter(
           (call) => call.method === "providers.awaitLogin",
@@ -1664,7 +1665,10 @@ describe("<ProviderReauthBanner />", () => {
   }
 
   it("aborts an unguarded Antigravity await on unmount", async () => {
-    const { queryClient, showBanner, wireWaits } = mountAntigravityReconnect(0);
+    const { queryClient, showBanner, wireWaits } = mountAntigravityReconnect(
+      0,
+      1,
+    );
     await clickAuthenticate();
     await waitFor(() => expect(wireWaits()).toHaveLength(1));
     showBanner(false);
@@ -1675,22 +1679,32 @@ describe("<ProviderReauthBanner />", () => {
     );
   });
 
-  it("keeps a fresh banner attempt off an earlier await", async () => {
+  it("keeps a fresh banner attempt off all earlier detached waits", async () => {
     const { initial, queryClient, replies, showBanner, wireWaits } =
-      mountAntigravityReconnect(1);
-    await clickAuthenticate();
+      mountAntigravityReconnect(1, 2);
+    await act(() => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Sign in" })[0]);
+      return Promise.resolve();
+    });
     await waitFor(() => expect(wireWaits()).toHaveLength(1));
+    await clickAuthenticate();
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
+      ).toBe(2),
+    );
+    expect(wireWaits()).toHaveLength(1);
     const previousReply = replies[0];
     showBanner(false);
     showBanner(true);
     await clickAuthenticate();
-    expect(mocks.startLoginMutate).toHaveBeenCalledTimes(2);
+    expect(mocks.startLoginMutate).toHaveBeenCalledTimes(3);
     await waitFor(() =>
       expect(
         queryClient
           .getMutationCache()
           .findAll({ mutationKey: ["providers.awaitLogin"] }),
-      ).toHaveLength(2),
+      ).toHaveLength(3),
     );
     await waitFor(() => expect(wireWaits()).toHaveLength(2));
     act(() => {

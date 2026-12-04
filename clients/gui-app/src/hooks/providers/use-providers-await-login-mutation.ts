@@ -278,7 +278,7 @@ interface PendingAmbientAwait {
   controller: AbortController | null;
 }
 const pendingAmbientAwaits = new WeakMap<AbortSignal, PendingAmbientAwait>();
-const detachedAmbientAwaits = new Map<string, AbortController>();
+const detachedAmbientAwaits = new Map<string, Set<AbortController>>();
 
 /** Keep an already-dispatched banner wait alive for at most one response budget. */
 export function retainPendingAmbientAwait(
@@ -288,7 +288,9 @@ export function retainPendingAmbientAwait(
   if (pending === undefined || controller.signal.aborted) return false;
   if (pending.timer === null) {
     pending.controller = controller;
-    detachedAmbientAwaits.set(pending.hostId, controller);
+    const detached = detachedAmbientAwaits.get(pending.hostId) ?? new Set();
+    detached.add(controller);
+    detachedAmbientAwaits.set(pending.hostId, detached);
     pending.timer = window.setTimeout(
       () => controller.abort(),
       PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
@@ -297,15 +299,23 @@ export function retainPendingAmbientAwait(
   return true;
 }
 
+function removeDetachedAmbientAwait(
+  hostId: string,
+  controller: AbortController,
+): void {
+  const detached = detachedAmbientAwaits.get(hostId);
+  if (detached === undefined) return;
+  detached.delete(controller);
+  if (detached.size === 0) detachedAmbientAwaits.delete(hostId);
+}
+
 function discardAmbientRetention(signal: AbortSignal): boolean {
   const pending = pendingAmbientAwaits.get(signal);
   if (pending === undefined) return false;
   pendingAmbientAwaits.delete(signal);
   if (pending.timer !== null) window.clearTimeout(pending.timer);
   if (pending.controller === null) return false;
-  if (detachedAmbientAwaits.get(pending.hostId) === pending.controller) {
-    detachedAmbientAwaits.delete(pending.hostId);
-  }
+  removeDetachedAmbientAwait(pending.hostId, pending.controller);
   pending.controller.abort();
   return true;
 }
@@ -543,8 +553,11 @@ function useProvidersAwaitLoginCore(
         if (retainable) {
           const hostId = client.getActiveHostId();
           if (hostId !== null) {
-            detachedAmbientAwaits.get(hostId)?.abort();
+            const detached = detachedAmbientAwaits.get(hostId);
             detachedAmbientAwaits.delete(hostId);
+            if (detached !== undefined) {
+              for (const controller of detached) controller.abort();
+            }
           }
         }
         return awaitWithRecording(client, variables, recordSignInRequest, {
@@ -668,12 +681,8 @@ function useProvidersAwaitLoginCore(
         if (pending?.timer !== null && pending?.timer !== undefined)
           window.clearTimeout(pending.timer);
         pendingAmbientAwaits.delete(variables.signal);
-        if (
-          pending?.controller !== null &&
-          pending?.controller !== undefined &&
-          detachedAmbientAwaits.get(pending.hostId) === pending.controller
-        ) {
-          detachedAmbientAwaits.delete(pending.hostId);
+        if (pending?.controller !== null && pending?.controller !== undefined) {
+          removeDetachedAmbientAwait(pending.hostId, pending.controller);
         }
       },
       onError: (error, variables) => {
