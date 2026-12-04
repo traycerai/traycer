@@ -39,6 +39,19 @@ function attachedAwaitedHostIds(awaitedHostIds: unknown): readonly string[] {
 }
 
 describe("awaitedHostIds at the selection contract's raw boundary", () => {
+  it("only accepts a boolean speculative-return marker", () => {
+    expect(
+      parseSelectionChange(CHANGE)?.awaitingReturnReadiness,
+    ).toBeUndefined();
+    expect(
+      parseSelectionChange({ ...CHANGE, awaitingReturnReadiness: true })
+        ?.awaitingReturnReadiness,
+    ).toBe(true);
+    expect(
+      parseSelectionChange({ ...CHANGE, awaitingReturnReadiness: "true" })
+        ?.awaitingReturnReadiness,
+    ).toBeUndefined();
+  });
   it("accepts the empty-window return marker only on a recovery", () => {
     expect(parseSelectionChange(CHANGE)?.returnedToLeftHost).toBeUndefined();
     expect(

@@ -141,6 +141,11 @@ export function mountSelectionAuthorityBridge(
     // every consumer resolves this store's id through a pinned requester.
     useSelectionAuthorityStore.getState().applyKernelSnapshot(snapshot);
     flushNarration(snapshot.selectionRevision);
+    const notice = kernel.takeReturnNotice();
+    if (notice !== null && notice.revision > narratedRevision) {
+      narratedRevision = notice.revision;
+      narrate(notice.change, options.hostLabels);
+    }
   };
 
   const subscriptions: SelectionSubscription[] = [
@@ -214,6 +219,7 @@ function narrate(
   // its own serving credit. Other pool-served transitions stay silent.
   if (
     effectiveHostId !== null &&
+    change.awaitingReturnReadiness !== true &&
     (change.returnedToLeftHost === true || change.servingPeer?.kind !== "pool")
   ) {
     toastSelectionSwitched({

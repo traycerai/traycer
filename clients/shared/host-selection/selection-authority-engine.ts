@@ -1696,9 +1696,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   /** A discovery pick made before a departed host has proved itself again. */
   private isSpeculativeDeparture(hostId: string): boolean {
     const departure = this.departures.find((entry) => entry.hostId === hostId);
+    const status = this.leaseFor(hostId, this.leases)?.status;
     return (
       departure !== undefined &&
-      this.leaseFor(hostId, this.leases)?.status === "connecting" &&
+      (status === "connecting" || status === "restarting-expected") &&
       (this.evidence.get(hostId)?.effectiveSessionLostAt ?? null) === null
     );
   }
@@ -2210,7 +2211,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
-    if (source === "published" && !this.settleDueDeadline(false)) return;
+    if (
+      source === "published" &&
+      this.hasDueReturnDeadline() &&
+      !this.settleDueDeadline(false)
+    )
+      return;
     if (
       snapshot.identityGeneration !== this.identityGeneration ||
       snapshot.revision <= this.appliedFleetRevision
@@ -2615,8 +2621,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
             !(
               this.departures.length > 0 &&
               readyAlternative &&
-              lease.hostId === this.selection.effectiveHostId &&
               lease.hostId !== targetHostId &&
+              lease.hostId !== localHostId &&
               lease.status === "connecting" &&
               !this.hasProvedAliveAtLeastOnce(lease.hostId)
             ),
@@ -2890,7 +2896,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       cause === "activate" &&
       targetHostId !== null &&
-      this.isUsable(targetHostId, leases)
+      this.leaseFor(targetHostId, leases)?.status === "ready"
     )
       return targetHostId;
     // THE D5/M6 HOLD, and the reason derivation is no longer a pure function
@@ -4092,6 +4098,24 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /** Make an already-due timer visible before a simultaneous observation. */
+  private hasDueReturnDeadline(): boolean {
+    const deadline = this.scheduledDeadline;
+    if (deadline === null || deadline > this.options.clock.now()) return false;
+    return this.departures.some((entry) => {
+      if (entry.since === null) return false;
+      if (entry.since + RETURN_TO_TARGET_STABILITY_MS === deadline) return true;
+      if (entry.since + RETURN_TO_TARGET_STABILITY_MS > deadline) return false;
+      if (this.evidence.get(entry.hostId)?.restartEpisodeEndsAt === deadline)
+        return true;
+      return (
+        entry.hostId === this.fleet.localHostId &&
+        this.localOutageStartedAt !== null &&
+        this.localOutageStartedAt + LOCAL_EXPECTED_OUTAGE_CEILING_MS ===
+          deadline
+      );
+    });
+  }
+
   private settleDueDeadline(deferDelivery: boolean): boolean {
     if (this.disposed) return false;
     if (
@@ -4201,6 +4225,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           (entry) =>
             entry.hostId === derived.effectiveHostId && entry.since !== null,
         ));
+    const awaitingReturnReadiness =
+      derived.effectiveHostId !== null &&
+      derived.effectiveHostId !== previousEffectiveHostId &&
+      this.leaseFor(derived.effectiveHostId, leases)?.status !== "ready" &&
+      this.departures.some((entry) => entry.hostId === derived.effectiveHostId);
     const previousLease = this.leaseFor(previousEffectiveHostId, leases);
     const leftGone =
       previousEffectiveHostId !== null &&
@@ -4265,6 +4294,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
             previousEffectiveHostId,
             ...(returnedToLeftHost && changeCause === "recovery"
               ? { returnedToLeftHost: true }
+              : {}),
+            ...(awaitingReturnReadiness
+              ? { awaitingReturnReadiness: true }
               : {}),
             servingPeer: selection.servingPeer,
             noPeerPresentation: selection.noPeerPresentation,

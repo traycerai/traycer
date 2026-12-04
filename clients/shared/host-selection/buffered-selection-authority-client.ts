@@ -113,6 +113,7 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
    * `reattachRequired` through the ordinary filter rather than a special case.
    */
   private highWaterRevision = -1;
+  private reattachEpoch = 0;
   private buffer: BufferedEvent[] = [];
   /** Evidence produced while the attach claim is in flight; see reportEvidence. */
   private pendingEvidence: SelectionEvidenceReport[] = [];
@@ -199,8 +200,25 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
           this.dispose();
           return result;
         }
+        const covered = this.buffer
+          .filter((entry) => entry.revision <= result.snapshot.revision)
+          .sort((left, right) => left.revision - right.revision);
+        const selection = covered
+          .filter((entry) => entry.kind === "selection")
+          .at(-1);
+        const notice =
+          selection?.kind === "selection" &&
+          selection.event.change.returnedToLeftHost === true &&
+          selection.event.change.effectiveHostId ===
+            result.snapshot.effectiveHostId &&
+          !this.buffer.some((entry) => entry.kind === "reattach")
+            ? selection.event
+            : undefined;
+        const epoch = this.reattachEpoch;
         this.install(result.incarnationId, result.snapshot.revision);
-        return result;
+        return notice === undefined || this.reattachEpoch !== epoch
+          ? result
+          : { ...result, returnNotice: notice };
       })
       .catch((error: unknown) => {
         this.log.warn("[selection-client] attach failed", {
@@ -342,6 +360,7 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
 
   private receive(entry: BufferedEvent): void {
     if (this.phase === "disposed") return;
+    if (entry.kind === "reattach") this.reattachEpoch += 1;
     if (this.phase === "buffering") {
       this.buffer.push(entry);
       return;

@@ -333,6 +333,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Temporary proof timestamps for sessions preserved across one atomic reporter reattachment",
   },
+  "shared/host-selection/selection-authority-engine.ts::fixedPoints": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Temporary admission calculations for ordered departures, discarded after one selection derivation",
+  },
   "shared/host-selection/selection-authority-engine.ts::awaited": {
     class: "NOT-AN-ANSWER",
     reason:

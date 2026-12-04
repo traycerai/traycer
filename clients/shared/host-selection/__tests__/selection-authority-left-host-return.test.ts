@@ -140,6 +140,181 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("preserves the pool credit when the fleet removes its candidate at the deadline", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    s.answer("a");
+    s.drop("a");
+    s.refuse("a");
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.answer("b");
+    s.answer("c");
+    s.clock.elapseWithoutFiring(FAILOVER_CANDIDATE_STABILITY_MS);
+    s.authority.fleet.publish(0, null, [
+      fleetHost("a", "remote"),
+      fleetHost("c", "remote"),
+    ]);
+    expect(s.effective()).toBe("c");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.servingPeer()).toEqual(computer("c"));
+    s.authority.dispose();
+  });
+  it("keeps a restarting incumbent when an unready target is activated", async () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: "a",
+      poolConfigured: true,
+    });
+    s.answer("a");
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "restart-intent",
+      hostId: "a",
+      tombstoneId: "restart-a",
+      expiresAt: null,
+      at: s.clock.now(),
+    });
+    s.drop("a");
+    await s.engine.activate(WINDOW, s.incarnationId, "b");
+    expect(s.effective()).toBe("a");
+    expect(s.servingPeer()).toEqual(computer("a"));
+    s.authority.dispose();
+  });
+  it("serves a ready fallback rather than the pool while a departure earns credit", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c", "d"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    const dial = (attemptId: string) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId,
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+    dial("initial");
+    s.refuse("a");
+    expect(s.effective()).toBe("b");
+    s.answer("d");
+    dial("return");
+    s.answer("a");
+    expect(s.servingPeer()).toEqual(computer("d"));
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.effective()).toBe("d");
+    expect(s.servingPeer()).toEqual(computer("d"));
+    s.authority.dispose();
+  });
+  it("delivers a due return staged during same-account reattach", async () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: "a",
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.refuse("a");
+    s.answer("a");
+    expect(s.effective()).toBe("b");
+    s.clock.elapseWithoutFiring(RETURN_MS);
+    const client = new BufferedSelectionAuthorityClient(
+      {
+        allocateAttachSeq: () => s.engine.allocateAttachSeq(WINDOW),
+        attach: (request) => Promise.resolve(s.engine.attach(WINDOW, request)),
+        reportEvidence: (inc, report) => {
+          s.engine.ingestEvidence(WINDOW, inc, report);
+          return Promise.resolve();
+        },
+        activate: (inc, hostId) => s.engine.activate(WINDOW, inc, hostId),
+        onSelectionChanged: (listener) => s.engine.onSelectionChanged(listener),
+        onLeasesChanged: (listener) => s.engine.onLeasesChanged(listener),
+        onReattachRequired: (listener) => s.engine.onReattachRequired(listener),
+      },
+      silentAuthorityLog,
+    );
+    const returns: SelectionChange[] = [];
+    client.onSelectionChanged(({ change }) => {
+      if (change.returnedToLeftHost) returns.push(change);
+    });
+    const result = await client.attach(SELECTION_AUTHORITY_CONTRACT_VERSION, [
+      { hostId: "a", sessionId: "a-2", transportKind: "remote-relay" },
+      { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
+      { hostId: "c", sessionId: "c-1", transportKind: "remote-relay" },
+    ]);
+    expect(result.ok).toBe(true);
+    expect(returns).toHaveLength(0);
+    if (!result.ok) throw new Error("attach refused");
+    expect(result.returnNotice?.change.returnedToLeftHost).toBe(true);
+    client.dispose();
+    s.authority.dispose();
+  });
+  it("does not admit a speculative departure through a restart", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.drop("b");
+    s.refuse("b");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "dial",
+      hostId: "a",
+      attemptId: "return-a",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "restart-intent",
+      hostId: "a",
+      tombstoneId: "restart-a",
+      expiresAt: null,
+      at: s.clock.now(),
+    });
+    s.answer("c");
+    s.clock.elapseWithoutFiring(RESTART_INTENT_EPISODE_MS);
+    s.answer("a");
+    expect(s.effective()).toBe("c");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+  it("keeps a ready fallback stable among unproved discovery candidates", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c", "d"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.answer("d");
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.effective()).toBe("d");
+    for (let i = 0; i < 3; i += 1) {
+      s.authority.fleet.publish(
+        0,
+        null,
+        ["a", "b", "c", "d"].map((id) => fleetHost(id, "remote")),
+      );
+      expect(s.effective()).toBe("d");
+    }
+    s.authority.dispose();
+  });
   it("admits the younger departure while the older one is still earning proof", () => {
     const s = scene({
       hostIds: ["a", "b", "c"],
@@ -523,6 +698,7 @@ describe("return admission during other decisions", () => {
         { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
       ]);
       expect(result.ok).toBe(mode === "buffered");
+      if (result.ok) expect(result.returnNotice).toBeUndefined();
       expect(s.engine.currentIdentityKey()).toBe("new-account");
       expect(server).toHaveLength(1);
       expect(delivered).toEqual(server);

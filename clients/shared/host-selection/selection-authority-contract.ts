@@ -892,6 +892,8 @@ export interface SelectionChange {
   previousEffectiveHostId: string | null;
   /** A previously departed host has actually become the window's host again. */
   returnedToLeftHost?: boolean;
+  /** The window is discovering a departed host that is not yet ready. */
+  awaitingReturnReadiness?: boolean;
   servingPeer: ServingPeer | null;
   noPeerPresentation: NoPeerPresentation | null;
   /**
@@ -942,6 +944,9 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
     previousEffectiveHostId,
     ...(record["returnedToLeftHost"] === true && safeCause === "recovery"
       ? { returnedToLeftHost: true }
+      : {}),
+    ...(record["awaitingReturnReadiness"] === true
+      ? { awaitingReturnReadiness: true }
       : {}),
     ...normalizeSelectionServing(
       effectiveHostId,
@@ -1276,6 +1281,8 @@ export type SelectionAttachResult =
       /** Bound to the client instance that attached; see module header. */
       incarnationId: string;
       snapshot: SelectionAuthoritySnapshot;
+      /** Renderer-local notice covered by this attach's snapshot. */
+      returnNotice?: SelectionRevisioned<SelectionChange>;
     }
   | {
       ok: false;

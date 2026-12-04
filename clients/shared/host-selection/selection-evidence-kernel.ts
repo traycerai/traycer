@@ -62,6 +62,7 @@ import {
   type SelectionChange,
   type SelectionFinalStopEvidence,
   type SelectionIncompatibility,
+  type SelectionRevisioned,
   type SelectionSubscription,
   type SelectionTransportKind,
   type ServingPeer,
@@ -210,6 +211,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   private readonly sleptSessionFailures = new Map<string, number>();
 
   private current: SelectionKernelSnapshot = DETACHED_SNAPSHOT;
+  private pendingReturnNotice: SelectionRevisioned<SelectionChange> | null =
+    null;
   /**
    * The highest authority revision applied PER SLICE.
    *
@@ -285,6 +288,13 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   snapshot(): SelectionKernelSnapshot {
     return this.current;
+  }
+
+  /** Consume a return covered by an attach snapshot once the bridge is mounted. */
+  takeReturnNotice(): SelectionRevisioned<SelectionChange> | null {
+    const notice = this.pendingReturnNotice;
+    this.pendingReturnNotice = null;
+    return notice;
   }
 
   /** Lease/selection subscription surface consumed by P1.2+ surfaces. */
@@ -650,6 +660,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   }
 
   private attach(): Promise<SelectionAttachResult> {
+    this.pendingReturnNotice = null;
     this.attachAttempt += 1;
     const attempt = this.attachAttempt;
     return this.options.client
@@ -677,6 +688,12 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
           this.appliedLeasesRevision = -1;
           this.publish(DETACHED_SNAPSHOT);
           return result;
+        }
+        if (
+          result.returnNotice !== undefined &&
+          this.appliedSelectionRevision <= result.snapshot.revision
+        ) {
+          this.pendingReturnNotice = result.returnNotice;
         }
         this.installSnapshot(result.snapshot);
         // FIRST THING after the attach lands, before any post-attach evidence
@@ -731,6 +748,11 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   private applySelection(revision: number, change: SelectionChange): void {
     if (revision <= this.appliedSelectionRevision) return;
+    if (
+      this.pendingReturnNotice !== null &&
+      revision > this.pendingReturnNotice.revision
+    )
+      this.pendingReturnNotice = null;
     this.appliedSelectionRevision = revision;
     this.publish({
       attached: true,
