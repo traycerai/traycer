@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -430,6 +431,8 @@ async function startSupervisorWorker(
     if (!root.startsWith(${JSON.stringify(home)})) throw new Error(JSON.stringify({ escapedHostHome: root, privateHome: ${JSON.stringify(home)} }));
     let writes = 0;
     const lock = ${JSON.stringify(lock)};
+    // Written before the claim, so a test can tell that this start is in it.
+    if (lock !== null) (await import("node:fs")).writeFileSync(${JSON.stringify(home)} + "/claiming." + process.pid, "");
     const lockClaim = lock === null
       ? null
       : await supervisorLocks.claimSupervisorHome("production", lock.servedStopIntent);
@@ -860,7 +863,18 @@ realProcessScenarios(
           return worker;
         });
         // Its records are gone and it is still alive, as while it reports a
-        // last crash. A start that got in now could not inherit.
+        // last crash. A start that got in now could not inherit. The second
+        // one is past its marker and inside the claim, which polls every
+        // 100 ms; two seconds there is twenty looks at the lock.
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await readdir(home)).some((entry) =>
+                entry.startsWith("claiming."),
+              ),
+            ).toBe(true),
+          { timeout: 15_000 },
+        );
         await new Promise((resolve) => setTimeout(resolve, 2_000));
         expect(claimed).toBe(false);
 

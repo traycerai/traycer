@@ -1140,7 +1140,7 @@ describe("runHostStart - supervisor home lock lifecycle", () => {
 
     await fireTick(rig);
 
-    expect(order).toEqual(["ensure", "republish"]);
+    await vi.waitFor(() => expect(order).toEqual(["ensure", "republish"]));
     child.emit("exit", 0, null);
     await waitForExit(recorded);
   });

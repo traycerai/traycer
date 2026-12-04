@@ -447,27 +447,30 @@ describe("claimSupervisorHome", () => {
     await claim.lock.release();
   });
 
-  it("ensure stays unguarded beside a live holder, then takes the released lock", async () => {
-    const home = await freshHome();
-    await mkdir(home, { recursive: true });
-    await chmod(home, 0o500);
-    const initial = await claimSupervisorHome("production", null);
-    await chmod(home, 0o700);
-    expect(initial.kind).toBe("ours");
-    if (initial.kind !== "ours") return;
-    expect(initial.lock.guarded()).toBe(false);
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "ensure stays unguarded beside a live holder, then takes the released lock",
+    async () => {
+      const home = await freshHome();
+      await mkdir(home, { recursive: true });
+      await chmod(home, 0o500);
+      const initial = await claimSupervisorHome("production", null);
+      await chmod(home, 0o700);
+      expect(initial.kind).toBe("ours");
+      if (initial.kind !== "ours") return;
+      expect(initial.lock.guarded()).toBe(false);
 
-    const holder = await spawnHolder();
-    await writeLiveLock(home, holder, null);
-    await initial.lock.ensure();
-    expect(initial.lock.guarded()).toBe(false);
+      const holder = await spawnHolder();
+      await writeLiveLock(home, holder, null);
+      await initial.lock.ensure();
+      expect(initial.lock.guarded()).toBe(false);
 
-    holder.kill("SIGKILL");
-    await waitForExit(holder);
-    await initial.lock.ensure();
-    expect(initial.lock.guarded()).toBe(true);
-    await initial.lock.release();
-  });
+      holder.kill("SIGKILL");
+      await waitForExit(holder);
+      await initial.lock.ensure();
+      expect(initial.lock.guarded()).toBe(true);
+      await initial.lock.release();
+    },
+  );
 
   it("one of two simultaneous real process claims wins every fresh home", async () => {
     const homeRoot = await mkdtemp(join(tmpdir(), "supervisor-race-home-"));
