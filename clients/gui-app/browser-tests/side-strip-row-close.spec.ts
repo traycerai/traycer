@@ -68,6 +68,8 @@ test("a row's mark gives way to the close in the same trailing cell, both fading
   await expect(markCell).toHaveCSS("opacity", "1");
   await expect(close).toHaveCSS("opacity", "0");
   const titleAtRest = await boxOf(title);
+  const list = page.getByRole("tablist", { name: "Open tabs" });
+  expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 
   await delta.hover();
 

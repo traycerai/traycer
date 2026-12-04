@@ -7,8 +7,8 @@ import {
   open,
   readdir,
   rm,
+  symlink,
   unlink,
-  utimes,
 } from "node:fs/promises";
 import type { MigrationId } from "@traycer/protocol/config/data-migration-contracts";
 import { isErrnoException } from "../../runner/errors";
@@ -21,6 +21,8 @@ import {
   recordOwnedTempNonce,
 } from "./byte-evidence";
 import {
+  assertPlainParents,
+  matchesSourceLink,
   migrationEvidenceDir,
   RELOCATION_EVIDENCE_DIRNAME,
   sha256File,
@@ -28,7 +30,9 @@ import {
   underRoot,
   type ContentFileEntry,
   type ContentInventory,
+  type ContentLinkEntry,
 } from "./content-inventory";
+import { destinationLinkTarget, matchesCopiedLink } from "./content-link";
 import {
   EngineStop,
   engineBlocker,
@@ -37,7 +41,8 @@ import {
 
 /**
  * Copies a frozen source inventory into the private destination and verifies
- * every file, resumably.
+ * every file and link, resumably. Links are leaves with an expected target
+ * and type, and are never opened as files or traversed as directories.
  *
  * - Only inventory entries are written, and only inside the destination. A
  *   destination entry that is neither an inventory path, this migration's
@@ -240,11 +245,13 @@ async function auditDestination(input: {
       }
       // A final image is judged when its turn to copy comes.
       if (stats.isFile() && entry?.kind === "file") continue;
+      if (stats.isSymbolicLink() && entry?.kind === "link") continue;
       const temp = stats.isFile()
         ? parseCopyTemp(child, input.migrationId)
         : null;
       const owner = temp === null ? undefined : known.get(temp.file);
       if (temp !== null && owner?.kind === "file") {
+        await assertPlainParents(input.sourceRoot, temp.file, "source");
         const count = (tempsPerNonce.get(temp.nonce) ?? 0) + 1;
         tempsPerNonce.set(temp.nonce, count);
         const proven =
@@ -295,6 +302,115 @@ function sourceChanged(path: string): EngineStop {
   );
 }
 
+async function assertCopyLink(
+  destination: string,
+  entry: ContentLinkEntry,
+  target: Buffer,
+  stats: BigIntStats | null,
+): Promise<void> {
+  if (await matchesCopiedLink(destination, entry.path, stats, entry, target))
+    return;
+  throw destinationConflict(
+    "destination-modified",
+    entry.path,
+    "a link in the destination differs from the link the migration copied there",
+  );
+}
+
+/** Verify the links again across recovery and maintenance phase boundaries. */
+export async function verifyCopiedLinks(input: {
+  readonly sourceRoot: string;
+  readonly destinationRoot: string;
+  readonly inventory: ContentInventory;
+}): Promise<void> {
+  for (const entry of input.inventory.entries) {
+    if (entry.kind !== "link") continue;
+    await assertPlainParents(input.destinationRoot, entry.path, "destination");
+    const destination = underRoot(input.destinationRoot, entry.path);
+    await assertCopyLink(
+      destination,
+      entry,
+      destinationLinkTarget(entry, input.sourceRoot, input.destinationRoot),
+      await lstatOrNull(destination),
+    );
+  }
+}
+
+async function copyOneLink(input: {
+  readonly sourceRoot: string;
+  readonly destinationRoot: string;
+  readonly entry: ContentLinkEntry;
+  readonly platform: NodeJS.Platform;
+  readonly checkpoint: (point: EngineCheckpoint) => Promise<void>;
+}): Promise<void> {
+  const { entry } = input;
+  const source = underRoot(input.sourceRoot, entry.path);
+  const destination = underRoot(input.destinationRoot, entry.path);
+  const sourceStats = await lstatOrNull(source);
+  if (
+    sourceStats === null ||
+    !(await matchesSourceLink(source, sourceStats, entry))
+  )
+    throw sourceChanged(entry.path);
+
+  const target = destinationLinkTarget(
+    entry,
+    input.sourceRoot,
+    input.destinationRoot,
+  );
+  const existing = await lstatOrNull(destination);
+  if (existing !== null) {
+    await assertCopyLink(destination, entry, target, existing);
+    return;
+  }
+  await input.checkpoint("before-copy-link");
+  await assertPlainParents(input.destinationRoot, entry.path, "destination");
+  try {
+    // Creating a link at the final name refuses an existing entry.
+    await symlink(
+      input.platform === "win32" ? target.toString("utf8") : target,
+      destination,
+      entry.linkType === "symlink" ? undefined : entry.linkType,
+    );
+  } catch (error) {
+    if (isErrnoException(error) && error.code === "EEXIST") {
+      throw destinationConflict(
+        "destination-modified",
+        entry.path,
+        "an entry appeared at a path the migration was copying; it is left in place",
+      );
+    }
+    const stop = ioStop(error, entry.path);
+    if (stop !== null && stop.blockers[0]?.code === "destination-full")
+      throw stop;
+    const windowsSymlinkDenied =
+      input.platform === "win32" &&
+      entry.linkType !== "junction" &&
+      isErrnoException(error) &&
+      (error.code === "EPERM" || error.code === "EACCES");
+    throw new EngineStop(
+      "blocked",
+      [
+        engineBlocker(
+          "unsupported-entry",
+          entry.path,
+          windowsSymlinkDenied
+            ? "Windows did not allow the symbolic link to be copied; use Developer Mode or an account with permission to create symbolic links"
+            : "a link in the data folder could not be recreated as the same kind of link",
+        ),
+      ],
+      null,
+    );
+  }
+  await input.checkpoint("after-copy-link");
+  await assertCopyLink(
+    destination,
+    entry,
+    target,
+    await lstatOrNull(destination),
+  );
+}
+
 async function copyOneFile(input: {
   readonly sourceRoot: string;
   readonly destinationRoot: string;
@@ -313,6 +429,9 @@ async function copyOneFile(input: {
     input.platform === "win32"
       ? constants.O_RDONLY
       : constants.O_RDONLY | constants.O_NOFOLLOW;
+  const before = await lstatOrNull(source);
+  if (before === null || !before.isFile() || !sameSourceFacts(before, entry))
+    throw sourceChanged(entry.path);
   const reader = await open(source, readFlags);
   try {
     // A link swapped in after the freeze: the Windows open above follows it,
@@ -344,20 +463,26 @@ async function copyOneFile(input: {
           written += result.bytesWritten;
         }
       }
+      const mtimeSeconds = Number(BigInt(entry.mtimeNs) / 1000n) / 1_000_000;
+      await writer.utimes(mtimeSeconds, mtimeSeconds);
       await writer.sync();
     } finally {
       await writer.close();
     }
     const after = await reader.stat({ bigint: true });
     if (hash.digest("hex") !== entry.sha256 || !sameSourceFacts(after, entry)) {
+      await assertPlainParents(
+        input.destinationRoot,
+        entry.path,
+        "destination",
+      );
       await rm(temp, { force: true });
       throw sourceChanged(entry.path);
     }
   } finally {
     await reader.close();
   }
-  const mtimeSeconds = Number(BigInt(entry.mtimeNs) / 1000n) / 1_000_000;
-  await utimes(temp, mtimeSeconds, mtimeSeconds);
+  await assertPlainParents(input.destinationRoot, entry.path, "destination");
   // A hard link never replaces an existing final file (EEXIST), so a file
   // created at the final name meanwhile is refused, not overwritten.
   try {
@@ -438,8 +563,10 @@ export async function copyInventory(input: {
   let sinceProgress = 0;
   let current = input.destinationRoot;
   try {
-    for (const temp of await auditDestination(input)) {
+    const temps = await auditDestination(input);
+    for (const temp of temps) {
       current = temp.path;
+      await assertPlainParents(input.destinationRoot, temp.path, "destination");
       // Changed since its proof read it: no longer proven, so never deleted.
       if (
         (await unlinkIfUnchanged(
@@ -464,8 +591,19 @@ export async function copyInventory(input: {
         );
       }
       current = entry.path;
+      await assertPlainParents(input.sourceRoot, entry.path, "source");
+      await assertPlainParents(
+        input.destinationRoot,
+        entry.path,
+        "destination",
+      );
       const destination = underRoot(input.destinationRoot, entry.path);
       if (entry.kind === "dir") {
+        const source = await lstatOrNull(
+          underRoot(input.sourceRoot, entry.path),
+        );
+        if (source === null || !source.isDirectory())
+          throw sourceChanged(entry.path);
         try {
           await mkdir(destination, {
             mode: input.platform === "win32" ? 0o777 : entry.mode & 0o777,
@@ -487,6 +625,10 @@ export async function copyInventory(input: {
             );
           }
         }
+        continue;
+      }
+      if (entry.kind === "link") {
+        await copyOneLink({ ...input, entry });
         continue;
       }
       if ((await finalImageState(destination, entry)) === "absent") {
