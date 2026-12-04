@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -21,7 +22,11 @@ import {
 } from "@traycer-clients/shared/host-transport/remote/index";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { useHostBinding } from "@/lib/host/runtime";
-import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  acquireHostConnection,
+  hostDirectoryEntryEquals,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   ringCloudRecoveryHolds,
@@ -71,8 +76,27 @@ export function CloudRecoveryDoorbellMount(): ReactNode {
   );
 }
 
+function useAwaitedDirectoryEntry(hostId: string): HostDirectoryEntry | null {
+  const directory = useHostBinding()?.directory ?? null;
+  const cache = useRef<HostDirectoryEntry | null>(null);
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (directory === null) return () => undefined;
+      const subscription = directory.onChange(notify);
+      return () => subscription.dispose();
+    },
+    [directory],
+  );
+  const snapshot = useCallback(() => {
+    const next = directory?.findById(hostId) ?? null;
+    if (!hostDirectoryEntryEquals(cache.current, next)) cache.current = next;
+    return cache.current;
+  }, [directory, hostId]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
 function AwaitedSessionHold({ hostId }: { readonly hostId: string }): null {
-  const target = useHostDirectoryEntry(hostId);
+  const target = useAwaitedDirectoryEntry(hostId);
   const client = useHostBinding()?.hostClient ?? null;
   const remote =
     target !== null && isRemoteHostDirectoryEntry(target) ? target : null;

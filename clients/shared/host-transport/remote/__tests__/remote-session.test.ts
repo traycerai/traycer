@@ -2945,9 +2945,9 @@ describe("RemoteSession reconnect ladder accounting", () => {
 });
 
 describe("passively retained relay session", () => {
-  it(
-    "keeps the parked leg and reports a real reattachment without a subscription",
-    async () => {
+  it.each([null, "host-1"] as const)(
+    "keeps the parked leg and reports a real reattachment with preferred %s",
+    async (preferred) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const relay = new FakeRelayHost();
       const dial = vi.spyOn(relay.factory, "create");
@@ -2961,7 +2961,7 @@ describe("passively retained relay session", () => {
           hosts: [fleetHost("host-1", "remote"), fleetHost("host-2", "remote")],
         },
         initialIdentityKey: "test-account",
-        seedPreferred: "host-1",
+        seedPreferred: preferred,
         clock: authorityClock,
         poolConfigured: false,
       });
@@ -2971,14 +2971,6 @@ describe("passively retained relay session", () => {
         liveSessions: [],
       });
       if (!attach.ok) throw new Error("attach refused");
-      authority.engine.ingestEvidence("window", attach.incarnationId, {
-        kind: "session",
-        hostId: "host-2",
-        sessionId: "fallback",
-        transition: "established",
-        transportKind: "remote-relay",
-        at: 0,
-      });
       const reporter: TransportEvidenceReporter = {
         ...NO_TRANSPORT_EVIDENCE,
         sessionEstablished: (
@@ -3037,6 +3029,15 @@ describe("passively retained relay session", () => {
       try {
         owner.start();
         await vi.waitFor(() => expect(actual.isReady()).toBe(true), WAIT);
+        expect(authority.engine.snapshot().effectiveHostId).toBe("host-1");
+        authority.engine.ingestEvidence("window", attach.incarnationId, {
+          kind: "session",
+          hostId: "host-2",
+          sessionId: "fallback",
+          transition: "established",
+          transportKind: "remote-relay",
+          at: 0,
+        });
         release = tryRetainExistingRemoteSession(identity);
         expect(release).not.toBeNull();
         relay.sendHostAttachment("host_detached");

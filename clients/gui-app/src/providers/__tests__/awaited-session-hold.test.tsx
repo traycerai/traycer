@@ -19,6 +19,22 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/host/runtime", () => ({
   useHostBinding: () => ({
+    directory: {
+      onChange: () => ({ dispose: () => undefined }),
+      findById: (hostId: string) => ({
+        hostId,
+        label: hostId,
+        kind: "remote",
+        publicKey: "key",
+        websocketUrl: "wss://relay.invalid",
+        remoteStatus: {},
+        version: null,
+        transportDialability: "not-dialable",
+        owner: null,
+        relayFuseGrace: false,
+        sandbox: null,
+      }),
+    },
     hostClient: {
       onChange: (callback: () => void) => {
         state.notify.add(callback);
@@ -26,15 +42,6 @@ vi.mock("@/lib/host/runtime", () => ({
       },
       getRequestContext: () => ({ credentials: state.credentials }),
     },
-  }),
-}));
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string) => ({
-    hostId,
-    kind: "remote",
-    publicKey: "key",
-    websocketUrl: "wss://relay.invalid",
-    remoteStatus: {},
   }),
 }));
 vi.mock(
@@ -75,6 +82,25 @@ function depart() {
 }
 
 describe("awaited session ownership", () => {
+  it("adds no timer when an awaited host has no cached session", () => {
+    vi.useFakeTimers();
+    try {
+      depart();
+      state.retain.mockReturnValue(null);
+      const before = vi.getTimerCount();
+      const mounted = render(
+        <QueryClientProvider client={createAppQueryClient()}>
+          <CloudRecoveryDoorbellMount />
+        </QueryClientProvider>,
+      );
+      expect(state.retain).toHaveBeenCalledTimes(1);
+      mounted.unmount();
+      expect(vi.getTimerCount()).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases its existing-session hold on return", () => {
     const authority = depart();
     state.retain.mockReturnValue(

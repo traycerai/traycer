@@ -1216,9 +1216,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (record === null || !this.claimSeq(record, attachSeq)) {
       return false;
     }
+    const lostSessions = [
+      ...(record.attachment?.sessions.values() ?? []),
+    ].filter((session) => this.isQualifiedSession(session));
     record.attachment = null;
     for (const entry of this.departures) {
-      if (!this.hasLiveSession(entry.hostId)) entry.since = null;
+      if (
+        lostSessions.some((session) => session.hostId === entry.hostId) &&
+        !this.hasLiveSession(entry.hostId)
+      )
+        entry.since = null;
     }
     this.commit("failover");
     return true;
@@ -1593,6 +1600,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return created;
   }
 
+  private isQualifiedSession(session: LiveSessionRecord): boolean {
+    const evidence = this.evidence.get(session.hostId);
+    return (
+      (evidence?.finalStop !== true || session.hostInstanceId !== undefined) &&
+      (typeof session.hostInstanceId !== "string" ||
+        !evidence?.stoppedHostInstanceIds.has(session.hostInstanceId))
+    );
+  }
+
   /** Whether ANY window currently holds a live session for the host. */
   private hasLiveSession(hostId: string): boolean {
     return this.hasMatchingLiveSession(
@@ -1646,10 +1662,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    *
    * A departed host losing its last session loses its return proof credit.
    */
-  private armPostSessionCeilingIfPointedAt(hostId: string): void {
+  private armPostSessionCeilingIfPointedAt(
+    hostId: string,
+    lostQualifiedSession: boolean,
+  ): void {
     if (this.hasLiveSession(hostId)) return;
     const departure = this.departures.find((entry) => entry.hostId === hostId);
-    if (departure !== undefined) departure.since = null;
+    if (lostQualifiedSession && departure !== undefined) departure.since = null;
     if (!this.isIncumbentHost(hostId)) return;
     const evidence = this.hostEvidence(hostId);
     if (evidence.effectiveSessionLostAt !== null) return;
@@ -1687,12 +1706,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const attachment = record.attachment;
     if (attachment === null) return;
     const hostIds = new Set<string>();
-    for (const session of attachment.sessions.values()) {
+    const qualifiedSessions = [...attachment.sessions.values()].filter(
+      (session) => this.isQualifiedSession(session),
+    );
+    for (const session of attachment.sessions.values())
       hostIds.add(session.hostId);
-    }
     record.attachment = null;
     for (const hostId of hostIds) {
-      this.armPostSessionCeilingIfPointedAt(hostId);
+      this.armPostSessionCeilingIfPointedAt(
+        hostId,
+        qualifiedSessions.some((session) => session.hostId === hostId),
+      );
     }
   }
 
@@ -1956,8 +1980,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     report: Extract<SelectionEvidenceReport, { kind: "session" }>,
   ): void {
     if (report.transition === "lost") {
-      if (attachment.sessions.delete(report.sessionId)) {
-        this.armPostSessionCeilingIfPointedAt(report.hostId);
+      const session = attachment.sessions.get(report.sessionId);
+      if (
+        session !== undefined &&
+        attachment.sessions.delete(report.sessionId)
+      ) {
+        this.armPostSessionCeilingIfPointedAt(
+          report.hostId,
+          session.hostId === report.hostId && this.isQualifiedSession(session),
+        );
         return;
       }
       // `lost` before `established` (reordered delivery): tombstone the id so
@@ -2503,6 +2534,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const admittedLeases = leases.filter(
       (lease) =>
         mayExplicitlySelect(lease.hostId) ||
+        lease.hostId === this.selection.effectiveHostId ||
         !unadmitted.some((entry) => entry.hostId === lease.hostId),
     );
     const hasAdmitted = admittedLeases.some(
@@ -2527,6 +2559,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       leases,
       cause,
       now,
+      hasAdmitted,
     );
     return {
       preferredHostId,
@@ -2955,6 +2988,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     leases: readonly HostLeaseSnapshot[],
     cause: SelectionChangeCause,
     now: number,
+    hasAdmitted: boolean,
   ): string | null {
     const effectiveHostId = this.selection.effectiveHostId;
     if (desired === effectiveHostId) {
@@ -2966,6 +3000,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       (desired === targetHostId ||
         this.departures.some((entry) => entry.hostId === desired));
     if (
+      (!hasAdmitted &&
+        this.departures.some((entry) => entry.hostId === desired)) ||
       (cause === "activate" && desired === targetHostId) ||
       cause === "deregister-clear" ||
       effectiveHostId === null ||
@@ -3288,7 +3324,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       (entry) => entry.hostId === effective,
     );
     if (returned >= 0) {
-      this.departures.splice(returned);
+      this.departures.splice(returned + 1);
       return;
     }
     if (
@@ -4012,7 +4048,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.pendingDampingDeadline = null;
     }
     for (const departure of this.departures) {
-      if (departure.since === null || !this.isUsable(departure.hostId, leases))
+      if (
+        departure.hostId === derived.effectiveHostId ||
+        departure.since === null ||
+        !this.isUsable(departure.hostId, leases)
+      )
         continue;
       const deadline = departure.since + RETURN_TO_TARGET_STABILITY_MS;
       if (
@@ -4051,7 +4091,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
             cause:
               leftGone &&
               !returnedToLeftHost &&
-              cause !== "activate" &&
+              (cause !== "activate" ||
+                selection.effectiveHostId !== selection.targetHostId) &&
               cause !== "deregister-clear"
                 ? "failover"
                 : resolveCause(cause, selection, returnedToLeftHost),

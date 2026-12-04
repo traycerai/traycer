@@ -134,6 +134,277 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each([false, true])(
+    "does not hold an ineligible incumbent during the no-alternative return (pool %s)",
+    (poolConfigured) => {
+      const s = scene({ hostIds: ["a", "b"], preferred: null, poolConfigured });
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      s.answer("a");
+      s.clock.advance(10_000);
+      expect(s.effective()).toBe("b");
+      s.authority.fleet.publish(0, null, [
+        fleetHost("a", "remote"),
+        { ...fleetHost("b", "remote"), teamOwned: true },
+      ]);
+      expect(s.effective()).toBe("a");
+      s.authority.dispose();
+    },
+  );
+
+  it.each(["answer-first", "activate-first"] as const)(
+    "honors a ready Activate around a returning answer in %s order",
+    async (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.answer("c");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      expect(s.effective()).toBe("b");
+      const before = selectionChanges(s.authority).length;
+      if (order === "answer-first") {
+        s.answer("a");
+        expect(s.effective()).toBe("b");
+        await s.engine.activate(WINDOW, s.incarnationId, "c");
+        expect(s.effective()).toBe("c");
+      } else {
+        await s.engine.activate(WINDOW, s.incarnationId, "c");
+        expect(s.effective()).toBe("c");
+        s.answer("a");
+        expect(s.effective()).toBe("c");
+      }
+      s.clock.advance(RETURN_MS);
+      expect(s.effective()).toBe("c");
+      const automaticMoves = selectionChanges(s.authority)
+        .slice(before)
+        .filter(
+          (c) =>
+            c.effectiveHostId !== c.previousEffectiveHostId &&
+            c.cause !== "activate",
+        );
+      expect(automaticMoves).toEqual([]);
+      s.authority.dispose();
+    },
+  );
+
+  it("ignores the late loss of a stopped session after fresh dial proof", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    const report = (e: SelectionEvidenceReport) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, e);
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "old",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "old-instance",
+      at: s.clock.now(),
+    });
+    report({
+      kind: "final-stop",
+      hostId: "a",
+      hostInstanceId: "old-instance",
+      at: s.clock.now(),
+    });
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "new",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "new-instance",
+      at: s.clock.now(),
+    });
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "new",
+      transition: "lost",
+      transportKind: "remote-relay",
+      hostInstanceId: "new-instance",
+      at: s.clock.now(),
+    });
+    report({
+      kind: "dial",
+      hostId: "a",
+      attemptId: "new-proof",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    s.clock.advance(10_000);
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "old",
+      transition: "lost",
+      transportKind: "remote-relay",
+      hostInstanceId: "old-instance",
+      at: s.clock.now(),
+    });
+    s.clock.advance(10_000);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("uses the sole candidate immediately when the incumbent is unproved and absent", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    expect(s.effective()).toBe("b");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "dial",
+      hostId: "b",
+      attemptId: "absent",
+      outcome: "confirmed-refusal",
+      absentParkId: "park",
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it.each([
+    ["fleet-first", "a", false],
+    ["timer-first", "a", false],
+    ["fleet-first", "b", false],
+    ["timer-first", "b", false],
+    ["fleet-first", "a", true],
+    ["timer-first", "a", true],
+    ["fleet-first", "b", true],
+    ["timer-first", "b", true],
+  ] as const)(
+    "keeps returned preference in %s order with %s compatible and pool %s",
+    (order, compatible, poolConfigured) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: compatible,
+        probedOnSessionId: `${compatible}-1`,
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      expect(s.effective()).toBe("b");
+      s.answer("a");
+      s.clock.elapseWithoutFiring(RETURN_MS);
+      const republish = () =>
+        s.authority.fleet.publish(0, null, [
+          fleetHost("a", "remote"),
+          fleetHost("b", "remote"),
+        ]);
+      if (order === "fleet-first") republish();
+      else s.clock.advance(0);
+      expect(s.effective()).toBe("a");
+      if (order === "fleet-first") s.clock.advance(0);
+      else republish();
+      expect(s.effective()).toBe("a");
+      s.authority.dispose();
+    },
+  );
+
+  it("does not erase sessionless proof on an unrelated malformed reattach", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "dial",
+      hostId: "a",
+      attemptId: "proof",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    s.clock.advance(10_000);
+    const seq = s.engine.allocateAttachSeq("other");
+    expect(
+      s.engine.attach("other", {
+        attachSeq: seq,
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      }).ok,
+    ).toBe(true);
+    const malformed = s.engine.allocateAttachSeq("other");
+    expect(s.engine.refuseMalformedAttach("other", malformed)).toBe(true);
+    s.clock.advance(10_000);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it.each(["activate-first", "timer-first"] as const)(
+    "narrates a due fallback around offline Activate in %s order",
+    async (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.answer("c");
+      s.refuse("d");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      expect(s.effective()).toBe("b");
+      s.drop("b");
+      s.clock.elapseWithoutFiring(CEILING_MS);
+      if (order === "activate-first")
+        await s.engine.activate(WINDOW, s.incarnationId, "d");
+      else s.clock.advance(0);
+      expect(s.effective()).toBe("c");
+      expect(selectionChanges(s.authority).at(-1)?.cause).toBe("failover");
+      if (order === "activate-first") s.clock.advance(0);
+      else await s.engine.activate(WINDOW, s.incarnationId, "d");
+      expect(s.effective()).toBe("c");
+      expect(
+        selectionChanges(s.authority).filter(
+          (c) => c.previousEffectiveHostId === "b" && c.effectiveHostId === "c",
+        ),
+      ).toHaveLength(1);
+      s.authority.dispose();
+    },
+  );
+
   it("does not treat an unrelated offline activation as admission", async () => {
     const s = scene({
       hostIds: ["a", "b", "c"],
