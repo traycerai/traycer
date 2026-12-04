@@ -1641,6 +1641,41 @@ describe("config env direct environment storage", () => {
     expect(await configFileContents()).toBeNull();
   });
 
+  it("reports unconfirmed ownership when a refused refresh is overtaken by another sign-in", async () => {
+    await signInAndEnroll();
+    responseOverrides.set(
+      `PUT ${VARIABLE_ITEM_PATH}`,
+      Response.json({ error: "unauthorized" }, { status: 401 }),
+    );
+    const fetchBefore = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        if (new URL(String(input)).pathname === "/api/v3/auth/refresh") {
+          await writeCredentialsFile(
+            cliCredentialsPath(config.environment),
+            replacementCredentials,
+            0,
+          );
+          return Response.json(
+            { error: "invalid refresh token" },
+            { status: 401 },
+          );
+        }
+        return fetchBefore(input, init);
+      }),
+    );
+    const error = await buildConfigEnvSetCommand({
+      key: "CHANGED_SIGNIN",
+      value: "value",
+    })(makeCtx()).catch((value: unknown) => value);
+    expect(error).toMatchObject({
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: "This computer's ownership could not be confirmed. Try again.",
+    });
+    expect(await configFileContents()).toBeNull();
+  });
+
   it("maps refused PUT responses to stale and environment-rejected messages", async () => {
     await signInAndEnroll();
     for (const [status, message] of [

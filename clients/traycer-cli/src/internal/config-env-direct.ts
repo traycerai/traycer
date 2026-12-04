@@ -209,11 +209,12 @@ function signInChanged(session: CliEnvironmentCloud): boolean {
 
 function asCli(session: CliEnvironmentCloud, error: unknown): CliError {
   if (error instanceof CliError) return error;
-  if (signInChanged(session)) return ownershipUnconfirmedCliError();
+  const refusal = session.signInRefusal();
+  if (refusal === "changed") return ownershipUnconfirmedCliError();
   if (
     error instanceof EnvironmentCloudError &&
     error.kind === "unauthorized" &&
-    session.signInRejected()
+    refusal === "rejected"
   ) {
     return storedCredentialRejectedCliError();
   }
@@ -228,9 +229,10 @@ function refusalOf(
   if (answer.status === 202) return environmentHeld();
   if (isSuccess(answer)) return null;
   if (answer.status === 401) {
-    if (session.signInRejected()) return storedCredentialRejectedCliError();
-    return signInChanged(session)
-      ? ownershipUnconfirmedCliError()
+    const refusal = session.signInRefusal();
+    if (refusal === "changed") return ownershipUnconfirmedCliError();
+    return refusal === "rejected"
+      ? storedCredentialRejectedCliError()
       : authnUnreachable();
   }
   if (answer.status === 409) return environmentStale();
