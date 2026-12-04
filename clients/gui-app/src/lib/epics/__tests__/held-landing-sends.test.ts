@@ -29,6 +29,24 @@ import {
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { nextHandoffTransition } from "@/lib/chats/next-handoff-transition";
+import type { SelectionFleetMembership } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
+import {
+  createIncrementingIncarnationIds,
+  silentAuthorityLog,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  createInProcessSelectionAuthority,
+  InMemoryAuthorityIdentitySource,
+  InMemoryHostFleetSource,
+  InMemoryPreferredHostStore,
+  inertLocalHostOutageSignal,
+  unavailableLocalHostEnsurePort,
+} from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import {
+  createFakeAuthorityClock,
+  fleetHost,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
 
@@ -135,6 +153,7 @@ class FakeHost {
   readonly deleteAttempts: string[] = [];
   listCalls = 0;
   deleteBlocked = false;
+  beforeDelete: Promise<void> | null = null;
   readonly deleteErrors = new Map<string, string>();
 
   mirrorClient(userId: string, modules: MirrorHostModules) {
@@ -165,8 +184,9 @@ class FakeHost {
     messenger.setHandlerAtVersion(
       "drafts.delete",
       { major: 1, minor: 0 },
-      ({ draftId }) => {
+      async ({ draftId }) => {
         this.deleteAttempts.push(draftId);
+        await this.beforeDelete;
         if (this.deleteBlocked) throw new Error("delete blocked");
         const message = this.deleteErrors.get(draftId);
         if (message !== undefined)
@@ -1050,6 +1070,218 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
+  it.each(["held at launch", "held after launch"] as const)(
+    "rechecks a create that landed before a write fault when the ledger is %s across its deadline",
+    async (order) => {
+      const host = new FakeHost();
+      const original = await startMain(null);
+      const sender = await openWindow(original, {
+        id: "w1",
+        userId: ALICE,
+        host,
+      });
+      await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
+      await writeDraft(sender, DRAFT, "ship it");
+      host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
+      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
+      if (send.kind !== "send" || send.send.stamp === null)
+        throw new Error("expected a saved send stamp");
+      host.epics.add("epic-a");
+      original.fs.failNext = "write";
+      expect(
+        sender.port.settleLandingSend({
+          draftId: DRAFT,
+          stamp: send.send.stamp,
+          outcome: "landed",
+        }),
+      ).toBe("unavailable");
+      expect(original.stamps()[DRAFT]?.epicId).toBe("epic-a");
+      await landed(original.disk.flush());
+      for (const stop of stops.splice(0)) stop();
+      original.stop();
+      mains.splice(mains.indexOf(original), 1);
+
+      await elapse(72_000);
+      const ledger = join(original.directory, "landing-sends.json");
+      const holdLedger = async () => {
+        await rename(ledger, `${ledger}.saved`);
+        await mkdir(ledger);
+      };
+      if (order === "held at launch") await holdLedger();
+      const main = await startMain(original.directory);
+      const window = await openWindow(main, {
+        id: "w1",
+        userId: ALICE,
+        host,
+        windowStartedAt: Date.now(),
+      });
+      window.bindMirror();
+      window.drive();
+      if (order === "held after launch") {
+        expect(stampShown(window, DRAFT)).toBe(true);
+        const sync = vi
+          .spyOn(main.fs, "syncDirectory")
+          .mockImplementationOnce(() => {
+            throw Object.assign(new Error("directory sync failed"), {
+              code: "EIO",
+            });
+          });
+        expect(
+          window.port.retireDesktopLandingDraft("another-draft", null, true),
+        ).toBe(false);
+        sync.mockRestore();
+        await holdLedger();
+      }
+      await elapse(23_000);
+      expect(host.asked).toEqual([]);
+      expect(main.store.retiredState(DRAFT)).toBe("unknown");
+
+      await rmdir(ledger);
+      await rename(`${ledger}.saved`, ledger);
+      main.clock.advance(1_000);
+      await elapse(1);
+      expect(host.asked).toEqual(["epic-a"]);
+      expect(main.store.retiredState(DRAFT)).toBe("retired");
+      await vi.waitFor(() => expect(host.rows.has(DRAFT)).toBe(false));
+      expect(shownDrafts(window)).not.toContain(DRAFT);
+      expect(toasts.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, 5_000])(
+    "drains a confirmed delete at Quit and checks its resumed stamp with a %i ms deadline overrun",
+    async (overrun) => {
+      const host = new FakeHost();
+      const original = await startMain(null);
+      const sender = await openWindow(original, {
+        id: "w1",
+        userId: ALICE,
+        host,
+      });
+      await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
+      await writeDraft(sender, DRAFT, "ship it");
+      host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
+      sender.driveWithoutMirror();
+      const finishDelete = Promise.withResolvers<void>();
+      host.beforeDelete = finishDelete.promise;
+      const sentAt = Date.now();
+      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
+      if (send.kind !== "send" || send.send.stamp === null)
+        throw new Error("expected a saved send stamp");
+      host.epics.add("epic-a");
+      vi.spyOn(original.fs, "writeFile").mockImplementation(() => {
+        throw Object.assign(new Error("directory is read-only"), {
+          code: "EACCES",
+        });
+      });
+      expect(
+        sender.port.settleLandingSend({
+          draftId: DRAFT,
+          stamp: send.send.stamp,
+          outcome: "landed",
+        }),
+      ).toBe("unavailable");
+      expect(original.store.retiredState(DRAFT)).toBe("unknown");
+      await vi.waitFor(() => expect(host.deleteAttempts).toEqual([DRAFT]));
+      const ledger = join(original.directory, "landing-sends.json");
+      const flush = vi.spyOn(original.store, "flushLandingRetirementsAtQuit");
+      let quitFinished = false;
+      const quitting = original.close().then(() => {
+        quitFinished = true;
+      });
+      await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce());
+      expect(quitFinished).toBe(false);
+      expect(host.rows.has(DRAFT)).toBe(true);
+      finishDelete.resolve();
+      await landed(quitting);
+      expect(host.rows.has(DRAFT)).toBe(false);
+      for (const stop of stops.splice(0)) stop();
+      mains.splice(mains.indexOf(original), 1);
+      expect(JSON.parse(await readFile(ledger, "utf8"))).toMatchObject({
+        body: { stamps: { [DRAFT]: { epicId: "epic-a", sentAt } } },
+      });
+
+      await elapse(sentAt + 15_000 - Date.now());
+      const main = await startMain(original.directory);
+      const after = await openWindow(main, {
+        id: "w1",
+        userId: ALICE,
+        host,
+        windowStartedAt: Date.now(),
+      });
+      after.driveWithoutMirror();
+      expect(stampShown(after, DRAFT)).toBe(true);
+      const remaining = sentAt + DEADLINE_MS - Date.now();
+      // A suspended renderer can wake after the wall-clock deadline.
+      vi.setSystemTime(Date.now() + overrun);
+      await elapse(remaining);
+      expect(host.asked).toEqual(["epic-a"]);
+      expect(main.store.retiredState(DRAFT)).toBe("retired");
+      expect(shownDrafts(after)).not.toContain(DRAFT);
+      expect(toasts.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["before Quit", "during Quit"] as const)(
+    "keeps the first delete acknowledgement when the retirement write recovers %s",
+    async (recovery) => {
+      const main = await startMain(null);
+      const host = new FakeHost();
+      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+      await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
+      await writeDraft(sender, DRAFT, "ship it");
+      host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
+      sender.driveWithoutMirror();
+      const deleteReply = Promise.withResolvers<void>();
+      host.beforeDelete = deleteReply.promise;
+      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
+      if (send.kind !== "send" || send.send.stamp === null)
+        throw new Error("expected a saved send stamp");
+      const fault = vi.spyOn(main.fs, "writeFile").mockImplementation(() => {
+        throw Object.assign(new Error("directory is read-only"), {
+          code: "EACCES",
+        });
+      });
+      try {
+        expect(
+          sender.port.settleLandingSend({
+            draftId: DRAFT,
+            stamp: send.send.stamp,
+            outcome: "landed",
+          }),
+        ).toBe("unavailable");
+        await vi.waitFor(() => expect(host.deleteAttempts).toEqual([DRAFT]));
+        if (recovery === "before Quit") fault.mockRestore();
+        let quitFinished = false;
+        const quitting = main.store.flushLandingRetirementsAtQuit().then(() => {
+          quitFinished = true;
+        });
+        if (recovery === "during Quit") {
+          fault.mockRestore();
+          // The renderer's settlement retry saves while Quit is waiting.
+          expect(await send.send.settle("landed")).toBe("settled");
+        }
+        await elapse(1);
+        expect.soft(main.store.retiredState(DRAFT)).toBe("retired");
+        expect.soft(quitFinished).toBe(false);
+        deleteReply.resolve();
+        await landed(quitting);
+        await elapse(0);
+        expect(host.rows.has(DRAFT)).toBe(false);
+        expect(host.deleteAttempts).toEqual([DRAFT]);
+        const saved = await readFile(
+          join(main.directory, "landing-sends.json"),
+          "utf8",
+        );
+        expect(saved).not.toContain('"accountId"');
+        expect(main.view().retiredDraftIds).toEqual([DRAFT]);
+      } finally {
+        fault.mockRestore();
+        deleteReply.resolve();
+      }
+    },
+  );
+
   it("checks an overdue stamp revealed by the index after servicing fresh sends during the hold", async () => {
     const host = new FakeHost();
     const directory = await stopWithOverdueSend(host);
@@ -1487,6 +1719,7 @@ describe("a landing Send on the desktop", () => {
     const host = new FakeHost();
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
     await writeDraft(sender, DRAFT, "ship it");
     host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
     host.deleteBlocked = true;
@@ -1721,8 +1954,10 @@ describe("a landing Send on the desktop", () => {
         sender.mirror.releaseDraftMirrorSession(HOST);
         const delivered =
           overlap === "same draft" ? DRAFT : "independent-delivery";
-        if (delivered !== DRAFT)
+        if (delivered !== DRAFT) {
+          await applyIncoming(sender, adoptedOffer(delivered, HOST));
           await writeDraft(sender, delivered, "a different prompt");
+        }
         const send = await pressSend(sender, "epic-a", BOB, delivered);
         if (send.kind !== "send") throw new Error(send.reason);
         expect(await send.send.settle("landed")).toBe("settled");
@@ -1754,6 +1989,168 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
+  it("retires a delete route only when the sending account's complete fleet omits it", async () => {
+    const main = await startMain(null);
+    const host = new FakeHost();
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const { mountSelectionAuthorityBridge } =
+      await import("@/lib/host/selection-authority-bridge");
+    let unmount: (() => void) | null = null;
+    stops.push(() => unmount?.());
+    const publishFleet = async ({
+      accountId,
+      complete,
+      hostIds,
+    }: SelectionFleetMembership) => {
+      unmount?.();
+      const clock = createFakeAuthorityClock(0);
+      const authority = createInProcessSelectionAuthority({
+        fleet: new InMemoryHostFleetSource({
+          revision: 1,
+          identityGeneration: 0,
+          localHostId: null,
+          registryComplete: complete,
+          hosts: hostIds.map((hostId) => fleetHost(hostId, "remote")),
+        }),
+        identity: new InMemoryAuthorityIdentitySource(accountId ?? null),
+        localHostEnsure: unavailableLocalHostEnsurePort,
+        localOutage: inertLocalHostOutageSignal,
+        preferredStore: new InMemoryPreferredHostStore(),
+        clock,
+        newIncarnationId: createIncrementingIncarnationIds(),
+        log: silentAuthorityLog,
+        poolConfigured: false,
+      });
+      const kernel = new SelectionEvidenceKernel({
+        client: authority.client,
+        now: () => clock.now(),
+        log: silentAuthorityLog,
+      });
+      const bridge = mountSelectionAuthorityBridge({
+        client: authority.client,
+        kernel,
+        hostLabels: { labelFor: (hostId) => hostId },
+      });
+      unmount = () => {
+        bridge.dispose();
+        kernel.dispose();
+        authority.dispose();
+      };
+      await kernel.start();
+    };
+    const missing = "unregistered-host";
+    await applyIncoming(sender, adoptedOffer(DRAFT, missing));
+    const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
+    if (send.kind !== "send") throw new Error(send.reason);
+    await send.send.settle("landed");
+    sender.driveWithoutMirror();
+    await vi.waitFor(() =>
+      expect(main.view().deliveries).toMatchObject([
+        { draftId: DRAFT, final: true, deleteTarget: { hostId: missing } },
+      ]),
+    );
+
+    for (const fleetMembership of [
+      { accountId: ALICE, complete: false, hostIds: [HOST] },
+      { accountId: BOB, complete: true, hostIds: [HOST] },
+      { accountId: ALICE, complete: true, hostIds: [HOST, missing] },
+    ]) {
+      await publishFleet(fleetMembership);
+      await elapse(0);
+      expect(main.view().deliveries).toHaveLength(1);
+    }
+    const retired = main.view().retiredDraftIds;
+    await publishFleet({ accountId: ALICE, complete: true, hostIds: [HOST] });
+    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+    expect(main.view().retiredDraftIds).toEqual(retired);
+    expect(host.deleteAttempts).toEqual([]);
+    const saved: unknown = JSON.parse(
+      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+    );
+    const confirmedAt: unknown = expect.any(Number);
+    expect(saved).toMatchObject({
+      body: {
+        retirements: {
+          entries: { [DRAFT]: { hostDeleteConfirmedAt: confirmedAt } },
+        },
+      },
+    });
+  });
+
+  it.each(["no mirror write", "mirror write after Send"] as const)(
+    "settles a new draft using main's publication evidence (%s)",
+    async (publication) => {
+      const main = await startMain(null);
+      const host = new FakeHost();
+      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+      const id = sender.drafts.useLandingDraftStore
+        .getState()
+        .createDraft(null);
+      await writeDraft(sender, id, "ship it");
+      const send = await pressSend(sender, "epic-a", ALICE, id);
+      if (send.kind !== "send") throw new Error(send.reason);
+
+      if (publication === "mirror write after Send") {
+        sender.bindMirror();
+        sender.mirror.bindLandingAdoptionHost(HOST);
+        await vi.waitFor(() => expect(host.rows.has(id)).toBe(true));
+      }
+      await send.send.land(() => send.send.dropAsSent());
+      sender.driveWithoutMirror();
+      await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
+      expect(host.rows.has(id)).toBe(false);
+      expect(host.deleteAttempts).toEqual(
+        publication === "no mirror write" ? [] : [id],
+      );
+      const confirmedAt: unknown = expect.any(Number);
+      expect(
+        JSON.parse(
+          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+        ),
+      ).toMatchObject({
+        body: {
+          retirements: {
+            entries: { [id]: { hostDeleteConfirmedAt: confirmedAt } },
+          },
+        },
+      });
+    },
+  );
+
+  it("learns the owner's route for a moved successor sent before its host echo", async () => {
+    const main = await startMain(null);
+    const host = new FakeHost();
+    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const destination = await openWindow(main, {
+      id: "w2",
+      userId: ALICE,
+      host,
+    });
+    await writeDraft(sender, "predecessor", "older text");
+    expect(
+      sender.drafts.useLandingDraftStore
+        .getState()
+        .forkDraft("predecessor", DRAFT),
+    ).toBe(true);
+    await landed(sender.drafts.flushLandingDraftProjection());
+    const moved = main.windows.moveLandingDraft("w1", "w2", DRAFT);
+    if (moved === null) throw new Error("expected a transfer");
+    await landed(moved.accepted);
+    const send = await pressSend(destination, "epic-a", ALICE, DRAFT);
+    if (send.kind !== "send") throw new Error(send.reason);
+    await send.send.settle("landed");
+    send.send.dropAsSent();
+    const owner = "successor-owner";
+    await applyIncoming(destination, {
+      ...adoptedOffer(DRAFT, owner),
+      supersedes: "predecessor",
+    });
+    expect(main.view().deliveries).toMatchObject([
+      { draftId: DRAFT, deleteTarget: { hostId: owner, accountId: ALICE } },
+    ]);
+    expect(shownDrafts(destination)).not.toContain(DRAFT);
+  });
+
   it.each([
     "with a mirror",
     "without a mirror",
@@ -1769,6 +2166,7 @@ describe("a landing Send on the desktop", () => {
       const main = await startMain(null);
       const sender = await openWindow(main, { id: "w1", userId: BOB, host });
       for (const id of ids) {
+        await applyIncoming(sender, adoptedOffer(id, HOST));
         await writeDraft(sender, id, "delivered earlier");
         const send = await pressSend(sender, "epic-" + id, BOB, id);
         if (send.kind !== "send") throw new Error(send.reason);
@@ -1842,6 +2240,7 @@ describe("a landing Send on the desktop", () => {
     const offer = adoptedOffer(DRAFT, HOST);
     host.rows.set(DRAFT, offer);
     host.deleteBlocked = true;
+    await applyIncoming(renderer, adoptedOffer(DRAFT, HOST));
     await writeDraft(renderer, DRAFT, "ship it");
     renderer.bindMirror();
     renderer.drive();
@@ -2625,6 +3024,7 @@ describe("a landing Send on the desktop", () => {
     const host = new FakeHost();
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
     await writeDraft(sender, DRAFT, "ship it");
     await landed(main.disk.flush());
     const windowFile = join(main.directory, "desktop-windows.json");
@@ -2707,6 +3107,7 @@ describe("a landing Send on the desktop", () => {
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
     await openWindow(main, { id: "w2", userId: ALICE, host });
+    await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
     await writeDraft(sender, DRAFT, "ship it");
     host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
     sender.bindMirror();
@@ -2939,6 +3340,7 @@ describe("a landing Send on the desktop", () => {
       const host = new FakeHost();
       const main = await startMain(null);
       const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+      await applyIncoming(window, adoptedOffer(DRAFT, HOST));
       await writeDraft(window, DRAFT, "ship it");
       await stageLandingPick(main, "/staged-workspace");
       await main.service.flush();

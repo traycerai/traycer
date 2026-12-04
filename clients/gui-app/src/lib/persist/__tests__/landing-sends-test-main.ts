@@ -410,8 +410,12 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
 
   /** Quit: main drains its writes, then stops. */
   async close(): Promise<void> {
-    this.stop();
-    await this.service.flush();
+    try {
+      await this.service.flush();
+    } finally {
+      await this.store.flushLandingRetirementsAtQuit();
+      this.stop();
+    }
     await this.disk.flush();
   }
 
@@ -423,7 +427,9 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
   }
 
   async remove(): Promise<void> {
-    await this.close();
+    this.stop();
+    await this.service.flush();
+    await this.disk.flush();
     await rm(this.directory, { recursive: true, force: true });
   }
 }

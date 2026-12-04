@@ -14,7 +14,6 @@ import type {
   LandingDraftRetirementSnapshot,
   LandingSendSettlement,
   LandingSendStamp,
-  LandingSendStamps,
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
@@ -48,22 +47,25 @@ export interface LandingSendsBridge {
   };
 }
 
-type LandingSendsBootstrapRead =
+type LandingSendsRead =
   | { readonly kind: "reading" | "readable" }
   | { readonly kind: "held"; readonly visibleDraftIds: ReadonlySet<string> }
-  | { readonly kind: "recovered"; readonly recoveredStamps: LandingSendStamps };
+  | {
+      readonly kind: "recovered";
+      readonly recoveredStamps: ReadonlyMap<string, LandingSendStamp>;
+    };
 
 interface LandingSendsMirror {
   /** Main's view as this window last heard it; `null` until read. */
   readonly view: LandingSendsView | null;
-  /** The initial read can recover before the app mounts the Send driver. */
-  readonly bootstrapRead: LandingSendsBootstrapRead;
+  /** Holds can start at launch or while the driver is already running. */
+  readonly ledgerRead: LandingSendsRead;
 }
 
 /** This window's mirror of main's view. Only main writes a stamp. */
 export const useLandingSendStamps = create<LandingSendsMirror>()(() => ({
   view: null,
-  bootstrapRead: { kind: "reading" },
+  ledgerRead: { kind: "reading" },
 }));
 
 export interface LandingDraftRetirementMirror {
@@ -140,7 +142,7 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
   mainDraftHandBacks.clear();
   useLandingSendStamps.setState({
     view: null,
-    bootstrapRead: { kind: "reading" },
+    ledgerRead: { kind: "reading" },
   });
   useLandingDraftRetirements.setState(UNREAD_RETIREMENTS);
   next.onRetirementsChange((snapshot) => {
@@ -155,13 +157,9 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
   if (retirement.kind === "retirement-view")
     hearRetirements(retirement.snapshot);
   next.onChange((view) => {
-    if (bridge === next) hearView(view);
+    if (bridge === next) hearView(view, false);
   });
   readLandingSendStamps();
-  if (useLandingSendStamps.getState().bootstrapRead.kind === "reading")
-    useLandingSendStamps.setState({
-      bootstrapRead: { kind: "held", visibleDraftIds: new Set() },
-    });
 }
 
 /** Whether this window keeps its landing Sends in main (the desktop). */
@@ -174,24 +172,31 @@ function requireBridge(): LandingSendsBridge {
   return bridge;
 }
 
-function hearView(view: LandingSendsView | null): void {
+function hearView(view: LandingSendsView | null, fromList: boolean): void {
   if (view === null) {
-    useLandingSendStamps.setState({ view });
+    useLandingSendStamps.setState({
+      // A failed direct read must be retried even if main sends no notice.
+      ...(fromList ? {} : { view }),
+      ledgerRead: { kind: "held", visibleDraftIds: new Set() },
+    });
     return;
   }
   const current = useLandingSendStamps.getState();
   // A queued startup notice can arrive after a synchronous complete read.
   if (
+    !fromList &&
     view.coverage === "fresh-only" &&
-    (current.bootstrapRead.kind === "readable" ||
-      current.bootstrapRead.kind === "recovered")
+    (current.ledgerRead.kind === "readable" ||
+      current.ledgerRead.kind === "recovered")
   ) {
     const previous = current.view;
     if (
       previous === null ||
       view.deliveryRevision < previous.deliveryRevision ||
       (previous.coverage === "complete" &&
-        !view.deliveries.some(({ taken }) => taken))
+        !view.deliveries.some(
+          ({ taken, writePending }) => taken || writePending,
+        ))
     )
       return;
     useLandingSendStamps.setState({
@@ -210,16 +215,14 @@ function hearView(view: LandingSendsView | null): void {
     return;
   useLandingSendStamps.setState({
     view,
-    bootstrapRead: bootstrapReadOf(current.bootstrapRead, view),
+    ledgerRead: ledgerReadOf(current.ledgerRead, view),
   });
 }
 
-function bootstrapReadOf(
-  previous: LandingSendsBootstrapRead,
+function ledgerReadOf(
+  previous: LandingSendsRead,
   view: LandingSendsView,
-): LandingSendsBootstrapRead {
-  if (previous.kind === "readable" || previous.kind === "recovered")
-    return previous;
+): LandingSendsRead {
   if (view.coverage === "fresh-only") {
     return {
       kind: "held",
@@ -233,14 +236,14 @@ function bootstrapReadOf(
     const stamps = { ...view.clearedStamps, ...view.stamps };
     return {
       kind: "recovered",
-      recoveredStamps: Object.fromEntries(
+      recoveredStamps: new Map(
         Object.entries(stamps).filter(
           ([id]) => !previous.visibleDraftIds.has(id),
         ),
       ),
     };
   }
-  return { kind: "readable" };
+  return previous.kind === "recovered" ? previous : { kind: "readable" };
 }
 
 function callLandingRetirement(
@@ -713,14 +716,15 @@ export function recordDesktopDraftDeliveries(
 }
 
 function heard(response: LandingSendsResponse): void {
-  if ("view" in response) hearView(response.view);
+  if ("view" in response) hearView(response.view, false);
 }
 
-/** Main's stamps now; `null` when main cannot serve them. */
-export function readLandingSendStamps(): LandingSendStamps | null {
+/** Main's current coverage and stamps, or null while it cannot read them. */
+export function readLandingSendStamps(): LandingSendsView | null {
   const answer = callLandingRetirement({ kind: "list" });
-  heard(answer);
-  return answer.kind === "listed" ? answer.view.stamps : null;
+  const view = answer.kind === "listed" ? answer.view : null;
+  hearView(view, true);
+  return view;
 }
 
 /** The Send in flight of `draftId`, as this window last heard. */
@@ -765,7 +769,7 @@ export function settleLandingSend(input: {
   readonly stamp: LandingSendStamp;
   readonly outcome: LandingSendSettlement;
 }): LandingSendSettleResult {
-  const answer = requireBridge().call({
+  const answer = callLandingRetirement({
     kind: "settle",
     draftId: input.draftId,
     epicId: input.stamp.epicId,
