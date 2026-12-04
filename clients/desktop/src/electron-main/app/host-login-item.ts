@@ -6,6 +6,7 @@ import {
   deriveWedgeVerdict,
   type ProbeCommandResult,
 } from "@traycer-clients/shared/host-lifecycle";
+import type { RestartTargetPublished } from "@traycer-clients/shared/host-lock/restart-target";
 import { access, rm, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname, join } from "node:path";
@@ -18,6 +19,7 @@ import {
 } from "../host/host-paths";
 import type { Environment } from "../host/host-paths";
 import { isHostRemovedByUser } from "../host/host-removal-state";
+import { observeProcessStartAsync } from "../host/process-identity";
 import { log } from "./logger";
 
 // macOS Login Items / Background Activity attribution for the host.
@@ -297,7 +299,25 @@ export async function readParkedRegistrationTakeover(): Promise<ParkedRegistrati
 async function probeLaunchdJobProcess(
   labelId: string,
 ): Promise<"none" | "job-running" | "job-indeterminate"> {
-  if (typeof process.getuid !== "function") return "job-indeterminate";
+  const job = await readLaunchdJobProcess(labelId);
+  return job.kind === "running" ? "job-running" : job.kind;
+}
+
+/**
+ * The process launchd holds under `labelId`: `running`, with its pid when
+ * launchd printed a positive one; `none` for no job or an idle one;
+ * `job-indeterminate` when launchd could not be asked (no uid, spawn
+ * failure, timeout, permission, unrecognized output).
+ */
+async function readLaunchdJobProcess(
+  labelId: string,
+): Promise<
+  | { readonly kind: "none" | "job-indeterminate" }
+  | { readonly kind: "running"; readonly pid: number | null }
+> {
+  if (typeof process.getuid !== "function") {
+    return { kind: "job-indeterminate" };
+  }
   let result: ProbeCommandResult;
   try {
     result = await runAgentPrint(
@@ -305,30 +325,53 @@ async function probeLaunchdJobProcess(
       PRINT_TIMEOUT_MS,
     );
   } catch {
-    return "job-indeterminate";
+    return { kind: "job-indeterminate" };
   }
   const probe = classifyLaunchctlPrintResult(result, null, labelId);
-  if (probe.kind === "absent") return "none";
-  if (probe.kind === "indeterminate") return "job-indeterminate";
+  if (probe.kind === "absent") return { kind: "none" };
+  if (probe.kind === "indeterminate") return { kind: "job-indeterminate" };
   // An exit-0 answer with no recognizable job fields (truncated output, a
   // changed format) is `observed` with an indeterminate OWNERSHIP, and its
   // run state is then empty by construction, not because the job is idle.
   // Reading that as "no process" would let unreadable evidence authorize
   // the takeover (Codex, traycer#1761); it fails closed like a non-answer.
-  if (probe.ownership.kind === "indeterminate") return "job-indeterminate";
+  if (probe.ownership.kind === "indeterminate") {
+    return { kind: "job-indeterminate" };
+  }
   const { pid, jobState } = probe.runState;
   // `pid = 0` is launchd's idle job, not a process: the shared parser keeps
   // every finite number as observed, and the CLI's ownership classifier and
   // `wedge.ts` both read only a positive pid as live. Reading 0 as running
   // would park this boot cycle, and every retry after it, on a job that has
   // nothing to interrupt.
+  const livePid = pid.kind === "observed" && pid.value > 0 ? pid.value : null;
   if (
-    (pid.kind === "observed" && pid.value > 0) ||
+    livePid !== null ||
     (jobState.kind === "observed" && jobState.value.toLowerCase() === "running")
   ) {
-    return "job-running";
+    return { kind: "running", pid: livePid };
   }
-  return "none";
+  return { kind: "none" };
+}
+
+/**
+ * The process the login item's launchd job runs, as teardown evidence for
+ * a removal that leaves a terminal run's host alone: `published` with its
+ * pid and start identity; `absent` only when launchd answered that there is
+ * no job or an idle one; `unreadable` when launchd could not be asked, or
+ * named a running job whose pid or identity could not be read, so the
+ * teardown keeps no false proof that nothing runs.
+ */
+export async function readHostLaunchdJobTarget(): Promise<RestartTargetPublished> {
+  const job = await readLaunchdJobProcess(HOST_AGENT_LABEL);
+  if (job.kind !== "running") {
+    return job.kind === "none" ? { kind: "absent" } : { kind: "unreadable" };
+  }
+  if (job.pid === null) return { kind: "unreadable" };
+  const observed = await observeProcessStartAsync(job.pid, null);
+  return observed?.kind === "identity"
+    ? { kind: "published", pid: job.pid, startIdentity: observed.identity }
+    : { kind: "unreadable" };
 }
 
 /**
