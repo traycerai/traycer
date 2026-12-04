@@ -252,7 +252,6 @@ export interface DesktopCredentialEnd {
   readonly accountId: string;
   readonly token: string;
   readonly committedToken: string | null;
-  readonly cancelledToken?: string;
   readonly retired: boolean;
 }
 
