@@ -2546,7 +2546,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
   const addFolderRequested = useAddFolderRequested(surface.ownerId);
   const runRequestedAddFolder = useEffectEvent((): void => {
     if (!takeAddFolderRequest(surface.ownerId, Date.now())) return;
-    if (surface.kind !== "chat" || bindingLocked) return;
+    if (bindingLocked) return;
     void addFoldersToOwnerBinding();
   });
   useEffect(() => {
