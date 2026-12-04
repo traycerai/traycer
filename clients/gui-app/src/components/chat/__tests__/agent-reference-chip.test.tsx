@@ -3570,7 +3570,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       act(() => {
         setAgentRolesEnabled(false);
       });
-      const close = vi.fn();
+      const retire = vi.fn();
 
       renderHook(() =>
         useCloseRefusedAddressOpen({
@@ -3590,11 +3590,11 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
             ],
             upgradeGuidance: null,
           },
-          close,
+          retire,
         }),
       );
 
-      expect(close).not.toHaveBeenCalled();
+      expect(retire).not.toHaveBeenCalled();
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBe(filed);
       expect(toastError).not.toHaveBeenCalled();
     });

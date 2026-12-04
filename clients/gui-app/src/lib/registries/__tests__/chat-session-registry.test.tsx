@@ -1834,7 +1834,10 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
   describe("two tiles of one address, the second opened under the expectation the first filed", () => {
     /** What one tile of the chat wires: the peeked close, read against the expectation held. */
-    function useTileOfTheAddress(instanceId: string, close: () => void): void {
+    function useTileOfTheAddress(
+      instanceId: string,
+      retire: (members: ReadonlySet<string>) => void,
+    ): void {
       const fatalClose = useExistingChatSessionFatalClose(
         ADDRESS.epicId,
         CHAT_ID,
@@ -1845,8 +1848,19 @@ describe("a tile holding an open expectation follows the line of the peer servin
         instanceId,
         expectation: readChatOpenExpectation(ADDRESS),
         fatalClose,
-        close,
+        retire,
       });
+    }
+
+    /** What the view of the header tab `tabId` passes: the members retired through the store, focus kept on that tab. */
+    function retiresThroughTheStore(
+      tabId: string,
+    ): (members: ReadonlySet<string>) => void {
+      return (members) => {
+        useEpicCanvasStore
+          .getState()
+          .retireRefusedChatTiles(ADDRESS.epicId, members, tabId);
+      };
     }
 
     it("share the one session, which states the expectation once, and its refusal closes both and says so once", async () => {
@@ -1866,8 +1880,8 @@ describe("a tile holding an open expectation follows the line of the peer servin
       expect(states(opened[0])).toBe("expected");
       openAddressTile("tab-1", "inst-1");
       openAddressTile("tab-2", "inst-2");
-      const closeFirst = vi.fn();
-      const closeSecond = vi.fn();
+      const closeFirst = vi.fn(retiresThroughTheStore("tab-1"));
+      const closeSecond = vi.fn(retiresThroughTheStore("tab-2"));
       // Both tiles are in one commit, as they are in the app.
       renderHook(
         () => {
@@ -1899,7 +1913,9 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
   describe("a chat whose open the host refused, opened again by address", () => {
     /** What a tab of the chat wires: the peeked close, read against the expectation held. */
-    function tab(close: () => void): { readonly rerender: () => void } {
+    function tab(retire: (members: ReadonlySet<string>) => void): {
+      readonly rerender: () => void;
+    } {
       const view = renderHook(
         () => {
           const fatalClose = useExistingChatSessionFatalClose(
@@ -1912,7 +1928,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
             instanceId: "inst-1",
             expectation: readChatOpenExpectation(ADDRESS),
             fatalClose,
-            close,
+            retire,
           });
         },
         { wrapper },
@@ -1932,7 +1948,11 @@ describe("a tile holding an open expectation follows the line of the peer servin
           "the host refused the open",
         );
       });
-      const close = vi.fn();
+      const close = vi.fn((members: ReadonlySet<string>) => {
+        useEpicCanvasStore
+          .getState()
+          .retireRefusedChatTiles(ADDRESS.epicId, members, "tab-1");
+      });
       const view = tab(close);
       expect(close).toHaveBeenCalledTimes(1);
       expect(toastError).toHaveBeenCalledTimes(1);

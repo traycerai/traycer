@@ -16,8 +16,13 @@ import {
   readChatOpenExpectation,
   installChatOpenExpectation,
   type ChatOpenAddress,
+  type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
 import { goBack } from "@/lib/commands/actions/history-navigation";
+import {
+  navigateNestedFocus,
+  type PrepareNestedFocusTarget,
+} from "@/lib/epic-nested-focus-navigation";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import {
@@ -151,17 +156,26 @@ function incompatibleAt(
 
 function mount(
   fatalClose: FatalErrorDetails | null,
-  close: () => void,
+  retire: (members: ReadonlySet<string>) => void,
   held: boolean,
 ): { readonly rerender: (next: FatalErrorDetails | null) => void } {
-  return mountObservedBy(OBSERVER_INSTANCE, fatalClose, close, held);
+  return mountObservedBy(OBSERVER_INSTANCE, fatalClose, retire, held);
+}
+
+/** What the view of the tab `tabId` passes: the members retired through the store, focus kept on that tab. */
+function retireThrough(tabId: string): (members: ReadonlySet<string>) => void {
+  return (members) => {
+    useEpicCanvasStore
+      .getState()
+      .retireRefusedChatTiles(ADDRESS.epicId, members, tabId);
+  };
 }
 
 /** `mount`, for the tile `instanceId` observing the close. */
 function mountObservedBy(
   instanceId: string,
   fatalClose: FatalErrorDetails | null,
-  close: () => void,
+  retire: (members: ReadonlySet<string>) => void,
   held: boolean,
 ): { readonly rerender: (next: FatalErrorDetails | null) => void } {
   const view = renderHook(
@@ -171,7 +185,7 @@ function mountObservedBy(
         instanceId,
         expectation: held ? readChatOpenExpectation(ADDRESS) : null,
         fatalClose: props.fatalClose,
-        close,
+        retire,
       }),
     { initialProps: { fatalClose } },
   );
@@ -191,18 +205,19 @@ describe("a tile opened by address whose open the serving host refused", () => {
     (code, notice) => {
       openChatTile("tab-1", "inst-1");
       fileExpectation();
-      // Closing first: the expectation must still be held when the tab closes,
-      // or the rebuilt session would open the chat the host just refused.
-      let heldWhenClosed: unknown = "unread";
-      const close = vi.fn(() => {
-        heldWhenClosed = readChatOpenExpectation(ADDRESS);
-        closeOwnTile("tab-1", "inst-1");
+      // The expectation is sealed in the step that retires its tiles: no tile
+      // can be rebuilt on it, and none opens under it, once the call is made.
+      let heldWhenRetired: unknown = "unread";
+      const retire = vi.fn((members: ReadonlySet<string>) => {
+        heldWhenRetired = readChatOpenExpectation(ADDRESS);
+        retireThrough("tab-1")(members);
       });
 
-      mount(fatal(code, null), close, true);
+      mountObservedBy("inst-1", fatal(code, null), retire, true);
 
-      expect(close).toHaveBeenCalledTimes(1);
-      expect(heldWhenClosed).not.toBeNull();
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect([...(retire.mock.calls[0]?.[0] ?? [])]).toEqual(["inst-1"]);
+      expect(heldWhenRetired).toBeNull();
       expect(chatInstances()).toEqual([]);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
       expect(toastError).toHaveBeenCalledTimes(1);
@@ -216,13 +231,11 @@ describe("a tile opened by address whose open the serving host refused", () => {
       openChatTile("tab-1", "inst-1");
       fileExpectation();
       checkExpectation();
-      const close = vi.fn(() => {
-        closeOwnTile("tab-1", "inst-1");
-      });
+      const retire = vi.fn(retireThrough("tab-1"));
 
-      mount(fatal(code, null), close, true);
+      mount(fatal(code, null), retire, true);
 
-      expect(close).toHaveBeenCalledTimes(1);
+      expect(retire).toHaveBeenCalledTimes(1);
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
       expect(toastError).toHaveBeenCalledTimes(1);
     },
@@ -238,9 +251,7 @@ describe("a tile opened by address whose open the serving host refused", () => {
 
       mount(
         fatal(code, [methodAt("chat.subscribe", { major: 1, minor: 48 })]),
-        vi.fn(() => {
-          closeOwnTile("tab-1", "inst-1");
-        }),
+        vi.fn(retireThrough("tab-1")),
         true,
       );
 
@@ -298,13 +309,7 @@ describe("a refusal of an address opened in more than one place", () => {
           .sort(),
       ).toEqual(["tab-x", "tab-x", "tab-y"]);
 
-      mount(
-        fatal(code, null),
-        vi.fn(() => {
-          closeOwnTile("tab-x", "inst-foreground");
-        }),
-        true,
-      );
+      mount(fatal(code, null), vi.fn(retireThrough("tab-x")), true);
 
       // Nothing at the address is left to be activated later: a tile that
       // stayed in a background tab would rebuild the session with no
@@ -342,9 +347,7 @@ describe("a refusal of an address opened in more than one place", () => {
 
     mount(
       fatal(CHAT_EXPECTATION_MISMATCH_CODE, null),
-      vi.fn(() => {
-        closeOwnTile("tab-x", "inst-foreground");
-      }),
+      vi.fn(retireThrough("tab-x")),
       true,
     );
 
@@ -372,7 +375,7 @@ describe("a refusal of an address opened in more than one place", () => {
     );
     const replacement = readChatOpenExpectation(ADDRESS);
     expect(replacement?.token).not.toBe(refused?.token);
-    const close = vi.fn();
+    const retire = vi.fn();
 
     renderHook(() =>
       useCloseRefusedAddressOpen({
@@ -380,11 +383,11 @@ describe("a refusal of an address opened in more than one place", () => {
         instanceId: OBSERVER_INSTANCE,
         expectation: refused,
         fatalClose: fatal(CHAT_EXPECTATION_MISMATCH_CODE, null),
-        close,
+        retire,
       }),
     );
 
-    expect(close).not.toHaveBeenCalled();
+    expect(retire).not.toHaveBeenCalled();
     expect(chatInstances()).toEqual([["tab-x", "inst-2"]]);
     expect(readChatOpenExpectation(ADDRESS)).toEqual(replacement);
     expect(toastError).not.toHaveBeenCalled();
@@ -411,11 +414,11 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
       "keeps the expectation, and neither closes nor says anything, when it %s",
       (_t, line) => {
         const token = hold();
-        const close = vi.fn();
+        const retire = vi.fn();
 
-        mount(incompatibleAt(line), close, true);
+        mount(incompatibleAt(line), retire, true);
 
-        expect(close).not.toHaveBeenCalled();
+        expect(retire).not.toHaveBeenCalled();
         expect(tokenHeld()).toBe(token);
         expect(toastError).not.toHaveBeenCalled();
       },
@@ -423,37 +426,37 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
 
     it("keeps the expectation when the incompatible method is another one, even at a line below 1.49", () => {
       const token = hold();
-      const close = vi.fn();
+      const retire = vi.fn();
 
       mount(
         fatal("INCOMPATIBLE", [methodAt("chat.send", { major: 1, minor: 3 })]),
-        close,
+        retire,
         true,
       );
 
-      expect(close).not.toHaveBeenCalled();
+      expect(retire).not.toHaveBeenCalled();
       expect(tokenHeld()).toBe(token);
       expect(toastError).not.toHaveBeenCalled();
     });
 
     it("keeps the expectation when it lists no incompatible method at all", () => {
       const token = hold();
-      const close = vi.fn();
+      const retire = vi.fn();
 
-      mount(fatal("INCOMPATIBLE", null), close, true);
+      mount(fatal("INCOMPATIBLE", null), retire, true);
 
-      expect(close).not.toHaveBeenCalled();
+      expect(retire).not.toHaveBeenCalled();
       expect(tokenHeld()).toBe(token);
       expect(toastError).not.toHaveBeenCalled();
     });
 
     it("keeps the expectation when chat.subscribe's line is at 1.49 or later", () => {
       const token = hold();
-      const close = vi.fn();
+      const retire = vi.fn();
 
-      mount(incompatibleAt({ major: 1, minor: 49 }), close, true);
+      mount(incompatibleAt({ major: 1, minor: 49 }), retire, true);
 
-      expect(close).not.toHaveBeenCalled();
+      expect(retire).not.toHaveBeenCalled();
       expect(tokenHeld()).toBe(token);
       expect(toastError).not.toHaveBeenCalled();
     });
@@ -477,11 +480,11 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
   it("an unchecked expectation is kept as it is for a line verified below 1.49: nothing closes, nothing is said, nothing is reissued", () => {
     fileExpectation();
     const token = tokenHeld();
-    const close = vi.fn();
+    const retire = vi.fn();
 
-    mount(incompatibleAt({ major: 1, minor: 48 }), close, true);
+    mount(incompatibleAt({ major: 1, minor: 48 }), retire, true);
 
-    expect(close).not.toHaveBeenCalled();
+    expect(retire).not.toHaveBeenCalled();
     expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
     expect(readChatOpenExpectation(ADDRESS)?.checked).toBe(false);
     expect(toastError).not.toHaveBeenCalled();
@@ -491,9 +494,9 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
     fileExpectation();
     checkExpectation();
     const token = tokenHeld();
-    const close = vi.fn();
+    const retire = vi.fn();
 
-    mount(incompatibleAt({ major: 1, minor: 48 }), close, true);
+    mount(incompatibleAt({ major: 1, minor: 48 }), retire, true);
 
     const after = readChatOpenExpectation(ADDRESS);
     expect(after).not.toBeNull();
@@ -503,7 +506,7 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
       ownerUserId: "owner-1",
       publicId: "agt-public-1",
     });
-    expect(close).not.toHaveBeenCalled();
+    expect(retire).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -535,23 +538,23 @@ describe("a close that is not a refusal of the expectation", () => {
     CHAT_EXPECTATION_UNCONFIRMED_CODE,
     "INCOMPATIBLE",
   ])("does nothing for %s when no expectation is held", (code) => {
-    const close = vi.fn();
+    const retire = vi.fn();
 
-    mount(incompatibleAt({ major: 1, minor: 48 }), close, false);
-    mount(fatal(code, null), close, false);
+    mount(incompatibleAt({ major: 1, minor: 48 }), retire, false);
+    mount(fatal(code, null), retire, false);
 
-    expect(close).not.toHaveBeenCalled();
+    expect(retire).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
   });
 
   it("does nothing for a fatal close that is not a refusal of the expectation", () => {
     fileExpectation();
     const token = tokenHeld();
-    const close = vi.fn();
+    const retire = vi.fn();
 
-    mount(fatal("SOME_OTHER_FATAL", null), close, true);
+    mount(fatal("SOME_OTHER_FATAL", null), retire, true);
 
-    expect(close).not.toHaveBeenCalled();
+    expect(retire).not.toHaveBeenCalled();
     expect(tokenHeld()).toBe(token);
     expect(toastError).not.toHaveBeenCalled();
   });
@@ -560,11 +563,11 @@ describe("a close that is not a refusal of the expectation", () => {
     fileExpectation();
     checkExpectation();
     const token = tokenHeld();
-    const close = vi.fn();
+    const retire = vi.fn();
 
-    mount(null, close, true);
+    mount(null, retire, true);
 
-    expect(close).not.toHaveBeenCalled();
+    expect(retire).not.toHaveBeenCalled();
     expect(tokenHeld()).toBe(token);
     expect(toastError).not.toHaveBeenCalled();
   });
@@ -696,9 +699,7 @@ describe("what a refused open leaves to restore", () => {
     mountObservedBy(
       "inst-foreground",
       refusal,
-      vi.fn(() => {
-        closeOwnTile("tab-x", "inst-foreground");
-      }),
+      vi.fn(retireThrough("tab-x")),
       true,
     );
   }
@@ -851,6 +852,126 @@ describe("what a refused open leaves to restore", () => {
     expect(recoveryTiles()).toEqual([]);
   });
 
+  it("retires every member in one observable step: off every canvas with its payload, its recovery entry pruned and the entry gone, and no restore run inside that notification brings one back", async () => {
+    const bystander = (instanceId: string) =>
+      makeOpenableNodeRef({
+        id: `spec-${instanceId}`,
+        instanceId,
+        type: "spec",
+        name: "Bystander",
+        hostId: ADDRESS.hostId,
+      });
+    const store = useEpicCanvasStore.getState();
+    // An older instance, closed before the expectation was filed: not a member.
+    store.openTileInTab("tab-y", bystander("inst-bystander-y"));
+    openChatTile("tab-y", "inst-old");
+    closeOwnTile("tab-y", "inst-old");
+    fileExpectation();
+    // A observes in front; B is at the address in another header tab; Z is in
+    // a header tab already closed, held by recovery history.
+    openChatTile("tab-x", "inst-a");
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab("tab-x", bystander("inst-bystander-x"));
+    openChatTile("tab-y", "inst-b");
+    openChatTile("tab-z", "inst-z");
+    checkExpectation();
+    seedActiveEpicTabInTabsStore("tab-z");
+    expect(
+      tabCommandCoordinator.closeRefAfterConfirmed({
+        kind: "epic",
+        id: "tab-z",
+      }),
+    ).toBe(true);
+    useEpicCanvasStore.getState().setActiveTab("tab-y");
+    useEpicCanvasStore.getState().setActiveTab("tab-x");
+    expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+      "inst-z",
+    ]);
+    let notifications = 0;
+    let inside: {
+      readonly onCanvases: string[];
+      readonly payloads: string[];
+      readonly recovery: string[];
+      readonly held: ChatOpenExpectationEntry | null;
+      readonly afterRestore: string[];
+    } | null = null;
+    const stopWatching = useEpicCanvasStore.subscribe(() => {
+      notifications += 1;
+      if (inside !== null) return;
+      const seen = {
+        onCanvases: chatInstances().map(([, instanceId]) => instanceId),
+        payloads: closedChatPayloads().map(([, instanceId]) => instanceId),
+        recovery: recoveryTiles().map(({ tile }) => tile.instanceId),
+        held: readChatOpenExpectation(ADDRESS),
+      };
+      stepBackOnto("tab-x", "inst-a");
+      stepBackOnto("tab-y", "inst-b");
+      inside = {
+        ...seen,
+        afterRestore: chatInstances().map(([, instanceId]) => instanceId),
+      };
+    });
+    try {
+      mountObservedBy("inst-a", refusal, vi.fn(retireThrough("tab-x")), true);
+    } finally {
+      stopWatching();
+    }
+
+    expect(notifications).toBe(1);
+    expect(inside).toEqual({
+      onCanvases: [],
+      payloads: ["inst-old"],
+      recovery: [],
+      held: null,
+      afterRestore: [],
+    });
+    await settled();
+    expect(chatInstances()).toEqual([]);
+    expect(closedChatPayloads()).toEqual([["tab-y", "inst-old"]]);
+  });
+
+  it("leaves an expectation filed and a tile placed while it retires alone: a fresh token is not the refused one's", () => {
+    const store = useEpicCanvasStore.getState();
+    openChatTile("tab-x", "inst-a");
+    store.openTileInTab(
+      "tab-x",
+      makeOpenableNodeRef({
+        id: "spec-bystander",
+        instanceId: "inst-bystander",
+        type: "spec",
+        name: "Bystander",
+        hostId: ADDRESS.hostId,
+      }),
+    );
+    fileExpectation();
+    checkExpectation();
+    const refusedToken = tokenHeld();
+    let fresh: ChatOpenExpectationEntry | null = null;
+    // Another open lands in the retirement's own call: it files an expectation
+    // of its own and places a tile of it, in another header tab, before the
+    // one write.
+    const retire = vi.fn((members: ReadonlySet<string>) => {
+      installChatOpenExpectation(
+        ADDRESS,
+        { ownerUserId: "owner-2", publicId: "agt-public-2" },
+        "agt-public-2",
+      );
+      fresh = readChatOpenExpectation(ADDRESS);
+      openChatTile("tab-y", "inst-c");
+      retireThrough("tab-x")(members);
+    });
+
+    mountObservedBy("inst-a", refusal, retire, true);
+
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(chatInstances()).toEqual([["tab-y", "inst-c"]]);
+    expect(fresh).not.toBeNull();
+    expect(readChatOpenExpectation(ADDRESS)).toEqual(fresh);
+    expect(tokenHeld()).not.toBe(refusedToken);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
   it.each(ENTRY_STATES)(
     "with the expectation %s, keeps the payload of an older instance of the chat closed before the open: Back still brings it back",
     async (entry) => {
@@ -864,4 +985,86 @@ describe("what a refused open leaves to restore", () => {
       expect(chatInstances()).toEqual([["tab-x", "inst-older"]]);
     },
   );
+});
+
+describe("the observer's focus when the active tile of a pane is refused", () => {
+  const WINDOW_ID = "use-close-refused-address-open-focus-window";
+
+  /** `tab-1`'s pane holds a sibling, then the chat, which is the active tile. */
+  function seedPaneWithTheChatActive(): string {
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId("tab-1", ADDRESS.epicId, "Task");
+    store.openTileInTab(
+      "tab-1",
+      makeOpenableNodeRef({
+        id: "spec-sibling",
+        instanceId: "inst-sibling",
+        type: "spec",
+        name: "Sibling",
+        hostId: ADDRESS.hostId,
+      }),
+    );
+    openChatTile("tab-1", "inst-a");
+    const paneId =
+      useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.activePaneId;
+    if (paneId === null || paneId === undefined) throw new Error("no pane");
+    return paneId;
+  }
+
+  it("moves focus as an ordinary close of that tile moves it, and prepares the target before the route is touched", () => {
+    window.localStorage.clear();
+    /** What the view's `navigateNested` does with `prepare`, in order, on the route of `tab-1`. */
+    const run = (prepare: PrepareNestedFocusTarget) => {
+      const order: string[] = [];
+      const history = createPersistentMemoryHistory(
+        `/epics/${ADDRESS.epicId}/tab-1`,
+        WINDOW_ID,
+      );
+      const navigate = vi.fn(() => {
+        order.push("navigate");
+        return Promise.resolve();
+      });
+      const target = navigateNestedFocus(
+        {
+          history,
+          navigate,
+          getLocation: () => ({
+            pathname: `/epics/${ADDRESS.epicId}/tab-1`,
+            search: {},
+          }),
+        },
+        { epicId: ADDRESS.epicId, tabId: "tab-1" },
+        () => {
+          order.push("prepare");
+          return prepare();
+        },
+        "automatic",
+      );
+      return { target, order, navigate };
+    };
+
+    const paneId = seedPaneWithTheChatActive();
+    const ordinary = run(() =>
+      useEpicCanvasStore
+        .getState()
+        .prepareCloseCanvasTabFocusTarget("tab-1", paneId, "inst-a"),
+    );
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    window.localStorage.clear();
+    const refusedPaneId = seedPaneWithTheChatActive();
+    const refused = run(() =>
+      useEpicCanvasStore
+        .getState()
+        .retireRefusedChatTiles(ADDRESS.epicId, new Set(["inst-a"]), "tab-1"),
+    );
+
+    expect(ordinary.target).toEqual({ paneId, tileInstanceId: "inst-sibling" });
+    expect(refused.target).toEqual({
+      paneId: refusedPaneId,
+      tileInstanceId: "inst-sibling",
+    });
+    expect(refused.order).toEqual(["prepare", "navigate"]);
+    expect(refused.navigate).toHaveBeenCalledTimes(1);
+    expect(chatInstances()).toEqual([]);
+  });
 });

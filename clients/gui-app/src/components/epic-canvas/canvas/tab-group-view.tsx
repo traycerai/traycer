@@ -1193,28 +1193,26 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     liveArtifact,
     activeHostId: activeHostIdForRecordGate,
   });
-  const closeRefusedAddressOpen = useCallback(() => {
-    navigateNested(
-      epicId,
-      tabId,
-      () =>
-        prepareCloseCanvasTabFocusTarget(tabId, groupId, activeTab.instanceId),
-      "automatic",
-    );
-  }, [
-    navigateNested,
-    epicId,
-    tabId,
-    prepareCloseCanvasTabFocusTarget,
-    groupId,
-    activeTab.instanceId,
-  ]);
+  const retireRefusedAddressOpen = useCallback(
+    (members: ReadonlySet<string>) => {
+      navigateNested(
+        epicId,
+        tabId,
+        () =>
+          useEpicCanvasStore
+            .getState()
+            .retireRefusedChatTiles(epicId, members, tabId),
+        "automatic",
+      );
+    },
+    [navigateNested, epicId, tabId],
+  );
   useCloseRefusedAddressOpen({
     address: { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
     instanceId: activeTab.instanceId,
     expectation: addressOpen,
     fatalClose,
-    close: closeRefusedAddressOpen,
+    retire: retireRefusedAddressOpen,
   });
   // Per-tab membership selectors: each tab only re-renders when its own
   // entry flips, not when any other tab is marked/unmarked.

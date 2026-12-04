@@ -53,7 +53,11 @@ export interface ChatOpenAddress {
 }
 
 const entries = new Map<string, ChatOpenExpectationEntry>();
-/** Every tile instance seen at a held entry's address while it was held. */
+/**
+ * The tile instances under each held entry, from the tiles at its address when
+ * it was filed on: while unchecked, every one seen there while it is held; once
+ * checked, the ones there now.
+ */
 const instancesUnder = new Map<string, Set<string>>();
 const listeners = new Set<() => void>();
 let nextToken = 0;
@@ -113,7 +117,7 @@ export function installChatOpenExpectation(
   nextToken += 1;
   const token = `expectation-${nextToken}`;
   entries.set(key, { expected, askedText, token, checked: false });
-  instancesUnder.set(key, new Set());
+  instancesUnder.set(key, instancesAt(key));
   watchTileClosesOnce();
   notify();
   return { kind: "filed", address, token };
@@ -137,6 +141,27 @@ export function discardUnplacedChatOpenExpectation(
   entries.delete(key);
   instancesUnder.delete(key);
   notify();
+}
+
+/**
+ * Removes the expectation `token` at the address for a refusal, with the tile
+ * instances under it, in one step: no open joins it after this, and a later
+ * open there files its own. `announce` tells its readers it is gone, once the
+ * refusal has retired `members`. `null` when `token` is no longer the one held.
+ */
+export function sealRefusedChatOpenExpectation(
+  address: ChatOpenAddress,
+  token: string,
+): {
+  readonly members: ReadonlySet<string>;
+  readonly announce: () => void;
+} | null {
+  const key = keyOf(address);
+  if (entries.get(key)?.token !== token) return null;
+  const members = instancesUnder.get(key) ?? instancesAt(key);
+  entries.delete(key);
+  instancesUnder.delete(key);
+  return { members, announce: notify };
 }
 
 type CanvasTiles = Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">;
@@ -181,15 +206,28 @@ function retireUncheckedInstances(
   });
 }
 
+/** The chat tile instances at `key` on the canvas now. */
+function instancesAt(key: string): Set<string> {
+  return new Set(
+    openChatTileInstances(useEpicCanvasStore.getState()).get(key)?.instanceIds,
+  );
+}
+
 /**
- * Adds the instances at `key` on either side of a canvas change to the ones its
- * unchecked entry has been held for. A checked entry keeps none.
+ * Brings the instances under `key`'s entry up to a canvas change: an unchecked
+ * entry adds those on either side of it, a checked one keeps those after it.
  */
 function recordInstancesUnder(
   key: string,
   before: AddressTiles | undefined,
   after: AddressTiles | undefined,
+  checked: boolean,
 ): Set<string> {
+  if (checked) {
+    const now = new Set(after?.instanceIds);
+    instancesUnder.set(key, now);
+    return now;
+  }
   const seen = instancesUnder.get(key) ?? new Set<string>();
   for (const id of [
     ...(before?.instanceIds ?? []),
@@ -223,15 +261,18 @@ function watchTileClosesOnce(): void {
     const after = openChatTileInstances(state);
     let dropped = false;
     for (const [key, entry] of [...entries]) {
-      const seen = entry.checked
-        ? null
-        : recordInstancesUnder(key, before.get(key), after.get(key));
+      const seen = recordInstancesUnder(
+        key,
+        before.get(key),
+        after.get(key),
+        entry.checked,
+      );
       const lastTiles = before.get(key);
       if (lastTiles === undefined || after.has(key)) continue;
       entries.delete(key);
       instancesUnder.delete(key);
       dropped = true;
-      if (seen !== null) retireUncheckedInstances(lastTiles.epicId, seen);
+      if (!entry.checked) retireUncheckedInstances(lastTiles.epicId, seen);
     }
     if (dropped) notify();
   });
@@ -249,7 +290,7 @@ export function markChatOpenExpectationChecked(
   const held = entries.get(key);
   if (held === undefined || held.token !== token || held.checked) return;
   entries.set(key, { ...held, checked: true });
-  instancesUnder.delete(key);
+  instancesUnder.set(key, instancesAt(key));
   notify();
 }
 

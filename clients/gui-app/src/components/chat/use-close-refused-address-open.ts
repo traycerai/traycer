@@ -7,12 +7,11 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
-  readChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
+  sealRefusedChatOpenExpectation,
   type ChatOpenAddress,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
@@ -64,18 +63,16 @@ function closeVerifiesLineBelowExpectation(
 }
 
 /**
- * Closes every tile at an address whose open the serving host refused, and says
- * why once. The refused instances are retired, not just closed: none comes
- * back from a reopen or Back/Forward to subscribe without the expectation. One session per address states one expectation, so the refusal is
- * every tile's there, in any tab or pane, mounted or not: the set comes from
- * the canvas, not from which tiles observe the close. The entry is then dropped
- * by the canvas losing its last tile at the address, so a later ordinary open
- * of the same chat id is not held to it; it is never removed while a tile that
- * opened under it remains, which would rebuild the session without the
- * expectation and open the chat the host just refused.
+ * Retires every tile opened under an expectation the serving host refused, and
+ * says why once. One session per address states one expectation, so the
+ * refusal is every tile's under it, in any tab or pane, mounted or not, and
+ * none comes back from a reopen or Back/Forward to subscribe without it.
  *
- * A refusal of an expectation that has since been replaced at the address is
- * not acted on: the tiles there are under the new one.
+ * It is one step: the expectation is sealed with the instances under it, so
+ * no open joins it and a later open at the address files its own, which the
+ * refusal never touches; those instances then leave every canvas, with their
+ * reopen and Back/Forward entries, in one write. A refusal of an expectation
+ * no longer held is not acted on.
  *
  * One close is not a refusal: a CHECKED expectation's session closed because
  * its peer's line is verified below 1.49 (the chat moved to the server pool,
@@ -87,13 +84,14 @@ function closeVerifiesLineBelowExpectation(
  */
 export function useCloseRefusedAddressOpen(input: {
   readonly address: ChatOpenAddress;
-  /** The observing tile's instance, the one `close` takes off its pane. */
+  /** The observing tile's instance, always one of the refused. */
   readonly instanceId: string;
   readonly expectation: ChatOpenExpectationEntry | null;
   readonly fatalClose: FatalErrorDetails | null;
-  readonly close: () => void;
+  /** Retires the instances, moving the observer's focus as its close would. */
+  readonly retire: (members: ReadonlySet<string>) => void;
 }): void {
-  const { expectation, close, instanceId } = input;
+  const { expectation, retire, instanceId } = input;
   const { epicId, chatId, hostId } = input.address;
   const notice =
     expectation === null
@@ -111,24 +109,15 @@ export function useCloseRefusedAddressOpen(input: {
       return;
     }
     if (notice === null) return;
-    if (readChatOpenExpectation({ epicId, chatId, hostId })?.token !== token) {
-      return;
-    }
-    const store = useEpicCanvasStore.getState();
-    // Every refused instance is unrestorable before the first close, so no
-    // restore run from a close's notification can bring one back.
-    const refused = store.markRefusedChatTiles(
-      epicId,
-      chatId,
-      hostId,
-      instanceId,
+    const sealed = sealRefusedChatOpenExpectation(
+      { epicId, chatId, hostId },
+      token,
     );
-    close();
-    useEpicCanvasStore
-      .getState()
-      .retireRefusedChatTiles(epicId, chatId, hostId, refused);
+    if (sealed === null) return;
+    retire(new Set([...sealed.members, instanceId]));
+    sealed.announce();
     // Keyed by the expectation, so every observer of the same refusal shows
     // one notice.
     toast.error(notice, { id: `address-open-refused:${token}` });
-  }, [notice, unpin, token, close, epicId, chatId, hostId, instanceId]);
+  }, [notice, unpin, token, retire, epicId, chatId, hostId, instanceId]);
 }
