@@ -1,6 +1,7 @@
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-ids";
+import { profileObservations } from "@/lib/rate-limits/profile-observation-store";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
 
 const generations = new WeakMap<QueryClient, Map<string, number>>();
@@ -65,6 +66,16 @@ export function retireProfileUsageForRecord(
   const list = queryClient.getQueryData<ProvidersListResponse>(
     providersListQueryKey(hostId),
   );
+  retireMatchingRecord(queryClient, hostId, { providerId, recordId }, list);
+}
+
+function retireMatchingRecord(
+  queryClient: QueryClient,
+  hostId: string,
+  target: { readonly providerId: ProviderId; readonly recordId: string },
+  list: ProvidersListResponse | undefined,
+): void {
+  const { providerId, recordId } = target;
   const provider = list?.providers.find(
     (item) => item.providerId === providerId,
   );
@@ -89,6 +100,7 @@ export function retireTeamProfileUsage(
   const entries = queryClient.getQueriesData<ProvidersListResponse>({
     queryKey: hostQueryKeys.base(),
   });
+  const lists = new Map(profileObservations(queryClient));
   for (const [key, list] of entries) {
     const hostId = key[1];
     if (
@@ -98,7 +110,10 @@ export function retireTeamProfileUsage(
       hashKey(key) !== hashKey(providersListQueryKey(hostId))
     )
       continue;
-    if (list?.profileRecordsEnvironmentId !== environmentId) continue;
-    retireProfileUsageForRecord(queryClient, hostId, providerId, recordId);
+    if (list !== undefined) lists.set(hostId, list);
+  }
+  for (const [hostId, list] of lists) {
+    if (list.profileRecordsEnvironmentId !== environmentId) continue;
+    retireMatchingRecord(queryClient, hostId, { providerId, recordId }, list);
   }
 }

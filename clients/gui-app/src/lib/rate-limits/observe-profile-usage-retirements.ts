@@ -5,6 +5,7 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { spendScopeKeysEqual } from "@traycer/protocol/host/provider-profile-inheritance";
 import { providersListQueryKey } from "@/lib/query-keys";
+import { profileObservations } from "@/lib/rate-limits/profile-observation-store";
 import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 
 function revisionChanged(
@@ -94,14 +95,22 @@ function listHostId(queryKey: readonly unknown[]): string | null {
 export function observeProfileUsageRetirements(
   queryClient: QueryClient,
 ): () => void {
-  const previous = new Map<string, ProvidersListResponse>();
+  const previous = profileObservations(queryClient);
   for (const query of queryClient.getQueryCache().getAll()) {
     const hostId = listHostId(query.queryKey);
     if (hostId === null) continue;
     const list = queryClient.getQueryData<ProvidersListResponse>(
       providersListQueryKey(hostId),
     );
-    if (list !== undefined) previous.set(hostId, list);
+    if (list !== undefined) {
+      const old = previous.get(hostId);
+      if (old !== undefined)
+        retireChangedProfiles(queryClient, hostId, old, list);
+      previous.set(
+        hostId,
+        old === undefined ? list : retainKnownObservations(old, list),
+      );
+    }
   }
   return queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== "updated" && event.type !== "removed") return;
@@ -173,6 +182,8 @@ function retainKnownObservations(
   );
   return {
     ...next,
+    profileRecordsEnvironmentId:
+      next.profileRecordsEnvironmentId ?? old.profileRecordsEnvironmentId,
     providers: next.providers.map((provider) => {
       const prior = providers.get(provider.providerId);
       const profiles = new Map(
@@ -182,7 +193,8 @@ function retainKnownObservations(
         ...provider,
         profiles: provider.profiles.map((profile) => {
           const before = profiles.get(profile.profileId);
-          if (before === undefined) return profile;
+          if (before === undefined || credentialChanged(before, profile))
+            return profile;
           const home = profile.credentialHome;
           const oldHome = before.credentialHome;
           return {

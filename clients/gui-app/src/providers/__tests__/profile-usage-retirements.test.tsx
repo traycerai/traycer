@@ -59,7 +59,7 @@ function profile(
     },
   };
 }
-function list(row: { readonly profileId: string }) {
+function list<T extends { readonly profileId: string }>(row: T) {
   return {
     native: null,
     providers: [
@@ -197,6 +197,43 @@ describe("profile usage retirement", () => {
       client.setQueryData(key, list(profile(8, unidentified, null)));
     });
     expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
+  });
+
+  it("does not carry retired identity into a new home", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    const before = profile(7, identity, null);
+    const newHome = {
+      ...before,
+      credentialIdentity: undefined,
+      credentialHome: {
+        ...before.credentialHome,
+        homeAddress: "new-home",
+        materialRevision: 1,
+        bindingVersion: 1,
+      },
+    };
+    client.setQueryData(key, list(before));
+    client.setQueryData(usage("remote", "work"), "old");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    act(() => {
+      client.setQueryData(key, list(newHome));
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
+    client.setQueryData(usage("remote", "work"), "new");
+    act(() => {
+      client.setQueryData(
+        key,
+        list({
+          ...newHome,
+          credentialIdentity: {
+            ...identity,
+            spendScopeKey: { providerId: "codex", email: "other@example.test" },
+          },
+        }),
+      );
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBe("new");
   });
 
   it("clears only the signed-out profile after the host confirms sign-out", async () => {

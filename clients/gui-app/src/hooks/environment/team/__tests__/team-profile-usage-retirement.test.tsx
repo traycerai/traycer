@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
+import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
 import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
 
 vi.mock("@/lib/host", () => ({
@@ -49,6 +50,11 @@ it.each(["signOut", "remove"] as const)(
       client.setQueryData(usage(host, "local-row"), "old");
       client.setQueryData(usage(host, "other"), "other");
     }
+    const stopObserving = observeProfileUsageRetirements(client);
+    client.removeQueries({
+      queryKey: providersListQueryKey("two"),
+      exact: true,
+    });
     const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
       <QueryClientProvider client={client}>
         {props.children}
@@ -62,12 +68,13 @@ it.each(["signOut", "remove"] as const)(
       await hook.result.current[action].mutateAsync({
         environmentId: "team-a",
         providerId: "codex",
-        profileId: "team-row",
+        profileId: "alias-row",
       });
     });
     expect(client.getQueryData(usage("one", "local-row"))).toBeUndefined();
     expect(client.getQueryData(usage("two", "local-row"))).toBeUndefined();
     expect(client.getQueryData(usage("unrelated", "local-row"))).toBe("old");
     expect(client.getQueryData(usage("one", "other"))).toBe("other");
+    stopObserving();
   },
 );
