@@ -360,6 +360,20 @@ describe("host stop - foreground-run refusal", () => {
     expect(mocks.controllerCalls).toEqual([]);
   });
 
+  it("a plain stop goes on over an in-motion record while no host answers", async () => {
+    await claimSupervisorRecord();
+
+    const { buildHostStopCommand } = await import("../host-stop");
+    const result = await buildHostStopCommand({
+      force: false,
+      ifIdle: false,
+      lifecycleOrigin: "terminal",
+    })(fakeCtx());
+
+    expect(result.exitCode).toBe(0);
+    expect(mocks.controllerCalls).toEqual(["stop"]);
+  });
+
   it("plain terminal stop refuses an in-motion run", async () => {
     await claimSupervisorRecord();
     mocks.findLiveIncumbentHostMock.mockResolvedValue(LIVE_INCUMBENT_HOST);

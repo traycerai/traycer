@@ -25,19 +25,19 @@ export interface ForegroundHostRun {
  * behind, a pid the OS reused, or an identity that cannot be compared all read
  * as "not a foreground run", so a caller never refuses on a stale file.
  *
- * `in-motion`: a supervisor record is in a writer's hand
- * (`readLiveSupervisorRun`), so whether a terminal run holds the home cannot
- * be told until the writer finishes. As above, that does not wait for a host
- * to answer.
+ * `in-motion`: a host answers, and a supervisor record is in a writer's hand
+ * (`readLiveSupervisorRun`), so whether that host is a terminal run cannot be
+ * told until the writer finishes. Unlike a readable record, this one waits
+ * for a host to answer: the refusal's sentence speaks of a running host.
  */
 export async function findForegroundHostRun(
   environment: Environment,
 ): Promise<ForegroundHostRun | null | "in-motion"> {
   const run = await readLiveSupervisorRun(environment);
   if (run === null) return null;
-  if (run === "in-motion") return "in-motion";
-  if (run.admission !== "foreground") return null;
+  if (run !== "in-motion" && run.admission !== "foreground") return null;
   const host = await findLiveIncumbentHost(environment);
+  if (run === "in-motion") return host === null ? null : "in-motion";
   return { supervisorPid: run.supervisorPid, hostPid: host?.pid ?? null };
 }
 
