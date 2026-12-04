@@ -38,6 +38,181 @@ vi.mock("../mermaid-service", () => ({
 afterEach(cleanup);
 
 describe("Mermaid handoff drain", () => {
+  it("keeps both drained diagram drafts when the blocks exchange order", async () => {
+    const user = { name: "Synthetic", color: "#112233" };
+    const makeEditor = (codes: string[]) => {
+      const doc = new Y.Doc();
+      const fragment = doc.getXmlFragment("default");
+      const awareness = new Awareness(doc);
+      const editor = new Editor({
+        extensions: buildArtifactExtensions({
+          doc,
+          fragment,
+          awareness,
+          user,
+          onCommentShortcut: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+        }),
+      });
+      editor.commands.setContent({
+        type: "doc",
+        content: codes.map((code) => ({
+          type: "mermaidBlock",
+          attrs: { code },
+        })),
+      });
+      return { doc, fragment, awareness, editor };
+    };
+    const first = makeEditor(["", ""]);
+    const rendered = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorContext.Provider value={{ editor: first.editor }}>
+          <EditorContent editor={first.editor} />
+        </EditorContext.Provider>
+      </QueryClientProvider>,
+    );
+    let sources: EditorView[] = [];
+    await waitFor(() => {
+      sources = Array.from(
+        rendered.container.querySelectorAll<HTMLElement>(".cm-content"),
+      ).flatMap((element) => {
+        const view = EditorView.findFromDOM(element);
+        return view === null ? [] : [view];
+      });
+      expect(sources).toHaveLength(2);
+    });
+    const firstSource = sources.at(0);
+    const secondSource = sources.at(1);
+    if (firstSource === undefined || secondSource === undefined)
+      throw new Error("Expected sources");
+    act(() => {
+      firstSource.dispatch({ changes: { from: 0, insert: "graph A" } });
+      secondSource.dispatch({ changes: { from: 0, insert: "graph B" } });
+      expect(drainEditorInput(first.editor)).toBe(true);
+    });
+    const outgoing = JSON.stringify(first.fragment.toJSON());
+    expect(outgoing).toContain("graph A");
+    expect(outgoing).toContain("graph B");
+    const next = makeEditor(["graph B", "graph A"]);
+    next.editor.destroy();
+    const prepared = prepareCollaborationState(first.editor, next, user);
+    if (prepared === null) throw new Error("Expected successor");
+    const children = prepareEditorChildHandoffs(
+      first.editor,
+      prepared.state.doc,
+    );
+    if (children === null) throw new Error("Expected child handoffs");
+    act(() => {
+      first.editor.view.updateState(prepared.state);
+      for (const install of children) install();
+      transferArtifactEditorPresence(first.editor, next.awareness, user);
+    });
+    const codes: string[] = [];
+    first.editor.state.doc.descendants((node) => {
+      if (node.type.name === "mermaidBlock")
+        codes.push(String(node.attrs.code));
+    });
+    expect(codes).toEqual(["graph B", "graph A"]);
+    expect(JSON.stringify(first.fragment.toJSON())).toBe(outgoing);
+    expect(
+      JSON.stringify(next.fragment.toJSON()).match(/graph A/g),
+    ).toHaveLength(1);
+    expect(
+      JSON.stringify(next.fragment.toJSON()).match(/graph B/g),
+    ).toHaveLength(1);
+    first.editor.destroy();
+    first.awareness.destroy();
+    next.awareness.destroy();
+    first.doc.destroy();
+    next.doc.destroy();
+  });
+
+  it("keeps the focused source editor when its diagram block moves", async () => {
+    const user = { name: "Synthetic", color: "#112233" };
+    const makeEditor = (moved: boolean, code: string) => {
+      const doc = new Y.Doc();
+      const fragment = doc.getXmlFragment("default");
+      const awareness = new Awareness(doc);
+      const editor = new Editor({
+        extensions: buildArtifactExtensions({
+          doc,
+          fragment,
+          awareness,
+          user,
+          onCommentShortcut: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+        }),
+      });
+      const paragraph = (text: string) => ({
+        type: "paragraph",
+        content: [{ type: "text", text }],
+      });
+      const diagram = { type: "mermaidBlock", attrs: { code } };
+      editor.commands.setContent({
+        type: "doc",
+        content: moved
+          ? [paragraph("A"), paragraph("B"), diagram]
+          : [paragraph("A"), diagram, paragraph("B")],
+      });
+      return { doc, fragment, awareness, editor };
+    };
+    const first = makeEditor(false, "");
+    const rendered = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorContext.Provider value={{ editor: first.editor }}>
+          <EditorContent editor={first.editor} />
+        </EditorContext.Provider>
+      </QueryClientProvider>,
+    );
+    const source: { current: EditorView | null } = { current: null };
+    await waitFor(() => {
+      const content =
+        rendered.container.querySelector<HTMLElement>(".cm-content");
+      source.current =
+        content === null ? null : EditorView.findFromDOM(content);
+      expect(source.current).not.toBeNull();
+    });
+    if (source.current === null) throw new Error("Expected source");
+    const sourceView = source.current;
+    act(() => {
+      sourceView.focus();
+      sourceView.dispatch({ changes: { from: 0, insert: "graph TD" } });
+      expect(drainEditorInput(first.editor)).toBe(true);
+    });
+    const next = makeEditor(true, "graph TD");
+    next.editor.destroy();
+    const node = first.editor.view.nodeDOM(3);
+    const prepared = prepareCollaborationState(first.editor, next, user);
+    if (prepared === null) throw new Error("Expected successor");
+    const children = prepareEditorChildHandoffs(
+      first.editor,
+      prepared.state.doc,
+    );
+    if (children === null) throw new Error("Expected child handoff");
+    act(() => {
+      first.editor.view.updateState(prepared.state);
+      for (const install of children) install();
+      transferArtifactEditorPresence(first.editor, next.awareness, user);
+    });
+    expect(first.editor.view.nodeDOM(6)).toBe(node);
+    expect(sourceView.hasFocus).toBe(true);
+    act(() => {
+      sourceView.dispatch({
+        changes: { from: sourceView.state.doc.length, insert: "!" },
+      });
+      expect(drainEditorInput(first.editor)).toBe(true);
+    });
+    expect(first.editor.state.doc.nodeAt(6)?.attrs.code).toBe("graph TD!");
+    expect(sourceView.hasFocus).toBe(true);
+    first.editor.destroy();
+    first.awareness.destroy();
+    next.awareness.destroy();
+    first.doc.destroy();
+    next.doc.destroy();
+  });
+
   it("routes immediate and later source changes through the real handoff into the successor", async () => {
     const user = { name: "Synthetic", color: "#112233" };
     const makeBody = (code: string) => {

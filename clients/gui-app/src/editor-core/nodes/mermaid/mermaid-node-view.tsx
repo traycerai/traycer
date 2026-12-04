@@ -15,7 +15,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import { NodeSelection } from "@tiptap/pm/state";
+import { NodeSelection, type Selection } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { ExternalChange, type EditorView } from "@uiw/react-codemirror";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import {
@@ -60,6 +61,26 @@ const MermaidCodeEditor = lazy(() =>
 const RENDER_DEBOUNCE_MS = 500;
 const ATTR_DEBOUNCE_MS = 300;
 const EMPTY_PLACEHOLDER = "graph TD\n  A --> B";
+
+function successorDiagram(
+  doc: ProseMirrorNode,
+  mapped: Selection,
+  previousCode: string,
+): ProseMirrorNode | null {
+  const candidates: ProseMirrorNode[] = [];
+  doc.descendants((node) => {
+    if (node.type.name === "mermaidBlock") candidates.push(node);
+  });
+  const exact = candidates.filter((node) => node.attrs.code === previousCode);
+  if (exact.length === 1) return exact[0] ?? null;
+  if (
+    mapped instanceof NodeSelection &&
+    mapped.node.type.name === "mermaidBlock"
+  )
+    return mapped.node;
+  if (candidates.length === 1) return candidates[0] ?? null;
+  return null;
+}
 
 function mapSourcePosition(
   before: string,
@@ -231,25 +252,21 @@ export function MermaidNodeView(props: NodeViewProps) {
       if (!editing || source === null) return () => {};
       const pos = getPos();
       if (typeof pos !== "number") return null;
-      const selection = carrySelection(
+      const mapped = carrySelection(
         NodeSelection.create(editor.state.doc, pos),
         editor.state.doc,
         nextDoc,
       );
-      if (
-        !(selection instanceof NodeSelection) ||
-        selection.node.type.name !== "mermaidBlock"
-      )
-        return null;
-      const code: unknown = selection.node.attrs.code;
-      if (typeof code !== "string") return null;
       const before = source.state.doc.toString();
+      const successor = successorDiagram(nextDoc, mapped, before);
+      if (successor === null) return null;
+      const code: unknown = successor.attrs.code;
+      if (typeof code !== "string") return null;
       const current = source.state.selection.main;
       const anchor = mapSourcePosition(before, code, current.anchor);
       const head = mapSourcePosition(before, code, current.head);
       return () => {
-        if (ref.current !== source)
-          throw new Error("Diagram editor changed during handoff");
+        if (ref.current !== source || !source.dom.isConnected) return;
         if (before !== code)
           source.dispatch({
             changes: { from: 0, to: before.length, insert: code },

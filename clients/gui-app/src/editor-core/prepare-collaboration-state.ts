@@ -18,6 +18,7 @@ import * as Y from "yjs";
 import { carrySelection } from "./carry-selection";
 import { readArtifactDocument } from "./read-artifact-document";
 import { readEditorSelection } from "./read-editor-selection";
+import { retainMovedRichNode } from "./extensions/retain-rich-node-view";
 import type { CollabUser } from "./awareness/derive-collab-user";
 import {
   artifactCaretAwarenessKey,
@@ -206,7 +207,7 @@ export function prepareCollaborationState(
         ),
       );
     }
-    return { state: prepared, dispose };
+    return { state: retainMovedRichNode(editor, prepared), dispose };
   } catch (error) {
     dispose();
     throw error;

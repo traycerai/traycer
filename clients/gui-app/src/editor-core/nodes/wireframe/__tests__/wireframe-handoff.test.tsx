@@ -42,6 +42,62 @@ function body(title: string) {
 afterEach(cleanup);
 
 describe("wireframe handoff", () => {
+  it("retains an open focused wireframe surface when its block moves", async () => {
+    const first = body("Preview one");
+    const next = body("Preview two");
+    const paragraph = (text: string) => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    });
+    const wireframe = (title: string) => ({
+      type: "uiPreviewBlock",
+      attrs: { htmlContent: "", title },
+    });
+    first.editor.commands.setContent({
+      type: "doc",
+      content: [paragraph("A"), wireframe("Preview one"), paragraph("B")],
+    });
+    next.editor.commands.setContent({
+      type: "doc",
+      content: [paragraph("A"), paragraph("B"), wireframe("Preview two")],
+    });
+    next.editor.destroy();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorContext.Provider value={{ editor: first.editor }}>
+          <EditorContent editor={first.editor} />
+        </EditorContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Fullscreen" }));
+    const dialog = await screen.findByRole("dialog");
+    const close = within(dialog).getByRole("button", {
+      name: "Close fullscreen preview",
+    });
+    close.focus();
+    const node = first.editor.view.nodeDOM(3);
+    const prepared = prepareCollaborationState(first.editor, next, user);
+    if (prepared === null) throw new Error("Expected successor");
+    act(() => first.editor.view.updateState(prepared.state));
+    expect(first.editor.view.nodeDOM(6)).toBe(node);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(document.activeElement).toBe(close);
+    act(() =>
+      first.editor.view.dispatch(
+        first.editor.view.state.tr.setSelection(
+          first.editor.view.state.selection,
+        ),
+      ),
+    );
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(document.activeElement).toBe(close);
+    expect(await within(dialog).findByText("Preview two")).not.toBeNull();
+    first.editor.destroy();
+    first.awareness.destroy();
+    next.awareness.destroy();
+    first.doc.destroy();
+    next.doc.destroy();
+  });
   it("keeps the wireframe node and its open focused surface through a successor update", async () => {
     const first = body("Preview one");
     const next = body("Preview two");
