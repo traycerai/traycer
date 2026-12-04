@@ -1180,11 +1180,11 @@ it.each(["modal", "side chat"] as const)(
   },
 );
 
-it.each(["task chat", "queue edit"] as const)(
-  "keeps a resumed %s take through an empty replica and settles exact evidence after reachability changes",
+it.each(["task chat", "queue edit", "task chat after lock release"] as const)(
+  "settles a resumed %s take after it can obtain exact host evidence",
   async (path) => {
     const { main, ledger, renderer } = await start();
-    const submitted = path === "task chat" ? MESSAGE_CONTENT : editedContent;
+    const submitted = path === "queue edit" ? editedContent : MESSAGE_CONTENT;
     renderer.composer.useComposerDraftStore
       .getState()
       .replaceDraft(address, submitted, null);
@@ -1192,8 +1192,9 @@ it.each(["task chat", "queue edit"] as const)(
     const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected the draft");
     await main.flush();
-    if (path === "task chat") dispatchCaptured(renderer);
-    else submitTrackedQueueEdit(renderer, queueWithPrompt(MESSAGE_CONTENT));
+    if (path === "queue edit")
+      submitTrackedQueueEdit(renderer, queueWithPrompt(MESSAGE_CONTENT));
+    else dispatchCaptured(renderer);
     const take = renderer.port
       .readDesktopChatDraftTakes(target.accountId)
       ?.at(0);
@@ -1258,6 +1259,31 @@ it.each(["task chat", "queue edit"] as const)(
     let reachabilityChanged = (): void => undefined;
     const { startHeldChatDraftTakes } =
       await import("@/lib/epics/held-chat-draft-takes");
+    const released = Promise.withResolvers<void>();
+    const requested = Promise.withResolvers<void>();
+    if (path === "task chat after lock release") {
+      const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          async request(
+            name: string,
+            options: LockOptions,
+            callback: (lock: Lock | null) => Promise<void>,
+          ): Promise<void> {
+            requested.resolve();
+            if (options.ifAvailable) return callback(null);
+            await released.promise;
+            return callback({ name, mode: "exclusive" });
+          },
+        },
+      });
+      cleanup.push(() => {
+        released.resolve();
+        if (previous === undefined) Reflect.deleteProperty(navigator, "locks");
+        else Object.defineProperty(navigator, "locks", previous);
+      });
+    }
     const stop = startHeldChatDraftTakes({
       clientFor: () => requester,
       subscribeClientChanges: (listener) => {
@@ -1268,7 +1294,13 @@ it.each(["task chat", "queue edit"] as const)(
       },
     });
     cleanup.push(stop);
-    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+    const waitsForLock = path === "task chat after lock release";
+    if (waitsForLock) {
+      await requested.promise;
+      expect(lookup).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+    }
     expect(
       reader.port.readDesktopChatDraftTakes(target.accountId),
     ).toMatchObject([
@@ -1281,7 +1313,8 @@ it.each(["task chat", "queue edit"] as const)(
         message: { content: submitted },
       },
     ];
-    reachabilityChanged();
+    if (waitsForLock) released.resolve();
+    else reachabilityChanged();
     await vi.waitFor(() => {
       expect(reopened.view().deliveries).toMatchObject([
         { draftId, deleteTarget: target },
@@ -1290,13 +1323,15 @@ it.each(["task chat", "queue edit"] as const)(
         [],
       );
     });
-    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledTimes(waitsForLock ? 1 : 2);
     expect(reader.session.sent).toEqual([]);
   },
 );
 
-it("returns a refused sandbox fallback to its chat composer and owes the original modal row's delete", async () => {
-  const { main, ledger, renderer } = await start();
+async function dispatchSandboxFallback(
+  main: DesktopStateTestMain,
+  renderer: Renderer,
+): Promise<{ draftId: string; messageId: string; clientActionId: string }> {
   const modal = await import("@/stores/epics/new-conversation-modal-store");
   modal.useNewConversationModalStore
     .getState()
@@ -1346,6 +1381,15 @@ it("returns a refused sandbox fallback to its chat composer and owes the origina
       draftDeliveries: drafts,
     })?.messageId,
   ).toBe(messageId);
+  return { draftId, messageId, clientActionId };
+}
+
+it("returns a refused sandbox fallback to its chat composer and owes the original modal row's delete", async () => {
+  const { main, ledger, renderer } = await start();
+  const { draftId, messageId, clientActionId } = await dispatchSandboxFallback(
+    main,
+    renderer,
+  );
   renderer.session.callbacks().onActionAck({
     ...base,
     kind: "actionAck",
@@ -1430,80 +1474,125 @@ it("shows a pending task-chat take once after restart and durably hands it back 
   expect(reader.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
 });
 
-it("saves a displaced return before closing the task tab and recovers it from disk", async () => {
-  const { main, ledger, renderer } = await start();
-  const { session, composer, port } = renderer;
+async function dispatchTaskChatForReturn(
+  main: DesktopStateTestMain,
+  renderer: Renderer,
+): Promise<{ draftId: string; messageId: string; clientActionId: string }> {
+  const { composer, session } = renderer;
   composer.useComposerDraftStore
     .getState()
     .replaceDraft(address, MESSAGE_CONTENT, null);
-  const original = composer.readComposerDraftSnapshot(address);
+  const { draftId } = composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected the originating chat draft");
   await main.flush();
   const messageId = dispatchCaptured(renderer);
   const frame = session.sent.find((action) => action.kind === "send");
   if (frame === undefined) throw new Error("expected the original Send");
-  composer.useComposerDraftStore
-    .getState()
-    .replaceDraft(address, editedContent, null);
-  composer.recordComposerAuthoredEdit(address);
-  await main.flush();
+  return { draftId, messageId, clientActionId: frame.clientActionId };
+}
 
-  const window = ledger.openWindow("recovery");
-  port.installDesktopLandingSends(window.landingSends);
-  const landing = await import("@/stores/home/landing-draft-store");
-  const { createDesktopPerWindowProjectionBridge } =
-    await import("@/lib/windows/per-window-projection-debounce");
-  const projection = createDesktopPerWindowProjectionBridge({
-    update: window.updateWindowState,
-  });
-  landing.setLandingDraftDesktopProjectionBridge(projection);
-  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
-  window.onSnapshot(landing.applyLandingDraftDesktopProjection);
-  cleanup.push(() => projection.dispose());
+it.each([
+  ["task chat", "before refusal"],
+  ["task chat", "while the return write is held"],
+  ["sandbox fallback", "while the return write is held"],
+] as const)(
+  "saves a displaced %s return across restart when the slot is occupied %s",
+  async (source, order) => {
+    const { main, ledger, renderer } = await start();
+    const { session, composer, port } = renderer;
+    const { draftId, messageId, clientActionId } =
+      source === "sandbox fallback"
+        ? await dispatchSandboxFallback(main, renderer)
+        : await dispatchTaskChatForReturn(main, renderer);
+    const refuse = (): void => {
+      port.returnDesktopDraftTake({ ...target, ...address }, messageId, {
+        clientActionId,
+        fromChat: true,
+      });
+    };
+    const occupySlot = async (): Promise<void> => {
+      composer.useComposerDraftStore
+        .getState()
+        .replaceDraft(address, editedContent, null);
+      composer.recordComposerAuthoredEdit(address);
+      await main.flush();
+    };
+    if (order === "before refusal") await occupySlot();
 
-  const { startHeldChatDraftTakes } =
-    await import("@/lib/epics/held-chat-draft-takes");
-  const stop = startHeldChatDraftTakes({ clientFor: () => null });
-  cleanup.push(stop);
-  port.settleDesktopChatDraftSend({ ...target, ...address }, messageId, false);
+    const window = ledger.openWindow("recovery");
+    port.installDesktopLandingSends(window.landingSends);
+    const landing = await import("@/stores/home/landing-draft-store");
+    const { createDesktopPerWindowProjectionBridge } =
+      await import("@/lib/windows/per-window-projection-debounce");
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: window.updateWindowState,
+    });
+    landing.setLandingDraftDesktopProjectionBridge(projection);
+    landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+    window.onSnapshot(landing.applyLandingDraftDesktopProjection);
+    cleanup.push(() => projection.dispose());
 
-  const { chatRecoveryDraftId } =
-    await import("@traycer-clients/shared/landing-send-operations");
-  const recoveryId = chatRecoveryDraftId(frame.clientActionId);
-  await vi.waitFor(async () => {
-    await ledger.disk.flush();
-    await main.flush();
-    expect(window.firstSnapshot().landingDrafts).toMatchObject([
-      { id: recoveryId, closed: true },
+    const { startHeldChatDraftTakes } =
+      await import("@/lib/epics/held-chat-draft-takes");
+    const stop = startHeldChatDraftTakes({ clientFor: () => null });
+    cleanup.push(stop);
+    if (order === "while the return write is held") {
+      const write = vi.spyOn(ledger.fs, "writeFile").mockImplementation(() => {
+        throw new Error("temporary Send ledger write fault");
+      });
+      try {
+        refuse();
+        await occupySlot();
+        expect(port.readDesktopChatDraftTakes(target.accountId)).toMatchObject([
+          { actionId: clientActionId, returned: false },
+        ]);
+      } finally {
+        write.mockRestore();
+      }
+      ledger.clock.advance(1_000);
+    } else {
+      refuse();
+    }
+
+    const { chatRecoveryDraftId } =
+      await import("@traycer-clients/shared/landing-send-operations");
+    const recoveryId = chatRecoveryDraftId(clientActionId);
+    await vi.waitFor(async () => {
+      await ledger.disk.flush();
+      await main.flush();
+      expect(window.firstSnapshot().landingDrafts).toMatchObject([
+        { id: recoveryId, closed: true },
+      ]);
+      expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+    });
+    expect(ledger.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
     ]);
-    expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
-  });
-  expect(ledger.view().deliveries).toMatchObject([
-    { draftId: original.draftId, deleteTarget: target },
-  ]);
-  expect(composer.readComposerDraftSnapshot(address).content).toEqual(
-    editedContent,
-  );
-  stop();
-  session.handle.dispose();
-  await ledger.close();
-  await main.quit();
+    expect(composer.readComposerDraftSnapshot(address).content).toEqual(
+      editedContent,
+    );
+    stop();
+    session.handle.dispose();
+    await ledger.close();
+    await main.quit();
 
-  const restarted = await DesktopStateTestMain.createIn(
-    main.directory,
-    new DesktopStateTestAuthSession(),
-    nodeDesktopStateFs,
-  );
-  harness.preferences = restarted;
-  const reopened = await LandingSendsTestMain.attach(
-    restarted.service,
-    restarted.directory,
-    new ManualSendsClock(),
-  );
-  harness.retirements = reopened;
-  const saved = reopened.openWindow("recovery").firstSnapshot().landingDrafts;
-  expect(saved).toMatchObject([{ id: recoveryId, closed: true }]);
-  expect(JSON.stringify(saved)).toContain("fix the login bug");
-});
+    const restarted = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      nodeDesktopStateFs,
+    );
+    harness.preferences = restarted;
+    const reopened = await LandingSendsTestMain.attach(
+      restarted.service,
+      restarted.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = reopened;
+    const saved = reopened.openWindow("recovery").firstSnapshot().landingDrafts;
+    expect(saved).toMatchObject([{ id: recoveryId, closed: true }]);
+    expect(JSON.stringify(saved)).toContain("fix the login bug");
+  },
+);
 
 it("restores a refused chat draft while the already loaded ledger is unreadable", async () => {
   const { main, ledger, renderer } = await start();

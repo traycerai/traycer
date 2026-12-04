@@ -1702,12 +1702,14 @@ export class LandingSendStore {
     | "chat-slot"
     | "chat-displaced" {
     const handBack = boundChatHandBack(send, take);
-    if (sameDraftTakeAddress(take.address, handBack.address))
-      return this.chatDraftReturnDestination(
+    if (sameDraftTakeAddress(take.address, handBack.address)) {
+      const returned = this.chatDraftReturnDestination(
         take,
         false,
         this.isCurrentDraftAccount(send.accountId),
       );
+      return returned === "displaced" ? "chat-displaced" : returned;
+    }
     return this.options.ledger.canRestoreChatDraftTake?.(handBack, true) ===
       true
       ? "chat-slot"
@@ -1723,6 +1725,14 @@ export class LandingSendStore {
     const held = [...this.heldChatSends].find(([, { send: row }]) =>
       sameChatSendAction(row, send),
     );
+    if (
+      held === undefined &&
+      this.retirementReady() &&
+      state.chatSends.some(
+        (row) => sameChatSendAction(row, send) && row.returned === returned,
+      )
+    )
+      return true;
     const chatSends = state.chatSends.map((row) =>
       sameChatSendAction(row, send) ? next : row,
     );
@@ -1805,8 +1815,10 @@ export class LandingSendStore {
     const state = this.readyState();
     let chatSends = state.chatSends;
     for (const row of this.heldChatSends.values()) {
-      const { send, outcome } = row;
-      if (this.isRetiredAccount(send.accountId)) continue;
+      const { send: held, outcome } = row;
+      if (this.isRetiredAccount(held.accountId)) continue;
+      const send =
+        outcome === "pending" ? this.revalidateHeldChatReturn(held) : held;
       const matches = (other: TrackedChatSend): boolean =>
         sameChatSendAction(other, send) ||
         (send.sandboxReservation !== undefined &&
@@ -1837,7 +1849,7 @@ export class LandingSendStore {
     )
       return false;
 
-    let changed = false;
+    let changed = chatSends !== state.chatSends;
     for (const [name, row] of this.heldChatSends) {
       const { send, outcome } = row;
       if (this.isRetiredAccount(send.accountId)) continue;
@@ -1860,6 +1872,25 @@ export class LandingSendStore {
       this.heldChatSends.delete(name);
     }
     return changed;
+  }
+
+  private revalidateHeldChatReturn(send: TrackedChatSend): TrackedChatSend {
+    const newAddress = send.returned === "chat-slot";
+    if (!newAddress && send.returned !== "slot") return send;
+    const take = send.drafts.find((draft) => draft.take !== undefined)?.take;
+    if (take === undefined || this.chatDraftTakeWasCleared(take)) return send;
+    const destination = newAddress ? boundChatHandBack(send, take) : take;
+    if (this.options.ledger.canRestoreChatDraftTake?.(destination, newAddress))
+      return send;
+    // A newer edit in the slot is safe to keep, but it does not hold the
+    // refused prompt. Save that prompt separately before retiring the take.
+    const boundSandbox =
+      send.sandboxReservation !== undefined &&
+      send.sandboxReservation !== send.messageId;
+    return {
+      ...send,
+      returned: newAddress || boundSandbox ? "chat-displaced" : "displaced",
+    };
   }
 
   private holdChatDelivery(

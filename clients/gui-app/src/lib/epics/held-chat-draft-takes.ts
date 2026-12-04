@@ -105,10 +105,8 @@ export function startHeldChatDraftTakes(
         else
           await locks.request(
             `traycer:chat-draft-take:${key}`,
-            {
-              ifAvailable: true,
-            },
-            (lock) => (lock === null ? undefined : task()),
+            { signal: driver.signal },
+            task,
           );
       };
       const work = run();
