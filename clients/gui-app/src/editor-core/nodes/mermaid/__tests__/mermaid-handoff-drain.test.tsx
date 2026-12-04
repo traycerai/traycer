@@ -1,4 +1,10 @@
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Editor } from "@tiptap/core";
 import { EditorContent, EditorContext } from "@tiptap/react";
@@ -15,6 +21,10 @@ import {
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { prepareCollaborationState } from "@/editor-core/prepare-collaboration-state";
 import { transferArtifactEditorPresence } from "@/editor-core/extensions/build-artifact-extensions";
+import {
+  useCollabTileEditor,
+  type EditorHandoff,
+} from "@/components/epic-canvas/renderers/use-collab-tile-editor";
 
 vi.mock("../mermaid-service", () => ({
   deriveMermaidAriaLabel: () => "Diagram",
@@ -28,6 +38,114 @@ vi.mock("../mermaid-service", () => ({
 afterEach(cleanup);
 
 describe("Mermaid handoff drain", () => {
+  it("routes immediate and later source changes through the real handoff into the successor", async () => {
+    const user = { name: "Synthetic", color: "#112233" };
+    const makeBody = (code: string) => {
+      const doc = new Y.Doc();
+      const fragment = doc.getXmlFragment("default");
+      const awareness = new Awareness(doc);
+      const seed = new Editor({
+        extensions: buildArtifactExtensions({
+          doc,
+          fragment,
+          awareness,
+          user,
+          onCommentShortcut: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+        }),
+      });
+      seed.commands.insertContent({ type: "mermaidBlock", attrs: { code } });
+      seed.destroy();
+      return { doc, fragment, awareness };
+    };
+    const first = makeBody("");
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor handoff");
+    const rendered = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorContext.Provider value={{ editor }}>
+          <EditorContent editor={editor} />
+        </EditorContext.Provider>
+      </QueryClientProvider>,
+    );
+    const source: { current: EditorView | null } = { current: null };
+    await waitFor(() => {
+      const content =
+        rendered.container.querySelector<HTMLElement>(".cm-content");
+      source.current =
+        content === null ? null : EditorView.findFromDOM(content);
+      expect(source.current).not.toBeNull();
+    });
+    if (source.current === null) throw new Error("Expected source editor");
+    const sourceView: EditorView = source.current;
+    act(() => {
+      sourceView.focus();
+      sourceView.contentDOM.dispatchEvent(
+        new CompositionEvent("compositionstart", { bubbles: true }),
+      );
+    });
+    expect(sourceView.compositionStarted).toBe(true);
+    expect(handoff.current.drain()).toBe(false);
+    act(() => {
+      sourceView.contentDOM.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true, data: "" }),
+      );
+    });
+    expect(sourceView.compositionStarted).toBe(false);
+    expect(handoff.current.drain()).toBe(true);
+    act(() => {
+      sourceView.dispatch({ changes: { from: 0, insert: "graph TD" } });
+      expect(drainEditorInput(editor)).toBe(true);
+    });
+    const next = makeBody("graph TD");
+    const outgoingBefore = Y.encodeStateAsUpdate(first.doc);
+    const prepared = handoff.current.prepareInstall(next);
+    if (prepared === null) throw new Error("Expected prepared handoff");
+    act(() => {
+      prepared.install();
+      sourceView.dispatch({
+        changes: { from: sourceView.state.doc.length, insert: "!" },
+      });
+      expect(drainEditorInput(editor)).toBe(true);
+    });
+    expect(editor.state.doc.firstChild?.attrs.code).toBe("graph TD!");
+    expect(Y.encodeStateAsUpdate(first.doc)).toEqual(outgoingBefore);
+    act(() => {
+      sourceView.dispatch({
+        changes: { from: sourceView.state.doc.length, insert: "?" },
+      });
+      expect(drainEditorInput(editor)).toBe(true);
+    });
+    expect(editor.state.doc.firstChild?.attrs.code).toBe("graph TD!?");
+    expect(Y.encodeStateAsUpdate(first.doc)).toEqual(outgoingBefore);
+    hook.unmount();
+    first.awareness.destroy();
+    next.awareness.destroy();
+    first.doc.destroy();
+    next.doc.destroy();
+  });
+
   it("commits a pending CodeMirror draft into the real collaborative document", async () => {
     const doc = new Y.Doc();
     const fragment = doc.getXmlFragment("default");
@@ -171,10 +289,15 @@ describe("Mermaid handoff drain", () => {
     });
     expect(source.state.doc.toString()).toBe("graph TD\n  X --> Y");
     expect(successorUpdates).toBe(0);
+    const outgoingBeforeLateChange = Y.encodeStateAsUpdate(doc);
     act(() => {
       source.dispatch({ changes: { from: 11, insert: "!" } });
       expect(drainEditorInput(editor)).toBe(true);
     });
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(outgoingBeforeLateChange);
+    expect(editor.state.doc.firstChild?.attrs.code).toBe(
+      "graph TD\n  !X --> Y",
+    );
     expect(JSON.stringify(nextFragment.toJSON())).toContain("!X --> Y");
     act(() => {
       vi.advanceTimersByTime(1000);
@@ -211,6 +334,7 @@ describe("Mermaid handoff drain", () => {
       equalPrepared.state.doc,
     );
     if (equalChildren === null) throw new Error("Expected equal child handoff");
+    const previousBeforeImmediateChange = Y.encodeStateAsUpdate(nextDoc);
     act(() => {
       editor.view.updateState(equalPrepared.state);
       for (const install of equalChildren) install();
@@ -222,14 +346,25 @@ describe("Mermaid handoff drain", () => {
           bubbles: true,
         }),
       );
+      expect(source.state.doc.toString()).toBe("graph TD\n  !X --> Y");
+      source.dispatch({
+        changes: { from: source.state.doc.length, insert: "?" },
+      });
+      expect(drainEditorInput(editor)).toBe(true);
     });
-    expect(source.state.doc.toString()).toBe("graph TD\n  !X --> Y");
-    expect(JSON.stringify(equalFragment.toJSON())).toContain("!X --> Y");
+    expect(source.state.doc.toString()).toBe("graph TD\n  !X --> Y?");
+    expect(editor.state.doc.firstChild?.attrs.code).toBe(
+      "graph TD\n  !X --> Y?",
+    );
+    expect(Y.encodeStateAsUpdate(nextDoc)).toEqual(
+      previousBeforeImmediateChange,
+    );
+    expect(JSON.stringify(equalFragment.toJSON())).toContain("!X --> Y?");
     act(() => setArtifactEditorEditable(editor, false));
     expect(rendered.container.querySelector(".cm-content")).toBeNull();
-    const saved = Y.encodeStateAsUpdate(nextDoc);
+    const saved = Y.encodeStateAsUpdate(equalDoc);
     act(() => source.dispatch({ changes: { from: 0, insert: "stale" } }));
-    expect(Y.encodeStateAsUpdate(nextDoc)).toEqual(saved);
+    expect(Y.encodeStateAsUpdate(equalDoc)).toEqual(saved);
     vi.useRealTimers();
     editor.destroy();
     awareness.destroy();

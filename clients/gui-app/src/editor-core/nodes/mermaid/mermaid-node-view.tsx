@@ -154,6 +154,10 @@ export function MermaidNodeView(props: NodeViewProps) {
   );
   const draftEdited = useRef(false);
   const pendingDraftRef = useRef(pendingDraft);
+  const onSourceUpdate = useCallback(
+    () => notifyEditorChildChange(editor),
+    [editor],
+  );
   const handleDraftChange = useCallback(
     (code: string) => {
       if (!editor.isEditable) return;
@@ -162,7 +166,6 @@ export function MermaidNodeView(props: NodeViewProps) {
       pendingDraftRef.current = true;
       setPendingDraft(true);
       setDraft(code);
-      notifyEditorChildChange(editor);
     },
     [editor],
   );
@@ -201,7 +204,10 @@ export function MermaidNodeView(props: NodeViewProps) {
   useLayoutEffect(
     () =>
       registerEditorInputDrain(editor, () => {
-        if (!editing || !pendingDraftRef.current) return true;
+        if (!editing) return true;
+        const source = sourceRef.current;
+        if (source?.composing || source?.compositionStarted) return false;
+        if (!pendingDraftRef.current) return true;
         const pos = getPos();
         if (typeof pos !== "number") return false;
         const current = editor.state.doc.nodeAt(pos);
@@ -478,6 +484,7 @@ export function MermaidNodeView(props: NodeViewProps) {
             >
               <MermaidCodeEditor
                 onSourceView={setSourceView}
+                onSourceUpdate={onSourceUpdate}
                 value={activeCode}
                 onChange={handleDraftChange}
                 onCommit={handleToggleEdit}

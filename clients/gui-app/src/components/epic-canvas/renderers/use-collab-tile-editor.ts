@@ -404,7 +404,12 @@ export function useCollabTileEditor(
         complete();
       });
     };
-    const start = () => {
+    const start = (event: CompositionEvent) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest(".cm-editor") !== null
+      )
+        return;
       composing.current = true;
       ended = false;
       finalInput = false;
@@ -417,8 +422,13 @@ export function useCollabTileEditor(
       observer.takeRecords();
     };
     const end = (event: CompositionEvent) => {
-      ended = true;
       wake();
+      if (
+        event.target instanceof Element &&
+        event.target.closest(".cm-editor") !== null
+      )
+        return;
+      ended = true;
       settle();
       if (event.data === "")
         queueMicrotask(() => {

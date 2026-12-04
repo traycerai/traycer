@@ -40,6 +40,7 @@ export interface MermaidCodeEditorProps {
     view: EditorView | null,
     resetHistory: (() => void) | null,
   ) => void;
+  readonly onSourceUpdate: () => void;
 }
 
 /**
@@ -147,6 +148,7 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
       <CodeMirror
         ref={ref}
         onCreateEditor={onCreateEditor}
+        onUpdate={props.onSourceUpdate}
         value={value}
         height="100%"
         theme={cmTheme}
