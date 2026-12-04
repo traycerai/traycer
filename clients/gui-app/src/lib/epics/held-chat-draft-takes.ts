@@ -9,7 +9,7 @@ import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-targe
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { buildUnrecordedPromptHandoff } from "@/lib/drafts/unrecorded-prompt-handoff";
 import {
-  readInitialChatAtDeadline,
+  readNamedChatExistence,
   waitForLandingSendDeadline,
   waitForLandingSendRetry,
   type HeldLandingSendsDeps,
@@ -97,14 +97,19 @@ export function startHeldChatDraftTakes(
           );
         }
         if (!current()) return;
+        let returnOpening = false;
         const task = async (): Promise<boolean> => {
           if (!current()) return false;
           if (take.returned) {
             await saveDisplacedTake(take, current);
             return false;
           }
-          const client = deps.clientFor(take.scope.hostId);
-          return client === null ? false : askHost(take, client, deps, current);
+          if (!returnOpening) {
+            const client = deps.clientFor(take.scope.hostId);
+            if (client === null) return false;
+            returnOpening = await askHost(take, client, current);
+          }
+          return returnOpening && current() && returnAbsentOpening(take);
         };
         const browser: { readonly locks?: LockManager } = navigator;
         const locks = browser.locks;
@@ -257,29 +262,28 @@ function returnAbsentOpening(take: ChatDraftTakeProjection): boolean {
 async function askHost(
   take: ChatDraftTakeProjection,
   client: HeldLandingSendClient,
-  deps: HeldChatDraftTakesDeps,
   current: () => boolean,
 ): Promise<boolean> {
-  const { epicId, chatId } = take.scope;
-  if (take.initialCreate && !take.queueEdit) {
-    const existence = await readInitialChatAtDeadline(take.scope, deps);
+  const { epicId, chatId, accountId, hostId } = take.scope;
+  const waitingForOpening = take.initialCreate && !take.queueEdit;
+  if (waitingForOpening) {
+    const existence = await readNamedChatExistence(client, take.scope);
     if (!current()) return false;
-    if (existence === "unknown") return true;
-    if (existence === "absent") return returnAbsentOpening(take);
+    if (existence !== "exists") return true;
   }
-  // The replica can confirm exact recorded messages. A missing record may
-  // mean the origin still owes publication or an edit is still queued.
-  const { outcome } = await client.request("epic.chatReplicaRead", {
-    epicId,
-    chatId,
-  });
+  const read = await client
+    .request("epic.chatReplicaRead", { epicId, chatId })
+    .catch(() => null);
+  if (!current()) return false;
+  if (read === null) return waitingForOpening;
+  const { outcome } = read;
+  if (outcome.status === "absent") return waitingForOpening;
   if (
-    !current() ||
-    outcome.status !== "ok" ||
-    outcome.chat.chatId !== take.scope.chatId ||
-    outcome.chat.userId !== take.scope.accountId
+    outcome.chat.chatId !== chatId ||
+    outcome.chat.userId !== accountId ||
+    (waitingForOpening && outcome.chat.hostId !== hostId)
   )
-    return false;
+    return waitingForOpening;
   if (take.queueEdit) {
     noteRecordedQueueEdit(take, outcome.messages);
     return false;
@@ -288,9 +292,11 @@ async function askHost(
     outcome.messages.some(
       (entry) => entry.role === "user" && entry.messageId === take.messageId,
     )
-  )
+  ) {
     observeDesktopChatDraftSends(take.scope, [take.messageId]);
-  return false;
+    return false;
+  }
+  return waitingForOpening;
 }
 
 function noteRecordedQueueEdit(

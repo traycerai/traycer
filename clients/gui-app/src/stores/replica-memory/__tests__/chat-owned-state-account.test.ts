@@ -50,8 +50,6 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "temporary copy of the charged delivery notice ledger",
   settledActionIds: "temporary snapshot reconciliation result",
   expired: "temporary IDs of chat draft restorations removed by reconciliation",
-  resumedQueueEditRows:
-    "one transcript row hold per recovered edit waiting for exact evidence",
   hiddenQueueItemIds: "temporary queue projection",
   retargeted: "temporary failed-worktree display projection",
   byAction: "temporary draft handoff dedupe map",

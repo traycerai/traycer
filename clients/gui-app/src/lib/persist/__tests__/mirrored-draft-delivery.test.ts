@@ -1,3 +1,5 @@
+import type { ListChatRecordsResponseV17 } from "@traycer/protocol/host/epic/chat-records";
+import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -1010,7 +1012,9 @@ it.each([
   ["modal", "signed-in", "on time"],
   ["side chat", "signed-in", "on time"],
   ["modal", "unverified", "on time"],
-  ["modal", "signed-in", "after one timeout"],
+  ["modal", "signed-in", "after a slow reply"],
+  ["side chat", "signed-in", "after a transport timeout"],
+  ["modal", "signed-in", "when a listed chat has no first message"],
   ["modal", "signed-in", "after an unavailable return"],
 ] as const)(
   "returns a resumed %s opening at its saved deadline while %s (%s)",
@@ -1148,16 +1152,64 @@ it.each([
       chats: [],
       publicationRedirectRevision: null,
     };
-    const late = Promise.withResolvers<typeof emptyList>();
+    const late = Promise.withResolvers<ListChatRecordsResponseV17>();
+    const listed = timing === "when a listed chat has no first message";
     const list = vi.fn(
-      (): typeof emptyList | Promise<typeof emptyList> => emptyList,
+      (): ListChatRecordsResponseV17 | Promise<ListChatRecordsResponseV17> => {
+        if (
+          timing === "after a slow reply" ||
+          timing === "after a transport timeout"
+        )
+          return late.promise;
+        if (!listed) return emptyList;
+        return {
+          ...emptyList,
+          chats: [
+            {
+              chatId: destination.chatId,
+              ownerUserId: target.accountId,
+              originHostId: target.hostId,
+              title: "",
+              isTitleEditedByUser: false,
+              parentChatId: null,
+              createdAt: sentAt,
+              updatedAt: sentAt,
+              archived: false,
+              archivedAt: null,
+              runSettingsSummary: null,
+              revision: 1,
+              visibility: "private",
+              origin: "own",
+              docResident: true,
+              evicted: false,
+              pendingMove: false,
+            },
+          ],
+        };
+      },
     );
-    if (timing === "after one timeout")
-      list.mockImplementationOnce(() => late.promise);
+    const readReplica = vi.fn(() => ({
+      outcome: {
+        status: "ok" as const,
+        chat: {
+          chatId: destination.chatId,
+          userId: target.accountId,
+          hostId: target.hostId,
+          title: "",
+          createdAt: sentAt,
+          updatedAt: sentAt,
+        },
+        messages: [],
+        events: [],
+      },
+    }));
     const messenger = new MockHostMessenger({
       registry: hostRpcRegistry,
       requestId: () => crypto.randomUUID(),
-      handlers: { "epic.listChatRecords": list },
+      handlers: {
+        "epic.listChatRecords": list,
+        "epic.chatReplicaRead": readReplica,
+      },
     });
     const host = new HostClient({
       registry: hostRpcRegistry,
@@ -1204,14 +1256,19 @@ it.each([
     ).toMatchObject([{ actionId, returned: false, resumed: true }]);
     await vi.advanceTimersByTimeAsync(1);
     expect(list).toHaveBeenCalledTimes(1);
-    if (timing === "after one timeout") {
-      await vi.advanceTimersByTimeAsync(1_001);
-      late.resolve(emptyList);
+    if (
+      timing === "after a slow reply" ||
+      timing === "after a transport timeout"
+    ) {
+      const delay =
+        timing === "after a slow reply" ? 1_200 : UNARY_RESPONSE_TIMEOUT_MS;
+      await vi.advanceTimersByTimeAsync(delay - 1);
       expect(
         reader.port.readDesktopChatDraftTakes(target.accountId),
       ).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(list).toHaveBeenCalledTimes(2);
+      if (timing === "after a slow reply") late.resolve(emptyList);
+      else late.reject(new Error("the response frame timed out"));
+      await vi.advanceTimersByTimeAsync(1);
     } else if (timing === "after an unavailable return") {
       expect(
         afterHandoff.selectInitialChatHandoff(
@@ -1223,8 +1280,9 @@ it.each([
         reader.port.readDesktopChatDraftTakes(target.accountId),
       ).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledTimes(1);
     }
+    expect(readReplica).toHaveBeenCalledTimes(listed ? 1 : 0);
     await restarted.flush();
     reopened.clock.advance(1_000);
     const restored =
@@ -1551,6 +1609,27 @@ it.each([
       expect(
         reader.port.readDesktopChatDraftTakes(target.accountId),
       ).toHaveLength(1);
+      if (outcome === "previous prompt in a windowed transcript") {
+        const queue = queueWithPrompt(MESSAGE_CONTENT);
+        const prompt = queue.items[0];
+        if (prompt.kind !== "prompt")
+          throw new Error("expected the queued prompt");
+        callbacks.onQueueChanged({
+          ...base,
+          kind: "queueChanged",
+          queue: {
+            ...queue,
+            items: [
+              prompt,
+              {
+                ...prompt,
+                queueItemId: "other-queued-item",
+                messageId: "other-queued-message",
+              },
+            ],
+          },
+        });
+      }
       callbacks.onSkeletonChunk({
         ...base,
         kind: "skeletonChunk",

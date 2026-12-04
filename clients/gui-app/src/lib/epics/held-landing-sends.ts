@@ -786,16 +786,6 @@ export function waitForLandingSendDeadline(
   );
 }
 
-/** At the deadline, a complete view from the sending host can prove absence. */
-export async function readInitialChatAtDeadline(
-  target: DeadlineTarget & { readonly chatId: string },
-  deps: HeldLandingSendsDeps,
-): Promise<"exists" | "absent" | "unknown"> {
-  const decision = await decideAtDeadline(target, deps, lateReadinessUntil(0));
-  if (decision === "landed") return "exists";
-  return decision === "deadline-absent" ? "absent" : "unknown";
-}
-
 function deadlineReadinessUntil(deadline: number, startedAt: number): number {
   return deadline <= startedAt
     ? startedAt + OVERDUE_STARTUP_READINESS_MS
@@ -816,7 +806,7 @@ type DeadlineTarget = Pick<
 };
 
 /** An imported handoff can be a new chat inside an already existing epic. */
-async function probeImportedChat(
+export async function readNamedChatExistence(
   client: HeldLandingSendClient,
   target: DeadlineTarget,
 ): Promise<"exists" | "absent" | "unknown"> {
@@ -855,7 +845,7 @@ async function decideAtDeadline(
     const reading = await Promise.race([
       stamp.chatId === undefined
         ? probeEpicExistence(client, stamp.epicId)
-        : probeImportedChat(client, stamp),
+        : readNamedChatExistence(client, stamp),
       waitFor(DEADLINE_LOOKUP_MS, timer.signal).then(() => "unknown" as const),
     ]);
     if (sendingAccount(stamp) !== "signed-in") return "deadline-given-up";
