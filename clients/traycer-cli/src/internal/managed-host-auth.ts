@@ -126,6 +126,24 @@ async function readStoredHostAuth(
   return expired ?? (wrongHost ? "wrong-host" : null);
 }
 
+/**
+ * The host's own unexpired token, from this CLI's host data directory, for
+ * authn's staging release grant. `null` when there is none to send.
+ */
+export async function readManagedHostToken(): Promise<string | null> {
+  try {
+    const stored = await readStoredHostAuth(null, "online");
+    return stored !== null &&
+      stored !== "wrong-host" &&
+      stored.expiresAtMs > Date.now()
+      ? stored.token
+      : null;
+  } catch {
+    // An invalid run slot has no host data directory to read.
+    return null;
+  }
+}
+
 function managedAuthUrl(endpoint: HostTransportEndpoint): URL | null {
   const { websocketUrl } = endpoint;
   if (websocketUrl === null || !isValidLocalHostWebsocketUrl(websocketUrl))

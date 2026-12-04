@@ -1,4 +1,5 @@
 import {
+  AuthenticationRequiredError,
   cancelResponseBody,
   fetchWithGitHubReleaseAuth,
   type GitHubReleaseAuthPolicy,
@@ -25,14 +26,27 @@ const signedGrant = z.object({
     ),
 });
 
-type Grant = z.infer<typeof signedGrant>;
-let cached: Grant | null = null;
+export type StagingCdnGrant = z.infer<typeof signedGrant>;
+/** Reads one fresh grant. The caching and the 403 retry around it are shared. */
+export type StagingCdnGrantSource = (
+  signal: AbortSignal | null,
+) => Promise<StagingCdnGrant>;
 
-async function readGrant(
+let cached: StagingCdnGrant | null = null;
+
+/** A person's machine reads the hourly grant from the private GitHub release. */
+export function gitHubStagingCdnGrants(
+  resolver: GitHubReleaseCredentialResolver,
+  policy: GitHubReleaseAuthPolicy,
+): StagingCdnGrantSource {
+  return (signal) => readGitHubGrant(resolver, policy, signal);
+}
+
+async function readGitHubGrant(
   resolver: GitHubReleaseCredentialResolver,
   policy: GitHubReleaseAuthPolicy,
   signal: AbortSignal | null,
-): Promise<Grant> {
+): Promise<StagingCdnGrant> {
   const { owner, repo } = policy.repository;
   const releases = `https://api.github.com/repos/${owner}/${repo}/releases`;
   // This release changes hourly. Discover its current asset ID on every refresh.
@@ -74,6 +88,64 @@ async function readGrant(
       `Staging CDN grant download returned HTTP ${response.status}`,
     );
   }
+  const grant = await parseGrant(response, signal);
+  if (grant === null || latest.name !== `grant-${grant.expires}.json`) {
+    throw new Error("Invalid or expired staging CDN grant");
+  }
+  return grant;
+}
+
+const MANAGED_GRANT_REFUSED =
+  "This managed host could not get a staging release grant.";
+
+/**
+ * A managed host has no GitHub credential. Authn, which knows the host, signs
+ * it a grant against the host's own token. The token goes to `authnBaseUrl`
+ * and nowhere else. Every way of not getting a grant, other than the caller's
+ * own abort, is an `AuthenticationRequiredError`.
+ */
+export function managedHostStagingCdnGrants(
+  authnBaseUrl: string,
+  readHostToken: () => Promise<string | null>,
+): StagingCdnGrantSource {
+  return async (signal) => {
+    const token = await readHostToken();
+    if (token === null)
+      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
+    const route = new URL(
+      "api/v3/hosts/release-grant",
+      authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
+    );
+    let response: Response;
+    try {
+      response = await fetch(route.href, {
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        redirect: "error",
+        signal,
+      });
+    } catch {
+      signal?.throwIfAborted();
+      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
+    }
+    if (!response.ok) {
+      await cancelResponseBody(response);
+      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
+    }
+    const grant = await parseGrant(response, signal);
+    if (grant === null)
+      throw new AuthenticationRequiredError(MANAGED_GRANT_REFUSED);
+    return grant;
+  };
+}
+
+/** `null` for a body that is not a current, self-consistent grant. */
+async function parseGrant(
+  response: Response,
+  signal: AbortSignal | null,
+): Promise<StagingCdnGrant | null> {
   // JSON.parse errors can quote their input. Keep the bearer cookie out of diagnostics.
   const grant = signedGrant.safeParse(
     await response.json().catch(() => {
@@ -83,11 +155,10 @@ async function readGrant(
   );
   if (
     !grant.success ||
-    latest.name !== `grant-${grant.data.expires}.json` ||
     !grant.data.cookie.includes(`:Expires=${grant.data.expires}:`) ||
     grant.data.expires * 1000 <= Date.now()
   ) {
-    throw new Error("Invalid or expired staging CDN grant");
+    return null;
   }
   return grant.data;
 }
@@ -101,13 +172,12 @@ export function discardStagingCdnGrant(): void {
 }
 
 export async function stagingCdnCookie(
-  resolver: GitHubReleaseCredentialResolver,
-  policy: GitHubReleaseAuthPolicy,
+  grants: StagingCdnGrantSource,
   signal: AbortSignal | null,
 ): Promise<string> {
   const current = currentStagingCdnCookie();
   if (current !== null) return current;
-  const grant = await readGrant(resolver, policy, signal);
+  const grant = await grants(signal);
   cached = grant;
   return grant.cookie;
 }
@@ -115,8 +185,7 @@ export async function stagingCdnCookie(
 export async function fetchStagingCdn(
   url: URL,
   init: RequestInit,
-  resolver: GitHubReleaseCredentialResolver,
-  policy: GitHubReleaseAuthPolicy,
+  grants: StagingCdnGrantSource,
 ): Promise<Response> {
   if (url.origin !== STAGING_CDN_ORIGIN)
     throw new Error("Unexpected staging CDN origin");
@@ -132,7 +201,7 @@ export async function fetchStagingCdn(
   if (response.status !== 403) return response;
   await cancelResponseBody(response);
   cached = null;
-  const grant = await readGrant(resolver, policy, init.signal ?? null);
+  const grant = await grants(init.signal ?? null);
   cached = grant;
   headers.set("cookie", grant.cookie);
   const retry = await fetch(url.href, request);
