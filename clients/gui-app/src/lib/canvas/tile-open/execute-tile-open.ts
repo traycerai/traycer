@@ -23,7 +23,9 @@ import {
   trackOpenedCanvasTile,
   useEpicCanvasStore,
   type EpicCanvasStore,
+  type PlacedFocusTarget,
 } from "@/stores/epics/canvas/store";
+import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import {
   isBrowserSessionTileRef,
   type EpicCanvasTileRef,
@@ -108,16 +110,24 @@ function showInMobileSecondary(
     ExecuteTileOpenArgs,
     "node" | "source" | "store" | "adoptHtmlVersion"
   >,
+  report: PlacementReport | null,
 ): void {
   const { node, source, store } = args;
   const { existingInstanceId, tabId } = plan;
   if (existingInstanceId === null) {
-    store.prepareOpenTileInBackgroundTabFocusTargetFromSource(
-      tabId,
-      node,
-      source,
-    );
+    if (report === null) {
+      store.prepareOpenTileInBackgroundTabFocusTargetFromSource(
+        tabId,
+        node,
+        source,
+      );
+    } else {
+      report(
+        store.placeTileInBackgroundTabFromSource(tabId, node, source).placement,
+      );
+    }
   } else {
+    report?.({ kind: "focused-existing", instanceId: existingInstanceId });
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
     if (
       store.mobileSecondaryTileByTabId[tabId]?.instanceId === existingInstanceId
@@ -131,8 +141,30 @@ function showInMobileSecondary(
   });
 }
 
+/** Receives the placement a canvas reducer reported for one open. */
+type PlacementReport = (placement: TilePlacement) => void;
+
 export function executeTileOpen(
   args: ExecuteTileOpenArgs,
+): NestedFocusTarget | null {
+  return runTileOpen(args, null);
+}
+
+/**
+ * {@link executeTileOpen}, also handing `report` the placement each canvas
+ * reducer it ran decided; the last one is the open's. A plan that runs no
+ * reducer (`noop`, `pip`) reports nothing.
+ */
+export function executeTileOpenReportingPlacement(
+  args: ExecuteTileOpenArgs,
+  report: PlacementReport,
+): NestedFocusTarget | null {
+  return runTileOpen(args, report);
+}
+
+function runTileOpen(
+  args: ExecuteTileOpenArgs,
+  report: PlacementReport | null,
 ): NestedFocusTarget | null {
   const { epicId, navigateNested, node, plan, source, store } = args;
 
@@ -166,7 +198,7 @@ export function executeTileOpen(
   const tabId = plan.tabId;
 
   if (plan.kind === "show-in-mobile-secondary") {
-    showInMobileSecondary(plan, args);
+    showInMobileSecondary(plan, args, report);
     return null;
   }
 
@@ -177,8 +209,21 @@ export function executeTileOpen(
       ? prepare()
       : navigateNested(epicId, tabId, prepare, args.provenance);
 
+  // A store opener: its `prepare*` form, or with `report` its `place*` twin,
+  // which runs the same reducer and also returns the placement.
+  const open = (
+    prepare: () => NestedFocusTarget | null,
+    place: () => PlacedFocusTarget,
+  ): NestedFocusTarget | null => {
+    if (report === null) return prepare();
+    const placed = place();
+    report(placed.placement);
+    return placed.target;
+  };
+
   if (plan.kind === "focus-existing") {
     adoptIntentHtmlVersion(args, tabId, plan.instanceId);
+    report?.({ kind: "focused-existing", instanceId: plan.instanceId });
     // No `<kind>Opened` here: nothing entered the canvas, and counting a
     // focus as an open inflates every open metric.
     const target = commit(() =>
@@ -197,11 +242,16 @@ export function executeTileOpen(
   if (plan.kind === "split") {
     const target = trackIfCanvasChanged(tabId, node, source, () =>
       commit(() =>
-        store.prepareSplitPaneWithNodeFocusTarget(
-          tabId,
-          plan.paneId,
-          plan.edge,
-          node,
+        open(
+          () =>
+            store.prepareSplitPaneWithNodeFocusTarget(
+              tabId,
+              plan.paneId,
+              plan.edge,
+              node,
+            ),
+          () =>
+            store.placeSplitPaneWithNode(tabId, plan.paneId, plan.edge, node),
         ),
       ),
     );
@@ -209,12 +259,18 @@ export function executeTileOpen(
       // The split was refused (`MAX_TREE_DEPTH`, or a pane that has since
       // gone). Land the tile as a tab in the pane we would have split rather
       // than dropping the open on the floor.
+      const fallback = { mode: plan.mode, index: null, source };
       return commit(() =>
-        store.prepareOpenTileInPaneFocusTargetFromSource(
-          tabId,
-          plan.paneId,
-          node,
-          { mode: plan.mode, index: null, source },
+        open(
+          () =>
+            store.prepareOpenTileInPaneFocusTargetFromSource(
+              tabId,
+              plan.paneId,
+              node,
+              fallback,
+            ),
+          () =>
+            store.placeTileInPaneFromSource(tabId, plan.paneId, node, fallback),
         ),
       );
     }
@@ -234,32 +290,46 @@ export function executeTileOpen(
     // Nothing to open INTO: the whole-canvas openers seed a root pane.
     return commit(() => {
       if (plan.mode === "background") {
-        return store.prepareOpenTileInBackgroundTabFocusTargetFromSource(
-          tabId,
-          node,
-          source,
+        return open(
+          () =>
+            store.prepareOpenTileInBackgroundTabFocusTargetFromSource(
+              tabId,
+              node,
+              source,
+            ),
+          () => store.placeTileInBackgroundTabFromSource(tabId, node, source),
         );
       }
       if (plan.mode === "preview") {
-        return store.prepareOpenTilePreviewInTabFocusTargetFromSource(
-          tabId,
-          node,
-          source,
+        return open(
+          () =>
+            store.prepareOpenTilePreviewInTabFocusTargetFromSource(
+              tabId,
+              node,
+              source,
+            ),
+          () => store.placeTileInTabFromSource(tabId, node, source, true),
         );
       }
-      return store.prepareOpenTileInTabFocusTargetFromSource(
-        tabId,
-        node,
-        source,
+      return open(
+        () =>
+          store.prepareOpenTileInTabFocusTargetFromSource(tabId, node, source),
+        () => store.placeTileInTabFromSource(tabId, node, source, false),
       );
     });
   }
 
+  const paneOptions = { mode: plan.mode, index: plan.index, source };
   return commit(() =>
-    store.prepareOpenTileInPaneFocusTargetFromSource(tabId, paneId, node, {
-      mode: plan.mode,
-      index: plan.index,
-      source,
-    }),
+    open(
+      () =>
+        store.prepareOpenTileInPaneFocusTargetFromSource(
+          tabId,
+          paneId,
+          node,
+          paneOptions,
+        ),
+      () => store.placeTileInPaneFromSource(tabId, paneId, node, paneOptions),
+    ),
   );
 }

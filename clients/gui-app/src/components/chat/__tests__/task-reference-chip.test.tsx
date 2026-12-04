@@ -244,7 +244,14 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
+  useEpicTileNavigation: () => ({
+    openTile: mocks.openTile,
+    // Placement is not under test here: the open is recorded and places nothing.
+    openTileReportingPlacement: (intent: unknown, source: unknown) => {
+      mocks.openTile(intent, source);
+      return { target: null, placement: { kind: "not-placed" } };
+    },
+  }),
 }));
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({

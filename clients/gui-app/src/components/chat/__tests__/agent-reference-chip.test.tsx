@@ -87,7 +87,6 @@ import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __resetChatOpenExpectationsForTests,
-  hasOpenChatTileAt,
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
@@ -102,6 +101,12 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import type { TilePlacement } from "@/stores/epics/canvas/actions";
+import {
+  DEFAULT_TILE_PLACEMENT_SETTINGS,
+  useSettingsStore,
+} from "@/stores/settings/settings-store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
@@ -152,6 +157,19 @@ const mocks = vi.hoisted(() => {
     },
   };
 });
+
+/**
+ * Where an open goes. `real`: through the app's own tile navigation and the
+ * canvas store's placement. `double`: a stand-in that places the node as a
+ * tile, focusing the chat's tile where one is open already. `aside`: the
+ * same, but a chat already open is placed again in a tab of its own.
+ * `nowhere`: an open that places nothing.
+ */
+const navigation = vi.hoisted(
+  (): { mode: "real" | "double" | "aside" | "nowhere" } => ({
+    mode: "double",
+  }),
+);
 
 // The open chat's own host as the directory lists it, whether the build has a
 // pool, and the witness the click asks: nothing is asked about a chat's serving
@@ -294,9 +312,38 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
 }));
 
-vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
-}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-tile-navigation")
+    >();
+  return {
+    useEpicTileNavigation: (): EpicTileNavigation => {
+      const real = actual.useEpicTileNavigation();
+      return {
+        openTile: (intent, provenance) => {
+          mocks.openTile(intent, provenance);
+          return navigation.mode === "real"
+            ? real.openTile(intent, provenance)
+            : null;
+        },
+        openTileReportingPlacement: (intent, provenance) => {
+          mocks.openTile(intent, provenance);
+          if (navigation.mode === "real") {
+            return real.openTileReportingPlacement(intent, provenance);
+          }
+          return {
+            target: null,
+            placement:
+              navigation.mode === "nowhere"
+                ? { kind: "not-placed" }
+                : placeOpenedTile(intent, navigation.mode === "double"),
+          };
+        },
+      };
+    },
+  };
+});
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
   useEpicAgentOpenRef: (args: { readonly nodeId: string }) => () => ({
@@ -437,13 +484,23 @@ function placedInstanceOf(call: number): string {
   throw new Error("the open placed no tile");
 }
 
+/** The instances of chat `chatId` that tiles on the canvas hold. */
+function chatInstancesOnCanvas(chatId: string): string[] {
+  return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+    (canvas) =>
+      Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((ref) =>
+        ref !== undefined && ref.id === chatId ? [ref.instanceId] : [],
+      ),
+  );
+}
+
 /**
- * What the tile navigation does with an open: places the opened chat as a
- * tile on the canvas, unless `dedupe` and that chat's tile is already open
- * (the navigation focuses that one instead). Without `dedupe` the tile goes
- * to a tab of its own.
+ * What the tile navigation does with an open, as a stand-in: places the
+ * opened chat as a tile on the canvas, unless `dedupe` and that chat's tile
+ * is already open (the navigation focuses that one instead). Without `dedupe`
+ * the tile goes to a tab of its own.
  */
-function placeOpenedTile(intent: unknown, dedupe: boolean): void {
+function placeOpenedTile(intent: unknown, dedupe: boolean): TilePlacement {
   if (
     typeof intent !== "object" ||
     intent === null ||
@@ -457,15 +514,13 @@ function placeOpenedTile(intent: unknown, dedupe: boolean): void {
     !("hostId" in intent.node) ||
     typeof intent.node.hostId !== "string"
   ) {
-    return;
+    return { kind: "not-placed" };
   }
   const { id, instanceId, hostId } = intent.node;
   const canvas = useEpicCanvasStore.getState();
-  if (
-    dedupe &&
-    hasOpenChatTileAt(canvas, { epicId: OPEN_TASK_ID, chatId: id, hostId })
-  ) {
-    return;
+  const open = chatInstancesOnCanvas(id);
+  if (dedupe && open.length > 0) {
+    return { kind: "focused-existing", instanceId: open[0] };
   }
   // A tile of a chat already open in a tab is focused by the canvas, never
   // added again: an open to the side goes to another tab.
@@ -483,6 +538,7 @@ function placeOpenedTile(intent: unknown, dedupe: boolean): void {
       hostId,
     }),
   );
+  return { kind: "created", instanceId };
 }
 
 /**
@@ -528,9 +584,7 @@ beforeEach(() => {
   recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
   answerReference("none", {});
   toastError.mockClear();
-  mocks.openTile.mockImplementation((intent) => {
-    placeOpenedTile(intent, true);
-  });
+  navigation.mode = "double";
   __resetChatOpenExpectationsForTests();
   useAuthStore
     .getState()
@@ -1581,11 +1635,21 @@ async function clickAndHold(
   text: string,
   subscribeMinor: number,
 ) {
+  return clickWithAndHold(handle, text, subscribeMinor, {});
+}
+
+/** {@link clickAndHold}, with the mouse event's own fields (`button: 1` is a middle click). */
+async function clickWithAndHold(
+  handle: OpenEpicStoreHandle,
+  text: string,
+  subscribeMinor: number,
+  init: MouseEventInit,
+) {
   servingChatSubscribe(subscribeMinor, HOST_ID);
   answerWithPublicId();
   const held = holdReCheck();
   const view = renderMarkdown(handle, `Ask ${text} now.`);
-  fireEvent.click(await chipOfChatA());
+  fireEvent.click(await chipOfChatA(), init);
   await waitFor(() => {
     expect(resolveCalls(mocks.request)).toBe(1);
   });
@@ -2526,7 +2590,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     [
       "the open goes elsewhere and places nothing",
       () => {
-        mocks.openTile.mockImplementation(() => undefined);
+        navigation.mode = "nowhere";
       },
     ],
   ])(
@@ -2567,6 +2631,110 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     expectEachRetainReleasedOnce(releases);
   });
 
+  describe("an open through the app's own tile navigation into a pane that already holds a tile", () => {
+    /** The task's tab, its canvas with one tile in its pane, and the default placement settings. */
+    function seedPopulatedPane(): void {
+      const previous = useSettingsStore.getState().tilePlacement;
+      useSettingsStore.setState({
+        tilePlacement: DEFAULT_TILE_PLACEMENT_SETTINGS,
+      });
+      onTestFinished(() => {
+        useSettingsStore.setState({ tilePlacement: previous });
+      });
+      navigation.mode = "real";
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+      useEpicCanvasStore.getState().openTileInTab(
+        "tab-open",
+        makeOpenableNodeRef({
+          id: CHAT_B_ID,
+          instanceId: "instance-already-in-the-pane",
+          type: "chat",
+          name: "Another chat",
+          hostId: HOST_ID,
+        }),
+      );
+    }
+
+    /** The click on the cross-host chat at rest; the other surface lets go once the tile is placed. */
+    async function clickedIntoThePane(init: MouseEventInit) {
+      seedPopulatedPane();
+      const chat = await crossHostChatAtRest();
+      const held = await clickWithAndHold(
+        chat.handle,
+        CHAT_A_ID,
+        AT_THE_LINE,
+        init,
+      );
+      await answered(chat.client, held);
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      // The pane open mints the instance it places; the intent's own id never
+      // reaches the canvas.
+      const placed = chatInstancesOnCanvas(CHAT_A_ID);
+      expect(placed).toHaveLength(1);
+      const [instanceId] = placed;
+      expect(instanceId).not.toBe(placedInstanceOf(0));
+      chat.releaseOther();
+      return { ...chat, instanceId };
+    }
+
+    it.each([
+      ["a plain open", {}],
+      ["a background open", { button: 1 }],
+    ])(
+      "keeps the state the click decided on for the instance the pane minted: the tile's first read names the pool, and it is released once (%s)",
+      async (_case, init) => {
+        const { client, releases, instanceId } = await clickedIntoThePane(init);
+        expect(everySessionOpen(client)).toBe(true);
+
+        const tile = mountServingReader(instanceId);
+
+        expect(tile.hosts[0]).toBe(POOL_HOST_ID);
+        tile.unmount();
+        await waitFor(() => {
+          expect(everySessionClosed(client)).toBe(true);
+        });
+        expectEachRetainReleasedOnce(releases);
+      },
+    );
+
+    it("lets the chat's state go at once, once, when the chat's tile is opened some other way while the click waits, and the open focuses it", async () => {
+      seedPopulatedPane();
+      const client = serveChat(AT_THE_LINE - 1);
+      const releases = trackWitnessReleases();
+      const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      await answered(client, held);
+      act(() => {
+        useEpicCanvasStore.getState().openTileInTab(
+          "tab-open",
+          makeOpenableNodeRef({
+            id: CHAT_A_ID,
+            instanceId: "instance-opened-meanwhile",
+            type: "chat",
+            name: "Fix the build",
+            hostId: HOST_ID,
+          }),
+        );
+      });
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([
+        "instance-opened-meanwhile",
+      ]);
+      await waitFor(() => {
+        expect(everySessionClosed(client)).toBe(true);
+      });
+      expectEachRetainReleasedOnce(releases);
+    });
+  });
+
   it("drops the canvas subscription once the tile has taken the state: its later removal releases nothing more", async () => {
     const { client, releases, canvas } = await openedUnpinnedOnThePool();
 
@@ -2591,9 +2759,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       await crossHostChatAtRest();
     // The navigation places a tile for each open here, as an open to the side
     // does.
-    mocks.openTile.mockImplementation((intent) => {
-      placeOpenedTile(intent, false);
-    });
+    navigation.mode = "aside";
     servingChatSubscribe(AT_THE_LINE, HOST_ID);
     answerWithPublicId();
     const held = holdReCheck();

@@ -44,7 +44,6 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isTileInstanceLive } from "@/stores/epics/canvas/canvas-state";
-import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import {
   AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
@@ -122,7 +121,7 @@ export function useAgentAddressOpen(args: {
   const { source, askedTaskId, askedText, hostClient, label } = args;
   const handle = useMaybeOpenEpicHandle();
   const canvasHostId = useCanvasHostId();
-  const { openTile } = useEpicTileNavigation();
+  const { openTileReportingPlacement } = useEpicTileNavigation();
   const navigate = useNavigate();
   const tracyOrigin = useTracyTranscriptOrigin();
   const readiness = useReactiveHostReadiness(hostClient);
@@ -208,12 +207,11 @@ export function useAgentAddressOpen(args: {
                 askedText,
               );
             }
-            const instanceId = uuidv4();
-            openTile(
+            const { placement } = openTileReportingPlacement(
               {
                 node: {
                   id: identity.chatId,
-                  instanceId,
+                  instanceId: uuidv4(),
                   type: "chat",
                   name: label,
                   hostId: ownerHostId,
@@ -229,11 +227,11 @@ export function useAgentAddressOpen(args: {
               },
               "user",
             );
-            // Placed only when the minted instance is on the canvas now: a
-            // tile already open (focused instead) or an open that went
-            // elsewhere places nothing.
-            if (isEpicCanvasTileInstanceLive(instanceId)) {
-              placed.instanceId = instanceId;
+            // Placed only when the open created a tile, under the id the
+            // canvas gave it: a tile already open (focused instead) or an
+            // open that placed nothing releases at once.
+            if (placement.kind === "created") {
+              placed.instanceId = placement.instanceId;
             }
             return;
           }
@@ -445,7 +443,7 @@ export function useAgentAddressOpen(args: {
       servingWitness,
       settleSharedSessionAttempt,
       directory,
-      openTile,
+      openTileReportingPlacement,
       navigate,
       tracyOrigin,
     ],

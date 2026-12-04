@@ -21,13 +21,24 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { isChatPendingMove } from "@/stores/epics/open-epic/projection-helpers";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  useEpicCanvasStore,
+  type PlacedFocusTarget,
+} from "@/stores/epics/canvas/store";
+import {
+  TILE_NOT_PLACED,
+  type TilePlacement,
+} from "@/stores/epics/canvas/actions";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   releasePipForCanvas,
   type PipOrigin,
 } from "@/lib/browser-view/pip/pip-store";
-import { executeTileOpen } from "./execute-tile-open";
+import {
+  executeTileOpen,
+  executeTileOpenReportingPlacement,
+  type ExecuteTileOpenArgs,
+} from "./execute-tile-open";
 import {
   isBrowserSessionTileRef,
   type EpicCanvasState,
@@ -127,6 +138,36 @@ export function openTileWithNavigation(
   navigateNested: NavigateNestedFocus,
   options: OpenTileOptions,
 ): NestedFocusTarget | null {
+  return openTileThrough(intent, navigateNested, options, executeTileOpen);
+}
+
+/**
+ * {@link openTileWithNavigation}, also returning the placement the canvas
+ * reducer decided: the instance the open created, under the id it landed with
+ * (a pane open mints its own), or the tile already open that it resolved to.
+ * An open refused before the canvas, or one that placed nothing, is
+ * `not-placed`.
+ */
+export function openTileReportingPlacement(
+  intent: TileOpenIntent,
+  navigateNested: NavigateNestedFocus,
+  options: OpenTileOptions,
+): PlacedFocusTarget {
+  let placement: TilePlacement = TILE_NOT_PLACED;
+  const target = openTileThrough(intent, navigateNested, options, (args) =>
+    executeTileOpenReportingPlacement(args, (reported) => {
+      placement = reported;
+    }),
+  );
+  return { target, placement };
+}
+
+function openTileThrough(
+  intent: TileOpenIntent,
+  navigateNested: NavigateNestedFocus,
+  options: OpenTileOptions,
+  execute: (args: ExecuteTileOpenArgs) => NestedFocusTarget | null,
+): NestedFocusTarget | null {
   if (opensPendingMove(intent)) return null;
   // Resolve the header tab FIRST: for an `{ epicId }` target this can create
   // one, and the resolver needs THAT tab's canvas.
@@ -175,7 +216,7 @@ export function openTileWithNavigation(
   }
   const epicId = store.tabsById[tabId]?.epicId ?? null;
   releaseFloatClaimedByCanvas(intent, epicId);
-  const target = executeTileOpen({
+  const target = execute({
     plan,
     node: intent.node,
     source: intent.source,

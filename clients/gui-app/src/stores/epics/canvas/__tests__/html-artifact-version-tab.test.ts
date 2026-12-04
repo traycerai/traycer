@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import {
   openTile,
-  openTileInPane,
+  placeTileInPane,
   updateHtmlArtifactVersion,
 } from "@/stores/epics/canvas/actions";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -112,10 +112,10 @@ describe("an html tile's pinned version", () => {
       if (first.root === null || first.root.kind !== "pane") {
         throw new Error("Expected a single pane.");
       }
-      const state = openTileInPane(first, first.root.id, htmlTile("unused"), {
+      const state = placeTileInPane(first, first.root.id, htmlTile("unused"), {
         mode: "permanent",
         index: null,
-      });
+      }).canvas;
       const secondId = Object.keys(state.tilesByInstanceId).find(
         (instanceId) => instanceId !== "inst-1",
       );

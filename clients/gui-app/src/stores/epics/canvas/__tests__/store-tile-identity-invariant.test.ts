@@ -450,6 +450,56 @@ describe("canvas tile identity invariant: internal mutation ingress", () => {
   });
 });
 
+describe("what a refused write reports", () => {
+  /** A tab holding `SPEC_A`, and a second tab an open reusing its instance id for other content is aimed at. */
+  function tabsWithCollision(): {
+    readonly seedTabId: string;
+    readonly otherTabId: string;
+    readonly colliding: EpicNodeRef;
+  } {
+    const store = useEpicCanvasStore.getState();
+    const seedTabId = store.openEpicTab("epic-1", "Epic Foo");
+    store.openTileInTab(seedTabId, SPEC_A);
+    const otherTabId = store.openEpicTab("epic-2", "Epic Bar");
+    return {
+      seedTabId,
+      otherTabId,
+      colliding: { ...SPEC_B, instanceId: SPEC_A.instanceId },
+    };
+  }
+
+  it("reports not-placed for an open the identity guard dropped, in a build where it drops instead of throwing", () => {
+    vi.stubEnv("DEV", false);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const errorSpy = vi.spyOn(appLogger, "error").mockImplementation(() => {});
+    onTestFinished(() => {
+      errorSpy.mockRestore();
+    });
+    const { seedTabId, otherTabId, colliding } = tabsWithCollision();
+
+    const placement = useEpicCanvasStore
+      .getState()
+      .openTileInTab(otherTabId, colliding);
+
+    expect(placement).toEqual({ kind: "not-placed" });
+    expect(requireCanvas(otherTabId).root).toBeNull();
+    expect(
+      requireCanvas(seedTabId).tilesByInstanceId[SPEC_A.instanceId],
+    ).toEqual(SPEC_A);
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
+  it("reports not-placed for an open of a tab the store does not know", () => {
+    const placement = useEpicCanvasStore
+      .getState()
+      .openTileInTab("tab-that-is-not-open", SPEC_A);
+
+    expect(placement).toEqual({ kind: "not-placed" });
+  });
+});
+
 describe("canvas tile identity invariant: public setState ingress is always strict (no epicId allowance)", () => {
   // Every generic ingress (closure `set`, this public `setState` wrapper,
   // desktop projection, persisted hydration) is unconditionally strict - it
