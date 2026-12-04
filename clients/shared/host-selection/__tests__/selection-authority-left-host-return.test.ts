@@ -142,6 +142,174 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("does not start an outgoing local ensure during a fleet preview", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const hosts = [fleetHost("a", "remote"), fleetHost("b", "remote")];
+    const completions: Array<(ok: boolean) => void> = [];
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
+      initialIdentityKey: "acct",
+      clock,
+      localHostEnsure: {
+        ensureReady: () =>
+          new Promise((resolve) =>
+            completions.push((ok) =>
+              resolve(
+                ok
+                  ? { ok: true }
+                  : { ok: false, reason: "test", deferred: false },
+              ),
+            ),
+          ),
+      },
+    });
+    const engine = authority.engine;
+    const attached = engine.attach(WINDOW, {
+      attachSeq: engine.allocateAttachSeq(WINDOW),
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!attached.ok) throw new Error("attach refused");
+    const session = (
+      hostId: string,
+      sessionId: string,
+      transition: "established" | "lost",
+    ) =>
+      engine.ingestEvidence(WINDOW, attached.incarnationId, {
+        kind: "session",
+        hostId,
+        sessionId,
+        transition,
+        transportKind: "remote-relay",
+        at: clock.now(),
+      });
+    const refuse = (hostId: string) => {
+      for (let i = 0; i < 3; i++)
+        engine.ingestEvidence(WINDOW, attached.incarnationId, {
+          kind: "dial",
+          hostId,
+          attemptId: `${hostId}-${i}`,
+          outcome: "confirmed-refusal",
+          absentParkId: null,
+          transportKind: "remote-relay",
+          at: clock.now(),
+        });
+    };
+    session("a", "a1", "established");
+    session("b", "b1", "established");
+    session("a", "a1", "lost");
+    refuse("a");
+    authority.fleet.publish(0, "l1", [...hosts, fleetHost("l1", "local")]);
+    refuse("l1");
+    expect(completions).toHaveLength(1);
+    completions[0]?.(false);
+    await Promise.resolve();
+    clock.advance(10_000);
+    session("a", "a2", "established");
+    clock.elapseWithoutFiring(20_000);
+    authority.fleet.publish(0, "l2", [hosts[1]!, fleetHost("l2", "local")]);
+    expect(completions).toHaveLength(2);
+    completions[1]?.(true);
+    await Promise.resolve();
+    expect(completions).toHaveLength(2);
+    authority.dispose();
+  });
+  it("preserves pool credit when loss coincides with a due return", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c", "d"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    for (const host of ["a", "b", "c"]) s.answer(host);
+    for (const host of ["a", "b", "c"]) {
+      s.drop(host);
+      s.refuse(host);
+    }
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "dial",
+      hostId: "a",
+      attemptId: "return-a",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    s.clock.advance(15_000);
+    s.answer("b");
+    const compat = (hostId: string, sessionId: string) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId,
+        probedOnSessionId: sessionId,
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+    compat("b", "b-2");
+    s.clock.advance(4_000);
+    s.answer("a");
+    compat("a", "a-2");
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.clock.elapseWithoutFiring(1_000);
+    s.drop("b");
+    s.clock.advance(0);
+    expect(s.effective()).toBe("a");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.clock.advance(5_000);
+    expect(s.servingPeer()).toEqual(computer("a"));
+    s.authority.dispose();
+  });
+  it.each(["loss", "reattach", "malformed", "mismatch", "detach"] as const)(
+    "does not promote a pool candidate on %s with a pending departure",
+    (observation) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      const pool = s.engine.attach("pool-window", {
+        attachSeq: s.engine.allocateAttachSeq("pool-window"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          {
+            hostId: "pool",
+            sessionId: "pool-second",
+            transportKind: "pool-direct",
+          },
+        ],
+      });
+      expect(pool.ok).toBe(true);
+      s.answer("a");
+      s.drop("a");
+      s.refuse("a");
+      expect(s.effective()).toBe("b");
+      s.answer("b");
+      expect(s.servingPeer()).toEqual({ kind: "pool" });
+      s.clock.elapseWithoutFiring(5_000);
+      if (observation === "loss") s.drop("b");
+      else if (observation === "detach") s.engine.reporterDetached(WINDOW);
+      else {
+        const seq = s.engine.allocateAttachSeq(WINDOW);
+        if (observation === "malformed")
+          s.engine.refuseMalformedAttach(WINDOW, seq);
+        else
+          s.engine.attach(WINDOW, {
+            attachSeq: seq,
+            callerContractVersion:
+              observation === "mismatch"
+                ? -1
+                : SELECTION_AUTHORITY_CONTRACT_VERSION,
+            liveSessions: [],
+          });
+      }
+      s.clock.advance(0);
+      expect(s.effective()).toBe("b");
+      expect(s.servingPeer()).toEqual({ kind: "pool" });
+      s.authority.dispose();
+    },
+  );
   it("does not latch an offline verdict during a discarded fleet preview", () => {
     const clock = createFakeAuthorityClock(0);
     const hosts = [fleetHost("a", "remote"), fleetHost("b", "local")];

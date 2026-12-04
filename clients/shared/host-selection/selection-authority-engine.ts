@@ -2203,7 +2203,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
-    if (source === "published" && !this.settleDueReturnBeforeFleet()) return;
+    if (source === "published" && !this.settleDueReturnBeforeFleet(false))
+      return;
     if (
       snapshot.identityGeneration !== this.identityGeneration ||
       snapshot.revision <= this.appliedFleetRevision
@@ -3634,6 +3635,41 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     leases: readonly HostLeaseSnapshot[],
     now: number,
   ): boolean {
+    if (!this.shouldRequestLocalEnsure(leases, now)) return false;
+    const localHostId = this.fleet.localHostId;
+    if (localHostId === null) return false;
+    this.localEnsureFailedUntil = null;
+    this.localEnsureRetryHoldUntil = null;
+    const token: LocalEnsureToken = {
+      generation: this.identityGeneration,
+      hostId: localHostId,
+      proofGeneration: this.localProofGeneration,
+    };
+    this.localEnsureToken = token;
+    this.localEnsureExpiresAt = now + LOCAL_ENSURE_IN_FLIGHT_CEILING_MS;
+    void this.options.localHostEnsure.ensureReady().then(
+      (outcome) => {
+        if (outcome.ok) {
+          this.completeLocalEnsure(token, true, "", false);
+          return;
+        }
+        this.completeLocalEnsure(
+          token,
+          false,
+          outcome.reason,
+          outcome.deferred,
+        );
+      },
+      (error: unknown) =>
+        this.completeLocalEnsure(token, false, String(error), false),
+    );
+    return true;
+  }
+
+  private shouldRequestLocalEnsure(
+    leases: readonly HostLeaseSnapshot[],
+    now: number,
+  ): boolean {
     if (this.localEnsureToken !== null) return false;
     const localHostId = this.fleet.localHostId;
     if (localHostId === null) return false;
@@ -3683,35 +3719,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (cooldownUntil !== null && now < cooldownUntil) return false;
     const retryHoldUntil = this.localEnsureRetryHoldUntil;
     if (retryHoldUntil !== null && now < retryHoldUntil) return false;
-    this.localEnsureFailedUntil = null;
-    this.localEnsureRetryHoldUntil = null;
-    // Stamped with the identity AND host that wanted it: a completion arriving
-    // after an account switch describes a fleet this engine no longer has, and
-    // must not be able to speak for whatever is running now.
-    const token: LocalEnsureToken = {
-      generation: this.identityGeneration,
-      hostId: localHostId,
-      proofGeneration: this.localProofGeneration,
-    };
-    this.localEnsureToken = token;
-    this.localEnsureExpiresAt = now + LOCAL_ENSURE_IN_FLIGHT_CEILING_MS;
-    void this.options.localHostEnsure.ensureReady().then(
-      (outcome) => {
-        if (outcome.ok) {
-          this.completeLocalEnsure(token, true, "", false);
-          return;
-        }
-        this.completeLocalEnsure(
-          token,
-          false,
-          outcome.reason,
-          outcome.deferred,
-        );
-      },
-      (error: unknown) => {
-        this.completeLocalEnsure(token, false, String(error), false);
-      },
-    );
     return true;
   }
 
@@ -4136,7 +4143,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /** Make an already-due timer visible before a simultaneous observation. */
-  private settleDueReturnBeforeFleet(): boolean {
+  private settleDueReturnBeforeFleet(deferDelivery: boolean): boolean {
     const deadline = this.scheduledDeadline;
     const now = this.options.clock.now();
     if (deadline === null || deadline > now || this.departures.length === 0)
@@ -4155,6 +4162,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     let desired: DerivedSelection;
     try {
       leases = this.deriveLeases(now, "failover", true);
+      if (
+        this.shouldRequestLocalEnsure(leases, now) &&
+        this.fleet.localHostId !== null
+      ) {
+        this.localEnsureToken = {
+          generation: this.identityGeneration,
+          hostId: this.fleet.localHostId,
+          proofGeneration: this.localProofGeneration,
+        };
+        leases = this.deriveLeases(now, "failover", true);
+      }
       desired = this.deriveSelection(leases, "failover", now, true, true);
     } finally {
       this.coldStartHold = previousHold;
@@ -4172,7 +4190,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return !this.disposed;
     this.clearDeadlineTimer();
     this.stage("failover", true);
-    this.drain();
+    if (!deferDelivery) this.drain();
     return !this.disposed;
   }
 
@@ -4182,10 +4200,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.returnReady !== null &&
       this.scheduledDeadline ===
         this.returnReady.since + FAILOVER_CANDIDATE_STABILITY_MS &&
-      this.pendingDampingDeadline !== this.scheduledDeadline &&
-      this.departures.length === 0
+      this.scheduledDeadline <= this.options.clock.now()
     )
-      return true;
+      return this.settleDueReturnBeforeFleet(deferDelivery);
     if (
       this.scheduledDeadline !== null &&
       this.scheduledDeadline <= this.options.clock.now()
