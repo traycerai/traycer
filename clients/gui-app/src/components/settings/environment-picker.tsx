@@ -69,7 +69,10 @@ import {
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  useSettingsHostScopeStore,
+  type SettingsHostSelection,
+} from "@/stores/settings/settings-host-scope-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
@@ -146,50 +149,108 @@ function useEnvironmentPickerModel(scope: HostScope): {
   return { ...model, moved };
 }
 
+/** Personal's host list as the carry reads it. */
+interface MovedPickList {
+  /** The list has answered, or failed: anything but `loading`. */
+  readonly answered: boolean;
+  /** The list names the computer that moved. */
+  readonly named: boolean;
+}
+
+/**
+ * What the carry writes for a Local pick whose computer moved to Personal, or
+ * `null` for nothing yet. A pure function of what is live when it is asked:
+ *
+ *  - A pending named entry wins while it is pending: nothing is written. One
+ *    that lands has written its own pick, so the moved pick is no longer
+ *    stored and nothing is written; one that is abandoned leaves it, and the
+ *    carry applies.
+ *  - Until Personal's list has answered, nothing is written, so whether the
+ *    computer's status or the list answers first cannot change the result.
+ *  - A pick the person has since changed, or a default no longer on this
+ *    computer, is not the moved pick: nothing is written.
+ *  - Otherwise the stored pick (or the window's default) becomes Personal,
+ *    with the computer shown under Personal when the list names it. A
+ *    computer the list does not name (hidden from this app) is not shown:
+ *    Personal's own choice stands, as for a computer that left the account.
+ */
+function movedPickCarry(input: {
+  readonly pendingHostId: string | null;
+  readonly pick: EnvironmentPick | null;
+  readonly defaultPick: EnvironmentPick;
+  readonly moved: LocalPick;
+  readonly list: MovedPickList;
+}): {
+  readonly onPick: boolean;
+  readonly shown: SettingsHostSelection | null;
+} | null {
+  const { pendingHostId, pick, defaultPick, moved, list } = input;
+  if (pendingHostId !== null || !list.answered) return null;
+  const onPick = pick?.kind === "local" && pick.hostId === moved.hostId;
+  const onDefault =
+    pick === null &&
+    defaultPick.kind === "local" &&
+    defaultPick.hostId === moved.hostId;
+  if (!onPick && !onDefault) return null;
+  return {
+    onPick,
+    shown: list.named ? { hostId: moved.hostId, name: moved.hostName } : null,
+  };
+}
+
+/**
+ * The one site that writes the carry ({@link movedPickCarry}), from the
+ * stores' state at the moment it runs, never from a render: the same answer
+ * whether it is woken by the status or the list answering, or by a named
+ * entry settling.
+ */
+function settleMovedPick(moved: LocalPick, list: MovedPickList): void {
+  const picks = useSettingsEnvironmentPickStore.getState();
+  const carry = movedPickCarry({
+    pendingHostId: useSettingsHostScopeStore.getState().pendingHostId,
+    pick: picks.pick,
+    defaultPick: picks.defaultPick,
+    moved,
+    list,
+  });
+  if (carry === null) return;
+  const { shown } = carry;
+  if (shown !== null) {
+    useSettingsHostScopeStore.setState((state) => ({
+      hostByEnvironment: {
+        ...state.hostByEnvironment,
+        [environmentPickValue(PERSONAL_PICK)]: shown,
+      },
+    }));
+  }
+  if (carry.onPick) picks.setPickUnprompted(PERSONAL_PICK);
+  else picks.setDefaultPick(PERSONAL_PICK, picks.defaultHostId);
+}
+
 /**
  * Turns the Local pick on screen whose computer moved to Personal into
- * Personal, and shows that computer under Personal (`hostByEnvironment`)
- * when Personal's host list names it, so the page stays on the computer that
- * moved. Waits until that list has answered, so whether the computer's status
- * or the list answers first cannot change the result. A computer the list
- * does not name (hidden from this app) is not carried: Personal's own choice
- * stands, as it does for a computer that left the account. While a named entry
- * is pending, this waits for it too: an entry that lands has changed the pick,
- * so there is nothing left to turn, and one that is abandoned leaves the Local
- * pick for this to finish. Either way the order of the entry's answer and the
- * move cannot change the computer shown.
+ * Personal with that computer still shown (`settleMovedPick`). It asks once
+ * the status or Personal's list answers, and again whenever a named entry
+ * settles (lands or is abandoned).
  *
  * Mounted by the dropdown and by the upkeep alike; the first to write wins
- * and the other then finds no Local pick to turn.
+ * and the other then finds no moved pick to turn.
  */
 function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
   const { hostId, hostName } = props.pick;
   const running = useHostsRunningPersonal(true);
   const answered = running.state !== "loading";
   const named = running.hosts.some((host) => host.hostId === hostId);
-  const entryPending = useSettingsHostScopeStore(
-    (state) => state.pendingHostId !== null,
-  );
   useEffect(() => {
-    if (!answered || entryPending) return;
-    const picks = useSettingsEnvironmentPickStore.getState();
-    const onPick = picks.pick?.kind === "local" && picks.pick.hostId === hostId;
-    const onDefault =
-      picks.pick === null &&
-      picks.defaultPick.kind === "local" &&
-      picks.defaultPick.hostId === hostId;
-    if (!onPick && !onDefault) return;
-    if (named) {
-      useSettingsHostScopeStore.setState((state) => ({
-        hostByEnvironment: {
-          ...state.hostByEnvironment,
-          [environmentPickValue(PERSONAL_PICK)]: { hostId, name: hostName },
-        },
-      }));
-    }
-    if (onPick) picks.setPickUnprompted(PERSONAL_PICK);
-    else picks.setDefaultPick(PERSONAL_PICK, picks.defaultHostId);
-  }, [answered, entryPending, named, hostId, hostName]);
+    const moved: LocalPick = { kind: "local", hostId, hostName };
+    const list: MovedPickList = { answered, named };
+    settleMovedPick(moved, list);
+    return useSettingsHostScopeStore.subscribe((state, previous) => {
+      if (previous.pendingHostId !== null && state.pendingHostId === null) {
+        settleMovedPick(moved, list);
+      }
+    });
+  }, [answered, named, hostId, hostName]);
   return null;
 }
 

@@ -1231,6 +1231,36 @@ describe("a Local pick whose computer moved to Personal", () => {
     },
   );
 
+  it("leaves the pick alone for an entry that starts in the commit that finds the move", () => {
+    startEntryForOther();
+    const view = renderPicker("mac");
+    function EntryStartedInLayout(): null {
+      useLayoutEffect(() => {
+        useSettingsHostScopeStore.getState().requestHost("other");
+      }, []);
+      return null;
+    }
+
+    answer("old", running, V11);
+    view.rerender(
+      <>
+        {pickerElement("mac")}
+        <EntryStartedInLayout />
+      </>,
+    );
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(oldLocal);
+    expect(shownUnderPersonal()).toEqual(macShown);
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("other");
+
+    act(() => useSettingsHostScopeStore.getState().abandonHostEntry("other"));
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(shownUnderPersonal()).toEqual(oldShown);
+  });
+
   it("shows the held default on the trigger until the list answers, then Personal with the computer", () => {
     answer("old", awaiting, V11);
     runningOn([], { state: "loading" });
