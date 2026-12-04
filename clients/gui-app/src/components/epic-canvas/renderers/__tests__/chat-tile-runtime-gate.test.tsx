@@ -201,6 +201,7 @@ beforeEach(() => {
     pending: false,
     writable: true,
     remotePending: false,
+    remoteRequired: false,
     remoteRequested: false,
     localStatus: null,
     failure: null,

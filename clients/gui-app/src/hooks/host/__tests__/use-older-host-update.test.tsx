@@ -134,7 +134,9 @@ interface OpenedRuntime {
 
 const opened: OpenedRuntime[] = [];
 
-function host154(updateState: "pending" | "current"): RemoteHostDirectoryEntry {
+function host154(
+  updateState: "pending" | "current" | "required",
+): RemoteHostDirectoryEntry {
   const base = remoteEntry(HOST_ID, null);
   return {
     ...base,
@@ -635,6 +637,21 @@ describe("useOlderHostUpdate remote write", () => {
       /Update requested.*waits for running work to finish/,
     );
     expect(screen.queryByText("Update pending")).toBeNull();
+    expectNoDial();
+  });
+
+  it("explains that a host below authn's support floor will update after check-in and idle", async () => {
+    await renderSignedIn(
+      { localHostId: null, entry: host154("required"), applyStaged: null },
+      undefined,
+    );
+
+    updateButton().click();
+
+    expect((await screen.findByRole("status")).textContent).toBe(
+      "Update required. The host will update after it checks in and its running work finishes.",
+    );
+    expectLatestPatch();
     expectNoDial();
   });
 

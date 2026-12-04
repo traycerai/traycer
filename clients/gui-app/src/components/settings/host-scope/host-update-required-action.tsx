@@ -69,8 +69,9 @@ export function HostUpdateAction(props: {
       )}
       {update.remoteRequested && !update.remotePending ? (
         <p className="text-ui-sm text-muted-foreground" role="status">
-          Update requested. The host checks for it at its next check-in and
-          waits for running work to finish before updating.
+          {update.remoteRequired
+            ? "Update required. The host will update after it checks in and its running work finishes."
+            : "Update requested. The host checks for it at its next check-in and waits for running work to finish before updating."}
         </p>
       ) : null}
       {localStatus ? (

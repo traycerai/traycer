@@ -23,6 +23,7 @@ export interface OlderHostUpdate {
    */
   readonly writable: boolean;
   readonly remotePending: boolean;
+  readonly remoteRequired: boolean;
   readonly remoteRequested: boolean;
   readonly localStatus: string | null;
   readonly failure: {
@@ -55,11 +56,10 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
       code: null,
     };
   }
-  const remotePending =
-    !local &&
-    entry !== null &&
-    isRemoteHostDirectoryEntry(entry) &&
-    entry.remoteStatus.updateState === "pending";
+  const remoteState =
+    !local && entry !== null && isRemoteHostDirectoryEntry(entry)
+      ? entry.remoteStatus.updateState
+      : null;
   return {
     update: () => {
       if (local) {
@@ -76,7 +76,8 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
     },
     pending: local ? localUpdate.isPending : remoteUpdate.isPending,
     writable: local || remoteWritable,
-    remotePending,
+    remotePending: remoteState === "pending",
+    remoteRequired: remoteState === "required",
     // The registry can acknowledge a request for the newest version before
     // the host resolves a target. Its directory row may never say "pending".
     remoteRequested: !local && remoteWritable && remoteUpdate.isSuccess,
