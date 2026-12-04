@@ -219,7 +219,11 @@ function Harness(props: {
           data-testid="ime-input"
           {...session.imeHandlers}
         />
-        <input ref={imeSpareInputRef} {...session.imeHandlers} />
+        <input
+          ref={imeSpareInputRef}
+          data-testid="ime-spare"
+          {...session.imeHandlers}
+        />
       </div>
     </div>
   );
@@ -584,8 +588,11 @@ describe("useScreencastSession composition retirement", () => {
       });
       const view = render(<Harness client={harness.client} />);
       const input = view.getByTestId("ime-input");
-      if (!(input instanceof HTMLInputElement))
-        throw new Error("missing IME input");
+      const spare = view.getByTestId("ime-spare");
+      if (!(
+        input instanceof HTMLInputElement && spare instanceof HTMLInputElement
+      ))
+        throw new Error("missing IME inputs");
       if (minor === 2) vi.spyOn(console, "warn").mockImplementation(() => {});
       act(() => {
         harness.setStatus("open");
@@ -618,10 +625,10 @@ describe("useScreencastSession composition retirement", () => {
           },
         }),
       );
-      const writeMarked = (text: string): void => {
-        input.value = text;
+      const writeMarked = (proxy: HTMLInputElement, text: string): void => {
+        proxy.value = text;
         fireEvent(
-          input,
+          proxy,
           new InputEvent("input", {
             bubbles: true,
             inputType: "insertCompositionText",
@@ -638,15 +645,19 @@ describe("useScreencastSession composition retirement", () => {
         targetToken: "editable-original",
       } as const;
       fireEvent.compositionStart(input);
-      writeMarked("c");
+      writeMarked(input, "c");
       act(() => {
         harness.emitServerFrame({ ...report, armEpoch: 2 });
         harness.emitServerFrame({ ...report, compositionId: 2 });
         harness.emitServerFrame({ ...report, targetToken: "other-editable" });
       });
-      writeMarked("ca");
+      writeMarked(input, "ca");
+      writeMarked(input, "");
+      expect(document.activeElement).toBe(input);
+      writeMarked(input, "cat");
       act(() => harness.emitServerFrame(report));
-      writeMarked("cat");
+      const nextInput = minor === 3 ? spare : input;
+      expect(document.activeElement).toBe(nextInput);
       const overlay = view.getByTestId("overlay");
       const point = {
         pointerId: 1,
@@ -659,10 +670,11 @@ describe("useScreencastSession composition retirement", () => {
       fireEvent.pointerDown(overlay, { ...point, buttons: 1 });
       fireEvent.pointerUp(overlay, { ...point, buttons: 0 });
       fireEvent.compositionEnd(input, { data: "cat" });
-      fireEvent.compositionStart(input);
-      writeMarked("next");
+      fireEvent.compositionStart(nextInput);
+      writeMarked(nextInput, "cat");
       act(() => harness.emitServerFrame(report));
-      fireEvent.compositionEnd(input, { data: "next" });
+      expect(document.activeElement).toBe(nextInput);
+      fireEvent.compositionEnd(nextInput, { data: "cat" });
 
       const inputFrames = harness.sentClientFrames.filter(
         (frame) =>
@@ -675,7 +687,7 @@ describe("useScreencastSession composition retirement", () => {
           { kind: "insertText", text: "cat" },
           { kind: "pointer", type: "down", castSequence: 7 },
           { kind: "pointer", type: "up", castSequence: 7 },
-          { kind: "insertText", text: "next" },
+          { kind: "insertText", text: "cat" },
         ]);
       } else {
         expect(inputFrames).toMatchObject([
@@ -689,17 +701,27 @@ describe("useScreencastSession composition retirement", () => {
             compositionId: 1,
             operation: { kind: "update", text: "ca" },
           },
+          {
+            kind: "composition",
+            compositionId: 1,
+            operation: { kind: "update", text: "" },
+          },
+          {
+            kind: "composition",
+            compositionId: 1,
+            operation: { kind: "update", text: "cat" },
+          },
           { kind: "pointer", type: "down", castSequence: 7 },
           { kind: "pointer", type: "up", castSequence: 7 },
           {
             kind: "composition",
             compositionId: 2,
-            operation: { kind: "update", text: "next" },
+            operation: { kind: "update", text: "cat" },
           },
           {
             kind: "composition",
             compositionId: 2,
-            operation: { kind: "commit", text: "next" },
+            operation: { kind: "commit", text: "cat" },
           },
         ]);
       }

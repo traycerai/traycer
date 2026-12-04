@@ -691,6 +691,8 @@ export function createScreencastController(options: {
    * clear it: nothing here ended the keyboard's composition.
    */
   let openComposition: LocalComposition | null = null;
+  /** The old proxy can still deliver terminal events during its focus handoff. */
+  let spentMirroredInput: HTMLInputElement | null = null;
   let compositionCapability: CompositionCapability | null = null;
   let nextCompositionId = 0;
   /** Which hidden input typing goes to: the one of the two that last took focus. */
@@ -993,9 +995,8 @@ export function createScreencastController(options: {
   };
 
   const retireMirroredComposition = (): void => {
-    const mirror = openComposition?.mirror;
-    if (mirror) mirror.phase = "retired";
     pendingInput = pendingInput.filter((entry) => entry.kind !== "composition");
+    if (openComposition !== null) resetMirroredComposition(openComposition);
   };
 
   const invalidateLegacyTextTarget = (by: CompositionVoid): void => {
@@ -1435,6 +1436,30 @@ export function createScreencastController(options: {
     (target === refs.imeInputRef.current ||
       target === refs.imeSpareInputRef.current);
 
+  const focusOtherImeInput = (input: HTMLInputElement): void => {
+    const other =
+      input === refs.imeInputRef.current
+        ? refs.imeSpareInputRef
+        : refs.imeInputRef;
+    other.current?.focus();
+  };
+
+  const resetMirroredComposition = (composition: LocalComposition): void => {
+    if (openComposition !== composition || composition.mirror === null) return;
+    composition.mirror.phase = "retired";
+    if (!composing) return;
+
+    // Focus can synchronously end this word or begin another on the spare.
+    const input = composition.input;
+    spentMirroredInput = input;
+    composing = false;
+    openComposition = null;
+    listeners.onComposingChange(false);
+    if (openComposition === null && document.activeElement === input)
+      focusOtherImeInput(input);
+    if (spentMirroredInput === input) input.value = "";
+  };
+
   const startMirroredComposition = (): MirroredComposition | null => {
     // The host's advertised editable stays valid across capture-only switches.
     const target = compositionCapability?.target;
@@ -1542,7 +1567,7 @@ export function createScreencastController(options: {
     if (text.length > BROWSER_COMPOSITION_TEXT_LIMIT) {
       if (mirror.phase === "marked")
         sendCompositionOperation(mirror, { kind: "cancel" });
-      mirror.phase = "retired";
+      resetMirroredComposition(composition);
       return;
     }
     if (mirror.phase === "empty" && text.length === 0) return;
@@ -1609,12 +1634,8 @@ export function createScreencastController(options: {
     mirror.phase = "retired";
   };
 
-  /**
-   * Remote input still commits before the press. The focus handoff ends only
-   * the legacy local composition, where the input shift can restart Gboard
-   * and the native fallback confirms marked text on iOS.
-   */
-  const commitCompositionForPress = (): void => {
+  /** Commit ahead of the press and report whether it should raise the IME. */
+  const commitCompositionForPress = (): boolean => {
     const open = openComposition;
     if (open !== null && open.mirror !== null) {
       if (composing) {
@@ -1623,8 +1644,10 @@ export function createScreencastController(options: {
           open.mirror,
           localCompositionValue(open).text,
         );
+        resetMirroredComposition(open);
       }
-      return;
+      // The handoff owns focus for this press. A callback can leave the IME.
+      return false;
     }
     if (composing && compositionVoidedBy === null) {
       setPendingKey(null);
@@ -1640,17 +1663,14 @@ export function createScreencastController(options: {
       invalidateLegacyTextTarget("displaced");
     }
     endLegacyCompositionForPress();
+    return true;
   };
 
   const endLegacyCompositionForPress = (): void => {
     const composition = openComposition;
     // A lost tap must not reopen the keyboard after focus leaves the IME.
     if (composition === null || !isKeyInput(document.activeElement)) return;
-    const otherKeyInput =
-      composition.input === refs.imeInputRef.current
-        ? refs.imeSpareInputRef
-        : refs.imeInputRef;
-    otherKeyInput.current?.focus();
+    focusOtherImeInput(composition.input);
     // `onCompositionEnd` clears it when the engine ended it during the move.
     if (openComposition !== composition) return;
     composition.input.focus();
@@ -1974,9 +1994,10 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
     chorded: boolean,
   ): void => {
+    let focusIme = false;
     if (!chorded) {
       event.preventDefault();
-      commitCompositionForPress();
+      focusIme = commitCompositionForPress();
       // A new primary pointer proves that the previous one of this type lifted.
       if (event.isPrimary) {
         endLostPresses(
@@ -2024,7 +2045,7 @@ export function createScreencastController(options: {
         if (unaimed) noteLostPress();
       }
     }
-    if (!chorded) keyInput()?.focus();
+    if (focusIme) keyInput()?.focus();
   };
 
   // A mouse reports button changes inside a chord as pointer moves. Send
@@ -2302,7 +2323,7 @@ export function createScreencastController(options: {
       );
       return;
     }
-    commitCompositionForPress();
+    const focusIme = commitCompositionForPress();
     const downSequence = touch.downSurface.token;
     // A tap belongs to the page as it stood under the press. Once that has
     // moved (`pressStillAimed`), the coordinates describe content that has
@@ -2340,7 +2361,7 @@ export function createScreencastController(options: {
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    if (aimed) keyInput()?.focus();
+    if (aimed && focusIme) keyInput()?.focus();
     if (activeArmEpoch !== null) {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);
@@ -2577,11 +2598,11 @@ export function createScreencastController(options: {
       // A page dialog refuses presses from here on: a key not yet forwarded
       // and a composition under way are dropped. A key already forwarded is
       // still owed its up, which the host holds until the dialog closes.
+      activeDialog = dialog;
       if (dialog !== null) {
         retireMirroredComposition();
         invalidateLegacyTextTarget("displaced");
       }
-      activeDialog = dialog;
     },
     notePresentedFrame: (frame) => {
       if (frame.run < retiredBefore) return false;
@@ -2629,11 +2650,11 @@ export function createScreencastController(options: {
       return newArmRequest(pendingArmIsPreArm ? "preArm" : "arm");
     },
     noteCompositionCapability: (frame) => {
-      if (
-        compositionCapability?.target?.targetToken !== frame.target?.targetToken
-      )
-        retireMirroredComposition();
+      const targetChanged =
+        compositionCapability?.target?.targetToken !==
+        frame.target?.targetToken;
       compositionCapability = frame;
+      if (targetChanged) retireMirroredComposition();
     },
     noteCompositionEnded: (frame) => {
       pendingInput = pendingInput.filter(
@@ -2643,13 +2664,16 @@ export function createScreencastController(options: {
           entry.frame.compositionId !== frame.compositionId ||
           entry.frame.targetToken !== frame.targetToken,
       );
-      const mirror = openComposition?.mirror;
+      const composition = openComposition;
+      if (composition === null) return;
+      const mirror = composition.mirror;
       if (
+        (activeArmEpoch ?? desiredArmEpoch) === frame.armEpoch &&
         mirror?.armEpoch === frame.armEpoch &&
         mirror.compositionId === frame.compositionId &&
         mirror.target.targetToken === frame.targetToken
       )
-        mirror.phase = "retired";
+        resetMirroredComposition(composition);
     },
     noteStreamLost: (redials) => {
       compositionCapability = null;
@@ -2901,6 +2925,8 @@ export function createScreencastController(options: {
     },
     imeHandlers: {
       onFocus: (event) => {
+        if (event.currentTarget === spentMirroredInput)
+          spentMirroredInput = null;
         spareInputHasKeys =
           event.currentTarget === refs.imeSpareInputRef.current;
         // The window handing focus back after an unlock or app switch is not
@@ -2928,6 +2954,7 @@ export function createScreencastController(options: {
         commitText(text, typedStamp());
       },
       onCompositionStart: (event) => {
+        if (event.currentTarget === spentMirroredInput) return;
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
         composing = true;
@@ -2956,6 +2983,7 @@ export function createScreencastController(options: {
         }
       },
       onCompositionEnd: (event) => {
+        if (event.currentTarget === spentMirroredInput) return;
         // `composing` is cleared by a lost or refused arm, which cannot end
         // the keyboard's own composition. Its eventual end, however the
         // keyboard finalizes it, belongs to the control that is gone, and
@@ -2982,6 +3010,10 @@ export function createScreencastController(options: {
         else if (compositionVoidedBy === "navigated") claimControl();
       },
       onInput: (event) => {
+        if (event.currentTarget === spentMirroredInput) {
+          event.currentTarget.value = "";
+          return;
+        }
         if (composing) {
           onImeComposingInput(event);
           return;
