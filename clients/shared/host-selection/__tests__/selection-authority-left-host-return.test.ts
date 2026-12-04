@@ -140,6 +140,54 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("admits the younger departure while the older one is still earning proof", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.answer("c");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.drop("b");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("c");
+    s.answer("b");
+    s.clock.advance(10_000);
+    s.answer("a");
+    s.clock.advance(10_000);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(10_000);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("admits the older ready departure without waiting for a younger one", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.answer("c");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.drop("b");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("c");
+    s.answer("a");
+    s.clock.advance(10_000);
+    s.answer("b");
+    s.clock.advance(RETURN_MS - 10_000);
+    expect(s.effective()).toBe("a");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
   it("admits a mature ready return when the higher-ranked competitor goes", () => {
     const s = scene({
       hostIds: ["a", "b"],

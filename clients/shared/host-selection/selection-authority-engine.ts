@@ -2566,19 +2566,23 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // M5: the target is the preference, or the local host when there is none.
     const localHostId = this.fleet.localHostId;
     const targetHostId = preferredHostId ?? localHostId;
-    const unadmitted = this.departures.filter(
-      (entry) =>
-        entry.since === null ||
-        now < entry.since + RETURN_TO_TARGET_STABILITY_MS ||
-        this.leaseFor(entry.hostId, leases)?.status !== "ready" ||
-        !this.isReturnFixedPoint(
+    const fixedPoints = new Map<string, boolean>();
+    const unadmitted = this.departures.filter((entry) => {
+      const eligible =
+        entry.since !== null &&
+        now >= entry.since + RETURN_TO_TARGET_STABILITY_MS &&
+        this.leaseFor(entry.hostId, leases)?.status === "ready" &&
+        this.isReturnFixedPoint(
           entry.hostId,
           targetHostId,
           localHostId,
           leases,
           now,
-        ),
-    );
+          fixedPoints,
+        );
+      fixedPoints.set(entry.hostId, eligible);
+      return !eligible;
+    });
     const mayExplicitlySelect = (hostId: string): boolean =>
       cause === "activate" && hostId === targetHostId;
     const admittedLeases = leases.filter(
@@ -2990,9 +2994,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (localHostId !== null && this.isUsable(localHostId, leases)) {
       return localHostId;
     }
+    const hypotheticalIndex =
+      hypotheticalIncumbent === undefined
+        ? this.departures.length
+        : this.departures.findIndex(
+            (entry) => entry.hostId === hypotheticalIncumbent,
+          );
     const left = this.departures.find(
-      (entry) =>
-        entry.hostId !== hypotheticalIncumbent &&
+      (entry, index) =>
+        index < hypotheticalIndex &&
         entry.since !== null &&
         this.leaseFor(entry.hostId, leases)?.status === "ready" &&
         this.isAutomaticCandidate(entry.hostId, leases),
@@ -3018,14 +3028,26 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     localHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
     now: number,
+    fixedPoints: ReadonlyMap<string, boolean>,
   ): boolean {
     const oldHold = this.coldStartHold;
     try {
+      const returnIndex = this.departures.findIndex(
+        (entry) => entry.hostId === hostId,
+      );
+      const hypotheticalLeases = leases.filter((lease) => {
+        const index = this.departures.findIndex(
+          (entry) => entry.hostId === lease.hostId,
+        );
+        if (index < 0 || index >= returnIndex) return true;
+        const older = this.departures[index];
+        return older !== undefined && fixedPoints.get(older.hostId) === true;
+      });
       return (
         this.deriveDesiredEffective(
           targetHostId,
           localHostId,
-          leases,
+          hypotheticalLeases,
           now,
           true,
           "failover",
