@@ -8,6 +8,7 @@ import {
 } from "@/lib/tab-recovery/history";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
 import {
   createJSONStorage,
   persist,
@@ -2145,56 +2146,58 @@ export function landingDraftRememberSynced(
   collectedGeneration: number,
   ownerHostId: string | null,
 ): void {
-  // A drafts listing calls this once per tombstone, and every `setState` here
-  // writes the whole store where local persistence is on (web, mobile).
-  const held = useLandingDraftStore
+  // A drafts listing calls this once per row and per tombstone, and every
+  // `setState` here re-renders every reader of the drafts and writes the whole
+  // store where local persistence is on (web, mobile), so a row this leaves
+  // as it was is not written.
+  const draft = useLandingDraftStore
     .getState()
-    .drafts.some((draft) => draft.id === draftId);
-  if (!held) return;
+    .drafts.find((entry) => entry.id === draftId);
+  if (draft === undefined) return;
+  // A revision numbers a row on ONE host, so the clamp below belongs to
+  // one numbering line and must not outlive it. `adoptLandingDraft` moves
+  // a draft to another host WITHOUT resetting `hostRevision`, and that
+  // host numbers from scratch - clamping its ACK against the old owner's
+  // high-water mark would refuse the new owner's real documents for good.
+  // A null on EITHER side is "not known to be a different line": the
+  // row's first ACK, or a tombstone that carries no document to ask.
+  // Unknown clamps, because never going backward is the safe half.
+  const sameLine =
+    ownerHostId === null ||
+    draft.ownerHostId === null ||
+    draft.ownerHostId === ownerHostId;
+  const synced = {
+    hostRevision: sameLine
+      ? Math.max(draft.hostRevision, hostRevision)
+      : hostRevision,
+    // Clamped behind a newer observed revision: the held revision is
+    // another writer's, not this acknowledgement, so the account
+    // provenance loses its proof and the row counts as chosen.
+    accountFollowsDefault:
+      draft.accountFollowsDefault &&
+      !(sameLine && hostRevision < draft.hostRevision),
+    // Record WHOSE revision this is. Nothing else on the ACK path does,
+    // so without it a draft that was only ever published - never sent a
+    // host document - keeps a null owner forever, and the frontier check
+    // in `applyLandingHostDocument`, which is keyed on owner equality,
+    // silently opts out on the most ordinary draft there is.
+    ownerHostId:
+      hostRevision > 0 && ownerHostId !== null
+        ? ownerHostId
+        : draft.ownerHostId,
+    syncedGeneration:
+      collectedGeneration >= draft.generation
+        ? draft.generation
+        : draft.syncedGeneration,
+    // The host holds the row (and the retraction debt) from the first
+    // ACK on: the one-shot pointer must not ride a later write.
+    supersedes: hostRevision > 0 ? null : draft.supersedes,
+  };
+  if (shallow({ ...draft, ...synced }, draft)) return;
   useLandingDraftStore.setState((state) => ({
-    drafts: state.drafts.map((draft) => {
-      if (draft.id !== draftId) return draft;
-      // A revision numbers a row on ONE host, so the clamp below belongs to
-      // one numbering line and must not outlive it. `adoptLandingDraft` moves
-      // a draft to another host WITHOUT resetting `hostRevision`, and that
-      // host numbers from scratch - clamping its ACK against the old owner's
-      // high-water mark would refuse the new owner's real documents for good.
-      // A null on EITHER side is "not known to be a different line": the
-      // row's first ACK, or a tombstone that carries no document to ask.
-      // Unknown clamps, because never going backward is the safe half.
-      const sameLine =
-        ownerHostId === null ||
-        draft.ownerHostId === null ||
-        draft.ownerHostId === ownerHostId;
-      return {
-        ...draft,
-        hostRevision: sameLine
-          ? Math.max(draft.hostRevision, hostRevision)
-          : hostRevision,
-        // Clamped behind a newer observed revision: the held revision is
-        // another writer's, not this acknowledgement, so the account
-        // provenance loses its proof and the row counts as chosen.
-        accountFollowsDefault:
-          draft.accountFollowsDefault &&
-          !(sameLine && hostRevision < draft.hostRevision),
-        // Record WHOSE revision this is. Nothing else on the ACK path does,
-        // so without it a draft that was only ever published - never sent a
-        // host document - keeps a null owner forever, and the frontier check
-        // in `applyLandingHostDocument`, which is keyed on owner equality,
-        // silently opts out on the most ordinary draft there is.
-        ownerHostId:
-          hostRevision > 0 && ownerHostId !== null
-            ? ownerHostId
-            : draft.ownerHostId,
-        syncedGeneration:
-          collectedGeneration >= draft.generation
-            ? draft.generation
-            : draft.syncedGeneration,
-        // The host holds the row (and the retraction debt) from the first
-        // ACK on: the one-shot pointer must not ride a later write.
-        supersedes: hostRevision > 0 ? null : draft.supersedes,
-      };
-    }),
+    drafts: state.drafts.map((entry) =>
+      entry.id === draftId ? { ...entry, ...synced } : entry,
+    ),
   }));
 }
 

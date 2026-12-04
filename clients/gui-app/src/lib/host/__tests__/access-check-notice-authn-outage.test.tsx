@@ -20,6 +20,7 @@ import {
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
 import type { HostTokenRenewal } from "@traycer-clients/shared/auth/host-token-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   appHostDoorObserver,
   noteHostTokenRefusal,
@@ -173,16 +174,18 @@ async function startSignedInHoldingToken(
     expect(env.runnerHost.hostTokens.current(USER_ID, COMPUTER)).not.toBeNull();
   }
 
-  act(() => {
-    useSelectionAuthorityStore.getState().applyKernelSnapshot({
-      attached: true,
-      preferredHostId: COMPUTER,
-      targetHostId: COMPUTER,
-      effectiveHostId: COMPUTER,
-      leases: [{ hostId: COMPUTER, status: "ready", dead: null }],
-      selectionRevision: 1,
-    });
+  const authority = mountTestSelectionAuthority({
+    hosts: [
+      { hostId: COMPUTER, kind: "local", teamOwned: false, route: "relay" },
+    ],
+    localHostId: COMPUTER,
+    savedPick: COMPUTER,
+    readyComputers: [COMPUTER],
   });
+  await act(async () => {
+    expect(await authority.activate(COMPUTER)).toEqual({ ok: true });
+  });
+  expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(COMPUTER);
   render(<AccessCheckNotice />);
   expect(screen.queryByTestId("access-check-notice")).toBeNull();
 

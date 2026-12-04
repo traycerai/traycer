@@ -14,10 +14,7 @@ import {
 } from "@testing-library/react";
 import { outdatedTimeout } from "y-protocols/awareness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  HostNotificationsCloudFeedRowV17,
-  HostNotificationsIndicatorState,
-} from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsIndicatorState } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
 import {
@@ -43,13 +40,19 @@ import {
   tabItemId,
   tabRefKey,
   type SplitStripItem,
-  type StripItem,
 } from "@/stores/tabs/layout";
 import type { TabGroups } from "@/stores/tabs/tab-groups";
-import type { HeaderTab, TabRef } from "@/stores/tabs/types";
+import type { HeaderTab } from "@/stores/tabs/types";
 import { StripNeedsYouContext } from "../strip-needs-you-context";
 import type { StripSectionEntry, StripSectionGroup } from "../strip-sections";
 import { useStripSections } from "../use-strip-sections";
+import {
+  cloudRow,
+  draftTab,
+  epicTab,
+  refOf,
+  tabItem,
+} from "./strip-sections-fixture";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 const NO_FLAGS: HostNotificationsIndicatorState = {
@@ -61,30 +64,6 @@ const NO_FLAGS: HostNotificationsIndicatorState = {
   unreadCount: 0,
 };
 
-function epicTab(epicId: string): HeaderTab {
-  return {
-    kind: "epic",
-    id: `tab-${epicId}`,
-    epicId,
-    hostId: null,
-    route: `/epics/${epicId}`,
-    name: epicId,
-    icon: null,
-    canClose: true,
-    canDuplicate: true,
-    canOpenInNewWindow: true,
-  };
-}
-
-function refOf(tab: HeaderTab): TabRef {
-  return { kind: tab.kind, id: tab.id };
-}
-
-function tabItem(tab: HeaderTab): StripItem {
-  const ref = refOf(tab);
-  return { kind: "tab", id: tabItemId(ref), ref };
-}
-
 function splitItem(left: HeaderTab, right: HeaderTab): SplitStripItem {
   return {
     kind: "split",
@@ -94,83 +73,6 @@ function splitItem(left: HeaderTab, right: HeaderTab): SplitStripItem {
     focusedSide: "left",
     routeBackingSide: "left",
     leftRatio: 0.5,
-  };
-}
-
-function cloudRow(input: {
-  readonly entryId: string;
-  readonly at: number;
-  readonly epicId: string;
-  readonly entry:
-    | {
-        readonly kind: "approval.requested" | "interview.requested";
-        readonly agentTitle: string;
-      }
-    | { readonly kind: "agent.stopped"; readonly failed: boolean };
-}): HostNotificationsCloudFeedRowV17 {
-  const { entryId, at, epicId, entry } = input;
-  const chatId = `chat-${entryId}`;
-  const base = {
-    id: entryId,
-    updatedAt: at,
-    readAt: null,
-    sourceRef: entryId,
-    epicId,
-    chatId,
-  };
-  const presentation = { epicTitle: epicId, chatTitle: null };
-  if (entry.kind === "agent.stopped") {
-    return {
-      entryId,
-      originHostId: "host-a",
-      coalesceKey: `agent.stopped:${chatId}`,
-      entry: {
-        ...base,
-        kind: "agent.stopped",
-        severity: entry.failed ? "failure" : "done",
-        outcome: entry.failed ? "errored" : "completed",
-        payload: {
-          kind: "chat",
-          epicId,
-          chatId,
-          agentName: `Agent ${entryId}`,
-          taskTitle: epicId,
-          outcome: entry.failed ? "errored" : "completed",
-        },
-      },
-      presentation,
-    };
-  }
-  return {
-    entryId,
-    originHostId: "host-a",
-    coalesceKey: `${entry.kind}:${chatId}`,
-    entry: {
-      ...base,
-      kind: entry.kind,
-      severity: "needs_action",
-      outcome: null,
-      resolvedAt: null,
-      payload:
-        entry.kind === "approval.requested"
-          ? {
-              kind: "approval",
-              epicId,
-              chatId,
-              chatTitle: entry.agentTitle,
-              taskTitle: epicId,
-              approvalId: entryId,
-            }
-          : {
-              kind: "interview",
-              epicId,
-              chatId,
-              chatTitle: entry.agentTitle,
-              taskTitle: epicId,
-              interviewBlockId: "block-1",
-            },
-    },
-    presentation: { epicTitle: epicId, chatTitle: entry.agentTitle },
   };
 }
 
@@ -524,6 +426,40 @@ describe("useStripSections", () => {
       setChatApproval("epic-gated", "chat-gated", null);
     });
     expect(result.current.map(({ section }) => section)).toEqual(["idle"]);
+  });
+
+  it("keeps its waiting-reason subscriptions through a tab list rebuilt by a draft's change", () => {
+    const tab = epicTab("epic-gated");
+    const layoutItems = [tabItem(tab)];
+    warmEpic("epic-gated", [chatProjection("chat-gated", {})]);
+    act(() => {
+      setChatApproval("epic-gated", "chat-gated", null);
+    });
+    const chat = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.epicId === "epic-gated");
+    if (chat === undefined) throw new Error("the chat session is not warm");
+    const subscribe = vi.spyOn(chat.store, "subscribe");
+
+    const view = renderHook(
+      (props: { readonly draftName: string }) =>
+        useStripSections({
+          headerItemIds: layoutItems.map((item) => item.id),
+          layoutItems,
+          groups: undefined,
+          customizations: undefined,
+          tabs: [tab, draftTab(props.draftName)],
+        }),
+      {
+        initialProps: { draftName: "Untitled" },
+        wrapper: wrapperOf({}, new Set(["epic-gated"])),
+      },
+    );
+    const subscribed = subscribe.mock.calls.length;
+    view.rerender({ draftName: "Fix the build" });
+
+    expect(subscribed).toBeGreaterThan(0);
+    expect(subscribe.mock.calls.length).toBe(subscribed);
   });
 
   describe("a task worked only on another machine", () => {

@@ -25,6 +25,7 @@ import { hostPidMetadataPath } from "../../store/paths";
 import { probeHostHealth } from "../health-probe";
 import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
 import {
+  releasedHostUpdateShutdown,
   requireCooperativeShutdown,
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
@@ -79,6 +80,7 @@ import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import {
   forceStopHostProcess,
   forceStopHostProcessReporting,
+  ReleasedHostShutdownIdentityError,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
   type CooperativeShutdownOutcome,
@@ -395,11 +397,7 @@ async function takeoverDesktopRegistration(
   // CLI label holding the only process, the stand-down below makes the claim.
   const claimHere = !(cliProbe.kind === "loaded" && cliProbe.running);
   const outcome: CooperativeShutdownOutcome | null = claimHere
-    ? await requestCooperativeShutdown(
-        label.environment,
-        "takeover",
-        "shutdown",
-      )
+    ? await requestDesktopTakeoverShutdown(label, agentProbe.running)
     : null;
   if (outcome !== null && outcome.kind === "busy") {
     throw cliError({
@@ -429,6 +427,13 @@ async function takeoverDesktopRegistration(
       outcome.kind,
       null,
     );
+  }
+  if (
+    claimHere &&
+    agentProbe.running &&
+    (await releasedHostUpdateShutdown(label.environment)) !== undefined
+  ) {
+    throw updateShutdownDeferred();
   }
   const logger = createCliLogger(label.environment);
   if (
@@ -589,6 +594,27 @@ async function takeoverDesktopRegistration(
             ? "no-host"
             : "skipped-unreachable",
   };
+}
+
+async function requestDesktopTakeoverShutdown(
+  label: ServiceLabel,
+  agentRunning: boolean,
+): Promise<CooperativeShutdownOutcome> {
+  try {
+    return await requestCooperativeShutdown(
+      label.environment,
+      "takeover",
+      "shutdown",
+    );
+  } catch (error) {
+    if (agentRunning || !(error instanceof ReleasedHostShutdownIdentityError)) {
+      throw error;
+    }
+    // An idle label may be unloaded if the unstamped publication is stale.
+    // The liveness probe does not claim or stop the process it names.
+    await refuseIfPublishedHostAlive(label, null);
+    return { kind: "no-metadata" };
+  }
 }
 
 // Rule 3 of `takeoverDesktopRegistration`: the positive gate before the
@@ -1032,6 +1058,9 @@ async function standDownLiveCliLabelHost(
     );
     await unloadCliLabelJob(label, cliProbe, run, retiredAgentLabelId);
     return { kind: "cli-host-stopped", cooperativeStop: "no-host" };
+  }
+  if ((await releasedHostUpdateShutdown(label.environment)) !== undefined) {
+    throw updateShutdownDeferred();
   }
   const outcome = await requestCooperativeShutdown(
     label.environment,

@@ -63,6 +63,13 @@ vi.mock("@/hooks/host/use-host-capability-probe", () => ({
   useHostCapabilityProbe: () => ({ data: undefined }),
 }));
 
+const directory = vi.hoisted((): { websocketUrl: string | null } => ({
+  websocketUrl: null,
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => ({ websocketUrl: directory.websocketUrl }),
+}));
+
 import { usePlainTerminalAuthority } from "@/hooks/terminal/use-plain-terminal-authority";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 
@@ -362,12 +369,14 @@ class LogicalOrderingStreamClient extends WsStreamClient<HostStreamRpcRegistry> 
   }
 }
 
-function fixture(list: readonly PlainTerminalProjection[]): {
+interface AuthorityFixture {
   readonly queryClient: QueryClient;
   readonly client: HostClient<HostRpcRegistry>;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
-} {
+}
+
+function fixture(list: readonly PlainTerminalProjection[]): AuthorityFixture {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -409,6 +418,24 @@ function fixture(list: readonly PlainTerminalProjection[]): {
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode =>
     createElement(QueryClientProvider, { client: queryClient }, props.children);
   return { queryClient, client, messenger, Wrapper };
+}
+
+function renderVersioned(
+  test: AuthorityFixture,
+  streamClient: ControlledStreamClient,
+  capabilityIncarnation: string,
+) {
+  return renderHook(
+    (props: { readonly capabilityIncarnation: string }) =>
+      usePlainTerminalAuthority({
+        hostId: HOST_ID,
+        scope: SCOPE,
+        client: test.client,
+        streamClient,
+        capabilityIncarnation: props.capabilityIncarnation,
+      }),
+    { initialProps: { capabilityIncarnation }, wrapper: test.Wrapper },
+  );
 }
 
 function recordCapableManifest(): void {
@@ -643,6 +670,7 @@ describe("usePlainTerminalAuthority integration", () => {
     cleanup();
     vi.restoreAllMocks();
     resetNegotiatedManifests();
+    directory.websocketUrl = null;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useLandingPanelStore.getState().resetForTests();
   });
@@ -1529,6 +1557,107 @@ describe("usePlainTerminalAuthority integration", () => {
 
     rendered.unmount();
     expect(stream.session.closeCount).toBe(1);
+  });
+
+  it.each(["open", "reconnecting"] as const)(
+    "keeps a stream that is %s when only the host's version moved",
+    async (status) => {
+      recordCapableManifest();
+      const test = fixture([terminal(1, null)]);
+      const stream = new ControlledStreamClient("supported");
+      const rendered = renderVersioned(test, stream, "host-v1");
+      await waitFor(() => expect(stream.subscribeCount).toBe(1));
+      act(() => {
+        stream.session.emitStatus("open", null);
+        stream.session.emitFrame(stateFrame([terminal(1, "kept")]));
+        stream.session.emitStatus(status, null);
+      });
+
+      rendered.rerender({ capabilityIncarnation: "host-v2" });
+      expect(stream.subscribeCount).toBe(1);
+      expect(stream.session.closeCount).toBe(0);
+      expect(rendered.result.current.terminals[0]?.record.manualTitle).toBe(
+        "kept",
+      );
+
+      rendered.unmount();
+      expect(stream.session.closeCount).toBe(1);
+    },
+  );
+
+  it("replaces an open stream when the host moved to another address", async () => {
+    recordCapableManifest();
+    directory.websocketUrl = "ws://127.0.0.1:4001/stream";
+    const test = fixture([terminal(1, null)]);
+    const stream = new ControlledStreamClient("supported");
+    const rendered = renderVersioned(test, stream, "host-v1");
+    await waitFor(() => expect(stream.subscribeCount).toBe(1));
+    const before = stream.session;
+    act(() => before.emitStatus("open", null));
+
+    directory.websocketUrl = "ws://127.0.0.1:4002/stream";
+    rendered.rerender({ capabilityIncarnation: "host-v1" });
+    expect(stream.subscribeCount).toBe(2);
+    expect(before.closeCount).toBe(1);
+    expect(stream.session.closeCount).toBe(0);
+
+    rendered.unmount();
+    expect(stream.session.closeCount).toBe(1);
+  });
+
+  it("leaves two surfaces on the one open stream as each learns of the new version", async () => {
+    recordCapableManifest();
+    const test = fixture([terminal(1, null)]);
+    const stream = new ControlledStreamClient("supported");
+    const sidebar = renderVersioned(test, stream, "host-v1");
+    await waitFor(() => expect(stream.subscribeCount).toBe(1));
+    const tab = renderVersioned(test, stream, "host-v1");
+    await waitFor(() => expect(tab.result.current.query.isSuccess).toBe(true));
+    act(() => {
+      stream.session.emitStatus("open", null);
+      stream.session.emitFrame(stateFrame([terminal(1, "shared")]));
+    });
+
+    tab.rerender({ capabilityIncarnation: "host-v2" });
+    expect(stream.subscribeCount).toBe(1);
+    sidebar.rerender({ capabilityIncarnation: "host-v2" });
+    expect(stream.subscribeCount).toBe(1);
+    expect(stream.session.closeCount).toBe(0);
+
+    sidebar.unmount();
+    expect(stream.session.closeCount).toBe(0);
+    expect(tab.result.current.canMutate).toBe(true);
+    tab.unmount();
+    expect(stream.session.closeCount).toBe(1);
+  });
+
+  it("replaces a refused stream two surfaces share once, not once for each", async () => {
+    recordCapableManifest();
+    const test = fixture([terminal(1, null)]);
+    const stream = new ControlledStreamClient("supported");
+    const sidebar = renderVersioned(test, stream, "host-v1");
+    await waitFor(() => expect(stream.subscribeCount).toBe(1));
+    const tab = renderVersioned(test, stream, "host-v1");
+    await waitFor(() => expect(tab.result.current.query.isSuccess).toBe(true));
+    act(() =>
+      stream.session.emitStatus("closed", {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "INCOMPATIBLE",
+          reason: "old host lacks terminal.plain.subscribeList",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      }),
+    );
+
+    tab.rerender({ capabilityIncarnation: "host-v2" });
+    expect(stream.subscribeCount).toBe(2);
+    act(() => stream.session.emitStatus("open", null));
+    sidebar.rerender({ capabilityIncarnation: "host-v2" });
+    expect(stream.subscribeCount).toBe(2);
+    expect(stream.session.closeCount).toBe(0);
   });
 
   it("replaces only an actual client generation and closes it on unmount", async () => {

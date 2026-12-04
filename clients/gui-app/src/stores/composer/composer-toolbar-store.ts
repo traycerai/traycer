@@ -216,8 +216,9 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
 }
 
 export interface DefaultAccount {
+  readonly hostId: string;
   readonly harnessId: ProviderId;
-  readonly profileId: string;
+  readonly profileId: string | null;
 }
 
 /**
@@ -300,6 +301,7 @@ export interface CreateComposerToolbarStoreInput {
   readonly ultracodeCarried: boolean;
   /** Seeds `catalog.hostId`; kept in sync at runtime via `setCatalog`. */
   readonly hostId: string | null;
+  readonly defaultsSignedOutAccount?: boolean;
   /**
    * What an effort the selected model does not advertise clamps to, for
    * display and emit alike (`normalizeReasoningForModel`). Composer surfaces
@@ -338,15 +340,18 @@ export function createComposerToolbarStore(
     purpose,
     reasoningFallback: input.reasoningFallback,
     staged: false,
+    account: null,
   };
   const policyFor = (state: ComposerToolbarState): ToolbarSurfacePolicy => ({
     ...policy,
     staged: state.sandboxRunTarget === "staged",
+    account: presentedAccount(state),
   });
   const initialCatalog: ComposerToolbarCatalog = {
     hostId: input.hostId,
     chatLineCarriesAutoMode: input.chatLineCarriesAutoMode,
     ultracodeCarried: input.ultracodeCarried,
+    defaultsSignedOutAccount: input.defaultsSignedOutAccount,
     harnesses: undefined,
     modelsHarnessId: input.values.selection.harnessId,
     modelsProfileId: input.values.selection.profileId,
@@ -361,7 +366,7 @@ export function createComposerToolbarStore(
       const state = get();
       const values = { ...state.values, ...patch };
       const derived = deriveToolbarState(
-        presentedValues(values, state),
+        values,
         state.catalog,
         state,
         policyFor(state),
@@ -415,7 +420,6 @@ export function createComposerToolbarStore(
           previous: state,
           policy: policyFor(state),
           release: state.pendingSettingsEmit,
-          account: presentedAccount(state),
         });
       set({
         values: releasedValues,
@@ -519,7 +523,7 @@ export function createComposerToolbarStore(
         const state = get();
         if (state.seedKey === seedKey) return;
         const derived = deriveToolbarState(
-          presentedValues(values, state),
+          values,
           state.catalog,
           state,
           policyFor(state),
@@ -539,7 +543,7 @@ export function createComposerToolbarStore(
         const { staged } = policyFor(state);
         if (settledOn(state, catalog, staged)) return;
         const keptDerived = deriveToolbarState(
-          presentedValues(state.values, state),
+          state.values,
           catalog,
           state,
           policyFor(state),
@@ -550,12 +554,7 @@ export function createComposerToolbarStore(
         const derived =
           kept === null
             ? keptDerived
-            : deriveToolbarState(
-                presentedValues(kept, state),
-                catalog,
-                state,
-                policyFor(state),
-              );
+            : deriveToolbarState(kept, catalog, state, policyFor(state));
         // The emit decision lives in one named, testable place. A kept pick
         // takes any deferred edit with it to the draft: its emit would carry
         // the kept pick to the host's settings too.
@@ -570,7 +569,6 @@ export function createComposerToolbarStore(
             previous: state,
             policy: policyFor(state),
             release: emit,
-            account: presentedAccount(state),
           });
         // Owed only while a stage keeps it: once one leaves, this host presents
         // the pick again and nothing here is the person's to write.
@@ -613,10 +611,10 @@ export function createComposerToolbarStore(
         set({
           defaultAccount: account,
           ...deriveToolbarState(
-            presentedValues(state.values, next),
+            state.values,
             state.catalog,
             state,
-            policyFor(state),
+            policyFor(next),
           ),
         });
       },
@@ -628,10 +626,10 @@ export function createComposerToolbarStore(
         set({
           accountChosen: chosen,
           ...deriveToolbarState(
-            presentedValues(state.values, next),
+            state.values,
             state.catalog,
             state,
-            policyFor(state),
+            policyFor(next),
           ),
         });
       },
@@ -647,7 +645,6 @@ function resolveReleasedToolbarState(input: {
   readonly previous: ComposerToolbarDerived;
   readonly policy: ToolbarSurfacePolicy;
   readonly release: boolean;
-  readonly account: DefaultAccount | null;
 }): {
   readonly values: ComposerToolbarValues;
   readonly derived: ComposerToolbarDerived;
@@ -664,7 +661,7 @@ function resolveReleasedToolbarState(input: {
   return {
     values,
     derived: deriveToolbarState(
-      withDefaultAccount(values, input.account),
+      values,
       input.catalog,
       input.previous,
       input.policy,
@@ -688,65 +685,49 @@ function presentedAccount(
   return state.accountChosen ? null : state.defaultAccount;
 }
 
-function presentedValues(
-  values: ComposerToolbarValues,
-  state: Pick<ComposerToolbarState, "defaultAccount" | "accountChosen">,
-): ComposerToolbarValues {
-  return withDefaultAccount(values, presentedAccount(state));
-}
-
-function withDefaultAccount(
-  values: ComposerToolbarValues,
-  account: DefaultAccount | null,
-): ComposerToolbarValues {
-  if (
-    account === null ||
-    values.selection.harnessId !== account.harnessId ||
-    values.selection.profileId === account.profileId
-  ) {
-    return values;
-  }
-  return {
-    ...values,
-    selection: { ...values.selection, profileId: account.profileId },
-  };
-}
-
 function sameDefaultAccount(
   a: DefaultAccount | null,
   b: DefaultAccount | null,
 ): boolean {
   if (a === null || b === null) return a === b;
-  return a.harnessId === b.harnessId && a.profileId === b.profileId;
-}
-
-export function showsDefaultAccount(
-  state: Pick<
-    ComposerToolbarState,
-    "values" | "selection" | "defaultAccount" | "accountChosen"
-  >,
-): boolean {
-  const account = presentedAccount(state);
   return (
-    account !== null &&
-    state.values.selection.harnessId === account.harnessId &&
-    state.selection.profileId === account.profileId
+    a.hostId === b.hostId &&
+    a.harnessId === b.harnessId &&
+    a.profileId === b.profileId
   );
 }
 
-/**
- * Record the underlying pick without carrying a temporary default to other chats.
- */
+/** The underlying profile for history when an automatic account is shown. */
+export function profileIdForRunHistory(
+  state: Pick<
+    ComposerToolbarState,
+    "values" | "selection" | "defaultAccount" | "accountChosen" | "catalog"
+  >,
+): string | null | undefined {
+  const account = presentedAccount(state);
+  if (
+    account === null ||
+    state.catalog.hostId !== account.hostId ||
+    state.catalog.defaultsSignedOutAccount !== true ||
+    state.selection.harnessId !== account.harnessId ||
+    state.selection.profileId !== account.profileId
+  ) {
+    return undefined;
+  }
+  return state.values.selection.harnessId === state.selection.harnessId
+    ? state.values.selection.profileId
+    : null;
+}
+
 export function withoutDefaultAccount(
   settings: ChatRunSettings,
   state: Pick<
     ComposerToolbarState,
-    "values" | "selection" | "defaultAccount" | "accountChosen"
+    "values" | "selection" | "defaultAccount" | "accountChosen" | "catalog"
   >,
 ): ChatRunSettings {
-  return showsDefaultAccount(state)
-    ? { ...settings, profileId: state.values.selection.profileId }
-    : settings;
+  const profileId = profileIdForRunHistory(state);
+  return profileId === undefined ? settings : { ...settings, profileId };
 }
 
 /** The model's name as the toolbar's chip shows it. */
@@ -781,6 +762,7 @@ interface ToolbarSurfacePolicy {
    * sandbox does not run is refused at Send.
    */
   readonly staged: boolean;
+  readonly account: DefaultAccount | null;
 }
 
 function deriveToolbarState(
@@ -789,11 +771,11 @@ function deriveToolbarState(
   previous: ComposerToolbarDerived | null,
   policy: ToolbarSurfacePolicy,
 ): ComposerToolbarDerived {
-  const { purpose, reasoningFallback, staged } = policy;
+  const { reasoningFallback, staged } = policy;
   const availabilitySelection = presentedHarnessSelection(
     values.selection,
     catalog,
-    purpose,
+    policy,
   );
   // Resolve only against the presented harness and account's catalog.
   const catalogBelongsToSelection = catalogMatchesSelection(
@@ -977,12 +959,10 @@ function shownPickValues(
     sameShownPick(shown, kept.selection)
   )
     return null;
+  const profileId = profileIdForRunHistory(state);
   return {
     ...state.values,
-    // A default account shown is still nobody's pick.
-    selection: showsDefaultAccount(state)
-      ? { ...shown, profileId: state.values.selection.profileId }
-      : shown,
+    selection: profileId === undefined ? shown : { ...shown, profileId },
     reasoning: state.reasoning,
     serviceTier: state.serviceTier,
   };
@@ -1213,14 +1193,21 @@ function presentedModelSlug(
 function presentedHarnessSelection(
   selection: HarnessModelSelection,
   catalog: ComposerToolbarCatalog,
-  purpose: ComposerToolbarPurpose,
+  { purpose, account }: ToolbarSurfacePolicy,
 ): HarnessModelSelection {
   if (purpose === "setting") return selection;
-  return effectiveSelectionFromHarnesses(
+  const available = effectiveSelectionFromHarnesses(
     selection,
     catalog.harnesses,
     catalog.keepsUnavailablePick,
   );
+  return account !== null &&
+    catalog.defaultsSignedOutAccount === true &&
+    catalog.hostId === account.hostId &&
+    available.harnessId === account.harnessId &&
+    available.profileId !== account.profileId
+    ? { ...available, profileId: account.profileId }
+    : available;
 }
 
 function effectiveSelectionFromHarnesses(

@@ -44,6 +44,10 @@ export class BrowserViewViewport {
     private readonly annotations: BrowserViewAnnotationHost,
     private readonly send: BrowserViewSend,
     private readonly isScreenLocked: () => boolean,
+    private readonly isWindowHeldDrawing: (windowId: string) => boolean,
+    private readonly holdWindowDrawing: (windowId: string) => {
+      release(): void;
+    },
   ) {}
 
   apply(
@@ -267,14 +271,10 @@ export class BrowserViewViewport {
     // paints an old emulated layout into a differently scaled new surface.
     // Only a curated agent command can set that override, and it holds a
     // debugger lease for the tab's life - so an unattached tab has no override
-    // to clear, and must not attach a debugger to find that out.
+    // to clear, and must not attach a debugger to find that out. A debugger
+    // not ready yet still forgets it, so its next enable does not put it back.
     const debug = entry.debugSession;
-    if (debug !== null && debug.isReady()) {
-      await debug.sendCommand(
-        "Emulation.clearDeviceMetricsOverride",
-        {},
-        undefined,
-      );
+    if (debug !== null && (await debug.clearDeviceMetricsOverride())) {
       signal.throwIfAborted();
     }
     if (!this.entries.isCurrent(entry))
@@ -335,12 +335,17 @@ export class BrowserViewViewport {
   ): Promise<void> {
     const requestId = randomUUID();
     const { revision } = presentation;
-    return new Promise((resolve, reject) => {
-      // The acknowledgment needs a drawn frame. A locked screen draws none, so
-      // the request is still sent (the guest lays it out once the screen is
-      // unlocked) but not waited for. A window can also stop drawing with no
-      // signal this process can read, such as a display asleep without a lock;
-      // this deadline ends that wait.
+    const windowId = entry.identity.lifecycleWindowId;
+    // The acknowledgment needs a drawn frame of the window, which a covered,
+    // minimised or locked window draws only while held drawing; the request
+    // holds it until it settles.
+    const drawing = this.holdWindowDrawing(windowId);
+    const acknowledged = new Promise<void>((resolve, reject) => {
+      // A window the hold cannot reach still stops drawing behind a lock, so
+      // then the request is still sent (the guest lays it out once the screen
+      // is unlocked) but not waited for. A window can also stop drawing with
+      // no signal this process can read, such as a display asleep without a
+      // lock; this deadline ends that wait.
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
         reject(
@@ -351,7 +356,7 @@ export class BrowserViewViewport {
       }, 4_000);
       this.pending.set(requestId, { entry, revision, resolve, reject, timer });
       const sent = this.send(
-        entry.identity.lifecycleWindowId,
+        windowId,
         RunnerHostEvent.browserViewGuestViewportRequested,
         {
           requestId,
@@ -359,7 +364,10 @@ export class BrowserViewViewport {
           ...presentation,
         },
       );
-      if (!sent || this.isScreenLocked()) {
+      if (
+        !sent ||
+        (this.isScreenLocked() && !this.isWindowHeldDrawing(windowId))
+      ) {
         this.pending.delete(requestId);
         clearTimeout(timer);
         reject(
@@ -373,6 +381,7 @@ export class BrowserViewViewport {
         );
       }
     });
+    return acknowledged.finally(() => drawing.release());
   }
 }
 

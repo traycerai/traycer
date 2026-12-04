@@ -46,7 +46,12 @@
  * The captured baseline is still load-bearing, for a different reason: it is
  * how "row wins" is detected. See {@link resolvePendingChain}.
  */
-import type { ArtifactsSlice, ChatsSlice, EpicHeader } from "./types";
+import type {
+  ArtifactsSlice,
+  ChatsSlice,
+  DeletedArtifactsSlice,
+  EpicHeader,
+} from "./types";
 
 /**
  * A rename in flight. `nodeId` may name an artifact or a chat - the overlay does not care which plane the row lives on, which is the
@@ -159,7 +164,9 @@ export const EMPTY_PENDING_OVERLAY: PendingMetadataOverlay = new Map<
 >();
 
 /** The node a mutation patches, or `null` for the epic header. */
-function mutationNodeId(mutation: PendingMetadataMutation): string | null {
+export function mutationNodeId(
+  mutation: PendingMetadataMutation,
+): string | null {
   return mutation.kind === "epic-title" ? null : mutation.nodeId;
 }
 
@@ -167,7 +174,7 @@ function mutationNodeId(mutation: PendingMetadataMutation): string | null {
  * The value a mutation is asking for, in the shape the row carries it. Renames
  * and the epic title patch a `string`; a reparent patches `string | null`.
  */
-function mutationTarget(
+export function mutationTarget(
   mutation: PendingMetadataMutation,
 ): PendingMetadataValue {
   switch (mutation.kind) {
@@ -535,13 +542,15 @@ export interface PendingOverlayAuthoritativeState {
   readonly artifacts: ArtifactsSlice;
   readonly chats: ChatsSlice;
   readonly epicTitle: string | null;
+  readonly deletedArtifacts?: DeletedArtifactsSlice;
 }
 
 /** The row field a chain patches, read from whichever slice holds the node. */
-function authoritativeValueFor(
+export function authoritativeValueFor(
   state: PendingOverlayAuthoritativeState,
   kind: PendingMetadataMutation["kind"],
   nodeId: string | null,
+  population: "artifacts" | "union",
 ): { readonly found: boolean; readonly value: PendingMetadataValue } {
   if (kind === "epic-title") return { found: true, value: state.epicTitle };
   if (nodeId === null) return { found: false, value: null };
@@ -557,7 +566,11 @@ function authoritativeValueFor(
     }
     return { found: true, value: state.artifacts.byId[nodeId].status };
   }
-  for (const byId of [state.artifacts.byId, state.chats.byId]) {
+  const slices =
+    population === "artifacts"
+      ? [state.artifacts.byId]
+      : [state.artifacts.byId, state.chats.byId];
+  for (const byId of slices) {
     if (!Object.hasOwn(byId, nodeId)) continue;
     const row = byId[nodeId];
     return {
@@ -621,7 +634,12 @@ export function collectDeadPendingMutationOutcomes(
     if (seen.has(chainKey)) continue;
     seen.add(chainKey);
     const chain = chainFor(overlay, mutation.kind, nodeId);
-    const authoritative = authoritativeValueFor(state, mutation.kind, nodeId);
+    const authoritative = authoritativeValueFor(
+      state,
+      mutation.kind,
+      nodeId,
+      "union",
+    );
     const resolved = authoritative.found
       ? resolvePendingChain(authoritative.value, chain)
       : null;

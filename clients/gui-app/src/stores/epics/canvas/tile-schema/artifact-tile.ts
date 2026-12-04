@@ -274,6 +274,9 @@ export function parseEpicNodeRef(value: unknown): EpicNodeRef | null {
     name: value.name,
     hostId: value.hostId,
     ...pinned,
+    ...(value.type === "chat" && typeof value.ownerUserId === "string"
+      ? { ownerUserId: value.ownerUserId }
+      : {}),
   };
 }
 
@@ -358,6 +361,9 @@ function serializeEpicNodeRef(node: EpicNodeRef): DesktopJsonValue {
     hostId: node.hostId,
     ...(node.type === "html" && node.htmlVersion !== undefined
       ? { htmlVersion: node.htmlVersion }
+      : {}),
+    ...(node.type === "chat" && node.ownerUserId !== undefined
+      ? { ownerUserId: node.ownerUserId }
       : {}),
     ...(node.type === "file" && node.fileVersion !== undefined
       ? { fileVersion: node.fileVersion }

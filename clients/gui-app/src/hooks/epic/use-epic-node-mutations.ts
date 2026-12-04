@@ -9,16 +9,36 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+  poolReplacementWriteFailureDetail,
+} from "@/lib/local-epic-write-outcome";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import { appLogger } from "@/lib/logger";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import {
+  isUnconfirmedWriteExpiry,
+  type EpicWriteCommandIntent,
+} from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { toast } from "sonner";
 import { useStore } from "zustand";
+import { useCallback } from "react";
+import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
+
+function writeFailureDescription(error: Error): string | undefined {
+  return error instanceof PoolReplacementAbandonedWriteError
+    ? (poolReplacementWriteFailureDetail() ?? undefined)
+    : error.message;
+}
 
 interface CommandMutationCallbacks<Response, Variables> {
   readonly onSuccess?: (response: Response, variables: Variables) => void;
@@ -39,18 +59,26 @@ async function enqueueAndWait(
   handle: OpenEpicStoreHandle,
   intent: EpicWriteCommandIntent,
   method: string,
-): Promise<CommandRecord<EpicWriteCommandIntent>> {
+): Promise<CommandRecord<EpicWriteCommandIntent> | null> {
   const state = handle.store.getState();
   // AWAITED: the queue is worker-side now, so it mints the id over the bridge.
   // A `Promise<string | null>` here is TRUTHY, so the `=== null` refusal check
   // below would pass for a refused write and hand a promise to
   // `waitForWriteCommand` as if it were an id.
-  const commandId = await state.enqueueWriteCommand(intent);
+  const submission =
+    intent.kind === "delete-artifact"
+      ? state.enqueueWriteCommand(intent)
+      : state.submitWriteCommand(intent);
+  if (submission === "busy") return null;
+  const commandId = await submission;
   if (commandId === null) {
     throw new Error("The write was refused by the current epic projection");
   }
   const command = await state.waitForWriteCommand(commandId);
   if (command.state === "committed") return command;
+  if (isUnconfirmedWriteExpiry(command.resolution)) {
+    throw new ExpiredEpicWriteOutcomeError();
+  }
   if (command.resolution?.kind === "rejected") {
     throw HostRpcError.fromWireEnvelope(
       {
@@ -134,12 +162,21 @@ export function useEpicCreateArtifact() {
       },
     ) => variables,
     options: {
+      onMutate: () => client?.getActiveHostId() ?? null,
       onSuccess: (_data, variables) => {
         Analytics.getInstance().track(AnalyticsEvent.ArtifactCreated, {
           kind: variables.artifactType,
         });
       },
-      onError: (error) => {
+      onError: (error, _variables, hostId) => {
+        if (
+          hostId === POOL_HOST_ID &&
+          hostWriteFailureOutcome(error, hostId) === "unknown"
+        ) {
+          // The artifact tree comes from the addressed session's stream.
+          toastIndeterminateHostWrite();
+          return;
+        }
         toastFromHostError(error, "Couldn't create artifact.");
       },
     },
@@ -186,6 +223,7 @@ function useEpicDeleteArtifactCommand(
   interface Variables {
     readonly epicId: string;
     readonly artifactId: string;
+    readonly confirmedWitness?: DeleteAdoptionWitness | null;
   }
   interface Response {
     readonly deleted: boolean;
@@ -197,6 +235,9 @@ function useEpicDeleteArtifactCommand(
         {
           kind: "delete-artifact",
           artifactId: variables.artifactId,
+          ...(variables.confirmedWitness === undefined
+            ? {}
+            : { confirmedWitness: variables.confirmedWitness }),
         },
         "epic.deleteArtifact",
       );
@@ -216,11 +257,12 @@ function useEpicDeleteArtifactCommand(
       }
       return { deleted: true };
     } catch (error: unknown) {
+      if (error instanceof ExpiredEpicWriteOutcomeError) throw error;
       const normalized =
         error instanceof Error ? error : new Error(String(error));
       if (failurePresentation === "individual") {
         toast.error("Couldn't delete artifact.", {
-          description: normalized.message,
+          description: writeFailureDescription(normalized),
         });
       }
       throw normalized;
@@ -261,14 +303,7 @@ function useEpicDeleteArtifactCommand(
  */
 export function useEpicUpdateArtifactStatus(artifactId: string | null) {
   const handle = useOpenEpicHandle();
-  const isPending = useStore(handle.store, (state) =>
-    state.writeCommands.some(
-      (command) =>
-        command.state === "pending" &&
-        command.intent.kind === "update-artifact-status" &&
-        command.intent.artifactId === artifactId,
-    ),
-  );
+  const isPending = useWriteFieldBusy(handle, "status", artifactId);
   interface Variables {
     readonly epicId: string;
     readonly artifactId: string;
@@ -280,7 +315,7 @@ export function useEpicUpdateArtifactStatus(artifactId: string | null) {
   }
   const mutateAsync = async (variables: Variables): Promise<Response> => {
     try {
-      await enqueueAndWait(
+      const result = await enqueueAndWait(
         handle,
         {
           kind: "update-artifact-status",
@@ -290,16 +325,18 @@ export function useEpicUpdateArtifactStatus(artifactId: string | null) {
         },
         "epic.updateArtifactStatus",
       );
+      if (result === null) return { updated: false };
       Analytics.getInstance().track(AnalyticsEvent.ArtifactStatusChanged, {
         kind: variables.artifactType,
         status: analyticsTicketStatus(variables.status),
       });
       return { updated: true };
     } catch (error: unknown) {
+      if (error instanceof ExpiredEpicWriteOutcomeError) throw error;
       const normalized =
         error instanceof Error ? error : new Error(String(error));
       toast.error("Couldn't update status.", {
-        description: normalized.message,
+        description: writeFailureDescription(normalized),
       });
       throw normalized;
     }
@@ -332,14 +369,7 @@ export function useEpicRenameArtifact(
   trackUserIntent: boolean,
 ) {
   const handle = useOpenEpicHandle();
-  const isPending = useStore(handle.store, (state) =>
-    state.writeCommands.some(
-      (command) =>
-        command.state === "pending" &&
-        command.intent.kind === "rename-artifact" &&
-        command.intent.artifactId === artifactId,
-    ),
-  );
+  const isPending = useWriteFieldBusy(handle, "rename", artifactId);
   interface Variables {
     readonly epicId: string;
     readonly artifactId: string;
@@ -348,30 +378,35 @@ export function useEpicRenameArtifact(
   interface Response {
     readonly updated: boolean;
   }
-  const mutateAsync = async (variables: Variables): Promise<Response> => {
-    try {
-      await enqueueAndWait(
-        handle,
-        {
-          kind: "rename-artifact",
-          artifactId: variables.artifactId,
-          title: variables.title,
-        },
-        "epic.renameArtifact",
-      );
-      if (trackUserIntent) {
-        Analytics.getInstance().track(AnalyticsEvent.ArtifactRenamed, null);
+  const mutateAsync = useCallback(
+    async (variables: Variables): Promise<Response> => {
+      try {
+        const result = await enqueueAndWait(
+          handle,
+          {
+            kind: "rename-artifact",
+            artifactId: variables.artifactId,
+            title: variables.title,
+          },
+          "epic.renameArtifact",
+        );
+        if (result === null) return { updated: false };
+        if (trackUserIntent) {
+          Analytics.getInstance().track(AnalyticsEvent.ArtifactRenamed, null);
+        }
+        return { updated: true };
+      } catch (error: unknown) {
+        if (error instanceof ExpiredEpicWriteOutcomeError) throw error;
+        const normalized =
+          error instanceof Error ? error : new Error(String(error));
+        toast.error("Couldn't rename artifact.", {
+          description: writeFailureDescription(normalized),
+        });
+        throw normalized;
       }
-      return { updated: true };
-    } catch (error: unknown) {
-      const normalized =
-        error instanceof Error ? error : new Error(String(error));
-      toast.error("Couldn't rename artifact.", {
-        description: normalized.message,
-      });
-      throw normalized;
-    }
-  };
+    },
+    [handle, trackUserIntent],
+  );
   const mutate = (variables: Variables): void => {
     // Consumed for the same reason the status wrapper above consumes it: the
     // rename's refusal path is the same `enqueueAndWait` throw, and this

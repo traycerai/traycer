@@ -94,6 +94,7 @@ function buildParams(closeWs: () => void) {
       // No case in this suite exercises a verdict change; a no-op satisfies
       // the port without a second listener to drive.
       subscribeCloudVerdictChange: (_onChange: () => void) => () => undefined,
+      hostVersion: () => null,
       // No endpoint ever moves in these assembly tests; return a no-op disposer.
       subscribeEndpointChange: () => () => undefined,
       notifyRecoveredForNamedHost,
@@ -217,21 +218,25 @@ describe("openDurableStreamTransport", () => {
 
   it("re-dials at once when the host's dialable endpoint moves, not on benign re-emits", () => {
     const reconnectAll = vi.fn();
+    const noteHostMayHaveRestarted = vi.fn();
     const fakeWs = {
       close: vi.fn(),
       reconnectAll,
+      noteHostMayHaveRestarted,
       subscribeAvailabilityRecovered: () => () => undefined,
     };
     mocks.buildHostStreamClient.mockReturnValue(fakeWs);
     mocks.subscribeStreamWakeReconnect.mockReturnValue(() => undefined);
 
     let websocketUrl: string | null = "ws://host-a/rpc";
+    let hostVersion = "1.0.0";
     let fireDirectoryChange: () => void = () => undefined;
     const params = {
       target: FAKE_TARGET,
       userId: "user-a",
       endpoint: () =>
         websocketUrl === null ? null : { hostId: "host-a", websocketUrl },
+      hostVersion: () => hostVersion,
       bearer: () => null,
       auth: AUTH,
       runnerHost: RUNNER_HOST,
@@ -249,6 +254,15 @@ describe("openDurableStreamTransport", () => {
     // A benign re-emit with the SAME url (every `onLocalHostChange` rebuilds the
     // entry) must NOT churn the socket.
     fireDirectoryChange();
+    expect(reconnectAll).not.toHaveBeenCalled();
+    expect(noteHostMayHaveRestarted).not.toHaveBeenCalled();
+
+    // Another version at the same address hurries a waiting socket, and drops
+    // no open one.
+    hostVersion = "2.0.0";
+    fireDirectoryChange();
+    fireDirectoryChange();
+    expect(noteHostMayHaveRestarted).toHaveBeenCalledTimes(1);
     expect(reconnectAll).not.toHaveBeenCalled();
 
     // Host restart / re-provision moves to a new `websocketUrl`: re-dial at once

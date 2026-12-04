@@ -36,6 +36,7 @@ function createEntry(
       key: capability,
       ...capability,
       lifecycleWindowId: windowId,
+      ensuredOnConnectionId: null,
       lifecycle,
     },
     profile: "primary",

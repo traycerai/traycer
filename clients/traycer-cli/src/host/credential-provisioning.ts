@@ -47,6 +47,10 @@ import {
   readHostPidMetadata,
 } from "./pid-metadata";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
+import {
+  hostFloorRefusal,
+  isHostBelowCompatibilityFloor,
+} from "./compat-recovery";
 
 // Post-install host-credential provisioning: the short-lived stream
 // connection that leaves a freshly-installed host holding its own
@@ -104,6 +108,7 @@ export type HostCredentialProvisionOutcome =
   // host's id predates the UUID format authn requires - no client can mint
   // for that last one.
   | { readonly kind: "unsupported" }
+  | { readonly kind: "host-update-required" }
   // The host asked, this run did not hand it a credential - authn
   // unreachable, mint rejected, another client superseded us, or the mint
   // simply never settled inside the budget - AND no later ack reported
@@ -225,6 +230,13 @@ export async function provisionInstalledHostCredential(
   // `null` until it appears. A good endpoint is never overwritten with null -
   // a momentarily-absent pid file keeps the last-known URL.
   let endpoint: HostTransportEndpoint | null = null;
+  const hostVersions = new WeakMap<HostInstance, string>();
+  let acknowledgedHost: HostInstance | null = null;
+  const acknowledgedHostVersion = (): string | undefined =>
+    acknowledgedHost === null ||
+    !processReleasedHosts.isCurrent(acknowledgedHost)
+      ? undefined
+      : hostVersions.get(acknowledgedHost);
   let pollInFlight = false;
   const refreshEndpoint = async (): Promise<void> => {
     if (pollInFlight) return;
@@ -239,6 +251,10 @@ export async function provisionInstalledHostCredential(
         isValidLocalHostWebsocketUrl(metadata.websocketUrl)
       ) {
         observeHostInstance(metadata);
+        hostVersions.set(
+          processReleasedHosts.currentInstance(metadata.hostId),
+          metadata.version,
+        );
         endpoint = {
           hostId: metadata.hostId,
           websocketUrl: metadata.websocketUrl,
@@ -476,6 +492,7 @@ export async function provisionInstalledHostCredential(
           refusedBy.set(details, instance);
         },
         admitted: (instance) => {
+          acknowledgedHost = instance;
           doorRetried = false;
           return tokens.admitted(instance);
         },
@@ -659,6 +676,7 @@ export async function provisionInstalledHostCredential(
         if (ended !== null) return ended;
         continue;
       }
+      acknowledgedHost = null;
       const { observation, session } = await observeNextAck(
         activeClient,
         (resolver) => {
@@ -709,8 +727,11 @@ export async function provisionInstalledHostCredential(
           // `mintInvoked` is true and a quiet ack is the normal
           // re-verification path, not a withheld mint.)
           if (!mintInvoked) {
-            mintWithheld = true;
             session.close();
+            if (isHostBelowCompatibilityFloor(acknowledgedHostVersion())) {
+              return { kind: "host-update-required" };
+            }
+            mintWithheld = true;
             break;
           }
           // Non-active: the client is minting (first time) or re-delivering a
@@ -789,6 +810,12 @@ export async function provisionInstalledHostCredential(
           // determinism exit).
           sawSilentOpen = true;
           consecutiveSilentOpens += 1;
+          if (
+            consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS &&
+            isHostBelowCompatibilityFloor(acknowledgedHostVersion())
+          ) {
+            return { kind: "host-update-required" };
+          }
           break;
         case "fatal": {
           options.logger.warn(
@@ -812,6 +839,17 @@ export async function provisionInstalledHostCredential(
           // `unsupported` through the withheld-mint path instead.)
           const reason = observation.reason;
           if (reason !== null && reason.kind === "fatalError") {
+            const owner = refusedBy.get(reason.details);
+            if (
+              hostFloorRefusal(
+                reason.details.code,
+                owner === undefined
+                  ? acknowledgedHostVersion()
+                  : hostVersions.get(owner),
+              ) !== null
+            ) {
+              return { kind: "host-update-required" };
+            }
             const admissionError = localTeamAdmissionCliError(reason.details);
             if (admissionError !== null)
               return { kind: "error", message: admissionError.message };

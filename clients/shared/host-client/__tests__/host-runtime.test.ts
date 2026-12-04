@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { NO_SERVING_PEER_DECISION } from "../host-rpc-routing";
 import { z } from "zod";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
@@ -32,6 +33,29 @@ import { MockHostMessenger } from "../mock/mock-host-messenger";
 import { MockRunnerHost } from "../mock/mock-runner-host";
 import { createAuthenticatedUserFixture } from "../../test-fixtures/authenticated-user";
 import type { RpcSchedulingPolicy } from "../rpc-scheduling-policy";
+import {
+  createProactiveRefreshScheduler,
+  DEFAULT_REFRESH_LEAD_MS,
+  DEFAULT_REFRESH_MIN_DELAY_MS,
+} from "../../auth/token-refresh-scheduler";
+import {
+  readAccessTokenExpiryMs,
+  readHostTokenOrderClaims,
+} from "../../auth/jwt-exp";
+import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
+import { RemoteMuxTestPeer } from "../../host-transport/__tests__/remote-mux-test-peer";
+import {
+  createRemoteHostTransport,
+  type CreateRemoteTransportOptions,
+} from "../../host-transport/remote/create-remote-transport";
+import { NO_TRANSPORT_EVIDENCE } from "../../host-selection/transport-evidence";
+import { TEST_CLIENT_IDENTITY } from "../../test-fixtures/client-identity";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
+import type { HostRequestOptions } from "../../host-transport/host-messenger";
 
 const pingV10 = defineRpcContract({
   method: "host.ping",
@@ -219,6 +243,7 @@ function buildRuntime(options: {
     schedulingPolicy,
     requestCoordinator: null,
     selectedHostId: () => null,
+    servingDecision: () => NO_SERVING_PEER_DECISION,
     // No registry in this harness: these cases drive the runtime's auth and
     // directory lifecycle in isolation, and none of them resolves a client.
     connectionRegistry: null,
@@ -1053,5 +1078,278 @@ describe("HostRuntime host-token era lifecycle", () => {
     } finally {
       runtime.dispose();
     }
+  });
+});
+
+describe("HostRuntime host-token renewal across a sign-in rotation", () => {
+  const USER_ID = "rotation-user";
+  const RELAY_HOST_ID = "rotation-relay-computer";
+  const AUTHN = "http://localhost:5005";
+
+  function jsonResponse(value: unknown): Response {
+    return new Response(JSON.stringify(value), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  // `heldSecond`: authn issues the renewal's first mint in the second it
+  // issued the held token, so the two differ only in when they end.
+  // `offersUpdate`: the host offers `credentialUpdate` to a session opened on
+  // a host-only token, as staging does; production (`host-v1.5.4`) does not.
+  async function carriesTheRenewal(
+    heldSecond: boolean,
+    offersUpdate: boolean,
+  ): Promise<void> {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    retireAllRemoteSessions();
+    // Authn caps a host-only token at the sign-in's end, so the held token
+    // and the sign-in fall due for renewal at the same instant.
+    const startSeconds = Math.floor(Date.now() / 1000);
+    const outgoingEnd =
+      startSeconds + (DEFAULT_REFRESH_LEAD_MS + 120_000) / 1000;
+    const outgoingSignIn = unsignedJwt({ exp: outgoingEnd, jti: "outgoing" });
+    const incomingSignIn = unsignedJwt({
+      exp: startSeconds + 4 * 3600,
+      jti: "incoming",
+    });
+    let currentSignIn = outgoingSignIn;
+    const issueHostToken = (
+      signIn: string,
+      jti: string,
+      issuedAt: number,
+    ): string => {
+      const signInEnd = (readAccessTokenExpiryMs(signIn) ?? 0) / 1000;
+      return unsignedJwt({
+        iat: issuedAt,
+        exp: Math.min(signInEnd, Math.floor(Date.now() / 1000) + 3600),
+        jti,
+      });
+    };
+    const heldToken = issueHostToken(outgoingSignIn, "held", startSeconds);
+    const mints: string[] = [];
+    const attachGrants: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        const signIn = (headers.get("Authorization") ?? "").replace(
+          "Bearer ",
+          "",
+        );
+        if (url.endsWith(`/${RELAY_HOST_ID}/attach-grant`)) {
+          const grant =
+            attachGrants.length === 0
+              ? heldToken
+              : issueHostToken(
+                  signIn,
+                  `attach-${attachGrants.length + 1}`,
+                  Math.floor(Date.now() / 1000),
+                );
+          attachGrants.push(grant);
+          return jsonResponse({
+            grant: "relay-pass",
+            role: "client",
+            expires_in: 300,
+            session_grant: grant,
+            session_grant_expires_in:
+              (readAccessTokenExpiryMs(grant) ?? 0) / 1000 - Date.now() / 1000,
+          });
+        }
+        if (!url.endsWith(`/${RELAY_HOST_ID}/session-grant`))
+          return new Response("unexpected", { status: 503 });
+        mints.push(signIn);
+        const token = issueHostToken(
+          signIn,
+          `minted-${mints.length}`,
+          heldSecond && mints.length === 1
+            ? startSeconds
+            : Math.floor(Date.now() / 1000),
+        );
+        return jsonResponse({
+          session_grant: token,
+          session_grant_expires_in:
+            (readAccessTokenExpiryMs(token) ?? 0) / 1000 - Date.now() / 1000,
+        });
+      }),
+    );
+    const { runtime, provider, runnerHost } = buildRuntime({
+      initialSignedIn: { userId: USER_ID, bearer: outgoingSignIn },
+    });
+    const tokens = runnerHost.hostTokens;
+    tokens.bindSignIn((userId) => (userId === USER_ID ? currentSignIn : null));
+    await tokens.adopt(
+      USER_ID,
+      RELAY_HOST_ID,
+      { token: heldToken, expiresAtMs: outgoingEnd * 1000 },
+      tokens.era(USER_ID),
+      () => true,
+    );
+    const relayPeer = new RemoteMuxTestPeer();
+    relayPeer.openAckCapabilities = offersUpdate
+      ? [SESSION_CAPABILITY_CREDENTIAL_UPDATE]
+      : [];
+    const transportOptions: CreateRemoteTransportOptions<
+      typeof hostRpcRegistry,
+      typeof hostStreamRpcRegistry
+    > = {
+      opensReleasedWay: () => false,
+      confirmRowBeforeSignIn: null,
+      hostId: RELAY_HOST_ID,
+      userId: USER_ID,
+      relayAttachUrl: "wss://relay.test/attach",
+      authnBaseUrl: AUTHN,
+      hostPublicKey: relayPeer.hostPublicKey,
+      bearer: () => provider.current()?.credentials ?? null,
+      hostTokens: tokens,
+      door: null,
+      showsNobodySignedIn: false,
+      onState: () => undefined,
+      cloudAuthorized: () => true,
+      auth: null,
+      clock: null,
+      rpcRegistry: hostRpcRegistry,
+      streamRegistry: hostStreamRpcRegistry,
+      webSocketFactory: relayPeer.factory,
+      requestId: () => "rotation-relay-request",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      proactiveWakeEligible: false,
+    };
+    const remote = createRemoteHostTransport(transportOptions);
+    if (remote === null) throw new Error("relay transport did not build");
+    // The sign-in refresh is in flight for a while, as a refresh against
+    // authn is, before it rotates the bearer the way the auth service does.
+    const refreshes = createProactiveRefreshScheduler<NodeJS.Timeout>({
+      getToken: () => currentSignIn,
+      revalidate: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        currentSignIn = incomingSignIn;
+        provider.rotateCurrentBearer({
+          userId: USER_ID,
+          bearerToken: incomingSignIn,
+        });
+      },
+      now: () => Date.now(),
+      setTimer: (handler, ms) => setTimeout(handler, ms),
+      clearTimer: (handle) => {
+        clearTimeout(handle);
+      },
+      leadMs: DEFAULT_REFRESH_LEAD_MS,
+      minDelayMs: DEFAULT_REFRESH_MIN_DELAY_MS,
+      onDiagnostic: null,
+    });
+
+    try {
+      runtime.start();
+      remote.session.start();
+      await vi.waitFor(() => expect(remote.session.isReady()).toBe(true));
+      refreshes.start();
+
+      await vi.advanceTimersByTimeAsync(130_000);
+      // A token every host keeps over the held one: a later issue second.
+      const minted = heldSecond
+        ? [incomingSignIn, incomingSignIn]
+        : [incomingSignIn];
+      await vi.waitFor(() => expect(mints).toEqual(minted));
+      const renewed = tokens.current(USER_ID, RELAY_HOST_ID)?.token ?? "";
+      expect(readAccessTokenExpiryMs(renewed)).toBeGreaterThan(
+        Date.now() + 50 * 60_000,
+      );
+      // A host that offers an update took the renewed token over the one the
+      // session opened on; one that offers none holds that one until it ends.
+      await vi.waitFor(() =>
+        expect(relayPeer.credentialUpdates).toEqual(
+          offersUpdate ? [{ bearer: renewed }] : [],
+        ),
+      );
+      expect(relayPeer.heldCredential).toBe(offersUpdate ? renewed : heldToken);
+      // Issued a later second than the opening token, the renewal wins the
+      // ordering used by hosts that accept live updates.
+      expect(
+        readHostTokenOrderClaims(renewed)?.issuedAtSeconds ?? 0,
+      ).toBeGreaterThan(
+        readHostTokenOrderClaims(heldToken)?.issuedAtSeconds ?? 0,
+      );
+      if (!offersUpdate) {
+        // A host without updates admits the next session on its own grant.
+        remote.session.close();
+        retireAllRemoteSessions();
+        const reopened = createRemoteHostTransport(transportOptions);
+        if (reopened === null) throw new Error("relay transport did not build");
+        reopened.session.start();
+        await vi.waitFor(() => expect(reopened.session.isReady()).toBe(true));
+        expect(relayPeer.openCount).toBe(2);
+        expect(attachGrants).toHaveLength(2);
+        expect(relayPeer.heldCredential).toBe(attachGrants[1]);
+        expect(relayPeer.heldCredential).not.toBe(heldToken);
+        expect(relayPeer.heldCredential).not.toBe(renewed);
+        reopened.session.close();
+        return;
+      }
+
+      // Past the outgoing sign-in's end, and short of the renewed token's
+      // own due time, the host ends the session once the credential it holds
+      // ends, and serves each request only on one still held: every request
+      // is answered on the renewed token, on the one connection, and nothing
+      // more is minted or pushed.
+      const lease = provider.current()?.credentials;
+      if (lease === undefined) throw new Error("signed out");
+      const options: HostRequestOptions = {
+        idempotencyKey: null,
+        authority: {
+          endpoint: {
+            hostId: RELAY_HOST_ID,
+            websocketUrl: "wss://relay.test/attach",
+          },
+          bearer: lease,
+          abortSignal: new AbortController().signal,
+        },
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      };
+      const binding = { binding: null, missingWorktreePaths: [] };
+      relayPeer.answerUnary = (method) =>
+        method === "worktree.getBinding" ? binding : undefined;
+      const pastOutgoingEnd = outgoingEnd * 1000 + 5 * 60_000;
+      while (Date.now() < pastOutgoingEnd) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(
+          remote.messenger.request(
+            "worktree.getBinding",
+            { epicId: "epic-1", ownerId: USER_ID, ownerKind: "chat" },
+            options,
+          ),
+        ).resolves.toEqual(binding);
+      }
+      expect(relayPeer.servedOn.length).toBeGreaterThan(5);
+      expect(new Set(relayPeer.servedOn)).toEqual(new Set([renewed]));
+      expect(remote.session.isReady()).toBe(true);
+      expect(mints).toEqual(minted);
+      expect(relayPeer.credentialUpdates).toHaveLength(1);
+      expect(relayPeer.openCount).toBe(1);
+      expect(relayPeer.closeReasons).toEqual([]);
+      expect(relayPeer.errors).toEqual([]);
+    } finally {
+      refreshes.stop();
+      remote.session.close();
+      runtime.dispose();
+      retireAllRemoteSessions();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  }
+
+  it("mints each live host once, with the new sign-in, when its renewal falls due as the sign-in refreshes, and the relay session carries the long token past the old end", async () => {
+    await carriesTheRenewal(false, true);
+  });
+
+  it("mints once more, a second on, when authn issues the renewal in the held token's second, so a staging host that never orders by the end keeps the long token past the old end", async () => {
+    await carriesTheRenewal(true, true);
+  });
+
+  it("retains the later-second renewal and mints a new grant for the next open when a production host offers no updates", async () => {
+    await carriesTheRenewal(true, false);
   });
 });

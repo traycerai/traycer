@@ -37,6 +37,10 @@ export class RemoteStreamClient<
     this.session = session;
   }
 
+  getReadyPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {
+    return this.session.getReadyPoolStreamHandshake?.() ?? null;
+  }
+
   subscribe<Method extends keyof StreamRegistry & string>(
     method: Method,
     params: ParamsOf<StreamRegistry, Method>,
@@ -139,6 +143,15 @@ export class RemoteStreamClient<
     } else {
       this.session.forceReconnect(reason);
     }
+  }
+
+  /**
+   * See {@link IHostStreamClient.noteHostMayHaveRestarted}. The session keeps
+   * its connection with no stream on it, so it learns what the host serves
+   * again by itself.
+   */
+  noteHostMayHaveRestarted(reason: string): void {
+    this.session.redialIfWaiting(reason);
   }
 
   /**

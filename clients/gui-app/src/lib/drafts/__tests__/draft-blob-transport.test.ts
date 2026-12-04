@@ -23,6 +23,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "@/lib/drafts/draft-blob-transport-budget";
 import {
+  captureUnhandledRejections,
+  drainRejections,
+} from "@/lib/drafts/__tests__/unhandled-rejections";
+import {
   readDraftBlobsForRecovery,
   readWholeDraftBlobs,
 } from "@/lib/drafts/draft-blob-transport";
@@ -331,33 +335,6 @@ afterEach(() => {
   // otherwise leak a reservation into the next test's budget arithmetic.
   resetLandingImageBudgetReservationsForTesting();
 });
-
-/**
- * Rejections are asserted through Node's own `process` event, mirroring
- * `epic-title-write-settlement.test.ts`'s helper.
- */
-function captureUnhandledRejections(): {
-  readonly seen: unknown[];
-  readonly stop: () => void;
-} {
-  const seen: unknown[] = [];
-  const onUnhandled = (reason: unknown): void => {
-    seen.push(reason);
-  };
-  process.on("unhandledRejection", onUnhandled);
-  return {
-    seen,
-    stop: () => {
-      process.off("unhandledRejection", onUnhandled);
-    },
-  };
-}
-
-/** Two macrotasks: one for a stray `.then` to run, one for Node to judge it. */
-async function drainRejections(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
 
 describe("draft blob transport", () => {
   it("treats a withheld blob store as an old host, not a failure", async () => {

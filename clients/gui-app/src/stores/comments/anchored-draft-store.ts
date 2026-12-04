@@ -49,6 +49,7 @@ interface AnchoredDraftState {
     patch: Partial<AnchoredCommentDraft>,
   ) => void;
   readonly clearDraft: (epicId: string, draftId: string) => void;
+  readonly clearDrafts: () => void;
 }
 const openDraftDiscards = new Map<
   string,
@@ -112,6 +113,10 @@ export const useAnchoredDraftStore = create<AnchoredDraftState>((set) => ({
         },
       };
     }),
+  clearDrafts: () => {
+    openDraftDiscards.clear();
+    set({ byEpicId: {} });
+  },
   clearDraft: (epicId, draftId) =>
     set((state) => {
       if (state.byEpicId[epicId]?.draftId !== draftId) return state;

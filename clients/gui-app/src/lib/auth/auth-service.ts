@@ -2463,7 +2463,16 @@ export class AuthService
     });
   }
 
-  async signOut(): Promise<boolean> {
+  signOut(): Promise<boolean> {
+    return this.finishSignOut(true);
+  }
+
+  /** Session management already revoked this family (and its dependants). */
+  signOutAfterRevocation(): Promise<boolean> {
+    return this.finishSignOut(false);
+  }
+
+  private async finishSignOut(endServerSession: boolean): Promise<boolean> {
     if (this.isDisposed()) {
       return false;
     }
@@ -2482,12 +2491,14 @@ export class AuthService
     // device poll so no ~10-minute poll leaks.
     this.discardActiveAttempt();
     // The single file-destroying path in the app (the other is `traycer logout`).
-    // `delete()` rejects if the delete cannot land; a failed sign-out must stay
-    // signed in and surface, never falsely report signed-out.
-    const deleteError = await this.tokenStore.delete().then(
-      () => null,
-      (error: unknown) => error ?? new Error("sign-out delete rejected"),
-    );
+    // A failed delete must surface: server revocation may have succeeded,
+    // but the credentials are still on disk and local cleanup is unfinished.
+    const deleteError = await this.tokenStore
+      .delete(endServerSession ? this.runnerHost.authnBaseUrl : null)
+      .then(
+        () => null,
+        (error: unknown) => error ?? new Error("sign-out delete rejected"),
+      );
     // dispose() may have landed during the delete await — re-read fresh.
     if (this.isDisposed()) {
       return false;
@@ -2510,7 +2521,7 @@ export class AuthService
         }
         return false;
       }
-      // The session is still live - re-arm the proactive refresh we paused.
+      // Resume refresh so it can observe the server verdict after a failed delete.
       this.refreshScheduler.start();
       return false;
     }

@@ -53,6 +53,9 @@ let stderrChunks: string[];
 
 beforeEach(() => {
   vi.unstubAllEnvs();
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(null, { status: 404 }),
+  );
   workHome = mkdtempSync(join(tmpdir(), "traycer-runner-disc-test-"));
   osHome.current = workHome;
   vi.stubEnv("HOME", workHome);
@@ -255,6 +258,34 @@ const DELETED: MutationResult = {
 };
 
 describe("logoutCommand runner contract", () => {
+  it("ends the server session before deleting credentials without changing JSON output", async () => {
+    const store = mockLogoutStore({ hadSession: true, signOut: DELETED });
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+      started.resolve();
+      return response.promise;
+    });
+    const { logoutCommand } = await import("../logout");
+    const { config } = await import("../../config");
+    const completion = runJsonCommand(logoutCommand);
+    await started.promise;
+    expect(store.signOut).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `${config.authnBaseUrl}/api/v3/auth/sign-out`,
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ refreshToken: "r" }),
+        headers: { "Content-Type": "application/json" },
+        redirect: "manual",
+      }),
+    );
+    response.resolve(new Response(null, { status: 204 }));
+    const out = await completion;
+    expect(store.signOut).toHaveBeenCalledOnce();
+    assertSingleTerminalResult(out);
+  });
+
   it("removes the signed-out account's host-only tokens", async () => {
     mockLogoutStore({ hadSession: true, signOut: DELETED });
     const { config } = await import("../../config");

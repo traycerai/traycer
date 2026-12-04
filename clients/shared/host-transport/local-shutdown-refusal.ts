@@ -58,6 +58,7 @@ export function recordLocalShutdownOpenRefusal(
 /** Call only after validating the response against the current local request. */
 export function localShutdownResponseRefusal(
   frame: HostResponseFrame,
+  requestId: string,
   method: string,
 ): RetryableTransportError | null {
   const error = frame.error;
@@ -75,7 +76,7 @@ export function localShutdownResponseRefusal(
   const refusal = new RetryableTransportError({
     code: "RPC_ERROR",
     message: error.message,
-    requestId: frame.requestId,
+    requestId,
     method,
     replaySafetyFromKey: false,
     fatalDetails: {
