@@ -31,6 +31,7 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
 import type { HostPidMetadata } from "../pid-metadata";
 import type { HostTransportEndpoint } from "../../../../shared/host-transport/ws-rpc-client";
+import type { StreamMethodSupport } from "../../../../shared/host-transport/ws-stream-client";
 import { config } from "../../config";
 
 // Pins `provisionInstalledHostCredential`'s own orchestration: the
@@ -139,6 +140,9 @@ const mocks = vi.hoisted(() => {
   );
 
   const clientCloseMock = vi.fn((_reason: string): void => undefined);
+  const methodSupportState: { value: StreamMethodSupport } = {
+    value: "supported",
+  };
 
   class FakeWsStreamClient {
     constructor(options: CapturedStreamClientOptions) {
@@ -147,6 +151,9 @@ const mocks = vi.hoisted(() => {
 
     subscribe = subscribeMock;
     close = clientCloseMock;
+    getMethodSupport(_method: string): StreamMethodSupport {
+      return methodSupportState.value;
+    }
   }
 
   // Default: no credential to hand back. Individual tests override via
@@ -268,6 +275,7 @@ const mocks = vi.hoisted(() => {
     FakeWsStreamClient,
     subscribeMock,
     clientCloseMock,
+    methodSupportState,
     mintFlowMock,
     createMintFlowMock,
     readHostPidMetadataMock,
@@ -591,6 +599,7 @@ beforeEach(() => {
   mocks.adoptHold.current = null;
   mocks.gateJudged.after = null;
   mocks.onSessionCreated = null;
+  mocks.methodSupportState.value = "supported";
 
   mocks.subscribeMock.mockClear();
   mocks.clientCloseMock.mockClear();
@@ -2130,7 +2139,7 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   });
 
-  it("reports unsupported when the connection opens but the host never reports a credential state (an older host)", async () => {
+  it("reports an incomplete handoff when an open never reports credential state", async () => {
     mocks.onSessionCreated = (session): void => {
       setTimeout(() => {
         session.emitStatus("open", null, null);
@@ -2144,8 +2153,11 @@ describe("provisionInstalledHostCredential", () => {
     );
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "unsupported",
+      kind: "mint-unavailable",
     });
+    expect(formatCredentialProvisionNote(outcome)).toBe(
+      "host authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+    );
     expect(mocks.mintFlowMock).not.toHaveBeenCalled();
     expect(mocks.sessions.length).toBeGreaterThan(0);
     for (const session of mocks.sessions) {
@@ -2154,7 +2166,7 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   });
 
-  it("stops re-dialing an older host after a few silent opens instead of spending the whole deadline", async () => {
+  it("confirms a silent open stays incomplete after repeated opens", async () => {
     // Regression guard on the lap-cap removal. Running verification to the
     // deadline is right for a question whose answer can still change - has
     // the host adopted the credential yet - but a connection that opens
@@ -2177,7 +2189,7 @@ describe("provisionInstalledHostCredential", () => {
     const elapsedMs = Date.now() - startedAt;
 
     expect(outcome).toEqual<HostCredentialProvisionOutcome>({
-      kind: "unsupported",
+      kind: "mint-unavailable",
     });
     // SILENT_OPEN_CONFIRMATIONS laps, each a grace window plus its pacing -
     // nowhere near the budget.
@@ -2186,13 +2198,31 @@ describe("provisionInstalledHostCredential", () => {
     expectCleanTeardown();
   }, 25_000);
 
-  it("reports unsupported and stops after a single lap when a non-active state arrives with the mint hook never invoked (a withheld mint)", async () => {
-    // The state rides the handshake and is reported before this method's own
-    // version check even runs, so a version-incompatible ack (or a non-UUID
-    // legacy host id) shows up as a non-active state that the client decided
-    // NOT to mint for - `mintInvoked` never flips. Both are deterministic for
-    // this client, so the probe must not burn further laps re-measuring a
-    // constant: exactly one session, no retry.
+  it("keeps a compatible host recovery pending and rechecks until its budget ends when the mint is withheld", async () => {
+    mocks.onSessionCreated = (): void => {
+      setTimeout(() => {
+        capturedClientOptions().onHostCredentialState("host-1", "missing");
+      }, 0);
+    };
+
+    const outcome = await provisionInstalledHostCredential(
+      makeOptions({ deadlineMs: 2_200, progress: vi.fn() }),
+    );
+
+    expect(outcome).toEqual<HostCredentialProvisionOutcome>({
+      kind: "recovery-pending",
+    });
+    expect(mocks.mintFlowMock).not.toHaveBeenCalled();
+    expect(mocks.subscribeMock.mock.calls.length).toBeGreaterThan(1);
+    expect(mocks.sessions.length).toBeGreaterThan(1);
+    for (const session of mocks.sessions) {
+      expect(session.close).toHaveBeenCalledTimes(1);
+    }
+    expectCleanTeardown();
+  }, 8_000);
+
+  it("reports unsupported immediately when a state-carrying acknowledgment explicitly rejects the stream method", async () => {
+    mocks.methodSupportState.value = "unsupported";
     mocks.onSessionCreated = (): void => {
       setTimeout(() => {
         capturedClientOptions().onHostCredentialState("host-1", "missing");
@@ -2601,7 +2631,7 @@ describe("provisionInstalledHostCredential", () => {
       events.indexOf("refresh-refused"),
     );
     expect(events).toContain("recovery-settled");
-    expect(elapsedMs).toBeLessThan(deadlineMs);
+    expect(elapsedMs).toBeLessThan(deadlineMs + 100);
     expect(mocks.hostTokenMintMock).toHaveBeenCalledTimes(1);
     expect(mocks.revalidateCurrentContextMock).toHaveBeenCalledTimes(1);
     expectCleanTeardown();

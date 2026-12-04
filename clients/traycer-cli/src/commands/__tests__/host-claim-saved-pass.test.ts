@@ -49,6 +49,22 @@ const OLD_PASS = unsignedHostPass({
   sharingGeneration: 1,
   iat: 1_700_000_000,
 });
+const OLD_PERSONAL_PASS = unsignedHostPass({
+  hostId: HOST_ID,
+  sharingGeneration: 1,
+  iat: 1_700_000_000,
+});
+const CURRENT_TEAM_PASS = unsignedHostPass({
+  hostId: HOST_ID,
+  team: { id: TEAM_ID, role: "editor", accessRevision: 1 },
+  sharingGeneration: 2,
+  iat: 1_700_000_002,
+});
+const RETURNED_PERSONAL_PASS = unsignedHostPass({
+  hostId: HOST_ID,
+  sharingGeneration: 3,
+  iat: 1_700_000_003,
+});
 const OTHER_PASS = unsignedHostPass({
   hostId: OTHER_HOST_ID,
   team: { id: TEAM_ID, role: "editor", accessRevision: 1 },
@@ -78,6 +94,7 @@ const harness = vi.hoisted(() => {
     onclose: ((event: WebSocketCloseEvent) => void) | null = null;
     readonly textSent: string[] = [];
     readonly kind: "unary" | "stream";
+    openToken: unknown = null;
     private readonly waiters: Array<{
       readonly matches: (frame: Record<string, unknown>) => boolean;
       readonly resolve: (frame: Record<string, unknown>) => void;
@@ -144,6 +161,16 @@ const harness = vi.hoisted(() => {
     readonly opened: Array<{ readonly kind: string; readonly token: unknown }>;
     readonly requestedMethods: string[];
     rejectedPredatingPass: boolean;
+    rejectOldPassBeforeRelease: boolean;
+    sessionGrantRequests: number;
+    sessionGrantRequestsAfterRefusal: number;
+    sessionGrantRequestsAfterRefusalBeforeRelease: number;
+    claimTenureSequence: boolean;
+    requireTeamPassForClaimRpc: boolean;
+    readonly requestedTokens: Array<{
+      readonly method: string;
+      readonly token: unknown;
+    }>;
   } = {
     mode: "confirmed",
     released: false,
@@ -156,6 +183,13 @@ const harness = vi.hoisted(() => {
     opened: [],
     requestedMethods: [],
     rejectedPredatingPass: false,
+    rejectOldPassBeforeRelease: false,
+    sessionGrantRequests: 0,
+    sessionGrantRequestsAfterRefusal: 0,
+    sessionGrantRequestsAfterRefusalBeforeRelease: 0,
+    claimTenureSequence: false,
+    requireTeamPassForClaimRpc: false,
+    requestedTokens: [],
   };
 
   return {
@@ -164,6 +198,7 @@ const harness = vi.hoisted(() => {
     state,
     respond(socket: ScriptSocket, frame: Record<string, unknown>): void {
       if (frame.kind === "open") {
+        socket.openToken = frame.token;
         state.opened.push({ kind: socket.kind, token: frame.token });
         if (socket.kind === "stream" && state.released) {
           if (frame.token === NO_HOST_TOKEN_PROBE) {
@@ -231,6 +266,20 @@ const harness = vi.hoisted(() => {
           );
           return;
         }
+        if (
+          socket.kind === "unary" &&
+          state.rejectOldPassBeforeRelease &&
+          frame.token === OLD_PERSONAL_PASS
+        ) {
+          state.rejectedPredatingPass = true;
+          socket.fireFrame(
+            doorRefusal(
+              "not_admitted",
+              "Host-only token predates this host's current ownership",
+            ),
+          );
+          return;
+        }
         socket.fireFrame({
           kind: "openAck",
           manifest: frame.manifest,
@@ -243,6 +292,22 @@ const harness = vi.hoisted(() => {
       const method = frame.method;
       if (typeof method !== "string") return;
       state.requestedMethods.push(method);
+      state.requestedTokens.push({ method, token: socket.openToken });
+      if (
+        state.requireTeamPassForClaimRpc &&
+        !state.released &&
+        (method === "environment.host.read" ||
+          method === "environment.previewLocalFacts") &&
+        socket.openToken !== CURRENT_TEAM_PASS
+      ) {
+        socket.fireFrame(
+          doorRefusal(
+            "not_admitted",
+            "The current team pass is required while the team owns this computer",
+          ),
+        );
+        return;
+      }
       const result = rpcResult(method);
       socket.fireFrame({
         kind: "response",
@@ -464,9 +529,18 @@ function installFetch(): void {
         return new Response(null, { status: 204 });
       }
       if (url.pathname === `/api/v3/hosts/${HOST_ID}/session-grant`) {
+        harness.state.sessionGrantRequests += 1;
+        if (harness.state.rejectedPredatingPass)
+          harness.state.sessionGrantRequestsAfterRefusal += 1;
+        if (harness.state.rejectedPredatingPass && !harness.state.released)
+          harness.state.sessionGrantRequestsAfterRefusalBeforeRelease += 1;
         return jsonResponse(
           {
-            session_grant: NEW_PASS,
+            session_grant: harness.state.claimTenureSequence
+              ? harness.state.released
+                ? RETURNED_PERSONAL_PASS
+                : CURRENT_TEAM_PASS
+              : NEW_PASS,
             session_grant_expires_in: 3_600,
           },
           200,
@@ -576,6 +650,13 @@ beforeEach(async () => {
   harness.state.opened.length = 0;
   harness.state.requestedMethods.length = 0;
   harness.state.rejectedPredatingPass = false;
+  harness.state.rejectOldPassBeforeRelease = false;
+  harness.state.sessionGrantRequests = 0;
+  harness.state.sessionGrantRequestsAfterRefusal = 0;
+  harness.state.sessionGrantRequestsAfterRefusalBeforeRelease = 0;
+  harness.state.claimTenureSequence = false;
+  harness.state.requireTeamPassForClaimRpc = false;
+  harness.state.requestedTokens.length = 0;
   await seedStoredSignIn(harness.state.signIn, person.userId);
   const secondComputerTokens = new Map([
     [HOST_ID, { token: OLD_PASS, expiresAtMs: Date.now() + 3_600_000 }],
@@ -607,6 +688,46 @@ afterEach(async () => {
 });
 
 describe("buildHostClaimCommand saved host pass", () => {
+  it("continues the ownership-confirmed claim after the door refuses its stale Personal pass", async () => {
+    harness.state.rejectOldPassBeforeRelease = true;
+    harness.state.requireTeamPassForClaimRpc = true;
+    harness.state.claimTenureSequence = true;
+    harness.state.sharingGeneration = 2;
+    await saveHostPass(harness.state.userId, HOST_ID, OLD_PERSONAL_PASS);
+
+    const result = await buildHostClaimCommand({ yes: true })(commandContext());
+
+    expect(harness.state.opened.map(({ token }) => token)).toContain(
+      OLD_PERSONAL_PASS,
+    );
+    expect(harness.state.rejectedPredatingPass).toBe(true);
+    expect(harness.state.requestedMethods).toContain("environment.host.read");
+    expect(harness.state.requestedMethods).toContain(
+      "environment.previewLocalFacts",
+    );
+    expect(harness.state.sessionGrantRequestsAfterRefusalBeforeRelease).toBe(1);
+    const preReleaseRpcTokens = harness.state.requestedTokens
+      .filter(
+        ({ method }) =>
+          method === "environment.host.read" ||
+          method === "environment.previewLocalFacts",
+      )
+      .map(({ token }) => token);
+    expect(preReleaseRpcTokens.length).toBe(2);
+    expect(
+      preReleaseRpcTokens.every((token) => token === CURRENT_TEAM_PASS),
+    ).toBe(true);
+    expect(
+      (await tokenTable())
+        .get(hostTokenSessionKey(harness.state.userId, harness.state.userId))
+        ?.get(HOST_ID),
+    ).toMatchObject({ token: RETURNED_PERSONAL_PASS });
+    expect(result).toMatchObject({
+      human: "This computer is yours.",
+      data: { claimed: true, credentialProvision: { kind: "active" } },
+    });
+  });
+
   it("replaces the claimed computer's pass and uses it when authn is unreachable", async () => {
     const ctx = commandContext();
     const claiming = buildHostClaimCommand({ yes: true })(ctx);
