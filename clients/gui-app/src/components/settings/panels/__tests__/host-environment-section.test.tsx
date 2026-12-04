@@ -1654,6 +1654,7 @@ describe("TeamGiveDialog while its give is running", () => {
     const notice =
       "No reply came back from the Traycer host, so this may or may not have gone through.";
     expect(await screen.findByText(notice)).toBeTruthy();
+    expect(screen.queryByText("Giving this computer to Acme")).toBeNull();
     expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
     const cancel = screen.getByRole("button", { name: "Cancel" });
     expect(cancel.hasAttribute("disabled")).toBe(false);
@@ -1938,6 +1939,85 @@ describe("TeamGiveDialog while its give is running", () => {
       expect(calls.stages).toHaveLength(1);
       expect(calls.starts).toHaveLength(1);
       expect(events).not.toContain("stop");
+    },
+  );
+});
+
+describe("a give observed in another window", () => {
+  it("keeps its dialog while the computer restarts and shows done on return", async () => {
+    const calls = giveCalls();
+    let status = environmentStatusFixture({ move: null });
+    const section = await openGive({
+      ...giveHostHandlers(calls, []),
+      "environment.status": () => status,
+    });
+    status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+    mocks.state.status = status;
+    act(() => section.setHostUsable(true));
+    await act(async () => {
+      await section.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    expect(await screen.findByTestId("give-under-way-dialog")).toBeTruthy();
+    act(() => section.setHostUsable(false));
+    expect(screen.getByTestId("give-under-way-dialog")).toBeTruthy();
+    mocks.auth.readHostOwnership.mockResolvedValue(ownershipResult(TEAM_OWNER));
+    status = giveMoveStatus("done", GIVE_ATTEMPT_ID, GIVE_TARGET);
+    act(() => section.setHostUsable(true));
+    await act(async () => {
+      await section.queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("environment.status"),
+      });
+    });
+    expect(await screen.findByText("Mac mini belongs to Acme")).toBeTruthy();
+    expect(calls.starts).toEqual([]);
+  });
+
+  it.each(["given", "unfinished"] as const)(
+    "finishes an unmounted observed give silently when %s",
+    async (ending) => {
+      giveNegotiatedHostMethods();
+      let status = giveMoveStatus("running", GIVE_ATTEMPT_ID, GIVE_TARGET);
+      const calls = giveCalls();
+      const read = Promise.withResolvers<void>();
+      mocks.state.status = status;
+      const section = mountSection("personal", {
+        owner: PERSON_OWNER,
+        isLocalMachine: true,
+        handlers: {
+          ...giveHostHandlers(calls, []),
+          "environment.status": () => {
+            read.resolve();
+            return status;
+          },
+        },
+      });
+      await screen.findByText("Giving this computer to Acme");
+      await read.promise;
+      section.unmount();
+      expect(useHandedGivesStore.getState().gives).toHaveLength(0);
+      if (ending === "given") {
+        mocks.auth.readHostOwnership.mockResolvedValue(
+          ownershipResult(TEAM_OWNER),
+        );
+        status = environmentStatusFixture({ move: null });
+      } else
+        status = giveMoveStatus("needs_person", GIVE_ATTEMPT_ID, GIVE_TARGET);
+      render(
+        <QueryClientProvider client={section.queryClient}>
+          <HandedGiveEndings />
+        </QueryClientProvider>,
+      );
+      await act(async () => {
+        await section.queryClient.invalidateQueries({
+          predicate: (query) => query.queryKey.includes("environment.status"),
+        });
+      });
+      expect(useHandedGivesStore.getState().gives).toHaveLength(0);
+      expect(toasts.error).not.toHaveBeenCalled();
+      expect(toasts.success).not.toHaveBeenCalled();
+      expect(calls.starts).toEqual([]);
     },
   );
 });

@@ -47,15 +47,15 @@ import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useAnsweredSinceMount } from "@/components/settings/move/answered-this-opening";
+import { DONE_CLOSE_DELAY_MS } from "@/components/settings/move/done-close-delay";
 import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 
-const MOVE_DONE_CLOSE_DELAY_MS = 4000;
 const MOVE_DONE_REREAD_MS = 500;
 /** No re-read starts later than this after the finish, so none at or after the close. */
-const MOVE_DONE_LAST_REREAD_MS = MOVE_DONE_CLOSE_DELAY_MS - MOVE_DONE_REREAD_MS;
+const MOVE_DONE_LAST_REREAD_MS = DONE_CLOSE_DELAY_MS - MOVE_DONE_REREAD_MS;
 
 /**
  * The accepted move's progress, from the moment the computer took the
@@ -117,7 +117,7 @@ function MoveProgressDialogBody(props: {
   useEffect(() => {
     if (!moved) return;
     finishedAt.current ??= Date.now();
-    const timer = setTimeout(onClose, MOVE_DONE_CLOSE_DELAY_MS);
+    const timer = setTimeout(onClose, DONE_CLOSE_DELAY_MS);
     return () => {
       clearTimeout(timer);
     };

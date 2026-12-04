@@ -9,8 +9,10 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
+import { GiveUnderWayDialog } from "@/components/settings/panels/give-under-way-dialog";
 import {
   HostOverviewSettingsCardSlot,
+  type CardGive,
   type OwnershipReceipt,
   type StartedGive,
 } from "@/components/settings/panels/host-overview-settings-card";
@@ -25,6 +27,7 @@ import {
 } from "@/components/settings/panels/use-give-attempt";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 
@@ -43,7 +46,7 @@ export function HostEnvironmentSection(props: {
   const credentialStatus = useHostCredentialStatus(scope.hostId);
   const local = scope.host?.isLocalMachine ?? false;
   // A computer shown from its account row starts no read the wait did not.
-  const { readOwner, receipt, onReturn } = useOwnershipReceipt(
+  const { readOwner, receipt, onReturn, met } = useOwnershipReceipt(
     scope.client,
     scope.hostId,
     local && !props.shownFromRow,
@@ -67,6 +70,14 @@ export function HostEnvironmentSection(props: {
         onReturn={onReturn}
         shownFromRow={props.shownFromRow}
       />
+      {met.shown === null || met.shown.phase === "not_finished" ? null : (
+        <GiveUnderWayDialog
+          hostName={props.hostName}
+          teamLabel={met.shown.give.teamLabel}
+          given={met.shown.phase === "given"}
+          onClose={met.close}
+        />
+      )}
     </>
   );
 }
@@ -84,53 +95,76 @@ function useOwnershipReceipt(
   readonly readOwner: HostOwnerPrincipal | null;
   readonly receipt: OwnershipReceipt;
   readonly onReturn: () => void;
+  readonly met: {
+    readonly shown: MetGive | null;
+    readonly close: () => void;
+  };
 } {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   // The card's own key: a receipt belongs to one computer and one sign-in.
   const holder = JSON.stringify([hostId, userId]);
   const [shown, setShown] = useState<HeldLine | null>(null);
   const [started, setStarted] = useState<HeldGive | null>(null);
+  const [last, setLast] = useState<EndedGive | null>(null);
+  const met = useMetGive(holder);
   const startedGive = started?.holder === holder ? started : null;
   const giveStarted = startedGive !== null;
   const ownership = useHostOwnership(hostId, readsOwner || giveStarted);
-  const auth = useHostBinding()?.auth ?? null;
+  const binding = useHostBinding();
   // A give whose dialog went with the card ends here: once an owner read
   // answered after its start names its team, or its own record ends it.
   // The status's `done` alone is not the receipt: an owner read confirms it.
-  const { confirmed, ended, attemptId, reread } = useGiveAttempt(
+  const attempt = useGiveAttempt(
     client,
-    followedHeldGive(startedGive, { auth, userId, hostId }),
+    followedHeldGive(startedGive, {
+      auth: binding?.auth ?? null,
+      userId,
+      hostId,
+    }),
   );
-  if (
-    startedGive !== null &&
-    (confirmed || ownerReadNamesTeam(ownership, startedGive))
-  ) {
-    setShown({ holder, line: startedGive.line });
+  const { attemptId, reread } = attempt;
+  const ending = giveEnding(startedGive, attempt, ownership);
+  if (startedGive !== null && ending !== null) {
+    if (ending === "given") setShown({ holder, line: startedGive.line });
     setStarted(null);
+    setLast({
+      give: { ...startedGive, attemptId },
+      ending,
+      say: !met.end(ending) && startedGive.send?.watched === false,
+    });
   }
-  // A give that ended unfinished is over here; a dialog still open shows
-  // the end itself, and one released leaves it to this section, once.
-  const [endedReleased, setEndedReleased] = useState<HeldGive | null>(null);
-  if (ended && startedGive !== null) {
-    setStarted(null);
-    if (!startedGive.send.watched) setEndedReleased(startedGive);
-  }
+  const heldGive = (
+    give: StartedGive,
+    heldAttemptId: string | null,
+    send: GiveSend | null,
+  ): HeldGive => ({
+    ...give,
+    holder,
+    startedAt: Date.now(),
+    attemptId: heldAttemptId,
+    answersBefore: reread(),
+    send,
+  });
+  const follow = (give: HeldGive): void => {
+    setLast(null);
+    setStarted(give);
+  };
   useHandOverOnUnmount(
     { holder, hostId, userId, takesBack: readsOwner },
     withSeenAttempt(startedGive, attemptId),
-    (handed) =>
-      setStarted({
-        ...handed,
-        startedAt: Date.now(),
-        answersBefore: reread(),
-        send: { watched: false },
-      }),
+    (handed) => follow(heldGive(handed, handed.attemptId, { watched: false })),
   );
   useEffect(() => {
-    if (endedReleased !== null)
-      toast.error(giveNotFinishedLine(endedReleased.teamLabel));
-  }, [endedReleased]);
+    if (last?.ending === "not_finished" && last.say)
+      toast.error(giveNotFinishedLine(last.give.teamLabel));
+  }, [last]);
   const { refetch } = ownership;
+  useOwnerReadAgain({
+    last,
+    doneGive: attempt.given ? startedGive : null,
+    ownership,
+    binding,
+  });
   // When the host drops first, the dialog's ownership invalidation dies with it.
   const onReturn = useCallback(() => {
     if (giveStarted) void refetch();
@@ -142,21 +176,123 @@ function useOwnershipReceipt(
       show: (line) => {
         setShown({ holder, line });
         setStarted(null);
+        setLast(null);
       },
       giveSent: (give, answer) =>
-        followSentGive(answer, (attemptId, send) =>
-          setStarted({
-            ...give,
-            holder,
-            startedAt: Date.now(),
-            attemptId,
-            answersBefore: reread(),
-            send,
-          }),
+        followSentGive(answer, (sentAttemptId, send) =>
+          follow(heldGive(give, sentAttemptId, send)),
         ),
+      give: cardGive(withSeenAttempt(startedGive, attemptId), last, holder),
+      attemptSeen: (seenAttemptId, give) => {
+        if (last?.ending === "not_finished") setLast(null);
+        // A lost start no status has shown does not hold the place of one it
+        // has, and a status behind the owner read still shows a given one.
+        if (
+          give !== null &&
+          (startedGive === null || attempt.unseen) &&
+          seenAttemptId !== last?.give.attemptId
+        ) {
+          const seen = heldGive(give, seenAttemptId, null);
+          // A give dialog can meet the same give on the same status answer: the
+          // one it met keeps its place.
+          setStarted((current) => (current === started ? seen : current));
+        }
+      },
+      giveMet: (give, metAttemptId) => {
+        met.meet(give);
+        // Once its dialog here is closed, its ending is this section's to say.
+        if (startedGive !== null && attemptId === metAttemptId)
+          setStarted({ ...startedGive, send: { watched: false } });
+        else follow(heldGive(give, metAttemptId, { watched: false }));
+      },
+      askAgain: met.askAgain,
+      askedAgain: met.close,
     },
     onReturn,
+    met,
   };
+}
+
+/** How the followed give ended, once it has. */
+function giveEnding(
+  give: HeldGive | null,
+  attempt: { readonly confirmed: boolean; readonly ended: boolean },
+  ownership: OwnerRead,
+): GiveEnding | null {
+  if (give === null) return null;
+  if (attempt.confirmed || ownerReadNamesTeam(ownership, give)) return "given";
+  return attempt.ended ? "not_finished" : null;
+}
+
+/** The followed give once its attempt is known, or the last one while it stands unfinished. */
+function cardGive(
+  followed: HeldGive | null,
+  last: EndedGive | null,
+  holder: string,
+): CardGive | null {
+  if (followed !== null)
+    return followed.attemptId === null
+      ? null
+      : { kind: "giving", teamLabel: followed.teamLabel };
+  return last?.ending === "not_finished" && last.give.holder === holder
+    ? { kind: "not_finished", teamLabel: last.give.teamLabel }
+    : null;
+}
+
+/** The give a give dialog met, shown in that dialog's place until it is closed. */
+function useMetGive(holder: string): {
+  readonly shown: MetGive | null;
+  /** Its team's environment, once it ended unfinished while shown. */
+  readonly askAgain: string | null;
+  readonly meet: (give: StartedGive) => void;
+  /** Shows how the give ended; false when none is shown. */
+  readonly end: (ending: GiveEnding) => boolean;
+  readonly close: () => void;
+} {
+  const [met, setMet] = useState<MetGive | null>(null);
+  const shown = met?.holder === holder ? met : null;
+  const close = useCallback(() => setMet(null), []);
+  return {
+    shown,
+    askAgain: shown?.phase === "not_finished" ? shown.give.environmentId : null,
+    meet: (give) => setMet({ holder, give, phase: "giving" }),
+    end: (phase) => {
+      if (shown === null) return false;
+      setMet({ ...shown, phase });
+      return true;
+    },
+    close,
+  };
+}
+
+/**
+ * Reads again what the card draws the owner from, for a give no dialog here
+ * confirms: once the status says `done`, and once the give is known given by
+ * another read than the card's own.
+ */
+function useOwnerReadAgain(facts: {
+  readonly last: EndedGive | null;
+  /** The followed give, once the status says it is done. */
+  readonly doneGive: HeldGive | null;
+  readonly ownership: OwnerRead & { readonly refetch: () => Promise<unknown> };
+  readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
+}): void {
+  const { last, doneGive, ownership } = facts;
+  const { refetch } = ownership;
+  const directory = facts.binding?.directory ?? null;
+  // A dialog that watches its give confirms the status's `done` itself.
+  const doneUnwatched = doneGive !== null && doneGive.send?.watched !== true;
+  useEffect(() => {
+    if (doneUnwatched) void refetch();
+  }, [doneUnwatched, refetch]);
+  const given = last?.ending === "given";
+  useEffect(() => {
+    if (given) void directory?.refresh();
+  }, [given, directory]);
+  const ownerBehind = given && ownership.data?.owner.kind !== "team";
+  useEffect(() => {
+    if (ownerBehind) void refetch();
+  }, [ownerBehind, refetch]);
 }
 
 /**
@@ -213,14 +349,13 @@ function followedHeldGive(
   };
 }
 
+interface OwnerRead {
+  readonly data: { readonly owner: HostOwnerPrincipal } | undefined;
+  readonly dataUpdatedAt: number;
+}
+
 /** An owner read answered since the give started names its team. */
-function ownerReadNamesTeam(
-  ownership: {
-    readonly data: { readonly owner: HostOwnerPrincipal } | undefined;
-    readonly dataUpdatedAt: number;
-  },
-  give: HeldGive,
-): boolean {
+function ownerReadNamesTeam(ownership: OwnerRead, give: HeldGive): boolean {
   return (
     ownership.data?.owner.kind === "team" &&
     ownership.data.owner.id === give.teamId &&
@@ -245,12 +380,30 @@ interface HeldGive extends StartedGive, HeldLine {
   readonly attemptId: string | null;
   readonly answersBefore: number;
   readonly startedAt: number;
-  readonly send: GiveSend;
+  /** Null for a give this window only saw under way: no dialog here to say its end for. */
+  readonly send: GiveSend | null;
+}
+
+type GiveEnding = "given" | "not_finished";
+
+/** The last give this section followed to its end. */
+interface EndedGive {
+  readonly give: HeldGive;
+  readonly ending: GiveEnding;
+  /** No dialog here shows an unfinished end: it is said once. */
+  readonly say: boolean;
+}
+
+interface MetGive {
+  readonly holder: string;
+  readonly give: StartedGive;
+  readonly phase: "giving" | GiveEnding;
 }
 
 /**
  * A give still open when the card unmounts goes to the app-wide watcher,
- * which says its ending once; a card for the same computer and sign-in takes
+ * which says an unfinished ending once, unless this window only saw it under
+ * way, which says nothing; a card for the same computer and sign-in takes
  * it back when it mounts (`resume`), unless it reads no owner of its own (a
  * computer shown from its account row starts no read), which leaves it there.
  */
@@ -278,7 +431,8 @@ function useHandOverOnUnmount(
     if (handed !== null) resumeRef.current(handed);
     return () => {
       const give = open.current;
-      if (give === null || hostId === null || userId === null) return;
+      if (give === null || give.send === null) return;
+      if (hostId === null || userId === null) return;
       useHandedGivesStore.getState().hand({
         holder,
         hostId,

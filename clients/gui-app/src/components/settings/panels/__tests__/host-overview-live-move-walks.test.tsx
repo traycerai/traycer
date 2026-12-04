@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import {
   act,
   cleanup,
@@ -199,10 +200,16 @@ function teamBinding(): EnvironmentHostBinding {
   };
 }
 
+let includeListedTeam = true;
+
 function listedEnvironments(): {
   environments: EnvironmentDescriptorV11[];
 } {
-  return { environments: [PERSONAL_LISTED, TEAM_LISTED] };
+  return {
+    environments: includeListedTeam
+      ? [PERSONAL_LISTED, TEAM_LISTED]
+      : [PERSONAL_LISTED],
+  };
 }
 
 function handlersFor(computer: LiveComputer): MockHandlerMap<HostRpcRegistry> {
@@ -406,6 +413,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  includeListedTeam = true;
   resetStores();
   resetTeamPageHarness();
   resetNegotiatedManifests();
@@ -424,7 +432,7 @@ describe("the live Overview status and Move dialogs", () => {
     });
     fireEvent.keyDown(select, { key: "ArrowDown" });
     fireEvent.click(await screen.findByRole("option", { name: /^Acme/ }));
-    const dialog = await screen.findByRole("dialog");
+    await screen.findByRole("dialog");
     computer.refuseTeamPlan = true;
     await updateStatus(
       computer,
@@ -443,17 +451,27 @@ describe("the live Overview status and Move dialogs", () => {
       });
     });
 
-    await within(dialog).findByTestId("team-computer-transfer-progress");
+    const givingDialog = await screen.findByTestId("give-under-way-dialog");
     expect(
-      within(dialog)
-        .getByRole("button", { name: "Cancel" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
+      within(givingDialog).getByText(`Giving ${HOST_NAME} to Acme`),
+    ).toBeTruthy();
     expect(
-      within(dialog).queryByText("No move is waiting for you to accept it."),
+      within(givingDialog).getByText("Traycer restarts once on this computer."),
+    ).toBeTruthy();
+    expect(
+      within(givingDialog)
+        .getByRole("progressbar")
+        .getAttribute("aria-valuenow"),
+    ).toBeNull();
+    expect(
+      within(givingDialog).queryByText(
+        "No move is waiting for you to accept it.",
+      ),
     ).toBeNull();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(
+      within(givingDialog).getByRole("button", { name: "Close" }),
+    );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(computer.started).toHaveLength(0);
     expect(
@@ -596,6 +614,9 @@ describe("the live Overview status and Move dialogs", () => {
     expect(
       await screen.findByTestId("team-computer-transfer-progress"),
     ).toBeTruthy();
+    expect(screen.getByText("Use Mac mini for Acme?")).toBeTruthy();
+    expect(screen.getByText("Giving this computer to Acme")).toBeTruthy();
+    expect(screen.queryByTestId("give-under-way-dialog")).toBeNull();
     expect(
       screen.queryByText("No move is waiting for you to accept it."),
     ).toBeNull();
@@ -672,6 +693,8 @@ describe("the live Overview status and Move dialogs", () => {
       await computer.startAnswer.promise;
     });
     expect(await screen.findByTestId("move-progress-dialog")).toBeTruthy();
+    expect(screen.queryByText("Giving this computer to Acme")).toBeNull();
+    expect(screen.queryByTestId("give-under-way-dialog")).toBeNull();
     await updateStatus(
       computer,
       localStatus({
@@ -685,6 +708,11 @@ describe("the live Overview status and Move dialogs", () => {
       }),
     );
     expect(await screen.findByTestId("move-progress-dialog")).toBeTruthy();
+    expect(screen.getByTestId("host-settings-card-progress").textContent).toBe(
+      "Moving this computer's settings to Personal",
+    );
+    expect(screen.getByText("Moving Mac mini to Personal")).toBeTruthy();
+    expect(screen.queryByText("Giving this computer to Acme")).toBeNull();
     expect(useMoveSheetStore.getState().target).toBeNull();
     expect(useMoveProgressDialogStore.getState().target).toEqual({
       hostId: HOST_ID,
@@ -852,5 +880,368 @@ describe("the live Overview status and Move dialogs", () => {
         (call) => call.method === "environment.status",
       ),
     ).toBe(true);
+  });
+});
+
+describe("a give under way in a window that did not start it", () => {
+  function giveMove(
+    state: "running" | "retry" | "done" | "needs_person",
+  ): NonNullable<EnvironmentStatusResponseV13["move"]> {
+    const ids = {
+      attemptId: GIVE_ATTEMPT_ID,
+      acceptanceId: GIVE_ACCEPTANCE_ID,
+      target: GIVE_TARGET,
+    };
+    if (state === "retry") return { ...ids, state, cause: "retry" };
+    if (state === "needs_person") return { ...ids, state, reason: "consumed" };
+    return { ...ids, state };
+  }
+
+  it.each(["running", "retry"] as const)(
+    "holds the card while a give is %s",
+    async (state) => {
+      const computer = mountLiveWalk(
+        movedPersonalStatus({ move: giveMove(state) }),
+        false,
+      );
+      expect(
+        await screen.findByText("Giving this computer to Acme"),
+      ).toBeTruthy();
+      expect(screen.getByText("Details")).toBeTruthy();
+      const select = screen.getByRole("combobox", { name: "Environment" });
+      expect(select.hasAttribute("disabled")).toBe(true);
+      expect(within(select).getByText("Personal")).toBeTruthy();
+      expect(computer.started).toEqual([]);
+    },
+  );
+
+  it("releases the card when a give needs a person", async () => {
+    const error = vi.spyOn(toast, "error");
+    const success = vi.spyOn(toast, "success");
+    const computer = mountLiveWalk(
+      movedPersonalStatus({ move: giveMove("needs_person") }),
+      false,
+    );
+    expect(
+      await screen.findByText("Giving this computer to Acme was not finished."),
+    ).toBeTruthy();
+    const select = screen.getByRole("combobox", { name: "Environment" });
+    expect(select.hasAttribute("disabled")).toBe(false);
+    expect(screen.getAllByText("Runs Personal").length).toBeGreaterThan(0);
+    expect(error).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+    expect(computer.started).toEqual([]);
+  });
+
+  it.each(["done", "cleared"] as const)(
+    "shows ownership and one receipt when a give is %s",
+    async (ending) => {
+      const computer = mountLiveWalk(
+        movedPersonalStatus({ move: giveMove("running") }),
+        false,
+      );
+      await screen.findByText("Giving this computer to Acme");
+      computer.owner = TEAM_OWNER;
+      await updateStatus(
+        computer,
+        movedPersonalStatus({
+          move: ending === "done" ? giveMove("done") : null,
+        }),
+      );
+      expect(
+        await screen.findByText("This computer belongs to Acme."),
+      ).toBeTruthy();
+      expect(await screen.findByText(GIVE_LINE)).toBeTruthy();
+      expect(screen.getAllByText(GIVE_LINE)).toHaveLength(1);
+      expect(
+        screen
+          .getByRole("combobox", { name: "Environment" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(computer.started).toEqual([]);
+    },
+  );
+
+  it("releases a cleared give when the owner is still the person", async () => {
+    const error = vi.spyOn(toast, "error");
+    const success = vi.spyOn(toast, "success");
+    const computer = mountLiveWalk(
+      movedPersonalStatus({ move: giveMove("running") }),
+      false,
+    );
+    await screen.findByText("Giving this computer to Acme");
+    await updateStatus(computer, movedPersonalStatus({ move: null }));
+    expect(
+      await screen.findByText("Giving this computer to Acme was not finished."),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("combobox", { name: "Environment" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+    expect(error).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+    expect(computer.started).toEqual([]);
+  });
+
+  it("keeps a cleared give held while the owner read cannot answer", async () => {
+    const computer = mountLiveWalk(
+      movedPersonalStatus({ move: giveMove("running") }),
+      false,
+    );
+    await screen.findByText("Giving this computer to Acme");
+    const auth = teamHostBoundary.auth;
+    if (auth === null) throw new Error("The team auth fixture is unavailable");
+    const readsBefore = vi.mocked(auth.readHostOwnership).mock.calls.length;
+    vi.mocked(auth.readHostOwnership).mockResolvedValue(
+      ownershipResult(undefined),
+    );
+    await updateStatus(computer, movedPersonalStatus({ move: null }));
+    await waitFor(() =>
+      expect(
+        vi.mocked(auth.readHostOwnership).mock.calls.length,
+      ).toBeGreaterThan(readsBefore),
+    );
+    expect(screen.getByText("Giving this computer to Acme")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("combobox", { name: "Environment" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      screen.queryByText("Giving this computer to Acme was not finished."),
+    ).toBeNull();
+    expect(computer.started).toEqual([]);
+  });
+  async function openGive(): Promise<LiveComputer> {
+    const computer = mountLiveWalk(movedPersonalStatus({}), false);
+    const select = await screen.findByRole("combobox", { name: "Environment" });
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: /^Acme/ }));
+    expect(await screen.findByText("Use Mac mini for Acme?")).toBeTruthy();
+    return computer;
+  }
+
+  it.each(["running", "retry"] as const)(
+    "switches an open give dialog on a %s status alone",
+    async (state) => {
+      const computer = await openGive();
+      await updateStatus(
+        computer,
+        movedPersonalStatus({ move: giveMove(state) }),
+      );
+      const dialog = await screen.findByTestId("give-under-way-dialog");
+      expect(within(dialog).getByText("Giving Mac mini to Acme")).toBeTruthy();
+      expect(
+        within(dialog).getByRole("progressbar").getAttribute("aria-valuenow"),
+      ).toBeNull();
+      expect(
+        within(dialog).getByText("Traycer restarts once on this computer."),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByRole("button", { name: "Close" }),
+      ).toBeTruthy();
+      expect(screen.queryByText("Use Mac mini for Acme?")).toBeNull();
+      expect(computer.started).toEqual([]);
+    },
+  );
+
+  it("closes the completed give with Done", async () => {
+    const computer = await openGive();
+    await updateStatus(
+      computer,
+      movedPersonalStatus({ move: giveMove("running") }),
+    );
+    await screen.findByTestId("give-under-way-dialog");
+    computer.owner = TEAM_OWNER;
+    await updateStatus(
+      computer,
+      movedPersonalStatus({ move: giveMove("done") }),
+    );
+    const title = await screen.findByText("Mac mini belongs to Acme");
+    const dialog = title.closest('[role="dialog"]');
+    if (dialog === null) throw new Error("Give dialog missing");
+    expect(
+      within(dialog).getByRole("progressbar").getAttribute("aria-valuenow"),
+    ).toBe("100");
+    expect(
+      within(dialog).getByText(
+        "Any Admin or Editor of the team can claim it as their own.",
+      ),
+    ).toBeTruthy();
+    expect(within(dialog).getByText("This closes by itself.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    expect(screen.queryByTestId("give-under-way-dialog")).toBeNull();
+    expect(computer.started).toEqual([]);
+  });
+  it("closes the completed give after four seconds", async () => {
+    const computer = await openGive();
+    await updateStatus(
+      computer,
+      movedPersonalStatus({ move: giveMove("running") }),
+    );
+    await screen.findByTestId("give-under-way-dialog");
+    const auth = teamHostBoundary.auth;
+    if (auth === null) throw new Error("The team auth fixture is unavailable");
+    vi.useFakeTimers();
+    try {
+      computer.owner = TEAM_OWNER;
+      computer.status = movedPersonalStatus({ move: giveMove("done") });
+      await act(async () => {
+        await computer.queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(HOST_ID, "environment.status"),
+        });
+        await computer.queryClient.invalidateQueries({
+          queryKey: authQueryKeys.hostOwnership(auth, "user-me", HOST_ID),
+        });
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(screen.getByText("Mac mini belongs to Acme")).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3998);
+      });
+      expect(screen.getByTestId("give-under-way-dialog")).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(screen.queryByTestId("give-under-way-dialog")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["needs_person", "cleared"] as const)(
+    "returns to the give dialog when %s ends it",
+    async (ending) => {
+      const computer = await openGive();
+      await updateStatus(
+        computer,
+        movedPersonalStatus({ move: giveMove("running") }),
+      );
+      await screen.findByTestId("give-under-way-dialog");
+      await updateStatus(
+        computer,
+        movedPersonalStatus({
+          move: ending === "cleared" ? null : giveMove("needs_person"),
+        }),
+      );
+      expect(await screen.findByText("Use Mac mini for Acme?")).toBeTruthy();
+      expect(await screen.findByTestId("team-give-not-finished")).toBeTruthy();
+      await waitFor(() =>
+        expect(
+          screen
+            .getByRole("button", { name: "Confirm at this computer" })
+            .hasAttribute("disabled"),
+        ).toBe(false),
+      );
+      expect(computer.started).toEqual([]);
+    },
+  );
+
+  it.each(["given", "unfinished"] as const)(
+    "closing a running give does not stop it and reports %s appropriately",
+    async (ending) => {
+      const error = vi.spyOn(toast, "error");
+      const success = vi.spyOn(toast, "success");
+      const computer = await openGive();
+      await updateStatus(
+        computer,
+        movedPersonalStatus({ move: giveMove("running") }),
+      );
+      const dialog = await screen.findByTestId("give-under-way-dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      if (ending === "given") computer.owner = TEAM_OWNER;
+      await updateStatus(
+        computer,
+        movedPersonalStatus({
+          move:
+            ending === "given" ? giveMove("done") : giveMove("needs_person"),
+        }),
+      );
+      if (ending === "given") {
+        await screen.findByText(GIVE_LINE);
+        expect(error).not.toHaveBeenCalled();
+      } else {
+        await waitFor(() =>
+          expect(error).toHaveBeenCalledExactlyOnceWith(
+            "Giving this computer to Acme was not finished.",
+          ),
+        );
+      }
+      expect(success).not.toHaveBeenCalled();
+      expect(
+        computer.messenger.calls.some(
+          (call) => call.method === "environment.move.stop",
+        ),
+      ).toBe(false);
+      expect(computer.started).toEqual([]);
+    },
+  );
+  it.each(["needs_person", "owner"] as const)(
+    "forgets an unfinished %s give when a Personal move replaces it",
+    async (ending) => {
+      const computer = mountLiveWalk(
+        movedPersonalStatus({ move: giveMove("running") }),
+        false,
+      );
+      await screen.findByText("Giving this computer to Acme");
+      await updateStatus(
+        computer,
+        movedPersonalStatus({
+          move: ending === "owner" ? null : giveMove("needs_person"),
+        }),
+      );
+      await screen.findByText("Giving this computer to Acme was not finished.");
+      const move = {
+        state: "running" as const,
+        attemptId: "personal-attempt",
+        acceptanceId: "personal-acceptance",
+        target: { kind: "personal" as const },
+      };
+      await updateStatus(computer, movedPersonalStatus({ move }));
+      expect(
+        screen.queryByText("Giving this computer to Acme was not finished."),
+      ).toBeNull();
+      await updateStatus(computer, movedPersonalStatus({ move: null }));
+      expect(
+        screen.queryByText("Giving this computer to Acme was not finished."),
+      ).toBeNull();
+      expect(computer.started).toEqual([]);
+    },
+  );
+
+  it("forgets an unfinished give when the computer changes hands", async () => {
+    const computer = mountLiveWalk(
+      movedPersonalStatus({ move: giveMove("needs_person") }),
+      false,
+    );
+    await screen.findByText("Giving this computer to Acme was not finished.");
+    computer.owner = TEAM_OWNER;
+    const auth = teamHostBoundary.auth;
+    if (auth === null) throw new Error("The team auth fixture is unavailable");
+    await act(async () => {
+      await computer.queryClient.invalidateQueries({
+        queryKey: authQueryKeys.hostOwnership(auth, "user-me", HOST_ID),
+      });
+    });
+    expect(
+      await screen.findByText("This computer belongs to Acme."),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("Giving this computer to Acme was not finished."),
+    ).toBeNull();
+  });
+
+  it("holds the card without a give line until the team is listed", async () => {
+    includeListedTeam = false;
+    const computer = mountLiveWalk(
+      movedPersonalStatus({ move: giveMove("running") }),
+      false,
+    );
+    const select = await screen.findByRole("combobox", { name: "Environment" });
+    await waitFor(() => expect(select.hasAttribute("disabled")).toBe(true));
+    expect(screen.getAllByText("Runs Personal").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Giving this computer to Acme")).toBeNull();
+    expect(computer.started).toEqual([]);
   });
 });
