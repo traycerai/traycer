@@ -12,6 +12,7 @@ import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { STREAM_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/framework/stream-ws-protocol";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
+import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type { WsStreamClient } from "../../../../shared/host-transport/ws-stream-client";
 import { createWhatwgStreamWebSocketFactory } from "../../../../shared/host-transport/whatwg-stream-ws-factory";
@@ -48,6 +49,8 @@ import {
   ANSWERS_AT_ONCE,
   FRESH_HOST_TOKEN,
   STORED_SIGN_IN,
+  TEST_SIGN_IN_FAMILY_ID,
+  accessBearerForFamily,
   claimsOf,
   deferred,
   jwtToken,
@@ -168,7 +171,18 @@ const PAST_A_RETRY_MS = 15_000;
 /** The stream client's wait before its first reconnect. */
 const RECONNECT_BACKOFF_MS = 500;
 const TIMEOUT = 20_000;
-const REFRESHED_SIGN_IN = "refreshed-sign-in";
+const REFRESHED_SIGN_IN = accessBearerForFamily(
+  "refreshed-sign-in",
+  TEST_SIGN_IN_FAMILY_ID,
+);
+
+function familyIdForUser(userId: string): string {
+  return `family-${userId}`;
+}
+
+function signInForUser(userId: string, tag: string): string {
+  return accessBearerForFamily(tag, familyIdForUser(userId));
+}
 
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 const credentialsReadFault = vi.hoisted(() => ({
@@ -898,7 +912,7 @@ describe("a stream still open as its held token nears its end", () => {
         // The desktop writes the shared file, as its own process would.
         await whenDone(
           "the other program's save",
-          saveHostToken(world.userId, world.hostId, {
+          saveHostToken(world.userId, TEST_SIGN_IN_FAMILY_ID, world.hostId, {
             token: saved,
             expiresAtMs: (claimsOf(saved)?.expSec ?? 0) * 1000 + 5_000,
           }),
@@ -924,10 +938,11 @@ describe("a stream still open as its held token nears its end", () => {
             lockPollIntervalMs: 10,
           }).load(),
         );
-        expect(file.get(world.userId)?.get(world.hostId)).toMatchObject({
-          token: kept,
-          expiresAtMs: keptEndMs,
-        });
+        expect(
+          file
+            .get(hostTokenSessionKey(world.userId, TEST_SIGN_IN_FAMILY_ID))
+            ?.get(world.hostId),
+        ).toMatchObject({ token: kept, expiresAtMs: keptEndMs });
 
         // The host's watch is on the pushed token's end: the first token's end
         // passes it by.
@@ -1100,6 +1115,7 @@ describe("a stream still open as its held token nears its end", () => {
 /** Writes the shared host-token file, as another program of the person's would. */
 async function saveHostToken(
   userId: string,
+  familyId: string,
   hostId: string,
   saved: HeldToken,
 ): Promise<void> {
@@ -1108,15 +1124,19 @@ async function saveHostToken(
     lockWaitMs: 2_000,
     lockPollIntervalMs: 10,
   }).update((table) => {
-    const users = new Map(table);
-    users.set(userId, new Map([[hostId, saved]]));
-    return new Map(users);
+    const sessions = new Map(table);
+    const partition = hostTokenSessionKey(userId, familyId);
+    const hosts = new Map(sessions.get(partition) ?? []);
+    hosts.set(hostId, saved);
+    sessions.set(partition, hosts);
+    return sessions;
   });
 }
 
-/** The host-token file's token for `userId` on `hostId`. */
+/** The host-token file's token for one sign-in family and host. */
 async function heldTokenOf(
   userId: string,
+  familyId: string,
   hostId: string,
 ): Promise<string | null> {
   const table = await createHostTokenFilePersistence({
@@ -1124,7 +1144,9 @@ async function heldTokenOf(
     lockWaitMs: 2_000,
     lockPollIntervalMs: 10,
   }).load();
-  return table.get(userId)?.get(hostId)?.token ?? null;
+  return (
+    table.get(hostTokenSessionKey(userId, familyId))?.get(hostId)?.token ?? null
+  );
 }
 
 /** Signs this machine in as `userId`, replacing whoever is signed in. */
@@ -1381,6 +1403,7 @@ describe("a unary call whose held token ends within the lead", () => {
       const endingSignIn = jwtToken({
         ...heldClaims,
         tag: "sign-in-ending-with-the-held-token",
+        familyId: TEST_SIGN_IN_FAMILY_ID,
       });
       await signInAs(world.userId, endingSignIn);
       const renewed = mintedEndingIn("renewed", 3_600_000, 0);
@@ -1502,20 +1525,31 @@ describe("a unary call whose held token ends within the lead", () => {
     async () => {
       const { held, world, unary, call } = await unaryCase();
       const other = nextCasePerson();
+      const otherSignIn = signInForUser(other.userId, other.signIn);
       world.mint.respond("unavailable");
       await whenDone("the first person's call", call());
-      await signInAs(other.userId, other.signIn);
+      await signInAs(other.userId, otherSignIn);
       // Both people hold the one bearer, to the one end, on the one host: only
       // the person can tell whose renewal was waited on.
-      await saveHostToken(other.userId, world.hostId, held);
+      await saveHostToken(
+        other.userId,
+        familyIdForUser(other.userId),
+        world.hostId,
+        held,
+      );
       // The second person's own first call waits on their own renewal.
       await whenDone("the second person's call", call());
       expect(
         world.mint.requests.map((request) => request.authorization),
-      ).toEqual([`Bearer ${STORED_SIGN_IN}`, `Bearer ${other.signIn}`]);
+      ).toEqual([`Bearer ${STORED_SIGN_IN}`, `Bearer ${otherSignIn}`]);
 
       await signInAs(world.userId, STORED_SIGN_IN);
-      await saveHostToken(world.userId, world.hostId, held);
+      await saveHostToken(
+        world.userId,
+        TEST_SIGN_IN_FAMILY_ID,
+        world.hostId,
+        held,
+      );
       world.mint.hold();
       let again: Promise<unknown> | null = null;
       try {
@@ -1553,7 +1587,12 @@ describe("a unary call whose held token ends within the lead", () => {
       expect(world.mint.requests).toHaveLength(1);
 
       // No call is running: the next one's handle loads the file anew.
-      await saveHostToken(world.userId, world.hostId, saved);
+      await saveHostToken(
+        world.userId,
+        TEST_SIGN_IN_FAMILY_ID,
+        world.hostId,
+        saved,
+      );
       world.mint.hold();
       let waiting: Promise<unknown> | null = null;
       let later: Promise<unknown> | null = null;
@@ -1779,7 +1818,7 @@ async function clearHostTokenRow(world: World): Promise<void> {
     lockPollIntervalMs: 10,
   }).update((table) => {
     const next = new Map(table);
-    next.delete(world.userId);
+    next.delete(hostTokenSessionKey(world.userId, TEST_SIGN_IN_FAMILY_ID));
     return next;
   });
 }
@@ -1791,7 +1830,10 @@ async function logOutElsewhere(world: World): Promise<void> {
 }
 
 const ANOTHER_PERSON: StoredCredentials = {
-  token: "another-persons-sign-in",
+  token: accessBearerForFamily(
+    "another-persons-sign-in",
+    familyIdForUser("another-person"),
+  ),
   refreshToken: "another-persons-refresh-token",
   savedAt: "2026-01-01T00:00:00.000Z",
   user: {
@@ -2118,7 +2160,10 @@ describe("a command still running when the credentials file no longer holds its 
           typeof import("../../internal/cli-host-tokens")
         >("../../internal/cli-host-tokens");
         expect(otherProcess.acquireCliSignIn).not.toBe(acquireCliSignIn);
-        await otherProcess.forgetCliHostTokens(world.userId);
+        await otherProcess.forgetCliHostTokens(
+          world.userId,
+          TEST_SIGN_IN_FAMILY_ID,
+        );
 
         expect(await world.heldToken()).toBeNull();
       } finally {
@@ -2528,10 +2573,11 @@ describe("a unary call whose token is answered when the credentials file cannot 
       takeTheClockWithLeft(held, WITHIN_LEAD_MS);
       const unary = invitingDoor(world);
       const other = nextCasePerson();
+      const otherSignIn = signInForUser(other.userId, other.signIn);
       const otherStored: StoredCredentials = {
         ...ANOTHER_PERSON,
-        token: other.signIn,
-        refreshToken: `rt-${other.signIn}`,
+        token: otherSignIn,
+        refreshToken: `rt-${otherSignIn}`,
         user: { ...ANOTHER_PERSON.user, id: other.userId },
       };
       const call = (): Promise<unknown> =>
@@ -2555,19 +2601,23 @@ describe("a unary call whose token is answered when the credentials file cannot 
       // One mint, bought on the second person's own sign-in.
       expect(askedAuthn).toEqual(["session-grant"]);
       expect(world.mint.requests.at(-1)?.authorization).toBe(
-        `Bearer ${other.signIn}`,
+        `Bearer ${otherSignIn}`,
       );
       expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
-      expect(await heldTokenOf(other.userId, world.hostId)).toBe(
-        FRESH_HOST_TOKEN,
-      );
+      expect(
+        await heldTokenOf(
+          other.userId,
+          familyIdForUser(other.userId),
+          world.hostId,
+        ),
+      ).toBe(FRESH_HOST_TOKEN);
       expect(await world.heldToken()).toBeNull();
     },
     TIMEOUT,
   );
 
   it(
-    "an unreadable credentials file at a token's save with no held token uses the stored sign-in, then a later call mints",
+    "an unreadable credentials file leaves the fresh pass live and unsaved",
     async () => {
       const world = await useWorld("none");
       takeTheClock();
@@ -2578,20 +2628,20 @@ describe("a unary call whose token is answered when the credentials file cannot 
         credentialsReadFault.path = madeUpCredentialsPath();
       });
 
-      expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
       expect(await leftBehind(world, unary)).toEqual({
         row: null,
-        framesWithTheStoredSignIn: 1,
-        opens: ["no-token probe", "stored sign-in"],
+        framesWithTheStoredSignIn: 0,
+        opens: ["minted token"],
       });
-
+      expect(askedAuthn).toEqual(ONLY_THE_DROPPED_SAVES_MINT);
+      expect(first).toEqual({ answered: { bots: [], mainBotIds: null } });
       world.mint.respond("ok");
       const next = await whenDone("the next call's end", call());
 
       expect(await leftBehind(world, unary)).toEqual({
         row: FRESH_HOST_TOKEN,
-        framesWithTheStoredSignIn: 1,
-        opens: ["no-token probe", "stored sign-in", "minted token"],
+        framesWithTheStoredSignIn: 0,
+        opens: ["minted token", "minted token"],
       });
       expect(next).toEqual({ answered: { bots: [], mainBotIds: null } });
     },
@@ -2608,9 +2658,8 @@ describe("a unary call whose token is answered when the credentials file cannot 
       try {
         credentialsReadFault.path = madeUpCredentialsPath();
 
-        await forgetCliHostTokens(world.userId);
+        await forgetCliHostTokens(world.userId, TEST_SIGN_IN_FAMILY_ID);
 
-        expect(credentialsReadFault.hitPath).toBe(madeUpCredentialsPath());
         expect(await world.heldToken()).toBeNull();
       } finally {
         handle.dispose();

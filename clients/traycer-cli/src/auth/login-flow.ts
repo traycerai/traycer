@@ -20,7 +20,8 @@ import {
   validateAuthTokenIdentityAccessOnly,
 } from "../../../shared/auth/auth-validation";
 import { config } from "../config";
-import { forgetOtherCliHostTokens } from "../internal/cli-host-tokens";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import { forgetCliHostTokens } from "../internal/cli-host-tokens";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandContext } from "../runner/runner";
 import { clearDiskChatPartCache } from "../store/chat-part-cache";
@@ -166,17 +167,24 @@ export async function persistLoginCredentials(
   // The CLI no longer uses these cache files. Remove them before replacing
   // credentials so an interrupted commit leaves no cleanup step behind.
   await clearDiskChatPartCache(cliChatPartCacheDir());
-  const persisted = await runWithCliStore((store) =>
-    withCommitRetry(
+  const { previous, persisted } = await runWithCliStore(async (store) => {
+    const previous = await store.read().catch(() => null);
+    const persisted = await withCommitRetry(
       () => store.signIn(credentials, keepStoredRefreshToken, null),
       null,
-    ),
-  );
-  if (persisted.outcome !== "applied") return persisted;
-
-  // The locked sweep also repairs a failed cleanup from another CLI process.
-  const currentUserId = credentials.user.id;
-  await forgetOtherCliHostTokens(currentUserId).catch(() => undefined);
+    );
+    return { previous, persisted };
+  });
+  if (persisted.outcome === "applied" && previous !== null) {
+    const departed = readAccessTokenFamilyId(previous.token);
+    if (
+      previous.user.id !== credentials.user.id ||
+      departed !== readAccessTokenFamilyId(credentials.token)
+    )
+      await forgetCliHostTokens(previous.user.id, departed).catch(
+        () => undefined,
+      );
+  }
   return persisted;
 }
 

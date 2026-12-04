@@ -5,6 +5,7 @@ import {
   withCliUpdateContender,
   type WithCliUpdateContenderOptions,
 } from "../../host/update-contender";
+import { removeAbandonedSupervisorLock } from "../../host/supervisor-lock";
 import { stopHostServiceWithAttempt } from "../../host/update-mutation";
 import { isErrnoException } from "../../runner/errors";
 import { createServiceController, type ServiceController } from "../../service";
@@ -93,11 +94,29 @@ function mergePlans(plans: readonly ExternalActionPlan[]): ExternalActionPlan {
  * the coordinator's slot, not the one being stopped.
  */
 export function labelHostHomeDir(label: ServiceLabel): string {
-  const hostRoot = hostHomeDir(undefined);
+  return labelHostHomeUnder(hostHomeDir(undefined), label);
+}
+
+function labelHostHomeUnder(hostRoot: string, label: ServiceLabel): string {
   if (label.devSlot !== null) return join(hostRoot, "dev-runs", label.devSlot);
   return label.environment === "production"
     ? hostRoot
     : join(hostRoot, label.environment);
+}
+
+/**
+ * Remove the supervisor lock a killed supervisor left in any host home of
+ * `sourceRoot`, so it is not copied to the new data root. Called once the
+ * root is proven unused.
+ */
+export async function removeAbandonedSupervisorLocks(
+  sourceRoot: string,
+): Promise<void> {
+  for (const label of await migrationServiceLabels(sourceRoot)) {
+    await removeAbandonedSupervisorLock(
+      labelHostHomeUnder(join(sourceRoot, "host"), label),
+    );
+  }
 }
 
 function setDevSlotEnv(slot: string | null): void {
