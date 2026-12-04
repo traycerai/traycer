@@ -1,3 +1,4 @@
+import type { TaskPinDispatch } from "@/components/layout/tabs/tab-strip-controller";
 import {
   useCallback,
   useEffect,
@@ -34,9 +35,17 @@ import {
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useEpicWaitingReason } from "@/hooks/epic/use-epic-activity-status";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { getAppHostClientSnapshot } from "@/lib/host/runtime";
-import { buildDialableHostClient } from "@/hooks/host/use-host-client-for";
+import {
+  getEpicSessionHandleHostClient,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { resolveTaskTabTitleRequester } from "@/lib/epic-title-requester";
+import {
+  readRegisteredTaskTitleBusy,
+  runDirectTaskTitleWrite,
+  useRegisteredTaskTitleBusy,
+} from "@/hooks/epic/use-write-field-busy";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
@@ -47,6 +56,7 @@ import { reconcileAuthoritativeEpicTitleInCloudTaskCaches } from "@/lib/cloud-ep
 import {
   settleDetachedEpicTitleCommit,
   settleEpicTitleWrite,
+  settleUnknownEpicTitleWrite,
 } from "@/lib/epic-title-write-settlement";
 import { useTabLeaderModifierForIndex } from "@/providers/keybinding-context";
 import {
@@ -67,8 +77,6 @@ import {
   type HeaderTab,
   type HeaderTabAppearance,
 } from "@/stores/tabs/types";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@/lib/host";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { tabRefKey } from "@/stores/tabs/layout";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -99,11 +107,7 @@ export interface StripTabItemInput {
   readonly taskPinnedState: TaskPinnedState | null;
   readonly isTaskPinPending: boolean;
   readonly onTaskPinMenuOpen: (epicId: string) => void;
-  readonly onSetTaskPinned: (
-    epicId: string,
-    pinned: boolean,
-    displayName: string,
-  ) => void;
+  readonly onSetTaskPinned: TaskPinDispatch;
 }
 
 /** Attributes and handlers for the element that IS the tab. */
@@ -143,38 +147,14 @@ export interface StripTabItem {
   readonly displayTab: HeaderTab;
   readonly canClose: boolean;
   readonly canEditTitle: boolean;
+  readonly titleBusy: boolean;
   readonly rename: InlineRename;
   readonly leaderBadge: StripTabLeaderBadge | null;
   readonly close: () => void;
-  readonly setTaskPinned: (pinned: boolean) => void;
-}
-
-/**
- * The client an epic rename should be sent on.
- *
- * `null` host - no live session for that epic - keeps the app-wide client,
- * which is what this surface used before tabs carried a host at all. A NAMED
- * host resolves that host's own requester, and returning `null` when it cannot
- * be built is deliberate: the caller reports a failure rather than falling
- * back, because "rename the epic on the machine that holds it" and "rename it
- * on whichever machine this window happens to be pointed at" are different
- * requests, and silently substituting the second is how a rename lands against
- * a host that never had the epic.
- *
- * Built through `buildDialableHostClient` - the same builder every other
- * explicit-host consumer uses - rather than a second construction path.
- */
-function epicRenameClient(
-  hostId: string | null,
-): HostClient<HostRpcRegistry> | null {
-  const appClient = getAppHostClientSnapshot();
-  if (appClient === null) return null;
-  if (hostId === null || hostId === appClient.getActiveHostId()) {
-    return appClient;
-  }
-  const entry = appClient.resolveHostById(hostId);
-  if (entry === null) return null;
-  return buildDialableHostClient(appClient, entry);
+  readonly setTaskPinned: (
+    pinned: boolean,
+    reading: TaskPinnedState | null,
+  ) => void;
 }
 
 /**
@@ -284,6 +264,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const titleBusy = useRegisteredTaskTitleBusy(tabEpicId);
   const canEditTitle = canEditEpicTabTitle({
     isEpicTab: tab.kind === "epic",
     permissionRole,
@@ -315,31 +296,18 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
       const epicId = tab.epicId;
       const tabHostId = tab.hostId;
       const handle = getOpenEpicRegistry().peek(epicId);
-      // The header strip is app-global and not guaranteed to sit inside a
-      // HostRuntimeProvider, so reach the host client through the snapshot
-      // rather than a render-time hook. It is the app-wide client, already
-      // pinned to the effective host: this rename used to be issued on the
-      // SPINE, which answered from the active slot, so the call landed on
-      // whichever host was bound at the instant it was dispatched. Post-P4.2
-      // the client addresses the host it resolved, and `hostId` below is that
-      // same resolution rather than a second, independently-timed read.
-      //
-      // HOST-SCOPED where the tab knows its host. An epic served by a session
-      // on host B was renamed through the app-wide client - host A - purely
-      // because the strip had no way to know about B. `tab.hostId` is that
-      // session's own answer projected onto the tab, so the rename now goes
-      // where the epic actually lives. `null` (no live session) keeps the
-      // app-wide client, which is all this surface ever had.
-      const client = epicRenameClient(tabHostId);
       if (handle !== null) {
+        const client = getEpicSessionHandleHostClient(handle);
         const hostId = client?.getActiveHostId() ?? null;
         const userId = client?.getRequestContextUserId() ?? null;
         const state = handle.store.getState();
-        const commandId = await state.enqueueWriteCommand({
+        const submission = state.submitWriteCommand({
           kind: "update-epic-title",
           title: next,
           updatedAt: Date.now(),
         });
+        if (submission === "busy") return;
+        const commandId = await submission;
         if (commandId === null) return;
         settleEpicTitleWrite(state.waitForWriteCommand(commandId), {
           onCommitted: () => {
@@ -352,9 +320,17 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
             );
           },
           source: "Epic tabs",
+          handle,
         });
         return;
       }
+      const client = resolveTaskTabTitleRequester({
+        binding: getHostBindingSnapshot(),
+        queryClient,
+        epicId,
+        tabHostId,
+        localHome,
+      });
       if (client === null) {
         reportableErrorToast(
           "Couldn't reach the host to rename the epic.",
@@ -370,38 +346,38 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
       }
       const hostId = client.getActiveHostId();
       const userId = client.getRequestContextUserId();
-      // RETURNED, not voided: a two-arm `.then` does not catch what its own
-      // handlers throw, so the cache update below - and the toast helper in the
-      // other arm - had no terminal handler at all. Returning the chain routes
-      // that into this callback's own promise, which the commit site now
-      // settles.
-      return client
-        .request("epic.updateTitle", {
-          epicDelta: { id: epicId, title: next, updatedAt: Date.now() },
-        })
-        .then(
-          () => {
-            if (userId === null) return;
-            reconcileAuthoritativeEpicTitleInCloudTaskCaches(
-              queryClient,
-              { hostId, userId },
-              epicId,
-              next,
-            );
-          },
-          (error: unknown) => {
-            if (error instanceof HostRpcError) {
-              toastFromHostError(error, "Couldn't rename epic.");
-            } else {
-              reportableErrorToast("Couldn't rename epic.", undefined, {
-                title: "Could not rename Epic",
-                message: null,
-                code: null,
-                source: "Epic tabs",
-              });
-            }
-          },
-        );
+      return runDirectTaskTitleWrite(epicId, () =>
+        client
+          .request("epic.updateTitle", {
+            epicDelta: { id: epicId, title: next, updatedAt: Date.now() },
+          })
+          .then(
+            () => {
+              if (userId === null) return;
+              reconcileAuthoritativeEpicTitleInCloudTaskCaches(
+                queryClient,
+                { hostId, userId },
+                epicId,
+                next,
+              );
+            },
+            (error: unknown) => {
+              if (!(error instanceof HostRpcError)) {
+                reportableErrorToast("Couldn't rename epic.", undefined, {
+                  title: "Could not rename Epic",
+                  message: null,
+                  code: null,
+                  source: "Epic tabs",
+                });
+                return;
+              }
+              if (
+                !settleUnknownEpicTitleWrite(error, queryClient, hostId, userId)
+              )
+                toastFromHostError(error, "Couldn't rename epic.");
+            },
+          ),
+      );
     },
     // The overlay reveals the authoritative title on failure rather than
     // restoring a captured one, so this callback does not depend on
@@ -413,6 +389,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     // "Untitled task" fallback into the input and persist it as a real title.
     value: resolvedTabName,
     canEdit: canEditTitle,
+    isBlocked: () => readRegisteredTaskTitleBusy(tabEpicId),
     // Wrapped: the property is declared void-returning and the commit is a
     // round trip now. Fire-and-forget, but SETTLED - the enqueue inside can
     // reject on a real bridge fault, and unhandled that is a rename which
@@ -470,9 +447,9 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     [cancelLongPress],
   );
   const setTaskPinned = useCallback(
-    (pinned: boolean) => {
+    (pinned: boolean, reading: TaskPinnedState | null) => {
       if (tab.kind !== "epic") return;
-      onSetTaskPinned(tab.epicId, pinned, displayName);
+      onSetTaskPinned(tab.epicId, pinned, displayName, reading);
     },
     [displayName, onSetTaskPinned, tab],
   );
@@ -527,6 +504,7 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     displayTab,
     canClose,
     canEditTitle,
+    titleBusy,
     rename,
     leaderBadge,
     close,

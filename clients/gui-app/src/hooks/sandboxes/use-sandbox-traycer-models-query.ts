@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -28,6 +29,7 @@ function sandboxTraycerModelsQueryOptions(
   }
   return queryOptions<ReadonlyArray<GuiAgentModelOption>>({
     queryKey: sandboxQueryKeys.traycerModels(auth, userId),
+    meta: signInReadMeta(userId, null),
     queryFn: async () => {
       const result = await auth.getTraycerModels();
       if (result.kind === "ok") return result.models;

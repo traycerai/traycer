@@ -60,6 +60,8 @@ import {
 const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   provisionInstalledHostCredentialMock: vi.fn(),
+  openCliHostSessionMock: vi.fn(),
+  forgetCliTeamHostTokenMock: vi.fn(),
   callHostRpcMock: vi.fn(),
   callHostRpcAtResolvedEndpointMock: vi.fn(),
   resolveEndpointMock: vi.fn(),
@@ -97,6 +99,20 @@ vi.mock("../../internal/host-auth", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../internal/host-auth")>();
   return { ...actual, resolveHostAuth: mocks.resolveHostAuthMock };
+});
+
+vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/cli-host-tokens")>();
+  return {
+    ...actual,
+    openCliHostSession: (
+      ...callArgs: Parameters<typeof actual.openCliHostSession>
+    ) => mocks.openCliHostSessionMock(...callArgs),
+    forgetCliTeamHostToken: (
+      ...callArgs: Parameters<typeof actual.forgetCliTeamHostToken>
+    ) => mocks.forgetCliTeamHostTokenMock(...callArgs),
+  };
 });
 
 vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
@@ -228,6 +244,7 @@ vi.mock(
 import {
   beginAttendedTeamInstall,
   completeTeamInstall,
+  confirmClaimedHostCredential,
   maybeProvisionCredential,
   provisionRunningHostCredential,
   warnIfTeamInstallSignInRemains,
@@ -605,6 +622,7 @@ describe("install auth helpers", () => {
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    mocks.forgetCliTeamHostTokenMock.mockResolvedValue(undefined);
     mocks.legacyHost = null;
     mocks.refreshOutcome = "rotated";
     mocks.refreshedToken = "refreshed-bearer";
@@ -2119,6 +2137,223 @@ describe("install auth helpers", () => {
         message: "authorizing the running host...",
       }),
     );
+  });
+
+  it.each(["unavailable", "rejected"] as const)(
+    "keeps invited claim confirmation independent when the ordinary grant is %s",
+    async (grantFailure) => {
+      const auth = storedAuth();
+      const handoff = {
+        endpoint: {
+          hostId: TEST_HOST_ID,
+          websocketUrl: "ws://127.0.0.1:1/rpc",
+        },
+        beforeRelease: hostPidMetadata({ pid: 4100 }),
+        claimantUserId: auth.userId,
+        endedGeneration: 1,
+      };
+      const outcome: HostCredentialProvisionOutcome = {
+        kind: "active",
+        minted: false,
+      };
+      mocks.resolveHostAuthMock.mockResolvedValue(auth);
+      mocks.provisionInstalledHostCredentialMock.mockResolvedValue(outcome);
+      if (grantFailure === "unavailable") {
+        mocks.openCliHostSessionMock.mockResolvedValue({
+          kind: "failed",
+          failure: { kind: "unavailable", detail: "authn unavailable" },
+        });
+      } else {
+        mocks.openCliHostSessionMock.mockRejectedValue(
+          new Error("session grant rejected"),
+        );
+      }
+
+      const result = await confirmClaimedHostCredential(fakeCtx(), handoff);
+
+      expect(result).toEqual(outcome);
+      expect(mocks.openCliHostSessionMock).toHaveBeenCalledTimes(1);
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledWith(
+        expect.objectContaining({ auth, afterClaim: handoff }),
+      );
+    },
+  );
+
+  it("continues claim confirmation when the saved host token cannot be discarded", async () => {
+    const auth = storedAuth();
+    const handoff = {
+      endpoint: {
+        hostId: TEST_HOST_ID,
+        websocketUrl: "ws://127.0.0.1:1/rpc",
+      },
+      beforeRelease: hostPidMetadata({ pid: 4100 }),
+      claimantUserId: auth.userId,
+      endedGeneration: 1,
+    };
+    const outcome: HostCredentialProvisionOutcome = {
+      kind: "active",
+      minted: false,
+    };
+    mocks.resolveHostAuthMock.mockResolvedValue(auth);
+    mocks.forgetCliTeamHostTokenMock.mockRejectedValue(
+      new Error("token file busy"),
+    );
+    mocks.provisionInstalledHostCredentialMock.mockResolvedValue(outcome);
+
+    await expect(
+      confirmClaimedHostCredential(fakeCtx(), handoff),
+    ).resolves.toEqual(outcome);
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenCalledTimes(2);
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+      1,
+      auth.userId,
+      TEST_HOST_ID,
+      1,
+      2_000,
+    );
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+      2,
+      auth.userId,
+      TEST_HOST_ID,
+      1,
+      2_000,
+    );
+  });
+
+  it("starts host confirmation while the first token discard waits for its lock", async () => {
+    const auth = storedAuth();
+    const handoff = {
+      endpoint: {
+        hostId: TEST_HOST_ID,
+        websocketUrl: "ws://127.0.0.1:1/rpc",
+      },
+      beforeRelease: hostPidMetadata({ pid: 4100 }),
+      claimantUserId: auth.userId,
+      endedGeneration: 1,
+    };
+    const outcome: HostCredentialProvisionOutcome = {
+      kind: "active",
+      minted: false,
+    };
+    const discard = Promise.withResolvers<void>();
+    const claimState = { settled: false };
+    mocks.resolveHostAuthMock.mockResolvedValue(auth);
+    mocks.forgetCliTeamHostTokenMock
+      .mockReturnValueOnce(discard.promise)
+      .mockResolvedValue(undefined);
+    mocks.provisionInstalledHostCredentialMock.mockImplementation(() =>
+      Promise.resolve(outcome),
+    );
+    mocks.openCliHostSessionMock.mockResolvedValue({
+      kind: "failed",
+      failure: { kind: "unavailable", detail: "authn unavailable" },
+    });
+
+    const claim = confirmClaimedHostCredential(fakeCtx(), handoff).then(
+      (result) => {
+        claimState.settled = true;
+        return result;
+      },
+    );
+    await vi.waitFor(() => {
+      expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenCalledTimes(1);
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
+        1,
+      );
+    });
+    expect(claimState.settled).toBe(false);
+
+    discard.resolve();
+    await expect(claim).resolves.toEqual(outcome);
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenCalledTimes(2);
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+      1,
+      auth.userId,
+      TEST_HOST_ID,
+      1,
+      2_000,
+    );
+    expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+      2,
+      auth.userId,
+      TEST_HOST_ID,
+      1,
+      2_000,
+    );
+  });
+
+  it("returns invited claim confirmation by the shared deadline while a grant stays held", async () => {
+    vi.useFakeTimers();
+    const commandStartedAt = Date.now();
+    const auth = storedAuth();
+    const handoff = {
+      endpoint: {
+        hostId: TEST_HOST_ID,
+        websocketUrl: "ws://127.0.0.1:1/rpc",
+      },
+      beforeRelease: hostPidMetadata({ pid: 4100 }),
+      claimantUserId: auth.userId,
+      endedGeneration: 1,
+    };
+    const outcome: HostCredentialProvisionOutcome = {
+      kind: "active",
+      minted: false,
+    };
+    const probe = Promise.withResolvers<HostCredentialProvisionOutcome>();
+    const grant = Promise.withResolvers<{
+      kind: "failed";
+      failure: { kind: "unavailable"; detail: string };
+    }>();
+    const observedGrant: { signal: AbortSignal | null } = { signal: null };
+    mocks.resolveHostAuthMock.mockResolvedValue(auth);
+    mocks.provisionInstalledHostCredentialMock.mockReturnValue(probe.promise);
+    mocks.openCliHostSessionMock.mockImplementation(
+      (
+        _auth: unknown,
+        _hostId: unknown,
+        _fresh: unknown,
+        signal: AbortSignal,
+      ) => {
+        observedGrant.signal = signal;
+        return grant.promise;
+      },
+    );
+
+    const claim = confirmClaimedHostCredential(fakeCtx(), handoff).then(
+      (result) => ({ result, elapsedMs: Date.now() - commandStartedAt }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
+        1,
+      );
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      probe.resolve(outcome);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.openCliHostSessionMock).toHaveBeenCalledTimes(1);
+
+      const byDeadline = Promise.race([
+        claim,
+        new Promise<string>((resolve) => {
+          setTimeout(() => resolve("claim exceeded its deadline"), 22_001);
+        }),
+      ]);
+      await vi.advanceTimersByTimeAsync(22_001);
+      expect(await byDeadline).toEqual({ result: outcome, elapsedMs: 30_000 });
+      expect(observedGrant.signal?.aborted).toBe(true);
+    } finally {
+      probe.resolve(outcome);
+      grant.resolve({
+        kind: "failed",
+        failure: { kind: "unavailable", detail: "released by test" },
+      });
+      await claim;
+      vi.useRealTimers();
+    }
   });
 
   describe("a sign-in environment read that cannot reach authn", () => {

@@ -131,6 +131,7 @@ interface PreloadBridge {
     handler: (snapshot: PreloadLocalHostSnapshot | null) => void,
   ): { dispose: () => void };
   readonly authnBaseUrl: string;
+  readonly poolBaseUrl: string;
   readonly initialRoute: string | null;
   readonly windows: {
     readonly windowId: string;
@@ -228,7 +229,11 @@ interface PreloadBridge {
     };
     onChange(handler: () => void): { dispose: () => void };
     getSnapshot(): Promise<DesktopMenuSnapshot>;
-    executeItem(revision: number, itemId: string): Promise<void>;
+    executeItem(
+      revision: number,
+      itemId: string,
+      modality: "mouse" | "keyboard",
+    ): Promise<void>;
     requestWindowReload(ignoreCache: boolean): Promise<void>;
     setWindowReloadDirty(dirty: boolean): void;
     setWindowReloadDialogAvailable(available: boolean): void;
@@ -847,7 +852,7 @@ describe("preload new-capability wiring", () => {
       revision: 8,
       menus: [],
     });
-    await bridge.menu.executeItem(8, "file/0");
+    await bridge.menu.executeItem(8, "file/0", "keyboard");
     bridge.menu.setWindowReloadDirty(true);
     bridge.menu.setWindowReloadDialogAvailable(true);
     await bridge.menu.requestWindowReload(false);
@@ -1613,6 +1618,25 @@ describe("preload host-token era reads", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reads when the sign-in main holds ends from main, for the person asked, and nothing for an answer that is not one", async () => {
+    const endsAt = 1_900_000_600_000;
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      initialRouteArg: undefined,
+      invokeFn: undefined,
+      sendSyncFn: (channel, userId) =>
+        channel !== RunnerHostSync.hostTokensSignInEndsAt
+          ? null
+          : userId === "user-a"
+            ? endsAt
+            : "not an end",
+    });
+
+    expect(bridge.hostTokens.signInEndsAt("user-a")).toBe(endsAt);
+    expect(bridge.hostTokens.signInEndsAt("user-b")).toBeNull();
+  });
+
   it("uses the main-era sync read once and keeps current and bearer reads local", async () => {
     const bridge = await loadPreload({
       authnApiUrl: undefined,
@@ -1701,4 +1725,26 @@ describe("preload host-token era reads", () => {
       expect(fakeElectron.syncCalls).toHaveLength(2);
     },
   );
+});
+
+describe("preload pool address", () => {
+  afterEach(() => {
+    fakeElectron.reset();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("exposes an empty poolBaseUrl member in the released no-pool configuration", async () => {
+    vi.stubEnv("TRAYCER_DEV_POOL_BASE_URL", "");
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      initialRouteArg: undefined,
+      invokeFn: undefined,
+      sendSyncFn: undefined,
+    });
+
+    expect(Object.hasOwn(bridge, "poolBaseUrl")).toBe(true);
+    expect(bridge.poolBaseUrl).toBe("");
+  });
 });

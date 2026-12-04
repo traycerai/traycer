@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type { VoiceSelectionCapability } from "@traycer-clients/shared/host-client/voice-sessions";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { voiceQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -33,6 +34,7 @@ function voiceAvailabilityQueryOptions(
   }
   return queryOptions<VoiceAvailability>({
     queryKey: voiceQueryKeys.availability(hostId, userId),
+    meta: signInReadMeta(userId, null),
     queryFn: async () => {
       const result = await auth.getVoiceAvailability();
       if (result.kind === "ok") {

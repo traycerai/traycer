@@ -991,9 +991,11 @@ function launcherRestoreFailed(
 // ends its `/End` + kill ladder here, and `relaunchAfterRestart` is only ever
 // called after that same ladder ran (`stopForRestart`, or the install
 // lifecycle's pre-swap `stop` on the aborted-swap path). The ladder kills the
-// supervisor along with the host, so a refusal here leaves the host stopped
-// by this command's own hand - where, before the grant moved to the edge, a
-// refused publication came first and left it running.
+// host, and the stop intent announced before it keeps the supervisor the kill
+// leaves behind from relaunching one (`withStopIntent`), so a refusal here
+// leaves the host stopped by this command's own hand - where, before the
+// grant moved to the edge, a refused publication came first and left it
+// running.
 //
 // It says what THIS command did, not that the host stays down: the task
 // carries `RestartOnFailure`, and whether Task Scheduler counts a killed
@@ -1491,8 +1493,8 @@ async function endOwnedTask(
 }
 
 /**
- * Whether any slot process - the host, its supervisor, anything the slot
- * match names - sits above `pid`, over the scan's validated parent edges only
+ * Whether any slot process - the host, or anything else the slot match
+ * names - sits above `pid`, over the scan's validated parent edges only
  * (`ancestorsOf` stops at an edge the scan could not vouch for).
  */
 function slotProcessIsAncestorOf(

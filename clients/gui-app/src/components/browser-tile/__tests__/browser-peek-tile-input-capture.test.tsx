@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
   PEEK_NODE,
   hostDirectoryEntryModule,
@@ -11,17 +12,18 @@ import {
   streamAuthRevalidatorModule,
   tabHostIdModule,
   runnerOpenExternalLinkModule,
-  tileRoleRunnerHostModule,
   type FakeStreamSession,
+  ScreencastLineStreamClient,
+  pointerAim,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
+import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import type { BrowserScreencastMetadata } from "@traycer/protocol/host/browser/contracts";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
 }));
-
-vi.mock("@/providers/use-runner-host", () => tileRoleRunnerHostModule());
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
   runnerOpenExternalLinkModule(),
@@ -46,8 +48,38 @@ vi.mock("@/lib/host/stream-auth-revalidator", () =>
 const JPEG_SEQ_7 = new Uint8Array([1, 2, 3]);
 const JPEG_SEQ_8 = new Uint8Array([4, 5, 6]);
 
+/** A press and its release, both naming frame 7. */
+const PRESSED_ON_FRAME_7: readonly unknown[] = [
+  expect.objectContaining({ type: "down", castSequence: 7 }),
+  expect.objectContaining({ type: "up", castSequence: 7 }),
+];
+const JPEG_METADATA: BrowserScreencastMetadata = {
+  offsetTop: 0,
+  pageScaleFactor: 1,
+  deviceWidth: 800,
+  deviceHeight: 600,
+  scrollOffsetX: 0,
+  scrollOffsetY: 0,
+  timestamp: 1,
+};
+
 function liveStream(): FakeStreamSession {
   return fixtureLiveStream(hookState);
+}
+
+function renderInputTile(): FakeStreamSession {
+  renderPeekTile(
+    <BrowserPeekTile
+      scope={{ kind: "epic", epicId: "epic-1" }}
+      visible={hookState.visible}
+      onConvertToPip={() => {}}
+      onRequestNewTab={null}
+      onRequestCloseTab={null}
+      node={PEEK_NODE}
+      completeMeans="ended"
+    />,
+  );
+  return liveStream();
 }
 
 function overlayButton(): HTMLElement {
@@ -67,6 +99,16 @@ function framesOfKind(
   kind: string,
 ): Array<Record<string, unknown>> {
   return stream.sentFrames.filter((frame) => frame.kind === kind);
+}
+
+/** jsdom's InputEvent honors inputType and data. fireEvent.input does not. */
+function insertTextEvent(data: string): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data,
+  });
 }
 
 function pointerEventInit(input: {
@@ -90,6 +132,30 @@ function pointerEventInit(input: {
     button: input.button,
     buttons: input.buttons,
     detail: input.detail,
+  };
+}
+
+function touchPointerEvent(input: {
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly buttons: number;
+}): {
+  readonly pointerId: number;
+  readonly pointerType: string;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly button: number;
+  readonly buttons: number;
+  readonly detail: number;
+} {
+  return {
+    pointerId: 7,
+    pointerType: "touch",
+    clientX: input.clientX,
+    clientY: input.clientY,
+    button: 0,
+    buttons: input.buttons,
+    detail: 0,
   };
 }
 
@@ -137,21 +203,14 @@ function emitJpegFrame(
   stream: FakeStreamSession,
   sequence: number,
   bytes: Uint8Array,
+  metadata: BrowserScreencastMetadata,
 ): void {
   stream.emit(
     {
       kind: "frame",
       hasBinaryPayload: true,
       sequence,
-      metadata: {
-        offsetTop: 0,
-        pageScaleFactor: 1,
-        deviceWidth: 800,
-        deviceHeight: 600,
-        scrollOffsetX: 0,
-        scrollOffsetY: 0,
-        timestamp: 1,
-      },
+      metadata,
     },
     bytes,
   );
@@ -170,10 +229,23 @@ function presentLiveFrame(
   stream: FakeStreamSession,
   sequence: number,
   bytes: Uint8Array,
+  metadata: BrowserScreencastMetadata,
 ): HTMLImageElement {
   act(() => {
     emitStarted(stream);
-    emitJpegFrame(stream, sequence, bytes);
+    emitJpegFrame(stream, sequence, bytes, metadata);
+  });
+  return loadScreencastImage();
+}
+
+function presentNextFrame(
+  stream: FakeStreamSession,
+  sequence: number,
+  bytes: Uint8Array,
+  metadata: BrowserScreencastMetadata,
+): HTMLImageElement {
+  act(() => {
+    emitJpegFrame(stream, sequence, bytes, metadata);
   });
   return loadScreencastImage();
 }
@@ -223,7 +295,10 @@ function installAnimationFrameQueue(): {
 describe("BrowserPeekTile input capture", () => {
   beforeEach(() => {
     hookState.visible = true;
-    hookState.streamClient = new FakeStreamClient(true);
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
   });
 
   afterEach(() => {
@@ -244,7 +319,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
     const setPointerCapture = vi.spyOn(button, "setPointerCapture");
 
@@ -275,7 +350,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
     const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
 
@@ -316,7 +391,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
     const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
 
@@ -349,7 +424,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
     const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
@@ -426,7 +501,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -497,7 +572,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
     const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
@@ -540,7 +615,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
     const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
@@ -579,7 +654,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
     const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
@@ -614,10 +689,10 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    const first = presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    const first = presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
 
     act(() => {
-      emitJpegFrame(stream, 8, JPEG_SEQ_8);
+      emitJpegFrame(stream, 8, JPEG_SEQ_8, JPEG_METADATA);
     });
     const second = screen.getByAltText("Browser screencast");
 
@@ -640,14 +715,14 @@ describe("BrowserPeekTile input capture", () => {
     const stream = liveStream();
     act(() => {
       emitStarted(stream);
-      emitJpegFrame(stream, 7, JPEG_SEQ_7);
+      emitJpegFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     });
     armPeekTile(stream);
     const button = overlayButton();
 
     // The frame has arrived (and been acked) but not yet painted, so the
     // presented sequence has not latched - a pointer send has nothing to
-    // carry as `castSequence` and is dropped.
+    // carry as `castSequence` and names no frame.
     fireEvent.pointerDown(
       button,
       pointerEventInit({
@@ -668,7 +743,9 @@ describe("BrowserPeekTile input capture", () => {
         detail: 0,
       }),
     );
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
 
     loadScreencastImage();
 
@@ -683,8 +760,9 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
 
-    expect(framesOfKind(stream, "pointer")).toEqual([
-      expect.objectContaining({ type: "down", castSequence: 7 }),
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual([
+      ...UNAIMED_CLICK,
+      ["down", 7, null],
     ]);
   });
 
@@ -702,7 +780,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -792,7 +870,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -824,7 +902,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -859,7 +937,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -925,7 +1003,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -1029,7 +1107,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(frames.pendingCount()).toBe(0);
   });
 
-  it("normalizes armed wheel deltas and drops wheels outside the image", () => {
+  it("normalizes armed wheel deltas and scrolls nothing by a wheel outside the image", () => {
     const frames = installAnimationFrameQueue();
     renderPeekTile(
       <BrowserPeekTile
@@ -1043,7 +1121,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
     Object.defineProperty(button, "clientWidth", {
@@ -1092,6 +1170,7 @@ describe("BrowserPeekTile input capture", () => {
         cancelable: true,
       }),
     );
+    frames.runNextFrame();
 
     expect(framesOfKind(stream, "pointer")).toEqual([
       expect.objectContaining({
@@ -1107,6 +1186,15 @@ describe("BrowserPeekTile input capture", () => {
         deltaY: 600,
         clickCount: 0,
         seq: 1,
+      }),
+      // It names no surface: it only takes control.
+      expect.objectContaining({
+        type: "wheel",
+        castSequence: null,
+        viewportEpoch: null,
+        deltaX: 0,
+        deltaY: 0,
+        seq: 2,
       }),
     ]);
     expect(frames.pendingCount()).toBe(0);
@@ -1126,7 +1214,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -1171,7 +1259,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -1216,7 +1304,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -1264,7 +1352,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
 
     button.dispatchEvent(
@@ -1332,11 +1420,10 @@ describe("BrowserPeekTile input capture", () => {
     const stream = liveStream();
     armPeekTile(stream);
 
-    fireEvent.keyDown(imeInput(), {
-      key: "a",
-      code: "KeyA",
-      repeat: true,
-    });
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA", repeat: true });
+    fireEvent(ime, insertTextEvent("a"));
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA", repeat: true });
 
     expect(framesOfKind(stream, "keyboard")).toEqual([
       expect.objectContaining({
@@ -1353,7 +1440,51 @@ describe("BrowserPeekTile input capture", () => {
         autoRepeat: true,
         seq: 1,
       }),
+      expect.objectContaining({
+        type: "keyUp",
+        key: "a",
+        code: "KeyA",
+        autoRepeat: true,
+        seq: 2,
+      }),
     ]);
+  });
+
+  it("drops a held key when a pointer down is sent", () => {
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
+    armPeekTile(stream);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
+    const mark = stream.sentFrames.length;
+
+    fireEvent.pointerDown(
+      overlayButton(),
+      pointerEventInit({
+        clientX: 400,
+        clientY: 300,
+        button: 0,
+        buttons: 1,
+        detail: 0,
+      }),
+    );
+    fireEvent.keyUp(ime, { key: "a", code: "KeyA" });
+
+    expect(stream.sentFrames.slice(mark)).toEqual([
+      expect.objectContaining({ kind: "pointer", type: "down" }),
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toEqual([]);
   });
 
   it("closes the stream and releases capture when the tile is hidden", () => {
@@ -1369,7 +1500,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
     const releasePointerCapture = vi.spyOn(button, "releasePointerCapture");
@@ -1415,7 +1546,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
 
     fireEvent.pointerDown(
@@ -1468,7 +1599,248 @@ describe("BrowserPeekTile input capture", () => {
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
-  it("resets click counting when a buffered click is dropped", () => {
+  it("keeps an armed touch tap within the same view run and names its press frame", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    armPeekTile(stream);
+    const button = overlayButton();
+
+    fireEvent.pointerDown(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
+    });
+    presentNextFrame(stream, 8, JPEG_SEQ_8, {
+      ...JPEG_METADATA,
+      timestamp: 8,
+    });
+    fireEvent.pointerUp(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
+    });
+
+    expect(framesOfKind(stream, "pointer")).toEqual([
+      expect.objectContaining({
+        type: "down",
+        castSequence: 7,
+        normalizedX: 0.25,
+        normalizedY: 0.5,
+      }),
+      expect.objectContaining({
+        type: "up",
+        castSequence: 7,
+        normalizedX: 0.25,
+        normalizedY: 0.5,
+      }),
+    ]);
+  });
+
+  it("sends a tap on its press frame, raising no keyboard and dropping text behind it, when an unpainted scrolled frame arrived between same-view paints", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    const button = overlayButton();
+    fireEvent.pointerDown(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
+    });
+    act(() => {
+      emitJpegFrame(stream, 8, JPEG_SEQ_8, {
+        ...JPEG_METADATA,
+        scrollOffsetY: 40,
+        timestamp: 8,
+      });
+    });
+    presentNextFrame(stream, 9, JPEG_SEQ_7, {
+      ...JPEG_METADATA,
+      timestamp: 9,
+    });
+    fireEvent.pointerUp(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
+    });
+    fireEvent(imeInput(), insertTextEvent("typed after the lost press"));
+    emitArmed(stream, 1);
+
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
+    expect(framesOfKind(stream, "insertText")).toEqual([]);
+    expect(document.activeElement).not.toBe(imeInput());
+  });
+
+  it.each([
+    ["scroll offset", { ...JPEG_METADATA, scrollOffsetY: 40, timestamp: 8 }],
+    ["page scale", { ...JPEG_METADATA, pageScaleFactor: 1.25, timestamp: 8 }],
+    ["device width", { ...JPEG_METADATA, deviceWidth: 1024, timestamp: 8 }],
+  ] as const)(
+    "sends an armed touch tap on its press frame when the %s changes",
+    (_label, nextMetadata) => {
+      const stream = renderInputTile();
+      presentLiveFrame(stream, 7, JPEG_SEQ_7, {
+        ...JPEG_METADATA,
+        timestamp: 7,
+      });
+      armPeekTile(stream);
+      const button = overlayButton();
+      fireEvent.pointerDown(button, {
+        ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
+      });
+      presentNextFrame(stream, 8, JPEG_SEQ_8, nextMetadata);
+      fireEvent.pointerUp(button, {
+        ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
+      });
+
+      expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
+    },
+  );
+
+  it("replays a queued touch tap with its press-frame sequence", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    const button = overlayButton();
+    fireEvent.pointerDown(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
+    });
+    presentNextFrame(stream, 8, JPEG_SEQ_8, {
+      ...JPEG_METADATA,
+      timestamp: 8,
+    });
+    fireEvent.pointerUp(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
+    });
+    presentNextFrame(stream, 9, JPEG_SEQ_7, {
+      ...JPEG_METADATA,
+      timestamp: 9,
+    });
+    emitArmed(stream, 1);
+
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
+  });
+
+  it("sends a stale queued touch tap on its press frame and drops text typed behind it", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    const button = overlayButton();
+    fireEvent.pointerDown(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
+    });
+    presentNextFrame(stream, 8, JPEG_SEQ_8, {
+      ...JPEG_METADATA,
+      timestamp: 8,
+    });
+    fireEvent.pointerUp(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
+    });
+    presentNextFrame(stream, 9, JPEG_SEQ_7, {
+      ...JPEG_METADATA,
+      scrollOffsetY: 40,
+      timestamp: 9,
+    });
+    fireEvent(imeInput(), insertTextEvent("typed after the tap"));
+    emitArmed(stream, 1);
+
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
+    expect(framesOfKind(stream, "insertText")).toEqual([]);
+  });
+
+  it("replays a buffered mouse click with the press-frame sequence", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    sendPointerClick(overlayButton(), 200, 300);
+    presentNextFrame(stream, 8, JPEG_SEQ_8, {
+      ...JPEG_METADATA,
+      timestamp: 8,
+    });
+    emitArmed(stream, 1);
+
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
+  });
+
+  it("sends a buffered mouse click on its press frame when the page scrolled before arm", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    sendPointerClick(overlayButton(), 200, 300);
+    presentNextFrame(stream, 8, JPEG_SEQ_8, {
+      ...JPEG_METADATA,
+      scrollOffsetY: 40,
+      timestamp: 8,
+    });
+    emitArmed(stream, 1);
+
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
+  });
+
+  it("sends a press on its own frame when the page moved away and returned before release", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    armPeekTile(stream);
+    const button = overlayButton();
+    fireEvent.pointerDown(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
+    });
+    presentNextFrame(stream, 8, JPEG_SEQ_8, {
+      ...JPEG_METADATA,
+      scrollOffsetY: 40,
+      timestamp: 8,
+    });
+    presentNextFrame(stream, 9, JPEG_SEQ_7, {
+      ...JPEG_METADATA,
+      timestamp: 9,
+    });
+    fireEvent.pointerUp(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
+    });
+
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
+  });
+
+  it("names no JPEG frame after video fallback before a new JPEG paints", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    armPeekTile(stream);
+    act(() => {
+      stream.emit(
+        { kind: "captureMode", hasBinaryPayload: false, mode: "video" },
+        null,
+      );
+      stream.emit(
+        { kind: "captureMode", hasBinaryPayload: false, mode: "jpeg" },
+        null,
+      );
+    });
+    const button = overlayButton();
+    fireEvent.pointerDown(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
+    });
+    fireEvent.pointerUp(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
+    });
+
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
+  });
+
+  it("ignores a late image load after the presentation was retired", () => {
+    const stream = renderInputTile();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
+    armPeekTile(stream);
+    act(() => {
+      emitJpegFrame(stream, 8, JPEG_SEQ_8, {
+        ...JPEG_METADATA,
+        timestamp: 8,
+      });
+    });
+    act(() => emitStarted(stream));
+    loadScreencastImage();
+    const button = overlayButton();
+    fireEvent.pointerDown(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 1 }),
+    });
+    fireEvent.pointerUp(button, {
+      ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
+    });
+
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
+    expect(screen.getByText("Connecting")).toBeTruthy();
+  });
+
+  it("resets click counting when a buffered click is lost", () => {
     let now = 100;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     renderPeekTile(
@@ -1483,7 +1855,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
 
     fireEvent.pointerDown(
@@ -1507,21 +1879,25 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
     act(() => {
-      emitJpegFrame(stream, 8, JPEG_SEQ_8);
+      emitJpegFrame(stream, 8, JPEG_SEQ_8, {
+        ...JPEG_METADATA,
+        scrollOffsetY: 40,
+        timestamp: 8,
+      });
     });
     loadScreencastImage();
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
     now = 200;
     sendPointerClick(button, 400, 300);
     expect(
       framesOfKind(stream, "pointer").map((frame) => frame.clickCount),
-    ).toEqual([1, 1]);
+    ).toEqual([1, 1, 1, 1]);
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
-  it("does not replay a cold down when arm confirms before the matching up", () => {
+  it("sends a press still held at the grant live on its press frame, then its release", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1534,7 +1910,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
 
     fireEvent.pointerDown(
@@ -1559,11 +1935,11 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
-  it("turns a buffered drag into arm-only", () => {
+  it("replays a drag made before the grant whole, on its press frame", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1576,7 +1952,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
 
     fireEvent.pointerDown(
@@ -1611,7 +1987,11 @@ describe("BrowserPeekTile input capture", () => {
     );
     emitArmed(stream, 1);
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer")).toEqual([
+      expect.objectContaining({ type: "down", castSequence: 7 }),
+      expect.objectContaining({ type: "move", castSequence: 7 }),
+      expect.objectContaining({ type: "up", castSequence: 7 }),
+    ]);
     expect(peekTile().querySelector(".ring-primary")).not.toBeNull();
   });
 
@@ -1628,7 +2008,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     const button = overlayButton();
 
     fireEvent.pointerDown(
@@ -1659,7 +2039,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(framesOfKind(stream, "pointer")).toEqual([]);
   });
 
-  it("drops both pointer frames when an armed down starts in the letterbox", () => {
+  it("sends an armed down that starts in the letterbox naming no surface, and its release with it", () => {
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1672,7 +2052,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    const image = presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    const image = presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
       new DOMRect(0, 0, 800, 800),
     );
@@ -1700,10 +2080,12 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
 
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
   });
 
-  it("drops an armed down outside the image and clamps a captured move/up to the edge", async () => {
+  it("sends an armed down outside the image naming no surface, and clamps a captured move/up to the edge", async () => {
     const frames = installAnimationFrameQueue();
     renderPeekTile(
       <BrowserPeekTile
@@ -1717,7 +2099,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     const button = overlayButton();
 
@@ -1731,7 +2113,19 @@ describe("BrowserPeekTile input capture", () => {
         detail: 0,
       }),
     );
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    fireEvent.pointerUp(
+      button,
+      pointerEventInit({
+        clientX: -20,
+        clientY: 300,
+        button: 0,
+        buttons: 0,
+        detail: 0,
+      }),
+    );
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
 
     fireEvent.pointerDown(
       button,
@@ -1766,34 +2160,33 @@ describe("BrowserPeekTile input capture", () => {
       }),
     );
 
-    expect(framesOfKind(stream, "pointer")).toEqual([
+    expect(framesOfKind(stream, "pointer").slice(2)).toEqual([
       expect.objectContaining({
         type: "down",
         normalizedX: 0.5,
         normalizedY: 0.5,
-        seq: 0,
+        seq: 2,
       }),
       expect.objectContaining({
         type: "move",
         normalizedX: 0,
         normalizedY: 0.5,
-        seq: 1,
+        seq: 3,
       }),
       expect.objectContaining({
         type: "up",
         normalizedX: 0,
         normalizedY: 0.5,
-        seq: 2,
+        seq: 4,
       }),
     ]);
   });
-  it("withholds pointer input while the tile is on its connecting loader", () => {
-    // The host stopped the cast to attempt video, so the frame
-    // that was on screen is retired and nothing has replaced it yet. There is
-    // no box to normalize a pointer against, and aiming at a surface the
-    // viewer cannot see is worse than dropping the frame. Epoch correlation
-    // itself is pinned in `screencast-input-correlation.test.tsx`, on a tile
-    // that has a plane.
+  it("aims no pointer input at the JPEG kept up while video negotiates", () => {
+    // The host stopped the cast to attempt video, and the last JPEG stays on
+    // screen until a decoded video frame replaces it. The epoch names the
+    // video, not that picture, so a click on it would land somewhere the
+    // viewer never saw: it names no surface. Epoch correlation itself is pinned in
+    // `screencast-input-correlation.test.tsx`.
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -1806,7 +2199,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    const image = presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     act(() => {
       stream.emit(
@@ -1819,9 +2212,12 @@ describe("BrowserPeekTile input capture", () => {
       );
     });
 
-    expect(screen.queryByAltText("Browser screencast")).toBeNull();
+    expect(image.isConnected).toBe(true);
+    expect(image.hidden).toBe(false);
     sendPointerClick(overlayButton(), 400, 300);
-    expect(framesOfKind(stream, "pointer")).toEqual([]);
+    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
+      UNAIMED_CLICK,
+    );
   });
 
   it("drops the video plane when the transport dies", () => {
@@ -1839,7 +2235,7 @@ describe("BrowserPeekTile input capture", () => {
       />,
     );
     const stream = liveStream();
-    presentLiveFrame(stream, 7, JPEG_SEQ_7);
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
     act(() => {
       stream.emit(
@@ -1853,7 +2249,7 @@ describe("BrowserPeekTile input capture", () => {
       stream.emitStatus("closed");
       stream.emitStatus("open");
     });
-    presentLiveFrame(stream, 8, JPEG_SEQ_8);
+    presentLiveFrame(stream, 8, JPEG_SEQ_8, JPEG_METADATA);
     emitArmed(stream, 2);
 
     sendPointerClick(overlayButton(), 400, 300);

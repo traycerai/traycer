@@ -557,7 +557,7 @@ const INITIAL_VOICE_INPUT_ENABLED =
 const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-studio",
   websocketUrl: "ws://127.0.0.1:9/studio",
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 1,
   systemHostName: "mac-studio.local",
   displayName: "Mac Studio",
@@ -570,7 +570,7 @@ const FIXTURE_REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
     label: "build-vm-01.asia-south2-b.c.example-project.internal (staging)",
     kind: "remote",
     websocketUrl: "ws://127.0.0.1:9/builder",
-    version: "1.2.3",
+    version: "2.0.0",
     transportDialability: "dialable",
   },
   {
@@ -579,7 +579,7 @@ const FIXTURE_REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
     label: "gpu-runner-02.us-central1-a.c.example-project.internal (nightly)",
     kind: "remote",
     websocketUrl: null,
-    version: "1.2.3",
+    version: "2.0.0",
     transportDialability: "not-dialable",
   },
 ];
@@ -754,7 +754,7 @@ function ProbeBackdrops(): ReactNode {
             setOpenBackdrop(null);
           }}
           onEscapeKeyDown={() => undefined}
-          onOpenAutoFocus={undefined}
+          focusOnOpen
         >
           {null}
         </PromotableModalFrame>
@@ -984,7 +984,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,

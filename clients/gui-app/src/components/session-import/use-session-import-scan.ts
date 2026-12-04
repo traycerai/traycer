@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useRef } from "react";
 import { SessionImportScanClient } from "@traycer-clients/shared/host-transport/session-import-scan-client";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import {
   useStreamHostId,
   useWsStreamClient,
@@ -47,8 +48,15 @@ export function useSessionImportScan(active: boolean): SessionImportScanHandle {
   // unable to prove it is the same machine is not evidence that it is.
   const scannedKeyRef = useRef<string | null>(null);
   const scanWindow = state.scanWindow;
+  const failedRef = useRef(false);
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    streamHostId,
+    () => failedRef.current,
+  );
 
   useEffect(() => {
+    void hostUpdateRetries;
+    failedRef.current = false;
     if (!active) {
       scannedKeyRef.current = null;
       return;
@@ -89,6 +97,7 @@ export function useSessionImportScan(active: boolean): SessionImportScanHandle {
         onConnectionStatus: (_status, reason) => {
           // A `caller` close is this effect's own teardown, not a failure.
           if (reason === null || reason.kind !== "fatalError") return;
+          failedRef.current = true;
           dispatch({ kind: "scanFailed", detail: reason.details.reason });
         },
       },
@@ -96,7 +105,7 @@ export function useSessionImportScan(active: boolean): SessionImportScanHandle {
     return () => {
       client.close();
     };
-  }, [active, wsStreamClient, streamHostId, scanWindow]);
+  }, [active, wsStreamClient, streamHostId, scanWindow, hostUpdateRetries]);
 
   return { state, dispatch };
 }

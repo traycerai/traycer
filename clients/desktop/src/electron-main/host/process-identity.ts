@@ -16,6 +16,7 @@ export {
   __setAsyncProcessStartIdentityReaderForTest,
   computeProcessIdentityVerdict,
   getPublishedProcessIdentityVerdict,
+  observeProcessStartAsync,
   ownProcessStartIdentityAsync,
   probeProcessExistenceWithoutSpawn,
   type ProcessIdentityToken,

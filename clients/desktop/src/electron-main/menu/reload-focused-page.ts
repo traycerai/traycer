@@ -1,5 +1,91 @@
-import { BrowserWindow, webContents, type BaseWindow } from "electron";
+import {
+  BrowserWindow,
+  webContents,
+  type BaseWindow,
+  type WebContents,
+} from "electron";
+import { isHeldGuestFocused } from "../app/held-guest-focus";
 import { log } from "../app/logger";
+
+type MenuModality = "mouse" | "keyboard";
+type MenuTarget = {
+  target: WebContents;
+  phase: "candidate" | "open";
+  onDestroyed: () => void;
+};
+const menuTargets = new WeakMap<WebContents, MenuTarget>();
+
+function clearMenuTarget(host: WebContents): void {
+  const current = menuTargets.get(host);
+  menuTargets.delete(host);
+  if (current !== undefined && !current.target.isDestroyed())
+    current.target.off("destroyed", current.onDestroyed);
+}
+
+/** Capture before Chromium moves focus to the app for a menubar press. */
+export function watchMenuReloadPress(host: WebContents): () => void {
+  const onMouse = (
+    _event: Electron.Event,
+    input: Electron.MouseInputEvent,
+  ): void => {
+    if (input.type !== "mouseDown" || input.button !== "left") return;
+    if (menuTargets.get(host)?.phase === "open") return;
+    const focused = focusedPageIn(host);
+    const target =
+      focused === host && !host.isDevToolsFocused()
+        ? (heldGuestIn(host) ?? focused)
+        : focused;
+    clearMenuTarget(host);
+    const onDestroyed = (): void => clearMenuTarget(host);
+    menuTargets.set(host, { target, phase: "candidate", onDestroyed });
+    target.once("destroyed", onDestroyed);
+  };
+  host.on("before-mouse-event", onMouse);
+  return () => {
+    if (!host.isDestroyed()) host.off("before-mouse-event", onMouse);
+    clearMenuTarget(host);
+  };
+}
+
+export function reportMenuReloadSession(
+  host: WebContents,
+  phase: "open" | "close",
+  modality: MenuModality,
+): void {
+  const current = menuTargets.get(host);
+  if (
+    phase === "open" &&
+    modality === "mouse" &&
+    current?.phase === "candidate"
+  ) {
+    current.phase = "open";
+  } else {
+    clearMenuTarget(host);
+  }
+}
+
+export function takeMenuReloadTarget(
+  host: WebContents,
+): WebContents | undefined {
+  const current = menuTargets.get(host);
+  const target = current?.phase === "open" ? current.target : undefined;
+  clearMenuTarget(host);
+  return target;
+}
+
+/**
+ * The page holding the keyboard focus of the window whose page is `host`: a
+ * guest's, or `host` itself, as for its DevTools. Guest `isFocused()` reflects
+ * the root view's focus, so Electron's global `getFocusedWebContents()` can
+ * choose an unrelated, even retained, webview. Chromium's focused frame
+ * identifies the actual keyboard recipient.
+ */
+export function focusedPageIn(host: WebContents): WebContents {
+  const frame = host.focusedFrame;
+  return host.isDevToolsFocused() || frame === null
+    ? host
+    : (webContents.fromFrame(frame) ?? host);
+}
 
 /** Reload the page owning keyboard focus in this window, including a guest. */
 export function reloadFocusedPage(
@@ -9,6 +95,17 @@ export function reloadFocusedPage(
     | ((owner: BrowserWindow, ignoreCache: boolean) => boolean | void)
     | undefined,
 ): void {
+  reloadMenuPage(window, ignoreCache, requestWindowReload, undefined);
+}
+
+export function reloadMenuPage(
+  window: BaseWindow | undefined,
+  ignoreCache: boolean,
+  requestWindowReload:
+    | ((owner: BrowserWindow, ignoreCache: boolean) => boolean | void)
+    | undefined,
+  savedTarget: WebContents | undefined,
+): void {
   try {
     // Built-in detached DevTools has no BaseWindow; this lookup also recognizes
     // a BrowserWindow whose inspector owns focus.
@@ -16,14 +113,17 @@ export function reloadFocusedPage(
     if (!(owner instanceof BrowserWindow) || owner.isDestroyed()) return;
     const host = owner.webContents;
     if (host.isDestroyed()) return;
-    // Guest isFocused() reflects the root view's focus, so Electron's global
-    // getFocusedWebContents() can choose an unrelated, even retained, webview.
-    // Chromium's focused frame identifies the actual keyboard recipient.
-    const frame = host.focusedFrame;
-    const target =
-      host.isDevToolsFocused() || frame === null
-        ? host
-        : (webContents.fromFrame(frame) ?? host);
+    const devTools = host.isDevToolsFocused();
+    const focused = focusedPageIn(host);
+    const heldGuest =
+      devTools || focused !== host ? undefined : heldGuestIn(host);
+    if (
+      savedTarget !== undefined &&
+      (savedTarget.isDestroyed() ||
+        (savedTarget !== host && savedTarget.hostWebContents !== host))
+    )
+      return;
+    const target = savedTarget ?? heldGuest ?? focused;
     if (target.isDestroyed()) return;
     // Preserve Electron's reload-role behavior when a detached inspector owns
     // the window: reload its inspected page, not the DevTools UI itself.
@@ -49,4 +149,14 @@ export function reloadFocusedPage(
   } catch (error) {
     log.warn("[menu] reloadFocusedPage failed", error);
   }
+}
+
+/** The guest whose keyboard focus `host`'s app page holds, if any. */
+export function heldGuestIn(host: WebContents): WebContents | undefined {
+  return webContents
+    .getAllWebContents()
+    .find(
+      (contents) =>
+        contents.hostWebContents === host && isHeldGuestFocused(contents),
+    );
 }

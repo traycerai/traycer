@@ -119,6 +119,7 @@ describe("openPipHeadlessStream", () => {
       onFrame: (frame, jpegBytes) => {
         received.push({ frame, jpegBytes });
       },
+      onStopped: () => undefined,
     });
 
     expect(harness.subscribeCalls).toEqual([
@@ -192,6 +193,7 @@ describe("openPipHeadlessStream", () => {
       onFrame: (frame) => {
         received.push(frame);
       },
+      onStopped: () => undefined,
     });
 
     harness.deliverServerFrame(

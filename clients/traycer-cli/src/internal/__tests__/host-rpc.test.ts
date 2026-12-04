@@ -85,6 +85,7 @@ import {
   simulatorSessionsServerFrameSchemaV11,
   simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
+import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -540,7 +541,7 @@ describe("agent command capability", () => {
     expect(JSON.stringify(loggerCalls)).not.toContain(capability);
   });
 
-  it("refuses a capabilityless agent before resolving the host or minting credentials", async () => {
+  it("refuses a capabilityless agent with no known old host before dialing or minting credentials", async () => {
     agentEnvironment.agentId = "agent-from-fake-environment";
 
     const error = await agentSendCommand().catch((caught: unknown) => caught);
@@ -554,7 +555,7 @@ describe("agent command capability", () => {
       "TRAYCER_AGENT_ID",
     ]);
     expect(resolveAuthMock).not.toHaveBeenCalled();
-    expect(pidMock).not.toHaveBeenCalled();
+    expect(pidMock).toHaveBeenCalledOnce();
     expect(rpcClientConstructorMock).not.toHaveBeenCalled();
     expect(requestMock).not.toHaveBeenCalled();
     expect(requireCliHostSessionMock).not.toHaveBeenCalled();
@@ -641,6 +642,7 @@ describe("callHostRpc", () => {
           endpoint: {
             hostId: "d1",
             websocketUrl: "ws://127.0.0.1:9/rpc",
+            hostVersion: "2.0.0",
           },
           bearer: expect.objectContaining({
             identity: { userId: person.userId },
@@ -1725,6 +1727,34 @@ describe("callHostRpc", () => {
     });
   });
 
+  it("keeps a sent request's outcome unknown when a below-floor host reports incompatibility", async () => {
+    const metadata = await pidMock(config.environment);
+    if (metadata === null) throw new Error("expected a running host");
+    pidMock.mockResolvedValue({ ...metadata, version: "1.5.4" });
+    const error = new HostRpcError({
+      code: "INCOMPATIBLE",
+      message: "the session ended with the request pending",
+      requestId: "r1",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    requestMock.mockRejectedValue(error);
+
+    await expect(
+      toAgentCliError(
+        callHostRpc(METHOD, {
+          epicId: "e",
+          senderAgentId: "agent-1",
+          scope: "user",
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message: expect.stringContaining("check before sending it again"),
+    });
+  });
+
   it.each([
     [
       "E_HOST_UNREACHABLE",
@@ -2682,6 +2712,16 @@ describe("canonical stream frame pairing (simulator streams)", () => {
     expect(
       latestStreamServerFrameSchema(hostStreamRpcRegistry["simulator.stream"]),
     ).toBe(simulatorStreamServerFrameSchemaV10);
+  });
+});
+
+describe("canonical stream frame pairing (artifact stream)", () => {
+  it("artifactSubscribeServerFrameSchemaV15 is the canonical serverFrameSchema for artifact.subscribe", () => {
+    expect(
+      latestStreamServerFrameSchema(
+        hostStreamRpcRegistry["artifact.subscribe"],
+      ),
+    ).toBe(artifactSubscribeServerFrameSchemaV15);
   });
 });
 

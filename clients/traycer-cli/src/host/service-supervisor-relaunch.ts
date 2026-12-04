@@ -1,6 +1,9 @@
 import type { Environment } from "../runner/environment";
 import { findLiveIncumbentHost } from "./incumbent-check";
-import { readLiveSupervisorRun } from "./live-supervisor-run";
+import {
+  readLiveSupervisorRun,
+  type LiveSupervisorRun,
+} from "./live-supervisor-run";
 import { RELAUNCH_BACKOFF_MS } from "./relaunch-schedule";
 
 // A service start issued while the service's own supervisor is alive.
@@ -47,14 +50,46 @@ export interface LiveServiceSupervisor {
  * pid, a pid the OS reused, a record whose identity could not be read, a run
  * state an exit left for its successor, or no record at all all read as
  * `null`: those starts behave exactly as before.
+ *
+ * A record in a writer's hand (`readLiveSupervisorRun`'s `in-motion`) may be
+ * a relaunching supervisor's, so the answer waits for it to settle, read
+ * again every `IN_MOTION_POLL_MS` within the relaunch wait's own bound,
+ * `SUPERVISOR_RELAUNCH_WAIT_MS`.
+ *
+ * A record still in motion after that whole wait reads `null`, and an
+ * ordinary service start goes ahead. This read is not what prevents a second
+ * supervisor there: the service manager runs one instance, so a start of a
+ * running service starts nothing. (The start's own admission does not prevent
+ * one either: it reads no supervisor record, only whether a host answers.)
+ * Refusing would block every start for as long as the claim is held. What the
+ * timeout costs is the relaunch race above: the start's unconsumed proof
+ * holds off the live supervisor's own relaunch.
  */
 export async function findLiveServiceSupervisor(
   environment: Environment,
 ): Promise<LiveServiceSupervisor | null> {
-  const run = await readLiveSupervisorRun(environment);
-  if (run === null || run.admission === "foreground") return null;
-  return { supervisorPid: run.supervisorPid };
+  const deadline = performance.now() + SUPERVISOR_RELAUNCH_WAIT_MS;
+  for (;;) {
+    const run = await readLiveSupervisorRun(environment);
+    if (run !== "in-motion") return serviceSupervisorOf(run);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return null;
+    await new Promise((resolve) => {
+      setTimeout(resolve, Math.min(IN_MOTION_POLL_MS, remaining));
+    });
+  }
 }
+
+function serviceSupervisorOf(
+  run: LiveSupervisorRun | null,
+): LiveServiceSupervisor | null {
+  return run === null || run.admission === "foreground"
+    ? null
+    : { supervisorPid: run.supervisorPid };
+}
+
+/** How often a supervisor record in motion is read again. */
+const IN_MOTION_POLL_MS = 100;
 
 /**
  * How long a start waits for a live supervisor's relaunch: the longest single
@@ -110,6 +145,10 @@ export const defaultSupervisorRelaunchWaitDeps: SupervisorRelaunchWaitDeps = {
  * any CLI lock: the relaunch itself contends for the attempt lock
  * (`withSupervisorRelaunchContender`), so a caller waiting under one would hold
  * off the very relaunch it is waiting for.
+ *
+ * A supervisor record in motion is not a supervisor gone: this loop reads it
+ * again at its next poll, within its own deadline, and a record still in
+ * motion there is `timed-out`.
  */
 export async function waitForSupervisorRelaunch(
   environment: Environment,
@@ -121,7 +160,8 @@ export async function waitForSupervisorRelaunch(
       if ((await findLiveIncumbentHost(environment)) !== null) {
         return { kind: "host-ready" };
       }
-      if ((await findLiveServiceSupervisor(environment)) === null) {
+      const run = await readLiveSupervisorRun(environment);
+      if (run !== "in-motion" && serviceSupervisorOf(run) === null) {
         return { kind: "supervisor-gone" };
       }
     } else {

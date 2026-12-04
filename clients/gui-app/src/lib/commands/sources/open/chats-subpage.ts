@@ -29,15 +29,19 @@
 import { use, useMemo } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { ownerSandboxOpensLive } from "@/hooks/chats/use-owner-sandbox-opens-live";
+import {
+  cloudChatOpensLive,
+  makeCloudChatOpenTileRef,
+  makeChatOpenTileRef,
+} from "@/lib/chats/chat-open-tile-ref";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
-import { isLocalHostBootingEntry } from "@/lib/host/transport-key";
-import { openTileIntoTargetGroup } from "@/lib/commands/actions";
-import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { hostRefusesEpicStore } from "@/lib/chats/host-older-than-data-refusals";
+import { useHostBinding } from "@/lib/host";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { openTileIntoTargetGroup } from "@/lib/commands/actions";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
@@ -67,6 +71,12 @@ import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
 const EMPTY_IDS: ReadonlyArray<string> = [];
 const EMPTY_CLOUD_CHATS: ReadonlyArray<CloudChatSummary> = [];
+const EMPTY_RECORD_LIST_STATE = {
+  chatPublicationRedirectRevision: null,
+  chatPublicationRedirectRevisionSupported: null,
+  chatRecordListAuthoritative: false,
+  chatRecordListFailed: false,
+};
 
 export interface ChatsOpenerItems extends OpenerInterfaceItems {
   /**
@@ -87,26 +97,6 @@ function cloudOnlyChatNodeId(chat: CloudChatSummary): string {
   return `cloud:${chat.identity.ownerUserId}:${chat.identity.chatId}`;
 }
 
-/**
- * Whether a cloud-only chat opens LIVE against its owner host, or as the
- * published copy the owner last uploaded. The sidebar's cloud row answers
- * this with `useHostReachability` plus `useOwnerSandboxOpensLive`; a palette
- * leaf is data, not a mounted row, so it reads the same directory facts off
- * the connection registry at the moment it runs. The verdicts agree where
- * they can both be reached from here: a listed, dialable owner opens live; a
- * missing, not-dialable or still-booting one, and an empty directory, keep
- * the published copy, which is what "host-starting" lands on in the row too.
- * A sandbox owner at rest opens live where the pool serves it.
- */
-function cloudChatOpensLive(
-  entry: HostDirectoryEntry | null,
-  witnessPresent: boolean,
-): boolean {
-  if (ownerSandboxOpensLive(entry, witnessPresent)) return true;
-  if (entry === null || isLocalHostBootingEntry(entry)) return false;
-  return hostUnavailability(entry) === null;
-}
-
 export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
   // The host serving the active epic's projection: the fallback a chat with
   // no recorded host binds to, and the reference a cross-host badge is judged
@@ -119,6 +109,7 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
   // reachability decides alone, as in a build with no pool.
   const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   const directoryList = useHostDirectoryList();
+  const directory = useHostBinding()?.directory ?? null;
   const hostLabelById = useMemo(() => {
     return new Map(
       (directoryList.data ?? []).map((entry) => [entry.hostId, entry.label]),
@@ -140,17 +131,17 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
   });
   const localChatIds = projection?.chats.allIds ?? EMPTY_IDS;
   const recordListStore = useActiveEpicHandle(ctx.activeEpicId)?.store ?? null;
+  const recordList = projection ?? EMPTY_RECORD_LIST_STATE;
   const publicationTargets = useChatPublicationTargets({
     client: sessionHostClient,
     epicId,
     chatIds: localChatIds,
-    publicationRedirectRevision:
-      projection?.chatPublicationRedirectRevision ?? null,
+    publicationRedirectRevision: recordList.chatPublicationRedirectRevision,
     publicationRedirectRevisionSupported:
-      projection?.chatPublicationRedirectRevisionSupported ?? null,
+      recordList.chatPublicationRedirectRevisionSupported,
     recordListStore,
-    chatIdsAuthoritative: projection?.chatRecordListAuthoritative ?? false,
-    chatRecordListFailed: projection?.chatRecordListFailed ?? false,
+    chatIdsAuthoritative: recordList.chatRecordListAuthoritative,
+    chatRecordListFailed: recordList.chatRecordListFailed,
     enabled: cloudReadsEnabled,
   });
   const cloudOnlyChats = useMemo(
@@ -214,33 +205,8 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
         badgeFor(chat.hostId),
       );
     });
-    // The same two refs the sidebar's cloud row opens, chosen the same way.
-    // A reachable owner gets the ordinary live chat ref bound to that host:
-    // the tile subscribes against it directly and does not need the chat in
-    // this device's projection. An unreachable owner gets the published copy,
-    // read on this epic's serving host. The live tile's own published-copy
-    // fallback cannot stand in for that choice here: it recovers the owner
-    // from a SAME-host projection row, and a cloud-only chat has none, so a
-    // live ref for an unreachable owner would show a dead tile with no
-    // transcript where the sidebar shows the copy.
     const cloudOnly = cloudOnlyChats.map((chat) => {
       const name = displayTitle(chat.title ?? "", "agent");
-      const liveRef = (): EpicCanvasTileRef => ({
-        id: chat.identity.chatId,
-        instanceId: uuidv4(),
-        type: "chat",
-        name,
-        hostId: chat.ownerHostId,
-      });
-      const publishedRef = (): EpicCanvasTileRef =>
-        makePublishedChatTileRef({
-          taskId: chat.identity.taskId,
-          chatId: chat.identity.chatId,
-          ownerUserId: chat.identity.ownerUserId,
-          ownerHostId: chat.ownerHostId,
-          name,
-          hostId: defaultHostId,
-        });
       const leaf = openerActionLeaf({
         // Keyed on the owner too: `open:chats:<chatId>` is a LOCAL row's id,
         // and a cloud row can share a host-minted chat id with one. The
@@ -254,12 +220,23 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
             groupId: ctx.targetGroupId,
             // Decided when the leaf RUNS, not when the list was built: the
             // owner can come or go while the palette is open.
-            ref: cloudChatOpensLive(
-              readHostDirectoryEntry(chat.ownerHostId),
-              servingWitnessPresent,
-            )
-              ? liveRef()
-              : publishedRef(),
+            ref:
+              poolChatOpenerRef({
+                chat,
+                name,
+                directory,
+                readingHostId: defaultHostId,
+                servingWitnessPresent,
+              }) ??
+              makeCloudChatOpenTileRef({
+                chat,
+                name,
+                opensLive: cloudChatOpensLive(
+                  readHostDirectoryEntry(chat.ownerHostId),
+                  servingWitnessPresent,
+                ),
+                sessionHostId: defaultHostId,
+              }),
             dedupe: false,
             navigateNestedFocus: ctx.router.navigateNestedFocus,
           }),
@@ -277,7 +254,37 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
     defaultHostId,
     hostLabelById,
     servingWitnessPresent,
+    directory,
   ]);
+}
+
+function poolChatOpenerRef(args: {
+  readonly chat: CloudChatSummary;
+  readonly name: string;
+  readonly directory: HostDirectoryService | null;
+  readonly readingHostId: string;
+  readonly servingWitnessPresent: boolean;
+}): EpicCanvasTileRef | null {
+  const { chat, name, directory, readingHostId, servingWitnessPresent } = args;
+  if (chat.headSha256 === null) return null;
+  const ownerPoolState = readChatOwnerPoolState(chat.ownerHostId, directory);
+  if (ownerPoolState === "legacy") return null;
+  const owner = readHostDirectoryEntry(chat.ownerHostId);
+  return makeChatOpenTileRef({
+    taskId: chat.identity.taskId,
+    chatId: chat.identity.chatId,
+    ownerUserId: chat.identity.ownerUserId,
+    ownerHostId: chat.ownerHostId,
+    ownerIsUnreachable: !cloudChatOpensLive(owner, servingWitnessPresent),
+    ownerRefusesStore: hostRefusesEpicStore({
+      hostId: chat.ownerHostId,
+      epicId: chat.identity.taskId,
+      hostVersion: owner?.version ?? null,
+    }),
+    name,
+    sessionHostId: readingHostId,
+    ownerPoolState,
+  });
 }
 
 /** "the host" when the directory has no (or a blank) label for it - never its id. */

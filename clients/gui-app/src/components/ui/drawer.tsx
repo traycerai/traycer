@@ -4,6 +4,7 @@ import { Drawer as DrawerPrimitive } from "vaul";
 import { cn } from "@/lib/utils";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
+import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 
 function Drawer({
   ...props
@@ -59,6 +60,7 @@ function DrawerContent({
   className,
   children,
   fullWidth = false,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DrawerPrimitive.Content> & {
   /**
@@ -69,11 +71,14 @@ function DrawerContent({
   fullWidth?: boolean;
 }) {
   const contentRef = useOverlayDragSuppressionRef(ref);
+  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
+    useOverlayFocusReturn(contentRef, onCloseAutoFocus);
   return (
     <DrawerPortal data-slot="drawer-portal">
       <DrawerOverlay />
       <DrawerPrimitive.Content
-        ref={contentRef}
+        ref={focusReturnRef}
+        onCloseAutoFocus={returnFocusOnClose}
         data-slot="drawer-content"
         className={cn(
           "group/drawer-content fixed z-50 flex h-auto flex-col bg-popover bg-clip-padding text-popover-foreground shadow-lg",

@@ -55,6 +55,10 @@ import { HostDirectoryService } from "@/lib/host/host-directory-service";
  * "Couldn't load your hosts" on every fresh sign-in while the real reads were
  * still in flight.
  *
+ * A listing the runner host acknowledges its selection fleet already holds
+ * (`IRunnerHost.fleetHoldsListing`, asked of this very response) is
+ * `hosts-in-fleet`; every other listing is `hosts`.
+ *
  * A thrown network error becomes `failed` so
  * `HostDirectoryService.refresh()` retains the last-known remote entries
  * instead of wiping the merged directory and unbinding an active remote
@@ -91,12 +95,16 @@ export function buildDefaultRemoteFetcher(
         if (era.identity === null) return { kind: "signed-out" };
         return awaitingVerdict ? { kind: "not-asked" } : { kind: "failed" };
       }
-      return {
-        kind: "hosts",
-        entries: response.hosts.map((item) =>
-          hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
-        ),
-      };
+      const entries = response.hosts.map((item) =>
+        hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
+      );
+      // Asked of THIS response object, the one the person is about to see:
+      // an in-process shell adopted it into the selection fleet before
+      // resolving, so the directory needs no second read of the registry to
+      // know the fleet has it.
+      return runnerHost.fleetHoldsListing(response)
+        ? { kind: "hosts-in-fleet", entries }
+        : { kind: "hosts", entries };
     } catch (error) {
       return error instanceof SupersededAuthEraError
         ? { kind: "not-asked" }

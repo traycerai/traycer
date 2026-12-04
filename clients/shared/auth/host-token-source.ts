@@ -1,7 +1,11 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { drawHostMintOrder } from "./host-mint-order";
-import { readTokenIssuedAtSeconds } from "./jwt-exp";
+import {
+  readAccessTokenExpiryMs,
+  readHostTokenOrderClaims,
+  type HostTokenOrderClaims,
+} from "./jwt-exp";
 import {
   isUsableHostToken,
   type HostToken,
@@ -119,35 +123,132 @@ interface TableWrite {
 }
 
 // How a write ended: kept (`written`: false when the identical token was
-// already held, so nothing was written or announced again); dropped because
-// the era moved, or because the writer's own check failed; or declined
-// because the token held for the pair was issued later (`held`).
+// already held, so nothing was written or announced again; `above`: it
+// supersedes the token it replaced, or none was held); dropped because the
+// era moved, or because the writer's own check failed; or declined because
+// the token held for the pair stays (`held`, see {@link hostTokenWrite}).
 type TableWriteResult =
   | {
       readonly kind: "kept";
-      readonly replaced: string | null;
       readonly written: boolean;
+      readonly above: boolean;
     }
   | { readonly kind: "era-moved" }
   | { readonly kind: "not-wanted" }
   | { readonly kind: "older"; readonly held: HostToken };
 
 /**
- * Whether `held` was issued after `writing`, by authn's issue second (`iat`,
- * read unverified). Every write of a token orders by it: none replaces a held
- * token issued later (in this source, unless it is the very token the writer
- * asked to replace). Equal may replace, and a token with no readable `iat` on
- * either side is written as before. Order is authn's issue second: two tokens
- * issued within the same second, or within authn's clock skew of each other,
- * may be written in either order; both are valid for the same person and host.
+ * The claim at which a token is ordered above the one held, or `null` when it
+ * is not, in the order a host keeps a person's host-only tokens by:
+ * `tokenVersion`; then `sharingGeneration`, since a fresh open is admitted
+ * only at the host's own generation, which only rises; then `iat`; then
+ * `team.accessRevision`. The higher wins at the first claim both carry and
+ * differ on. No released host orders by `exp`, so two that differ only in
+ * when they end tie, and a tie keeps the held one.
  */
-export function hostTokenIssuedLater(
-  held: HostToken,
+function orderedAboveAt(
+  next: HostTokenOrderClaims,
+  current: HostTokenOrderClaims,
+): keyof HostTokenOrderClaims | null {
+  for (const claim of [
+    "tokenVersion",
+    "sharingGeneration",
+    "issuedAtSeconds",
+    "accessRevision",
+  ] as const) {
+    const ours = next[claim];
+    const theirs = current[claim];
+    if (ours !== null && theirs !== null && ours !== theirs)
+      return ours > theirs ? claim : null;
+  }
+  return null;
+}
+
+/**
+ * How a write of `writing` stands against `held`, the write being asked to
+ * replace `replaces` (`null`: none). `"supersedes"` when it is ordered above
+ * it ({@link orderedAboveAt}), or when either has no readable `iat`;
+ * `"named"` when it is not, but the ask named `held`, refused or unusable;
+ * `null` when the held one stays. Never a token bought with a sign-in that
+ * ends earlier than the one `held` was bought with, from before a rotation:
+ * one ordered above only by a later issue second, with no higher access
+ * revision, that ends earlier. One sign-in buys no earlier end for a later
+ * issue, and a recovery's own sign-in, or a newer one, never does either.
+ * Read from the two tokens alone (unverified), so every process sharing the
+ * file, and every window, decides alike.
+ */
+export function hostTokenWrite(
   writing: HostToken,
+  held: HostToken,
+  replaces: string | null,
+): "supersedes" | "named" | null {
+  const next = readHostTokenOrderClaims(writing.token);
+  const current = readHostTokenOrderClaims(held.token);
+  if (next === null || current === null) return "supersedes";
+  const above = orderedAboveAt(next, current);
+  if (above === "issuedAtSeconds") {
+    if (
+      next.accessRevision !== null &&
+      current.accessRevision !== null &&
+      next.accessRevision > current.accessRevision
+    )
+      return "supersedes";
+    const writingEnd = readAccessTokenExpiryMs(writing.token);
+    const heldEnd = readAccessTokenExpiryMs(held.token);
+    if (writingEnd !== null && heldEnd !== null && writingEnd < heldEnd)
+      return null;
+  }
+  if (above !== null) return "supersedes";
+  return held.token === replaces ? "named" : null;
+}
+
+/**
+ * A paired OPEN may use its own grant even when another window won a table
+ * write. A newer owner rules it out. So does a longer renewal that the host
+ * could not apply after this OPEN, including a tie in the host's order.
+ */
+export function hostTokenOpenConflict(
+  opening: HostToken,
+  held: HostToken | null,
+): "obsolete" | "shorter" | null {
+  if (held === null || held.token === opening.token) return null;
+  const next = readHostTokenOrderClaims(opening.token);
+  const current = readHostTokenOrderClaims(held.token);
+  if (next === null || current === null) return null;
+  const heldAbove = orderedAboveAt(current, next);
+  if (heldAbove === "tokenVersion" || heldAbove === "sharingGeneration")
+    return "obsolete";
+  if (heldAbove !== null) return null;
+  if (hostTokenWrite(opening, held, null) !== null) return null;
+  const openingEnd = readAccessTokenExpiryMs(opening.token);
+  const heldEnd = readAccessTokenExpiryMs(held.token);
+  return openingEnd !== null && heldEnd !== null && openingEnd < heldEnd
+    ? "shorter"
+    : null;
+}
+
+/**
+ * Authn issues `iat` in whole seconds: a request sent this long after an
+ * answer is issued in a later second than it, whatever either clock reads.
+ */
+const ISSUE_SECOND_MS = 1_000;
+
+/**
+ * Whether a mint with the sign-in ending at `signInEndsAt` (`null`: unknown)
+ * can buy a token outliving `held` by `byMs`. Authn caps a host-only token at
+ * the sign-in's end, so one ending with it is outlived only by the next
+ * sign-in. Both ends are authn's `exp` claims, so neither clock's skew moves
+ * the answer; a held token with no readable `exp` is read by its end as
+ * received.
+ */
+export function signInOutlivesHostToken(
+  signInEndsAt: number | null,
+  held: HostToken,
+  byMs: number,
 ): boolean {
-  const heldAt = readTokenIssuedAtSeconds(held.token);
-  const writingAt = readTokenIssuedAtSeconds(writing.token);
-  return heldAt !== null && writingAt !== null && heldAt > writingAt;
+  if (signInEndsAt === null) return true;
+  const heldEnd = readAccessTokenExpiryMs(held.token) ?? held.expiresAtMs;
+  return signInEndsAt - heldEnd >= byMs;
 }
 
 // An observed process's own flight key: the pair's flight key and that process.
@@ -336,7 +437,8 @@ export interface HostTokenSource {
   renew(userId: string, hostIds: readonly string[]): Promise<HostTokenRenewal>;
   /**
    * Whether the token was kept. Dropped if the person signed out or was
-   * replaced since `era`, if the token held for the pair was issued later, or
+   * replaced since `era`, if the token held for the pair stays
+   * ({@link hostTokenWrite}), or
    * if `stillWanted` is false when the token would be written: it is read in
    * the same step as the write.
    */
@@ -362,6 +464,12 @@ export interface HostTokenSource {
    * would be sent with now: {@link lastFailureOf} answers only for it.
    */
   signInKey(userId: string): string | null;
+  /**
+   * When the sign-in a mint for the person would be sent with now ends
+   * (wall-clock ms, its `exp`), or `null` with no sign-in or none readable:
+   * authn caps every host-only token it buys at that end.
+   */
+  signInEndsAt(userId: string): number | null;
   bindSignIn(signIn: VerifiedSignIn): void;
   /**
    * Brings this process's sign-in up to date with the store it is kept in:
@@ -451,7 +559,10 @@ export function createHostTokenSource(deps: {
   readonly mint: HostTokenMint;
   readonly signIn: VerifiedSignIn | null;
   readonly now: () => number;
-  /** Read in the step that writes a token: `false` drops it as an era move. */
+  /**
+   * Read in the step that writes a token: `false` drops it as an era move; a
+   * throw fails the write.
+   */
   readonly mayStore?: (userId: string) => boolean;
 }): IdentifyingHostTokenSource {
   let signIn = deps.signIn;
@@ -540,6 +651,14 @@ export function createHostTokenSource(deps: {
       ? token
       : null;
   };
+  const heldFor = (userId: string): ReadonlyMap<string, HostToken> => {
+    const tokens = new Map<string, HostToken>();
+    for (const hostId of table.get(userId)?.keys() ?? []) {
+      const token = held(userId, hostId);
+      if (token !== null) tokens.set(hostId, token);
+    }
+    return tokens;
+  };
   // The key of the person's sign-in as a mint would be sent with it now: a
   // mint's result is recorded and read only under it.
   const signInKeyOf = (userId: string): string | null =>
@@ -547,6 +666,20 @@ export function createHostTokenSource(deps: {
 
   const announce = (change: HostTokenChange): void => {
     for (const listener of Array.from(listeners)) listener(change);
+  };
+
+  // After the table is taken from the file: each token of this person's held
+  // now and not `before`, another process's included, since an open connection
+  // told nothing would keep the one before until the host ends it. Nobody
+  // else's: the desktop app sends every announced token to its windows.
+  const announceHeldSince = (
+    userId: string,
+    before: ReadonlyMap<string, HostToken>,
+  ): void => {
+    for (const [hostId, { token }] of heldFor(userId)) {
+      const replaced = before.get(hostId)?.token ?? null;
+      if (token !== replaced) announce({ userId, hostId, replaced });
+    }
   };
 
   // Every token write. Checked inside the atomic update, against what the
@@ -570,7 +703,7 @@ export function createHostTokenSource(deps: {
     // fenced by re-checking forever, and the token is this person's for this
     // host id whichever process answers; R1 drops a retired owner's effects
     // at the caller.
-    table = await deps.persistence.update((latest) => {
+    const reloaded = await deps.persistence.update((latest) => {
       if (eraOf(userId) !== write.era || deps.mayStore?.(userId) === false) {
         decided.result = { kind: "era-moved" };
         return latest;
@@ -580,24 +713,24 @@ export function createHostTokenSource(deps: {
         return latest;
       }
       const inFile = latest.get(userId)?.get(hostId) ?? null;
-      // One token, one broadcast: the identical token already held is kept
-      // as it stands, with no second write or announce.
+      // The identical token already in the file is kept as it stands, with no
+      // second write.
       if (inFile !== null && inFile.token === token.token) {
-        decided.result = { kind: "kept", replaced: null, written: false };
+        decided.result = { kind: "kept", written: false, above: false };
         return latest;
       }
-      if (
-        inFile !== null &&
-        inFile.token !== write.replaces &&
-        hostTokenIssuedLater(inFile, token)
-      ) {
+      const verdict =
+        inFile === null
+          ? "supersedes"
+          : hostTokenWrite(token, inFile, write.replaces);
+      if (inFile !== null && verdict === null) {
         decided.result = { kind: "older", held: inFile };
         return latest;
       }
       decided.result = {
         kind: "kept",
-        replaced: inFile?.token ?? null,
         written: true,
+        above: verdict === "supersedes",
       };
       const next = new Map(latest);
       const forUser = new Map(latest.get(userId) ?? []);
@@ -605,19 +738,20 @@ export function createHostTokenSource(deps: {
       next.set(userId, forUser);
       return next;
     });
-    // Marked only once the file write has landed: a failed write marks
-    // nothing. The token held now, written or later-issued, is this era's.
     const { result } = decided;
+    const before = heldFor(userId);
+    table = reloaded;
+    // Marked only once the file write has landed: a failed write marks
+    // nothing. The token held now, written or kept over it, is this era's.
     if (result.kind === "kept" || result.kind === "older")
       storedIn.set(key, write.era);
-    if (result.kind === "kept" && result.written && eraOf(userId) === write.era)
-      announce({ userId, hostId, replaced: result.replaced });
+    announceHeldSince(userId, before);
     return result;
   };
 
   // What a mint hands back once its write has ended, decided after the
   // announce, since a listener may have moved the era meanwhile: the token
-  // held for the pair now, a later-issued one included. A mint its own
+  // held for the pair now, one kept over it included. A mint its own
   // process check declined answers as a retired attempt always has, with its
   // own token, which nothing stored.
   const answerAfter = (
@@ -679,11 +813,16 @@ export function createHostTokenSource(deps: {
           ? (unknownFlights.get(flightKey) ?? renewFlights.get(flightKey))
           : (observedFlights.get(ownerKey(flightKey, asker.observed)) ??
             renewFlights.get(flightKey));
-    // Only a kept write moves the pair's refresh, and only to the sign-in its
-    // latest mint was sent with: a late flight sent with an earlier one
-    // leaves the newer refresh standing.
+    // Only a kept write a host keeps too moves the pair's refresh, and only
+    // to the sign-in its latest mint was sent with: a late flight sent with an
+    // earlier one leaves the newer refresh standing.
     const refreshMoved = (written: TableWriteResult): void => {
-      if (written.kind !== "kept" || sentLatest.get(key) !== mark) return;
+      if (
+        written.kind !== "kept" ||
+        !written.above ||
+        sentLatest.get(key) !== mark
+      )
+        return;
       mintedWith.set(key, mark);
     };
     // A flight shares the request, never the write: authn's answer is shared,
@@ -881,7 +1020,7 @@ export function createHostTokenSource(deps: {
             purchase: null,
           };
     // The token this ask was sent to replace, refused or unusable: a mint
-    // for it replaces it whatever its issue second.
+    // for it replaces it whatever their order.
     const { sentWith, outcome: minting } = mintOnce(userId, hostId, era, {
       signal,
       asker,
@@ -925,14 +1064,7 @@ export function createHostTokenSource(deps: {
     current: held,
     loaded: () => isLoaded,
     whenLoaded: () => loaded,
-    heldFor: (userId) => {
-      const tokens = new Map<string, HostToken>();
-      for (const hostId of table.get(userId)?.keys() ?? []) {
-        const token = held(userId, hostId);
-        if (token !== null) tokens.set(hostId, token);
-      }
-      return tokens;
-    },
+    heldFor,
 
     obtain: (userId, hostId, fresh, ask) =>
       obtainIdentified(userId, hostId, fresh, ask).then(
@@ -955,18 +1087,34 @@ export function createHostTokenSource(deps: {
         (hostId) => mintedWith.get(keyOf(userId, hostId)) !== mark,
       );
       if (due.length === 0) return { kind: "already-current" };
+      // A renewal is for a person and host id, not an attempt for a host
+      // process: era and order are its write's only checks.
+      const renewOnce = (hostId: string): Promise<MintAnswer> =>
+        mintOnce(userId, hostId, era, {
+          signal: null,
+          asker: NO_ASKER,
+          owner: null,
+          replaces: null,
+        }).outcome;
+      // A token the held one is ordered at or above records no renewal: a
+      // host keeps the held one. Unless one is recorded for the pair
+      // meanwhile, or a mint with a later sign-in has taken it over, it is
+      // asked for once more once authn's issue second has moved on, and that
+      // one every host keeps over the held one.
+      const settled = (hostId: string): boolean => {
+        const key = keyOf(userId, hostId);
+        return mintedWith.get(key) === mark || sentLatest.get(key) !== mark;
+      };
       const outcomes = await Promise.all(
-        // A renewal is for a person and host id, not an attempt for a host
-        // process: era and order are its write's only checks.
-        due.map(
-          (hostId) =>
-            mintOnce(userId, hostId, era, {
-              signal: null,
-              asker: NO_ASKER,
-              owner: null,
-              replaces: null,
-            }).outcome,
-        ),
+        due.map(async (hostId) => {
+          const first = await renewOnce(hostId);
+          if (first.identified.outcome.kind !== "ok" || settled(hostId))
+            return first;
+          await new Promise((resolve) => setTimeout(resolve, ISSUE_SECOND_MS));
+          return eraOf(userId) !== era || settled(hostId)
+            ? first
+            : renewOnce(hostId);
+        }),
       );
       if (eraOf(userId) !== era) return { kind: "superseded" };
       return {
@@ -1043,10 +1191,13 @@ export function createHostTokenSource(deps: {
         retireKnownExcept(readCurrentUserId());
       await loaded;
       const previous = table;
+      // A holder, as in `store`.
+      const kept: { userId: string | null } = { userId: null };
       const removeOtherUsers = (
         latest: HostTokenTable,
         activeUserId: string | null,
       ): HostTokenTable => {
+        kept.userId = activeUserId;
         retireKnownExcept(activeUserId);
         const next = new Map(latest);
         for (const userId of latest.keys()) {
@@ -1057,19 +1208,28 @@ export function createHostTokenSource(deps: {
         }
         return next.size === latest.size ? latest : next;
       };
-      table = await (persistence.updateForCurrentUser === undefined
+      const reloaded = await (persistence.updateForCurrentUser === undefined
         ? persistence.update((latest) =>
             removeOtherUsers(latest, readCurrentUserId()),
           )
         : persistence.updateForCurrentUser(removeOtherUsers));
+      const { userId: active } = kept;
+      const before = active === null ? null : heldFor(active);
+      table = reloaded;
       for (const userId of retired)
         for (const hostId of previous.get(userId)?.keys() ?? [])
           announce({ userId, hostId, replaced: null });
+      if (active !== null && before !== null) announceHeldSince(active, before);
     },
 
     era: eraOf,
 
     signInKey: signInKeyOf,
+
+    signInEndsAt: (userId) => {
+      const signInToken = signIn?.(userId) ?? null;
+      return signInToken === null ? null : readAccessTokenExpiryMs(signInToken);
+    },
 
     bindSignInSync: (next) => {
       syncSignIn = next;

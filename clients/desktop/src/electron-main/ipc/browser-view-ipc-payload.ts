@@ -20,6 +20,9 @@ import type {
   BrowserViewElectronTabControl,
   BrowserViewAgentFocusReport,
   BrowserViewGuestDrawHoldApplied,
+  BrowserViewGuestFrameRehideResult,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewPagePromptAnswer,
   BrowserViewGuestViewportResult,
   BrowserViewFindRequest,
   BrowserViewFindStop,
@@ -72,7 +75,6 @@ const electronTabControlActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("zoomOut") }),
   z.object({ kind: z.literal("resetZoom") }),
   z.object({ kind: z.literal("openDevTools") }),
-  z.object({ kind: z.literal("personFocusesPage") }),
 ]);
 
 const annotationStartSchema: z.ZodType<BrowserAnnotationStartInput> =
@@ -103,6 +105,47 @@ const guestDrawHoldAppliedSchema: z.ZodType<BrowserViewGuestDrawHoldApplied> = z
     holdId: nonEmptyStringSchema,
     registrationId: nonEmptyStringSchema,
     applied: z.boolean(),
+  })
+  .strict();
+const guestFrameRehideResultSchema: z.ZodType<BrowserViewGuestFrameRehideResult> =
+  z
+    .object({
+      requestId: nonEmptyStringSchema,
+      registrationId: nonEmptyStringSchema,
+      rehidden: z.boolean(),
+    })
+    .strict();
+const guestHeldInputReportSchema: z.ZodType<BrowserViewGuestHeldInputReport> =
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.enum(["pointer", "wheel", "focused", "blurred"]),
+        registrationId: nonEmptyStringSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("key"),
+        registrationId: nonEmptyStringSchema,
+        input: z
+          .object({
+            key: z.string(),
+            code: z.string(),
+            control: z.boolean(),
+            meta: z.boolean(),
+            shift: z.boolean(),
+            alt: z.boolean(),
+            isAutoRepeat: z.boolean(),
+          })
+          .strict(),
+      })
+      .strict(),
+  ]);
+const pagePromptAnswerSchema: z.ZodType<BrowserViewPagePromptAnswer> = z
+  .object({
+    promptId: nonEmptyStringSchema,
+    accepted: z.boolean(),
+    text: z.string(),
   })
   .strict();
 const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
@@ -146,6 +189,12 @@ const agentFocusReportSchema: z.ZodType<BrowserViewAgentFocusReport> =
         reclaimId: nonEmptyStringSchema.nullable(),
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal("appFocusesTile"),
+        registrationId: nonEmptyStringSchema,
+      })
+      .strict(),
   ]);
 const findRequestSchema: z.ZodType<BrowserViewFindRequest> =
   tileKeySchema.extend({
@@ -171,7 +220,10 @@ const attachSurfaceSchema: z.ZodType<BrowserViewAttachSurface> =
 const detachSurfaceSchema: z.ZodType<BrowserViewDetachSurface> =
   nativeTabCapabilitySchema.extend({ bindingId: nonEmptyStringSchema });
 const electronTabControlSchema: z.ZodType<BrowserViewElectronTabControl> =
-  nativeTabCapabilitySchema.extend({ action: electronTabControlActionSchema });
+  nativeTabCapabilitySchema.extend({
+    action: electronTabControlActionSchema,
+    origin: z.enum(["tileChrome", "app"]),
+  });
 const pipCaptureStartSchema: z.ZodType<PipCaptureStartInput> =
   nativeTabCapabilitySchema.extend({
     maxWidth: z.number().int().positive(),
@@ -301,6 +353,9 @@ export const browserViewIpcPayload = {
   downloadCancel: downloadCancelSchema,
   electronTabControl: electronTabControlSchema,
   guestDrawHoldApplied: guestDrawHoldAppliedSchema,
+  guestFrameRehideResult: guestFrameRehideResultSchema,
+  guestHeldInputReport: guestHeldInputReportSchema,
+  pagePromptAnswer: pagePromptAnswerSchema,
   agentFocusReport: agentFocusReportSchema,
   guestViewportResult: guestViewportResultSchema,
   findRequest: findRequestSchema,

@@ -23,6 +23,7 @@ import {
 import { refuseForegroundHostRun } from "../host/foreground-host-run";
 import { refuseUnlessRestartTarget } from "../host/restart-target-guard";
 import { noteStopTargetProgress, withStopTarget } from "../service/stop-target";
+import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
@@ -269,6 +270,9 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
           // does NOT match the installed bytes lands here too: the supervisor
           // would refuse that relaunch at spawn anyway, and a stop that says
           // so beats a "restart" that exits 0 having started nothing.
+          const shutdown = args.force
+            ? undefined
+            : await releasedHostUpdateShutdown(ctx.runtime.environment);
           await withStopTarget(
             "host restart",
             ctx.runtime.environment,
@@ -285,7 +289,7 @@ export function buildHostRestartCommand(args: HostRestartArgs): CommandFn {
                 },
                 controller,
                 label,
-                { force: args.force },
+                { force: args.force, ...shutdown },
                 "unconditional",
               ),
           );
@@ -488,12 +492,15 @@ async function restartWithPendingCliUpgradeFinalizeWithAttempt(
   return withStopTarget("host restart", args.environment, expectedHost, () =>
     restartWithActuators(args, {
       stop: async () => {
+        const shutdown = args.force
+          ? undefined
+          : await releasedHostUpdateShutdown(args.environment);
         const stopped = await stopHostForRestartWithAttempt(
           capability,
           contenderOptions,
           args.controller,
           args.label,
-          { force: args.force },
+          { force: args.force, ...shutdown },
           null,
         );
         noteStopTargetProgress("stop-ran");

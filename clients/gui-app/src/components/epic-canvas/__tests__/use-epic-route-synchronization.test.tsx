@@ -11,6 +11,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
+import {
   type EpicRouteFocusIntent,
   useEpicRouteSynchronization,
 } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
@@ -54,6 +65,7 @@ import {
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
   HOSTED_TILE_PANE_ID_ATTRIBUTE,
+  HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE,
 } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
 type CanvasStoreSlice = Pick<
@@ -100,6 +112,19 @@ interface TestState {
    * because the substitution resolver refuses to serve them. */
   cloudCollaboratorChatIds: ReadonlySet<string>;
   chatRecordListAuthoritative: boolean;
+  /** Whether the `useCloudChatList` mock has answered (`isSuccess`) yet. */
+  cloudChatListAnswered: boolean;
+  cloudArmRows: readonly CloudChatSummary[];
+  cloudArmSettled: boolean;
+  servingWitness: RetainingChatServingWitness | null;
+  /** The host that owns every cloud row the mock lists. */
+  cloudOwnerHostId: string;
+  /** Content-activity clock of a cloud row, by chat id (default 1). */
+  cloudChatActivity: Readonly<Record<string, number>>;
+  /** The activity clock `epicNodeRecency` reports for the agent rows. */
+  nodeRecency: Readonly<Record<string, number>>;
+  /** The host directory rows `readHostDirectoryEntry` answers; absent = unlisted. */
+  hostDirectory: Readonly<Record<string, HostDirectoryEntry>>;
   /**
    * The verdict `useCloudChatHasCloudAuthorization()` answers - whether this session
    * may SPEND the account's cloud capability. `false` models `unverified`: the
@@ -135,6 +160,14 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudChatIds: new Set<string>(),
   cloudCollaboratorChatIds: new Set<string>(),
   chatRecordListAuthoritative: true,
+  cloudChatListAnswered: true,
+  cloudArmRows: [],
+  cloudArmSettled: true,
+  servingWitness: null,
+  cloudOwnerHostId: "owner-host",
+  cloudChatActivity: {},
+  nodeRecency: {},
+  hostDirectory: {},
   cloudAuthorized: true,
   canvasStore: {
     renameTab: vi.fn(),
@@ -199,6 +232,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     store: {
       getState: () => testState.openEpicState,
+      subscribe: () => () => undefined,
     },
   }),
 }));
@@ -259,7 +293,7 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
 });
 
 vi.mock("@/lib/epic-selectors", () => ({
-  epicNodeRecency: () => ({}),
+  epicNodeRecency: () => testState.nodeRecency,
   useEpicArtifactRecords: () => testState.records,
   useEpicChatRecordListAuthoritative: () =>
     testState.chatRecordListAuthoritative,
@@ -275,19 +309,45 @@ vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => testState.sessionHostId,
 }));
 
+vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
+  useEpicSessionHostId: () => testState.sessionHostId,
+}));
+
+// The directory the landing reads, as the sidebar row's reachability does, to
+// choose between the owner's live chat and its published copy. A host absent
+// here is one the directory does not list: unreachable.
+vi.mock(
+  "@traycer-clients/shared/host-client/host-connection-registry",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-connection-registry")
+      >();
+    return {
+      ...actual,
+      readHostDirectoryEntry: (hostId: string) =>
+        testState.hostDirectory[hostId] ?? null,
+    };
+  },
+);
+
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => null,
 }));
 
 vi.mock("@/lib/epic-auto-open", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-auto-open")>();
+  const stubbedLanding = (record: typeof testState.autoOpenTarget) => {
+    if (record === null) return null;
+    return { kind: "record", record };
+  };
   return {
     resolveAutoOpenTarget: (
       ...args: Parameters<typeof actual.resolveAutoOpenTarget>
     ) =>
       testState.useRealResolver
         ? actual.resolveAutoOpenTarget(...args)
-        : testState.autoOpenTarget,
+        : stubbedLanding(testState.autoOpenTarget),
   };
 });
 
@@ -298,6 +358,16 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return { ...actual, useHostClient: () => null };
 });
+
+vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/environment/use-environment-arms")
+  >()),
+  useEnvironmentArmChatState: () => ({
+    chats: testState.cloudArmRows,
+    settled: testState.cloudArmSettled,
+  }),
+}));
 
 // A SETTLED, successful list - the sweep under test refuses to run until the
 // cloud list has produced an answer that can AUTHORIZE it (success,
@@ -311,29 +381,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
 // consumer starts reading fails `compile` here rather than silently reading
 // `undefined`.
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
-  const cloudRow = (
-    chatId: string,
-    isOwnedByViewer: boolean,
-  ): CloudChatSummary => ({
-    identity: {
-      taskId: EPIC_ID,
-      chatId,
-      ownerUserId: isOwnedByViewer ? "user-1" : "collaborator-1",
-    },
-    ownerHostId: "owner-host",
-    createdAt: 1,
-    visibility: "task",
-    title: null,
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: 1,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer,
-  });
   // Keeps one identity while the fixture does, as the query's own `data` does.
   // A fresh object per render would re-fire the sweep on any rerender, which
   // hides a dependency the effect is missing.
@@ -347,6 +394,8 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
     const key = JSON.stringify([
       [...testState.cloudChatIds],
       [...testState.cloudCollaboratorChatIds],
+      testState.cloudOwnerHostId,
+      testState.cloudChatActivity,
     ]);
     if (fakeCloudChats?.key !== key) {
       fakeCloudChats = {
@@ -374,9 +423,9 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       // as disabled - the gate would then be open in every test whatever the
       // other flags said.
       isEnabled: true,
-      isSuccess: true,
+      isSuccess: testState.cloudChatListAnswered,
       isError: false,
-      isPending: false,
+      isPending: !testState.cloudChatListAnswered,
       isFetching: false,
       error: null,
     }),
@@ -467,6 +516,14 @@ function resetStores(): void {
   testState.cloudChatIds = new Set();
   testState.cloudCollaboratorChatIds = new Set();
   testState.chatRecordListAuthoritative = true;
+  testState.cloudChatListAnswered = true;
+  testState.cloudArmRows = [];
+  testState.cloudArmSettled = true;
+  testState.servingWitness = null;
+  testState.cloudOwnerHostId = "owner-host";
+  testState.cloudChatActivity = {};
+  testState.nodeRecency = {};
+  testState.hostDirectory = {};
   testState.cloudAuthorized = true;
   vi.mocked(testState.canvasStore.renameTab).mockClear();
   tileNavigationMocks.openTile.mockClear();
@@ -599,8 +656,38 @@ function routeIntent(
   };
 }
 
+function cloudRow(chatId: string, isOwnedByViewer: boolean): CloudChatSummary {
+  return {
+    identity: {
+      taskId: EPIC_ID,
+      chatId,
+      ownerUserId: isOwnedByViewer ? "user-1" : "collaborator-1",
+    },
+    ownerHostId: testState.cloudOwnerHostId,
+    createdAt: 1,
+    visibility: "task",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: testState.cloudChatActivity[chatId] ?? 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer,
+  };
+}
+
 function landingRecord(id: string, type: "chat" | "html" | "spec") {
   return { id, type, name: id, parentId: null, hostId: "host-1" };
+}
+
+function openedTileRefs(): ReadonlyArray<EpicCanvasTileRef> {
+  return tileNavigationMocks.openTile.mock.calls.map(([intent]) => {
+    const { node } = intent as { readonly node: EpicCanvasTileRef };
+    return node;
+  });
 }
 
 function openedTileIds(): ReadonlyArray<string> {
@@ -637,7 +724,16 @@ async function withRealCanvas(
       mount: (intent) => {
         const hook = renderHook(
           (props: EpicRouteFocusIntent) => useEpicRouteSynchronization(props),
-          { initialProps: intent },
+          {
+            initialProps: intent,
+            wrapper: ({ children }: { readonly children: ReactNode }) => (
+              <ChatServingWitnessContext.Provider
+                value={testState.servingWitness}
+              >
+                {children}
+              </ChatServingWitnessContext.Provider>
+            ),
+          },
         );
         unmounts.push(hook.unmount);
         return hook;
@@ -1697,6 +1793,215 @@ describe("useEpicRouteSynchronization", () => {
     });
   });
 
+  describe("a task whose chats only the cloud lists", () => {
+    const REACHABLE_OWNER: HostDirectoryEntry = {
+      hostId: "owner-host",
+      label: "Collaborator's machine",
+      kind: "remote",
+      websocketUrl: "ws://owner-host.test",
+      version: null,
+      transportDialability: "dialable",
+    };
+
+    it("lands on the collaborator's chat live when its owner host is reachable", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileRefs()).toMatchObject([
+            { id: "theirs-1", type: "chat", hostId: "owner-host" },
+          ]);
+        });
+      });
+    });
+
+    it("lands on the collaborator's published copy when its owner host is not listed", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileRefs()).toMatchObject([
+            {
+              id: `published-chat:${EPIC_ID}:collaborator-1:theirs-1`,
+              type: "published-chat",
+              hostId: "host-1",
+              ownerHostId: "owner-host",
+            },
+          ]);
+        });
+      });
+    });
+
+    it("lands on the collaborator's chat rather than a spec in the tree", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.records = [landingRecord("spec-1", "spec")];
+        testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual(["theirs-1"]);
+        });
+      });
+    });
+
+    it("lands on the viewer's own chat record rather than a newer collaborator chat", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.records = [landingRecord("chat-own", "chat")];
+        testState.nodeRecency = { "chat-own": 100 };
+        testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+        testState.cloudChatActivity = { "theirs-1": 900 };
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual(["chat-own"]);
+        });
+      });
+    });
+
+    it("waits for the cloud list instead of landing on a spec, then lands on its chat", async () => {
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        // A spec the landing would settle for if it did not wait.
+        testState.records = [landingRecord("spec-1", "spec")];
+        testState.cloudChatListAnswered = false;
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+        const hook = mount(routeIntent(tabId, undefined, undefined));
+        expect(tileNavigationMocks.openTile).not.toHaveBeenCalled();
+
+        testState.cloudChatListAnswered = true;
+        testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+        hook.rerender(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileIds()).toEqual(["theirs-1"]);
+        });
+      });
+    });
+  });
+
+  it("opens a collaborator's published copy from pool records and preserves the first-open choice on handback", async () => {
+    await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.sessionHostId = POOL_HOST_ID;
+      testState.chatRecordListAuthoritative = false;
+      testState.cloudChatListAnswered = false;
+      testState.records = [landingRecord("spec-1", "spec")];
+      const intent = routeIntent(tabId, undefined, undefined);
+      const poolChats = [cloudRow("theirs-1", false)];
+      const hook = mount({ ...intent, poolChats });
+      expect(openedTileRefs()).toEqual([]);
+
+      // The collaborator's foreign row is in the pool list and is absent
+      // from the editable projection, even after that projection is settled.
+      testState.chatRecordListAuthoritative = true;
+      hook.rerender({ ...intent, poolChats });
+      const copy = {
+        id: `published-chat:${EPIC_ID}:collaborator-1:theirs-1`,
+        type: "published-chat",
+        hostId: POOL_HOST_ID,
+        ownerHostId: "owner-host",
+      };
+      await waitFor(() => expect(openedTileRefs()).toMatchObject([copy]));
+
+      testState.sessionHostId = "owner-host";
+      testState.cloudChatListAnswered = true;
+      testState.cloudCollaboratorChatIds = new Set(["newer-chat"]);
+      hook.rerender(intent);
+      expect(openedTileRefs()).toMatchObject([copy]);
+    });
+  });
+
+  it("lands on a spec once the pool answers with no chat records", async () => {
+    await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {
+      testState.useRealResolver = true;
+      testState.sessionHostId = POOL_HOST_ID;
+      testState.cloudChatListAnswered = false;
+      testState.records = [landingRecord("spec-1", "spec")];
+      const intent = routeIntent(tabId, undefined, undefined);
+      const hook = mount(intent);
+      expect(openedTileIds()).toEqual([]);
+
+      hook.rerender({ ...intent, poolChats: [] });
+      await waitFor(() => expect(openedTileIds()).toEqual(["spec-1"]));
+    });
+  });
+
+  it.each([{ olderPoolChat: false }, { olderPoolChat: true }])(
+    "waits for a private team chat in a sleeping sandbox (older pool chat: $olderPoolChat)",
+    async ({ olderPoolChat }) => {
+      await withRealCanvas(
+        "Pool-served task with a team sandbox",
+        async ({ tabId, mount }) => {
+          const owner = remoteEntry("team-sandbox", {
+            ...sandboxFacts("team-1"),
+            state: "suspended",
+          });
+          testState.useRealResolver = true;
+          testState.sessionHostId = POOL_HOST_ID;
+          testState.cloudChatListAnswered = false;
+          testState.records = [landingRecord("spec-1", "spec")];
+          const sleepingOwner: RemoteHostDirectoryEntry = {
+            ...owner,
+            transportDialability: "not-dialable",
+            remoteStatus: { ...owner.remoteStatus, connectivity: "offline" },
+          };
+          testState.hostDirectory = { [owner.hostId]: sleepingOwner };
+          testState.cloudArmSettled = false;
+          testState.servingWitness = {
+            verdictFor: () => "at-rest",
+            subscribe: () => () => undefined,
+            retain: () => () => undefined,
+            reopen: () => undefined,
+            servingFor: () => null,
+          };
+
+          const intent = routeIntent(tabId, undefined, undefined);
+          const hook = mount(intent);
+          const poolChats = olderPoolChat
+            ? [cloudRow("older-collaborator", false)]
+            : [];
+          hook.rerender({ ...intent, poolChats });
+          expect(openedTileIds()).toEqual([]);
+
+          testState.cloudArmRows = [
+            {
+              ...cloudRow("team-chat", false),
+              ownerHostId: owner.hostId,
+              identity: {
+                taskId: EPIC_ID,
+                chatId: "team-chat",
+                ownerUserId: "team-1",
+              },
+              visibility: "private",
+              metadataUpdatedAt: 2,
+            },
+          ];
+          testState.cloudArmSettled = true;
+          hook.rerender({ ...intent, poolChats });
+
+          await waitFor(() => {
+            expect(openedTileRefs()).toMatchObject([
+              { id: "team-chat", type: "chat", hostId: owner.hostId },
+            ]);
+          });
+        },
+      );
+    },
+  );
+
   it("opens the chat that follows a first batch of html on a canvas with no layout", async () => {
     await withRealCanvas("No layout", async ({ store, tabId, mount }) => {
       testState.useRealResolver = true;
@@ -2550,6 +2855,69 @@ describe("useEpicRouteSynchronization", () => {
     );
   });
 
+  // The other half of the same rule: a collaborator's chat owned by THIS host
+  // is the chat a same-host tile names, because a host mints its chat ids. A
+  // landing opens exactly that tile, and the sweep must not close it.
+  it("keeps a record-less chat tile whose collaborator row is owned by the tile's host", async () => {
+    testState.autoOpenTarget = null;
+    testState.records = [{ id: "live-artifact" }];
+    testState.cloudCollaboratorChatIds = new Set(["collaborator-chat"]);
+    testState.cloudOwnerHostId = "host-1";
+    const collaboratorChat: EpicCanvasTileRef = {
+      id: "collaborator-chat",
+      instanceId: "inst-collaborator-chat",
+      type: "chat",
+      name: "Collaborator's chat on this host",
+      hostId: "host-1",
+    };
+    const removedArtifact = specTile(
+      "removed-artifact",
+      "inst-removed-artifact",
+      "Removed artifact",
+    );
+    testState.canvasRoot = {
+      kind: "pane",
+      id: "group-1",
+      tabInstanceIds: [collaboratorChat.instanceId, removedArtifact.instanceId],
+      activeTabId: collaboratorChat.instanceId,
+      previewTabId: null,
+      activationHistory: [collaboratorChat.instanceId],
+    };
+    testState.canvasTiles = {
+      [collaboratorChat.instanceId]: collaboratorChat,
+      [removedArtifact.instanceId]: removedArtifact,
+    };
+
+    renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      {
+        initialProps: {
+          epicId: EPIC_ID,
+          tabId: TAB_ID,
+          focusedAt: undefined,
+          focusArtifactId: undefined,
+          focusThreadId: undefined,
+          focusPaneId: undefined,
+          focusTileInstanceId: undefined,
+        },
+      },
+    );
+
+    // The removed artifact closing proves the sweep ran with authority.
+    await waitFor(() => {
+      expect(testState.canvasStore.closeCanvasTab).toHaveBeenCalledWith(
+        TAB_ID,
+        "group-1",
+        removedArtifact.instanceId,
+      );
+    });
+    expect(testState.canvasStore.closeCanvasTab).not.toHaveBeenCalledWith(
+      TAB_ID,
+      "group-1",
+      collaboratorChat.instanceId,
+    );
+  });
+
   it("keeps editor focus when a canvas mutation re-runs an already-applied nested focus target", async () => {
     testState.nestedFocusEnabled = true;
     setSinglePaneCanvas(
@@ -2884,6 +3252,88 @@ describe("useEpicRouteSynchronization", () => {
       paneEl.remove();
     }
   });
+
+  it.each([
+    { route: "its tile", focusTileInstanceId: "tile-hosted" },
+    { route: "its pane", focusTileInstanceId: undefined },
+  ])(
+    "keeps focus on a field drawn over a hosted tile's page while applying a route to $route",
+    async ({ focusTileInstanceId }) => {
+      testState.nestedFocusEnabled = true;
+      setSinglePaneCanvas(
+        "pane-hosted",
+        [specTile("browser-hosted", "tile-hosted", "Hosted browser")],
+        "tile-hosted",
+      );
+
+      const hostedRecord = document.createElement("div");
+      hostedRecord.setAttribute(
+        HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
+        "tile-hosted",
+      );
+      hostedRecord.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, "pane-hosted");
+      hostedRecord.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, TAB_ID);
+      hostedRecord.tabIndex = -1;
+      const paneEl = document.createElement("div");
+      paneEl.setAttribute("data-group-id", "pane-hosted");
+      paneEl.setAttribute("data-active", "true");
+      paneEl.tabIndex = -1;
+      document.body.append(hostedRecord, paneEl);
+
+      // The page and what is drawn over it live in the guest layer, outside the
+      // tile's record; only the page's own element names the record's owners.
+      const guestWrapper = document.createElement("div");
+      guestWrapper.setAttribute(
+        HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
+        "tile-hosted",
+      );
+      guestWrapper.setAttribute(HOSTED_TILE_PANE_ID_ATTRIBUTE, "pane-hosted");
+      guestWrapper.setAttribute(HOSTED_TILE_VIEW_TAB_ID_ATTRIBUTE, TAB_ID);
+      const overlayField = document.createElement("input");
+      overlayField.setAttribute("aria-label", "Page dialog answer");
+      document.body.append(guestWrapper, overlayField);
+
+      const activation = renderHook(() =>
+        usePaneActivationOwnership({
+          active: false,
+          activate: () => undefined,
+        }),
+      );
+
+      try {
+        activation.result.current.claimPointerDown({
+          defaultPrevented: false,
+          scope: guestWrapper,
+          target: overlayField,
+        });
+        overlayField.focus();
+
+        renderHook(
+          (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+          {
+            initialProps: {
+              epicId: EPIC_ID,
+              tabId: TAB_ID,
+              focusedAt: undefined,
+              focusArtifactId: undefined,
+              focusThreadId: undefined,
+              focusPaneId: "pane-hosted",
+              focusTileInstanceId,
+            },
+          },
+        );
+
+        await flushFocusRestore();
+        expect(document.activeElement).toBe(overlayField);
+      } finally {
+        activation.unmount();
+        overlayField.remove();
+        guestWrapper.remove();
+        paneEl.remove();
+        hostedRecord.remove();
+      }
+    },
+  );
 
   it("ticket 21 slice 4: falls back to the physical selected wrapper when no hosted record exists (switch-off parity)", async () => {
     testState.nestedFocusEnabled = true;

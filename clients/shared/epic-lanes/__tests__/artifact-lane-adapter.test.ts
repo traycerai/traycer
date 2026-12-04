@@ -3,6 +3,7 @@ import {
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV11,
   artifactSubscribeServerFrameSchemaV12,
+  artifactSubscribeServerFrameSchemaV14,
   type ArtifactSubscribeUnavailableCodeV12,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
@@ -49,6 +50,24 @@ import {
 
 const ARTIFACT_ID = "artifact-1";
 const AUTHORITY_EPOCH = "epoch-1";
+const SEED_COVERAGE = {
+  docGuid: "producer-guid",
+  snapshotBase64: "AQ==",
+};
+
+function currentDocFrame(seedCoverage: unknown | null) {
+  const parsed = artifactSubscribeServerFrameSchemaV14.parse({
+    kind: "doc",
+    authorityEpoch: AUTHORITY_EPOCH,
+    artifactId: ARTIFACT_ID,
+    docGuid: "guid-1",
+    stateVectorBase64: "sv-1",
+    hasBinaryPayload: true,
+    ...(seedCoverage === null ? {} : { seedCoverage }),
+  });
+  if (parsed.kind !== "doc") throw new Error("fixture drift: doc");
+  return parsed;
+}
 
 // ─── Frame builders (parsed through the real schema) ───────────────────────
 
@@ -364,6 +383,65 @@ describe("createArtifactLaneAdapter - held continuity", () => {
 // ─── seed mode ──────────────────────────────────────────────────────────────
 
 describe("createArtifactLaneAdapter - seed mode", () => {
+  it("forwards the selected revision receipt with the real doc snapshot event", () => {
+    const { factory, latest } = createFakeStreamClientFactory();
+    const adapter = createArtifactLaneAdapter(
+      createSources(factory, undefined, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    const update = new Uint8Array([1, 2, 3]);
+    adapter.attach(host);
+
+    latest().callbacks.onDoc(currentDocFrame(SEED_COVERAGE), update);
+
+    const snapshotEvent = emittedEvents(log).find(
+      (event) => event.kind === "doc-snapshot",
+    );
+    if (snapshotEvent === undefined || snapshotEvent.kind !== "doc-snapshot") {
+      throw new Error("expected a doc-snapshot event");
+    }
+    expect(snapshotEvent).toMatchObject({
+      seedCoverage: SEED_COVERAGE,
+      update,
+      seed: "full",
+    });
+  });
+
+  it.each([
+    { label: "missing", coverage: null },
+    {
+      label: "invalid",
+      coverage: { docGuid: "producer-guid", snapshotBase64: "not-base64" },
+    },
+    {
+      label: "oversized",
+      coverage: {
+        docGuid: "producer-guid",
+        snapshotBase64: "AAAA".repeat(1025),
+      },
+    },
+  ])("keeps the body seed when coverage is $label", ({ coverage }) => {
+    const { factory, latest } = createFakeStreamClientFactory();
+    const adapter = createArtifactLaneAdapter(
+      createSources(factory, undefined, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    const update = new Uint8Array([4, 5, 6]);
+    adapter.attach(host);
+
+    latest().callbacks.onDoc(currentDocFrame(coverage), update);
+
+    const snapshotEvent = emittedEvents(log).find(
+      (event) => event.kind === "doc-snapshot",
+    );
+    if (snapshotEvent === undefined || snapshotEvent.kind !== "doc-snapshot") {
+      throw new Error("expected a doc-snapshot event");
+    }
+    expect(snapshotEvent.seedCoverage).toBeUndefined();
+    expect(snapshotEvent.update).toEqual(update);
+    expect(snapshotEvent.seed).toBe("full");
+  });
+
   it("seededFromOffer:true -> seed:'delta-against-offer'", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createArtifactLaneAdapter(
@@ -964,6 +1042,169 @@ describe("createArtifactLaneAdapter - bodySync", () => {
         docId: ARTIFACT_ID,
         state: "synced",
       },
+    ]);
+  });
+});
+
+// ─── published positions (`artifact.subscribe@1.5`) ─────────────────────────
+
+describe("createArtifactLaneAdapter - published positions over the real stream client", () => {
+  interface PositionedLane {
+    readonly fire: (
+      envelope: StreamFrameEnvelope,
+      binary: Uint8Array | null,
+    ) => void;
+    readonly events: () => DocReplicaEvent[];
+  }
+
+  function positionedLane(minor: number): PositionedLane {
+    let frameHandler: ServerFrameHandler | null = null;
+    const session: IStreamSession = {
+      sendClientFrame: () => {},
+      onServerFrame: (handler) => {
+        frameHandler = handler;
+      },
+      onStatusChange: () => {},
+      hasSentOpenRequest: () => false,
+      requestReconnect: () => {},
+      getNegotiatedSchemaVersion: () => ({ major: 1, minor }),
+      close: () => {},
+    };
+    const factory: ArtifactStreamClientFactory = ({ callbacks }) =>
+      new ArtifactStreamClient({
+        wsStreamClient: {
+          subscribe: () => session,
+          subscribeWithParamsProvider: () => session,
+          getMethodSchemaVersion: () => null,
+        },
+        epicId: "epic-1",
+        artifactId: ARTIFACT_ID,
+        authorityEpoch: AUTHORITY_EPOCH,
+        seedOfferProvider: () => null,
+        callbacks,
+      });
+    const adapter = createArtifactLaneAdapter(
+      createSources(factory, undefined, undefined),
+    );
+    const { host, log } = createRecordingHost();
+    adapter.attach(host);
+    return {
+      fire: (envelope, binary) => frameHandler?.(envelope, binary),
+      events: () => emittedEvents(log),
+    };
+  }
+
+  const address = {
+    authorityEpoch: AUTHORITY_EPOCH,
+    artifactId: ARTIFACT_ID,
+    docGuid: "guid-1",
+  };
+  function fireAll(
+    lane: PositionedLane,
+    position: { readonly publishedSeq?: unknown },
+  ): void {
+    lane.fire(
+      {
+        kind: "doc",
+        ...address,
+        stateVectorBase64: "sv-1",
+        hasBinaryPayload: true,
+        ...position,
+      },
+      new Uint8Array([1]),
+    );
+    lane.fire(
+      { kind: "docUpdate", ...address, hasBinaryPayload: true, ...position },
+      new Uint8Array([2]),
+    );
+    lane.fire(
+      {
+        kind: "docAck",
+        ...address,
+        coverageStateVectorBase64: "sv-ack",
+        hasBinaryPayload: false,
+        ...position,
+      },
+      null,
+    );
+  }
+  function positionsOf(events: readonly DocReplicaEvent[]) {
+    return events.flatMap((event) =>
+      event.kind === "doc-snapshot" ||
+      event.kind === "doc-update" ||
+      event.kind === "doc-coverage-ack"
+        ? [
+            {
+              kind: event.kind,
+              stated: "publishedSeq" in event,
+              publishedSeq: event.publishedSeq,
+            },
+          ]
+        : [],
+    );
+  }
+
+  it("carries each of the three frames' positions to its event on a minor-5 lane", () => {
+    const lane = positionedLane(5);
+    lane.fire(
+      {
+        kind: "doc",
+        ...address,
+        stateVectorBase64: "sv-1",
+        hasBinaryPayload: true,
+        publishedSeq: 7,
+      },
+      new Uint8Array([1]),
+    );
+    lane.fire(
+      {
+        kind: "docUpdate",
+        ...address,
+        hasBinaryPayload: true,
+        publishedSeq: 8,
+      },
+      new Uint8Array([2]),
+    );
+    lane.fire(
+      {
+        kind: "docAck",
+        ...address,
+        coverageStateVectorBase64: "sv-ack",
+        hasBinaryPayload: false,
+        publishedSeq: 9,
+      },
+      null,
+    );
+    expect(positionsOf(lane.events())).toEqual([
+      { kind: "doc-snapshot", stated: true, publishedSeq: 7 },
+      { kind: "doc-update", stated: true, publishedSeq: 8 },
+      { kind: "doc-coverage-ack", stated: true, publishedSeq: 9 },
+    ]);
+  });
+
+  it.each([
+    { label: "states none", position: {} },
+    { label: "states a malformed one", position: { publishedSeq: -3 } },
+  ])(
+    "carries no position on a minor-5 lane when the frame $label",
+    ({ position }) => {
+      const lane = positionedLane(5);
+      fireAll(lane, position);
+      expect(positionsOf(lane.events())).toEqual([
+        { kind: "doc-snapshot", stated: false, publishedSeq: undefined },
+        { kind: "doc-update", stated: false, publishedSeq: undefined },
+        { kind: "doc-coverage-ack", stated: false, publishedSeq: undefined },
+      ]);
+    },
+  );
+
+  it("drops the position on a lane negotiated at minor 4", () => {
+    const lane = positionedLane(4);
+    fireAll(lane, { publishedSeq: 7 });
+    expect(positionsOf(lane.events())).toEqual([
+      { kind: "doc-snapshot", stated: false, publishedSeq: undefined },
+      { kind: "doc-update", stated: false, publishedSeq: undefined },
+      { kind: "doc-coverage-ack", stated: false, publishedSeq: undefined },
     ]);
   });
 });

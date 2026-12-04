@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { type Query, useQueryClient } from "@tanstack/react-query";
 import type {
   BotConversationSendRequest,
   BotConversationSendResponse,
@@ -1484,13 +1484,13 @@ export function CallController(): ReactNode {
         available: answer.available,
         voiceSelection: answer.voiceSelection,
       };
-      queryClient.setQueriesData(
-        {
-          queryKey: voiceQueryKeys.availabilityAll(),
-          predicate: (query) => query.queryKey[3] === userId,
-        },
-        fresh,
-      );
+      const ofCaller = {
+        queryKey: voiceQueryKeys.availabilityAll(),
+        predicate: (query: Query) => query.queryKey[3] === userId,
+      };
+      // A read already out was sent before this answer: it replaces nothing.
+      void queryClient.cancelQueries(ofCaller);
+      queryClient.setQueriesData(ofCaller, fresh);
       if (!answer.available) {
         useVoiceSessionStore.getState().setAvailability("dormant");
         return "calls-unavailable";

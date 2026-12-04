@@ -139,7 +139,6 @@ import type {
 import type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
-  EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
@@ -2464,7 +2463,16 @@ export class AuthService
     });
   }
 
-  async signOut(): Promise<boolean> {
+  signOut(): Promise<boolean> {
+    return this.finishSignOut(true);
+  }
+
+  /** Session management already revoked this family (and its dependants). */
+  signOutAfterRevocation(): Promise<boolean> {
+    return this.finishSignOut(false);
+  }
+
+  private async finishSignOut(endServerSession: boolean): Promise<boolean> {
     if (this.isDisposed()) {
       return false;
     }
@@ -2483,12 +2491,14 @@ export class AuthService
     // device poll so no ~10-minute poll leaks.
     this.discardActiveAttempt();
     // The single file-destroying path in the app (the other is `traycer logout`).
-    // `delete()` rejects if the delete cannot land; a failed sign-out must stay
-    // signed in and surface, never falsely report signed-out.
-    const deleteError = await this.tokenStore.delete().then(
-      () => null,
-      (error: unknown) => error ?? new Error("sign-out delete rejected"),
-    );
+    // A failed delete must surface: server revocation may have succeeded,
+    // but the credentials are still on disk and local cleanup is unfinished.
+    const deleteError = await this.tokenStore
+      .delete(endServerSession ? this.runnerHost.authnBaseUrl : null)
+      .then(
+        () => null,
+        (error: unknown) => error ?? new Error("sign-out delete rejected"),
+      );
     // dispose() may have landed during the delete await — re-read fresh.
     if (this.isDisposed()) {
       return false;
@@ -2511,7 +2521,7 @@ export class AuthService
         }
         return false;
       }
-      // The session is still live - re-arm the proactive refresh we paused.
+      // Resume refresh so it can observe the server verdict after a failed delete.
       this.refreshScheduler.start();
       return false;
     }
@@ -4076,17 +4086,6 @@ export class AuthService
     }
   }
 
-  /** An environment's provider counts: its API keys and linked plans. */
-  async getEnvironmentProviders(
-    environmentId: string,
-  ): Promise<EnvironmentProvidersFetchResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) {
-      return { kind: "unauthorized" };
-    }
-    return this.runnerHost.getEnvironmentProviders(bearer, environmentId);
-  }
-
   /** The person's own provider-key change, sent only on a verified session. */
   async changeProviderKeyRecord(
     environmentId: string,
@@ -4405,8 +4404,7 @@ export class AuthService
     }
     const result = this.applyLiveRotateOutcome(
       rotated,
-      userId,
-      generation,
+      { userId, bearer: currentToken, generation },
       "reactive",
     );
     if (result.status === "rotated") {
@@ -4509,8 +4507,7 @@ export class AuthService
    */
   private applyLiveRotateOutcome(
     rotated: TokenRotateResult,
-    userId: string,
-    generation: number,
+    attempted: Pick<LiveSessionAuthority, "userId" | "bearer" | "generation">,
     trigger: string,
   ): SameUserRotateResult {
     appLogger.info("[auth] live rotate outcome", {
@@ -4528,8 +4525,8 @@ export class AuthService
         // whose age we cannot bound reads as an offset we did not measure.
         const applied = this.adoptRotatedPairIntoLiveSession(
           rotated.pair,
-          userId,
-          generation,
+          attempted.userId,
+          attempted.generation,
         );
         if (applied.status === "rotated") {
           recordRotatedBearer(applied.token);
@@ -4544,8 +4541,8 @@ export class AuthService
         // either mismatch (→ transient, no session/UI change).
         return this.adoptRotatedPairIntoLiveSession(
           rotated.pair,
-          userId,
-          generation,
+          attempted.userId,
+          attempted.generation,
         );
       case "user-mismatch":
       case "deleted":
@@ -4560,13 +4557,35 @@ export class AuthService
           rotated.rejection,
           trigger,
         );
+      case "refresh-network":
+        // Only while the refresh scheduler retries it every minute: what is
+        // announced ends at the retry that succeeds.
+        if (this.isLiveRenewalDue(attempted.bearer)) {
+          this.contextProvider.announceBearerRenewalDelayed();
+        }
+        return { status: "transient" };
       case "lock-busy":
       case "spend-pending":
       case "disk-full":
-      case "refresh-network":
         // Transient; the access token in hand stays valid for its TTL.
         return { status: "transient" };
     }
+  }
+
+  /**
+   * Whether the refresh scheduler is retrying `bearer`'s renewal: it runs for a
+   * confirmed session only, and inside its lead window. `bearer` must still be
+   * the live one, which an adoption or an account switch can replace while its
+   * renewal is in flight.
+   */
+  private isLiveRenewalDue(bearer: string): boolean {
+    if (useAuthStore.getState().status !== "signed-in") return false;
+    if (this.currentBearer !== bearer) return false;
+    const expiresAtMs = readAccessTokenExpiryMs(bearer);
+    return (
+      expiresAtMs !== null &&
+      expiresAtMs - Date.now() <= DEFAULT_REFRESH_LEAD_MS
+    );
   }
 
   /**
@@ -4987,12 +5006,7 @@ export class AuthService
     // expiry and DEMOTES to `unverified` rather than clearing, so the local
     // plane survives a mid-session expiry; transient outcomes leave the bearer
     // for the reactive path. Identical handling to the reactive rotate.
-    this.applyLiveRotateOutcome(
-      rotated,
-      expected.userId,
-      expected.generation,
-      "proactive",
-    );
+    this.applyLiveRotateOutcome(rotated, expected, "proactive");
   }
 
   /**

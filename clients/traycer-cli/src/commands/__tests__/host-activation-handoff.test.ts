@@ -91,9 +91,21 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
       hostId: "host-local",
       websocketUrl: "ws://127.0.0.1:5150/rpc",
     }),
-    callHostRpcAtResolvedEndpoint: (...args: unknown[]) =>
-      fixture.hostRpc(...args),
-    callHostRpcAtEndpoint: (...args: unknown[]) => fixture.hostRpc(...args),
+    callHostUpdateRpcAtEndpoint: (
+      method: string,
+      params: unknown,
+      endpoint: unknown,
+      preflight: { readonly auth: HostAuth; readonly dispatch: unknown } | null,
+    ) =>
+      preflight === null
+        ? fixture.hostRpc(method, params, endpoint)
+        : fixture.hostRpc(
+            method,
+            params,
+            endpoint,
+            preflight.auth,
+            preflight.dispatch,
+          ),
   };
 });
 
