@@ -2686,6 +2686,12 @@ export class RemoteSession<
         json: { ...envelope },
         binary: binaryPayload,
       });
+      if (stream.method === "browser.screencast" && envelope.kind === "pointer" && envelope.type === "wheel") {
+        console.info("TRAYCER_DRAG " + JSON.stringify({ stage: "client_send", t: Date.now(),
+          label: "mux-remote-enqueue", streamId, armEpoch: envelope.armEpoch, seq: envelope.seq,
+          dx: envelope.deltaX, dy: envelope.deltaY, viewportEpoch: envelope.viewportEpoch,
+          castSequence: envelope.castSequence }));
+      }
     } catch (error) {
       if (
         !(error instanceof MuxMessageSizeError) &&

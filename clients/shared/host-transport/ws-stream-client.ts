@@ -2242,6 +2242,11 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     if (!this.writeEnvelope(socket, envelope, binaryPayload)) {
       this.onSendFailure(socket);
+    } else if (this.config.method === "browser.screencast" && envelope.kind === "pointer" && envelope.type === "wheel") {
+      console.info("TRAYCER_DRAG " + JSON.stringify({ stage: "client_send", t: Date.now(),
+        label: "mux-ws", armEpoch: envelope.armEpoch, seq: envelope.seq,
+        dx: envelope.deltaX, dy: envelope.deltaY, viewportEpoch: envelope.viewportEpoch,
+        castSequence: envelope.castSequence }));
     }
   }
 

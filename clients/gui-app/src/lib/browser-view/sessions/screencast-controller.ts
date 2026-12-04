@@ -500,6 +500,10 @@ interface PendingKey {
  * the hook above it only has to own the handful of values a render actually
  * displays.
  */
+function traceDrag(stage: string, fields: Record<string, unknown>): void {
+  console.info("TRAYCER_DRAG " + JSON.stringify({ stage, t: Date.now(), ...fields }));
+}
+
 export function createScreencastController(options: {
   readonly readHostIsMac: () => boolean | null;
   readonly refs: ScreencastSessionRefs;
@@ -819,6 +823,11 @@ export function createScreencastController(options: {
       transport !== null &&
       transport(label, JSON.stringify(wire))
     ) {
+      if (wire.kind === "pointer" && wire.type === "wheel") {
+        traceDrag("client_send", { label, armEpoch: wire.armEpoch, seq: wire.seq,
+          viewportEpoch: wire.viewportEpoch, castSequence: wire.castSequence,
+          dx: wire.deltaX, dy: wire.deltaY, plane: captureMode });
+      }
       if (label === "input-reliable") {
         // The host acks only what arrives on the mux, so the same frame goes
         // there too, under the same sequence. The host's watermark keeps
@@ -1893,6 +1902,8 @@ export function createScreencastController(options: {
     };
     // Arming on press, not on the tap that may follow, so the round trip
     // overlaps the gesture and a scroll can start delivering on the first move.
+    traceDrag("touch_begin", { pointerId: event.pointerId, x: event.clientX,
+      y: event.clientY, plane: captureMode, armEpoch: activeArmEpoch });
     armForGesture();
   };
 
@@ -1920,11 +1931,18 @@ export function createScreencastController(options: {
       deltaX: 0 - deltaX,
       deltaY: 0 - deltaY,
     };
+    const sample = { pointerId: event.pointerId, dx: travel.deltaX, dy: travel.deltaY,
+      plane: captureMode, armEpoch: activeArmEpoch, event: event.type };
     if (activeArmEpoch === null) {
+      traceDrag("touch_encode", { ...sample, outcome: "held" });
       holdWheel(travel);
       return;
     }
     const frame = liveWheelFrame(travel, true);
+    traceDrag("touch_encode", { ...sample,
+      outcome: frame === null ? "no-frame" : namesNoSurface(frame) ? "unaimed" : "aimed",
+      encodedDx: frame?.deltaX, encodedDy: frame?.deltaY, viewportEpoch: frame?.viewportEpoch,
+      castSequence: frame?.castSequence });
     if (frame === null) return;
     wheelInput.flush();
     sendLiveWheel(frame);
@@ -1946,6 +1964,8 @@ export function createScreencastController(options: {
     if (touch === null || touch.pointerId !== event.pointerId) return;
     const deltaX = event.clientX - touch.lastX;
     const deltaY = event.clientY - touch.lastY;
+    traceDrag("touch_move", { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+      dx: 0 - deltaX, dy: 0 - deltaY, plane: captureMode });
     if (!touch.scrolling) {
       if (!travelExceedsSlop(touch, event.clientX, event.clientY)) return;
       touch.scrolling = true;
@@ -1971,6 +1991,8 @@ export function createScreencastController(options: {
   ): void => {
     const touch = activeTouch;
     if (touch === null || touch.pointerId !== event.pointerId) return;
+    traceDrag("touch_up", { pointerId: event.pointerId,
+      x: event.clientX, y: event.clientY, plane: captureMode, armEpoch: activeArmEpoch });
     activeTouch = null;
     releaseCapturedPointer();
     // The release carries its own displacement. A flick can cross the slop
@@ -2058,6 +2080,8 @@ export function createScreencastController(options: {
     // that would strand the primary finger's scroll mid-drag.
     const touch = activeTouch;
     if (touch === null || touch.pointerId !== event.pointerId) return;
+    traceDrag("touch_cancel", { pointerId: event.pointerId,
+      x: event.clientX, y: event.clientY, plane: captureMode, armEpoch: activeArmEpoch });
     activeTouch = null;
     // Only the gesture in flight is abandoned; gestures already completed into
     // the queue were the user's and still owed to the page.
