@@ -125,7 +125,7 @@ it.each([
     }
     const modal = await openModalWindow(
       main,
-      { install: () => install("w2") },
+      { install: () => install("w2"), keepDefaultMode: true },
       onTestFinished,
     );
     if (start === "leftover") {
@@ -184,6 +184,7 @@ it.each([
       main,
       {
         windowId: "w1",
+        keepDefaultMode: true,
         install: async () => {
           await install("w1");
           const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
