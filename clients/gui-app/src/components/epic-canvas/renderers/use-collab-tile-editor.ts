@@ -29,11 +29,13 @@ import {
 import {
   drainEditorInput,
   observeEditorChildChanges,
+  observeEditorDrainsChanged,
   prepareEditorChildHandoffs,
 } from "@/editor-core/editor-input-drain";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { notifyEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { carrySelection } from "@/editor-core/carry-selection";
+import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import {
   artifactCaretAwarenessKey,
@@ -302,8 +304,16 @@ export function useCollabTileEditor(
   );
 
   useLayoutEffect(() => {
-    if (editor !== null && !editor.isDestroyed)
-      setArtifactEditorEditable(editor, editable && !latest.isWriteSealed());
+    if (editor === null || editor.isDestroyed) return;
+    const nextEditable = editable && !latest.isWriteSealed();
+    if (editor.isEditable === nextEditable) return;
+    const selection = editor.view.hasFocus()
+      ? readEditorSelection(editor.view)
+      : null;
+    setArtifactEditorEditable(editor, nextEditable);
+    if (selection !== null && !selection.eq(editor.state.selection)) {
+      editor.view.dispatch(editor.state.tr.setSelection(selection));
+    }
   }, [editor, editable, latest]);
 
   useLayoutEffect(() => {
@@ -560,12 +570,21 @@ export function useCollabTileEditor(
     },
     [editor],
   );
-  const onInputSettled = useCallback((listener: () => void) => {
-    inputSettledListeners.current.add(listener);
-    return () => {
-      inputSettledListeners.current.delete(listener);
-    };
-  }, []);
+  const onInputSettled = useCallback(
+    (listener: () => void) => {
+      inputSettledListeners.current.add(listener);
+      if (editor === null)
+        return () => {
+          inputSettledListeners.current.delete(listener);
+        };
+      const stopDrains = observeEditorDrainsChanged(editor, listener);
+      return () => {
+        inputSettledListeners.current.delete(listener);
+        stopDrains();
+      };
+    },
+    [editor],
+  );
   useLayoutEffect(() => {
     if (editor === null || registerHandoff === undefined) return undefined;
     return registerHandoff({

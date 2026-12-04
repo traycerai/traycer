@@ -3,6 +3,7 @@ import { Plugin } from "@tiptap/pm/state";
 import { describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { registerEditorInputDrain } from "@/editor-core/editor-input-drain";
 import {
   useCollabTileEditor,
   type EditorHandoff,
@@ -50,17 +51,31 @@ describe("collaborative tile editor handoff", () => {
     if (editor === null) throw new Error("Expected editor");
     const view = editor.view;
     const dom = view.dom;
+    document.body.append(view.dom);
+    act(() => view.focus());
+    const text = view.dom.querySelector("p")?.firstChild;
+    if (text === undefined || text === null) throw new Error("Expected text");
+    window.getSelection()?.setBaseAndExtent(text, 3, text, 3);
     hook.rerender({ editable: false });
     expect(hook.result.current).toBe(editor);
     expect(editor.isEditable).toBe(false);
     hook.rerender({ editable: true });
     expect(editor.isEditable).toBe(true);
-    document.body.append(view.dom);
-    act(() => view.focus());
+    expect(window.getSelection()?.anchorOffset).toBe(3);
     expect(view.hasFocus()).toBe(true);
     if (handoff.current === null)
       throw new Error("Expected handoff registration");
     const activeHandoff: EditorHandoff = handoff.current;
+    const settled = vi.fn();
+    const unsubscribe = activeHandoff.onInputSettled(settled);
+    const unregisterDrain = registerEditorInputDrain(editor, () => false);
+    expect(activeHandoff.drain()).toBe(false);
+    await act(() => {
+      unregisterDrain();
+      return Promise.resolve();
+    });
+    expect(settled).toHaveBeenCalledOnce();
+    unsubscribe();
     expect(activeHandoff.ownsBinding(first)).toBe(true);
     expect(activeHandoff.ownsBinding(second)).toBe(false);
     expect(

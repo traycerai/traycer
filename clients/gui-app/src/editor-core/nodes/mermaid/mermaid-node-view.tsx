@@ -20,6 +20,7 @@ import { ExternalChange, type EditorView } from "@uiw/react-codemirror";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import {
   notifyEditorChildChange,
+  notifyEditorInputSettled,
   registerEditorChildHandoff,
   registerEditorInputDrain,
 } from "@/editor-core/editor-input-drain";
@@ -186,6 +187,7 @@ export function MermaidNodeView(props: NodeViewProps) {
       ) {
         pendingDraftRef.current = false;
         setPendingDraft(false);
+        notifyEditorInputSettled(editor);
       }
     },
     [editor, getPos, node.attrs, updateAttributes],

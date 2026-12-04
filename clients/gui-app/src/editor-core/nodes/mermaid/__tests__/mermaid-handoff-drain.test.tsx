@@ -9,6 +9,7 @@ import * as Y from "yjs";
 import { buildArtifactExtensions } from "@/editor-core";
 import {
   drainEditorInput,
+  observeEditorDrainsChanged,
   prepareEditorChildHandoffs,
 } from "@/editor-core/editor-input-drain";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
@@ -73,9 +74,16 @@ describe("Mermaid handoff drain", () => {
       }),
     );
     expect(JSON.stringify(fragment.toJSON())).not.toContain("A --> C");
+    const settledSnapshots: string[] = [];
+    const stopSettled = observeEditorDrainsChanged(editor, () => {
+      settledSnapshots.push(JSON.stringify(fragment.toJSON()));
+    });
     act(() => {
       expect(drainEditorInput(editor)).toBe(true);
     });
+    expect(settledSnapshots).toHaveLength(1);
+    expect(settledSnapshots[0]).toContain("A --> C");
+    stopSettled();
     expect(editor.state.doc.firstChild?.attrs.code).toBe("graph TD\n  A --> C");
     expect(JSON.stringify(fragment.toJSON())).toContain("A --> C");
     act(() => {

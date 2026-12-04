@@ -2,11 +2,33 @@ import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 
 const drains = new WeakMap<Editor, Set<() => boolean>>();
+const drainListeners = new WeakMap<Editor, Set<() => void>>();
 const childHandoffs = new WeakMap<
   Editor,
   Set<(doc: ProseMirrorNode) => (() => void) | null>
 >();
 const childChangeListeners = new WeakMap<Editor, Set<() => void>>();
+
+export function notifyEditorInputSettled(editor: Editor): void {
+  for (const listener of drainListeners.get(editor) ?? []) listener();
+}
+
+export function observeEditorDrainsChanged(
+  editor: Editor,
+  listener: () => void,
+): () => void {
+  let entries = drainListeners.get(editor);
+  if (entries === undefined) {
+    entries = new Set();
+    drainListeners.set(editor, entries);
+  }
+  entries.add(listener);
+  const registered = entries;
+  return () => {
+    registered.delete(listener);
+    if (registered.size === 0) drainListeners.delete(editor);
+  };
+}
 
 export function notifyEditorChildChange(editor: Editor): void {
   for (const listener of childChangeListeners.get(editor) ?? []) listener();
@@ -74,6 +96,8 @@ export function registerEditorInputDrain(
   return () => {
     registered.delete(drain);
     if (registered.size === 0) drains.delete(editor);
+    // React may replace the drain in the same commit; observe the final set.
+    queueMicrotask(() => notifyEditorInputSettled(editor));
   };
 }
 
