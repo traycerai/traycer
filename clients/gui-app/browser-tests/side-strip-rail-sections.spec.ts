@@ -50,12 +50,13 @@ test("opens each run of tiles with a 24px hairline in the rail's 8px rhythm, and
   const first = await boxOf(tile(page, "staging"));
   const axis = first.x + first.width / 2;
 
-  // The first run's hairline divides the tiles from New Task, 8px from each.
-  const newTask = await boxOf(page.getByTestId("side-strip-new-task"));
+  // The first run's hairline divides the tiles from the rail's controls,
+  // History the last of them, 8px from each.
+  const history = await boxOf(page.getByTestId("history-button"));
   const hairlines = page.getByTestId("side-strip-rail-section-separator");
   await expect(hairlines).toHaveCount(4);
   const opening = await boxOf(hairlines.first());
-  expect(opening.y - (newTask.y + newTask.height)).toBeCloseTo(8, 0);
+  expect(opening.y - (history.y + history.height)).toBeCloseTo(8, 0);
   expect(first.y - (opening.y + opening.height)).toBeCloseTo(8, 0);
   await expect(page.getByTestId("side-strip-rail-divider")).toHaveCount(0);
 
@@ -136,7 +137,8 @@ test("signed out, keeps Sign in inside the rail, a 32px nav tile on the rail's a
 }) => {
   await openRail(page, RAIL);
   const strip = await boxOf(page.getByTestId("side-tab-strip"));
-  const allTasks = await boxOf(page.getByTestId("side-strip-all-tasks"));
+  // The rail's own toggle stands on its axis, as every control there does.
+  const toggle = await boxOf(page.getByTestId("side-tab-strip-collapse"));
   const signIn = await boxOf(page.getByRole("button", { name: "Sign in" }));
 
   expect(signIn.width).toBe(32);
@@ -144,7 +146,7 @@ test("signed out, keeps Sign in inside the rail, a 32px nav tile on the rail's a
   expect(signIn.x).toBeGreaterThanOrEqual(strip.x);
   expect(signIn.x + signIn.width).toBeLessThanOrEqual(strip.x + strip.width);
   expect(signIn.x + signIn.width / 2).toBeCloseTo(
-    allTasks.x + allTasks.width / 2,
+    toggle.x + toggle.width / 2,
     0,
   );
 });
