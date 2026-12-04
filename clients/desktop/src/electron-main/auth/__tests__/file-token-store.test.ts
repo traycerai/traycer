@@ -1,3 +1,4 @@
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 /**
  * End-to-end FileTokenStore tests against a real temp-dir credentials file
  * (lock + WAL via `createCredentialsMutationStore`). Pressure projection also
@@ -3973,6 +3974,42 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     } finally {
       stop();
     }
+  });
+
+  it("keeps sign-out retryable when cancellation can restore a refreshed pair", async () => {
+    const store = makeStore();
+    const otherWriter = makeStore();
+    const familyId = "captured-family";
+    const original = unsignedJwt({ familyId, iat: 1 });
+    const refreshed = unsignedJwt({ familyId, iat: 2 });
+    const replacement = unsignedJwt({ familyId: "replacement-family" });
+    const replacementUser = { ...IDENTITY, id: "replacement-account" };
+    await store.signIn(
+      { token: original, refreshToken: "prior-refresh" },
+      IDENTITY,
+    );
+    await store.acceptVerifiedSignIn(original, () => 1);
+    restoreFetch();
+    restoreFetch = installFetch((input) =>
+      input === REFRESH_URL ? okRefresh(refreshed) : status(500),
+    );
+    const rotation = await otherWriter.rotate({
+      userId: IDENTITY.id,
+      token: original,
+    });
+    expect(rotation.pair?.token === refreshed).toBe(true);
+    await store.signIn(
+      { token: replacement, refreshToken: "pending-refresh" },
+      replacementUser,
+    );
+
+    const stale = await store.deleteIfAccount(IDENTITY.id, original);
+    expect(stale).toMatchObject({ kind: "kept", blockedByPendingSignIn: true });
+    expect((await store.get())?.token === replacement).toBe(true);
+    expect((await store.readAccountRetirements()).receipts).toEqual([]);
+
+    await store.cancelPendingSignIn(replacementUser.id, replacement);
+    expect((await store.get())?.token === refreshed).toBe(true);
   });
 
   it("delete removes only the matching credentials without quarantining a bearer", async () => {

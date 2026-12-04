@@ -2,6 +2,7 @@ import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
+import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
 import type {
@@ -809,8 +810,9 @@ export class FileTokenStore {
         pending !== null &&
         pending.saved.token === result.credentials.token &&
         pending.displaced !== null &&
-        pending.displaced.token === expectedToken &&
-        pending.displaced.user.id === accountId
+        expectedToken !== undefined &&
+        pending.displaced.user.id === accountId &&
+        sameSignInSession(expectedToken, pending.displaced.token)
       ) {
         return { ...result, blockedByPendingSignIn: true };
       }

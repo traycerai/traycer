@@ -192,6 +192,7 @@ import {
 import {
   readAccessTokenExpiryMs,
   readAccessTokenFamilyId,
+  sameSignInSession,
 } from "@traycer-clients/shared/auth/jwt-exp";
 import { usernameFromAuthenticatedUser } from "@traycer/protocol/auth/request-context";
 import type { SubscriptionStatus } from "@traycer/protocol/auth/user";
@@ -245,7 +246,7 @@ import {
   recordAuthServerTime,
   recordRotatedBearer,
 } from "@/lib/clock/app-server-clock";
-import { AuthTokenStore, sameSignInSession } from "./auth-token-store";
+import { AuthTokenStore } from "./auth-token-store";
 import {
   clearProvisionalSessionSnapshot,
   readProvisionalSessionSnapshot,

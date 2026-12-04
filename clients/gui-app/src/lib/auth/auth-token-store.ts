@@ -1,5 +1,5 @@
 import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
-import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import { sameSignInSession } from "@traycer-clients/shared/auth/jwt-exp";
 import type {
   AccountCredentialDeletion,
   CredentialsMigrationOutcome,
@@ -12,16 +12,6 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { AUTH_ERROR_DISK_FULL } from "@traycer-clients/shared/auth/sign-in-storage";
-
-export function sameSignInSession(
-  expected: string | null,
-  actual: string | null,
-): boolean {
-  if (expected === actual) return true;
-  if (expected === null || actual === null) return false;
-  const familyId = readAccessTokenFamilyId(expected);
-  return familyId !== null && familyId === readAccessTokenFamilyId(actual);
-}
 
 /**
  * Renderer-side handle onto the shell's credentials-file token store.
