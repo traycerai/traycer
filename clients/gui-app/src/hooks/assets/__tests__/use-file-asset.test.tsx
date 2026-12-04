@@ -1,5 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, useRef, type ReactNode } from "react";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -23,6 +25,7 @@ import {
   type ParamsOf,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 
+import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
@@ -276,6 +279,12 @@ const WORKSPACE_REQUEST: FileAssetRequest = {
   filePath: "images/logo.png",
 };
 
+const FILE_ASSET_HOST_ROW = {
+  ...mockLocalHostEntry,
+  hostId: "host-1",
+  version: "1.0.0",
+};
+
 const GIT_REQUEST: FileAssetRequest = {
   method: "git",
   runningDir: "/repo",
@@ -521,6 +530,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  resetHostConnectionRegistryForTest();
   perHookBindingFactoryRef.value = null;
   await act(async () => {
     await vi.advanceTimersByTimeAsync(10_000);
@@ -1432,6 +1442,75 @@ describe("useFileAsset", () => {
     await flushPromises();
     expect(mockWsStreamClient.sessions).toHaveLength(2);
     unmount();
+  });
+
+  it("finishes an in-flight refocus refresh when the host reports a new version", async () => {
+    const host = installHostRow(FILE_ASSET_HOST_ROW);
+    const paneState: PaneTestState = { focused: true, visible: true };
+    const { result, rerender } = renderHook(
+      () => useFileAsset(WORKSPACE_REQUEST),
+      { wrapper: makePaneWrapper(paneState) },
+    );
+
+    act(() => emitFailure(mockWsStreamClient.sessions[0], "not-found"));
+    expect(result.current.missing).toBe(true);
+
+    paneState.focused = false;
+    rerender();
+    paneState.focused = true;
+    rerender();
+    expect(mockWsStreamClient.sessions).toHaveLength(2);
+    const refresh = mockWsStreamClient.sessions[1];
+
+    act(() => host.report({ ...FILE_ASSET_HOST_ROW, version: "2.0.0" }));
+    expect(mockWsStreamClient.sessions).toHaveLength(2);
+    expect(refresh.closed).toBe(false);
+
+    act(() => {
+      emitHeader(refresh, "restored-file", 3);
+      emitBytes(refresh, [1, 2, 3]);
+    });
+    await flushPromises();
+    expect(result.current.status).toBe("ready");
+  });
+
+  it("reports a displayed image's decode error while its refresh is pending", async () => {
+    const host = installHostRow(FILE_ASSET_HOST_ROW);
+    const paneState: PaneTestState = { focused: true, visible: true };
+    const { result, rerender } = renderHook(
+      () => useFileAsset(WORKSPACE_REQUEST),
+      { wrapper: makePaneWrapper(paneState) },
+    );
+    const first = mockWsStreamClient.sessions[0];
+    act(() => {
+      emitHeader(first, "displayed-image", 3);
+      emitBytes(first, [1, 2, 3]);
+    });
+    await flushPromises();
+
+    paneState.focused = false;
+    rerender();
+    paneState.focused = true;
+    rerender();
+    expect(result.current.status).toBe("ready");
+    const refresh = mockWsStreamClient.sessions[1];
+
+    act(() => result.current.reportDecodeFailure());
+    expect(result.current).toMatchObject({
+      status: "fallback",
+      reason: "This image could not be decoded.",
+    });
+
+    act(() => host.report({ ...FILE_ASSET_HOST_ROW, version: "2.0.0" }));
+    expect(mockWsStreamClient.sessions).toHaveLength(2);
+    expect(refresh.closed).toBe(false);
+
+    act(() => {
+      emitHeader(refresh, "replacement-image", 3);
+      emitBytes(refresh, [4, 5, 6]);
+    });
+    await flushPromises();
+    expect(result.current.url).toBe("blob:image/2");
   });
 
   it("does not coalesce one pane's refocus refresh onto another pane's stream", async () => {

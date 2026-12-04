@@ -63,6 +63,15 @@ export interface FileAssetState {
   readonly servedFromCache: boolean;
 }
 
+interface FileAssetAttempt {
+  readonly key: string;
+}
+
+interface FileAssetResolution {
+  readonly attempt: FileAssetAttempt;
+  readonly state: FileAssetState;
+}
+
 export interface UseFileAssetResult extends FileAssetState {
   /**
    * Call from an `<img onError>` (or equivalent decode-failure signal) once
@@ -657,75 +666,34 @@ export function useHostFileAsset(args: {
     }
   }, [paneFocused, isWorktreeBacked]);
 
-  // Render-time derived state, mirroring `useImageBlobUrlState`: only stream
-  // callbacks (genuinely async - fired later, in response to WS events) ever
-  // call `setResolved`. Nothing resets it synchronously inside the effect
-  // body, so a request change is instead detected below by comparing
-  // `resolved.key` against the CURRENT request's key - `resolved` from a
-  // superseded request simply stops matching and `LOADING_STATE` shows
-  // until the new request's own callbacks resolve.
-  const [resolved, setResolved] = useState<{
-    readonly key: string;
-    readonly state: FileAssetState;
-  } | null>(null);
-
-  // Lets `reportDecodeFailure` reach the CURRENT fetch cycle's cache key and
-  // act safely regardless of mount state. `isMountedRef`/`requestKeyRef` are
-  // shared across invocations by design (React guarantees the OLD effect's
-  // cleanup runs before the NEW one's setup, so they always reflect the
-  // LATEST invocation once its setup has run); `cacheKeyRef` likewise, but
-  // is only ever written from inside an `onHeader` that already checked
-  // ITS OWN invocation's local `active` flag, so a superseded invocation's
-  // late header can never clobber it with a stale key.
-  const isMountedRef = useRef(false);
+  // A same-file refresh keeps the last result visible until it receives
+  // a response. Only a result from the current attempt can trigger a retry.
+  const [resolved, setResolved] = useState<FileAssetResolution | null>(null);
+  const resolvedRef = useRef<FileAssetResolution | null>(null);
+  const currentAttemptRef = useRef<FileAssetAttempt | null>(null);
   const cacheKeyRef = useRef<string | null>(null);
-  const requestKeyRef = useRef<string | null>(null);
+  const isMountedRef = useRef(false);
+  const publishResolution = useCallback((next: FileAssetResolution) => {
+    resolvedRef.current = next;
+    setResolved(next);
+  }, []);
 
-  // Tracks the LATEST `resolved`, read (not closed over) inside
-  // `reportDecodeFailure` below to detect a STALE call. Mirrors
-  // `latestRequestRef` above: a bare effect, not a render-time write
-  // (`react-hooks/refs` forbids mutating a ref during render).
-  const resolvedRef = useRef(resolved);
-  useEffect(() => {
-    resolvedRef.current = resolved;
-  });
-
-  // Recreated per `resolved` transition - a decode
-  // error is reported by a specific `<img>`, but this callback has no
-  // parameter carrying which `url` failed, so it must instead close over
-  // whatever `resolved` WAS when the render that handed this exact closure
-  // to that `<img>` ran. If `resolvedRef.current` no longer points at that
-  // SAME object by the time the (possibly late/async) decode-error event
-  // fires, a NEWER resolution of the SAME request has since landed -
-  // discarding `cacheKeyRef`'s CURRENT entry or overwriting `resolved` with
-  // `fallback` would clobber that newer, perfectly valid ready state
-  // instead of the stale one that actually failed to decode.
-  //
-  // Object identity alone isn't enough: switching from
-  // request A to request B does NOT reset `resolved` - it stays A's stale
-  // object (render-time key comparison only hides it behind
-  // `LOADING_STATE`) until B's own callbacks eventually call `setResolved`.
-  // A's captured `resolved` therefore still equals `resolvedRef.current` in
-  // that window, even though `requestKeyRef.current` has ALREADY moved to
-  // B (set synchronously at the start of B's fetch effect). Requiring
-  // `resolved.key === requestKeyRef.current` too closes that gap: a late A
-  // decode error now correctly bails out while B is still loading, instead
-  // of writing `fallback` under B's key or discarding B's cache entry.
   const reportDecodeFailure = useCallback((): void => {
     if (
       resolved === null ||
       resolvedRef.current !== resolved ||
-      resolved.key !== requestKeyRef.current
+      resolved.attempt.key !== currentAttemptRef.current?.key
     ) {
       return;
     }
+    // A detached image can still fail to decode its cached URL.
     const cacheKey = cacheKeyRef.current;
     if (cacheKey !== null) {
       imageBlobCache.discard(FILE_ASSET_SCOPE_KEY, cacheKey);
     }
     if (!isMountedRef.current) return;
-    setResolved({
-      key: resolved.key,
+    publishResolution({
+      attempt: resolved.attempt,
       state: {
         status: "fallback",
         url: null,
@@ -736,33 +704,40 @@ export function useHostFileAsset(args: {
         servedFromCache: false,
       },
     });
-  }, [resolved, renderKind]);
+  }, [publishResolution, resolved, renderKind]);
 
-  const hostUpdateRetries = useRetryOnHostUpdate(
-    hostId,
-    () => resolved?.key === requestKey && resolved.state.status === "fallback",
-  );
+  const hostUpdateRetries = useRetryOnHostUpdate(hostId, () => {
+    const current = resolvedRef.current;
+    return (
+      current !== null &&
+      current.attempt === currentAttemptRef.current &&
+      current.attempt.key === requestKey &&
+      current.state.status === "fallback"
+    );
+  });
 
   useEffect(() => {
     const normalizedRequest = latestRequestRef.current;
     if (normalizedRequest === null || streamBinding === null) {
+      currentAttemptRef.current = null;
       isMountedRef.current = false;
       cacheKeyRef.current = null;
-      requestKeyRef.current = null;
       return;
     }
-    const requestKey = JSON.stringify([
-      assetHostScope,
-      requestKeyFor(normalizedRequest),
-      refreshKey,
-    ]);
+    const attempt: FileAssetAttempt = {
+      key: JSON.stringify([
+        assetHostScope,
+        requestKeyFor(normalizedRequest),
+        refreshKey,
+      ]),
+    };
+    currentAttemptRef.current = attempt;
     // Derived inside the effect from ITS request (not the component-scope
     // `renderKind`) so the closure can never pair a stale kind with a new
     // request's callbacks.
     const streamRenderKind = renderKindFor(normalizedRequest);
     isMountedRef.current = true;
     cacheKeyRef.current = null;
-    requestKeyRef.current = requestKey;
     const retention: ImageBlobRetention = isWorktreeBackedRequest(
       normalizedRequest,
     )
@@ -789,8 +764,8 @@ export function useHostFileAsset(args: {
           width: header.width,
           height: header.height,
         };
-        setResolved({
-          key: requestKey,
+        publishResolution({
+          attempt,
           state: {
             status: "header",
             url: null,
@@ -873,8 +848,8 @@ export function useHostFileAsset(args: {
         lease.promise.then(
           (resolution) => {
             if (!active) return;
-            setResolved({
-              key: requestKey,
+            publishResolution({
+              attempt,
               state: {
                 status: "ready",
                 url: resolution.url,
@@ -891,8 +866,8 @@ export function useHostFileAsset(args: {
           },
           (error: unknown) => {
             if (!active) return;
-            setResolved({
-              key: requestKey,
+            publishResolution({
+              attempt,
               state: {
                 status: "fallback",
                 url: null,
@@ -926,8 +901,8 @@ export function useHostFileAsset(args: {
           return;
         }
         if (!active) return;
-        setResolved({
-          key: requestKey,
+        publishResolution({
+          attempt,
           state: {
             status: "fallback",
             url: null,
@@ -989,11 +964,12 @@ export function useHostFileAsset(args: {
     assetHostScope,
     focusRefreshGeneration,
     hostUpdateRetries,
+    publishResolution,
     refreshKey,
   ]);
 
   const state =
-    resolved !== null && resolved.key === requestKey
+    resolved !== null && resolved.attempt.key === requestKey
       ? resolved.state
       : LOADING_STATE;
   return { ...state, reportDecodeFailure };
