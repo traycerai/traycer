@@ -154,9 +154,21 @@ interface App {
  */
 /**
  * How the host answers `epic.createChat`: at once, never, when the test
- * says, or refusing a thread the task's chat store cannot hold yet.
+ * says, or refusing it (`CreateChatRefusal`).
  */
-type CreateChatAnswer = "answer" | "never" | "held" | "store-not-ready";
+type CreateChatAnswer = "answer" | "never" | "held" | CreateChatRefusal;
+
+/**
+ * A create the host refuses and writes nothing for: a thread the task's chat
+ * store cannot hold yet, or any thread while the task's chats are still being
+ * updated.
+ */
+type CreateChatRefusal = "store-not-ready" | "task-updating";
+
+const REFUSAL_CODES = {
+  "store-not-ready": "CHAT_STORE_FEATURE_UNAVAILABLE",
+  "task-updating": "TASK_UPDATING",
+} as const;
 
 async function bootApp(createChat: CreateChatAnswer): Promise<App> {
   vi.resetModules();
@@ -225,12 +237,14 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
       "epic.createChat": (request: CreateChatRequestV16) => {
         createChatRequests.push(request);
         if (createChat === "never") return new Promise(() => undefined);
-        if (createChat === "store-not-ready") {
+        if (
+          createChat === "store-not-ready" ||
+          createChat === "task-updating"
+        ) {
           throw new HostRpcErrorClass({
-            code: "CHAT_STORE_FEATURE_UNAVAILABLE",
-            message:
-              "The host can't save this until it finishes updating this task's chats. Nothing was changed; try again shortly.",
-            requestId: "store-not-ready",
+            code: REFUSAL_CODES[createChat],
+            message: "The host refused this create. Nothing was changed.",
+            requestId: createChat,
             method: "epic.createChat",
             fatalDetails: null,
           });
@@ -618,31 +632,43 @@ describe("a thread's name", () => {
   });
 });
 
-describe("a thread the task's chat store cannot hold yet", () => {
-  it("says so in one sentence with nothing to report, and leaves no tab, no thread row and no held click", async () => {
-    const app = await boot("store-not-ready");
-    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
-    const { useDesktopDialogStore } =
-      await import("@/stores/dialogs/desktop-dialog-store");
-    useDesktopDialogStore.setState({ reportIssueAvailable: true });
-    const { toast } = await import("sonner");
-    vi.mocked(toast.error).mockClear();
+describe("a thread the host refuses to make", () => {
+  it.each([
+    [
+      "its chat store cannot hold threads yet",
+      "store-not-ready",
+      "This task can't hold threads yet.",
+    ],
+    [
+      "its chats are still being updated",
+      "task-updating",
+      "This task's chats are still being updated. Try again in a few minutes.",
+    ],
+  ] as const)(
+    "when %s, says so in one sentence with nothing to report, and leaves no tab, no thread row and no held click",
+    async (_why, refusal, message) => {
+      const app = await boot(refusal);
+      app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+      const { useDesktopDialogStore } =
+        await import("@/stores/dialogs/desktop-dialog-store");
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      const { toast } = await import("sonner");
+      vi.mocked(toast.error).mockClear();
 
-    app.startFreshThread();
-    await settle();
+      app.startFreshThread();
+      await settle();
 
-    expect(app.createChatRequests).toHaveLength(1);
-    expect(vi.mocked(toast.error).mock.calls).toEqual([
-      ["This task can't hold threads yet."],
-    ]);
-    expect(app.chatTabIds()).toEqual([]);
-    expect(app.taskChatIds()).toEqual([BOT_ID]);
+      expect(app.createChatRequests).toHaveLength(1);
+      expect(vi.mocked(toast.error).mock.calls).toEqual([[message]]);
+      expect(app.chatTabIds()).toEqual([]);
+      expect(app.taskChatIds()).toEqual([BOT_ID]);
 
-    app.startFreshThread();
-    await settle();
+      app.startFreshThread();
+      await settle();
 
-    expect(app.createChatRequests).toHaveLength(2);
-  });
+      expect(app.createChatRequests).toHaveLength(2);
+    },
+  );
 });
 
 describe("Add a bot", () => {

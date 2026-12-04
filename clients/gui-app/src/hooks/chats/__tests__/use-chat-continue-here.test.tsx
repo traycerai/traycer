@@ -542,7 +542,11 @@ describe("useChatContinueHere list refresh", () => {
 
 describe("useChatContinueHere errors", () => {
   function rpcError(
-    code: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | "CHAT_STORE_FEATURE_UNAVAILABLE",
+    code:
+      | "E_HOST_UNSUPPORTED"
+      | "RPC_ERROR"
+      | "CHAT_STORE_FEATURE_UNAVAILABLE"
+      | "TASK_UPDATING",
   ): HostRpcError {
     return new HostRpcError({
       code,
@@ -566,6 +570,17 @@ describe("useChatContinueHere errors", () => {
 
     expect(harness.toast).toHaveBeenCalledWith(
       "This agent can't continue here yet.",
+    );
+    expect(harness.toastFromHostError).not.toHaveBeenCalled();
+    expect(harness.fallback).not.toHaveBeenCalled();
+    expect(harness.openTile).not.toHaveBeenCalled();
+  });
+
+  it("says the task's chats are still being updated, and opens nothing, when the target refuses with TASK_UPDATING", async () => {
+    await press(clientFailing(rpcError("TASK_UPDATING")));
+
+    expect(harness.toast).toHaveBeenCalledWith(
+      "This task's chats are still being updated. Try again in a few minutes.",
     );
     expect(harness.toastFromHostError).not.toHaveBeenCalled();
     expect(harness.fallback).not.toHaveBeenCalled();

@@ -54,6 +54,7 @@ import {
   taskChatTileRef,
 } from "./open-task-pane";
 import { readChatUse, whenChatUseKnown } from "./unused-chat";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 
 /** The bot message a thread is branched from. */
 export interface BotThreadAnchor {
@@ -447,6 +448,12 @@ function sendTaskChatCreate(input: {
       // has no column for, and writes nothing. Expected, so nothing to report.
       if (hostError.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
         toast.error(THREADS_NOT_YET_HELD_MESSAGE);
+        return;
+      }
+      // The task's chat file is still in its old format: the host makes no
+      // thread or nested chat in it until it is updated, and writes nothing.
+      if (hostError.code === "TASK_UPDATING") {
+        toast.error(TASK_UPDATING_MESSAGE);
         return;
       }
       toastFromHostErrorWithDetail(hostError, input.failure);
