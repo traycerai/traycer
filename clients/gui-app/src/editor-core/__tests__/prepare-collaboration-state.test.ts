@@ -401,4 +401,41 @@ describe("prepared collaboration state", () => {
     first.doc.destroy();
     next.doc.destroy();
   });
+
+  it("does not attach a missing draft quote and can find it when it returns", () => {
+    const first = body("before quoted words after");
+    const next = body("before changed words after");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const previous = editor.state.doc;
+    const from = previous.textContent.indexOf("quoted words") + 1;
+    const draft = {
+      from,
+      to: from + "quoted words".length,
+      quotedText: "quoted words",
+    };
+    const prepared = prepareCollaborationState(editor, next, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    expect(carryDraftQuote(previous, prepared.state.doc, draft)).toBeNull();
+    editor.view.updateState(prepared.state);
+    expect(findUniqueDraftQuote(editor.state.doc, draft.quotedText)).toBeNull();
+    editor.commands.setContent("<p>before quoted words after</p>");
+    expect(findUniqueDraftQuote(editor.state.doc, draft.quotedText)).toEqual({
+      from,
+      to: draft.to,
+    });
+    editor.destroy();
+    first.awareness.destroy();
+    next.awareness.destroy();
+    first.doc.destroy();
+    next.doc.destroy();
+  });
 });
