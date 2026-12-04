@@ -12,7 +12,7 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type {
   MigrationId,
@@ -813,6 +813,34 @@ describe.skipIf(process.platform === "win32")(
 
         expect(await pathExists(temp)).toBe(false);
         expect(await pathExists(harness.destinationRoot)).toBe(false);
+      });
+
+      it("proves a temp against the destination final file when the rolled-back source parent is a link", async () => {
+        const { harness, journal } = await rolledBackFromCopying();
+        const [nonce] = await ownedTempNonces(
+          migrationEvidenceDir(harness.destinationRoot, journal.id),
+        );
+        const [target] = await copiedPaths(harness);
+        if (nonce === undefined || target === undefined)
+          throw new Error("expected a recorded nonce and a copied file");
+        const final = underRoot(harness.destinationRoot, target);
+        const temp = copyTempPath(final, journal.id, nonce);
+        await writeFile(temp, (await readFile(final)).subarray(0, 3));
+        const sourceParent = dirname(underRoot(harness.sourceRoot, target));
+        await rename(
+          sourceParent,
+          join(harness.externalDir, "original-parent"),
+        );
+        await symlink(harness.externalDir, sourceParent, "dir");
+
+        assertDone(
+          await discardRolledBackDestination(harness.makeDeps({}), {
+            migrationId: journal.id,
+          }),
+        );
+
+        expect(await pathExists(harness.destinationRoot)).toBe(false);
+        expect(await readlink(sourceParent)).toBe(harness.externalDir);
       });
 
       it("a recorded-nonce temp with bytes that are not a prefix is retained, and so are two temps sharing one nonce", async () => {

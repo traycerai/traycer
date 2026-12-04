@@ -730,7 +730,12 @@ async function discardContents(
         [journal.source.path, "source"],
         [root, "destination"],
       ] as const) {
-        await assertPlainParents(referenceRoot, temp.file, side);
+        try {
+          await assertPlainParents(referenceRoot, temp.file, side);
+        } catch (error) {
+          if (side === "source" && error instanceof EngineStop) continue;
+          throw error;
+        }
         proven = await isOwnedCopyTemp({
           tempPath: file.absolute,
           sourceFile: underRoot(referenceRoot, temp.file),

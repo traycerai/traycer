@@ -363,6 +363,8 @@ async function copyOneLink(input: {
     await assertCopyLink(destination, entry, target, existing);
     return;
   }
+  await input.checkpoint("before-copy-link");
+  await assertPlainParents(input.destinationRoot, entry.path, "destination");
   try {
     // Creating a link at the final name refuses an existing entry.
     await symlink(

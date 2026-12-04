@@ -7,6 +7,7 @@ import {
   readlink,
   realpath,
   rm,
+  rmdir,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -520,6 +521,42 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("refusals", () => {
+      it("refuses a destination parent replaced by a link after the source link check", async () => {
+        const state = await setup();
+        const parent = "copy-links";
+        const link = `${parent}/link`;
+        await mkdir(underRoot(state.sourceRoot, parent));
+        await symlink(`../${HOST_ID_FILE}`, underRoot(state.sourceRoot, link));
+        const outside = await scratch.create();
+        const destParent = underRoot(state.destinationRoot, parent);
+        const options = plain();
+        const inventory = await freezeContentInventory({
+          sourceRoot: state.sourceRoot,
+          migrationId: MIGRATION_ID,
+          providerRoots: [],
+          signal: options.signal,
+        });
+
+        const stop = await captureStop(
+          copy(
+            { ...state, inventory },
+            {
+              ...options,
+              checkpoint: async (point) => {
+                if (point !== "before-copy-link") return;
+                await rmdir(destParent);
+                await symlink(outside, destParent, "dir");
+              },
+            },
+          ),
+        );
+
+        expect(stop.blockers).toMatchObject([
+          { code: "destination-modified", object: parent },
+        ]);
+        expect(await readdir(outside)).toEqual([]);
+      });
+
       it("never merges into a populated destination (conflict, destination-populated), writing nothing", async () => {
         const state = await setup();
         await writeFile(join(state.destinationRoot, "stray.txt"), "not ours");
