@@ -329,6 +329,15 @@ export function useChatSessionHandle(
   hostId: string,
   acquisition: boolean | ChatTileSessionAcquisition,
 ): ChatSessionStoreHandle | null {
+  return useChatTileSessionBinding(chatId, hostId, acquisition)?.handle ?? null;
+}
+
+/** The binding selected by this mount, even if another mount probes the same tile. */
+export function useChatTileSessionBinding(
+  chatId: string,
+  hostId: string,
+  acquisition: boolean | ChatTileSessionAcquisition,
+): AcquiredChatSessionBinding | null {
   const epicId = useOpenEpicId();
   const tile = typeof acquisition === "boolean" ? null : acquisition;
   const binding = useChatSessionHandleInContainer({
@@ -353,14 +362,13 @@ export function useChatSessionHandle(
       recordTileSessionAddress(epicId, instanceId, selected);
     }
   }, [epicId, instanceId, selected]);
-  return binding?.handle ?? null;
+  return binding;
 }
 
 /**
- * The session each chat tile's binding selected, by tile instance, kept only
- * while it is a tile's own (instance-keyed) session: a tile on the chat's
- * shared session has no entry. Kept past the tile's unmount, so a tab that
- * replaced the tile still reads the session the tile last held, and dropped
+ * The last session each chat tile selected, whether shared or instance-keyed.
+ * Kept past the tile's unmount, so a tab that replaced the tile can read the
+ * session the tile last held. Dropped
  * when the instance leaves every canvas (closed, or retired by a refusal) or
  * its task parks: at most one entry per chat tile on a canvas. A restore that
  * reuses an instance id therefore starts with no entry.
@@ -446,6 +454,34 @@ export function useTileSessionAddress(
     subscribeTileSessionAddresses,
     () => tileSessionAddresses.get(instanceId)?.address ?? null,
   );
+}
+
+/**
+ * Whether `handle` is still the session registered at `address` for `epicId`
+ * on `hostId`, built under exactly `expectationToken` (null: none). Proof made
+ * on a session holds only while both do: a rebuilt, evicted or re-scoped
+ * session is another session.
+ */
+export function chatTileSessionStillServes(input: {
+  readonly epicId: string;
+  readonly address: ChatSessionAddress;
+  readonly hostId: string;
+  readonly handle: ChatSessionStoreHandle;
+  readonly expectationToken: string | null;
+}): boolean {
+  const { epicId, address, hostId, handle, expectationToken } = input;
+  return (
+    registry.peek(epicId, address, hostId) === handle &&
+    scopeStatesExpectation(
+      registry.peekScopeKey(epicId, address, hostId),
+      expectationToken,
+    )
+  );
+}
+
+/** Called when a chat session is created, rebuilt or disposed. */
+export function subscribeChatSessionRegistry(listener: () => void): () => void {
+  return registry.subscribe(listener);
 }
 
 function tileServingHostOverride(

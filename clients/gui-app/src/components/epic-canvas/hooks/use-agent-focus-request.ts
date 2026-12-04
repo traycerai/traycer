@@ -1,3 +1,11 @@
+import { useChatTileSurfaceRevision } from "@/lib/chats/chat-tile-surface-owner";
+import {
+  hasUnprovenChatOccupant,
+  openAgreesWithHeldExpectation,
+  readChatOpenExpectation,
+  useHeldChatOpenExpectation,
+  type ChatOpenExpectationEntry,
+} from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
   type ChatServingForOpen,
@@ -48,11 +56,7 @@ import {
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ResolveAgentReferenceResponse } from "@traycer/protocol/host/agent/reference";
-import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
-import {
-  openTileHit,
-  taskHeldByOtherOwner,
-} from "@/lib/canvas/tile-open/resolve-tile-open";
+import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -98,9 +102,11 @@ export type AgentFocusRequest =
       readonly ownerUserId: string;
       /** The public id the answer stated. */
       readonly publicId: string | null;
+      readonly existingInstanceId?: string;
+      readonly heldToken?: string;
     }
   /** Answered, and it opens nothing here; the person has been told why. */
-  | { readonly kind: "refused" };
+  | { readonly kind: "refused"; readonly holdsLanding?: true };
 
 interface AgentFocusRequestKey {
   readonly epicId: string;
@@ -124,6 +130,10 @@ const LINE_NOT_STATED: Verdict = {
 };
 const NOT_ASKING: PendingFocusRequest = { kind: "pending", asking: false };
 const REFUSED: AgentFocusRequest = { kind: "refused" };
+const REFUSED_WITH_LANDING_HELD: AgentFocusRequest = {
+  kind: "refused",
+  holdsLanding: true,
+};
 
 /** An answer that opens, as the route acts on it. */
 export type AgentFocusOpen = Extract<AgentFocusRequest, { kind: "open" }>;
@@ -135,6 +145,7 @@ export type AgentFocusOpen = Extract<AgentFocusRequest, { kind: "open" }>;
  * and touches no query.
  */
 const published = new Map<string, AgentFocusRequest>();
+const appliedRequests = new Set<string>();
 const listeners = new Set<() => void>();
 
 function keyOf(key: AgentFocusRequestKey): string {
@@ -155,6 +166,28 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/**
+ * A completed route request keeps its answer when the tile it just opened
+ * has not mounted yet. Returning to the request releases it to decide again.
+ */
+export function setAgentFocusRequestApplied(
+  request: AgentFocusRequestKey | null,
+  applied: boolean,
+): void {
+  if (request === null) return;
+  const key = keyOf(request);
+  if (appliedRequests.has(key) === applied) return;
+  if (applied) appliedRequests.add(key);
+  else appliedRequests.delete(key);
+  for (const listener of listeners) listener();
+}
+
+export function agentFocusRefusalNoticeId(
+  request: AgentFocusRequestKey | null,
+): string | undefined {
+  return request === null ? undefined : `agent-focus-refused:${keyOf(request)}`;
 }
 
 /**
@@ -209,6 +242,8 @@ export interface RouteFocusRequest {
    * since nothing is known to be coming.
    */
   readonly asking: boolean;
+  /** An unproved occupant blocks this request until the canvas or its proof changes. */
+  readonly holdsLanding: boolean;
 }
 
 /**
@@ -249,8 +284,11 @@ function describeRouteFocusRequest(
   const agentAnswer = agentFocus.kind === "open" ? agentFocus : null;
   const agentTarget = agentAnswer?.target ?? null;
   const requestedArtifactId = input.focusArtifactId ?? agentTarget?.id;
+  const holdsLanding =
+    agentFocus.kind === "refused" && agentFocus.holdsLanding === true;
   const agentRequestLive =
-    agentFocus.kind !== "none" && agentFocus.kind !== "refused";
+    agentFocus.kind !== "none" &&
+    (agentFocus.kind !== "refused" || holdsLanding);
   return {
     agentTarget,
     agentAnswer,
@@ -264,12 +302,17 @@ function describeRouteFocusRequest(
       (agentTarget === null ||
         input.activeArtifactRef?.hostId === agentTarget.hostId),
     asking: agentFocus.kind === "pending" && agentFocus.asking,
+    holdsLanding,
   };
 }
 
 type Verdict =
   | Exclude<AgentFocusRequest, { kind: "refused" } | { kind: "none" }>
-  | { readonly kind: "refused"; readonly notice: string }
+  | {
+      readonly kind: "refused";
+      readonly notice: string;
+      readonly holdsLanding?: true;
+    }
   | { readonly kind: "fault"; readonly error: HostRpcError };
 
 function isRefusal(
@@ -278,7 +321,7 @@ function isRefusal(
   return verdict.kind === "refused" || verdict.kind === "fault";
 }
 
-type AnsweredPlacement = "places" | "reuses" | "held-by-other-owner";
+type AnsweredPlacement = "places" | "held-by-other-owner" | `reuses:${string}`;
 
 /**
  * How the route's open of the answered chat would land in this request's tab:
@@ -304,12 +347,19 @@ function answeredPlacementIn(
     modifiers: null,
     addressOwnerUserId: ownerUserId,
   };
-  if (taskHeldByOtherOwner(state, tab.epicId, probe)) {
+  if (
+    hasUnprovenChatOccupant(
+      state,
+      { epicId: tab.epicId, chatId, hostId },
+      ownerUserId,
+    )
+  ) {
     return "held-by-other-owner";
   }
   const canvas = state.canvasByTabId[tab.tabId];
   if (canvas === undefined) return "places";
-  return openTileHit(probe, canvas) === null ? "places" : "reuses";
+  const hit = openTileHit(probe, canvas);
+  return hit === null ? "places" : `reuses:${hit.instanceId}`;
 }
 
 /** Every fact outside the answer a focus request's verdict is decided on. */
@@ -317,6 +367,7 @@ interface FocusVerdictFacts {
   readonly support: boolean | null;
   readonly listed: ListedAgentMatch;
   readonly answeredPlacement: AnsweredPlacement;
+  readonly heldExpectation: ChatOpenExpectationEntry | null;
   readonly servingSettled: boolean;
   readonly servingUnserved: boolean;
   readonly servingVersion: SchemaVersion | null;
@@ -371,8 +422,11 @@ function decideFocusVerdict(input: {
     askedText: publicId,
     epicId,
     listed: facts.listed,
-    answeredTileReused: facts.answeredPlacement === "reuses",
+    existingInstanceId: facts.answeredPlacement.startsWith("reuses:")
+      ? facts.answeredPlacement.slice("reuses:".length)
+      : null,
     answeredHeldByOtherOwner: facts.answeredPlacement === "held-by-other-owner",
+    heldExpectation: facts.heldExpectation,
     servingSettled: facts.servingSettled,
     servingUnserved: facts.servingUnserved,
     servingVersion: facts.servingVersion,
@@ -476,24 +530,27 @@ function useServingLineAttemptSettled(input: {
   );
 }
 
+interface FocusOpenInput {
+  readonly agent: ReferencedAgent;
+  readonly askedText: string;
+  readonly epicId: string;
+  readonly listed: ListedAgentMatch;
+  readonly existingInstanceId: string | null;
+  readonly answeredHeldByOtherOwner: boolean;
+  readonly heldExpectation: ChatOpenExpectationEntry | null;
+  readonly servingSettled: boolean;
+  readonly servingUnserved: boolean;
+  readonly servingVersion: SchemaVersion | null;
+}
+
 /**
  * The open a focus request's answer earns, once the answer names an agent of
  * this task by the requested public id. Only an open that files an
  * expectation depends on the serving peer's line, so only it waits for that
  * peer to be known.
  */
-function decideFocusOpen(input: {
-  readonly agent: ReferencedAgent;
-  readonly askedText: string;
-  readonly epicId: string;
-  readonly listed: ListedAgentMatch;
-  readonly answeredTileReused: boolean;
-  readonly answeredHeldByOtherOwner: boolean;
-  readonly servingSettled: boolean;
-  readonly servingUnserved: boolean;
-  readonly servingVersion: SchemaVersion | null;
-}): Verdict {
-  const { agent } = input;
+function decideFocusOpen(input: FocusOpenInput): Verdict {
+  const { agent, heldExpectation } = input;
   const target = {
     id: agent.identity.chatId,
     name: titleOrUntitled(agent.title),
@@ -509,14 +566,12 @@ function decideFocusOpen(input: {
       openTask: {
         epicId: input.epicId,
         matchFor: () => input.listed,
-        opensOntoOpenTile: () => input.answeredTileReused,
+        opensOntoOpenTile: () => input.existingInstanceId !== null,
         heldByOtherOwner: () => input.answeredHeldByOtherOwner,
-        heldExpectation: (held) =>
-          readChatOpenExpectation({
-            epicId: input.epicId,
-            chatId: held.identity.chatId,
-            hostId: held.ownerHostId,
-          })?.expected ?? null,
+        heldExpectation: () =>
+          heldExpectation === null
+            ? null
+            : { ...heldExpectation.expected, token: heldExpectation.token },
       },
       servingChatSubscribeVersion,
     });
@@ -538,13 +593,32 @@ function decideFocusOpen(input: {
         askedText: input.askedText,
         ownerUserId: agent.identity.ownerUserId,
         publicId: agent.publicId,
+        ...(decided.focusOnly && input.existingInstanceId !== null
+          ? { existingInstanceId: input.existingInstanceId }
+          : {}),
+        ...(decided.heldToken === undefined
+          ? {}
+          : { heldToken: decided.heldToken }),
       };
     case "not-identified":
     case "open-elsewhere":
-      return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
+      return focusOpenRefusal(input, AGENT_NOT_IDENTIFIED_NOTICE);
     case "not-checked":
-      return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
+      return focusOpenRefusal(input, AGENT_NOT_CHECKED_NOTICE);
   }
+}
+
+function focusOpenRefusal(input: FocusOpenInput, notice: string): Verdict {
+  const { agent, answeredHeldByOtherOwner, heldExpectation } = input;
+  const blocked =
+    answeredHeldByOtherOwner ||
+    !openAgreesWithHeldExpectation(heldExpectation?.expected ?? null, {
+      ownerUserId: agent.identity.ownerUserId,
+      publicId: agent.publicId,
+    });
+  return blocked
+    ? { kind: "refused", notice, holdsLanding: true }
+    : { kind: "refused", notice };
 }
 
 /**
@@ -621,6 +695,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       ),
     [epicId, tabId, answeredChatId, answeredHostId, answeredOwnerUserId],
   );
+  useChatTileSurfaceRevision();
   const answeredPlacement = useEpicCanvasStore(placementIn);
   const answeredServingKey = useMemo(
     (): ChatServingKey | null =>
@@ -629,6 +704,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         : { hostId: answeredHostId, epicId, chatId: answeredChatId },
     [answeredHostId, epicId, answeredChatId],
   );
+  const heldExpectation = useHeldChatOpenExpectation(answeredServingKey);
   // The line of the peer the tile will dial: the chat's host while it is
   // live, the pool at rest. Decided only once that peer is (the tile waits
   // for the same answer before it subscribes).
@@ -657,6 +733,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
           support,
           listed,
           answeredPlacement,
+          heldExpectation,
           servingSettled,
           servingUnserved,
           servingVersion,
@@ -671,6 +748,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       support,
       listed,
       answeredPlacement,
+      heldExpectation,
       servingSettled,
       servingUnserved,
       servingVersion,
@@ -710,6 +788,10 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
         support,
         listed: listedIn(handle.store.getState()),
         answeredPlacement: placementIn(useEpicCanvasStore.getState()),
+        heldExpectation:
+          answeredServingKey === null
+            ? null
+            : readChatOpenExpectation(answeredServingKey),
         servingSettled: peer !== null,
         servingUnserved: serving?.kind === "unserved",
         servingVersion:
@@ -724,24 +806,37 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   });
 
   const key = keyOf({ epicId, tabId, publicId, focusedAt });
+  const applied = useSyncExternalStore(subscribe, () =>
+    appliedRequests.has(key),
+  );
 
   // Publishing carries the expectation and files none: the route installs it
   // in the step that places the tile. A refusal is said and published only
   // while it still stands on the facts as they are now; a fact that moved
   // since render notifies its store, and the next render decides.
   useEffect(() => {
+    if (applied || appliedRequests.has(key)) return;
     const standing =
       isRefusal(verdict) || verdict.kind === "open" ? revalidate() : verdict;
     if (isRefusal(verdict) && !isRefusal(standing)) return;
     if (standing.kind === "fault") {
       toastFromHostError(standing.error, AGENT_NOT_CHECKED_NOTICE);
+      publish(key, REFUSED);
     } else if (standing.kind === "refused") {
       toast.error(standing.notice, { id: `agent-focus-refused:${key}` });
+      publish(key, standing.holdsLanding ? REFUSED_WITH_LANDING_HELD : REFUSED);
+    } else {
+      publish(key, standing);
     }
-    publish(key, isRefusal(standing) ? REFUSED : standing);
-  }, [verdict, key]);
+  }, [verdict, key, applied]);
 
-  useEffect(() => () => publish(key, null), [key]);
+  useEffect(
+    () => () => {
+      appliedRequests.delete(key);
+      publish(key, null);
+    },
+    [key],
+  );
 
   return null;
 }

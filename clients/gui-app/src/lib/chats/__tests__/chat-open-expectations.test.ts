@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -21,11 +21,22 @@ const ADDRESS: ChatOpenAddress = {
   chatId: "chat-1",
   hostId: "host-1",
 };
+/** Every mounted tile here shows the answered owner of its chat's open (a later filing's tile shows the later owner). */
+const laterOwnerInstances = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/chats/chat-tile-surface-owner", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/chats/chat-tile-surface-owner")
+  >()),
+  readChatTileSurfaceOwner: (tile: { readonly instanceId: string }) =>
+    laterOwnerInstances.has(tile.instanceId) ? "owner-2" : "owner-1",
+}));
+
 const EXPECTED = { ownerUserId: "owner-1", publicId: "agt-public-1" };
 const TAB = "tab-1";
 const OTHER_TAB = "tab-2";
 
 beforeEach(() => {
+  laterOwnerInstances.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTabWithId(TAB, ADDRESS.epicId, "Task");
 });
@@ -63,6 +74,7 @@ function closeTile(tabId: string, instanceId: string): void {
  * own. Returns the later token.
  */
 function installLaterExpectation(): string {
+  laterOwnerInstances.add("inst-2");
   closeTile(TAB, "inst-1");
   useEpicCanvasStore
     .getState()
@@ -147,7 +159,7 @@ describe("installing an open expectation for an open about to be placed", () => 
 
     expect(
       installChatOpenExpectation(ADDRESS, { ...EXPECTED }, "another spelling"),
-    ).toEqual({ kind: "unchanged" });
+    ).toEqual({ kind: "joined", address: ADDRESS, token: tokenOf(ADDRESS) });
 
     expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
     expect(held?.checked).toBe(true);
@@ -165,7 +177,7 @@ describe("installing an open expectation for an open about to be placed", () => 
         { ...filed, publicId: "AGT-abc" },
         "AGT-abc",
       ),
-    ).toEqual({ kind: "unchanged" });
+    ).toEqual({ kind: "joined", address: ADDRESS, token: tokenOf(ADDRESS) });
 
     expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
     expect(held).toMatchObject({

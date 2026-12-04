@@ -9,6 +9,7 @@
 import type { AnalyticsSource } from "@/lib/analytics";
 import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
+import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 /**
@@ -105,6 +106,7 @@ export interface TileOpenIntent {
    * beside: such an open places nothing. The created ref stays untagged.
    */
   readonly addressOwnerUserId?: string;
+  readonly addressAuthority?: ChatPlacementAuthority;
 }
 
 /**

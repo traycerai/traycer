@@ -52,6 +52,20 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 
+/**
+ * The evidence seam: B's mounted surface shows the answered owner, as the body
+ * of a tile the open placed does, so the install scan establishes it as a
+ * member. Every other instance has published nothing.
+ */
+const mountedSurfaceOwners = vi.hoisted(() => new Map<string, string>());
+vi.mock("@/lib/chats/chat-tile-surface-owner", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/chats/chat-tile-surface-owner")
+  >()),
+  readChatTileSurfaceOwner: (tile: { readonly instanceId: string }) =>
+    mountedSurfaceOwners.get(tile.instanceId) ?? null,
+}));
+
 const ADDRESS: ChatOpenAddress = {
   epicId: "task-1",
   chatId: "chat-1",
@@ -109,6 +123,8 @@ function closedCount(): number {
 }
 
 beforeEach(() => {
+  mountedSurfaceOwners.clear();
+  mountedSurfaceOwners.set(B, EXPECTED.ownerUserId);
   window.localStorage.clear();
   useEpicCanvasStore.persist.setOptions({ name: epicCanvasKey(null) });
   toastError = vi.spyOn(toast, "error").mockImplementation(() => "toast");
@@ -894,6 +910,7 @@ describe("filing an open beside a tile tagged with another owner", () => {
 
 describe("the instances an unchecked entry was held for, when A arrives", () => {
   it("includes one closed earlier: it is unrestorable and its closed payload is gone", () => {
+    mountedSurfaceOwners.set("inst-held-2", EXPECTED.ownerUserId);
     openB();
     useEpicCanvasStore
       .getState()
@@ -991,6 +1008,7 @@ describe("one write bringing tiles tagged with another owner to two addresses", 
   it("forfeits both entries, retires both chats' tiles, and counts each closed tile once", () => {
     useBridge();
     const second = "inst-held-2";
+    mountedSurfaceOwners.set(second, EXPECTED.ownerUserId);
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, chatTile(B, null));
     store.openTileInTab(TAB, chatTileOf(second, null, SECOND_ADDRESS.chatId));
@@ -1024,6 +1042,7 @@ describe("one write bringing tiles tagged with another owner to two addresses", 
 
 describe("a late arrival at the address of a forfeited entry", () => {
   it("touches nothing: not the entry, the canvas or a notice, and not a later filing's entry", () => {
+    mountedSurfaceOwners.set("inst-later", EXPECTED.ownerUserId);
     openB();
     const token = fileB(false);
     useEpicCanvasStore
@@ -1079,7 +1098,7 @@ describe("the token a filing holds while its open places the tile", () => {
     expect(openChatInstances()).toEqual([A, "inst-later"].sort());
   });
 
-  it("survives a forfeit inside the placing call: the tile its open then places is retired in that write, with no second notice, and a tile opened after the call returns is not", () => {
+  it("survives a forfeit inside the placing call without a receipt: the tile placed after it is an ordinary arrival, kept, with no second notice", () => {
     const install = installChatOpenExpectation(
       ADDRESS,
       EXPECTED,
@@ -1100,15 +1119,9 @@ describe("the token a filing holds while its open places the tile", () => {
     });
 
     expect(placed).toBe(PLACED);
-    expect(observer.seen[0]?.chatInstances).toEqual([A]);
-    expect(openChatInstances()).toEqual([A]);
+    expect(observer.seen[0]?.chatInstances).toEqual([A, B].sort());
+    expect(openChatInstances()).toEqual([A, B].sort());
     expect(toastError).toHaveBeenCalledTimes(1);
-
-    useEpicCanvasStore
-      .getState()
-      .openTileInTab(TAB, chatTile("inst-later", null));
-
-    expect(openChatInstances()).toEqual([A, "inst-later"].sort());
   });
 });
 

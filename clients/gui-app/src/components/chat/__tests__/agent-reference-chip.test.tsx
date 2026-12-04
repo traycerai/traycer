@@ -6,6 +6,11 @@
  * supplied. What a chip draws follows the G/L boundary of the resolver; what a
  * click does follows the re-check with the host.
  */
+import {
+  mountCopySurface,
+  mountLiveSurface,
+  type MountedLiveSurface,
+} from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import {
   StrictMode,
@@ -185,8 +190,16 @@ const mocks = vi.hoisted(() => {
  * `nowhere`: an open that places nothing.
  */
 const navigation = vi.hoisted(
-  (): { mode: "real" | "double" | "aside" | "nowhere" } => ({
+  (): {
+    mode: "real" | "double" | "aside" | "nowhere";
+    /** Runs inside the real executor's navigation, immediately before it prepares the open. */
+    beforeOpen: (() => void) | null;
+    /** Runs inside the real executor's navigation, right after the open placed. */
+    afterOpen: ((placement: TilePlacement) => void) | null;
+  } => ({
     mode: "double",
+    beforeOpen: null,
+    afterOpen: null,
   }),
 );
 
@@ -349,7 +362,10 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", async (importOriginal) => {
         openTileReportingPlacement: (intent, provenance) => {
           mocks.openTile(intent, provenance);
           if (navigation.mode === "real") {
-            return real.openTileReportingPlacement(intent, provenance);
+            navigation.beforeOpen?.();
+            const opened = real.openTileReportingPlacement(intent, provenance);
+            navigation.afterOpen?.(opened.placement);
+            return opened;
           }
           return {
             target: null,
@@ -603,7 +619,13 @@ beforeEach(() => {
   recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
   answerReference("none", {});
   toastError.mockClear();
-  navigation.mode = "double";
+  navigation.mode = "real";
+  navigation.beforeOpen = null;
+  navigation.afterOpen = null;
+  useSettingsStore.setState({ tilePlacement: DEFAULT_TILE_PLACEMENT_SETTINGS });
+  useEpicCanvasStore
+    .getState()
+    .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
   __resetChatOpenExpectationsForTests();
   useAuthStore
     .getState()
@@ -689,6 +711,7 @@ describe("a listed chat named by its public id", () => {
         hostId: HOST_ID,
       }),
     );
+    mountTileSurface("inst-open", OWNER_KEY, undefined);
     answerReference(
       referencedAgent({
         taskId: OPEN_TASK_ID,
@@ -732,6 +755,23 @@ function convertingRecord(): ChatRecordSummaryV17 {
   };
 }
 
+/** The tile `instanceId`'s body is mounted live, showing `shownOwnerUserId`. */
+function mountTileSurface(
+  instanceId: string,
+  shownOwnerUserId: string,
+  ownerTag: string | undefined,
+) {
+  return mountLiveSurface({
+    epicId: OPEN_TASK_ID,
+    chatId: CHAT_A_ID,
+    hostId: HOST_ID,
+    instanceId,
+    ownerTag,
+    shownOwnerUserId,
+    viewerUserId: "user-test",
+  });
+}
+
 /** The open task's tab holds the chat's tile, tagged with `owner` (untagged for `null`). */
 function holdChatTile(owner: string | null): void {
   const store = useEpicCanvasStore.getState();
@@ -747,6 +787,9 @@ function holdChatTile(owner: string | null): void {
     "tab-open",
     owner === null ? node : { ...node, ownerUserId: owner },
   );
+  if (owner === null || owner === OWNER_KEY) {
+    mountTileSurface("inst-held", OWNER_KEY, owner ?? undefined);
+  }
 }
 
 describe("a click with the open's tab holding a tile at the chip's address", () => {
@@ -792,8 +835,12 @@ describe("a click with the open's tab holding a tile at the chip's address", () 
     fireEvent.click(await chipOfChatA());
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledTimes(1);
     });
+    expect(toastError.mock.calls[0]?.[0]).toBe("Couldn't check this agent");
+    expect(String(toastError.mock.calls[0]?.[1]?.id)).toMatch(
+      /^address-open-refused:expectation-\d+$/,
+    );
     expect(mocks.openTile).toHaveBeenCalledTimes(1);
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     expect(toastError).toHaveBeenCalledTimes(1);
@@ -947,6 +994,18 @@ describe("an open that states no expectation of its own, with an expectation hel
     store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
   }
 
+  /**
+   * `held` is filed and checked over the tile `instanceId`, whose body shows
+   * the owner the entry names and is on screen before the filing, which admits it.
+   */
+  function holdCheckedOverTile(
+    instanceId: string,
+    held: ChatOpenExpectation,
+  ): ChatOpenExpectationEntry {
+    mountTileSurface(instanceId, held.ownerUserId, undefined);
+    return holdChecked(held);
+  }
+
   /** The active header tab holds B's tile of the chat, and another chat's tile focused over it. */
   function seedBTileUnderAnotherTile(): void {
     openThroughTheCanvas();
@@ -996,7 +1055,7 @@ describe("an open that states no expectation of its own, with an expectation hel
       renderMarkdown(listedAsB(), `Ask ${CHAT_A_ID} now.`);
       const chip = await chipOfChatA();
       // Filed after the chip drew: the click reads what is held then.
-      const entry = holdChecked(held);
+      const entry = holdCheckedOverTile("inst-a", held);
       act(() => setHostReady(false));
       const before = canvasNow();
       fireEvent.click(chip);
@@ -1047,7 +1106,7 @@ describe("an open that states no expectation of its own, with an expectation hel
       answerAsB();
       renderMarkdown(listedAsB(), `Ask ${PUBLIC_B} now.`);
       const chip = await chipOfChatA();
-      const entry = holdChecked(held);
+      const entry = holdCheckedOverTile("inst-b", held);
       const before = canvasNow();
       fireEvent.click(chip);
       return { before, entry };
@@ -1081,6 +1140,58 @@ describe("an open that states no expectation of its own, with an expectation hel
         expect(toastError).not.toHaveBeenCalled();
       },
     );
+
+    it("refuses B's confirmed answer when the tile at the address is a mounted copy of A: nothing is focused and the tile stays A's", async () => {
+      seedBTileUnderAnotherTile();
+      mountCopySurface({
+        epicId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        hostId: HOST_ID,
+        instanceId: "inst-b",
+        ownerTag: undefined,
+        ref: {
+          id: `published-chat:${OPEN_TASK_ID}:${OWNER_KEY}:${CHAT_A_ID}`,
+          instanceId: "inst-b",
+          type: "published-chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+          taskId: OPEN_TASK_ID,
+          chatId: CHAT_A_ID,
+          ownerUserId: OWNER_KEY,
+          ownerHostId: HOST_ID,
+        },
+      });
+      answerAsB();
+      renderMarkdown(listedAsB(), `Ask ${PUBLIC_B} now.`);
+      const chip = await chipOfChatA();
+      const before = canvasNow();
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(canvasNow()).toEqual(before);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    });
+
+    it("focuses a mounted live B when the answer and list name B, with no expectation filed", async () => {
+      seedBTileUnderAnotherTile();
+      mountTileSurface("inst-b", OWNER_B, undefined);
+      answerAsB();
+      renderMarkdown(listedAsB(), `Ask ${PUBLIC_B} now.`);
+      const chip = await chipOfChatA();
+
+      fireEvent.click(chip);
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-b"]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    });
 
     it("does not reuse an ordinary tile when the public id changes during the re-check", async () => {
       seedBTileUnderAnotherTile();
@@ -1124,7 +1235,7 @@ describe("an open that states no expectation of its own, with an expectation hel
       });
       // Nothing was held when the click began.
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-      const entry = holdChecked(AGENT_A);
+      const entry = holdCheckedOverTile("inst-b", AGENT_A);
       const before = canvasNow();
 
       await reCheck.releaseAndSettle();
@@ -3253,6 +3364,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
           },
           false,
         );
+        mountTileSurface("instance-already-open", OWNER_KEY, undefined);
       },
     ],
     [
@@ -3306,6 +3418,25 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
    * so not the active one, that holds the chat the chip names, opened there
    * with no expectation.
    */
+  let otherTabSurface: MountedLiveSurface | null = null;
+
+  /** `held` is filed at the address over the other tab's tile, which shows the owner it names. */
+  function fileOverOtherTab(
+    held: ChatOpenExpectation,
+    askedText: string,
+  ): ChatOpenExpectationEntry {
+    otherTabSurface?.unmount();
+    otherTabSurface = mountTileSurface(
+      "instance-in-the-other-tab",
+      held.ownerUserId,
+      undefined,
+    );
+    installChatOpenExpectation(addressOf(CHAT_A_ID), held, askedText);
+    const entry = readChatOpenExpectation(addressOf(CHAT_A_ID));
+    if (entry === null) throw new Error("the expectation was not filed");
+    return entry;
+  }
+
   function seedPopulatedPane(chatOpenInAnotherTab: boolean): void {
     const previous = useSettingsStore.getState().tilePlacement;
     useSettingsStore.setState({
@@ -3328,6 +3459,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
           hostId: HOST_ID,
         }),
       );
+      mountTileSurface("instance-in-the-other-tab", OWNER_KEY, undefined);
     }
     store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
     store.openTileInTab(
@@ -3405,6 +3537,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
             hostId: HOST_ID,
           }),
         );
+        mountTileSurface("instance-opened-meanwhile", OWNER_KEY, undefined);
       });
       state(client, "at-rest");
 
@@ -3485,7 +3618,14 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
 
       expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([FOREIGN]);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-      expect(toastError).toHaveBeenCalledTimes(1);
+      // The guarded refusal and the forfeit share one toast id, so the person
+      // sees one notice however many times it was raised.
+      const notices = new Set(
+        toastError.mock.calls.map(([message, options]) =>
+          JSON.stringify([message, options?.id]),
+        ),
+      );
+      expect(notices.size).toBe(1);
       expect(toastError.mock.calls[0]?.[0]).toBe("Couldn't check this agent");
       expect(String(toastError.mock.calls[0]?.[1]?.id)).toMatch(
         /^address-open-refused:expectation-\d+$/,
@@ -3570,12 +3710,10 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       seedPopulatedPane(true);
       // The chip that opened the other tab's tile filed this, and no peer
       // has checked it yet.
-      installChatOpenExpectation(
-        addressOf(CHAT_A_ID),
+      const held = fileOverOtherTab(
         { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
         PUBLIC_A,
       );
-      const held = readChatOpenExpectation(addressOf(CHAT_A_ID));
       expect(held).toMatchObject({ checked: false, askedText: PUBLIC_A });
       // What the registry reads for the address while the new tile is on the
       // route's tab: the expectation that tile's first subscribe states.
@@ -3612,47 +3750,98 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       tile.unmount();
     });
 
-    /** The other tab's tile was opened under this expectation, which a peer has checked. */
-    function holdCheckedExpectation(
-      held: { readonly ownerUserId: string; readonly publicId: string },
-      askedText: string,
-    ): ChatOpenExpectationEntry {
-      installChatOpenExpectation(addressOf(CHAT_A_ID), held, askedText);
-      const entry = readChatOpenExpectation(addressOf(CHAT_A_ID));
-      if (entry === null) throw new Error("the expectation was not filed");
-      markChatOpenExpectationChecked(addressOf(CHAT_A_ID), entry.token);
-      const checked = readChatOpenExpectation(addressOf(CHAT_A_ID));
-      if (checked === null) throw new Error("the expectation was lost");
-      return checked;
-    }
+    it.each([
+      ["a click", {}],
+      ["a middle click", { button: 1 }],
+    ])(
+      "creates a second tile beside the live one under the same token for %s of the old lookup's winner, and keeps the first",
+      async (_name, init) => {
+        seedPopulatedPane(true);
+        const held = fileOverOtherTab(
+          { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+          PUBLIC_A,
+        );
+        const chat = await crossHostChatAtRest();
+        const click = await clickWithAndHold(
+          chat.handle,
+          CHAT_A_ID,
+          AT_THE_LINE,
+          init,
+        );
+        await answered(chat.client, click);
+        await waitFor(() => {
+          expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        });
 
-    it("opens nothing when a different expectation is held at the address: it says it could not check, leaves that entry as it was, and lets the chat's state go once", async () => {
-      seedPopulatedPane(true);
-      const held = holdCheckedExpectation(
-        { ownerUserId: "owner-key-2", publicId: "agt-public-2" },
-        "agt-public-2",
-      );
-      const client = serveChat(AT_THE_LINE);
-      const releases = trackWitnessReleases();
+        const instances = chatInstancesOnCanvas(CHAT_A_ID);
+        expect(instances).toHaveLength(2);
+        expect(instances).toContain("instance-in-the-other-tab");
+        expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
+        expect(toastError).not.toHaveBeenCalled();
+      },
+    );
+
+    it("refuses the old lookup's create when an entry is filed at the empty address inside the real navigation, just before the open prepares: nothing is placed and the entry is as filed", async () => {
+      seedPopulatedPane(false);
+      const client = serveChat(AT_THE_LINE - 1);
+      let interposed: ChatOpenExpectationEntry | null = null;
+      navigation.beforeOpen = () => {
+        installChatOpenExpectation(
+          addressOf(CHAT_A_ID),
+          { ownerUserId: "owner-key-2", publicId: "agt-public-2" },
+          "agt-public-2",
+        );
+        interposed = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      };
       const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
       await answered(client, click);
 
       state(client, "at-rest");
 
       await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+      expect(toastError.mock.calls[0]?.[0]).toBe("Couldn't check this agent");
+      // One real placement attempt reached the navigation, and it placed nothing.
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(interposed).not.toBeNull();
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(interposed);
+    });
+
+    /** The other tab's tile was opened under this expectation, which a peer has checked. */
+    function holdCheckedExpectation(
+      held: { readonly ownerUserId: string; readonly publicId: string },
+      askedText: string,
+    ): ChatOpenExpectationEntry {
+      const entry = fileOverOtherTab(held, askedText);
+      markChatOpenExpectationChecked(addressOf(CHAT_A_ID), entry.token);
+      const checked = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      if (checked === null) throw new Error("the expectation was lost");
+      return checked;
+    }
+
+    it("opens nothing when a different expectation is held at the address: it says it could not check before it asks the peer, and leaves that entry and the tile as they were", async () => {
+      seedPopulatedPane(true);
+      const held = holdCheckedExpectation(
+        { ownerUserId: "owner-key-2", publicId: "agt-public-2" },
+        "agt-public-2",
+      );
+      const client = serveChat(AT_THE_LINE);
+      const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+
+      await click.releaseAndSettle();
+
+      await waitFor(() => {
         expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
       });
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(client.sessions).toHaveLength(0);
       expect(mocks.openTile).not.toHaveBeenCalled();
       expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([
         "instance-in-the-other-tab",
       ]);
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
-      // Nothing was parked for a tile that was never placed: the click's hold
-      // on the chat's state is the only one, and it is let go.
-      await waitFor(() => {
-        expect(everySessionClosed(client)).toBe(true);
-      });
-      expectEachRetainReleasedOnce(releases);
     });
 
     it("joins an equal expectation held at the address, though asked by another text and already checked: the entry is untouched and the chip opens", async () => {
@@ -3718,12 +3907,10 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
 
     it("leaves an equal expectation another tile holds untouched, by token, when its own open places nothing", async () => {
       seedPopulatedPane(true);
-      installChatOpenExpectation(
-        addressOf(CHAT_A_ID),
+      const held = fileOverOtherTab(
         { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
         PUBLIC_A,
       );
-      const held = readChatOpenExpectation(addressOf(CHAT_A_ID));
       expect(held).toMatchObject({ checked: false });
       const client = serveChat(AT_THE_LINE);
       const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
@@ -3754,6 +3941,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
           hostId: HOST_ID,
         }),
       );
+      mountTileSurface("instance-open-in-the-tab", OWNER_KEY, undefined);
       const client = serveChat(AT_THE_LINE);
       const releases = trackWitnessReleases();
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
@@ -3791,12 +3979,16 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     expectEachRetainReleasedOnce(releases);
   });
 
-  it("keeps each placed tile's state for that tile alone when two chips of the chat are clicked together and the second decides while the first's is parked", async () => {
+  it("places one tile for two chips of the chat clicked together, refuses the second as not checked, and hands the chat's state to that tile alone", async () => {
     const { client, handle, releaseOther, releases } =
       await crossHostChatAtRest();
-    // The navigation places a tile for each open here, as an open to the side
-    // does.
-    navigation.mode = "aside";
+    // The first tile's body mounts as it is placed; the second chip names the
+    // same address, which a second unchecked open may not take.
+    navigation.afterOpen = (placement) => {
+      if (placement.kind === "created") {
+        mountTileSurface(placement.instanceId, OWNER_KEY, undefined);
+      }
+    };
     servingChatSubscribe(AT_THE_LINE, HOST_ID);
     answerWithPublicId();
     const held = holdReCheck();
@@ -3811,19 +4003,16 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
     await held.releaseAndSettle();
     await waitFor(() => {
-      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+      expect(mocks.openTile).toHaveBeenCalled();
     });
     releaseOther();
     expect(everySessionOpen(client)).toBe(true);
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toHaveLength(1);
 
-    const first = mountServingReader(placedInstanceOf(0));
-    expect(first.hosts[0]).toBe(POOL_HOST_ID);
-    first.unmount();
+    const only = mountServingReader(chatInstancesOnCanvas(CHAT_A_ID)[0] ?? "");
+    expect(only.hosts[0]).toBe(POOL_HOST_ID);
+    only.unmount();
 
-    expect(everySessionOpen(client)).toBe(true);
-    const second = mountServingReader(placedInstanceOf(1));
-    expect(second.hosts[0]).toBe(POOL_HOST_ID);
-    second.unmount();
     await waitFor(() => {
       expect(everySessionClosed(client)).toBe(true);
     });
@@ -4410,6 +4599,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
           hostId: HOST_ID,
         }),
       );
+      mountTileSurface("inst-open", OWNER_KEY, undefined);
       const held = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
 
       await held.releaseAndSettle();

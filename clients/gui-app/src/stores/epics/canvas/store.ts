@@ -1,3 +1,7 @@
+import type {
+  ChatPlacementAuthority,
+  ChatPlacementReceipt,
+} from "@/lib/chats/chat-placement-authority";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { readTabStripLayout } from "@/stores/tabs/store";
@@ -95,6 +99,7 @@ import {
   placeTile,
   placeTileInBackgroundTab,
   placeTileInPane,
+  TILE_AUTHORITY_REFUSED,
   TILE_NOT_PLACED,
   type PlacedCanvas,
   type TilePlacement,
@@ -606,18 +611,24 @@ export interface EpicCanvasStore {
     tabId: string,
     node: EpicCanvasTileRef,
     source: AnalyticsSource,
-    preview: boolean,
+    options: {
+      readonly preview: boolean;
+      readonly authority: ChatPlacementAuthority | undefined;
+    },
   ) => PlacedFocusTarget;
   placeTileInBackgroundTabFromSource: (
     tabId: string,
     node: EpicCanvasTileRef,
     source: AnalyticsSource,
+    authority: ChatPlacementAuthority | undefined,
   ) => PlacedFocusTarget;
   placeTileInPaneFromSource: (
     tabId: string,
     paneId: string,
     ref: EpicCanvasTileRef,
-    options: PaneTileOpenOptionsFromSource,
+    options: PaneTileOpenOptionsFromSource & {
+      readonly authority: ChatPlacementAuthority | undefined;
+    },
   ) => PlacedFocusTarget;
   /** Create an empty root pane when no saved layout exists. */
   ensureEmptyPaneInTab: (tabId: string) => void;
@@ -763,7 +774,10 @@ export interface EpicCanvasStore {
     tabId: string,
     targetPaneId: string,
     position: EdgeDropPosition,
-    node: EpicCanvasTileRef,
+    input: {
+      readonly node: EpicCanvasTileRef;
+      readonly authority: ChatPlacementAuthority | undefined;
+    },
   ) => PlacedFocusTarget;
   splitPaneWithTab: (tabId: string, args: TabSplitArgs) => void;
   prepareSplitPaneWithTabFocusTarget: (
@@ -1833,7 +1847,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         partial:
           | Partial<EpicCanvasStore>
           | ((state: EpicCanvasStore) => Partial<EpicCanvasStore>),
-      ): boolean => setGuardedCanvasState(partial, undefined);
+      ): boolean => setGuardedCanvasState(partial, undefined, undefined);
       // One placing reducer applied to `tabId`'s canvas, returning the
       // placement it reported. Holds only for the canvas the store now has:
       // a tab the store does not know, or a write the canvas guard refused,
@@ -1841,15 +1855,22 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       const placeInTabCanvas = (
         tabId: string,
         place: (canvas: EpicCanvasState) => PlacedCanvas,
+        authority: ChatPlacementAuthority | undefined,
       ): TilePlacement => {
         const ran: { placed: PlacedCanvas | null } = { placed: null };
-        const accepted = set((state) =>
-          updateTabCanvas(state, tabId, (canvas) => {
-            const placed = place(canvas);
-            ran.placed = placed;
-            return placed.canvas;
-          }),
+        const accepted = setGuardedCanvasState(
+          (state) =>
+            updateTabCanvas(state, tabId, (canvas) => {
+              const placed = place(canvas);
+              ran.placed = placed;
+              return placed.canvas;
+            }),
+          undefined,
+          authority === undefined
+            ? undefined
+            : (state) => placementReceipt(state, tabId, ran.placed, authority),
         );
+        if (!accepted && authority !== undefined) return TILE_AUTHORITY_REFUSED;
         const { placed } = ran;
         const placement = placed?.placement;
         if (
@@ -1862,6 +1883,76 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           )
         ) {
           return TILE_NOT_PLACED;
+        }
+        return placement;
+      };
+      const splitPaneNode = (
+        tabId: string,
+        targetPaneId: string,
+        position: EdgeDropPosition,
+        input: {
+          readonly node: EpicCanvasTileRef;
+          readonly authority: ChatPlacementAuthority | undefined;
+        },
+      ): TilePlacement => {
+        const { node, authority } = input;
+        const before = canvasForExistingTab(get(), tabId);
+        // When the target pane's
+        // parent group runs perpendicular to `position` (or the target is
+        // the bare root pane), inserting beside it WRAPS the target instead
+        // of a flat insertion (`insertPaneAtEdge`) - the target's own
+        // painted chat remounts even though this call never touches its
+        // content. Flushing its active tab's viewport unconditionally is
+        // cheap and correct either way (a flat, non-wrapping insertion
+        // leaves it mounted, and the flush is simply harmless there).
+        //
+        // Separately: `splitPaneAtEdge` (actions.ts) resolves a `node`
+        // source whose content is ALREADY OPEN somewhere into a `tab`-kind
+        // move BEFORE doing anything else - the same "already open"
+        // resolution `insertNodeOnTabStrip`/`dropOnTabStrip` perform, but
+        // this call creates a BRAND NEW pane for the moved tab unconditionally
+        // (`createPaneWithTab`), regardless of whether the existing tab's
+        // source pane is the same as `targetPaneId` - so the moved instance
+        // always remounts, not just on a genuine cross-pane move. When its
+        // source pane empties (and isn't the target itself - the
+        // `splitsIntoItself` case deliberately keeps that pane alive as the
+        // split's other half instead of dissolving it), flush the promoted
+        // dissolve survivors too.
+        if (before !== null) {
+          const targetPane = findPaneById(before.root, targetPaneId);
+          const targetInstanceId =
+            targetPane === null
+              ? null
+              : resolveActivePaneTab(
+                  targetPane.activeTabId,
+                  targetPane.tabInstanceIds,
+                );
+          const existing = findPaneTabForRef(before, node);
+          flushChatTabViewportHandoff([
+            ...(targetInstanceId === null ? [] : [targetInstanceId]),
+            ...(existing !== null ? [existing.instanceId] : []),
+            ...(existing !== null &&
+            existing.pane.tabInstanceIds.length === 1 &&
+            existing.pane.id !== targetPaneId
+              ? paneRemovalDissolveHandoffTargets(before.root, existing.pane.id)
+              : []),
+          ]);
+        }
+        const placement = placeInTabCanvas(
+          tabId,
+          (canvas) =>
+            placeAtPaneEdge(canvas, targetPaneId, position, {
+              kind: "node",
+              node,
+            }),
+          authority,
+        );
+        const after = canvasForExistingTab(get(), tabId);
+        const analyticsTarget = analyticsTargetForCanvasTileType(node.type);
+        if (before !== after && analyticsTarget !== null) {
+          Analytics.getInstance().track(AnalyticsEvent.TabSplit, {
+            target: analyticsTarget,
+          });
         }
         return placement;
       };
@@ -2392,8 +2483,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         resolveTabIdForEpic: (epicId) => resolveTabIdForEpic(get(), epicId),
 
         openTileInTab: (tabId, node) =>
-          placeInTabCanvas(tabId, (canvas) =>
-            placeTile(canvas, node, false, null),
+          placeInTabCanvas(
+            tabId,
+            (canvas) => placeTile(canvas, node, false, null),
+            undefined,
           ),
 
         prepareOpenTileInTabFocusTarget: (tabId, node) => {
@@ -2403,31 +2496,50 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareOpenTileInTabFocusTargetFromSource: (tabId, node, source) =>
-          get().placeTileInTabFromSource(tabId, node, source, false).target,
+          get().placeTileInTabFromSource(tabId, node, source, {
+            preview: false,
+            authority: undefined,
+          }).target,
 
-        placeTileInTabFromSource: (tabId, node, source, preview) => {
+        placeTileInTabFromSource: (
+          tabId,
+          node,
+          source,
+          { preview, authority },
+        ) => {
           const before = canvasForExistingTab(get(), tabId);
-          const placement = preview
-            ? get().openTilePreviewInTab(tabId, node)
-            : get().openTileInTab(tabId, node);
+          const placement = placeInTabCanvas(
+            tabId,
+            (canvas) => placeTile(canvas, node, preview, null),
+            authority,
+          );
           const canvas = canvasForExistingTab(get(), tabId);
           if (before !== canvas) trackOpenedCanvasTile(node, source);
           return {
-            target: currentNestedFocusTargetForTab(get(), tabId),
+            target:
+              placement.kind === "authority-refused"
+                ? null
+                : currentNestedFocusTargetForTab(get(), tabId),
             placement,
           };
         },
 
         openTilePreviewInTab: (tabId, node) =>
-          placeInTabCanvas(tabId, (canvas) =>
-            placeTile(canvas, node, true, null),
+          placeInTabCanvas(
+            tabId,
+            (canvas) => placeTile(canvas, node, true, null),
+            undefined,
           ),
 
         prepareOpenTilePreviewInTabFocusTargetFromSource: (
           tabId,
           node,
           source,
-        ) => get().placeTileInTabFromSource(tabId, node, source, true).target,
+        ) =>
+          get().placeTileInTabFromSource(tabId, node, source, {
+            preview: true,
+            authority: undefined,
+          }).target,
 
         restoreClosedTilePreview: (tabId, preferredPaneId, node) => {
           set((state) => {
@@ -2501,8 +2613,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         openTileInBackgroundTab: (tabId, node) =>
-          placeInTabCanvas(tabId, (canvas) =>
-            placeTileInBackgroundTab(canvas, node),
+          placeInTabCanvas(
+            tabId,
+            (canvas) => placeTileInBackgroundTab(canvas, node),
+            undefined,
           ),
 
         setMobileSecondaryTile: (tabId, next) => {
@@ -2539,19 +2653,35 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           node,
           source,
         ) =>
-          get().placeTileInBackgroundTabFromSource(tabId, node, source).target,
+          get().placeTileInBackgroundTabFromSource(
+            tabId,
+            node,
+            source,
+            undefined,
+          ).target,
 
-        placeTileInBackgroundTabFromSource: (tabId, node, source) => {
+        placeTileInBackgroundTabFromSource: (
+          tabId,
+          node,
+          source,
+          authority,
+        ) => {
           const before = canvasForExistingTab(get(), tabId);
-          const placement = get().openTileInBackgroundTab(tabId, node);
+          const placement = placeInTabCanvas(
+            tabId,
+            (canvas) => placeTileInBackgroundTab(canvas, node),
+            authority,
+          );
           const after = canvasForExistingTab(get(), tabId);
           if (before !== after) trackOpenedCanvasTile(node, source);
           return { target: null, placement };
         },
 
         openTileInPane: (tabId, paneId, ref, options) =>
-          placeInTabCanvas(tabId, (canvas) =>
-            placeTileInPane(canvas, paneId, ref, options),
+          placeInTabCanvas(
+            tabId,
+            (canvas) => placeTileInPane(canvas, paneId, ref, options),
+            undefined,
           ),
 
         prepareOpenTileInPaneFocusTargetFromSource: (
@@ -2560,16 +2690,27 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           ref,
           options,
         ) =>
-          get().placeTileInPaneFromSource(tabId, paneId, ref, options).target,
+          get().placeTileInPaneFromSource(tabId, paneId, ref, {
+            ...options,
+            authority: undefined,
+          }).target,
 
         placeTileInPaneFromSource: (tabId, paneId, ref, options) => {
           const before = canvasForExistingTab(get(), tabId);
           const targetPane =
             before === null ? null : findPaneById(before.root, paneId);
-          const placement = get().openTileInPane(tabId, paneId, ref, options);
+          const placement = placeInTabCanvas(
+            tabId,
+            (canvas) => placeTileInPane(canvas, paneId, ref, options),
+            options.authority,
+          );
           const canvas = canvasForExistingTab(get(), tabId);
           if (before !== canvas) trackOpenedCanvasTile(ref, options.source);
-          if (options.mode === "background") return { target: null, placement };
+          if (
+            options.mode === "background" ||
+            placement.kind === "authority-refused"
+          )
+            return { target: null, placement };
           const after = currentNestedFocusTargetForTab(get(), tabId);
           return { target: targetPane === null ? null : after, placement };
         },
@@ -2933,76 +3074,15 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           return target;
         },
 
-        splitPaneWithNode: (tabId, targetPaneId, position, node) => {
-          const before = canvasForExistingTab(get(), tabId);
-          // When the target pane's
-          // parent group runs perpendicular to `position` (or the target is
-          // the bare root pane), inserting beside it WRAPS the target instead
-          // of a flat insertion (`insertPaneAtEdge`) - the target's own
-          // painted chat remounts even though this call never touches its
-          // content. Flushing its active tab's viewport unconditionally is
-          // cheap and correct either way (a flat, non-wrapping insertion
-          // leaves it mounted, and the flush is simply harmless there).
-          //
-          // Separately: `splitPaneAtEdge` (actions.ts) resolves a `node`
-          // source whose content is ALREADY OPEN somewhere into a `tab`-kind
-          // move BEFORE doing anything else - the same "already open"
-          // resolution `insertNodeOnTabStrip`/`dropOnTabStrip` perform, but
-          // this call creates a BRAND NEW pane for the moved tab unconditionally
-          // (`createPaneWithTab`), regardless of whether the existing tab's
-          // source pane is the same as `targetPaneId` - so the moved instance
-          // always remounts, not just on a genuine cross-pane move. When its
-          // source pane empties (and isn't the target itself - the
-          // `splitsIntoItself` case deliberately keeps that pane alive as the
-          // split's other half instead of dissolving it), flush the promoted
-          // dissolve survivors too.
-          if (before !== null) {
-            const targetPane = findPaneById(before.root, targetPaneId);
-            const targetInstanceId =
-              targetPane === null
-                ? null
-                : resolveActivePaneTab(
-                    targetPane.activeTabId,
-                    targetPane.tabInstanceIds,
-                  );
-            const existing = findPaneTabForRef(before, node);
-            flushChatTabViewportHandoff([
-              ...(targetInstanceId === null ? [] : [targetInstanceId]),
-              ...(existing !== null ? [existing.instanceId] : []),
-              ...(existing !== null &&
-              existing.pane.tabInstanceIds.length === 1 &&
-              existing.pane.id !== targetPaneId
-                ? paneRemovalDissolveHandoffTargets(
-                    before.root,
-                    existing.pane.id,
-                  )
-                : []),
-            ]);
-          }
-          const placement = placeInTabCanvas(tabId, (canvas) =>
-            placeAtPaneEdge(canvas, targetPaneId, position, {
-              kind: "node",
-              node,
-            }),
-          );
-          const after = canvasForExistingTab(get(), tabId);
-          const analyticsTarget = analyticsTargetForCanvasTileType(node.type);
-          if (before !== after && analyticsTarget !== null) {
-            Analytics.getInstance().track(AnalyticsEvent.TabSplit, {
-              target: analyticsTarget,
-            });
-          }
-          return placement;
-        },
-
-        placeSplitPaneWithNode: (tabId, targetPaneId, position, node) => {
-          const before = canvasForExistingTab(get(), tabId);
-          const placement = get().splitPaneWithNode(
-            tabId,
-            targetPaneId,
-            position,
+        splitPaneWithNode: (tabId, targetPaneId, position, node) =>
+          splitPaneNode(tabId, targetPaneId, position, {
             node,
-          );
+            authority: undefined,
+          }),
+
+        placeSplitPaneWithNode: (tabId, targetPaneId, position, input) => {
+          const before = canvasForExistingTab(get(), tabId);
+          const placement = splitPaneNode(tabId, targetPaneId, position, input);
           const after = canvasForExistingTab(get(), tabId);
           return { target: changedCanvasFocusTarget(before, after), placement };
         },
@@ -3013,8 +3093,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           position,
           node,
         ) =>
-          get().placeSplitPaneWithNode(tabId, targetPaneId, position, node)
-            .target,
+          get().placeSplitPaneWithNode(tabId, targetPaneId, position, {
+            node,
+            authority: undefined,
+          }).target,
 
         splitPaneWithTab: (tabId, args) => {
           const before = canvasForExistingTab(get(), tabId);
@@ -3920,7 +4002,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           throwOnViolation: false,
         });
         if (!accepted) return currentState;
-        const ruled = ruledCanvasWrite(currentState, sanitized);
+        const ruled = ruledCanvasWrite(currentState, sanitized, undefined);
+        if (ruled === "refused") return currentState;
         if (ruled === null) {
           return {
             ...currentState,
@@ -3953,7 +4036,8 @@ export interface CanvasWriteRuling {
 type CanvasWriteRule = (
   previous: CanvasTiles,
   candidate: CanvasTiles,
-) => CanvasWriteRuling | null;
+  receipt: ChatPlacementReceipt | undefined,
+) => CanvasWriteRuling | "refused" | null;
 
 /**
  * Puts every accepted canvas write, from any ingress (an action, a desktop
@@ -3980,10 +4064,14 @@ export function ruleCanvasWritesWith(
 function ruledCanvasWrite(
   state: EpicCanvasStore,
   resolved: Partial<EpicCanvasStore>,
-): {
-  readonly next: EpicCanvasStore;
-  readonly afterPublish: () => void;
-} | null {
+  receipt: ChatPlacementReceipt | undefined,
+):
+  | {
+      readonly next: EpicCanvasStore;
+      readonly afterPublish: () => void;
+    }
+  | "refused"
+  | null {
   const canvasByTabId = resolved.canvasByTabId ?? state.canvasByTabId;
   const tabsById = resolved.tabsById ?? state.tabsById;
   if (
@@ -4008,7 +4096,9 @@ function ruledCanvasWrite(
   const ruling = canvasWriteRule.rule(
     state,
     filtered ?? { canvasByTabId, tabsById },
+    receipt,
   );
+  if (ruling === "refused") return ruling;
   if (ruling === null) {
     return filtered === null
       ? null
@@ -4057,6 +4147,84 @@ useEpicCanvasStore.persist.onFinishHydration(() => {
   hydrationRulingOwed = null;
   owed?.();
 });
+function placementReceipt(
+  state: CanvasTiles,
+  tabId: string,
+  result: PlacedCanvas | null,
+  authority: ChatPlacementAuthority,
+): ChatPlacementReceipt | null | undefined {
+  if (!authority.isCurrent()) return null;
+  const placement = result?.placement;
+  if (placement === undefined || placement.kind === "not-placed")
+    return undefined;
+  const { address } = authority;
+  const tile = result?.canvas.tilesByInstanceId[placement.instanceId];
+  if (
+    state.tabsById[tabId]?.epicId !== address.epicId ||
+    tile?.type !== "chat" ||
+    tile.id !== address.chatId ||
+    tile.hostId !== address.hostId ||
+    !authority.allows(state, tabId, placement)
+  )
+    return null;
+  if (placement.kind !== "created") return undefined;
+  return receiptForCreatedChat(state, authority, placement.instanceId);
+}
+
+function receiptForCreatedChat(
+  state: CanvasTiles,
+  authority: ChatPlacementAuthority,
+  instanceId: string,
+): ChatPlacementReceipt | null | undefined {
+  const { address, token, deferredFiling } = authority;
+  if (deferredFiling !== undefined) {
+    const filing = deferredFiling.seat(state);
+    return filing === null
+      ? null
+      : {
+          address,
+          token: deferredFiling.token,
+          instanceId,
+          filing,
+        };
+  }
+  return token === null ? undefined : { address, token, instanceId };
+}
+
+type AuthorizeChatPlacement = (
+  state: CanvasTiles,
+) => ChatPlacementReceipt | null | undefined;
+
+/** Rules the candidate while any newly seated token can still be rolled back. */
+function prepareGuardedCanvasWrite(
+  state: EpicCanvasStore,
+  resolved: Partial<EpicCanvasStore>,
+  authorize: AuthorizeChatPlacement | undefined,
+) {
+  const receipt = authorize?.(state);
+  if (receipt === null) return null;
+  const filing = receipt?.filing;
+  try {
+    if (authorize !== undefined && useEpicCanvasStore.getState() !== state) {
+      filing?.rollback();
+      return null;
+    }
+    const ruled = ruledCanvasWrite(state, resolved, receipt);
+    if (ruled === "refused") {
+      filing?.rollback();
+      return null;
+    }
+    return {
+      published: ruled?.next ?? capClosedTilePayloads(state, resolved),
+      ruled,
+      filing,
+    };
+  } catch (error) {
+    filing?.rollback();
+    throw error;
+  }
+}
+
 /**
  * Guards every PUBLIC-API canvas mutation. The closure-local `set` above
  * delegates here; anything else reaching the store through the public API -
@@ -4074,6 +4242,7 @@ function setGuardedCanvasState(
     | Partial<EpicCanvasStore>
     | ((state: EpicCanvasStore) => EpicCanvasStore | Partial<EpicCanvasStore>),
   replace: boolean | undefined,
+  authorize: AuthorizeChatPlacement | undefined,
 ): boolean {
   const state = useEpicCanvasStore.getState();
   const resolved = typeof partial === "function" ? partial(state) : partial;
@@ -4086,8 +4255,9 @@ function setGuardedCanvasState(
   ) {
     return false;
   }
-  const ruled = ruledCanvasWrite(state, resolved);
-  const published = ruled?.next ?? capClosedTilePayloads(state, resolved);
+  const write = prepareGuardedCanvasWrite(state, resolved, authorize);
+  if (write === null) return false;
+  const { published, ruled, filing } = write;
   if (replace === true) {
     // `replace: true` callers (store resets in tests) pass a full state by
     // contract; the union param type above can't express that correlation to
@@ -4096,7 +4266,10 @@ function setGuardedCanvasState(
   } else {
     rawPublicSetState(published);
   }
-  if (ruled === null) return true;
+  if (ruled === null) {
+    filing?.announce();
+    return true;
+  }
   // A desktop snapshot is applied with its echo suppressed; a ruling changed
   // it, so the window's layout is sent back once applied, and a later
   // snapshot does not bring the retired tiles back.
@@ -4107,11 +4280,12 @@ function setGuardedCanvasState(
     }
   }
   ruled.afterPublish();
+  filing?.announce();
   return true;
 }
 
 useEpicCanvasStore.setState = (partial, replace): void => {
-  setGuardedCanvasState(partial, replace);
+  setGuardedCanvasState(partial, replace, undefined);
 };
 
 /**
@@ -4190,7 +4364,8 @@ export function resolveTabEpicIdentity(
     },
     mostRecentTabIdByEpicId: nextMostRecentTabIdByEpicId,
   };
-  const ruled = ruledCanvasWrite(state, resolved);
+  const ruled = ruledCanvasWrite(state, resolved, undefined);
+  if (ruled === "refused") return;
   rawPublicSetState(ruled === null ? resolved : ruled.next);
   ruled?.afterPublish();
 }

@@ -18,14 +18,24 @@ import type {
   NavigateNestedFocus,
   NestedFocusProvenance,
 } from "@/lib/epic-nested-focus-navigation";
-import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import {
+  isNestedFocusTargetValid,
+  type NestedFocusTarget,
+} from "@/lib/epic-nested-focus-route";
 import {
   trackOpenedCanvasTile,
   useEpicCanvasStore,
+  type CanvasTiles,
   type EpicCanvasStore,
   type PlacedFocusTarget,
 } from "@/stores/epics/canvas/store";
-import type { TilePlacement } from "@/stores/epics/canvas/actions";
+import {
+  TILE_AUTHORITY_REFUSED,
+  type TilePlacement,
+} from "@/stores/epics/canvas/actions";
+import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
+import { markTileOpenRequested } from "./tile-open-provenance";
+import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
 import {
   isBrowserSessionTileRef,
   type EpicCanvasTileRef,
@@ -56,6 +66,7 @@ export interface ExecuteTileOpenArgs {
   readonly pipOrigin: PipOrigin;
   /** {@link TileOpenIntent.adoptHtmlVersion}. */
   readonly adoptHtmlVersion: boolean;
+  readonly addressAuthority?: ChatPlacementAuthority;
 }
 
 /**
@@ -108,37 +119,104 @@ function showInMobileSecondary(
   plan: Extract<TileOpenPlan, { kind: "show-in-mobile-secondary" }>,
   args: Pick<
     ExecuteTileOpenArgs,
-    "node" | "source" | "store" | "adoptHtmlVersion"
+    "node" | "source" | "store" | "adoptHtmlVersion" | "addressAuthority"
   >,
   report: PlacementReport | null,
 ): void {
-  const { node, source, store } = args;
+  const { node, source, store, addressAuthority } = args;
   const { existingInstanceId, tabId } = plan;
+  let instanceId: string;
   if (existingInstanceId === null) {
-    if (report === null) {
-      store.prepareOpenTileInBackgroundTabFocusTargetFromSource(
-        tabId,
-        node,
-        source,
-      );
-    } else {
-      report(
-        store.placeTileInBackgroundTabFromSource(tabId, node, source).placement,
-      );
-    }
-  } else {
-    report?.({ kind: "focused-existing", instanceId: existingInstanceId });
-    adoptIntentHtmlVersion(args, tabId, existingInstanceId);
+    const { placement } = store.placeTileInBackgroundTabFromSource(
+      tabId,
+      node,
+      source,
+      addressAuthority,
+    );
+    report?.(placement);
     if (
-      store.mobileSecondaryTileByTabId[tabId]?.instanceId === existingInstanceId
+      placement.kind === "authority-refused" ||
+      (addressAuthority !== undefined && placement.kind === "not-placed")
+    )
+      return;
+    instanceId =
+      placement.kind === "created" ||
+      (addressAuthority !== undefined && placement.kind === "focused-existing")
+        ? placement.instanceId
+        : node.instanceId;
+  } else {
+    if (
+      !permitExistingFocus(addressAuthority, tabId, existingInstanceId, null)
     ) {
+      report?.(TILE_AUTHORITY_REFUSED);
       return;
     }
+    instanceId = existingInstanceId;
+    report?.({ kind: "focused-existing", instanceId: existingInstanceId });
+    adoptIntentHtmlVersion(args, tabId, existingInstanceId);
   }
-  store.setMobileSecondaryTile(tabId, {
-    instanceId: existingInstanceId ?? node.instanceId,
-    transient: plan.transient,
-  });
+  selectMobileSecondary(plan, args, instanceId);
+}
+
+function selectMobileSecondary(
+  plan: Extract<TileOpenPlan, { kind: "show-in-mobile-secondary" }>,
+  args: Pick<ExecuteTileOpenArgs, "store" | "addressAuthority">,
+  instanceId: string,
+): void {
+  const { tabId, existingInstanceId, transient } = plan;
+  const { addressAuthority, store } = args;
+  const state = useEpicCanvasStore.getState();
+  if (
+    addressAuthority !== undefined &&
+    !currentAddressTile(state, tabId, instanceId, addressAuthority)
+  )
+    return;
+  const held = state.mobileSecondaryTileByTabId[tabId];
+  if (existingInstanceId === null || held?.instanceId !== instanceId) {
+    store.setMobileSecondaryTile(tabId, { instanceId, transient });
+  }
+  if (addressAuthority !== undefined) markTileOpenRequested(instanceId);
+}
+
+function currentAddressTile(
+  state: CanvasTiles,
+  tabId: string,
+  instanceId: string,
+  authority: ChatPlacementAuthority,
+): boolean {
+  const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+  const { epicId, chatId, hostId } = authority.address;
+  return (
+    authority.isCurrent() &&
+    state.tabsById[tabId]?.epicId === epicId &&
+    tile?.type === "chat" &&
+    tile.id === chatId &&
+    tile.hostId === hostId
+  );
+}
+
+function permitExistingFocus(
+  authority: ChatPlacementAuthority | undefined,
+  tabId: string,
+  instanceId: string,
+  paneId: string | null,
+): boolean {
+  if (authority === undefined) return true;
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.canvasByTabId[tabId];
+  return (
+    currentAddressTile(state, tabId, instanceId, authority) &&
+    canvas !== undefined &&
+    (paneId === null ||
+      isNestedFocusTargetValid(canvas, {
+        paneId,
+        tileInstanceId: instanceId,
+      })) &&
+    authority.allows(state, tabId, {
+      kind: "focused-existing",
+      instanceId,
+    })
+  );
 }
 
 /** Receives the placement a canvas reducer reported for one open. */
@@ -166,7 +244,15 @@ function runTileOpen(
   args: ExecuteTileOpenArgs,
   report: PlacementReport | null,
 ): NestedFocusTarget | null {
-  const { epicId, navigateNested, node, plan, source, store } = args;
+  const {
+    epicId,
+    navigateNested,
+    node,
+    plan,
+    source,
+    store,
+    addressAuthority,
+  } = args;
 
   if (plan.kind === "noop") return null;
 
@@ -207,35 +293,66 @@ function runTileOpen(
   ): NestedFocusTarget | null =>
     epicId === null
       ? prepare()
-      : navigateNested(epicId, tabId, prepare, args.provenance);
+      : navigateNested(
+          epicId,
+          tabId,
+          () => {
+            const target = prepare();
+            if (
+              target !== null &&
+              addressAuthority !== undefined &&
+              args.provenance === "user"
+            )
+              markExplicitNestedFocusIntent(epicId, tabId);
+            return target;
+          },
+          addressAuthority === undefined ? args.provenance : "automatic",
+        );
 
   // A store opener: its `prepare*` form, or with `report` its `place*` twin,
   // which runs the same reducer and also returns the placement.
+  const decision = { authorityRefused: false };
   const open = (
     prepare: () => NestedFocusTarget | null,
     place: () => PlacedFocusTarget,
   ): NestedFocusTarget | null => {
-    if (report === null) return prepare();
+    if (report === null && addressAuthority === undefined) return prepare();
     const placed = place();
-    report(placed.placement);
+    decision.authorityRefused = placed.placement.kind === "authority-refused";
+    if (addressAuthority !== undefined && placed.placement.kind === "created") {
+      markTileOpenRequested(placed.placement.instanceId);
+    }
+    report?.(placed.placement);
     return placed.target;
   };
 
   if (plan.kind === "focus-existing") {
-    adoptIntentHtmlVersion(args, tabId, plan.instanceId);
-    report?.({ kind: "focused-existing", instanceId: plan.instanceId });
-    // No `<kind>Opened` here: nothing entered the canvas, and counting a
-    // focus as an open inflates every open metric.
-    const target = commit(() =>
-      store.prepareSetActiveTileTabFocusTarget(
+    const target = commit(() => {
+      if (
+        !permitExistingFocus(
+          addressAuthority,
+          tabId,
+          plan.instanceId,
+          plan.paneId,
+        )
+      ) {
+        report?.(TILE_AUTHORITY_REFUSED);
+        return null;
+      }
+      adoptIntentHtmlVersion(args, tabId, plan.instanceId);
+      const focused = store.prepareSetActiveTileTabFocusTarget(
         tabId,
         plan.paneId,
         plan.instanceId,
-      ),
-    );
-    // Preview membership is not part of `NestedFocusTarget`, so the promotion
-    // needs no route write of its own (same as the preview split below).
-    if (plan.promote) store.promotePreviewInTab(tabId, plan.paneId);
+      );
+      if (focused !== null) {
+        if (plan.promote) store.promotePreviewInTab(tabId, plan.paneId);
+        if (addressAuthority !== undefined)
+          markTileOpenRequested(plan.instanceId);
+        report?.({ kind: "focused-existing", instanceId: plan.instanceId });
+      }
+      return focused;
+    });
     return target;
   }
 
@@ -251,10 +368,14 @@ function runTileOpen(
               node,
             ),
           () =>
-            store.placeSplitPaneWithNode(tabId, plan.paneId, plan.edge, node),
+            store.placeSplitPaneWithNode(tabId, plan.paneId, plan.edge, {
+              node,
+              authority: addressAuthority,
+            }),
         ),
       ),
     );
+    if (decision.authorityRefused) return null;
     if (target === null) {
       // The split was refused (`MAX_TREE_DEPTH`, or a pane that has since
       // gone). Land the tile as a tab in the pane we would have split rather
@@ -270,7 +391,10 @@ function runTileOpen(
               fallback,
             ),
           () =>
-            store.placeTileInPaneFromSource(tabId, plan.paneId, node, fallback),
+            store.placeTileInPaneFromSource(tabId, plan.paneId, node, {
+              ...fallback,
+              authority: addressAuthority,
+            }),
         ),
       );
     }
@@ -297,7 +421,13 @@ function runTileOpen(
               node,
               source,
             ),
-          () => store.placeTileInBackgroundTabFromSource(tabId, node, source),
+          () =>
+            store.placeTileInBackgroundTabFromSource(
+              tabId,
+              node,
+              source,
+              addressAuthority,
+            ),
         );
       }
       if (plan.mode === "preview") {
@@ -308,13 +438,21 @@ function runTileOpen(
               node,
               source,
             ),
-          () => store.placeTileInTabFromSource(tabId, node, source, true),
+          () =>
+            store.placeTileInTabFromSource(tabId, node, source, {
+              preview: true,
+              authority: addressAuthority,
+            }),
         );
       }
       return open(
         () =>
           store.prepareOpenTileInTabFocusTargetFromSource(tabId, node, source),
-        () => store.placeTileInTabFromSource(tabId, node, source, false),
+        () =>
+          store.placeTileInTabFromSource(tabId, node, source, {
+            preview: false,
+            authority: addressAuthority,
+          }),
       );
     });
   }
@@ -329,7 +467,11 @@ function runTileOpen(
           node,
           paneOptions,
         ),
-      () => store.placeTileInPaneFromSource(tabId, paneId, node, paneOptions),
+      () =>
+        store.placeTileInPaneFromSource(tabId, paneId, node, {
+          ...paneOptions,
+          authority: addressAuthority,
+        }),
     ),
   );
 }

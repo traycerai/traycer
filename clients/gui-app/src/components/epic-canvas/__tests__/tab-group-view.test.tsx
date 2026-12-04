@@ -3,6 +3,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -36,7 +37,11 @@ import {
   markChatOpenExpectationChecked,
   readChatOpenExpectation,
   installChatOpenExpectation,
+  chatPlacementAuthority,
+  type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
+import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
@@ -91,6 +96,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   WORKSPACE_FILE_TAB_KIND,
   type EpicCanvasTileRef,
+  type PublishedChatTileRef,
   type TilePane,
   type WorkspaceFileRef,
 } from "@/stores/epics/canvas/types";
@@ -132,6 +138,14 @@ import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/s
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { readyHost } from "@/lib/chats/__tests__/mounted-surface-fixtures";
+import {
+  readChatTileSurfaceOwner,
+  useChatTileCopySurface,
+  useChatTileLiveSurface,
+  useChatTileSurfaceRevision,
+} from "@/lib/chats/chat-tile-surface-owner";
 import { epicTerminalUiIdentityKey } from "@/lib/terminals/pending-create-identity";
 
 vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
@@ -156,6 +170,7 @@ const VIEW_TAB_ID = "view-tab-1";
 // store otherwise defaults to `signed-out`.
 beforeEach(() => {
   useAuthStore.setState({ status: "signed-in" });
+  lastSeed = null;
 });
 
 afterEach(() => {
@@ -211,6 +226,9 @@ interface TestState {
   readonly cloudKnownChatIds: Set<string>;
   /** Rows the same mock lists after the viewer's own. */
   readonly otherCloudRows: CloudChatSummary[];
+  /** Rows a query holds in its cache and still returns as `data` while its
+   * `enabled` flag is false, as a disabled React Query does; `null` holds none. */
+  retainedCloudRows: CloudChatSummary[] | null;
   /** The client `useEpicSessionHostClient` answers; null as a suite with no
    * host runtime has always seen. */
   sessionHostClient: HostClient<HostRpcRegistry> | null;
@@ -256,6 +274,7 @@ const testState = vi.hoisted((): TestState => ({
   fatalCloseByChatId: new Map(),
   cloudKnownChatIds: new Set(),
   otherCloudRows: [],
+  retainedCloudRows: null,
   sessionHostClient: null,
   collaboratorChatHostById: new Map(),
   cloudListState: "success",
@@ -317,6 +336,9 @@ vi.mock("@dnd-kit/core", () => ({
 // The rename hook pulls in the open-epic handle + host mutation hooks, which
 // this render-focused test does not provide. Stub it to a no-op so TabGroupView
 // mounts without a HostRuntimeProvider / EpicSessionProvider.
+vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
+  PaneOpener: () => null,
+}));
 vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
   useRenameCanvasTab: () => () => undefined,
 }));
@@ -513,6 +535,24 @@ function cloudRow(
   };
 }
 
+function listedRows(): CloudChatSummary[] {
+  return [
+    ...[...testState.cloudKnownChatIds].map((chatId) =>
+      cloudRow(chatId, "user-1", "host-A", true),
+    ),
+    ...[...testState.collaboratorChatHostById].map(([chatId, ownerHostId]) =>
+      cloudRow(chatId, "collaborator-1", ownerHostId, false),
+    ),
+    ...testState.otherCloudRows,
+  ];
+}
+
+function retainedData(): { chats: CloudChatSummary[] } | undefined {
+  return testState.retainedCloudRows === null
+    ? undefined
+    : { chats: testState.retainedCloudRows };
+}
+
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
@@ -525,20 +565,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
       (testState.cloudListState === "error" ||
         testState.cloudListState === "unsupported");
     return {
-      data: isSuccess
-        ? {
-            chats: [
-              ...[...testState.cloudKnownChatIds].map((chatId) =>
-                cloudRow(chatId, "user-1", "host-A", true),
-              ),
-              ...[...testState.collaboratorChatHostById].map(
-                ([chatId, ownerHostId]) =>
-                  cloudRow(chatId, "collaborator-1", ownerHostId, false),
-              ),
-              ...testState.otherCloudRows,
-            ],
-          }
-        : undefined,
+      data: isSuccess ? { chats: listedRows() } : retainedData(),
       error: isError
         ? {
             code:
@@ -889,11 +916,43 @@ function seedCanvas(
   seedCanvasWithActivePane(tabs, activeTabId, "group-1");
 }
 
-function seedCanvasWithActivePane(
-  tabs: ReadonlyArray<EpicCanvasTileRef>,
-  activeTabId: string | null,
-  activePaneId: string,
-): void {
+interface CanvasSeed {
+  readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
+  readonly activeTabId: string | null;
+  readonly activePaneId: string;
+}
+
+/** The canvas the last seed wrote, so an expectation can be filed over it. */
+let lastSeed: CanvasSeed | null = null;
+
+const SEEDED_ADDRESS: ChatOpenAddress = {
+  epicId: "epic-1",
+  chatId: CHAT.id,
+  hostId: CHAT.hostId,
+};
+
+function isAtSeededAddress(tab: EpicCanvasTileRef): boolean {
+  return (
+    tab.type === "chat" &&
+    tab.id === SEEDED_ADDRESS.chatId &&
+    tab.hostId === SEEDED_ADDRESS.hostId
+  );
+}
+
+function ownerTagOf(tile: EpicCanvasTileRef | undefined): string | undefined {
+  return tile?.type === "chat" ? tile.ownerUserId : undefined;
+}
+
+/** Whether `onCanvas` is already the tile `tab` restates, tag included. */
+function sameTag(
+  onCanvas: EpicCanvasTileRef | undefined,
+  tab: EpicCanvasTileRef,
+): boolean {
+  return onCanvas !== undefined && ownerTagOf(onCanvas) === ownerTagOf(tab);
+}
+
+function writeCanvas(seed: CanvasSeed): void {
+  const { tabs, activeTabId, activePaneId } = seed;
   useEpicCanvasStore.setState({
     tabsById: {
       [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: "epic-1", name: "Epic 1" },
@@ -909,6 +968,101 @@ function seedCanvasWithActivePane(
       },
     },
   });
+}
+
+function seedCanvasWithActivePane(
+  tabs: ReadonlyArray<EpicCanvasTileRef>,
+  activeTabId: string | null,
+  activePaneId: string,
+): void {
+  const seed: CanvasSeed = { tabs, activeTabId, activePaneId };
+  lastSeed = seed;
+  const held = readChatOpenExpectation(SEEDED_ADDRESS);
+  const onCanvas =
+    useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+      ?.tilesByInstanceId ?? {};
+  // A tile already standing on the canvas as it is restated is not an arrival.
+  const atAddress = tabs.filter(
+    (tab) => isAtSeededAddress(tab) && !sameTag(onCanvas[tab.instanceId], tab),
+  );
+  if (held !== null && atAddress.length > 0) {
+    // Tiles of a held address arrive as an open by reference places them,
+    // under the entry's token; the full canvas then restates them unchanged.
+    writeCanvas({
+      ...seed,
+      tabs: tabs.filter((tab) => !isAtSeededAddress(tab)),
+      activeTabId: null,
+    });
+    const authority = chatPlacementAuthority({
+      address: SEEDED_ADDRESS,
+      token: held.token,
+      ownerUserId: held.expected.ownerUserId,
+      focusOnly: false,
+      checkDestination: () => true,
+    });
+    for (const tile of atAddress) {
+      useEpicCanvasStore
+        .getState()
+        .placeTileInTabFromSource(VIEW_TAB_ID, tile, "direct_ui", {
+          preview: false,
+          authority,
+        });
+    }
+  }
+  writeCanvas(seed);
+}
+
+/**
+ * A second tile of the held address in its own pane slot of the seeded
+ * canvas, as the canvas places it: the reducer mints its instance id, which the
+ * returned ref carries. The first tile's body is not mounted to be its
+ * evidence, so the authority here holds the token only.
+ */
+function placeSecondTileOfSeededAddress(
+  tile: EpicCanvasTileRef,
+): EpicCanvasTileRef {
+  const held = readChatOpenExpectation(SEEDED_ADDRESS);
+  const seed = lastSeed;
+  if (held === null || seed === null) throw new Error("no open is held");
+  const holdsToken = chatPlacementAuthority({
+    address: SEEDED_ADDRESS,
+    token: held.token,
+    ownerUserId: held.expected.ownerUserId,
+    focusOnly: false,
+    checkDestination: () => true,
+  });
+  const { placement } = useEpicCanvasStore
+    .getState()
+    .placeTileInPaneFromSource(VIEW_TAB_ID, seed.activePaneId, tile, {
+      mode: "background",
+      index: null,
+      source: "direct_ui",
+      authority: { ...holdsToken, allows: holdsToken.isCurrent },
+    });
+  if (placement.kind !== "created") throw new Error("no tile was created");
+  return { ...tile, instanceId: placement.instanceId };
+}
+
+/**
+ * Files `expected` at the seeded address, over the canvas already seeded: the
+ * tiles at the address leave for the filing and are placed back under its token.
+ */
+function fileOverSeededCanvas(
+  expected: ChatOpenExpectation,
+  askedText: string,
+): void {
+  const seed = lastSeed;
+  if (seed !== null) {
+    writeCanvas({
+      ...seed,
+      tabs: seed.tabs.filter((tab) => !isAtSeededAddress(tab)),
+      activeTabId: null,
+    });
+  }
+  installChatOpenExpectation(SEEDED_ADDRESS, expected, askedText);
+  if (seed !== null) {
+    seedCanvasWithActivePane(seed.tabs, seed.activeTabId, seed.activePaneId);
+  }
 }
 
 // The chat tab's routing menu mounts a mutation hook, and the banner's host
@@ -1833,6 +1987,55 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     ).toBeNull();
   });
 
+  it("names the published copy's owner while the tab renders it, and nothing once the live body replaces it", async () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    onTestFinished(() => {
+      useAuthStore.getState().setSignedOut();
+    });
+    testState.unreachableHostIds.add(CHAT.hostId);
+    testState.sessionHostId = "host-B";
+    seedCanvas([CHAT], CHAT.instanceId);
+    const read = () =>
+      readChatTileSurfaceOwner({
+        epicId: "epic-1",
+        chatId: CHAT.id,
+        hostId: CHAT.hostId,
+        ownerUserId: undefined,
+        instanceId: CHAT.instanceId,
+      });
+    const { container, rerender, unmount } = render(
+      groupView([CHAT], CHAT.instanceId, true),
+    );
+    await waitFor(() => {
+      expect(
+        container.querySelector(
+          '[data-testid="tile-published-chat:epic-1:user-1:chat-1"]',
+        ),
+      ).not.toBeNull();
+    });
+    expect(read()).toBe("user-1");
+
+    testState.unreachableHostIds.delete(CHAT.hostId);
+    rerender(groupView([CHAT], CHAT.instanceId, true));
+    await waitFor(() => {
+      expect(read()).toBeNull();
+    });
+
+    testState.unreachableHostIds.add(CHAT.hostId);
+    rerender(groupView([CHAT], CHAT.instanceId, true));
+    await waitFor(() => {
+      expect(read()).toBe("user-1");
+    });
+    unmount();
+    expect(read()).toBeNull();
+  });
+
   it("flips back to the live chat surface when the bound host returns", async () => {
     testState.unreachableHostIds.add(CHAT.hostId);
     testState.sessionHostId = "host-B";
@@ -2135,8 +2338,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
   /** The open of the address held for owner B, confirmed or not yet. */
   function holdAddress(checked: boolean): void {
     __resetChatOpenExpectationsForTests();
-    installChatOpenExpectation(
-      ADDRESS,
+    fileOverSeededCanvas(
       { ownerUserId: OWNER_B, publicId: PUBLIC_ID },
       PUBLIC_ID,
     );
@@ -2445,8 +2647,9 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
     it.each(CONFIRMATIONS)(
       "a ready owner with a recorded refusal of the store, %s",
       async (_name, checked) => {
-        holdAddress(checked);
         const tagged: EpicCanvasTileRef = { ...CHAT, ownerUserId: OWNER_B };
+        seedCanvas([tagged], tagged.instanceId);
+        holdAddress(checked);
         testState.fatalCloseCodeByChatId.clear();
         testState.missingArtifactIds.clear();
         testState.ownerPoolState = "ready";
@@ -2544,11 +2747,13 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
         "$arm, on a tile $tile",
         async ({ tag, held, copy, arrange }) => {
           __resetChatOpenExpectationsForTests();
-          if (held) holdAddress(true);
-          arrange();
           const tile: EpicCanvasTileRef =
             tag === undefined ? CHAT : { ...CHAT, ownerUserId: tag };
           const forfeited = held && tag === OWNER_A;
+          // The open is filed over the tile it stands on, as its own open placed it.
+          if (held && !forfeited) seedCanvas([tile], tile.instanceId);
+          if (held) holdAddress(true);
+          arrange();
           // The open's own tile is still on the canvas when the tile tagged
           // with another owner arrives beside it.
           seedCanvas(
@@ -2612,7 +2817,11 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
       });
 
       it("substitutes nothing for a fresh tile, and reads its own session's close once its binding records it", async () => {
+        // The open is filed over the tagged tile, and the session closed under it.
+        __resetChatOpenExpectationsForTests();
         seedCanvas([tagged], tagged.instanceId);
+        holdAddress(true);
+        bareSessionClosedAsAbsent();
         const { container, rerender } = render(
           groupView([tagged], tagged.instanceId, true),
         );
@@ -3877,11 +4086,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     const taggedChat: EpicCanvasTileRef = { ...CHAT, ownerUserId: TAG_OWNER };
 
     function holdExpectation(ownerUserId: string, checked: boolean): string {
-      installChatOpenExpectation(
-        ADDRESS,
-        { ownerUserId, publicId: PUBLIC_ID },
-        PUBLIC_ID,
-      );
+      fileOverSeededCanvas({ ownerUserId, publicId: PUBLIC_ID }, PUBLIC_ID);
       const entry = readChatOpenExpectation(ADDRESS);
       if (entry === null) throw new Error("no expectation is held");
       if (checked) markChatOpenExpectationChecked(ADDRESS, entry.token);
@@ -4054,10 +4259,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       "gives a second tile of the address the same answer as the first, the expectation being the address's, %s",
       async (_name, checked) => {
         const token = holdExpectation(TAG_OWNER, checked);
-        const second: EpicCanvasTileRef = {
-          ...taggedChat,
-          instanceId: "inst-chat-2",
-        };
+        const second = placeSecondTileOfSeededAddress(taggedChat);
         for (const tile of [taggedChat, second]) {
           testState.tileSessionAddresses.set(tile.instanceId, {
             chatId: CHAT.id,
@@ -4179,7 +4381,7 @@ describe("<TabGroupView /> a chat opened by address whose session closed fatally
   let toastError!: MockInstance<typeof toast.error>;
 
   function holdExpectation(checked: boolean): string {
-    installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    fileOverSeededCanvas(EXPECTED, "agt-public-1");
     const entry = readChatOpenExpectation(ADDRESS);
     if (entry === null) throw new Error("no expectation is held");
     if (checked) markChatOpenExpectationChecked(ADDRESS, entry.token);
@@ -4244,4 +4446,399 @@ describe("<TabGroupView /> a chat opened by address whose session closed fatally
       expect(toastError).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("the owner a mounted chat tile is showing", () => {
+  const SURFACE_QUERY = {
+    epicId: "epic-1",
+    chatId: CHAT.id,
+    hostId: CHAT.hostId,
+    ownerUserId: undefined,
+  } as const;
+  const ADDRESS = { epicId: "epic-1", chatId: CHAT.id, hostId: CHAT.hostId };
+
+  /** The serving host's lease is ready, or taken down until the next ready. */
+  function setServingLease(status: "ready" | "down"): void {
+    const authority = readyHost(CHAT.hostId);
+    if (status === "down") authority.goCold(CHAT.hostId);
+    else authority.connectComputer(CHAT.hostId);
+  }
+
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "clicked-owner", userName: "U", email: "u@example.com" },
+        { userId: "clicked-owner", username: "U" },
+        [],
+      );
+    setServingLease("ready");
+  });
+
+  afterEach(() => {
+    cleanup();
+    __resetChatOpenExpectationsForTests();
+  });
+
+  /** A live body over a session whose baseline loaded on its open connection. */
+  function mountLoadedLiveBody(instanceId: string) {
+    const session = createChatHandle({
+      instanceId,
+      servingHostId: CHAT.hostId,
+      scopeKey: "clicked-owner:pool-chat\u0000no-expectation",
+    });
+    const snapshot = clickedOwnerPoolSnapshot();
+    act(() => {
+      session.callbacks.onConnectionStatus("open", null, null, null);
+      session.callbacks.onWindowedSnapshot(snapshot);
+      session.callbacks.onSkeletonChunk(clickedOwnerPoolSkeleton(snapshot));
+    });
+    const view = renderHook(() =>
+      useChatTileLiveSurface({
+        ...SURFACE_QUERY,
+        instanceId,
+        ownerTag: undefined,
+        handle: session.handle,
+        address: { chatId: CHAT.id, tileInstanceId: instanceId },
+      }),
+    );
+    const revision = renderHook(() => useChatTileSurfaceRevision());
+    return {
+      session,
+      view,
+      revision,
+      read: () => readChatTileSurfaceOwner({ ...SURFACE_QUERY, instanceId }),
+    };
+  }
+
+  it("names the owner the live body's loaded baseline committed, only for its own occurrence", () => {
+    const { read } = mountLoadedLiveBody("inst-live");
+
+    expect(read()).toBe("clicked-owner");
+    expect(
+      readChatTileSurfaceOwner({
+        ...SURFACE_QUERY,
+        instanceId: "inst-live",
+        ownerUserId: "owner-b",
+      }),
+    ).toBeNull();
+    expect(
+      readChatTileSurfaceOwner({
+        ...SURFACE_QUERY,
+        instanceId: "inst-other",
+      }),
+    ).toBeNull();
+  });
+
+  it("proves nothing while the serving lease is not ready, and again once it is", () => {
+    setServingLease("down");
+    const { read, revision } = mountLoadedLiveBody("inst-live");
+    expect(read()).toBeNull();
+    const before = revision.result.current;
+
+    act(() => {
+      setServingLease("ready");
+    });
+
+    expect(read()).toBe("clicked-owner");
+    expect(revision.result.current).not.toBe(before);
+  });
+
+  it("stops proving when the connection moves past the committed baseline though the snapshot still reads loaded", () => {
+    const { session, read, revision } = mountLoadedLiveBody("inst-live");
+    expect(read()).toBe("clicked-owner");
+    const before = revision.result.current;
+
+    act(() => {
+      session.handle.store.setState((state) => ({
+        connectionEpoch: state.connectionEpoch + 1,
+      }));
+    });
+
+    expect(session.handle.store.getState().snapshotLoaded).toBe(true);
+    expect(read()).toBeNull();
+    expect(revision.result.current).not.toBe(before);
+  });
+
+  it("stops proving inside the same act that moved the connection, before any commit of the new evidence", () => {
+    const { session, read } = mountLoadedLiveBody("inst-live");
+    expect(read()).toBe("clicked-owner");
+
+    act(() => {
+      session.handle.store.setState((state) => ({
+        connectionEpoch: state.connectionEpoch + 1,
+      }));
+      expect(read()).toBeNull();
+    });
+  });
+
+  it("keeps the replacing body's proof when the replaced body's cleanup runs late", () => {
+    const old = mountLoadedLiveBody("inst-live");
+    // The tile's body remounts over the same session before the old one is torn down.
+    const current = renderHook(() =>
+      useChatTileLiveSurface({
+        ...SURFACE_QUERY,
+        instanceId: "inst-live",
+        ownerTag: undefined,
+        handle: old.session.handle,
+        address: { chatId: CHAT.id, tileInstanceId: "inst-live" },
+      }),
+    );
+    expect(old.read()).toBe("clicked-owner");
+
+    old.view.unmount();
+
+    expect(old.read()).toBe("clicked-owner");
+    current.unmount();
+    expect(old.read()).toBeNull();
+  });
+
+  it("proves nothing once another session is acquired at the tile's address, though the old session's own proof is intact, before any body commits the new one", () => {
+    const { session, read } = mountLoadedLiveBody("inst-live");
+    expect(read()).toBe("clicked-owner");
+    // The registry's disposal of the displaced session is held, so its
+    // baseline, owner, close and lease all stand while the registry replaces it.
+    const disposal = vi
+      .spyOn(session.handle, "dispose")
+      .mockImplementation(() => undefined);
+
+    act(() => {
+      const displacing = createChatHandle({
+        instanceId: "inst-live",
+        servingHostId: CHAT.hostId,
+        scopeKey: "displaced:pool-chat\u0000no-expectation",
+      });
+      displacing.callbacks.onConnectionStatus("open", null, null, null);
+      const snapshot = clickedOwnerPoolSnapshot();
+      displacing.callbacks.onWindowedSnapshot(snapshot);
+      displacing.callbacks.onSkeletonChunk(clickedOwnerPoolSkeleton(snapshot));
+      expect(displacing.handle.store.getState().snapshotLoaded).toBe(true);
+      expect(displacing.handle).not.toBe(session.handle);
+      const old = session.handle.store.getState();
+      expect(disposal).toHaveBeenCalled();
+      expect(old.connectionStatus).toBe("open");
+      expect(old.snapshotLoaded).toBe(true);
+      expect(old.transcriptBaselineEpoch).toBe(old.connectionEpoch);
+      expect(old.access?.ownerUserId).toBe("clicked-owner");
+      expect(old.fatalClose).toBeNull();
+      expect(
+        useSelectionAuthorityStore
+          .getState()
+          .leases.find((lease) => lease.hostId === CHAT.hostId)?.status,
+      ).toBe("ready");
+      // Nothing about the old session moved; it is no longer the one the
+      // registry holds at the address.
+      expect(read()).toBeNull();
+    });
+
+    disposal.mockRestore();
+    session.handle.dispose();
+  });
+
+  it("never gives a live tile the proof of an owner whose row a disabled cloud list still holds: the branch stays live on its own healthy session, and the selected surface is the live body's", async () => {
+    // A's row is retained in the list's cache while the list is not enabled,
+    // as a disabled query still returns what it last fetched.
+    const previousSessionHost = testState.sessionHostId;
+    testState.sessionHostId = CHAT.hostId;
+    testState.retainedCloudRows = [
+      cloudRow(CHAT.id, "owner-a", CHAT.hostId, false),
+    ];
+    onTestFinished(() => {
+      testState.sessionHostId = previousSessionHost;
+      testState.retainedCloudRows = null;
+      testState.renderedTileRefs.clear();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+    seedCanvas([CHAT], CHAT.instanceId);
+    // An ordinary open, no expectation held: B's body shows its own baseline.
+    const { read } = mountLoadedLiveBody(CHAT.instanceId);
+    expect(read()).toBe("clicked-owner");
+
+    const { container } = render(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelectorAll('[data-testid^="tile-published-chat:"]'),
+    ).toHaveLength(0);
+    expect(
+      [...testState.renderedTileRefs.keys()].filter((key) =>
+        key.startsWith("published-chat:"),
+      ),
+    ).toEqual([]);
+    expect(read()).toBe("clicked-owner");
+  });
+
+  it("proves nothing for a warm session once its body has unmounted", () => {
+    const { session, view, read } = mountLoadedLiveBody("inst-live");
+    expect(read()).toBe("clicked-owner");
+
+    view.unmount();
+
+    expect(
+      __getChatSessionRegistryForTests().peek(
+        "epic-1",
+        { chatId: CHAT.id, tileInstanceId: "inst-live" },
+        CHAT.hostId,
+      ),
+    ).toBe(session.handle);
+    expect(session.handle.store.getState().snapshotLoaded).toBe(true);
+    expect(read()).toBeNull();
+  });
+
+  describe("beside a published copy of the same tile", () => {
+    const copyOf = (ownerUserId: string): PublishedChatTileRef => ({
+      id: `published-chat:epic-1:${ownerUserId}:${CHAT.id}`,
+      instanceId: "inst-live",
+      type: "published-chat",
+      name: "Chat",
+      hostId: CHAT.hostId,
+      taskId: "epic-1",
+      chatId: CHAT.id,
+      ownerUserId,
+      ownerHostId: CHAT.hostId,
+    });
+
+    function mountCopySurface(
+      input: Readonly<{
+        ref: PublishedChatTileRef | null;
+        hidden: boolean;
+      }>,
+    ) {
+      return renderHook(() =>
+        useChatTileCopySurface({
+          ...SURFACE_QUERY,
+          instanceId: "inst-live",
+          ownerTag: undefined,
+          ref: input.ref,
+          hidden: input.hidden,
+          enabled: true,
+        }),
+      );
+    }
+
+    it("names the copy's owner while the copy is mounted, and the live body's again once it is gone", () => {
+      const { read } = mountLoadedLiveBody("inst-live");
+      const copy = mountCopySurface({ ref: copyOf("owner-b"), hidden: false });
+
+      expect(read()).toBe("owner-b");
+
+      copy.unmount();
+
+      expect(read()).toBe("clicked-owner");
+    });
+
+    it("names nobody for a deleted or revoked chat whose copy is withheld, and the live body's again once it is not", () => {
+      const { read } = mountLoadedLiveBody("inst-live");
+      const withheld = mountCopySurface({ ref: null, hidden: true });
+
+      expect(read()).toBeNull();
+
+      withheld.unmount();
+
+      expect(read()).toBe("clicked-owner");
+    });
+
+    it("keeps proving the copy's owner while another reader of the registry loads a session at the tile's address, and nothing once the copy is gone", () => {
+      const copy = mountCopySurface({ ref: copyOf("owner-b"), hidden: false });
+      const read = () =>
+        readChatTileSurfaceOwner({ ...SURFACE_QUERY, instanceId: "inst-live" });
+      expect(read()).toBe("owner-b");
+
+      // A probe of the owner's session: a real registry session at the same
+      // instance address with its baseline loaded, and no live body publishing it.
+      act(() => {
+        const probe = createChatHandle({
+          instanceId: "inst-live",
+          servingHostId: CHAT.hostId,
+          scopeKey: "probe:pool-chat\u0000no-expectation",
+        });
+        probe.callbacks.onConnectionStatus("open", null, null, null);
+        const snapshot = clickedOwnerPoolSnapshot();
+        probe.callbacks.onWindowedSnapshot(snapshot);
+        probe.callbacks.onSkeletonChunk(clickedOwnerPoolSkeleton(snapshot));
+        expect(probe.handle.store.getState().snapshotLoaded).toBe(true);
+        expect(read()).toBe("owner-b");
+      });
+      expect(read()).toBe("owner-b");
+
+      copy.unmount();
+
+      expect(read()).toBeNull();
+    });
+
+    it("reads a copy of another occurrence as nothing", () => {
+      const copy = mountCopySurface({ ref: copyOf("owner-b"), hidden: false });
+
+      expect(
+        readChatTileSurfaceOwner({
+          ...SURFACE_QUERY,
+          instanceId: "inst-live",
+          hostId: "host-elsewhere",
+        }),
+      ).toBeNull();
+      copy.unmount();
+    });
+  });
+
+  it("follows the owner the session's access names, never the one it committed before", () => {
+    const { session, read } = mountLoadedLiveBody("inst-live");
+
+    act(() => {
+      session.handle.store.setState({
+        access: { role: "owner", ownerUserId: "owner-b", canAct: false },
+      });
+    });
+
+    expect(read()).toBe("owner-b");
+  });
+
+  it("is retracted when the body unmounts", () => {
+    const { view, read, revision } = mountLoadedLiveBody("inst-live");
+    const before = revision.result.current;
+
+    view.unmount();
+
+    expect(read()).toBeNull();
+    expect(revision.result.current).not.toBe(before);
+  });
+
+  it("is retracted for a new viewer of the same session", () => {
+    const { read } = mountLoadedLiveBody("inst-live");
+
+    act(() => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "someone-else", userName: "U", email: "u@example.com" },
+          { userId: "someone-else", username: "U" },
+          [],
+        );
+    });
+
+    expect(read()).toBeNull();
+  });
+
+  it("is retracted, with its revision moving, when a token is filed at the address with no session rebuilt", () => {
+    const { read, revision } = mountLoadedLiveBody("inst-live");
+    expect(read()).toBe("clicked-owner");
+    const before = revision.result.current;
+
+    act(() => {
+      installChatOpenExpectation(
+        ADDRESS,
+        { ownerUserId: "owner-b", publicId: "agt-public-1" },
+        "agt-public-1",
+      );
+    });
+
+    expect(read()).toBeNull();
+    expect(revision.result.current).not.toBe(before);
+  });
 });

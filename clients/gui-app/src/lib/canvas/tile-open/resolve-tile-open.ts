@@ -11,7 +11,6 @@ import {
   type TileIdentity,
 } from "@/stores/epics/canvas/actions";
 import { TILE_KIND_BLANK } from "@/stores/epics/canvas/tile-kinds";
-import type { CanvasTiles } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
@@ -371,31 +370,13 @@ interface TileOpenProbe {
  * owner than the one its answer verified: it then lands on nothing and opens
  * nothing beside it ({@link openTileHit}, {@link resolveTileOpen}).
  */
-export function addressHeldByOtherOwner(
+function addressHeldByOtherOwner(
   open: TileOpenProbe,
   canvas: EpicCanvasState,
 ): boolean {
   const owner = open.addressOwnerUserId;
   return (
     owner !== undefined && findAddressTile(canvas, open.node, owner).foreign
-  );
-}
-
-/**
- * Whether a tile at `open`'s address tagged with another owner than the one
- * its answer verified ({@link addressHeldByOtherOwner}) is open in any tab of
- * task `epicId`: an open by address never files beside one.
- */
-export function taskHeldByOtherOwner(
-  state: CanvasTiles,
-  epicId: string,
-  open: TileOpenProbe,
-): boolean {
-  return Object.entries(state.canvasByTabId).some(
-    ([tabId, canvas]) =>
-      canvas !== undefined &&
-      state.tabsById[tabId]?.epicId === epicId &&
-      addressHeldByOtherOwner(open, canvas),
   );
 }
 

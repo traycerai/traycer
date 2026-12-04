@@ -26,6 +26,7 @@ import {
   type PlacedFocusTarget,
 } from "@/stores/epics/canvas/store";
 import {
+  TILE_AUTHORITY_REFUSED,
   TILE_NOT_PLACED,
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
@@ -43,13 +44,13 @@ import {
   isBrowserSessionTileRef,
   type EpicCanvasState,
 } from "@/stores/epics/canvas/types";
-import type { MobileTileOpenSlots, TileOpenIntent } from "./intent";
+import type {
+  MobileTileOpenSlots,
+  TileOpenIntent,
+  TileOpenPlan,
+} from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
-import {
-  openTileHit,
-  resolveTileOpen,
-  taskHeldByOtherOwner,
-} from "./resolve-tile-open";
+import { openTileHit, resolveTileOpen } from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
 
 /**
@@ -142,7 +143,9 @@ export function openTileWithNavigation(
   navigateNested: NavigateNestedFocus,
   options: OpenTileOptions,
 ): NestedFocusTarget | null {
-  return openTileThrough(intent, navigateNested, options, executeTileOpen);
+  return intent.addressAuthority === undefined
+    ? openTileThrough(intent, navigateNested, options, executeTileOpen)
+    : openTileReportingPlacement(intent, navigateNested, options).target;
 }
 
 /**
@@ -158,12 +161,22 @@ export function openTileReportingPlacement(
   options: OpenTileOptions,
 ): PlacedFocusTarget {
   let placement: TilePlacement = TILE_NOT_PLACED;
+  if (intent.addressAuthority?.isCurrent() === false) {
+    return { target: null, placement: TILE_AUTHORITY_REFUSED };
+  }
   const target = openTileThrough(intent, navigateNested, options, (args) =>
     executeTileOpenReportingPlacement(args, (reported) => {
       placement = reported;
     }),
   );
-  return { target, placement };
+  return {
+    target,
+    placement:
+      intent.addressAuthority?.focusOnly === true &&
+      placement === TILE_NOT_PLACED
+        ? TILE_AUTHORITY_REFUSED
+        : placement,
+  };
 }
 
 /**
@@ -174,20 +187,18 @@ export function openTileReportingPlacement(
  * another header tab is not one this open lands on.
  */
 export function openTileLandsOnOpenTile(intent: TileOpenIntent): boolean {
-  const tabId = resolveHeaderTabId(intent, false);
-  if (tabId === null) return false;
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-  return canvas !== undefined && openTileHit(intent, canvas) !== null;
+  return openTileExistingInstanceId(intent) !== null;
 }
 
-/** {@link taskHeldByOtherOwner} for `intent`'s task, now. */
-export function openTileHeldByOtherOwner(intent: TileOpenIntent): boolean {
-  const state = useEpicCanvasStore.getState();
-  const epicId =
-    "tabId" in intent.target
-      ? state.tabsById[intent.target.tabId]?.epicId
-      : intent.target.epicId;
-  return epicId !== undefined && taskHeldByOtherOwner(state, epicId, intent);
+export function openTileExistingInstanceId(
+  intent: TileOpenIntent,
+): string | null {
+  const tabId = resolveHeaderTabId(intent, false);
+  if (tabId === null) return null;
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  return canvas === undefined
+    ? null
+    : (openTileHit(intent, canvas)?.instanceId ?? null);
 }
 
 function openTileThrough(
@@ -199,7 +210,10 @@ function openTileThrough(
   if (opensPendingMove(intent)) return null;
   // Resolve the header tab FIRST: for an `{ epicId }` target this can create
   // one, and the resolver needs THAT tab's canvas.
-  const tabId = resolveHeaderTabId(intent, options.createTab);
+  const tabId = resolveHeaderTabId(
+    intent,
+    options.createTab && intent.addressAuthority?.focusOnly !== true,
+  );
   if (tabId === null) return null;
   // Recorded here rather than inside the executor because THIS is the seam a
   // request comes through - the executor also runs for placements that reuse
@@ -207,7 +221,8 @@ function openTileThrough(
   // in this session, not what the placement decided. A tile the persisted
   // layout restored never reaches this line, which is the whole distinction.
   // See `tile-open-provenance.ts`.
-  markTileOpenRequested(intent.node.instanceId);
+  if (intent.addressAuthority === undefined)
+    markTileOpenRequested(intent.node.instanceId);
   const store = useEpicCanvasStore.getState();
   const canvas = store.canvasByTabId[tabId] ?? createEmptyCanvas();
   const plan = resolveTileOpen({
@@ -220,28 +235,7 @@ function openTileThrough(
     singleTileViewport: isMobileViewport(),
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
   });
-  // And the tile the open actually LANDS ON, which for a dedupe hit is not the
-  // one the intent named. Every caller mints a fresh instance id per intent,
-  // so `focus-existing` discards it and focuses a tile already on the canvas
-  // under an id this function has never seen. Marking only the intent's id
-  // records the request against a tile that will never mount, and the tile
-  // that does mount reads `false` - an explicit Open of a sleeping agent that
-  // leaves it asleep.
-  //
-  // Marked IN ADDITION to the line above rather than instead of it: for most
-  // other plan kinds the intent's instance is the one that mounts. `noop` (a
-  // BACKGROUND open of an already-open tile) deliberately gets neither - it
-  // changes nothing on the canvas by contract, and waking an agent is a
-  // change.
-  if (plan.kind === "focus-existing") {
-    markTileOpenRequested(plan.instanceId);
-  }
-  if (
-    plan.kind === "show-in-mobile-secondary" &&
-    plan.existingInstanceId !== null
-  ) {
-    markTileOpenRequested(plan.existingInstanceId);
-  }
+  if (intent.addressAuthority === undefined) markExistingOpenRequested(plan);
   const epicId = store.tabsById[tabId]?.epicId ?? null;
   releaseFloatClaimedByCanvas(intent, epicId);
   const target = execute({
@@ -254,6 +248,7 @@ function openTileThrough(
     pipOrigin: options.pipOrigin,
     provenance: options.provenance,
     adoptHtmlVersion: intent.adoptHtmlVersion === true,
+    addressAuthority: intent.addressAuthority,
   });
   // And again on the id it landed under: into a pane, the canvas mints one of
   // its own, because a row's ref outlives one open.
@@ -261,6 +256,18 @@ function openTileThrough(
     markTileOpenRequested(target.tileInstanceId);
   }
   return target;
+}
+
+/** Ordinary focus wakes its existing instance. Address opens wait for validation. */
+function markExistingOpenRequested(plan: TileOpenPlan): void {
+  if (plan.kind === "focus-existing") {
+    markTileOpenRequested(plan.instanceId);
+  } else if (
+    plan.kind === "show-in-mobile-secondary" &&
+    plan.existingInstanceId !== null
+  ) {
+    markTileOpenRequested(plan.existingInstanceId);
+  }
 }
 
 /**

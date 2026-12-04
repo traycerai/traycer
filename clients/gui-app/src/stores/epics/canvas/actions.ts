@@ -76,16 +76,24 @@ import type { PaneTileOpenOptions } from "@/lib/canvas/tile-open/intent";
  * `created` names the instance that entered the canvas under the id it landed
  * with, `focused-existing` the tile already on it that the open resolved to.
  */
-export type TilePlacement =
+type CanvasReducerPlacement =
   | { readonly kind: "created"; readonly instanceId: string }
   | { readonly kind: "focused-existing"; readonly instanceId: string }
   | { readonly kind: "not-placed" };
 
-export const TILE_NOT_PLACED: TilePlacement = { kind: "not-placed" };
+export type TilePlacement =
+  | CanvasReducerPlacement
+  | { readonly kind: "authority-refused" };
+
+export const TILE_NOT_PLACED = { kind: "not-placed" } as const;
+
+export const TILE_AUTHORITY_REFUSED: TilePlacement = {
+  kind: "authority-refused",
+};
 
 export interface PlacedCanvas {
   readonly canvas: EpicCanvasState;
-  readonly placement: TilePlacement;
+  readonly placement: CanvasReducerPlacement;
 }
 
 // ---------------------------------------------------------------------------

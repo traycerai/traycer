@@ -63,8 +63,17 @@ import {
   useChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
   installChatOpenExpectation,
-  placeChatOpenTile,
+  chatPlacementAuthority,
+  type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
+import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import {
@@ -266,6 +275,56 @@ import {
 } from "@/stores/epics/canvas/canvas-desktop-projection";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+
+/**
+ * Files (or joins) the expectation at `address` and places its chat tile the way
+ * an open by reference does: through the placement authority of the filing's
+ * token. Returns the instance the canvas reducer actually created.
+ */
+function openFiledChatTile(args: {
+  readonly address: ChatOpenAddress;
+  readonly expected: ChatOpenExpectation;
+  readonly tabId: string;
+  readonly instanceId: string;
+  readonly hostId: string;
+}): string {
+  const { address, expected, tabId, instanceId, hostId } = args;
+  const store = useEpicCanvasStore.getState();
+  if (store.tabsById[tabId] === undefined) {
+    store.openEpicTabWithId(tabId, address.epicId, "Task");
+  }
+  const install = installChatOpenExpectation(address, expected, "agt-public-1");
+  if (install.kind !== "filed" && install.kind !== "joined") {
+    throw new Error("the expectation was not filed");
+  }
+  const { placement } = openTileReportingPlacement(
+    {
+      ...tileIntent(
+        makeOpenableNodeRef({
+          id: address.chatId,
+          instanceId,
+          type: "chat",
+          name: "Fix the build",
+          hostId,
+        }),
+        { tabId },
+        "explicit",
+        "direct_ui",
+      ),
+      addressAuthority: chatPlacementAuthority({
+        address,
+        token: install.token,
+        ownerUserId: expected.ownerUserId,
+        focusOnly: false,
+        checkDestination: () => true,
+      }),
+    },
+    commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user" },
+  );
+  if (placement.kind !== "created") throw new Error("no tile was created");
+  return placement.instanceId;
+}
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
@@ -1617,19 +1676,14 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   /** Opens the chat at `ADDRESS` as a tile of the header tab `tabId`, opening that tab for the task first. */
-  function openAddressTile(tabId: string, instanceId: string): void {
-    const store = useEpicCanvasStore.getState();
-    store.openEpicTabWithId(tabId, ADDRESS.epicId, "Task");
-    store.openTileInTab(
+  function openAddressTile(tabId: string, instanceId: string): string {
+    return openFiledChatTile({
+      address: ADDRESS,
+      expected: EXPECTED,
       tabId,
-      makeOpenableNodeRef({
-        id: CHAT_ID,
-        instanceId,
-        type: "chat",
-        name: "Fix the build",
-        hostId: OWNER_HOST_ID,
-      }),
-    );
+      instanceId,
+      hostId: OWNER_HOST_ID,
+    });
   }
 
   /** The tile instances of the chat at `ADDRESS` on every canvas. */
@@ -1748,17 +1802,15 @@ describe("a tile holding an open expectation follows the line of the peer servin
     "never remounts a tile or opens another session when desktop replays it after %s",
     async (retirement) => {
       const tabId = "replayed-tab";
-      const instanceId = "replayed-tile";
+      const requestedId = "replayed-tile";
       const mounted = vi.fn();
       const opened = serveFromAMachine();
-      const install = installChatOpenExpectation(
-        ADDRESS,
-        EXPECTED,
-        "agt-public-1",
-      );
-      placeChatOpenTile(install, () => {
-        openAddressTile(tabId, instanceId);
-        return { placement: { kind: "created", instanceId } } as const;
+      const instanceId = openFiledChatTile({
+        address: ADDRESS,
+        expected: EXPECTED,
+        tabId,
+        instanceId: requestedId,
+        hostId: OWNER_HOST_ID,
       });
 
       function Tile() {
@@ -2098,6 +2150,37 @@ describe("a tile holding an open expectation follows the line of the peer servin
       expect(second.result.current?.store).toBe(result.current?.store);
       expect(states(opened[0])).toBe("expected");
       openAddressTile("tab-1", "inst-1");
+      // The first tile's body shows the owner on the shared session's committed
+      // baseline, which is what lets the second open stand beside it.
+      const sharedHandle = result.current;
+      if (sharedHandle === null) throw new Error("no shared session");
+      act(() => {
+        const { connectionEpoch } = sharedHandle.store.getState();
+        sharedHandle.store.setState({
+          connectionStatus: "open",
+          snapshotLoaded: true,
+          transcriptBaselineEpoch: connectionEpoch,
+          access: {
+            role: "owner",
+            ownerUserId: EXPECTED.ownerUserId,
+            canAct: false,
+          },
+        });
+        useSelectionAuthorityStore.setState({
+          leases: [{ hostId: OWNER_HOST_ID, status: "ready", dead: null }],
+        });
+      });
+      renderHook(() => {
+        useChatTileLiveSurface({
+          epicId: ADDRESS.epicId,
+          chatId: CHAT_ID,
+          hostId: OWNER_HOST_ID,
+          instanceId: "inst-1",
+          ownerTag: undefined,
+          handle: sharedHandle,
+          address: CHAT_ID,
+        });
+      });
       openAddressTile("tab-2", "inst-2");
       const closeFirst = vi.fn(retiresThroughTheStore("tab-1"));
       const closeSecond = vi.fn(retiresThroughTheStore("tab-2"));
@@ -2254,19 +2337,20 @@ describe("a tile holding an open expectation follows the line of the peer servin
       // One commit: the refused tile's view goes, the new open files its
       // expectation, places its tile and mounts it.
       let second: string | undefined;
+      let placedSecond = "";
       act(() => {
         first.unmount();
         installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
         second = readChatOpenExpectation(ADDRESS)?.token;
-        openAddressTile("tab-1", "inst-2");
-        render(<Tile instanceId="inst-2" />, { wrapper });
+        placedSecond = openAddressTile("tab-1", "inst-2");
+        render(<Tile instanceId={placedSecond} />, { wrapper });
       });
 
       expect(second).toBeDefined();
       expect(close).toHaveBeenCalledTimes(1);
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(readChatOpenExpectation(ADDRESS)?.token).toBe(second);
-      expect(addressTiles()).toEqual(["inst-2"]);
+      expect(addressTiles()).toEqual([placedSecond]);
     });
   });
 });
@@ -2483,8 +2567,13 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
     it("is read under the tile's own key, and retires the tile and its record", async () => {
       const toastError = vi.spyOn(toast, "error");
       const opened = servePoolAndOwner();
-      installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
-      openTile(INSTANCE);
+      openFiledChatTile({
+        address: ADDRESS,
+        expected: EXPECTED,
+        tabId: TAB_ID,
+        instanceId: INSTANCE,
+        hostId: OWNER_HOST_ID,
+      });
       const view = mountTile(INSTANCE, OWNER_USER_ID, "offline");
       const retire = (members: ReadonlySet<string>): void => {
         useEpicCanvasStore

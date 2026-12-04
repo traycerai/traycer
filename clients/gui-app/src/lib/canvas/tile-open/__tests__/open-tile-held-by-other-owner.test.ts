@@ -8,7 +8,6 @@ import { tileIntent, type TileOpenIntent } from "../intent";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
-  openTileHeldByOtherOwner,
   openTileLandsOnOpenTile,
   openTileReportingPlacement,
   type OpenTileOptions,
@@ -75,11 +74,10 @@ afterEach(() => {
 });
 
 describe("an open by address, with the header tab holding a tile at the address", () => {
-  it("places nothing, focuses nothing and reports held by another owner, when the held tile is tagged with another owner than the one verified", () => {
+  it("places nothing and focuses nothing, when the held tile is tagged with another owner than the one verified: the resolver guard refuses it", () => {
     holdChatTile(OWNER_A);
     const intent = openByAddress(OWNER_B);
 
-    expect(openTileHeldByOtherOwner(intent)).toBe(true);
     expect(openTileLandsOnOpenTile(intent)).toBe(false);
     const { placement } = openTileReportingPlacement(
       intent,
@@ -97,7 +95,6 @@ describe("an open by address, with the header tab holding a tile at the address"
     holdChatTile(OWNER_A);
     const intent = { ...openByAddress(OWNER_B), dedupe: false };
 
-    expect(openTileHeldByOtherOwner(intent)).toBe(true);
     const { placement } = openTileReportingPlacement(
       intent,
       commitWithoutNavigation,
@@ -117,7 +114,6 @@ describe("an open by address, with the header tab holding a tile at the address"
       holdChatTile(tag);
       const intent = openByAddress(OWNER_B);
 
-      expect(openTileHeldByOtherOwner(intent)).toBe(false);
       expect(openTileLandsOnOpenTile(intent)).toBe(true);
       const { placement } = openTileReportingPlacement(
         intent,
@@ -137,7 +133,6 @@ describe("an open by address, with the header tab holding a tile at the address"
     holdChatTile(OWNER_A);
     const intent = openByAddress(null);
 
-    expect(openTileHeldByOtherOwner(intent)).toBe(false);
     const { placement } = openTileReportingPlacement(
       intent,
       commitWithoutNavigation,
@@ -154,7 +149,6 @@ describe("an open by address, with the header tab holding a tile at the address"
     useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
     const intent = openByAddress(OWNER_B);
 
-    expect(openTileHeldByOtherOwner(intent)).toBe(false);
     const { placement } = openTileReportingPlacement(
       intent,
       commitWithoutNavigation,

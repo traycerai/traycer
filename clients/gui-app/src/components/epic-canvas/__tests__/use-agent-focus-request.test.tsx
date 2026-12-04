@@ -1,4 +1,8 @@
 import {
+  mountLiveSurface,
+  type MountedLiveSurface,
+} from "@/lib/chats/__tests__/mounted-surface-fixtures";
+import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
@@ -370,6 +374,22 @@ function listChat(handle: OpenEpicStoreHandle, chatId: string): void {
   });
 }
 
+/** The tile `instanceId`'s body is mounted live and shows the chat's owner. */
+function mountTileSurface(
+  instanceId: string,
+  ownerTag: string | undefined,
+): MountedLiveSurface {
+  return mountLiveSurface({
+    epicId: TASK_ID,
+    chatId: CHAT_ID,
+    hostId: HOST_ID,
+    instanceId,
+    ownerTag,
+    shownOwnerUserId: OWNER_KEY,
+    viewerUserId: "user-test",
+  });
+}
+
 /**
  * One epic open in two header tabs: the route's own tab `TAB_ID`, active, whose
  * pane holds an unrelated tile, and `OTHER_TAB_ID`, which holds the chat the
@@ -399,6 +419,7 @@ function holdChatInAnotherHeaderTab(): void {
       hostId: HOST_ID,
     }),
   );
+  mountTileSurface("inst-elsewhere", undefined);
 }
 
 /** The route's own header tab holds the chat's tile `inst-held`, tagged with `owner` (untagged for `null`). */
@@ -416,6 +437,9 @@ function holdChatTile(owner: string | null): void {
     TAB_ID,
     owner === null ? node : { ...node, ownerUserId: owner },
   );
+  if (owner === null || owner === OWNER_KEY) {
+    mountTileSurface("inst-held", owner ?? undefined);
+  }
 }
 
 /** The chat's instances on the route's tab canvas. */
@@ -608,6 +632,7 @@ describe("a route that names an agent by its public id", () => {
         hostId: HOST_ID,
       }),
     );
+    mountTileSurface("inst-open", undefined);
     answerWith(agentAnswer({ taskId: TASK_ID }));
 
     mountWith(
@@ -1136,6 +1161,7 @@ describe("a route that names a bare id", () => {
       requestKeyId: "bare-chat-1",
       activeSatisfiesRequest: false,
       asking: false,
+      holdsLanding: false,
     });
     expect(mocks.request).not.toHaveBeenCalled();
   });
@@ -1995,6 +2021,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
           hostId: HOST_ID,
         }),
       );
+      mountTileSurface("inst-open", undefined);
 
       await mountSettledUnlined(agentAnswer({ taskId: TASK_ID }), (handle) => {
         handle.store.setState({
@@ -2268,6 +2295,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
         hostId: HOST_ID,
       }),
     );
+    mountTileSurface("inst-open", undefined);
     answerWith(agentAnswer({ taskId: TASK_ID }));
 
     mountWith(route, (handle) => {
@@ -2424,5 +2452,159 @@ describe("a verdict that refuses is decided again on the facts as they stand whe
     expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
     await quietWindow();
     expect(toastError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a route that focuses the tile whose mounted body proves the answered owner", () => {
+  const route = {
+    focusArtifactId: undefined,
+    focusAgentPublicId: PUBLIC_ID,
+    active: null,
+  } as const;
+  const OWNER_B = "owner-b";
+
+  /** The answer names A, the owner the tile's body shows. */
+  function answerAsA(): void {
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+  }
+
+  /** The route's tab holds an untagged tile of the chat. */
+  function holdUntaggedTile(): void {
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(TAB_ID, TASK_ID, "Task");
+    store.openTileInTab(
+      TAB_ID,
+      makeOpenableNodeRef({
+        id: CHAT_ID,
+        instanceId: "inst-held",
+        type: "chat",
+        name: "Fix the build",
+        hostId: HOST_ID,
+      }),
+    );
+  }
+
+  function mountBody(shown: string): MountedLiveSurface {
+    return mountLiveSurface({
+      epicId: TASK_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+      instanceId: "inst-held",
+      ownerTag: undefined,
+      shownOwnerUserId: shown,
+      viewerUserId: "user-test",
+    });
+  }
+
+  it("refuses when the tile's body shows B and the answer names A", async () => {
+    holdUntaggedTile();
+    mountBody(OWNER_B);
+    answerAsA();
+
+    mountWith(route, (handle) => {
+      listChat(handle, CHAT_ID);
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+    expect(heldInstances()).toEqual(["inst-held"]);
+  });
+
+  /** The answer and the task's list both name B. */
+  function answerAndListAsB(handle: OpenEpicStoreHandle): void {
+    const answered = agentAnswer({ taskId: TASK_ID });
+    answerWith({
+      ...answered,
+      identity: { ...answered.identity, ownerUserId: OWNER_B },
+    });
+    handle.store.setState({
+      chats: {
+        allIds: [CHAT_ID],
+        byId: { [CHAT_ID]: { ...projectedChat(CHAT_ID), userId: OWNER_B } },
+      },
+    });
+  }
+
+  it("refuses an ordinary live body of A when the answer and the list name B, though A's body is proven", async () => {
+    holdUntaggedTile();
+    mountBody(OWNER_KEY);
+
+    mountWith(route, answerAndListAsB);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+    expect(heldInstances()).toEqual(["inst-held"]);
+  });
+
+  it("focuses the live body of B when the answer and the list name B", async () => {
+    holdUntaggedTile();
+    mountBody(OWNER_B);
+
+    mountWith(route, answerAndListAsB);
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(heldInstances()).toEqual(["inst-held"]);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("refuses a tile no mounted body proves, then re-decides once when its proof arrives, on the same request", async () => {
+    holdUntaggedTile();
+    answerAsA();
+    mountWith(route, (handle) => {
+      listChat(handle, CHAT_ID);
+    });
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+    // The refusal withholds the default landing and keeps the request's key.
+    const key = latestRequest().requestKeyId;
+    expect(latestRequest().holdsLanding).toBe(true);
+    const asked = mocks.request.mock.calls.length;
+
+    act(() => {
+      mountBody(OWNER_KEY);
+    });
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(latestRequest().requestKeyId).toBe(key);
+    expect(heldInstances()).toEqual(["inst-held"]);
+    expect(mocks.request.mock.calls).toHaveLength(asked);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses when the body is gone after the verdict was decided and before it is published", async () => {
+    holdUntaggedTile();
+    const body = mountBody(OWNER_KEY);
+    answerAsA();
+    meanwhile.atCommit = {
+      when: () => latest?.agentAnswer !== null,
+      change: () => {
+        queueMicrotask(() => {
+          act(() => {
+            body.unmount();
+          });
+        });
+      },
+      fired: false,
+    };
+
+    mountWith(route, (handle) => {
+      listChat(handle, CHAT_ID);
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(latestRequest().agentTarget).toBeNull();
+    expect(heldInstances()).toEqual(["inst-held"]);
   });
 });

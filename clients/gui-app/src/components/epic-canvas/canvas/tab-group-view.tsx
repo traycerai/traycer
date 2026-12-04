@@ -72,6 +72,7 @@ import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-qu
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
+import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
   useHostRefusesEpicStore,
@@ -2087,6 +2088,18 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isRetractedAsRevoked,
     publishedFallbackRef,
   ]);
+  // The copy branch below renders `publishedFallbackRef` only when the tab is
+  // neither deleted nor revoked; that is the copy this tile is showing.
+  useChatTileCopySurface({
+    epicId,
+    chatId: activeTab.id,
+    hostId: activeTab.hostId,
+    instanceId: activeTab.instanceId,
+    ownerTag: openedChatOwnerUserId(activeTab) ?? undefined,
+    enabled: activeTab.type === "chat",
+    hidden: isRemoteDeleted || isRetractedAsRevoked,
+    ref: publishedFallbackRef,
+  });
 
   if (isRemoteDeleted) {
     return (

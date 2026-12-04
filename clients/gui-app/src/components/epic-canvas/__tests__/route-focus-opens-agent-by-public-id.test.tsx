@@ -1,3 +1,8 @@
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  mountLiveSurface,
+  type MountedLiveSurface,
+} from "@/lib/chats/__tests__/mounted-surface-fixtures";
 import {
   useEffect,
   useLayoutEffect,
@@ -425,6 +430,36 @@ function convertingRecord(): ChatRecordSummaryV17 {
   };
 }
 
+const mountedBodies = new Map<string, MountedLiveSurface>();
+
+/** The tile `instanceId`'s body is mounted live and shows `shown`. */
+function mountTileSurface(instanceId: string, shown: string): void {
+  mountedBodies.get(instanceId)?.unmount();
+  mountedBodies.set(
+    instanceId,
+    mountLiveSurface({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+      instanceId,
+      ownerTag: undefined,
+      shownOwnerUserId: shown,
+      viewerUserId: "user-test",
+    }),
+  );
+}
+
+/** The notices the person sees: one toast per distinct message and id, however often it was raised. */
+function distinctNotices(): string[] {
+  return [
+    ...new Set(
+      toastError.mock.calls.map(([message, options]) =>
+        JSON.stringify([message, options?.id]),
+      ),
+    ),
+  ];
+}
+
 function chatTile(instanceId: string): EpicArtifactRef {
   return makeOpenableNodeRef({
     id: CHAT_ID,
@@ -501,6 +536,7 @@ function mountWith(
 }
 
 beforeEach(() => {
+  mountedBodies.clear();
   tileLeaves.armed = null;
   beforePublication.armed = null;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -671,6 +707,7 @@ describe("a route that names an agent by its public id", () => {
         hostId: HOST_ID,
       }),
     );
+    mountTileSurface("inst-same", OWNER_KEY);
     answerNow(agentAnswer(EPIC_ID));
 
     mount(INTENT);
@@ -733,7 +770,7 @@ describe("a route that names an agent by its public id", () => {
 
   describe("with the agent's chat listed by the task and its tile open in the route's tab, beside another tile", () => {
     /** The tab holds the chat's tile, then the bystander's, which is the one active; a second tab of the task is open behind it. */
-    function seedTabsHoldingTheChat(): void {
+    function seedTabsHoldingTheChat(shown: string): void {
       recordsStore.set([
         {
           id: CHAT_ID,
@@ -753,6 +790,7 @@ describe("a route that names an agent by its public id", () => {
       const store = useEpicCanvasStore.getState();
       store.openEpicTabWithId(OTHER_TAB_ID, EPIC_ID, "Other");
       store.openTileInTab(TAB_ID, chatTile("inst-in-the-tab"));
+      mountTileSurface("inst-in-the-tab", shown);
       store.openTileInTab(
         TAB_ID,
         makeOpenableNodeRef({
@@ -767,7 +805,7 @@ describe("a route that names an agent by its public id", () => {
     }
 
     it("focuses that tile as it is: no new tile, no expectation", async () => {
-      seedTabsHoldingTheChat();
+      seedTabsHoldingTheChat(OWNER_KEY);
       answerNow(agentAnswer(EPIC_ID));
 
       mountWith(INTENT, listTheChat);
@@ -784,7 +822,7 @@ describe("a route that names an agent by its public id", () => {
     });
 
     it("does not publish reuse when a layout effect replaces the listed owner before publication", async () => {
-      seedTabsHoldingTheChat();
+      seedTabsHoldingTheChat(OWNER_KEY);
       answerNow(agentAnswer(EPIC_ID));
       // Prime this request's cache, so the next mount renders the answer
       // before its sibling layout effect publishes the new list.
@@ -822,7 +860,7 @@ describe("a route that names an agent by its public id", () => {
     });
 
     it("leaves focus and its key alone when the list changes after a reuse answer", async () => {
-      seedTabsHoldingTheChat();
+      seedTabsHoldingTheChat(OWNER_KEY);
       answerNow(agentAnswer(EPIC_ID));
       let restoreOwner = (): void => {
         throw new Error("no handle for the route");
@@ -848,6 +886,60 @@ describe("a route that names an agent by its public id", () => {
       await waitFor(() => expect(activeArtifactId()).toBe(CHAT_ID));
     });
 
+    it("leaves focus and its key alone when the mounted body's connection moves past its baseline after a reuse answer, then focuses once on a current baseline", async () => {
+      seedTabsHoldingTheChat(OWNER_KEY);
+      answerNow(agentAnswer(EPIC_ID));
+      const session = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        { chatId: CHAT_ID, tileInstanceId: "inst-in-the-tab" },
+        HOST_ID,
+      );
+      if (session === null) throw new Error("the body has no session");
+      // The route's own request after the answer is published and before it places.
+      tileLeaves.armed = {
+        when: (request) => request.agentAnswer?.expected === null,
+        happens: () => {
+          session.store.setState((state) => ({
+            connectionEpoch: state.connectionEpoch + 1,
+          }));
+        },
+      };
+      let focusedOnTheChat = 0;
+      const stopWatching = useEpicCanvasStore.subscribe((state, previous) => {
+        const now = state.canvasByTabId[TAB_ID]?.root;
+        const before = previous.canvasByTabId[TAB_ID]?.root;
+        if (now !== before && activeArtifactId() === CHAT_ID) {
+          focusedOnTheChat += 1;
+        }
+      });
+      onTestFinished(stopWatching);
+
+      mountWith(INTENT, listTheChat);
+
+      await answerHandled();
+      expect(session.store.getState().snapshotLoaded).toBe(true);
+      expect(activeArtifactId()).toBe(BYSTANDER_ID);
+      expect(expectationOfTheChat()).toBeNull();
+      expect(instancesIn(TAB_ID).sort()).toEqual([
+        "inst-bystander",
+        "inst-in-the-tab",
+      ]);
+
+      act(() => {
+        session.store.setState((state) => ({
+          transcriptBaselineEpoch: state.connectionEpoch,
+        }));
+      });
+
+      await waitFor(() => expect(activeArtifactId()).toBe(CHAT_ID));
+      expect(focusedOnTheChat).toBe(1);
+      expect(expectationOfTheChat()).toBeNull();
+      expect(instancesIn(TAB_ID).sort()).toEqual([
+        "inst-bystander",
+        "inst-in-the-tab",
+      ]);
+    });
+
     it.each([
       [
         "another owner's",
@@ -858,20 +950,14 @@ describe("a route that names an agent by its public id", () => {
         { ownerUserId: OWNER_KEY, publicId: "agt-public-other" },
       ],
     ])(
-      "focuses nothing when %s expectation is held at the address when the route opens, though the answer reused the tile: the active tile and the entry are as they were",
+      "focuses nothing when %s expectation is held at the address, which the tile's body shows: the active tile and the entry are as they were, and the refusal is said once",
       async (_name, contradicting) => {
-        seedTabsHoldingTheChat();
-        let held: ChatOpenExpectationEntry | null = null;
-        // Filed after the answer reused the tile, before the route opens.
-        tileLeaves.armed = {
-          when: (request) => request.agentAnswer?.expected === null,
-          happens: () => {
-            held = holdCheckedExpectation(
-              contradicting,
-              contradicting.publicId,
-            );
-          },
-        };
+        // The tile's body shows the owner the entry names, so the entry is admitted.
+        seedTabsHoldingTheChat(contradicting.ownerUserId);
+        const held = holdCheckedExpectation(
+          contradicting,
+          contradicting.publicId,
+        );
         const tilesBefore = instancesIn(TAB_ID).sort();
         answerNow(agentAnswer(EPIC_ID));
 
@@ -881,26 +967,20 @@ describe("a route that names an agent by its public id", () => {
         await act(async () => {
           await Promise.resolve();
         });
-        expect(held).not.toBeNull();
         expect(activeArtifactId()).toBe(BYSTANDER_ID);
         expect(instancesIn(TAB_ID).sort()).toEqual(tilesBefore);
         expect(instancesIn(OTHER_TAB_ID)).toEqual([]);
         expect(expectationOfTheChat()).toEqual(held);
+        expect(distinctNotices()).toHaveLength(1);
       },
     );
 
     it("still focuses the reused tile when the expectation held at the address names the answered agent, and leaves it as it was", async () => {
-      seedTabsHoldingTheChat();
-      let held: ChatOpenExpectationEntry | null = null;
-      tileLeaves.armed = {
-        when: (request) => request.agentAnswer?.expected === null,
-        happens: () => {
-          held = holdCheckedExpectation(
-            { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID.toUpperCase() },
-            PUBLIC_ID,
-          );
-        },
-      };
+      seedTabsHoldingTheChat(OWNER_KEY);
+      const held = holdCheckedExpectation(
+        { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID.toUpperCase() },
+        PUBLIC_ID,
+      );
       answerNow(agentAnswer(EPIC_ID));
 
       mountWith(INTENT, listTheChat);
@@ -908,7 +988,6 @@ describe("a route that names an agent by its public id", () => {
       await waitFor(() => {
         expect(activeArtifactId()).toBe(CHAT_ID);
       });
-      expect(held).not.toBeNull();
       expect(instancesIn(TAB_ID).sort()).toEqual([
         "inst-bystander",
         "inst-in-the-tab",
@@ -918,7 +997,9 @@ describe("a route that names an agent by its public id", () => {
     });
 
     it("opens a new tile with the expectation filed when that tile leaves the tab after the answer reused it and before the route opens it, and never opens one unexpected", async () => {
-      seedTabsHoldingTheChat();
+      seedTabsHoldingTheChat(OWNER_KEY);
+      // The tile that moves to the other tab keeps a mounted body there.
+      mountTileSurface("inst-moved", OWNER_KEY);
       tileLeaves.armed = {
         when: (request) => request.agentAnswer?.expected === null,
         happens: () => {
@@ -972,7 +1053,7 @@ describe("a route that names an agent by its public id", () => {
     const OWNED = { ownerUserId: OWNER_KEY, publicId: PUBLIC_ID };
 
     /** The route's tab holds only another tile, active; the chat's tile is open in a second tab of the task. */
-    function seedChatOnlyInAnotherTab(): void {
+    function seedChatOnlyInAnotherTab(shown: string): void {
       recordsStore.set([
         {
           id: CHAT_ID,
@@ -992,6 +1073,7 @@ describe("a route that names an agent by its public id", () => {
       const store = useEpicCanvasStore.getState();
       store.openEpicTabWithId(OTHER_TAB_ID, EPIC_ID, "Other");
       store.openTileInTab(OTHER_TAB_ID, chatTile(OTHER_TAB_TILE));
+      mountTileSurface(OTHER_TAB_TILE, shown);
       store.openTileInTab(
         TAB_ID,
         makeOpenableNodeRef({
@@ -1006,7 +1088,7 @@ describe("a route that names an agent by its public id", () => {
     }
 
     it("installs the expectation for the new tile where it opens, once, though the other tab's tile closed after the answer was published", async () => {
-      seedChatOnlyInAnotherTab();
+      seedChatOnlyInAnotherTab(OWNER_KEY);
       tileLeaves.armed = {
         when: answerStatesExpectation,
         happens: () => {
@@ -1061,7 +1143,7 @@ describe("a route that names an agent by its public id", () => {
     });
 
     it("opens nothing, spends nothing and leaves a different expectation held first byte for byte as it was, and opens on its own, installing its own, once that one goes with its tile", async () => {
-      seedChatOnlyInAnotherTab();
+      seedChatOnlyInAnotherTab("owner-key-2");
       const held = holdCheckedExpectation(
         { ownerUserId: "owner-key-2", publicId: "agt-public-2" },
         "agt-public-2",
@@ -1075,7 +1157,11 @@ describe("a route that names an agent by its public id", () => {
       expect(instancesIn(TAB_ID)).toEqual(["inst-bystander"]);
       expect(instancesIn(OTHER_TAB_ID)).toEqual([OTHER_TAB_TILE]);
       expect(expectationOfTheChat()).toEqual(held);
-      expect(toastError).not.toHaveBeenCalled();
+      // The refusal is said once, under the request's own id.
+      expect(distinctNotices()).toHaveLength(1);
+      expect(String(toastError.mock.calls[0]?.[1]?.id)).toMatch(
+        /^agent-focus-refused:/,
+      );
 
       // Nothing else happens: that entry goes with the last tile at the
       // address, the refusal is decided again, and the key was not spent.
@@ -1094,7 +1180,7 @@ describe("a route that names an agent by its public id", () => {
     });
 
     it("joins an equal expectation held first, even asked by another text and already checked, and leaves it byte for byte as it was", async () => {
-      seedChatOnlyInAnotherTab();
+      seedChatOnlyInAnotherTab(OWNER_KEY);
       const held = holdCheckedExpectation(OWNED, "an earlier spelling");
       answerNow(agentAnswer(EPIC_ID));
 
@@ -1173,10 +1259,15 @@ describe("a route that names an agent by its public id", () => {
     expect(placed).toEqual([]);
     expect(instancesIn(TAB_ID)).toEqual([]);
     expect(expectationOfTheChat()).toBeNull();
-    // The one install the route made was taken back, and the re-run its
-    // change of the held entry caused found the request already refused.
-    expect(vi.mocked(installChatOpenExpectation)).toHaveBeenCalledTimes(1);
-    expect(toastError).toHaveBeenCalledTimes(1);
+    // The pending status is re-read before anything is published, so the route
+    // may file nothing at all; whatever it filed is gone, and only the
+    // not-identified notice is said, and no checked-open notice.
+    expect(toastError).toHaveBeenCalled();
+    expect(
+      toastError.mock.calls.every(
+        ([message]) => message === AGENT_NOT_IDENTIFIED_NOTICE,
+      ),
+    ).toBe(true);
   });
 
   it("opens nothing and files no expectation when a tile of another owner arrives at the address between the answer and the open: the route installs nothing, and the request refuses as not checked", async () => {
@@ -1222,7 +1313,7 @@ describe("a route that names an agent by its public id", () => {
     ).toEqual(["owner-key-other"]);
     expect(expectationOfTheChat()).toBeNull();
     expect(vi.mocked(installChatOpenExpectation)).not.toHaveBeenCalled();
-    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(distinctNotices()).toHaveLength(1);
   });
 
   it("files no expectation, installs none and says it could not check, when a tile of another owner is already open at the address in another header tab: the other tab's tile and the active tab are as they were", async () => {
@@ -1327,11 +1418,13 @@ describe("a route that names an agent by its public id", () => {
     expect(expectationOfTheChat()).toBeNull();
     // The forfeit's notice and the request's own refusal, each keyed; the
     // route's plain not-placed notice (no key) is not said on top of them.
-    expect(
-      toastError.mock.calls.map(([, options]) =>
-        String(options?.id).split("\u0000")[0]?.replace(/\d+$/, "#"),
+    expect([
+      ...new Set(
+        toastError.mock.calls.map(([, options]) =>
+          String(options?.id).split("\u0000")[0]?.replace(/\d+$/, "#"),
+        ),
       ),
-    ).toEqual([
+    ]).toEqual([
       "address-open-refused:expectation-#",
       "agent-focus-refused:route-focus-epic",
     ]);
@@ -1361,10 +1454,13 @@ describe("a route that names an agent by its public id", () => {
     mountWith(INTENT, listTheChat);
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
     });
     await answerHandled();
-    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(distinctNotices()).toHaveLength(1);
     expect(expectationOfTheChat()).toBeNull();
   });
 

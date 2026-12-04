@@ -6,10 +6,17 @@
  * canvas, tab and recovery stores, real history navigation and reopen.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { goBack } from "@/lib/commands/actions/history-navigation";
 import {
   __resetChatOpenExpectationsForTests,
+  chatPlacementAuthority,
   installChatOpenExpectation,
   markChatOpenExpectationChecked,
   readChatOpenExpectation,
@@ -37,6 +44,16 @@ const ADDRESS: ChatOpenAddress = {
   chatId: "chat-1",
   hostId: "host-1",
 };
+/** Tiles whose mounted body shows the answered owner: the evidence seam, fed as a placed tile's body feeds it. */
+const mountedInstances = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/chats/chat-tile-surface-owner", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/chats/chat-tile-surface-owner")
+  >()),
+  readChatTileSurfaceOwner: (tile: { readonly instanceId: string }) =>
+    mountedInstances.has(tile.instanceId) ? "owner-1" : null,
+}));
+
 const EXPECTED = { ownerUserId: "owner-1", publicId: "agt-public-1" };
 const TAB = "tab-1";
 const OTHER_TAB = "tab-2";
@@ -59,6 +76,8 @@ const router: KeybindingRouter = {
 };
 
 beforeEach(() => {
+  minted.clear();
+  mountedInstances.clear();
   window.localStorage.clear();
   __resetChatOpenExpectationsForTests();
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -97,8 +116,41 @@ function bystander(): EpicCanvasTileRef {
   });
 }
 
+/** Files the entry at the address. */
 function fileExpectation(): void {
   installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+}
+
+/** The pane an open places into mints its own instance id: `name` as the placement landed. */
+const minted = new Map<string, string>();
+function id(name: string): string {
+  return minted.get(name) ?? name;
+}
+
+/** Places `instanceId` as the open that filed the entry does: under its exact token. */
+function placeUnderEntry(tabId: string, instanceId: string): void {
+  const entry = readChatOpenExpectation(ADDRESS);
+  if (entry === null) throw new Error("no expectation is held");
+  const { placement } = openTileReportingPlacement(
+    {
+      ...tileIntent(chatTile(instanceId), { tabId }, "explicit", "direct_ui"),
+      dedupe: false,
+      addressAuthority: chatPlacementAuthority({
+        address: ADDRESS,
+        token: entry.token,
+        ownerUserId: EXPECTED.ownerUserId,
+        focusOnly: false,
+        checkDestination: () => true,
+      }),
+    },
+    commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user" },
+  );
+  if (placement.kind !== "created") {
+    throw new Error(`the open did not place ${instanceId}`);
+  }
+  minted.set(instanceId, placement.instanceId);
+  mountedInstances.add(placement.instanceId);
 }
 
 function checkExpectation(): void {
@@ -164,7 +216,11 @@ function stepBackOnto(tabId: string, instanceId: string): void {
 function closeTaskHoldingChat(tabId: string, instanceId: string): void {
   const store = useEpicCanvasStore.getState();
   store.openTileInTab(tabId, bystander());
-  store.openTileInTab(tabId, chatTile(instanceId));
+  if (readChatOpenExpectation(ADDRESS) === null) {
+    store.openTileInTab(tabId, chatTile(instanceId));
+  } else {
+    placeUnderEntry(tabId, instanceId);
+  }
   seedActiveEpicTabInTabsStore(tabId);
   expect(
     tabCommandCoordinator.closeRefAfterConfirmed({ kind: "epic", id: tabId }),
@@ -185,21 +241,21 @@ describe("the last tile of an open expectation's address closing while the entry
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, bystander());
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
-    closeTile(TAB, "inst-1");
-    expect(payloadOf(TAB, "inst-1")?.node.instanceId).toBe("inst-1");
+    placeUnderEntry(TAB, id("inst-1"));
+    closeTile(TAB, id("inst-1"));
+    expect(payloadOf(TAB, id("inst-1"))).toBeUndefined();
 
     await settled();
 
-    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
+    expect(payloadOf(TAB, id("inst-1"))).toBeUndefined();
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-    stepBackOnto(TAB, "inst-1");
+    stepBackOnto(TAB, id("inst-1"));
     expect(openChatInstances()).toEqual([]);
   });
 
   it("brings no chat tile back when the closed task is reopened, and no recovery entry holds it", async () => {
     fileExpectation();
-    closeTaskHoldingChat(TAB, "inst-1");
+    closeTaskHoldingChat(TAB, id("inst-1"));
     dropCanvasOf(TAB);
 
     await settled();
@@ -220,18 +276,18 @@ describe("the last tile of an open expectation's address closing while the entry
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, bystander());
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
-    store.openTileInTab(OTHER_TAB, chatTile("inst-2"));
-    closeTile(TAB, "inst-1");
+    placeUnderEntry(TAB, id("inst-1"));
+    placeUnderEntry(OTHER_TAB, id("inst-2"));
+    closeTile(TAB, id("inst-1"));
     await settled();
-    expect(payloadOf(TAB, "inst-1")).toBeDefined();
+    expect(payloadOf(TAB, id("inst-1"))).toBeDefined();
     expect(readChatOpenExpectation(ADDRESS)).not.toBeNull();
 
-    closeTile(OTHER_TAB, "inst-2");
+    closeTile(OTHER_TAB, id("inst-2"));
     await settled();
 
-    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
-    expect(payloadOf(OTHER_TAB, "inst-2")).toBeUndefined();
+    expect(payloadOf(TAB, id("inst-1"))).toBeUndefined();
+    expect(payloadOf(OTHER_TAB, id("inst-2"))).toBeUndefined();
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
   });
 
@@ -241,12 +297,12 @@ describe("the last tile of an open expectation's address closing while the entry
     store.openTileInTab(TAB, chatTile("inst-old"));
     closeTile(TAB, "inst-old");
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
+    placeUnderEntry(TAB, id("inst-1"));
 
-    closeTile(TAB, "inst-1");
+    closeTile(TAB, id("inst-1"));
     await settled();
 
-    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
+    expect(payloadOf(TAB, id("inst-1"))).toBeUndefined();
     expect(payloadOf(TAB, "inst-old")?.node.instanceId).toBe("inst-old");
   });
 });
@@ -256,21 +312,21 @@ describe("the last tile of an open expectation's address closing after the entry
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, bystander());
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
+    placeUnderEntry(TAB, id("inst-1"));
     checkExpectation();
-    closeTile(TAB, "inst-1");
+    closeTile(TAB, id("inst-1"));
 
     await settled();
 
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-    expect(payloadOf(TAB, "inst-1")?.node.instanceId).toBe("inst-1");
-    stepBackOnto(TAB, "inst-1");
-    expect(openChatInstances()).toEqual(["inst-1"]);
+    expect(payloadOf(TAB, id("inst-1"))?.node.instanceId).toBe(id("inst-1"));
+    stepBackOnto(TAB, id("inst-1"));
+    expect(openChatInstances()).toEqual([id("inst-1")]);
   });
 
   it("keeps the closed task's recovery entry, and reopening it brings the chat tile back", async () => {
     fileExpectation();
-    closeTaskHoldingChat(TAB, "inst-1");
+    closeTaskHoldingChat(TAB, id("inst-1"));
     checkExpectation();
     dropCanvasOf(TAB);
 
@@ -280,9 +336,9 @@ describe("the last tile of an open expectation's address closing after the entry
       recoveryTiles()
         .map(({ tile }) => tile.instanceId)
         .sort(),
-    ).toEqual(["inst-1", "inst-bystander"]);
+    ).toEqual([id("inst-1"), "inst-bystander"]);
     await reopenClosedTab(router);
-    expect(openChatInstances()).toEqual(["inst-1"]);
+    expect(openChatInstances()).toEqual([id("inst-1")]);
   });
 });
 
@@ -303,8 +359,8 @@ function routeNotification(): {
 
 /**
  * The last tile of an unchecked entry's address closes, and something tries
- * to bring an instance back in the same call stack: before the deferred store
- * write has pruned its payload and recovery entries. No session is mounted
+ * to bring an instance back in the same call stack. The write that closed it
+ * already pruned its payload and recovery entries. No session is mounted
  * for a canvas tile here, so "nothing subscribed unexpected" is checked as no
  * tile of the address existing once the write has landed.
  */
@@ -313,40 +369,40 @@ describe("restoring in the call stack of the close that ended an unchecked entry
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, bystander());
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
-    closeTile(TAB, "inst-1");
-    expect(payloadOf(TAB, "inst-1")).toBeDefined();
+    placeUnderEntry(TAB, id("inst-1"));
+    closeTile(TAB, id("inst-1"));
+    expect(payloadOf(TAB, id("inst-1"))).toBeUndefined();
 
-    stepBackOnto(TAB, "inst-1");
+    stepBackOnto(TAB, id("inst-1"));
 
     expect(openChatInstances()).toEqual([]);
     await settled();
     expect(openChatInstances()).toEqual([]);
-    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
+    expect(payloadOf(TAB, id("inst-1"))).toBeUndefined();
   });
 
   it("brings nothing back by a notification of the chat: it finds no tile and opens none", async () => {
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, bystander());
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
-    closeTile(TAB, "inst-1");
+    placeUnderEntry(TAB, id("inst-1"));
+    closeTile(TAB, id("inst-1"));
 
     expect(routeNotification()).toEqual({ routed: false, navigated: false });
 
     expect(openChatInstances()).toEqual([]);
     await settled();
     expect(openChatInstances()).toEqual([]);
-    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
+    expect(payloadOf(TAB, id("inst-1"))).toBeUndefined();
   });
 
   it("brings no chat tile back with the reopened task, and no recovery entry holds it after the store write", async () => {
     fileExpectation();
-    closeTaskHoldingChat(TAB, "inst-1");
+    closeTaskHoldingChat(TAB, id("inst-1"));
     dropCanvasOf(TAB);
-    expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toContain(
-      "inst-1",
-    );
+    expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+      "inst-bystander",
+    ]);
 
     const reopened = reopenClosedTab(router);
     await reopened;
@@ -366,8 +422,8 @@ describe("restoring in the call stack of the close that ended an unchecked entry
     store.openTileInTab(TAB, chatTile("inst-old"));
     closeTile(TAB, "inst-old");
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
-    closeTile(TAB, "inst-1");
+    placeUnderEntry(TAB, id("inst-1"));
+    closeTile(TAB, id("inst-1"));
 
     stepBackOnto(TAB, "inst-old");
 
@@ -376,20 +432,20 @@ describe("restoring in the call stack of the close that ended an unchecked entry
     expect(routeNotification().routed).toBe(true);
     expect(openChatInstances()).toEqual(["inst-old"]);
     await settled();
-    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
+    expect(payloadOf(TAB, id("inst-1"))).toBeUndefined();
   });
 
   it("restores the instance by Back after the entry was checked", async () => {
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, bystander());
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
+    placeUnderEntry(TAB, id("inst-1"));
     checkExpectation();
-    closeTile(TAB, "inst-1");
+    closeTile(TAB, id("inst-1"));
 
-    stepBackOnto(TAB, "inst-1");
+    stepBackOnto(TAB, id("inst-1"));
 
-    expect(openChatInstances()).toEqual(["inst-1"]);
+    expect(openChatInstances()).toEqual([id("inst-1")]);
     await settled();
   });
 
@@ -397,25 +453,25 @@ describe("restoring in the call stack of the close that ended an unchecked entry
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(TAB, bystander());
     fileExpectation();
-    store.openTileInTab(TAB, chatTile("inst-1"));
+    placeUnderEntry(TAB, id("inst-1"));
     checkExpectation();
-    closeTile(TAB, "inst-1");
+    closeTile(TAB, id("inst-1"));
 
     expect(routeNotification().routed).toBe(true);
 
-    expect(openChatInstances()).toEqual(["inst-1"]);
+    expect(openChatInstances()).toEqual([id("inst-1")]);
     await settled();
   });
 
   it("brings the chat tile back with the reopened task after the entry was checked", async () => {
     fileExpectation();
-    closeTaskHoldingChat(TAB, "inst-1");
+    closeTaskHoldingChat(TAB, id("inst-1"));
     checkExpectation();
     dropCanvasOf(TAB);
 
     await reopenClosedTab(router);
 
-    expect(openChatInstances()).toEqual(["inst-1"]);
+    expect(openChatInstances()).toEqual([id("inst-1")]);
     await settled();
   });
 });

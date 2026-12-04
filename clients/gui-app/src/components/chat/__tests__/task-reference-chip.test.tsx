@@ -56,6 +56,13 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -75,6 +82,7 @@ import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
   installChatOpenExpectation,
+  chatPlacementAuthority,
 } from "@/lib/chats/chat-open-expectations";
 import {
   BOT_ID,
@@ -1589,6 +1597,19 @@ describe("a bare agent public id in a message", () => {
       hostId: HOST_ID,
     };
 
+    /** The open tile's body is mounted showing the owner, under the entry held at the address. */
+    function mountOpenTileBody(): void {
+      mountLiveSurface({
+        epicId: ADDRESS.epicId,
+        chatId: ADDRESS.chatId,
+        hostId: ADDRESS.hostId,
+        instanceId: "inst-open",
+        ownerTag: undefined,
+        shownOwnerUserId: OWNER_KEY,
+        viewerUserId: "user-test",
+      });
+    }
+
     async function clickChip(): Promise<void> {
       fireEvent.click(
         await screen.findByRole("button", { name: "Fix the build" }),
@@ -1708,6 +1729,7 @@ describe("a bare agent public id in a message", () => {
           hostId: HOST_ID,
         }),
       );
+      mountOpenTileBody();
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
       renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));
 
@@ -1723,21 +1745,39 @@ describe("a bare agent public id in a message", () => {
       useEpicCanvasStore
         .getState()
         .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
-      useEpicCanvasStore.getState().openTileInTab(
-        "tab-open",
-        makeOpenableNodeRef({
-          id: STORAGE_CHAT_ID,
-          instanceId: "inst-open",
-          type: "chat",
-          name: "Fix the build",
-          hostId: HOST_ID,
-        }),
-      );
-      installChatOpenExpectation(
+      // The tile was placed under the entry's own token, as an open by reference places it.
+      const install = installChatOpenExpectation(
         ADDRESS,
         { ownerUserId: OWNER_KEY, publicId: STORED_PUBLIC_ID },
         "seeded-text",
       );
+      if (install.kind !== "filed") throw new Error("nothing was filed");
+      openTileReportingPlacement(
+        {
+          ...tileIntent(
+            makeOpenableNodeRef({
+              id: STORAGE_CHAT_ID,
+              instanceId: "inst-open",
+              type: "chat",
+              name: "Fix the build",
+              hostId: HOST_ID,
+            }),
+            { tabId: "tab-open" },
+            "explicit",
+            "direct_ui",
+          ),
+          addressAuthority: chatPlacementAuthority({
+            address: ADDRESS,
+            token: install.token,
+            ownerUserId: OWNER_KEY,
+            focusOnly: false,
+            checkDestination: () => true,
+          }),
+        },
+        commitWithoutNavigation,
+        { ...MANUAL_TILE_OPEN, provenance: "user" },
+      );
+      mountOpenTileBody();
       const held = readChatOpenExpectation(ADDRESS);
       answerReference(referencedAgent({ taskId: OPEN_TASK_ID }), {});
       renderInEpic(openEpicListing({ chats: [LISTED_CHAT] }));

@@ -86,6 +86,8 @@ export function listedAgentMatch(
     : "same";
 }
 
+type HeldAgentExpectation = ChatOpenExpectation & { readonly token?: string };
+
 /** The open task, as an open by address reads it. */
 export interface OpenTaskView {
   readonly epicId: string;
@@ -102,7 +104,7 @@ export interface OpenTaskView {
    */
   readonly heldExpectation: (
     agent: ReferencedAgent,
-  ) => ChatOpenExpectation | null;
+  ) => HeldAgentExpectation | null;
   /**
    * Whether the open's header tab holds a tile at the agent's address tagged
    * with another owner: the open is then not checked, and places nothing.
@@ -129,6 +131,8 @@ export type AgentOpenVerdict =
        * peer that session dials.
        */
       readonly joinsHeldExpectation: boolean;
+      readonly focusOnly?: true;
+      readonly heldToken?: string;
     }
   | {
       /** The agent is in another task: open it there, where it is asked again. */
@@ -198,7 +202,7 @@ export function decideAgentOpen(input: {
   }
   if (listed !== "absent" && openTask.opensOntoOpenTile(agent)) {
     return listed === "same"
-      ? unpinnedOpen(agent, openTask.heldExpectation(agent), false)
+      ? unpinnedOpen(agent, openTask.heldExpectation(agent), true)
       : NOT_CHECKED;
   }
   if (lineBelowExpectation(input.servingChatSubscribeVersion)) {
@@ -220,9 +224,9 @@ export function decideAgentOpen(input: {
 /** The open the app's old lookup stands on: unpinned, joining an expectation the address holds. */
 function legacyOpen(
   agent: ReferencedAgent,
-  held: ChatOpenExpectation | null,
+  held: HeldAgentExpectation | null,
 ): AgentOpenVerdict {
-  return unpinnedOpen(agent, held, held !== null);
+  return unpinnedOpen(agent, held, false);
 }
 
 /**
@@ -232,15 +236,22 @@ function legacyOpen(
  */
 function unpinnedOpen(
   agent: ReferencedAgent,
-  held: ChatOpenExpectation | null,
-  joinsHeldExpectation: boolean,
+  held: HeldAgentExpectation | null,
+  focusOnly: boolean,
 ): AgentOpenVerdict {
   const opened = {
     ownerUserId: agent.identity.ownerUserId,
     publicId: agent.publicId,
   };
   if (!openAgreesWithHeldExpectation(held, opened)) return NOT_CHECKED;
-  return { kind: "open-here", agent, expected: null, joinsHeldExpectation };
+  return {
+    kind: "open-here",
+    agent,
+    expected: null,
+    joinsHeldExpectation: !focusOnly && held !== null,
+    ...(focusOnly ? { focusOnly: true } : {}),
+    ...(held?.token === undefined ? {} : { heldToken: held.token }),
+  };
 }
 
 /**
@@ -297,7 +308,7 @@ export function decideOfflineAgentChipClick(input: {
   readonly source: AgentChipSource;
   readonly legacyWinner: boolean;
   readonly listed: ListedAgentMatch;
-  readonly heldExpectation: ChatOpenExpectation | null;
+  readonly heldExpectation: HeldAgentExpectation | null;
   readonly heldByOtherOwner: boolean;
 }): AgentOpenVerdict {
   if (input.heldByOtherOwner) return NOT_CHECKED;

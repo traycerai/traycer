@@ -183,7 +183,8 @@ import {
   useWorkspaceMentionRoots,
   worktreeBindingIsFolderless,
 } from "@/hooks/composer/use-workspace-mention-roots";
-import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useChatTileSessionBinding } from "@/lib/registries/chat-session-registry";
+import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
@@ -641,14 +642,24 @@ function useChatTileTranscript(
     ownerUserId === undefined ? null : hostId,
   );
   const enabled = !parked && (canOpen || ownerPoolState !== "legacy");
-  const handle = useChatSessionHandle(chatId, hostId, {
+  const binding = useChatTileSessionBinding(chatId, hostId, {
     enabled,
     instanceId: node.instanceId,
     ownerUserId: ownerPoolState === "legacy" ? undefined : ownerUserId,
     ownerPoolState,
   });
+  const handle = binding?.handle ?? null;
   // The selected live binding alone can adopt an open recovery attempt.
   useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
+  useChatTileLiveSurface({
+    epicId: servingKey.epicId,
+    chatId,
+    hostId,
+    instanceId: node.instanceId,
+    ownerTag: ownerUserId,
+    handle,
+    address: binding?.address ?? null,
+  });
   const witnessedHost = useChatServingHostId({
     ...servingKey,
     offlineOwner:
