@@ -328,6 +328,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Deduplicates terminal notices by host process UUID inside each host's evidence",
     },
+  "shared/host-selection/selection-authority-engine.ts::lostSinceLastAnswer": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Hosts whose last session ended and that have not answered since; any answer, from any process of the host, removes the host, and an identity change or leaving the fleet clears it",
+  },
+  "shared/host-selection/selection-authority-engine.ts::awaited": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "One derivation pass's set of the host ids the windows keep a connection to; it lives for that call",
+  },
   "shared/host-selection/selection-authority-engine.ts::usableSince": {
     class: "HOST-ID-LIFETIME",
     reason:
