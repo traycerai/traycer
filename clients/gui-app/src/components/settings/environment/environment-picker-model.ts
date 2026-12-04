@@ -261,3 +261,23 @@ export function isStaleLocalPick(
   const row = model.localRows.find((entry) => entry.hostId === pick.hostId);
   return row === undefined || row.needsUpdate;
 }
+
+/**
+ * The computer of a Local pick that has moved to Personal: its own status
+ * says it runs Personal and it has no Local row any more. Such a pick turns
+ * into Personal with the computer still shown. Any other stale pick (a
+ * computer that runs a team now, or needs an update) is not a move, and nor
+ * is a computer that has not answered.
+ */
+export function movedLocalPickHostId(
+  pick: EnvironmentPick | null,
+  model: EnvironmentPickerModel,
+  statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>,
+): string | null {
+  if (pick === null || pick.kind !== "local") return null;
+  const status = statuses.get(pick.hostId) ?? null;
+  if (status?.principal?.kind !== "personal") return null;
+  return model.localRows.some((row) => row.hostId === pick.hostId)
+    ? null
+    : pick.hostId;
+}
