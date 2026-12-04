@@ -8,6 +8,7 @@ import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
   EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
   FAILOVER_CANDIDATE_STABILITY_MS,
+  RESTART_INTENT_EPISODE_MS,
   RETURN_TO_TARGET_STABILITY_MS,
   type SelectionAuthorityEngineImpl,
 } from "../selection-authority-engine";
@@ -134,6 +135,239 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["ready-first", "deadline-first"] as const)(
+    "returns only once proof is mature and the session is ready (%s)",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      const dial = (attemptId: string) =>
+        s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+          kind: "dial",
+          hostId: "a",
+          attemptId,
+          outcome: "success",
+          absentParkId: null,
+          transportKind: "remote-relay",
+          at: s.clock.now(),
+        });
+      dial("initial");
+      s.refuse("a");
+      s.answer("b");
+      expect(s.effective()).toBe("b");
+      expect(s.servingPeer()).toEqual(computer("b"));
+      dial("return");
+      if (order === "ready-first") {
+        s.clock.advance(10_000);
+        s.answer("a");
+        expect(s.effective()).toBe("b");
+        s.clock.advance(10_000);
+      } else {
+        s.clock.advance(RETURN_MS);
+        expect(s.effective()).toBe("b");
+        expect(s.servingPeer()).toEqual(computer("b"));
+        expect(s.clock.pendingTimerCount()).toBe(0);
+        s.clock.advance(RETURN_MS);
+        expect(s.effective()).toBe("b");
+        expect(s.servingPeer()).toEqual(computer("b"));
+        s.answer("a");
+      }
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(computer("a"));
+      expect(
+        selectionChanges(s.authority)
+          .filter(
+            (c) =>
+              c.previousEffectiveHostId === "b" && c.effectiveHostId === "a",
+          )
+          .map((c) => c.cause),
+      ).toEqual(["recovery"]);
+      s.authority.dispose();
+    },
+  );
+
+  it("keeps a ready serving peer through a chain of returns", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.answer("c");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    s.drop("b");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("c");
+    s.answer("b");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual(computer("b"));
+    s.answer("a");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("a");
+    expect(s.servingPeer()).toEqual(computer("b"));
+    expect(s.engine.snapshot().leases).toContainEqual({
+      hostId: "b",
+      status: "ready",
+      dead: null,
+    });
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("a");
+    expect(s.servingPeer()).toEqual(computer("b"));
+    s.authority.fleet.publish(0, null, [
+      fleetHost("a", "remote"),
+      fleetHost("b", "remote"),
+      fleetHost("c", "remote"),
+    ]);
+    expect(s.effective()).toBe("a");
+    expect(s.servingPeer()).toEqual(computer("b"));
+    s.authority.dispose();
+  });
+
+  it("does not let a speculative connecting pick pin a ready fallback", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(5_000);
+    s.clock.advance(85_000);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    s.clock.advance(1_000);
+    s.drop("a");
+    expect(s.effective()).toBe("b");
+    s.drop("b");
+    s.refuse("b");
+    expect(s.effective()).toBe("a");
+    s.answer("c");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "compat",
+      hostId: "c",
+      probedOnSessionId: "c-1",
+      hostVersion: "2",
+      verdict: "compatible",
+      incompatibility: null,
+      at: s.clock.now(),
+    });
+    s.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(s.effective()).toBe("c");
+    expect(s.servingPeer()).toEqual(computer("c"));
+    s.authority.dispose();
+  });
+
+  it.each(["fleet-first", "timer-first"] as const)(
+    "keeps the same later fallback after local promotion in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "l"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.answer("l");
+      s.drop("a");
+      s.clock.advance(5_000);
+      s.clock.advance(85_000);
+      expect(s.effective()).toBe("b");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: "b",
+        probedOnSessionId: "b-1",
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      s.answer("a");
+      s.clock.advance(RETURN_MS - 1);
+      expect(s.effective()).toBe("b");
+      const before = selectionChanges(s.authority).length;
+      s.clock.elapseWithoutFiring(1);
+      const promote = () =>
+        s.authority.fleet.publish(0, "l", [
+          fleetHost("a", "remote"),
+          fleetHost("b", "remote"),
+          fleetHost("l", "local"),
+        ]);
+      if (order === "fleet-first") {
+        promote();
+        expect(s.effective()).toBe("l");
+        expect(s.servingPeer()).toEqual(computer("l"));
+        s.clock.advance(0);
+      } else {
+        s.clock.advance(0);
+        expect(s.effective()).toBe("a");
+        expect(s.servingPeer()).toEqual(computer("a"));
+        promote();
+      }
+      expect(s.effective()).toBe("l");
+      expect(s.servingPeer()).toEqual(computer("l"));
+      expect(
+        selectionChanges(s.authority)
+          .slice(before)
+          .filter((c) => c.effectiveHostId !== c.previousEffectiveHostId)
+          .map((c) => [c.previousEffectiveHostId, c.effectiveHostId, c.cause]),
+      ).toEqual([
+        ["b", "a", "recovery"],
+        ["a", "l", "fleet-shift"],
+      ]);
+      s.drop("l");
+      s.clock.advance(5_000);
+      s.clock.advance(85_000);
+      expect(s.effective()).toBe("b");
+      expect(s.engine.snapshot().awaitedHostIds).toContain("l");
+      s.authority.dispose();
+    },
+  );
+
+  it("does not carry sessionless proof through an announced restart", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "dial",
+      hostId: "a",
+      attemptId: "fresh",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    s.clock.advance(10_000);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "restart-intent",
+      hostId: "a",
+      tombstoneId: "restart-a",
+      expiresAt: null,
+      at: s.clock.now(),
+    });
+    s.clock.advance(RESTART_INTENT_EPISODE_MS + 1);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    s.clock.advance(RETURN_MS - 1);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(1);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
   it("immediately serves a ready computer when the pool's fallback never answered", () => {
     const s = scene({
       hostIds: ["a", "b"],
@@ -351,6 +585,8 @@ describe("return admission during other decisions", () => {
       at: s.clock.now(),
     });
     s.clock.advance(10_000);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
     expect(s.effective()).toBe("a");
     s.authority.dispose();
   });
@@ -459,6 +695,8 @@ describe("return admission during other decisions", () => {
     const malformed = s.engine.allocateAttachSeq("other");
     expect(s.engine.refuseMalformedAttach("other", malformed)).toBe(true);
     s.clock.advance(10_000);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
     expect(s.effective()).toBe("a");
     s.authority.dispose();
   });
@@ -574,6 +812,8 @@ describe("return admission during other decisions", () => {
     expect(s.effective()).toBe("b");
     dial("second-success", "success");
     s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
     expect(s.effective()).toBe("a");
     s.authority.dispose();
   });

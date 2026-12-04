@@ -7,7 +7,16 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { cleanup, renderHook, act } from "@testing-library/react";
+import { cleanup, render, renderHook, act } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
+import { CloudRecoveryDoorbellMount } from "@/providers/cloud-recovery-doorbell-mount";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import {
+  EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
+  RETURN_TO_TARGET_STABILITY_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { resetRemoteResumeSweepForTest } from "@/lib/host/stream-wake-reconnect";
 import { StrictMode, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -32,6 +41,7 @@ import {
 import {
   acquireRemoteSession,
   remoteSessionRefCountForTest,
+  tryRetainExistingRemoteSession,
   type RemoteSessionIdentity,
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
@@ -54,6 +64,10 @@ import {
 const bindingRef = vi.hoisted(() => ({
   value: null as {
     readonly hostClient: HostClient<HostRpcRegistry>;
+    readonly directory?: {
+      findById(hostId: string): HostDirectoryEntry | null;
+      onChange(listener: () => void): { dispose(): void };
+    };
   } | null,
 }));
 
@@ -116,6 +130,7 @@ vi.mock("@/providers/use-runner-host", () => ({
 // hand-rolled substitute (mirrors `use-host-client-for-strict-mode.test.tsx`).
 const mocks = vi.hoisted(() => ({
   createRemoteHostTransport: vi.fn(),
+  retainExistingRemoteHostSession: vi.fn(),
 }));
 
 vi.mock(
@@ -128,6 +143,7 @@ vi.mock(
     return {
       ...actual,
       createRemoteHostTransport: mocks.createRemoteHostTransport,
+      retainExistingRemoteHostSession: mocks.retainExistingRemoteHostSession,
     };
   },
 );
@@ -592,6 +608,7 @@ describe("HostStreamProvider", () => {
     // one fewer registration than production has.
     resetRemoteResumeSweepForTest();
     mocks.createRemoteHostTransport.mockReset();
+    mocks.retainExistingRemoteHostSession.mockReset();
     streamFactorySpy.build.mockReset();
     backoffSpy.markBuilt.mockReset();
     resetHostConnectionRegistryForTest();
@@ -599,6 +616,118 @@ describe("HostStreamProvider", () => {
     // Tests that drive the session cache's keep-warm linger enable fake
     // timers; restore unconditionally so a mid-test failure cannot leak them.
     vi.useRealTimers();
+  });
+
+  it("hands the recovered cached session to the active stream owner after linger", () => {
+    vi.useFakeTimers();
+    const alpha = remoteTarget("pubkey-alpha");
+    const beta = {
+      ...remoteTarget("pubkey-beta"),
+      hostId: "remote-host-b",
+      label: "remote-host-b",
+    };
+    const directory = new TestHostDirectory();
+    directory.publishUnannounced([alpha, beta]);
+    const client = buildClient(directory);
+    installDirectory(directory);
+    bindingRef.value = { hostClient: client, directory };
+    const created: FakeRemoteSession[] = [];
+    mocks.createRemoteHostTransport.mockImplementation(
+      (options: {
+        hostId: string;
+        userId: string;
+        hostPublicKey: string;
+        relayAttachUrl: string;
+      }) => {
+        const session = acquireRemoteSession(
+          {
+            ...options,
+            authRecovery: "revalidate",
+            authEpoch: FIXTURE_AUTH_EPOCH,
+            openAuth: "session-grant-or-sign-in",
+          },
+          { proactiveWakeEligible: true },
+          () => {
+            const fresh = fakeRemoteSession();
+            if (options.hostId === alpha.hostId) created.push(fresh);
+            return fresh;
+          },
+        );
+        return {
+          session,
+          messenger: new RemoteHostMessenger(session),
+          streamClient: new RemoteStreamClient(session),
+        };
+      },
+    );
+    mocks.retainExistingRemoteHostSession.mockImplementation(
+      (options: {
+        hostId: string;
+        userId: string;
+        hostPublicKey: string;
+        relayAttachUrl: string;
+      }) =>
+        tryRetainExistingRemoteSession({
+          ...options,
+          authRecovery: "revalidate",
+          authEpoch: FIXTURE_AUTH_EPOCH,
+          openAuth: "session-grant-or-sign-in",
+        }),
+    );
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        fleetHost(alpha.hostId, "remote"),
+        fleetHost(beta.hostId, "remote"),
+      ],
+      savedPick: alpha.hostId,
+      readyComputers: [alpha.hostId, beta.hostId],
+      pool: "disabled",
+    });
+    const mounted = render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <HostStreamProvider>
+          <CloudRecoveryDoorbellMount />
+        </HostStreamProvider>
+      </QueryClientProvider>,
+    );
+    expect(created).toHaveLength(1);
+    expect(remoteSessionRefCountForTest(remoteIdentity("pubkey-alpha"))).toBe(
+      1,
+    );
+    act(() => {
+      authority.loseSession(alpha.hostId);
+      authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    });
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      beta.hostId,
+    );
+    expect(useSelectionAuthorityStore.getState().awaitedHostIds).toContain(
+      alpha.hostId,
+    );
+    expect(remoteSessionRefCountForTest(remoteIdentity("pubkey-alpha"))).toBe(
+      0,
+    );
+    act(() => {
+      vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS);
+    });
+    expect(created[0]?.closeCalls).toBe(0);
+    act(() => {
+      authority.connectComputer(alpha.hostId);
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+    });
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      alpha.hostId,
+    );
+    expect(useSelectionAuthorityStore.getState().awaitedHostIds).not.toContain(
+      alpha.hostId,
+    );
+    expect(remoteSessionRefCountForTest(remoteIdentity("pubkey-alpha"))).toBe(
+      1,
+    );
+    expect(created).toHaveLength(1);
+    expect(created[0]?.closeCalls).toBe(0);
+    mounted.unmount();
+    vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS);
   });
 
   it("tells its client when the host-only token for its own person and computer changes", async () => {

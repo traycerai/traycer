@@ -2149,6 +2149,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     seen.add(report.tombstoneId);
     this.seenTombstoneIds.set(report.hostId, seen);
     const evidence = this.hostEvidence(report.hostId);
+    if (!this.hasMatchingLiveSession(report.hostId, true)) {
+      const departure = this.departures.find(
+        (entry) => entry.hostId === report.hostId,
+      );
+      if (departure !== undefined) departure.since = null;
+    }
     // `expiresAt` on the report is the HOST's clock and is display-only; the
     // deadline is the authority's own ceiling.
     evidence.restartEpisodeEndsAt =
@@ -2184,6 +2190,29 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
+    // A due return is an already-earned transition on the old fleet. Settle
+    // it before applying a simultaneous fleet change, just as when its timer
+    // callback arrives first; a subsequent fleet pass may then move again.
+    const now = this.options.clock.now();
+    if (
+      source === "published" &&
+      this.pendingDampingDeadline !== null &&
+      this.pendingDampingDeadline <= now &&
+      this.departures.some(
+        (entry) =>
+          entry.hostId !== this.selection.effectiveHostId &&
+          entry.since !== null &&
+          entry.since + RETURN_TO_TARGET_STABILITY_MS <= now &&
+          this.leaseFor(entry.hostId, this.leases)?.status === "ready",
+      )
+    ) {
+      this.commit("failover");
+      if (
+        snapshot.identityGeneration !== this.identityGeneration ||
+        snapshot.revision <= this.appliedFleetRevision
+      )
+        return;
+    }
     const previous = this.fleet;
     this.appliedFleetRevision = snapshot.revision;
     this.fleet = snapshot;
@@ -2527,7 +2556,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const unadmitted = this.departures.filter(
       (entry) =>
         entry.since === null ||
-        now < entry.since + RETURN_TO_TARGET_STABILITY_MS,
+        now < entry.since + RETURN_TO_TARGET_STABILITY_MS ||
+        this.leaseFor(entry.hostId, leases)?.status !== "ready",
     );
     const mayExplicitlySelect = (hostId: string): boolean =>
       cause === "activate" && hostId === targetHostId;
@@ -2917,8 +2947,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (localHostId !== null && this.isUsable(localHostId, leases)) {
       return localHostId;
     }
-    const left = this.departures.find((entry) =>
-      this.isAutomaticCandidate(entry.hostId, leases),
+    const left = this.departures.find(
+      (entry) =>
+        entry.since !== null &&
+        this.leaseFor(entry.hostId, leases)?.status === "ready" &&
+        this.isAutomaticCandidate(entry.hostId, leases),
     );
     if (useDepartures && left !== undefined) return left.hostId;
     return this.mostRecentlyEffectiveUsableRemote(
@@ -3334,12 +3367,21 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const previousEntry = this.departures.findIndex(
         (entry) => entry.hostId === previous,
       );
-      if (previousEntry >= 0) this.departures.splice(previousEntry);
+      if (
+        previousEntry >= 0 &&
+        this.departures[previousEntry]?.since !== null &&
+        this.leaseFor(previous, leases)?.status === "ready"
+      )
+        this.departures.splice(previousEntry);
     }
     const returned = this.departures.findIndex(
       (entry) => entry.hostId === effective,
     );
-    if (returned >= 0) {
+    if (
+      returned >= 0 &&
+      this.departures[returned]?.since !== null &&
+      this.leaseFor(effective, leases)?.status === "ready"
+    ) {
       this.departures.splice(returned + 1);
       return;
     }
@@ -4049,7 +4091,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const returnedToLeftHost =
       derived.effectiveHostId !== null &&
       derived.effectiveHostId !== previousEffectiveHostId &&
-      this.departures.some((entry) => entry.hostId === derived.effectiveHostId);
+      this.leaseFor(derived.effectiveHostId, leases)?.status === "ready" &&
+      this.departures.some(
+        (entry) =>
+          entry.hostId === derived.effectiveHostId && entry.since !== null,
+      );
     const previousLease = this.leaseFor(previousEffectiveHostId, leases);
     const leftGone =
       previousEffectiveHostId !== null &&

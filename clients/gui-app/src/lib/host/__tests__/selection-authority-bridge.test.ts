@@ -864,6 +864,53 @@ describe("mountSelectionAuthorityBridge", () => {
     },
   );
 
+  it("narrates a real return while the pool completes its serving credit", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: ["a", "b"].map((hostId) => ({
+        hostId,
+        kind: "remote" as const,
+        teamOwned: false,
+        route: "relay" as const,
+      })),
+      identityKey: "acct-pool-early-return",
+      poolConfigured: true,
+    });
+    const kernel = await startKernel(authority.client);
+    const bridge = mountBridge({ client: authority.client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    onTestFinished(() => {
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    });
+    const session = async (
+      hostId: string,
+      sessionId: string,
+      transition: "established" | "lost",
+    ) => {
+      await authority.client.reportEvidence({
+        kind: "session",
+        hostId,
+        sessionId,
+        transition,
+        transportKind: hostId === POOL_HOST_ID ? "pool-direct" : "remote-relay",
+        at: authority.clock.now(),
+      });
+    };
+    await session(POOL_HOST_ID, "pool", "established");
+    await session("a", "a1", "established");
+    await session("a", "a1", "lost");
+    killHost(authority.engine, "a");
+    expect(authority.engine.snapshot().effectiveHostId).toBe("b");
+    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    toastSpy.mockClear();
+    await session("a", "a2", "established");
+    expect(authority.engine.snapshot().effectiveHostId).toBe("a");
+    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
+  });
+
   it("keeps the recovery toast when a ready computer actually takes service", async () => {
     // Suppressing every toast whenever a pool is configured would lose this
     // toast when the event says a ready computer, rather than the pool, serves.

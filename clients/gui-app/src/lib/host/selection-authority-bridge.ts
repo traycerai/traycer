@@ -205,9 +205,12 @@ function narrate(
   // derivation, which is the conflation this split ends.
   const effectiveHostId = change.effectiveHostId;
   // The global modal narrates the absence of an effective host.
-  // While the pool serves, a computer selection can still move following
-  // surfaces without becoming a switch in who serves the app.
-  if (effectiveHostId !== null && change.servingPeer?.kind !== "pool") {
+  // Recovery narrates the window's real return even while the pool completes
+  // its own serving credit. Other pool-served transitions stay silent.
+  if (
+    effectiveHostId !== null &&
+    (change.cause === "recovery" || change.servingPeer?.kind !== "pool")
+  ) {
     toastSelectionSwitched({
       cause: change.cause,
       previousEffectiveHostId: change.previousEffectiveHostId,
