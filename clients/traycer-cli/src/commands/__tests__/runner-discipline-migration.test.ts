@@ -298,7 +298,10 @@ describe("logoutCommand runner contract", () => {
     );
     response.resolve(new Response(null, { status: 204 }));
     const out = await completion;
-    expect(store.signOut).toHaveBeenCalledOnce();
+    expect(store.signOut).toHaveBeenCalledExactlyOnceWith(
+      null,
+      LOGOUT_SIGN_IN_TOKEN,
+    );
     assertSingleTerminalResult(out);
   });
 
@@ -456,7 +459,7 @@ describe("logoutCommand runner contract", () => {
     });
     // logout always advances the tombstone via signOut, even when nothing was on
     // disk — so a racing first-write can't resurrect a just-signed-out session.
-    expect(store.signOut).toHaveBeenCalledTimes(1);
+    expect(store.signOut).toHaveBeenCalledExactlyOnceWith(null, null);
   });
 
   it("human mode: prints 'Logged out.' when a session existed", async () => {

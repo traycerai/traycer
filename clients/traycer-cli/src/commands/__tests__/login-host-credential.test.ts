@@ -25,6 +25,7 @@ import { runDeviceAuthFlow } from "../../auth/login-flow";
 import { buildLoginCommand, loginCommand } from "../login";
 import { logoutCommand } from "../logout";
 import * as cliHostTokens from "../../internal/cli-host-tokens";
+import { createCliCredentialsStore } from "../../store/credentials-store";
 import { runHostStart } from "../host-start";
 import { runHostStartCommand } from "../host-start-command";
 import { config } from "../../config";
@@ -42,6 +43,7 @@ import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-s
 import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { readCredentialsFile } from "@traycer/protocol/config/credentials";
+import { quarantinePath } from "@traycer/protocol/config/credentials-mutation";
 
 // `traycer login` persists the sign-in, then hands a host that is already
 // running its credential. The device poll, the access-token probe, and the
@@ -184,6 +186,17 @@ function familyBearer(familyId: string): string {
     "base64url",
   );
   return `${header}.${payload}.`;
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolvePromise: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return { promise, resolve: (value) => resolvePromise(value) };
 }
 
 const DEVICE_TOKEN = familyBearer("login-family");
@@ -575,8 +588,9 @@ describe("traycer login credentials a host already running", () => {
     expect(existsSync(cliChatPartCacheDir())).toBe(false);
   });
 
-  it("removes the whole cache root when signing out", async () => {
+  it("removes the whole cache root and the departing pass when signing out", async () => {
     await runDeviceLogin();
+    await mintSavedPass(signedInIdentity.id, DEVICE_TOKEN, "logout-pass");
     await seedCacheResidue();
 
     const result = await logoutCommand(makeCtx());
@@ -586,6 +600,15 @@ describe("traycer login credentials a host already running", () => {
       await readCredentialsFile(cliCredentialsPath(config.environment)),
     ).toBeNull();
     expect(existsSync(cliChatPartCacheDir())).toBe(false);
+    expect(
+      (
+        await createHostTokenFilePersistence({
+          environment: config.environment,
+          lockWaitMs: 1_000,
+          lockPollIntervalMs: 25,
+        }).load()
+      ).has(hostTokenSessionKey(signedInIdentity.id, "login-family")),
+    ).toBe(false);
   });
 
   it("passes the departing family to late logout cleanup and preserves the returned family's pass", async () => {
@@ -642,6 +665,113 @@ describe("traycer login credentials a host already running", () => {
         "host-1": expect.objectContaining({ token: "fresh-logout-pass" }),
       },
     });
+  });
+
+  it("retires only the captured pass when logout overlaps a replacement sign-in", async () => {
+    const oldFamily = "logout-race-old-family";
+    const replacementFamily = "logout-race-replacement-family";
+    const oldBearer = familyBearer(oldFamily);
+    const replacementBearer = familyBearer(replacementFamily);
+    pollMock.mockResolvedValue({
+      kind: "authorized",
+      token: oldBearer,
+      refreshToken: "old-logout-race-refresh",
+    });
+    await runDeviceLogin();
+    await mintSavedPass(signedInIdentity.id, oldBearer, "old-race-pass");
+
+    const revocationStarted = deferred<void>();
+    const finishRevocation = deferred<Response>();
+    let revocationBody: string | null = null;
+    mocks.fetch.mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/api/v3/auth/sign-out")) {
+        if (typeof init?.body === "string") revocationBody = init.body;
+        revocationStarted.resolve();
+        return finishRevocation.promise;
+      }
+      return new Response(null, { status: 204 });
+    });
+    onTestFinished(() => {
+      finishRevocation.resolve(new Response(null, { status: 204 }));
+    });
+
+    const logout = logoutCommand(makeCtx()).then(
+      (result) => ({ kind: "resolved" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+    expect(
+      await Promise.race([
+        revocationStarted.promise.then(() => "started" as const),
+        logout.then(() => "completed" as const),
+      ]),
+    ).toBe("started");
+
+    const replacementStore = createCliCredentialsStore();
+    try {
+      const replacement = await replacementStore.signIn(
+        {
+          token: replacementBearer,
+          refreshToken: "replacement-logout-race-refresh",
+          savedAt: new Date().toISOString(),
+          user: {
+            id: signedInIdentity.id,
+            email: signedInIdentity.email,
+            name: signedInIdentity.name,
+          },
+        },
+        false,
+        null,
+      );
+      expect(replacement.outcome).toBe("applied");
+    } finally {
+      replacementStore.dispose();
+    }
+    await mintSavedPass(
+      signedInIdentity.id,
+      replacementBearer,
+      "replacement-race-pass",
+    );
+    const persistence = createHostTokenFilePersistence({
+      environment: config.environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    });
+    const savedBeforeLogout = await persistence.load();
+    expect(
+      savedBeforeLogout
+        .get(hostTokenSessionKey(signedInIdentity.id, oldFamily))
+        ?.get("host-1"),
+    ).toMatchObject({ token: "old-race-pass" });
+    expect(
+      savedBeforeLogout
+        .get(hostTokenSessionKey(signedInIdentity.id, replacementFamily))
+        ?.get("host-1"),
+    ).toMatchObject({ token: "replacement-race-pass" });
+    finishRevocation.resolve(new Response(null, { status: 204 }));
+
+    await expect(logout).resolves.toMatchObject({
+      kind: "resolved",
+      result: { exitCode: 0, data: { loggedOut: true } },
+    });
+    expect(JSON.parse(revocationBody ?? "null")).toEqual({
+      refreshToken: "old-logout-race-refresh",
+    });
+    expect(
+      (await readCredentialsFile(cliCredentialsPath(config.environment)))
+        ?.token,
+    ).toBe(replacementBearer);
+    const savedAfterLogout = await persistence.load();
+    expect(
+      savedAfterLogout.has(hostTokenSessionKey(signedInIdentity.id, oldFamily)),
+    ).toBe(false);
+    expect(
+      savedAfterLogout
+        .get(hostTokenSessionKey(signedInIdentity.id, replacementFamily))
+        ?.get("host-1"),
+    ).toMatchObject({ token: "replacement-race-pass" });
+    expect(
+      existsSync(quarantinePath(cliCredentialsPath(config.environment))),
+    ).toBe(false);
   });
 
   it("stays quiet when the running host already holds a credential", async () => {

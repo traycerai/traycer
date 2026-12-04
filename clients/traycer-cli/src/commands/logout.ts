@@ -37,7 +37,10 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
       if (before !== null) {
         await signOutSessionViaHttp(config.authnBaseUrl, before.refreshToken);
       }
-      const outcome = await withCommitRetry(() => store.signOut(null), null);
+      const outcome = await withCommitRetry(
+        () => store.signOut(null, before?.token ?? null),
+        null,
+      );
       return {
         hadSession: before !== null,
         signedOutUserId: before?.user.id ?? null,
@@ -46,7 +49,7 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
         signOut: outcome,
       };
     });
-  if (signOut.outcome !== "deleted") {
+  if (signOut.outcome !== "deleted" && signOut.outcome !== "superseded") {
     // `lock-busy` (another traycer process holds the credentials lock) or
     // `commit-failed`. Neither can claim signed-out - but neither can claim
     // still-signed-in either: `commitMutation` DELETES the credentials file at
@@ -63,8 +66,8 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
       exitCode: 1,
     });
   }
-  // This cleanup addresses the departed sign-in's partition. Other sign-ins
-  // cannot use those rows if the cleanup fails.
+  // The remote revocation and cleanup both belong to the captured sign-in,
+  // including when a replacement won the local comparison.
   if (signedOutUserId !== null)
     await forgetCliHostTokens(signedOutUserId, signedOutFamily).catch(
       () => undefined,

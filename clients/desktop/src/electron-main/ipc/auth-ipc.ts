@@ -1320,9 +1320,14 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  bridge.handleInvoke(RunnerHostInvoke.authTokenStoreDelete, () => {
-    return bridge.authTokenStore.delete();
-  });
+  bridge.handleInvoke(
+    RunnerHostInvoke.authTokenStoreDelete,
+    (_event, expectedToken: unknown) => {
+      if (expectedToken !== null && expectedToken !== undefined)
+        assertString(expectedToken, "authTokenStoreDelete");
+      return bridge.authTokenStore.delete(expectedToken);
+    },
+  );
   // One IPC call for the whole conditional delete: the comparison and the
   // delete run inside a single locked FileTokenStore mutation, never composed
   // from separate get/delete invokes in a renderer.
