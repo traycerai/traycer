@@ -356,6 +356,16 @@ export function useCollabTileEditor(
     let childBasis = 0;
     let domMutated = false;
     let settlementQueued = false;
+    let wakeQueued = false;
+    const wake = () => {
+      if (wakeQueued) return;
+      wakeQueued = true;
+      queueMicrotask(() => {
+        wakeQueued = false;
+        if (editor.isDestroyed) return;
+        for (const listener of inputSettledListeners.current) listener();
+      });
+    };
     const observer = new MutationObserver(() => {
       if (composing.current) domMutated = true;
     });
@@ -366,8 +376,7 @@ export function useCollabTileEditor(
     });
     const complete = () => {
       composing.current = false;
-      if (!drainEditorInput(editor)) return;
-      for (const listener of inputSettledListeners.current) listener();
+      wake();
     };
     const settle = () => {
       if (
@@ -409,6 +418,7 @@ export function useCollabTileEditor(
     };
     const end = (event: CompositionEvent) => {
       ended = true;
+      wake();
       settle();
       if (event.data === "")
         queueMicrotask(() => {
@@ -435,6 +445,7 @@ export function useCollabTileEditor(
     };
     const input = (event: Event) => {
       if (!(event instanceof InputEvent) || !composing.current) return;
+      wake();
       // Interim IME input does not establish that the final DOM write landed.
       if (event.isComposing) return;
       finalInput = true;
@@ -461,6 +472,7 @@ export function useCollabTileEditor(
     }: {
       transaction: import("@tiptap/pm/state").Transaction;
     }) => {
+      wake();
       if (composing.current && tr.getMeta(ySyncPluginKey) !== undefined) {
         // The view's synchronous render of a remote transaction is not IME input.
         observer.takeRecords();
@@ -482,6 +494,7 @@ export function useCollabTileEditor(
     editor.on("beforeTransaction", beforeTransaction);
     editor.on("transaction", transaction);
     const stopChildChanges = observeEditorChildChanges(editor, () => {
+      wake();
       if (composing.current) {
         childChanges += 1;
         settle();

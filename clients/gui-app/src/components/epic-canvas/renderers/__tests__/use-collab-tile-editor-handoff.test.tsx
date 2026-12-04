@@ -234,14 +234,15 @@ describe("collaborative tile editor handoff", () => {
       unregisterDrain();
       return Promise.resolve();
     });
-    expect(settled).toHaveBeenCalledOnce();
+    expect(settled).toHaveBeenCalled();
+    settled.mockClear();
     const finishImage = beginArtifactImageSettlement(editor);
     expect(activeHandoff.drain()).toBe(false);
     act(() => {
       view.dispatch(view.state.tr.insertText("!", 2));
       finishImage();
     });
-    expect(settled).toHaveBeenCalledTimes(2);
+    expect(settled).toHaveBeenCalled();
     expect(JSON.stringify(first.fragment.toJSON())).toContain("A!lpha one");
     unsubscribe();
     expect(activeHandoff.ownsBinding(first)).toBe(true);
@@ -404,7 +405,10 @@ describe("collaborative tile editor handoff", () => {
     if (editor === null || handoff.current === null)
       throw new Error("Expected editor");
     const active = handoff.current;
-    const settled = vi.fn();
+    const answers: boolean[] = [];
+    const settled = vi.fn(() => {
+      answers.push(active.drain());
+    });
     const stop = active.onInputSettled(settled);
     act(() => {
       editor.view.dom.dispatchEvent(
@@ -433,7 +437,7 @@ describe("collaborative tile editor handoff", () => {
       await Promise.resolve();
     });
     expect(active.drain()).toBe(false);
-    expect(settled).not.toHaveBeenCalled();
+    expect(answers.at(-1)).toBe(false);
     act(() => {
       editor.view.dom.dispatchEvent(
         new InputEvent("beforeinput", {
@@ -452,8 +456,9 @@ describe("collaborative tile editor handoff", () => {
       await Promise.resolve();
     });
     expect(active.drain()).toBe(false);
+    expect(answers.at(-1)).toBe(false);
     act(() => editor.view.dispatch(editor.view.state.tr.insertText("y", 3)));
-    await waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    await waitFor(() => expect(answers.at(-1)).toBe(true));
     expect(first.fragment.toJSON()).toContain("xy");
     stop();
     hook.unmount();
@@ -488,18 +493,24 @@ describe("collaborative tile editor handoff", () => {
     if (editor === null || handoff.current === null)
       throw new Error("Expected editor and handoff");
     const activeHandoff: EditorHandoff = handoff.current;
-    const settled = vi.fn();
+    const answers: boolean[] = [];
+    const settled = vi.fn(() => {
+      answers.push(activeHandoff.drain());
+    });
     const unsubscribe = activeHandoff.onInputSettled(settled);
     act(() => {
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionstart", { bubbles: true }),
       );
       editor.view.dom.dispatchEvent(
-        new CompositionEvent("compositionend", { bubbles: true }),
+        new CompositionEvent("compositionend", { bubbles: true, data: "x" }),
       );
     });
     expect(activeHandoff.drain()).toBe(false);
-    expect(settled).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(answers.at(-1)).toBe(false);
     const remote = new Y.Doc();
     Y.applyUpdate(remote, Y.encodeStateAsUpdate(first.doc));
     const basis = Y.encodeStateVector(first.doc);
@@ -523,9 +534,12 @@ describe("collaborative tile editor handoff", () => {
       );
     });
     expect(activeHandoff.drain()).toBe(false);
-    expect(settled).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(answers.at(-1)).toBe(false);
     act(() => editor.view.dispatch(editor.view.state.tr.insertText("!", 3)));
-    await waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    await waitFor(() => expect(answers.at(-1)).toBe(true));
     expect(activeHandoff.drain()).toBe(true);
     expect(JSON.stringify(first.fragment.toJSON())).toContain("Al!pha");
     unsubscribe();
@@ -582,8 +596,8 @@ describe("collaborative tile editor handoff", () => {
         new CompositionEvent("compositionend", { bubbles: true, data: "" }),
       );
     });
-    await waitFor(() => expect(settled).toHaveBeenCalledOnce());
-    expect(activeHandoff.drain()).toBe(true);
+    await waitFor(() => expect(activeHandoff.drain()).toBe(true));
+    expect(settled).toHaveBeenCalled();
     expect(editor.state.doc.textContent).toBe("Alpha remote");
     unsubscribe();
     hook.unmount();
