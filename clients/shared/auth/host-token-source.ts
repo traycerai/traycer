@@ -130,7 +130,6 @@ interface TableWrite {
 type TableWriteResult =
   | {
       readonly kind: "kept";
-      readonly replaced: string | null;
       readonly written: boolean;
       readonly above: boolean;
     }
@@ -535,7 +534,10 @@ export function createHostTokenSource(deps: {
   readonly mint: HostTokenMint;
   readonly signIn: VerifiedSignIn | null;
   readonly now: () => number;
-  /** Read in the step that writes a token: `false` drops it as an era move. */
+  /**
+   * Read in the step that writes a token: `false` drops it as an era move; a
+   * throw fails the write.
+   */
   readonly mayStore?: (userId: string) => boolean;
 }): IdentifyingHostTokenSource {
   let signIn = deps.signIn;
@@ -624,6 +626,14 @@ export function createHostTokenSource(deps: {
       ? token
       : null;
   };
+  const heldFor = (userId: string): ReadonlyMap<string, HostToken> => {
+    const tokens = new Map<string, HostToken>();
+    for (const hostId of table.get(userId)?.keys() ?? []) {
+      const token = held(userId, hostId);
+      if (token !== null) tokens.set(hostId, token);
+    }
+    return tokens;
+  };
   // The key of the person's sign-in as a mint would be sent with it now: a
   // mint's result is recorded and read only under it.
   const signInKeyOf = (userId: string): string | null =>
@@ -631,6 +641,20 @@ export function createHostTokenSource(deps: {
 
   const announce = (change: HostTokenChange): void => {
     for (const listener of Array.from(listeners)) listener(change);
+  };
+
+  // After the table is taken from the file: each token of this person's held
+  // now and not `before`, another process's included, since an open connection
+  // told nothing would keep the one before until the host ends it. Nobody
+  // else's: the desktop app sends every announced token to its windows.
+  const announceHeldSince = (
+    userId: string,
+    before: ReadonlyMap<string, HostToken>,
+  ): void => {
+    for (const [hostId, { token }] of heldFor(userId)) {
+      const replaced = before.get(hostId)?.token ?? null;
+      if (token !== replaced) announce({ userId, hostId, replaced });
+    }
   };
 
   // Every token write. Checked inside the atomic update, against what the
@@ -654,7 +678,7 @@ export function createHostTokenSource(deps: {
     // fenced by re-checking forever, and the token is this person's for this
     // host id whichever process answers; R1 drops a retired owner's effects
     // at the caller.
-    table = await deps.persistence.update((latest) => {
+    const reloaded = await deps.persistence.update((latest) => {
       if (eraOf(userId) !== write.era || deps.mayStore?.(userId) === false) {
         decided.result = { kind: "era-moved" };
         return latest;
@@ -664,15 +688,10 @@ export function createHostTokenSource(deps: {
         return latest;
       }
       const inFile = latest.get(userId)?.get(hostId) ?? null;
-      // One token, one broadcast: the identical token already held is kept
-      // as it stands, with no second write or announce.
+      // The identical token already in the file is kept as it stands, with no
+      // second write.
       if (inFile !== null && inFile.token === token.token) {
-        decided.result = {
-          kind: "kept",
-          replaced: null,
-          written: false,
-          above: false,
-        };
+        decided.result = { kind: "kept", written: false, above: false };
         return latest;
       }
       const verdict =
@@ -685,7 +704,6 @@ export function createHostTokenSource(deps: {
       }
       decided.result = {
         kind: "kept",
-        replaced: inFile?.token ?? null,
         written: true,
         above: verdict === "supersedes",
       };
@@ -695,13 +713,14 @@ export function createHostTokenSource(deps: {
       next.set(userId, forUser);
       return next;
     });
+    const { result } = decided;
+    const before = heldFor(userId);
+    table = reloaded;
     // Marked only once the file write has landed: a failed write marks
     // nothing. The token held now, written or kept over it, is this era's.
-    const { result } = decided;
     if (result.kind === "kept" || result.kind === "older")
       storedIn.set(key, write.era);
-    if (result.kind === "kept" && result.written && eraOf(userId) === write.era)
-      announce({ userId, hostId, replaced: result.replaced });
+    announceHeldSince(userId, before);
     return result;
   };
 
@@ -1020,14 +1039,7 @@ export function createHostTokenSource(deps: {
     current: held,
     loaded: () => isLoaded,
     whenLoaded: () => loaded,
-    heldFor: (userId) => {
-      const tokens = new Map<string, HostToken>();
-      for (const hostId of table.get(userId)?.keys() ?? []) {
-        const token = held(userId, hostId);
-        if (token !== null) tokens.set(hostId, token);
-      }
-      return tokens;
-    },
+    heldFor,
 
     obtain: (userId, hostId, fresh, ask) =>
       obtainIdentified(userId, hostId, fresh, ask).then(
@@ -1154,10 +1166,13 @@ export function createHostTokenSource(deps: {
         retireKnownExcept(readCurrentUserId());
       await loaded;
       const previous = table;
+      // A holder, as in `store`.
+      const kept: { userId: string | null } = { userId: null };
       const removeOtherUsers = (
         latest: HostTokenTable,
         activeUserId: string | null,
       ): HostTokenTable => {
+        kept.userId = activeUserId;
         retireKnownExcept(activeUserId);
         const next = new Map(latest);
         for (const userId of latest.keys()) {
@@ -1168,14 +1183,18 @@ export function createHostTokenSource(deps: {
         }
         return next.size === latest.size ? latest : next;
       };
-      table = await (persistence.updateForCurrentUser === undefined
+      const reloaded = await (persistence.updateForCurrentUser === undefined
         ? persistence.update((latest) =>
             removeOtherUsers(latest, readCurrentUserId()),
           )
         : persistence.updateForCurrentUser(removeOtherUsers));
+      const { userId: active } = kept;
+      const before = active === null ? null : heldFor(active);
+      table = reloaded;
       for (const userId of retired)
         for (const hostId of previous.get(userId)?.keys() ?? [])
           announce({ userId, hostId, replaced: null });
+      if (active !== null && before !== null) announceHeldSince(active, before);
     },
 
     era: eraOf,
