@@ -57,7 +57,7 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
-import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import type { DesktopCanvasProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { evictChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { evictPendingHydrationRestores } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
@@ -163,6 +163,8 @@ import {
 import {
   buildDesktopProjectionPatch,
   projectCanvasByTabIdForDesktop,
+  projectCanvasForDesktop,
+  scrubRetiredFromCanvasProjection,
   projectTabsForDesktop,
 } from "@/stores/epics/canvas/canvas-desktop-projection";
 import { serializeEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
@@ -955,10 +957,10 @@ export { createEpicName } from "@/lib/epic-name";
 let localPersistenceEnabled = true;
 let browserPersistenceStorage: StateStorage | null = null;
 let browserPersistenceHydrating = false;
-let desktopProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
+let desktopProjectionBridge: DesktopCanvasProjectionBridge | null = null;
 let applyingDesktopProjection = false;
-/** Whether the desktop snapshot being applied was changed by the canvas write rule. */
-let desktopProjectionOwed = false;
+/** Tabs the canvas rule corrected while applying a desktop snapshot. */
+const desktopProjectionOwed = new Set<string>();
 // Declared before the store is created: its first hydration may merge.
 let canvasWriteRule: {
   readonly rule: CanvasWriteRule;
@@ -1033,7 +1035,7 @@ export function setEpicCanvasLocalPersistenceEnabled(enabled: boolean): void {
 }
 
 export function setEpicCanvasDesktopProjectionBridge(
-  bridge: DesktopPerWindowProjectionBridge | null,
+  bridge: DesktopCanvasProjectionBridge | null,
 ): void {
   desktopProjectionBridge = bridge;
   if (bridge !== null) {
@@ -1178,8 +1180,7 @@ function withoutClosedTilePayloadsByTabIds(
  */
 const MAX_CLOSED_TILE_PAYLOADS_PER_TAB = 20;
 
-/** Adds `ref` to a tab's closed-tile payload map, FIFO-evicting the oldest
- * entry once the per-tab cap is exceeded. */
+/** Adds `ref` as the newest payload. Cap only after the canvas ruling. */
 function withClosedTilePayload(
   forTab: Readonly<Record<string, ClosedTilePayload | undefined>>,
   ref: EpicCanvasTileRef,
@@ -1192,11 +1193,40 @@ function withClosedTilePayload(
     ...withoutDuplicate,
     [ref.instanceId, { node: ref, pendingCreate }] as const,
   ];
-  const bounded =
-    entries.length > MAX_CLOSED_TILE_PAYLOADS_PER_TAB
-      ? entries.slice(entries.length - MAX_CLOSED_TILE_PAYLOADS_PER_TAB)
-      : entries;
-  return Object.fromEntries(bounded);
+  return Object.fromEntries(entries);
+}
+
+function capClosedTilePayloads<T extends Partial<EpicCanvasStore>>(
+  previous: EpicCanvasStore,
+  next: T,
+): T {
+  const payloads = next.closedTilePayloadsByTabId;
+  if (
+    payloads === undefined ||
+    payloads === previous.closedTilePayloadsByTabId
+  ) {
+    return next;
+  }
+  let bounded = payloads;
+  for (const [tabId, items] of Object.entries(payloads)) {
+    if (
+      items === undefined ||
+      items === previous.closedTilePayloadsByTabId[tabId]
+    )
+      continue;
+    const entries = Object.entries(items);
+    if (entries.length > MAX_CLOSED_TILE_PAYLOADS_PER_TAB) {
+      bounded = {
+        ...bounded,
+        [tabId]: Object.fromEntries(
+          entries.slice(-MAX_CLOSED_TILE_PAYLOADS_PER_TAB),
+        ),
+      };
+    }
+  }
+  return bounded === payloads
+    ? next
+    : { ...next, closedTilePayloadsByTabId: bounded };
 }
 
 /** Drops a single `instanceId` entry from a tab's closed-tile payload map -
@@ -1803,9 +1833,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         partial:
           | Partial<EpicCanvasStore>
           | ((state: EpicCanvasStore) => Partial<EpicCanvasStore>),
-      ): void => {
-        useEpicCanvasStore.setState(partial, undefined);
-      };
+      ): boolean => setGuardedCanvasState(partial, undefined);
       // One placing reducer applied to `tabId`'s canvas, returning the
       // placement it reported. Holds only for the canvas the store now has:
       // a tab the store does not know, or a write the canvas guard refused,
@@ -1815,7 +1843,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         place: (canvas: EpicCanvasState) => PlacedCanvas,
       ): TilePlacement => {
         const ran: { placed: PlacedCanvas | null } = { placed: null };
-        set((state) =>
+        const accepted = set((state) =>
           updateTabCanvas(state, tabId, (canvas) => {
             const placed = place(canvas);
             ran.placed = placed;
@@ -1823,10 +1851,19 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           }),
         );
         const { placed } = ran;
-        if (placed === null || get().canvasByTabId[tabId] !== placed.canvas) {
+        const placement = placed?.placement;
+        if (
+          !accepted ||
+          placement === undefined ||
+          placement.kind === "not-placed" ||
+          !Object.hasOwn(
+            get().canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+            placement.instanceId,
+          )
+        ) {
           return TILE_NOT_PLACED;
         }
-        return placed.placement;
+        return placement;
       };
       return {
         tabsById: {},
@@ -3975,7 +4012,10 @@ function ruledCanvasWrite(
   if (ruling === null) {
     return filtered === null
       ? null
-      : { next: filtered, afterPublish: () => {} };
+      : {
+          next: capClosedTilePayloads(state, filtered),
+          afterPublish: () => {},
+        };
   }
   const candidate = filtered ?? { ...state, ...resolved };
   let next = candidate;
@@ -3988,7 +4028,7 @@ function ruledCanvasWrite(
     next = withoutRetiredMembers(next, epicId, members);
   }
   return {
-    next,
+    next: capClosedTilePayloads(state, next),
     afterPublish: () => {
       for (const { epicId, members } of ruling.retire) {
         pruneRecoveryTiles(
@@ -4028,13 +4068,13 @@ useEpicCanvasStore.persist.onFinishHydration(() => {
  * committing straight through `rawPublicSetState` - provenance is enforced
  * by that module privacy, not by a parameter threaded through this guard.
  */
-useEpicCanvasStore.setState = (
+function setGuardedCanvasState(
   partial:
     | EpicCanvasStore
     | Partial<EpicCanvasStore>
     | ((state: EpicCanvasStore) => EpicCanvasStore | Partial<EpicCanvasStore>),
   replace: boolean | undefined,
-): void => {
+): boolean {
   const state = useEpicCanvasStore.getState();
   const resolved = typeof partial === "function" ? partial(state) : partial;
   if (
@@ -4044,10 +4084,10 @@ useEpicCanvasStore.setState = (
       throwOnViolation: import.meta.env.DEV,
     })
   ) {
-    return;
+    return false;
   }
   const ruled = ruledCanvasWrite(state, resolved);
-  const published = ruled === null ? resolved : ruled.next;
+  const published = ruled?.next ?? capClosedTilePayloads(state, resolved);
   if (replace === true) {
     // `replace: true` callers (store resets in tests) pass a full state by
     // contract; the union param type above can't express that correlation to
@@ -4056,12 +4096,22 @@ useEpicCanvasStore.setState = (
   } else {
     rawPublicSetState(published);
   }
-  if (ruled === null) return;
+  if (ruled === null) return true;
   // A desktop snapshot is applied with its echo suppressed; a ruling changed
   // it, so the window's layout is sent back once applied, and a later
   // snapshot does not bring the retired tiles back.
-  if (applyingDesktopProjection) desktopProjectionOwed = true;
+  if (applyingDesktopProjection) {
+    const incoming = resolved.canvasByTabId ?? state.canvasByTabId;
+    for (const [tabId, canvas] of Object.entries(ruled.next.canvasByTabId)) {
+      if (canvas !== incoming[tabId]) desktopProjectionOwed.add(tabId);
+    }
+  }
   ruled.afterPublish();
+  return true;
+}
+
+useEpicCanvasStore.setState = (partial, replace): void => {
+  setGuardedCanvasState(partial, replace);
 };
 
 /**
@@ -4162,10 +4212,25 @@ export function applyEpicCanvasDesktopProjection(
     // silently dropped by the subscriber below for the module's lifetime.
     applyingDesktopProjection = false;
   }
-  if (desktopProjectionOwed) {
-    desktopProjectionOwed = false;
-    sendDesktopProjection(useEpicCanvasStore.getState());
-  }
+  if (desktopProjectionOwed.size === 0) return;
+  const corrected = [...desktopProjectionOwed];
+  desktopProjectionOwed.clear();
+  const bridge = desktopProjectionBridge;
+  const retired = canvasWriteRule?.retired;
+  if (bridge === null || retired === undefined) return;
+  const state = useEpicCanvasStore.getState();
+  const openTabs = new Set(state.openTabOrder);
+  bridge.correctCanvases(
+    Object.fromEntries(
+      corrected.flatMap((tabId) => {
+        const canvas = state.canvasByTabId[tabId];
+        return canvas === undefined || !openTabs.has(tabId)
+          ? []
+          : [[tabId, projectCanvasForDesktop(canvas)]];
+      }),
+    ),
+    (canvas) => scrubRetiredFromCanvasProjection(canvas, retired),
+  );
 }
 
 function sendDesktopProjection(state: EpicCanvasStore): void {

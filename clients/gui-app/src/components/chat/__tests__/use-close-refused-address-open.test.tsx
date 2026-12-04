@@ -573,19 +573,20 @@ describe("an INCOMPATIBLE close of a tile opened by address", () => {
       expect(toastError).not.toHaveBeenCalled();
     });
 
-    it("reads every listed method, and takes only chat.subscribe's line", () => {
+    it("checks the chat.subscribe line after an unrelated method", () => {
       const token = hold();
 
       mount(
         fatal("INCOMPATIBLE", [
           methodAt("chat.send", { major: 1, minor: 3 }),
-          methodAt("chat.subscribe", { major: 2, minor: 0 }),
+          methodAt("chat.subscribe", { major: 1, minor: 48 }),
         ]),
         vi.fn(),
         true,
       );
 
-      expect(tokenHeld()).toBe(token);
+      if (isChecked) expect(tokenHeld()).not.toBe(token);
+      else expect(tokenHeld()).toBe(token);
     });
   });
 

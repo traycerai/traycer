@@ -66,7 +66,10 @@ import {
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
 import { toast } from "sonner";
-import { AGENT_NOT_CHECKED_NOTICE } from "@/components/chat/located-agent-open";
+import {
+  AGENT_NOT_CHECKED_NOTICE,
+  listedAgentMatch,
+} from "@/components/chat/located-agent-open";
 import {
   armRowNamesHeldChat,
   uniteTaskChats,
@@ -202,6 +205,17 @@ export function useEpicRouteSynchronization(
   // for this task, so this read opens no stream of its own.
   const { chats: armChats, settled: armChatsSettled } =
     useEnvironmentArmChatState(epicId);
+  const activeHostId = useCanvasHostId();
+  // The host whose projection feeds `records` - the EPIC SESSION's host, not
+  // the app-wide active one this used to read. The two differ for the whole
+  // of a re-point that is establishing and after one that failed: the
+  // provider keeps the previous handle rendered, so `records` are still host
+  // A's while the app-wide pointer says B. Policing against B closed the
+  // wrong tabs - B-bound tiles judged against A's records read as deleted.
+  // Cross-host chat tiles are exempt from record policing (see
+  // `isTileRefRecordLive`); everything else is judged against the session
+  // host's projection, and the policing identity moves WITH the records - on
+  // a committed re-point both flip together, never one before the other.
   const sessionHostId = useEpicSessionHostId();
   const poolServesTask = sessionHostId === POOL_HOST_ID;
   const chatDeletions = useCloudChatDeletions();
@@ -747,7 +761,14 @@ export function useEpicRouteSynchronization(
     const intent = routeOpenIntent(target, tabId, agentAnswer);
     // Otherwise the request decides again as a new open, and the key stays
     // unspent so that answer opens.
-    const install = installAnswerExpectation(epicId, agentAnswer, intent);
+    const install = installAnswerExpectation({
+      epicId,
+      answer: agentAnswer,
+      intent,
+      state,
+      activeHostId,
+      key,
+    });
     if (install.kind === "refused") return;
     // Spent even when the open below places nothing: the only open refused
     // before the canvas is a chat converting from a terminal agent, which the
@@ -841,6 +862,7 @@ export function useEpicRouteSynchronization(
     landingChatsAnswered,
     hasLandingCandidate,
     cloudLandingChat,
+    activeHostId,
     sessionHostId,
     servingWitnessPresent,
   ]);
@@ -857,18 +879,6 @@ export function useEpicRouteSynchronization(
     lastSyncedFocus.current = activeArtifactId;
     handle.store.getState().setLastFocusedArtifactId(activeArtifactId);
   }, [snapshotLoaded, activeArtifactId, handle]);
-
-  // The host whose projection feeds `records` - the EPIC SESSION's host, not
-  // the app-wide active one this used to read. The two differ for the whole
-  // of a re-point that is establishing and after one that failed: the
-  // provider keeps the previous handle rendered, so `records` are still host
-  // A's while the app-wide pointer says B. Policing against B closed the
-  // wrong tabs - B-bound tiles judged against A's records read as deleted.
-  // Cross-host chat tiles are exempt from record policing (see
-  // `isTileRefRecordLive`); everything else is judged against the session
-  // host's projection, and the policing identity moves WITH the records - on
-  // a committed re-point both flip together, never one before the other.
-  const activeHostId = useCanvasHostId();
 
   // Close any open tab whose underlying record was removed (sidebar delete,
   // server-side cascade, or remote delete by another collaborator). The
@@ -1473,17 +1483,43 @@ function routeOpenIntent(
 /**
  * Whether the route may open `intent` under the answer it holds, read where it
  * opens. An answer decided as reusing a tile open in this tab files no
- * expectation, so it opens only while this open still lands on that tile and
- * the expectation held at the address does not contradict it. An
+ * expectation, so it needs agreement from the live list as well as the
+ * placement and any expectation held at the address. An
  * answer with an expectation opens only while that expectation is held at the
  * address, installed here when a tile closing since the answer dropped it.
  */
-function installAnswerExpectation(
-  epicId: string,
-  answer: AgentFocusOpen | null,
-  intent: TileOpenIntent,
-): ChatOpenExpectationInstall {
+function installAnswerExpectation(args: {
+  epicId: string;
+  answer: AgentFocusOpen | null;
+  intent: TileOpenIntent;
+  state: OpenEpicState;
+  activeHostId: string | null;
+  key: string;
+}): ChatOpenExpectationInstall {
+  const { epicId, answer, intent, state, activeHostId, key } = args;
   if (answer === null) return CHAT_OPEN_EXPECTATION_UNCHANGED;
+  if (
+    answer.expected === null &&
+    (activeHostId === null ||
+      listedAgentMatch(
+        state,
+        {
+          identity: {
+            taskId: epicId,
+            chatId: answer.target.id,
+            ownerUserId: answer.ownerUserId,
+          },
+          ownerHostId: answer.target.hostId,
+          publicId: answer.publicId,
+        },
+        activeHostId,
+      ) !== "same")
+  ) {
+    toast.error(AGENT_NOT_CHECKED_NOTICE, {
+      id: `agent-focus-refused:${key}`,
+    });
+    return CHAT_OPEN_EXPECTATION_REFUSED;
+  }
   // Another owner's tile at the address: neither landed on nor opened beside.
   if (openTileHeldByOtherOwner(intent)) return CHAT_OPEN_EXPECTATION_REFUSED;
   // A reuse answer files nothing, so it stands on the expectation held at

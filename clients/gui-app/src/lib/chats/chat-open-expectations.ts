@@ -567,7 +567,7 @@ export function openAgreesWithHeldExpectation(
 }
 
 /** Public ids name one agent whatever their letter case; storage ids do not. */
-function publicIdsEqual(a: string, b: string): boolean {
+export function publicIdsEqual(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 

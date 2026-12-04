@@ -1,4 +1,10 @@
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   notifyManager,
@@ -346,6 +352,17 @@ function TileLeaves(props: {
   return null;
 }
 
+const beforePublication: { armed: (() => void) | null } = { armed: null };
+
+function BeforeFocusPublication(): null {
+  useLayoutEffect(() => {
+    const change = beforePublication.armed;
+    beforePublication.armed = null;
+    change?.();
+  }, []);
+  return null;
+}
+
 /** The answer opens, and the open states an expectation. */
 function answerStatesExpectation(request: RouteFocusRequest): boolean {
   return request.agentAnswer !== null && request.agentAnswer.expected !== null;
@@ -370,6 +387,7 @@ function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
   return props.intent.focusAgentPublicId !== undefined &&
     props.intent.focusArtifactId === undefined ? (
     <>
+      {beforePublication.armed === null ? null : <BeforeFocusPublication />}
       <AgentFocusRequestEffects
         epicId={props.intent.epicId}
         tabId={props.intent.tabId}
@@ -418,13 +436,17 @@ function chatTile(instanceId: string): EpicArtifactRef {
 
 /** The open task's store listing the one chat of the answer, so the task lists that agent. */
 function listTheChat(handle: OpenEpicStoreHandle): void {
+  listChatForOwner(handle, OWNER_KEY);
+}
+
+function listChatForOwner(handle: OpenEpicStoreHandle, owner: string): void {
   handle.store.setState({
     chats: {
       allIds: [CHAT_ID],
       byId: {
         [CHAT_ID]: {
           ...chatProjection(CHAT_ID, "Fix the build"),
-          userId: OWNER_KEY,
+          userId: owner,
           hostId: HOST_ID,
         },
       },
@@ -478,6 +500,7 @@ function mountWith(
 
 beforeEach(() => {
   tileLeaves.armed = null;
+  beforePublication.armed = null;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Route");
   recordsStore.set([]);
@@ -512,6 +535,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   hostMocks.request.mockReset();
+  vi.mocked(installChatOpenExpectation).mockReset();
   resetNegotiatedManifests();
   resetNegotiatedStreamVersions();
   __resetChatOpenExpectationsForTests();
@@ -755,6 +779,71 @@ describe("a route that names an agent by its public id", () => {
       ]);
       expect(instancesIn(OTHER_TAB_ID)).toEqual([]);
       expect(expectationOfTheChat()).toBeNull();
+    });
+
+    it("does not publish reuse when a layout effect replaces the listed owner before publication", async () => {
+      seedTabsHoldingTheChat();
+      answerNow(agentAnswer(EPIC_ID));
+      // Prime this request's cache, so the next mount renders the answer
+      // before its sibling layout effect publishes the new list.
+      mountWith(INTENT, listTheChat);
+      await waitFor(() => expect(activeArtifactId()).toBe(CHAT_ID));
+      cleanup();
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openTileInTab(
+        TAB_ID,
+        makeOpenableNodeRef({
+          id: BYSTANDER_ID,
+          instanceId: "inst-bystander",
+          type: "spec",
+          name: "Bystander",
+          hostId: HOST_ID,
+        }),
+      );
+
+      const reuse = vi.fn();
+      mountWith(INTENT, (handle) => {
+        listTheChat(handle);
+        beforePublication.armed = () =>
+          listChatForOwner(handle, "owner-key-other");
+        tileLeaves.armed = {
+          when: (request) => request.agentAnswer?.expected === null,
+          happens: reuse,
+        };
+      });
+
+      await answerHandled();
+      expect(beforePublication.armed).toBeNull();
+      expect(reuse).not.toHaveBeenCalled();
+      expect(activeArtifactId()).toBe(BYSTANDER_ID);
+      expect(toastError).toHaveBeenCalled();
+    });
+
+    it("leaves focus and its key alone when the list changes after a reuse answer", async () => {
+      seedTabsHoldingTheChat();
+      answerNow(agentAnswer(EPIC_ID));
+      let restoreOwner = (): void => {
+        throw new Error("no handle for the route");
+      };
+      mountWith(INTENT, (handle) => {
+        listTheChat(handle);
+        restoreOwner = () => listTheChat(handle);
+        tileLeaves.armed = {
+          when: (request) => request.agentAnswer?.expected === null,
+          happens: () => listChatForOwner(handle, "owner-key-other"),
+        };
+      });
+
+      await answerHandled();
+      expect(activeArtifactId()).toBe(BYSTANDER_ID);
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+      expect(expectationOfTheChat()).toBeNull();
+
+      act(restoreOwner);
+      await waitFor(() => expect(activeArtifactId()).toBe(CHAT_ID));
     });
 
     it.each([

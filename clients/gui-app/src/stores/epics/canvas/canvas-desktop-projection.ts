@@ -7,15 +7,18 @@
  */
 import type { EpicNodeRecord } from "@/lib/artifacts/node-display";
 import type {
+  DesktopJsonValue,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
 import type { EpicCanvasState, EpicViewTab } from "./types";
 import { createEmptyCanvas } from "./canvas-state";
+import { closeTab } from "./actions";
+import { collectPanes } from "./tile-tree";
 import {
   epicCanvasStatesEqual,
   parseDesktopEpicCanvasState,
-  serializeCanvasByTabId,
+  serializeEpicCanvasState,
 } from "./migrate-canvas";
 import type { EpicCanvasStore } from "./store";
 
@@ -60,19 +63,49 @@ export function projectTabsForDesktop(
   });
 }
 
+// Retain the live source while its serialized value is queued. Parsing the
+// desktop value alone drops live-only slots, such as pending browser tabs.
+const canvasSourceByProjection = new WeakMap<object, EpicCanvasState>();
+
+export function projectCanvasForDesktop(
+  canvas: EpicCanvasState,
+): DesktopJsonValue {
+  const serialized = serializeEpicCanvasState(canvas);
+  if (typeof serialized === "object" && serialized !== null) {
+    canvasSourceByProjection.set(serialized, canvas);
+  }
+  return serialized;
+}
+
 export function projectCanvasByTabIdForDesktop(
   state: Pick<EpicCanvasStore, "openTabOrder" | "tabsById" | "canvasByTabId">,
 ): DesktopPerWindowStatePatch["canvasByTabId"] {
-  return serializeCanvasByTabId(
-    Object.fromEntries(
-      state.openTabOrder.flatMap((tabId) => {
-        const canvas = state.canvasByTabId[tabId];
-        return state.tabsById[tabId] === undefined || canvas === undefined
-          ? []
-          : [[tabId, canvas]];
-      }),
-    ),
+  return Object.fromEntries(
+    state.openTabOrder.flatMap((tabId) => {
+      const canvas = state.canvasByTabId[tabId];
+      return state.tabsById[tabId] === undefined || canvas === undefined
+        ? []
+        : [[tabId, projectCanvasForDesktop(canvas)]];
+    }),
   );
+}
+
+export function scrubRetiredFromCanvasProjection(
+  value: DesktopJsonValue,
+  retired: ReadonlySet<string>,
+): DesktopJsonValue {
+  const source =
+    typeof value === "object" && value !== null
+      ? canvasSourceByProjection.get(value)
+      : undefined;
+  if (source === undefined) return value;
+  let next = source;
+  for (const pane of collectPanes(source.root)) {
+    for (const id of pane.tabInstanceIds) {
+      if (retired.has(id)) next = closeTab(next, pane.id, id);
+    }
+  }
+  return next === source ? value : projectCanvasForDesktop(next);
 }
 
 function parseProjectedEpicTabs(

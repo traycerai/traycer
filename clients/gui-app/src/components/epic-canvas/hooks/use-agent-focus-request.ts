@@ -730,7 +730,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   // while it still stands on the facts as they are now; a fact that moved
   // since render notifies its store, and the next render decides.
   useEffect(() => {
-    const standing = isRefusal(verdict) ? revalidate() : verdict;
+    const standing =
+      isRefusal(verdict) || verdict.kind === "open" ? revalidate() : verdict;
     if (isRefusal(verdict) && !isRefusal(standing)) return;
     if (standing.kind === "fault") {
       toastFromHostError(standing.error, AGENT_NOT_CHECKED_NOTICE);

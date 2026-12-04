@@ -2694,11 +2694,11 @@ describe("the registry watches the canvas for its tile session record from the f
   }
 
   /** A chat tile whose binding mounts while its tile is on a canvas. */
-  function mountTile(fresh: FreshRegistry, instanceId: string) {
+  function mountTile(fresh: FreshRegistry, instanceId: string, chatId: string) {
     const { useChatSessionHandle } = fresh.registry;
     const useFreshCanvas = fresh.canvas;
     function Binding(): null {
-      useChatSessionHandle(chatOf(instanceId), OWNER_HOST_ID, {
+      useChatSessionHandle(chatId, OWNER_HOST_ID, {
         enabled: true,
         instanceId,
         ownerUserId: OWNER_USER_ID,
@@ -2732,7 +2732,7 @@ describe("the registry watches the canvas for its tile session record from the f
     servePool(OWNER_HOST_ID);
     openTile(fresh, "inst-first");
     const address = watchAddress(fresh, "inst-first");
-    mountTile(fresh, "inst-first");
+    mountTile(fresh, "inst-first", chatOf("inst-first"));
     await waitFor(() =>
       expect(address.current).toEqual(ownAddress("inst-first")),
     );
@@ -2751,7 +2751,7 @@ describe("the registry watches the canvas for its tile session record from the f
     const addresses = instances.map((id) => watchAddress(fresh, id));
     for (const id of instances) openTile(fresh, id);
 
-    const mounted = instances.map((id) => mountTile(fresh, id));
+    const mounted = instances.map((id) => mountTile(fresh, id, chatOf(id)));
     await waitFor(() =>
       expect(addresses.map((address) => address.current)).toEqual(
         instances.map(ownAddress),
@@ -2759,8 +2759,14 @@ describe("the registry watches the canvas for its tile session record from the f
     );
     // The same instance records again when its binding mounts anew.
     mounted[0]?.unmount();
-    mountTile(fresh, "inst-watch-a");
-    await waitFor(() => expect(subscribe).toHaveBeenCalled());
+    const remountedChat = chatOf("inst-watch-remounted");
+    mountTile(fresh, "inst-watch-a", remountedChat);
+    await waitFor(() =>
+      expect(addresses[0]?.current).toEqual({
+        chatId: remountedChat,
+        tileInstanceId: "inst-watch-a",
+      }),
+    );
 
     expect(subscribe).toHaveBeenCalledTimes(1);
     for (const id of instances) closeTile(fresh, id);

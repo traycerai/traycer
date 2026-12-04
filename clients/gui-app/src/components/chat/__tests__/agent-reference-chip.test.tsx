@@ -1082,6 +1082,35 @@ describe("an open that states no expectation of its own, with an expectation hel
       },
     );
 
+    it("does not reuse an ordinary tile when the public id changes during the re-check", async () => {
+      seedBTileUnderAnotherTile();
+      answerAsB();
+      const handle = listedAsB();
+      renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+      const chip = await chipOfChatA();
+      const pending = holdReCheck();
+      const before = canvasNow();
+      fireEvent.click(chip);
+
+      act(() =>
+        answerListWith(handle, [
+          listedRefRow({
+            chatId: CHAT_A_ID,
+            ownerUserId: OWNER_B,
+            publicId: PUBLIC_OTHER,
+            title: "Fix the build",
+          }),
+        ]),
+      );
+      await pending.releaseAndSettle();
+
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent"),
+      );
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(canvasNow()).toEqual(before);
+    });
+
     it("reads the held expectation when it opens, not when the click began: one filed while the re-check was in flight refuses the focus", async () => {
       seedBTileUnderAnotherTile();
       answerAsB();
@@ -2858,6 +2887,83 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(toastError).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    {
+      change: "a replacement",
+      publicId: "e1d2c3b4-a596-4778-8695-a4b3c2d1e0f9",
+      opens: false,
+    },
+    { change: "an unknown id", publicId: null, opens: true },
+    {
+      change: "a case-only spelling",
+      publicId: PUBLIC_A.toUpperCase(),
+      opens: true,
+    },
+  ])(
+    "checks the live unpinned list after the serving wait for $change",
+    async ({ publicId, opens }) => {
+      const client = serveChat(AT_THE_LINE - 1);
+      const handle = listedReady();
+      const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
+      await answered(client, held);
+
+      act(() => {
+        if (publicId === null) answerListWith(handle, []);
+        else statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId }]);
+      });
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        if (opens) expect(mocks.openTile).toHaveBeenCalledTimes(1);
+        else
+          expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      });
+      if (!opens) expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    },
+  );
+
+  it("refuses reuse if a tile arrives and the public id changes during the serving wait", async () => {
+    const client = serveChat(AT_THE_LINE);
+    const handle = listedReady();
+    const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
+    await answered(client, held);
+
+    act(() => {
+      const store = useEpicCanvasStore.getState();
+      store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+      for (const [id, instanceId, name] of [
+        [CHAT_A_ID, "held-chat", "Fix the build"],
+        [CHAT_B_ID, "bystander", "Another chat"],
+      ]) {
+        store.openTileInTab(
+          "tab-open",
+          makeOpenableNodeRef({
+            id,
+            instanceId,
+            type: "chat",
+            name,
+            hostId: HOST_ID,
+          }),
+        );
+      }
+      statePublicIds(handle, [
+        { chatId: CHAT_A_ID, publicId: "e1d2c3b4-a596-4778-8695-a4b3c2d1e0f9" },
+      ]);
+    });
+    const before = useEpicCanvasStore.getState().canvasByTabId["tab-open"];
+    state(client, "at-rest");
+
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent"),
+    );
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(useEpicCanvasStore.getState().canvasByTabId["tab-open"]).toBe(
+      before,
+    );
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+  });
 
   it("opens nothing, and says it could not check, for a chip the host answered, with the chat at rest on a pool below the line and its host at it", async () => {
     const client = serveChat(AT_THE_LINE - 1);

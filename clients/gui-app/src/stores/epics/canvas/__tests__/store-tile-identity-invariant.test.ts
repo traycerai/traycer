@@ -12,6 +12,7 @@
  * directly on `enforceTileIdentityInvariant` in the pure-module test - it is
  * not reachable through this store without stubbing Vite's static env).
  */
+import * as tileIdentityInvariant from "@/stores/epics/canvas/tile-identity-invariant";
 import {
   afterEach,
   beforeEach,
@@ -48,7 +49,7 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
-import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import type { DesktopCanvasProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import {
   CHAT_A,
   GIT_FILE_A,
@@ -491,6 +492,26 @@ describe("what a refused write reports", () => {
     expect(errorSpy).toHaveBeenCalled();
   });
 
+  it("reports not-placed for a rejected dedupe even though its instance survives", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic Foo");
+    store.openTileInTab(tabId, SPEC_A);
+    store.openTileInTab(tabId, SPEC_B);
+    const before = requireCanvas(tabId);
+    const guard = vi
+      .spyOn(tileIdentityInvariant, "enforceTileIdentityInvariant")
+      .mockReturnValueOnce(false);
+    onTestFinished(() => {
+      guard.mockRestore();
+    });
+
+    const placement = store.openTileInTab(tabId, SPEC_A);
+
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(placement).toEqual({ kind: "not-placed" });
+    expect(requireCanvas(tabId)).toBe(before);
+  });
+
   it("reports not-placed for an open of a tab the store does not know", () => {
     const placement = useEpicCanvasStore
       .getState()
@@ -892,10 +913,13 @@ describe("canvas tile identity invariant: desktop-projection ingress", () => {
     store.openTileInTab(tabId, SPEC_A);
 
     const updates: Array<DesktopPerWindowStatePatch> = [];
-    const bridge: DesktopPerWindowProjectionBridge = {
+    const bridge: DesktopCanvasProjectionBridge = {
       update: (patch) => {
         updates.push(patch);
         return Promise.resolve();
+      },
+      correctCanvases: (canvasByTabId) => {
+        updates.push({ canvasByTabId });
       },
       flush: () => Promise.resolve(),
       dispose: () => {},

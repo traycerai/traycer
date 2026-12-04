@@ -7,7 +7,10 @@ import {
   type ChatOpenExpectation,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
-import { openAgreesWithHeldExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  openAgreesWithHeldExpectation,
+  publicIdsEqual,
+} from "@/lib/chats/chat-open-expectations";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { listedOwnersOf } from "./use-listed-chat-rows";
 
@@ -48,26 +51,38 @@ export function sameAgentAddress(
  * Every owner's row counts (`listedOwnersOf`), since tiles and sessions are
  * keyed by the bare chat id. A string, so a store selector can return it.
  */
-export type ListedAgentMatch = "absent" | "same" | "collides";
+export type ListedAgentMatch =
+  | "absent"
+  | "same"
+  | "public-id-changed"
+  | "collides";
 
 /** `fallbackHostId` is the host a projection chat without its own `hostId` is served from. */
 export function listedAgentMatch(
   state: OpenEpicState,
-  agent: ReferencedAgent,
+  agent: Pick<ReferencedAgent, "identity" | "ownerHostId" | "publicId">,
   fallbackHostId: string,
 ): ListedAgentMatch {
   const { chatId, ownerUserId } = agent.identity;
   if (Object.hasOwn(state.artifacts.byId, chatId)) return "collides";
   const rows = listedOwnersOf(state, chatId);
   if (rows.length === 0) return "absent";
-  return rows.every(
+  const sameAddress = rows.every(
     (row) =>
       row.ownerUserId === ownerUserId &&
       (row.hostId ?? fallbackHostId) === agent.ownerHostId &&
       !row.pendingMove,
-  )
-    ? "same"
-    : "collides";
+  );
+  if (!sameAddress) return "collides";
+  const publicId = agent.publicId;
+  return publicId !== null &&
+    rows.some(
+      (row) =>
+        typeof row.publicId === "string" &&
+        !publicIdsEqual(row.publicId, publicId),
+    )
+    ? "public-id-changed"
+    : "same";
 }
 
 /** The open task, as an open by address reads it. */
@@ -178,8 +193,10 @@ export function decideAgentOpen(input: {
   ) {
     return NOT_CHECKED;
   }
-  if (listed === "same" && openTask.opensOntoOpenTile(agent)) {
-    return unpinnedOpen(agent, openTask.heldExpectation(agent), false);
+  if (listed !== "absent" && openTask.opensOntoOpenTile(agent)) {
+    return listed === "same"
+      ? unpinnedOpen(agent, openTask.heldExpectation(agent), false)
+      : NOT_CHECKED;
   }
   if (lineBelowExpectation(input.servingChatSubscribeVersion)) {
     return input.source === "list" && input.legacyWinner && listed === "same"

@@ -50,6 +50,39 @@ describe("createDebouncedDesktopPerWindowProjectionBridge", () => {
     bridge.dispose();
   });
 
+  it("keeps a newer explicit deletion when the preceding write settles", async () => {
+    const updates: DesktopPerWindowStatePatch[] = [];
+    const first = Promise.withResolvers<void>();
+    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+      {
+        update: (patch) => {
+          updates.push(patch);
+          return updates.length === 1 ? first.promise : Promise.resolve();
+        },
+      },
+      NEVER_FIRES_MS,
+    );
+    try {
+      await bridge.update({ canvasByTabId: { tab: { tile: "C" } } });
+      const writing = bridge.flush();
+
+      await bridge.update({
+        canvasByTabId: { tab: null, other: { tile: "D" } },
+      });
+      first.resolve();
+      await writing;
+      bridge.correctCanvases({ tab: { tiles: [] } }, (canvas) => canvas);
+      await bridge.flush();
+
+      expect(updates).toEqual([
+        { canvasByTabId: { tab: { tile: "C" } } },
+        { canvasByTabId: { tab: null, other: { tile: "D" } } },
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it("reports the failure to the caller that flushed it", async () => {
     const target = failingOnceTarget();
     const bridge = createDebouncedDesktopPerWindowProjectionBridge(
