@@ -232,6 +232,25 @@ function makeFileTransfer(files: ReadonlyArray<File>): {
   };
 }
 
+function dispatchNativeDrop(
+  target: HTMLElement,
+  transfer: {
+    readonly files: ReadonlyArray<File>;
+    readonly types: ReadonlyArray<string>;
+    readonly items: ReadonlyArray<{
+      readonly kind: string;
+      readonly type: string;
+      getAsFile: () => File | null;
+    }>;
+    getData: (type: string) => string;
+  },
+): Event {
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: transfer });
+  target.dispatchEvent(event);
+  return event;
+}
+
 function editorHasAbsolutePathOrCode(editor: Editor, path: string): boolean {
   if (editor.getText().includes(path)) return true;
   if (editor.getHTML().includes(path)) return true;
@@ -1022,20 +1041,14 @@ describe("useArtifactImagePaste", () => {
         if (node.type.name === "image") imagePositions.push(position);
         return true;
       });
+      const committedImagePosition = imagePositions.at(0);
       const pendingImagePosition = imagePositions.at(1);
-      if (pendingImagePosition === undefined) {
+      if (
+        committedImagePosition === undefined ||
+        pendingImagePosition === undefined
+      ) {
         throw new Error("Expected the pending image in the selected document");
       }
-      act(() => {
-        dragEditor.commands.setNodeSelection(pendingImagePosition);
-      });
-      const imageDragStart = new Event("dragstart", {
-        bubbles: true,
-        cancelable: true,
-      });
-      dragEditor.view.dom.dispatchEvent(imageDragStart);
-      expect(imageDragStart.defaultPrevented).toBe(true);
-
       const textPositions: number[] = [];
       dragEditor.state.doc.descendants((node, position) => {
         if (node.isText && node.text === "move this text") {
@@ -1047,6 +1060,53 @@ describe("useArtifactImagePaste", () => {
       if (textPosition === undefined) {
         throw new Error("Expected selectable synthetic text");
       }
+      act(() => {
+        dragEditor.commands.setTextSelection(textPosition);
+      });
+      expect(dragEditor.state.selection.empty).toBe(true);
+      const externalTextDrop = dispatchNativeDrop(dragEditor.view.dom, {
+        files: [],
+        types: ["text/plain"],
+        items: [],
+        getData: (type) =>
+          type === "text/plain" ? "synthetic external text" : "",
+      });
+      expect(externalTextDrop.defaultPrevented).toBe(false);
+      const externalImage = tinyPngFile("external.png");
+      const externalImageDrop = dispatchNativeDrop(dragEditor.view.dom, {
+        files: [externalImage],
+        types: ["Files"],
+        items: [
+          {
+            kind: "file",
+            type: externalImage.type,
+            getAsFile: () => externalImage,
+          },
+        ],
+        getData: () => "",
+      });
+      expect(externalImageDrop.defaultPrevented).toBe(false);
+
+      act(() => {
+        dragEditor.commands.setNodeSelection(committedImagePosition);
+      });
+      const committedImageDragStart = new Event("dragstart", {
+        bubbles: true,
+        cancelable: true,
+      });
+      dragEditor.view.dom.dispatchEvent(committedImageDragStart);
+      expect(committedImageDragStart.defaultPrevented).toBe(false);
+
+      act(() => {
+        dragEditor.commands.setNodeSelection(pendingImagePosition);
+      });
+      const imageDragStart = new Event("dragstart", {
+        bubbles: true,
+        cancelable: true,
+      });
+      dragEditor.view.dom.dispatchEvent(imageDragStart);
+      expect(imageDragStart.defaultPrevented).toBe(true);
+
       act(() => {
         dragEditor.commands.setTextSelection({
           from: textPosition,

@@ -65,46 +65,67 @@ const pendingImageSettlements = new WeakMap<
   () => void
 >();
 const bodyUndoManagers = new WeakMap<Y.Doc, Set<Y.UndoManager>>();
-const pendingBodyImages = new WeakMap<Y.Doc, number>();
+const pendingBodyImages = new WeakMap<Y.Doc, Set<PreparedArtifactImage>>();
 
-function beginBodyImageSettlement(editor: Editor): () => void {
+function beginBodyImageSettlement(
+  editor: Editor,
+  images: ReadonlyArray<PreparedArtifactImage>,
+): () => void {
   const releaseEditor = beginArtifactImageSettlement(editor);
   const doc = collaborationFragment(editor)?.doc;
   if (doc === null || doc === undefined) return releaseEditor;
-  pendingBodyImages.set(doc, (pendingBodyImages.get(doc) ?? 0) + 1);
+  let pending = pendingBodyImages.get(doc);
+  if (pending === undefined) {
+    pending = new Set();
+    pendingBodyImages.set(doc, pending);
+  }
+  for (const image of images) pending.add(image);
   return () => {
-    const remaining = (pendingBodyImages.get(doc) ?? 1) - 1;
-    if (remaining === 0) pendingBodyImages.delete(doc);
-    else pendingBodyImages.set(doc, remaining);
+    for (const image of images) pending.delete(image);
+    if (pending.size === 0) pendingBodyImages.delete(doc);
     releaseEditor();
   };
-}
-
-function selectionContainsImage(editor: Editor): boolean {
-  let contains = false;
-  editor.state.selection.content().content.descendants((node) => {
-    if (node.type.name === "image") contains = true;
-    return !contains;
-  });
-  return contains;
 }
 
 function preventPendingImageDrag(editor: Editor): () => void {
   const dom = editor.view.dom;
   const prevent = (event: DragEvent): void => {
-    const doc = collaborationFragment(editor)?.doc;
-    if (doc === null || doc === undefined || !pendingBodyImages.has(doc))
-      return;
-    if (editor.state.selection.empty || selectionContainsImage(editor)) {
+    const binding = editorYjsBinding(editor);
+    if (binding === null) return;
+    const pending = pendingBodyImages.get(binding.doc);
+    if (pending === undefined) return;
+    const nodes = new Set<unknown>();
+    for (const image of pending) {
+      const inserted = insertedArtifactImages.get(image);
+      if (inserted === undefined) continue;
+      const current: unknown = Y.createAbsolutePositionFromRelativePosition(
+        inserted.position,
+        inserted.doc,
+      )?.type;
+      if (current instanceof Y.XmlElement)
+        nodes.add(binding.mapping.get(current));
+    }
+    const { from, to } = editor.state.selection;
+    const result = { blocked: false };
+    editor.state.doc.descendants((node, pos) => {
+      if (!nodes.has(node)) return true;
+      const nodeDom = editor.view.nodeDOM(pos);
+      const target = event.target;
+      if (
+        (from < pos + node.nodeSize && pos < to) ||
+        (nodeDom !== null && target instanceof Node && nodeDom.contains(target))
+      )
+        result.blocked = true;
+      return !result.blocked;
+    });
+    if (result.blocked) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
   };
   dom.addEventListener("dragstart", prevent, true);
-  dom.addEventListener("drop", prevent, true);
   return () => {
     dom.removeEventListener("dragstart", prevent, true);
-    dom.removeEventListener("drop", prevent, true);
   };
 }
 
@@ -143,10 +164,11 @@ function releaseImageSettlement(image: PreparedArtifactImage): void {
 
 function insertWithImageSettlement(
   editor: Editor,
-  image: PreparedArtifactImage,
+  images: ReadonlyArray<PreparedArtifactImage>,
   insert: () => boolean,
 ): boolean {
-  pendingImageSettlements.set(image, beginBodyImageSettlement(editor));
+  const image = images[0];
+  pendingImageSettlements.set(image, beginBodyImageSettlement(editor, images));
   let inserted = false;
   try {
     inserted = insert();
@@ -503,7 +525,7 @@ export function useArtifactImagePaste(
         editor.state.selection.empty &&
         selectionParent.isTextblock &&
         selectionParent.content.size === 0;
-      const inserted = insertWithImageSettlement(editor, images[0], () =>
+      const inserted = insertWithImageSettlement(editor, images, () =>
         editor
           .chain()
           .focus()
