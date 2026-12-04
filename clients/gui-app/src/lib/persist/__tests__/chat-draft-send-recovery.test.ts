@@ -1707,7 +1707,7 @@ async function checkLostRecoveryTransition({
       expect.arrayContaining([
         expect.objectContaining({
           draftId: recovered.id,
-          deleteTarget: { hostId: "host-a", accountId: "account-a" },
+          deleteTarget: null,
         }),
       ]),
     );
@@ -1716,6 +1716,42 @@ async function checkLostRecoveryTransition({
   expect(
     original.session.handle.store.getState().lastCopyPrompts[actionId],
   ).toBeUndefined();
+  if (!moving) {
+    expect(next.reopened.store.retiredState(recovered.id)).toBe("retired");
+    await original.mirror.applyIncomingDraftDocument({
+      draftId: recovered.id,
+      kind: "landing",
+      target: { epicId: null, chatId: null, blockId: null },
+      revision: 1,
+      lastTouchedAt: 1,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: "host-a",
+      origin: "own",
+      adoption: { state: "adopted", hostId: "host-a" },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      portable: {
+        content: MESSAGE_CONTENT,
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        closed: true,
+      },
+    });
+    expect(next.reopened.draftIds("w5")).not.toContain(recovered.id);
+    expect(next.reopened.view().deliveries).toContainEqual(
+      expect.objectContaining({
+        draftId: recovered.id,
+        deleteTarget: { hostId: "host-a", accountId: "account-a" },
+      }),
+    );
+  }
   expect(
     next.reopened.view().deliveries.filter(({ taken }) => taken),
   ).toHaveLength(1);

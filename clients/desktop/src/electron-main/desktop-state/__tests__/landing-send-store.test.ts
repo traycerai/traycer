@@ -323,16 +323,25 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
   );
   expect(store.retiredState("sent")).toBe("unknown");
   expect(store.retiredState("unrelated")).toBe("live");
+  const inMemory = store
+    .view()
+    ?.deliveries.find(({ draftId }) => draftId === "sent");
+  if (inMemory === undefined) throw new Error("expected the pending delete");
   fs.deniedWrites = false;
   clock.advance(1_000);
   expect(changes).toEqual(["live", "unknown", "retired"]);
   expect(store.call(settlement, "w1", NO_COPIES).response.kind).toBe("settled");
 
-  store.call({ kind: "ack", revision: 1 }, "w1", NO_COPIES);
+  const saved = store
+    .view()
+    ?.deliveries.find(({ draftId }) => draftId === "sent");
+  if (saved === undefined) throw new Error("expected the durable delivery");
+  expect(saved.revision).toBeGreaterThan(inMemory.revision);
+  store.call({ kind: "ack", revision: saved.revision }, "w1", NO_COPIES);
   const confirmation = {
     kind: "confirm-delete" as const,
     draftId: "sent",
-    revision: 1,
+    revision: inMemory.revision,
     hostId: stamp.hostId,
     accountId: stamp.accountId,
   };
@@ -355,14 +364,14 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
       deliveries: [
         {
           draftId: "sent",
-          revision: 1,
+          revision: saved.revision,
           fingerprint: "sent",
           deleteTarget: null,
         },
       ],
     },
   });
-  store.removalsWritten(1);
+  store.removalsWritten(saved.revision);
   expect(store.view()?.deliveries).toEqual([]);
   await service.clear({ requestId: "clear after pruning" });
   store.dispose();

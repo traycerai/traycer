@@ -49,6 +49,7 @@ import {
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
+import type { LandingSendStamp } from "@traycer-clients/shared/landing-send-operations";
 
 const toasts = vi.hoisted(() => ({
   error: vi.fn(),
@@ -913,6 +914,135 @@ describe("a landing Send on the desktop", () => {
     await elapse(DEADLINE_MS + 1_000);
     return original.directory;
   }
+
+  async function seedPartialDeadlineView(
+    main: LandingSendsTestMain,
+    window: SendWindow,
+  ): Promise<LandingSendStamp> {
+    await applyIncoming(window, adoptedOffer("unrelated", HOST));
+    await writeDraft(window, "unrelated", "other draft");
+    await landed(main.disk.flush());
+    const send = await pressSend(window, "other-epic", ALICE, "unrelated");
+    if (send.kind !== "send" || send.send.stamp === null)
+      throw new Error("expected the unrelated draft's stamp");
+    return send.send.stamp;
+  }
+
+  it.each([
+    "unavailable",
+    "unavailable with a view",
+    "held",
+    "fresh-only",
+    "stale",
+  ] as const)(
+    "looks up the host again when main refuses the first deadline decision (%s)",
+    async (refusal) => {
+      const host = new FakeHost();
+      const main = await startMain(await stopWithOverdueSend(host));
+      const open = main.openWindow.bind(main);
+      let negativeAttempts = 0;
+      let holdRetryReads = false;
+      vi.spyOn(main, "openWindow").mockImplementation((id) => {
+        const preload = open(id);
+        return {
+          ...preload,
+          landingSends: {
+            ...preload.landingSends,
+            call: (request) => {
+              if (request.kind === "list" && holdRetryReads)
+                return { kind: "unavailable", reason: "ledger held" };
+              if (
+                request.kind !== "settle" ||
+                request.outcome === "landed" ||
+                request.draftId !== DRAFT
+              )
+                return preload.landingSends.call(request);
+              negativeAttempts += 1;
+              if (negativeAttempts !== 1 || refusal === "fresh-only")
+                return preload.landingSends.call(request);
+              if (refusal === "stale")
+                return { kind: "stale", view: main.view() };
+              if (refusal === "unavailable with a view") {
+                const answer = {
+                  kind: "unavailable" as const,
+                  reason: "account evidence is held",
+                  view: { ...main.view(), coverage: "fresh-only" as const },
+                };
+                return answer;
+              }
+              return { kind: "unavailable", reason: "ledger held" };
+            },
+          },
+        };
+      });
+      const window = await openWindow(main, {
+        id: "w1",
+        userId: ALICE,
+        host,
+        windowStartedAt: Date.now(),
+      });
+      let accountEvidenceReady = true;
+      const other =
+        refusal === "fresh-only"
+          ? await seedPartialDeadlineView(main, window)
+          : null;
+      if (other !== null)
+        main.store.setAccountRetirementEvidence(() => accountEvidenceReady);
+      const expectSavedStamp = async (): Promise<void> => {
+        const raw: unknown = JSON.parse(
+          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+        );
+        expect(raw).toMatchObject({
+          body: { stamps: { [DRAFT]: { epicId: "epic-a" } } },
+        });
+      };
+      const reply = Promise.withResolvers<void>();
+      host.beforeReply = reply.promise;
+      try {
+        window.drive();
+        await elapse(1);
+        expect(host.asked).toEqual(["epic-a"]);
+        if (other !== null) {
+          accountEvidenceReady = false;
+          expect(
+            window.port.settleLandingSend({
+              draftId: "unrelated",
+              stamp: other,
+              outcome: "landed",
+            }),
+          ).toBe("unavailable");
+          expect(main.view()).toMatchObject({
+            coverage: "fresh-only",
+            deliveries: [{ draftId: "unrelated", writePending: true }],
+          });
+          expect(stampShown(window, DRAFT)).toBe(true);
+        }
+        await elapse(1_100);
+        expect(negativeAttempts).toBe(1);
+        await expectSavedStamp();
+        host.beforeReply = null;
+
+        if (refusal === "held" || refusal === "fresh-only") {
+          holdRetryReads = refusal === "held";
+          await elapse(SETTLE_RETRY_MS);
+          expect(negativeAttempts).toBe(1);
+          expect(host.asked).toEqual(["epic-a"]);
+          await expectSavedStamp();
+          holdRetryReads = false;
+          accountEvidenceReady = true;
+          if (other !== null) main.store.accountRetirementEvidenceChanged();
+        }
+        await elapse(2 * SETTLE_RETRY_MS + 1);
+        expect(host.asked).toEqual(["epic-a", "epic-a"]);
+        expect(negativeAttempts).toBe(1);
+        expect(main.store.retiredState(DRAFT)).toBe("retired");
+        expect(shownDrafts(window)).not.toContain(DRAFT);
+        expect(toasts.error).not.toHaveBeenCalled();
+      } finally {
+        reply.resolve();
+      }
+    },
+  );
 
   async function holdImportIndex(
     directory: string,
