@@ -692,6 +692,73 @@ describe("main owns retirement: sign-out lifecycle", () => {
   );
 
   it(
+    "a superseded renderer save keeps the bearer another window adopted",
+    async () => {
+      const key = createSigningKey("accepted-pending", "bearer");
+      const token = key.sign(
+        userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
+      );
+      const pair = await shared.bootPair(null, null, null, {
+        realWatcher: false,
+      });
+      shared.mutableHarness.restoreFetch();
+      shared.mutableHarness.restoreFetch = shared.installMainBearerFetch(key);
+      const mainIpc = shared.registerMainAuthIpc(pair, false);
+      pair.file.gate.open = false;
+      const saved = Promise.withResolvers<void>();
+      const releaseSave = Promise.withResolvers<void>();
+      const undone = Promise.withResolvers<unknown>();
+      const signIn = vi
+        .spyOn(pair.host.tokenStore, "signIn")
+        .mockImplementation(async (tokens, identity) => {
+          const result = await mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreSignIn,
+            tokens,
+            identity,
+          );
+          if (result !== "saved") throw new Error("expected a durable sign-in");
+          saved.resolve();
+          await releaseSave.promise;
+          return "saved";
+        });
+      const undo = vi
+        .spyOn(pair.host.tokenStore, "deleteIfToken")
+        .mockImplementation(async (expectedToken) => {
+          const result = await mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreDeleteIfToken,
+            expectedToken,
+          );
+          if (result !== "deleted" && result !== "kept")
+            throw new Error("unexpected undo outcome");
+          undone.resolve(result);
+          return result;
+        });
+      try {
+        await shared.beginSignIn(pair.first, pair.host, token);
+        await saved.promise;
+        await pair.first.service.signIn();
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authSessionSet,
+            shared.signedInSnapshot(token, shared.PROFILE_A),
+          ),
+        ).resolves.toMatchObject({ outcome: "accepted" });
+        releaseSave.resolve();
+        const outcome = await undone.promise;
+        expect((await pair.file.store.get())?.token === token).toBe(true);
+        expect(pair.session.get().token === token).toBe(true);
+        expect(outcome).toBe("kept");
+      } finally {
+        releaseSave.resolve();
+        signIn.mockRestore();
+        undo.mockRestore();
+        mainIpc.dispose();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
     "3d. cancelling B restores the latest displaced A refresh pair",
     async () => {
       const pair = await shared.bootOnA();

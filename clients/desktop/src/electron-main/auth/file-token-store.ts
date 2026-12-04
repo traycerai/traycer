@@ -702,6 +702,7 @@ export class FileTokenStore {
     return this.enqueue(async () => {
       const result = await this.store.signOutIfTokenObserved(
         expectedToken,
+        () => this.pendingSignInOwnership(expectedToken),
         (removed) => {
           // Fence older file reads before the matched unlink can become visible.
           this.latestObservation = ++this.nextObservation;
@@ -712,7 +713,8 @@ export class FileTokenStore {
       if (result.outcome === "deleted") return "deleted";
       if (result.outcome === "superseded") {
         const discarded = this.signInOwnerOf(expectedToken);
-        if (discarded !== null) this.publishDiscard(discarded);
+        if (discarded !== null && result.credentials?.token !== expectedToken)
+          this.publishDiscard(discarded);
         if (result.credentials !== null) {
           this.rememberFile(result.credentials, ++this.nextObservation);
         }
@@ -747,12 +749,10 @@ export class FileTokenStore {
       pendingToken === null
         ? null
         : () => {
-            const owner = this.signInOwnerOf(pendingToken);
-            const change = this.lastSignIn;
-            return {
-              owner: owner?.accountId === accountId ? owner : null,
-              save: change?.saved.token === pendingToken ? change : null,
-            };
+            const pending = this.pendingSignInOwnership(pendingToken);
+            return pending.owner?.accountId === accountId
+              ? pending
+              : { owner: null, save: null };
           };
     const result = await this.store.signOutIfAccount({
       accountId,
@@ -892,6 +892,14 @@ export class FileTokenStore {
     return identity === undefined
       ? null
       : { accountId: identity.id, token, legacyEmail: identity.email };
+  }
+
+  private pendingSignInOwnership(token: string) {
+    const change = this.lastSignIn;
+    return {
+      owner: this.signInOwnerOf(token),
+      save: change?.saved.token === token ? change : null,
+    };
   }
 
   settleSignIn(token: string): void {

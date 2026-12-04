@@ -3506,7 +3506,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
   );
 
-  it("an undo through auth IPC ends an already adopted credential", async () => {
+  it("an undo through auth IPC prevents late adoption of a pending credential", async () => {
     const store = makeStore();
     await store.signIn(
       { token: "undo-token", refreshToken: "undo-refresh" },
@@ -3523,9 +3523,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
       credentialVersion: 0,
     } as const;
-    expect(
-      session.setVerified(adopted, session.beginCredentialSet(adopted)),
-    ).toBe(true);
     const handlers = new Map<
       string,
       (event: unknown, ...args: unknown[]) => unknown
@@ -3558,12 +3555,36 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(session.getProjection().credentialEnd).toEqual({
         accountId: IDENTITY.id,
         token: "undo-token",
-        committedToken: "undo-token",
+        committedToken: null,
         retired: false,
       });
     } finally {
       for (const dispose of bridge.disposeFns) dispose();
     }
+  });
+
+  it("completes an authorized undo retry after releasing pending ownership", async () => {
+    const store = makeStore();
+    await store.signIn(
+      { token: "pending-undo", refreshToken: "pending-refresh" },
+      IDENTITY,
+    );
+    const discards = vi.fn();
+    store.onCredentialDiscarded(discards);
+    diskWriteFault.blockedWalPrefix = `${credentialsPath()}.meta.json.`;
+    try {
+      await expect(store.deleteIfToken("pending-undo")).rejects.toThrow();
+      expect(existsSync(credentialsPath())).toBe(true);
+      expect(discards).toHaveBeenCalledWith(
+        expect.objectContaining({ token: "pending-undo" }),
+      );
+    } finally {
+      diskWriteFault.blockedWalPrefix = null;
+    }
+
+    await expect(store.deleteIfToken("pending-undo")).resolves.toBe("deleted");
+    expect(existsSync(credentialsPath())).toBe(false);
+    expect((await store.readAccountRetirements()).receipts).toEqual([]);
   });
 
   it("startup drains a quarantined credential before any read is served", async () => {
