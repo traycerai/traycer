@@ -84,6 +84,7 @@ import { artifactLaneId, type ArtifactLaneRequest } from "./lane-events";
 export interface ArtifactLaneStreamClient {
   applyUpdate(docGuid: string, updateBytes: Uint8Array): void;
   awareness(awarenessBytes: Uint8Array): void;
+  needPublishedSeq?(docGuid: string, minPublishedSeq: number): boolean;
   close(): void;
 }
 
@@ -153,6 +154,7 @@ export interface ArtifactLaneAdapter
    * change which generation this body belongs to.
    */
   openTransport(): void;
+  needPublishedSeq(docGuid: string, minPublishedSeq: number): boolean;
 }
 
 /**
@@ -420,6 +422,13 @@ export function createArtifactLaneAdapter(
 
     openTransport(): void {
       openStreamClient();
+    },
+
+    needPublishedSeq(docGuid, minPublishedSeq): boolean {
+      return (
+        !finished &&
+        client?.needPublishedSeq?.(docGuid, minPublishedSeq) === true
+      );
     },
 
     send(request: ArtifactLaneRequest): SendOutcome {

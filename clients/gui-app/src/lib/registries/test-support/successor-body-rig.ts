@@ -28,6 +28,7 @@ import type {
   IStreamSession,
   ServerFrameHandler,
   StatusChangeHandler,
+  StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
@@ -73,6 +74,11 @@ export interface ProofBodyLane {
   readonly updates: Array<{
     readonly docGuid: string;
     readonly update: Uint8Array;
+  }>;
+  /** Every text control sent over this existing artifact stream. */
+  readonly clientFrames: Array<{
+    readonly envelope: StreamFrameEnvelope;
+    readonly binaryPayload: Uint8Array | null;
   }>;
   closed: boolean;
   /** The seed. `publishedSeq` reaches the app only at a minor that has it. */
@@ -126,6 +132,7 @@ function scriptedStreams(
   session: { readonly minor: number },
   wire: {
     readonly sent: ProofBodyLane["updates"];
+    readonly clientFrames: ProofBodyLane["clientFrames"];
     readonly onOpen: (
       send: FrameSender,
       setStatus: (status: ConnectionStatus) => void,
@@ -158,6 +165,7 @@ function scriptedStreams(
     return {
       sendClientFrame: (envelope, payload) => {
         if (reconnecting) return;
+        wire.clientFrames.push({ envelope, binaryPayload: payload });
         if (envelope.kind === "applyUpdate" && payload !== null)
           wire.sent.push({
             docGuid: String(envelope["docGuid"]),
@@ -239,6 +247,7 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
           authorityEpoch: request.authorityEpoch,
           minor: session.minor,
           updates: [],
+          clientFrames: [],
           closed: false,
           doc: (docGuid, doc, extras) =>
             send(
@@ -281,6 +290,7 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
           ...request,
           wsStreamClient: scriptedStreams(session, {
             sent: lane.updates,
+            clientFrames: lane.clientFrames,
             onOpen: (next, setStatus) => {
               wire.send = next;
               wire.setStatus = setStatus;
@@ -723,6 +733,7 @@ export async function openProofScenario(
       const { server } = record;
       const lane = streamOf(record);
       if (lane === null) continue;
+      if (!seededLanes.has(lane)) lane.setStatus("open");
       if (!record.seeded || !seededLanes.has(lane)) {
         record.seeded = true;
         seededLanes.add(lane);

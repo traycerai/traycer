@@ -1,4 +1,5 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { appLogger } from "@/lib/logger";
 import { judgeSuccessorBody } from "@/stores/epics/open-epic/runtime/judge-successor-body";
 import {
@@ -35,6 +36,7 @@ const POOL_AWAY_LIMIT_MS = 90_000;
 interface OpenDocument {
   readonly docKey: string;
   readonly release: () => void;
+  need: ArtifactPublishedSeqDemand | null;
   /**
    * `unknown`: the computer refused the document before it knew the artifact,
    * which this window has. `asked-again`: it knows it now and was asked again.
@@ -255,6 +257,9 @@ export function createEpicSessionReturnWait({
   function closeDocument(artifactId: string, document: OpenDocument): void {
     documents.delete(artifactId);
     missed?.behind.delete(artifactId);
+    if (document.need !== null) {
+      successor.setArtifactPublishedSeqDemand?.(artifactId, null);
+    }
     document.release();
   }
 
@@ -281,6 +286,7 @@ export function createEpicSessionReturnWait({
         documents.set(artifactId, {
           docKey,
           release: state.acquireArtifactBodyLease(artifactId),
+          need: null,
           refusal: null,
         });
       }
@@ -408,6 +414,41 @@ export function createEpicSessionReturnWait({
         !servesReadOnly(artifactId) &&
         !computerHolds(artifactId, requiredPosition(artifactId)),
     );
+  }
+
+  function publishedSeqNeed(
+    artifactId: string,
+  ): ArtifactPublishedSeqDemand | null {
+    const floor = requiredPosition(artifactId);
+    const current = readSeq(successor, artifactId);
+    const docGuid =
+      successor.store.getState().artifactRooms.docGuidByArtifactId?.[
+        artifactId
+      ];
+    return !servesReadOnly(artifactId) &&
+      floor !== null &&
+      current !== null &&
+      current < floor &&
+      docGuid !== undefined
+      ? { docGuid, minPublishedSeq: floor }
+      : null;
+  }
+
+  function statePublishedSeqNeeds(enabled: boolean): void {
+    const setDemand = successor.setArtifactPublishedSeqDemand;
+    if (setDemand === undefined) return;
+    const { accessLost, epicDeleted } = successor.store.getState();
+    const mayRequest = enabled && !accessLost && epicDeleted === null;
+    for (const [artifactId, document] of documents) {
+      const need = mayRequest ? publishedSeqNeed(artifactId) : null;
+      if (
+        document.need?.docGuid === need?.docGuid &&
+        document.need?.minPublishedSeq === need?.minPublishedSeq
+      )
+        continue;
+      document.need = need;
+      setDemand(artifactId, need);
+    }
   }
 
   function involvedDocuments(open: Iterable<string>): string[] {
@@ -575,6 +616,7 @@ export function createEpicSessionReturnWait({
     const poolAway = !poolConnected();
     watchPoolAway(poolAway && computerConnected());
     if (computerTooOld()) {
+      statePublishedSeqNeeds(false);
       sendAgain("the computer is too old for a document");
       return false;
     }
@@ -582,6 +624,7 @@ export function createEpicSessionReturnWait({
     if (!poolServes()) return true;
     const open = openDocuments();
     holdOpenDocuments(open);
+    statePublishedSeqNeeds(true);
     const involved = involvedDocuments(open);
     if (involved.length === 0) return true;
     if (poolAway) return stepWhilePoolAway(involved);

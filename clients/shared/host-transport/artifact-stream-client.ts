@@ -35,6 +35,7 @@
  * attach.
  */
 import {
+  ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV11,
   artifactSubscribeServerFrameSchemaV12,
@@ -42,6 +43,7 @@ import {
   artifactSubscribeServerFrameSchemaV14,
   artifactSubscribeServerFrameSchemaV15,
   type ArtifactSubscribeClientFrameV10,
+  type ArtifactSubscribeClientFrameV16,
   type ArtifactSubscribeSeedOffer,
   type ArtifactSubscribeServerFrameV15,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
@@ -131,6 +133,8 @@ export class ArtifactStreamClient {
   private readonly artifactId: string;
   private readonly callbacks: ArtifactStreamCallbacks;
   private closed = false;
+  private streamOpen = false;
+  private writableDocGuid: string | null = null;
 
   constructor(options: ArtifactStreamClientOptions) {
     this.artifactId = options.artifactId;
@@ -151,6 +155,10 @@ export class ArtifactStreamClient {
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      this.streamOpen = status === "open";
+      if (!this.streamOpen && continuity !== "held") {
+        this.writableDocGuid = null;
+      }
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
   }
@@ -170,6 +178,31 @@ export class ArtifactStreamClient {
       hasBinaryPayload: true,
     };
     this.session.sendClientFrame(frame, updateBytes);
+  }
+
+  /** States a read need on the current writable subscription. */
+  needPublishedSeq(docGuid: string, minPublishedSeq: number): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    if (
+      this.closed ||
+      !this.streamOpen ||
+      this.writableDocGuid !== docGuid ||
+      !Number.isSafeInteger(minPublishedSeq) ||
+      minPublishedSeq <= 0 ||
+      version?.major !== 1 ||
+      version.minor < ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR
+    ) {
+      return false;
+    }
+    const frame: ArtifactSubscribeClientFrameV16 = {
+      kind: "needPublishedSeq",
+      artifactId: this.artifactId,
+      docGuid,
+      minPublishedSeq,
+      hasBinaryPayload: false,
+    };
+    this.session.sendClientFrame(frame, null);
+    return true;
   }
 
   /** Presence for this body. Ephemeral: loss is correct, replay is wrong. */
@@ -203,7 +236,7 @@ export class ArtifactStreamClient {
       artifactSubscribeServerFrameSchemaV15;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) return;
-    const frame = parsed.data;
+    const frame: ArtifactSubscribeServerFrameV15 = parsed.data;
     // The address invariant the contract STATES but cannot enforce: every
     // non-`pong` frame names the artifact it belongs to, and it must be this
     // stream's. Bodies share one multiplexed connection with every other open
@@ -222,6 +255,7 @@ export class ArtifactStreamClient {
         // zero-byte "seed" over a live replica is unrecoverable, so the frame
         // is dropped and the host's next emission is what recovers it.
         if (binaryPayload === null) return;
+        this.writableDocGuid = frame.readOnly === true ? null : frame.docGuid;
         this.callbacks.onDoc(
           version === null ? frame : { ...frame, servedMinor: version.minor },
           binaryPayload,
@@ -245,6 +279,7 @@ export class ArtifactStreamClient {
       }
       case "unavailable": {
         if (binaryPayload !== null) return;
+        this.writableDocGuid = null;
         this.callbacks.onUnavailable(frame);
         return;
       }

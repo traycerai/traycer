@@ -9,7 +9,7 @@
  * and must stay green.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { act, cleanup } from "@testing-library/react";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -121,6 +121,7 @@ describe("the successor holds what the old server confirmed", () => {
       contextMetadata: null,
     });
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   /**
@@ -368,6 +369,261 @@ describe("the successor holds what the old server confirmed", () => {
       expect(next.received()).toHaveLength(0);
       expect(textOf(next.doc, artifactId)).toEqual([`${SEED} vb`]);
       expect(textOf(scenario.first.doc, artifactId)).toEqual([`${SEED} vb`]);
+    });
+  });
+
+  describe("minimum published position requests during computer return", () => {
+    function positionRequests(server: ProofServer) {
+      const lane = server.stream();
+      assertTestFixture(lane, "expected the computer's open body stream");
+      return lane.clientFrames.filter(
+        ({ envelope }) => envelope.kind === "needPublishedSeq",
+      );
+    }
+
+    it("requests the missing floor on the live binding, and waits for a positioned body frame as proof", async () => {
+      const scenario = await open(
+        "minimum-position-request",
+        [pool(6), computer(6)],
+        10,
+      );
+      const { artifactId } = scenario;
+      await confirmWords(scenario, scenario.first, [
+        { word: "return-word", position: 11 },
+      ]);
+      const candidate = await scenario.moveToNext({
+        seed: bodyDoc(artifactId, [SEED], 7301),
+        seedPosition: 10,
+      });
+      await scenario.settle();
+
+      expect(candidate.minor).toBe(6);
+      expect(positionRequests(candidate)).toEqual([
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: candidate.guid,
+            minPublishedSeq: 11,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+      ]);
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+
+      candidate.refresh((fragment) => typeAtEnd(fragment, "return-word"), {
+        publishedSeq: 11,
+      });
+      await scenario.settle();
+
+      expect(scenario.shownBy()).toBe(COMPUTER_HOST_ID);
+      expect(scenario.shown()).toEqual([`${SEED} return-word`]);
+    });
+
+    it("raises the request with the pool floor and reoffers it after the candidate binding changes", async () => {
+      const scenario = await open(
+        "minimum-position-floor-rise",
+        [pool(6), computer(6)],
+        10,
+      );
+      const { artifactId } = scenario;
+      await confirmWords(scenario, scenario.first, [
+        { word: "first-word", position: 11 },
+      ]);
+      scenario.first.answers = false;
+      scenario.first.answerPosition = 12;
+      scenario.type("second-word");
+      await scenario.settle();
+      expect(scenario.first.received()).toHaveLength(2);
+
+      const candidate = await scenario.moveToNext({
+        seed: bodyDoc(artifactId, [SEED], 7311),
+        seedPosition: 10,
+      });
+      await scenario.settle();
+      const originalGuid = candidate.guid;
+
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+      expect(positionRequests(candidate)).toEqual([
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: originalGuid,
+            minPublishedSeq: 11,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+      ]);
+
+      scenario.first.answers = true;
+      await scenario.settle();
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+      expect(positionRequests(candidate)).toEqual([
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: originalGuid,
+            minPublishedSeq: 11,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: originalGuid,
+            minPublishedSeq: 12,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+      ]);
+
+      scenario.restart(candidate, {
+        minor: 6,
+        seed: bodyDoc(artifactId, [SEED], 7321),
+        seedPosition: 10,
+      });
+      await scenario.settle();
+
+      expect(candidate.guid).not.toBe(originalGuid);
+      const freshGuid = candidate.guid;
+      expect(positionRequests(candidate)).toEqual([
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: originalGuid,
+            minPublishedSeq: 11,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: originalGuid,
+            minPublishedSeq: 12,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: freshGuid,
+            minPublishedSeq: 12,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+      ]);
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+
+      const requestsBeforeReconnect = positionRequests(candidate);
+      scenario.lose(candidate);
+      await scenario.settle();
+      expect(positionRequests(candidate)).toEqual(requestsBeforeReconnect);
+
+      scenario.reconnect(candidate);
+      await scenario.settle();
+      expect(positionRequests(candidate)).toEqual([
+        ...requestsBeforeReconnect,
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: freshGuid,
+            minPublishedSeq: 12,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+      ]);
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+    });
+
+    it("keeps the existing 30-second pool-send pause when a request has no answer", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const scenario = await open(
+        "minimum-position-pause-limit",
+        [pool(6), computer(6)],
+        10,
+      );
+      const { artifactId } = scenario;
+      scenario.first.answers = false;
+      scenario.first.answerPosition = 10;
+      scenario.type("first-word");
+      await scenario.settle();
+      expect(scenario.first.received()).toHaveLength(1);
+
+      const earliestPauseStart = Date.now();
+      const candidate = await scenario.moveToNext({
+        seed: bodyDoc(artifactId, [SEED], 7331),
+        seedPosition: 9,
+      });
+      await scenario.settle();
+      const latestPauseStart = Date.now();
+      expect(positionRequests(candidate)).toEqual([
+        {
+          envelope: {
+            kind: "needPublishedSeq",
+            artifactId,
+            docGuid: candidate.guid,
+            minPublishedSeq: 10,
+            hasBinaryPayload: false,
+          },
+          binaryPayload: null,
+        },
+      ]);
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+
+      scenario.first.answers = true;
+      await scenario.settle();
+      expect(scenario.first.received()).toHaveLength(1);
+      scenario.type("queued-word");
+      await scenario.settle();
+      expect(scenario.first.received()).toHaveLength(1);
+      expect(Date.now()).toBeLessThan(earliestPauseStart + 30_000);
+
+      await act(async () => {
+        const untilLatestDeadline = Math.max(
+          0,
+          latestPauseStart + 30_000 - Date.now(),
+        );
+        await vi.advanceTimersByTimeAsync(untilLatestDeadline + 1);
+      });
+      await scenario.settle();
+      expect(scenario.first.received()).toHaveLength(2);
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
+    });
+
+    it("does not send the new request to a peer that negotiated minor 5", async () => {
+      const scenario = await open(
+        "minimum-position-old-peer",
+        [pool(5), computer(5)],
+        10,
+      );
+      const { artifactId } = scenario;
+      await confirmWords(scenario, scenario.first, [
+        { word: "return-word", position: 11 },
+      ]);
+      const candidate = await scenario.moveToNext({
+        seed: bodyDoc(artifactId, [SEED], 7341),
+        seedPosition: 10,
+      });
+      await scenario.settle();
+
+      expect(candidate.minor).toBe(5);
+      expect(positionRequests(candidate)).toEqual([]);
+      expect(scenario.shownBy()).toBe(POOL_HOST_ID);
     });
   });
 

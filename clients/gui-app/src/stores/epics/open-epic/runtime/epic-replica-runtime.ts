@@ -1,5 +1,6 @@
 import type {
   ArtifactBodyCarryManifest,
+  ArtifactPublishedSeqDemand,
   BodyCutCoverage,
   BodyOffered,
   ArtifactBodyTakeoverSeed,
@@ -537,6 +538,10 @@ export interface EpicReplicaRuntime {
     targetDocGuid: string,
   ): ArtifactBodyReplaySource | null;
   retryArtifactBody(artifactId: string): void;
+  setArtifactPublishedSeqDemand(
+    artifactId: string,
+    need: ArtifactPublishedSeqDemand | null,
+  ): void;
   acquireArtifactBodyLease(artifactId: string): () => void;
   hasAttachmentBytes(hash: string): boolean;
   readAttachmentBytes(
@@ -1521,6 +1526,28 @@ export function createEpicReplicaRuntime(
           // nothing, so the host answers with a full seed rather than a delta
           // against state this client threw away.
           readDocSeed: (artifactId) => tier.readDocSeedOffer(artifactId),
+          readBodyPosition: (artifactId, docGuid) => {
+            const { accessLost, epicDeleted } = control.sink.read();
+            if (
+              disposed ||
+              transportDetached ||
+              accessLost ||
+              epicDeleted !== null
+            ) {
+              return null;
+            }
+            const { artifactRooms } = roomsSink.read();
+            if (
+              artifactRooms.onChainByArtifactId?.[artifactId] !== true ||
+              artifactRooms.docGuidByArtifactId?.[artifactId] !== docGuid ||
+              artifactRooms.readOnlyByArtifactId?.[artifactId] === true
+            ) {
+              return null;
+            }
+            return (
+              artifactRooms.bodyPublishedSeqByArtifactId?.[artifactId] ?? null
+            );
+          },
           onRoomEvent: (event, bodyMoved) => {
             if (bodyMoved) rooms.noteBodyMoved(event.artifactRoomId);
             // The pool opens a successor lane on a move. Keep the pending
@@ -2485,6 +2512,11 @@ export function createEpicReplicaRuntime(
       tier.pauseSending(paused ? (docKey) => rooms.isOnChain(docKey) : null),
     retryArtifactBody: (artifactId) => {
       if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
+    },
+    setArtifactPublishedSeqDemand: (artifactId, need) => {
+      if (installedArm === "lanes") {
+        laneArm?.bodies.setPublishedSeqDemand(artifactId, need);
+      }
     },
     cancelArtifactBodyCarryAvailability: (docKey) =>
       tier.cancelCarryAvailability(docKey),

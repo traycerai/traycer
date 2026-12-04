@@ -161,6 +161,8 @@ export function epicRuntimeCorePortSourceOf(
     retryArtifactBody: (artifactId) => {
       runtime.retryArtifactBody(artifactId);
     },
+    setArtifactPublishedSeqDemand: (artifactId, need) =>
+      runtime.setArtifactPublishedSeqDemand(artifactId, need),
     renameArtifact: (artifactId, nextTitle) =>
       runtime.renameArtifact(artifactId, nextTitle),
     deleteArtifact: (artifactId) => runtime.deleteArtifact(artifactId),

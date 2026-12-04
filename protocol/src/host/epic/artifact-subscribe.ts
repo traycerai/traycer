@@ -675,3 +675,32 @@ export const artifactSubscribeV15 = defineStreamRpcContract({
   serverFrameSchema: artifactSubscribeServerFrameSchemaV15,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV10,
 });
+
+export const ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR = 6;
+
+export const artifactSubscribeClientFrameSchemaV16 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...artifactSubscribeClientFrameSchemaV10.options,
+    z.object({
+      kind: z.literal("needPublishedSeq"),
+      ...artifactSubscribeAddressFields,
+      docGuid: z.string().min(1),
+      minPublishedSeq: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      ...epicLaneTextFrameFields,
+    }),
+  ]),
+);
+export type ArtifactSubscribeClientFrameV16 = z.infer<
+  typeof artifactSubscribeClientFrameSchemaV16
+>;
+
+export const artifactSubscribeV16 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV15,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV16,
+});
