@@ -48,6 +48,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -610,6 +611,8 @@ function createDirtyEpicHandle(
       chunksDone: 0,
       chunksTotal: 0,
     },
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+    chatMigrationRetryPending: false,
     isDirty: true,
     retainedUnsyncedEdits: null,
     localRootEditRevision: 0,
@@ -636,6 +639,7 @@ function createDirtyEpicHandle(
     requestFreshSnapshot: () => undefined,
     wakeTransport: () => undefined,
     retryMigration: () => undefined,
+    retryChatMigration: () => undefined,
     // These became ASYNC when the replica moved: the queue mints ids and the
     // mutations stamp the overlay on the worker thread, so every one of them
     // answers over the bridge. The stub keeps its verdicts and only changes

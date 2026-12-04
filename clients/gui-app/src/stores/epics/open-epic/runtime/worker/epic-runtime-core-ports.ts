@@ -228,6 +228,7 @@ export interface EpicRuntimeCorePortSource {
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(): void;
   retryMigration(): void;
+  retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
   discardWriteCommand(commandId: string): void;
   encodeRootState(): Promise<Uint8Array>;
@@ -1185,7 +1186,8 @@ type ControlCommand = Extract<
       | "republish-records-for-current-user"
       | "reproject-for-viewer-change"
       | "request-fresh-snapshot"
-      | "retry-migration";
+      | "retry-migration"
+      | "retry-chat-migration";
   }
 >;
 
@@ -1226,6 +1228,7 @@ function isControlCommand(command: RuntimeCommand): command is ControlCommand {
     case "reproject-for-viewer-change":
     case "request-fresh-snapshot":
     case "retry-migration":
+    case "retry-chat-migration":
       return true;
     default:
       return false;
@@ -1277,6 +1280,9 @@ function applyControlCommand(
       return;
     case "retry-migration":
       source.retryMigration();
+      return;
+    case "retry-chat-migration":
+      source.retryChatMigration();
       return;
   }
 }
