@@ -1318,6 +1318,68 @@ describe("a Local pick whose computer moved to Personal", () => {
     },
   );
 
+  it.each(["replaced after the move", "replaced before the move"] as const)(
+    "keeps a pending entry's computer when it is replaced by another entry, %s",
+    (order) => {
+      const teamPick = { kind: "team", environmentId: "env-gamma" } as const;
+      answer("old", awaiting, V11);
+      useSettingsEnvironmentPickStore.setState({ pick: oldLocal });
+      showMacUnderPersonal();
+      runningOn(["old", "mac"], {});
+      const view = renderPicker("mac");
+      const scope = useSettingsHostScopeStore;
+      act(() => scope.getState().requestHost("other"));
+      const replace = (): void => {
+        act(() => scope.getState().requestHost("spare"));
+      };
+
+      if (order === "replaced after the move") {
+        movesOldToPersonal(view, "mac");
+        replace();
+      } else {
+        replace();
+        movesOldToPersonal(view, "mac");
+      }
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(oldLocal);
+      expect(shownUnderPersonal()).toEqual(macShown);
+      expect(scope.getState().pendingHostId).toBe("spare");
+
+      act(() => {
+        useSettingsEnvironmentPickStore
+          .getState()
+          .followPick(scope.getState().pendingAct, teamPick);
+        scope
+          .getState()
+          .completeHostEntry(
+            { hostId: "spare", name: "Spare desktop" },
+            teamPick,
+          );
+      });
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(teamPick);
+      expect(shownUnderPersonal()).toEqual(macShown);
+      expect(scope.getState().pendingHostId).toBeNull();
+    },
+  );
+
+  it("leaves a pick the person makes while the carry waits for the list", () => {
+    const teamPick = { kind: "team", environmentId: "env-gamma" } as const;
+    answer("old", awaiting, V11);
+    useSettingsEnvironmentPickStore.setState({ pick: oldLocal });
+    showMacUnderPersonal();
+    runningOn([], { state: "loading" });
+    const view = renderPicker("mac");
+    movesOldToPersonal(view, "mac");
+    act(() => useSettingsEnvironmentPickStore.getState().setPick(teamPick));
+
+    runningOn(["old"], {});
+    view.rerender(pickerElement("mac"));
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(teamPick);
+    expect(shownUnderPersonal()).toEqual(macShown);
+  });
+
   it("shows the held default on the trigger until the list answers, then Personal with the computer", () => {
     answer("old", awaiting, V11);
     runningOn([], { state: "loading" });
