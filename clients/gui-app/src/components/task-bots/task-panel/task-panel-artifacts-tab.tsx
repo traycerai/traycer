@@ -212,6 +212,7 @@ function TaskArtifactRow(props: {
     changeConfirmDeleteOpen,
     deleteDisclosure,
     deletePending,
+    renameBusy,
   } = useArtifactRenameDelete({
     epicId,
     tabId,
@@ -223,6 +224,7 @@ function TaskArtifactRow(props: {
     nodeId: artifact.id,
     nodeName,
     canMutate,
+    renameBusy,
     onStartRename: startRename,
     onPerformDelete: performDelete,
   });

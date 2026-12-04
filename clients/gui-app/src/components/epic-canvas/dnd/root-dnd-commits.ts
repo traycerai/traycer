@@ -73,6 +73,8 @@ import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { canReparentProjected } from "@/lib/reparent-projection-rules";
 import { appLogger } from "@/lib/logger";
+import { noticeWriteEndedWithReplacedSession } from "@/lib/registries/notice-write-ended-with-replaced-session";
+import { EpicSessionEndedError } from "@/stores/epics/open-epic/store";
 import { epicNodeRefForNodeId } from "@/lib/epic-selectors";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
@@ -717,26 +719,48 @@ export function commitSidebarReparentDrop(
   ) {
     return;
   }
-  // The RESULT is discarded - the queue mints its id over the bridge and the
-  // surface reacts to the projected write-command list, so nothing here reads
-  // it - but the REJECTION is not: `enqueueWriteCommand` is async and rejects
-  // on a worker-handler or bridge-response fault, and a bare `void` would turn
-  // every one of those into an unhandled rejection that also lost the only
-  // record that this drop recorded no command at all.
-  void handle.store
-    .getState()
-    .enqueueWriteCommand({
-      kind: "reparent-artifact",
-      artifactId: input.sourceNodeId,
-      parentId: input.newParentId,
-    })
-    .catch((error: unknown) => {
+  // Artifacts, whose pointer lives in the doc, move through the write-command
+  // queue. A rejection is logged, never toasted: an invalid drop is a silent
+  // cancel by this file's own rule, and two reads of one tree disagreeing is
+  // an internal invariant mismatch the user cannot act on.
+  //
+  // The surface reacts to the projected write-command list; the RESULT, the
+  // id the queue mints over the bridge, is read only to follow the move
+  // across a session replaced under it, which ends the move's wait
+  // unanswered and is never listed by the successor's sync status. The
+  // REJECTION is handled in the same `then`: the submission is async and
+  // rejects on a worker-handler or bridge-response fault, and a bare `void`
+  // turned every one of those into an unhandled rejection that also lost the
+  // only record that this drop recorded no command at all.
+  const submission = handle.store.getState().submitWriteCommand({
+    kind: "reparent-artifact",
+    artifactId: input.sourceNodeId,
+    parentId: input.newParentId,
+  });
+  if (submission === "busy") return;
+  void submission.then(
+    (commandId) => {
+      if (commandId === null) return;
+      void handle.store
+        .getState()
+        .waitForWriteCommand(commandId)
+        .catch((error: unknown) => {
+          if (error instanceof EpicSessionEndedError)
+            noticeWriteEndedWithReplacedSession(handle);
+        });
+    },
+    (error: unknown) => {
       // No teardown arm here, deliberately. Teardown is already absorbed
-      // UPSTREAM: `enqueueWriteCommand` runs through `callOrNullOnTeardown`,
-      // which maps `BridgeDisposedError` to a `null` answer and rethrows
-      // everything else, so a rejection that reaches this point is a genuine
-      // fault worth the log. Logged, never toasted: an invalid drop is a
-      // silent cancel by this file's own rule.
+      // UPSTREAM: the submission runs through `callOrNullOnTeardown`, which
+      // maps `BridgeDisposedError` to a `null` answer and rethrows
+      // everything else. So a rejection that reaches this point is by
+      // construction a genuine fault - a worker handler that threw, a bridge
+      // response that did not match - and every one of them is worth the
+      // log. (`EpicSessionEndedError` is raised only by
+      // `waitForWriteCommand`, handled above.)
+      //
+      // Logged, never toasted - this file's own rule for a reparent that
+      // does not commit, stated in the comment above.
       appLogger.error(
         "[epic-dnd] artifact reparent enqueue rejected",
         {
@@ -746,7 +770,8 @@ export function commitSidebarReparentDrop(
         },
         error,
       );
-    });
+    },
+  );
   // Reveal the moved node under its new parent: a quick drop onto a collapsed
   // or previously-leaf row only flips `parentId`, and spring-load only fires
   // after a 450ms hover on rows that already had children - so without this the

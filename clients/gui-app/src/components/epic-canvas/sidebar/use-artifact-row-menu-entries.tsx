@@ -12,6 +12,8 @@ interface ArtifactRowMenuEntriesProps {
   readonly nodeId: string;
   readonly nodeName: string;
   readonly canMutate: boolean;
+  /** A rename is in flight: Rename waits for it. */
+  readonly renameBusy: boolean;
   readonly onStartRename: () => void;
   readonly onPerformDelete: () => void;
 }
@@ -26,7 +28,14 @@ export function useArtifactRowMenuEntries(
   const nested = useEpicStore(
     (state) => markdown && hasNestedMarkdownArtifacts(state, props.nodeId),
   );
-  const { canMutate, nodeId, nodeName, onPerformDelete, onStartRename } = props;
+  const {
+    canMutate,
+    renameBusy,
+    nodeId,
+    nodeName,
+    onPerformDelete,
+    onStartRename,
+  } = props;
   const copyIdEntry = useSidebarCopyIdMenuEntry(nodeId);
   const exportPending = exportArtifacts.isPending;
   const exportMutate = exportArtifacts.mutate;
@@ -118,7 +127,7 @@ export function useArtifactRowMenuEntries(
         id: "rename",
         label: "Rename",
         icon: <Pencil className="size-3.5" />,
-        disabled: !canMutate,
+        disabled: !canMutate || renameBusy,
         disabledTooltip: null,
         variant: "default",
         testIds: {
@@ -164,5 +173,6 @@ export function useArtifactRowMenuEntries(
     nodeName,
     onPerformDelete,
     onStartRename,
+    renameBusy,
   ]);
 }

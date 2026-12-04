@@ -1,4 +1,5 @@
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
+import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import {
@@ -55,6 +56,7 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
+  EMPTY_RECORD_STAND_INS,
 } from "@/stores/epics/open-epic/types";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import {
@@ -540,11 +542,15 @@ function createDirtyEpicHandle(
   const doc = new Y.Doc();
   const awareness = new Awareness(doc);
   const store = create<OpenEpicState>()((set, get) => ({
+    ...idleWriteAdmission,
     epicId,
     doc,
     awareness,
     bindingVersion: 0,
     installedArm: null,
+    poolTaskStatus: null,
+    poolReplacementWriteEvidence: null,
+    poolReplacementReparentFailures: [],
     chatIngestSeq: 0,
     chatSnapshotIncompleteSeq: 0,
     chatDeltaIncompleteSeq: 0,
@@ -561,6 +567,8 @@ function createDirtyEpicHandle(
     chatPublicationTargetCoverage: [],
     chatRecordListAnswerSequence: 0,
     chatRetractions: {},
+    holdsPendingChatCreations: false,
+    recordStandIns: EMPTY_RECORD_STAND_INS,
     // Empty is this field's TRUE value on a legacy connection - the `@1` wire
     // carries no comment records at all - so the poll remains the source there.
     commentThreads: EMPTY_COMMENT_THREADS_SLICE,
@@ -569,6 +577,8 @@ function createDirtyEpicHandle(
     // Keyed by ARTIFACT id since the cutover - a room hosts many bodies, and
     // `artifact.subscribe` has no rooms at all.
     artifactRooms: { stateByArtifactId: {}, bodySyncingByArtifactId: {} },
+    isArtifactBodyReconnecting: () => false,
+    retryArtifactBody: () => undefined,
     artifactRoomDirtyByArtifactRoomId: {},
     rootDirty: false,
     hasDirtySnapshotForOpenCycle: true,
@@ -601,12 +611,15 @@ function createDirtyEpicHandle(
       chunksTotal: 0,
     },
     isDirty: true,
+    retainedUnsyncedEdits: null,
     localRootEditRevision: 0,
     localBodyEditRevision: 0,
     dirtyWatermarkStateVectorBase64: null,
     latestHostStateVectorBase64: null,
     unsyncedQueueSize,
     writeCommands: [],
+    poolCommentWrites: new Set(),
+    beginPoolCommentWrite: () => null,
     lastFocusedArtifactId: null,
     lastFocusedThreadId: null,
     setLastFocusedArtifactId: (artifactId) => {
@@ -628,7 +641,11 @@ function createDirtyEpicHandle(
     // answers over the bridge. The stub keeps its verdicts and only changes
     // shape.
     enqueueWriteCommand: () => Promise.resolve(null),
+    submitWriteCommand: (intent) => get().enqueueWriteCommand(intent),
     waitForWriteCommand: () => Promise.reject(new Error("unused in this test")),
+    preparePoolReplacementWrites: () => new Map(),
+    pendingPoolReplacementAdoptions: () => [],
+    followReplacementWrites: () => undefined,
     retryWriteCommand: () => undefined,
     discardWriteCommand: () => undefined,
     applyChatRecords: () => undefined,
@@ -663,6 +680,9 @@ function createDirtyEpicHandle(
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
+    carryPendingChatCreations: () => undefined,
+    carryProvisionalRecords: () => undefined,
+    readPendingChatCreations: () => Promise.resolve(null),
     clearPendingChatCreation: () => undefined,
     expirePendingChatCreationForCloudRow: () => undefined,
     dispose: () => undefined,

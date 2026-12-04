@@ -10,6 +10,7 @@
  * imperatively through it, so stubbing it is what lets a drop be committed
  * without an app shell.
  */
+import { forwardWriteSubmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TreeNode, TreeSlice } from "@/stores/epics/open-epic/types";
 import { appLogger } from "@/lib/logger";
@@ -55,6 +56,7 @@ vi.mock("@/lib/registries/epic-session-registry", () => ({
           reparentArtifact: seam.reparentArtifact,
           beginReparentMutation: seam.beginReparentMutation,
           enqueueWriteCommand: seam.enqueueWriteCommand,
+          submitWriteCommand: forwardWriteSubmission(seam.enqueueWriteCommand),
         }),
       },
     }),

@@ -2,8 +2,8 @@ import { useMemo } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
+  isFoundTaskContext,
   type GetTaskContextsResponse,
-  type ListTaskLight,
   type TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -15,6 +15,11 @@ import {
   foundTaskContextRows,
   taskContextHomeAnswers,
 } from "@/lib/epics/host-task-reads";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  withHistoryRowPeer,
+  type HistoryListedTask,
+} from "@/lib/history-composition/history-row-peer";
 
 /**
  * Default stale window for the title/context readers of
@@ -35,7 +40,7 @@ export interface EpicTaskContextRefetchBatch {
 }
 
 export interface EpicTaskContexts {
-  readonly tasksById: ReadonlyMap<string, ListTaskLight>;
+  readonly tasksById: ReadonlyMap<string, HistoryListedTask>;
   readonly resolutionsById: ReadonlyMap<string, TaskContextResult>;
   readonly pendingTaskIds: ReadonlySet<string>;
   /** Refreshes each mounted context batch once, including inside staleTime. */
@@ -65,6 +70,8 @@ export interface EpicTaskContexts {
    * not decide the id and left it out of `tasks`.
    */
   readonly homeAnsweredTaskIds: ReadonlySet<string>;
+  /** Rows whose response affirmatively reported their home status. */
+  readonly taskIdsWithHomeAnswer: ReadonlySet<string>;
   readonly isFetching: boolean;
   /**
    * Some batch has not answered yet. Unlike `isFetching`, a background
@@ -80,6 +87,7 @@ type CombinedTaskContexts = Omit<EpicTaskContexts, "refetchBatches"> & {
 };
 
 export interface UseEpicGetTaskContextsOptions {
+  readonly hostId?: string | null | undefined;
   /**
    * Whether this caller may SPEND the account's cloud capability on the batch.
    *
@@ -115,12 +123,13 @@ export function useEpicGetTaskContexts(
   userId: string | null,
   options: UseEpicGetTaskContextsOptions,
 ): EpicTaskContexts {
-  return useEpicGetTaskContextsForClient(
-    useHostClient(),
-    taskIds,
-    userId,
-    options,
-  );
+  const client = useHostClient();
+  const { hostId } = options;
+  const requester = useMemo(() => {
+    if (hostId === undefined) return client;
+    return hostId === null ? null : client.createRequesterForHostId(hostId);
+  }, [client, hostId]);
+  return useEpicGetTaskContextsForClient(requester, taskIds, userId, options);
 }
 
 /**
@@ -133,6 +142,9 @@ export function useEpicGetTaskContextsForClient(
   userId: string | null,
   options: UseEpicGetTaskContextsOptions,
 ): EpicTaskContexts {
+  // The requester is pinned, and useHostQueries keys this batch by that
+  // requester's peer. Reusing its answer cannot reattribute it to a new peer.
+  const { hostId } = useReactiveHostReadiness(client);
   const requests = useMemo(
     () =>
       chunkTaskIds(taskIds, GET_TASK_CONTEXTS_MAX_IDS).map((chunk) => ({
@@ -156,7 +168,7 @@ export function useEpicGetTaskContextsForClient(
       enabled: options.enabled && userId !== null && taskIds.length > 0,
       staleTime: TASK_CONTEXT_TITLE_STALE_TIME_MS,
     },
-    combine: (results) => combineTaskContextResults(results, requests),
+    combine: (results) => combineTaskContextResults(results, requests, hostId),
   });
   return {
     ...combined,
@@ -172,12 +184,14 @@ function combineTaskContextResults(
   requests: ReadonlyArray<{
     readonly params: { readonly taskIds: readonly string[] };
   }>,
+  hostId: string | null,
 ): CombinedTaskContexts {
-  const tasksById = new Map<string, ListTaskLight>();
+  const tasksById = new Map<string, HistoryListedTask>();
   const resolutionsById = new Map<string, TaskContextResult>();
   const pendingTaskIds = new Set<string>();
   const localHomedTaskIds = new Set<string>();
   const homeAnsweredTaskIds = new Set<string>();
+  const taskIdsWithHomeAnswer = new Set<string>();
   const batchRefetches = results.map((result) => async () => {
     await result.refetch();
   });
@@ -191,9 +205,16 @@ function combineTaskContextResults(
     }
     for (const [taskId, resolution] of Object.entries(result.data.tasks)) {
       resolutionsById.set(taskId, resolution);
+      if (taskContextResponseSaysHome(resolution, result.data)) {
+        taskIdsWithHomeAnswer.add(taskId);
+      }
     }
-    for (const [taskId, task] of foundTaskContextRows(result.data)) {
-      tasksById.set(taskId, task);
+    // A row is attributed to the requester's own host, so only a known host
+    // lists one.
+    if (hostId !== null) {
+      for (const [taskId, task] of foundTaskContextRows(result.data)) {
+        tasksById.set(taskId, withHistoryRowPeer(task, hostId));
+      }
     }
     addHomeAnswers(result.data, { localHomedTaskIds, homeAnsweredTaskIds });
   }
@@ -207,6 +228,7 @@ function combineTaskContextResults(
     batchRefetches,
     localHomedTaskIds,
     homeAnsweredTaskIds,
+    taskIdsWithHomeAnswer,
     isFetching: results.some((result) => result.isFetching),
     isPending: results.some((result) => result.isPending),
     // Older host: method unsupported → degrade silently to an empty map.
@@ -240,6 +262,16 @@ function addHomeAnswers(
   )?.keys() ?? []) {
     into.homeAnsweredTaskIds.add(taskId);
   }
+}
+
+function taskContextResponseSaysHome(
+  resolution: TaskContextResult,
+  response: GetTaskContextsResponse,
+): boolean {
+  return (
+    resolution.status === "confirmed-absent" ||
+    (isFoundTaskContext(resolution) && response.localHomedTaskIds !== undefined)
+  );
 }
 
 function chunkTaskIds(

@@ -13,6 +13,7 @@ import {
   useEpicRenameArtifact,
 } from "@/hooks/epic/use-epic-node-mutations";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   describeTreeDeleteDisclosure,
@@ -22,6 +23,8 @@ import {
   findOpenArtifactInTab,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /** An artifact row's inline rename and its confirmed delete. */
@@ -43,6 +46,8 @@ export interface ArtifactRenameDelete {
   readonly changeConfirmDeleteOpen: (open: boolean) => void;
   readonly deleteDisclosure: TreeDeleteDisclosure;
   readonly deletePending: boolean;
+  /** A rename of this artifact is in flight: the menu's Rename waits for it. */
+  readonly renameBusy: boolean;
 }
 
 export function useArtifactRenameDelete(args: {
@@ -66,27 +71,31 @@ export function useArtifactRenameDelete(args: {
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const renameArtifact = useEpicRenameArtifact(nodeId, true);
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
+  const epicHandle = useOpenEpicHandle();
 
   // `useShallow` is required, not decorative: a deriving selector returns a
   // fresh object each call, so without it `useSyncExternalStore` sees a change
   // on every notification and loops. See `epic-sidebar-filter.ts`.
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
-  const deleteDisclosure = useEpicStore(
-    useShallow((state: OpenEpicState) =>
-      describeTreeDeleteDisclosure({
+  const { confirmedArtifacts, ...deleteDisclosure } = useEpicStore(
+    useShallow((state: OpenEpicState) => ({
+      ...describeTreeDeleteDisclosure({
         tree: state.tree,
         kind: "artifact",
         nodeIds: [nodeId],
         restoreAvailable,
       }),
-    ),
+      // The artifacts the person confirmed the delete against, read only
+      // while the dialog is open.
+      confirmedArtifacts: confirmDeleteOpen ? state.artifacts : null,
+    })),
   );
 
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
 
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   // Mount the delete dialog on FIRST open and keep it mounted thereafter,
   // rather than rendering it for every row unconditionally.
   //
@@ -105,16 +114,17 @@ export function useArtifactRenameDelete(args: {
   const deletePending = deleteArtifact.isPending;
 
   const startRename = useCallback(() => {
-    if (!canMutate) return;
+    if (!canMutate || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
     setRenameValue(nodeName);
     setIsRenaming(true);
     setTimeout(() => {
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
     }, 0);
-  }, [canMutate, nodeName]);
+  }, [canMutate, epicHandle, nodeId, nodeName]);
 
   const commitRename = useCallback(() => {
+    if (readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
     const trimmed = renameValue.trim();
     if (trimmed.length === 0) {
       setIsRenaming(false);
@@ -143,10 +153,13 @@ export function useArtifactRenameDelete(args: {
     void renameArtifact
       .mutateAsync({ epicId, artifactId: nodeId, title: trimmed })
       .then(
-        () => renameArtifactInTab(tabId, nodeId, trimmed, null),
+        (result) => {
+          if (result.updated) renameArtifactInTab(tabId, nodeId, trimmed, null);
+        },
         () => {},
       );
   }, [
+    epicHandle,
     epicId,
     nodeName,
     nodeId,
@@ -197,7 +210,15 @@ export function useArtifactRenameDelete(args: {
       unmarkArtifactSelfDeleted(nodeId);
     };
     deleteArtifact.mutate(
-      { epicId, artifactId: nodeId },
+      {
+        epicId,
+        artifactId: nodeId,
+        ...captureDeleteConfirmation({
+          taskId: epicId,
+          artifactId: nodeId,
+          artifacts: confirmedArtifacts,
+        }),
+      },
       { onSuccess: handleDeleteSuccess, onError: handleDeleteError },
     );
   };
@@ -217,5 +238,6 @@ export function useArtifactRenameDelete(args: {
     changeConfirmDeleteOpen,
     deleteDisclosure,
     deletePending,
+    renameBusy: renameArtifact.isPending,
   };
 }

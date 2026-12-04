@@ -14,8 +14,10 @@ interface InlineTitleFieldProps {
   readonly value: string;
   /** False renders plain text - the caller's permission rule decides. */
   readonly editable: boolean;
+  readonly disabled?: boolean;
   /** Fires only with a non-empty title that differs from `value`. */
   readonly onCommit: (next: string) => void;
+  readonly isBlocked?: () => boolean;
   readonly inputLabel: string;
   readonly testId: string;
   /** Typography/truncation of the surrounding title, shared by both states. */
@@ -43,12 +45,23 @@ interface InlineTitleFieldProps {
  * Save button.
  */
 export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
-  const { value, editable, onCommit, inputLabel, testId, className } = props;
+  const {
+    value,
+    editable,
+    disabled,
+    onCommit,
+    isBlocked,
+    inputLabel,
+    testId,
+    className,
+  } = props;
   const [editing, setEditing] = useState(false);
-  const startEdit = (): void => setEditing(true);
+  const startEdit = (): void => {
+    if (isBlocked?.() !== true) setEditing(true);
+  };
   const longPress = useLongPress({
     onLongPress: startEdit,
-    disabled: !editable || editing,
+    disabled: !editable || disabled === true || editing,
     acceptsMouse: true,
     acceptsPen: false,
   });
@@ -58,6 +71,7 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
       <InlineTitleInput
         value={value}
         onCommit={onCommit}
+        isBlocked={isBlocked}
         onEnd={() => setEditing(false)}
         inputLabel={inputLabel}
         testId={testId}
@@ -77,6 +91,7 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
   return (
     <button
       type="button"
+      disabled={disabled}
       {...longPress.handlers}
       onKeyDown={(event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
@@ -89,7 +104,7 @@ export function InlineTitleField(props: InlineTitleFieldProps): ReactNode {
       // callout, a text selection under a held mouse) would claim it first.
       className={cn(
         className,
-        "touch-chrome self-stretch rounded-sm text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden",
+        "touch-chrome self-stretch rounded-sm text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden disabled:opacity-50",
       )}
     >
       {value}
@@ -107,12 +122,15 @@ export function InlineTitleInput(props: {
   readonly value: string;
   /** Fires only with a non-empty title that differs from `value`. */
   readonly onCommit: (next: string) => void;
+  /** While it answers true, a commit is held: the edit stays open. */
+  readonly isBlocked?: () => boolean;
   readonly onEnd: () => void;
   readonly inputLabel: string;
   readonly testId: string;
   readonly className: string;
 }): ReactNode {
-  const { value, onCommit, onEnd, inputLabel, testId, className } = props;
+  const { value, onCommit, isBlocked, onEnd, inputLabel, testId, className } =
+    props;
   // The in-flight draft owns the displayed text until the edit ends, so a
   // projection update mid-edit cannot yank the characters out from under the
   // caret.
@@ -128,6 +146,7 @@ export function InlineTitleInput(props: {
   }, []);
 
   const commit = (raw: string): void => {
+    if (isBlocked?.() === true) return;
     onEnd();
     const trimmed = raw.trim();
     if (trimmed.length === 0 || trimmed === value) return;
@@ -154,6 +173,7 @@ export function InlineTitleInput(props: {
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
+      if (isBlocked?.() === true) return;
       settledRef.current = true;
       commit(event.currentTarget.value);
       event.currentTarget.blur();

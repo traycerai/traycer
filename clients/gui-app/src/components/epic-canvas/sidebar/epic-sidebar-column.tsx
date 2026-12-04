@@ -1,3 +1,7 @@
+import {
+  readTaskTitleBusy,
+  useTaskTitleBusy,
+} from "@/hooks/epic/use-write-field-busy";
 import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
 /**
  * Per-pane Epic sidebar. It is mounted beneath the same `EpicSessionProvider`
@@ -239,6 +243,7 @@ function PanelTaskHeaderRow(props: {
             size="icon-xs"
             aria-label="Rename task"
             data-testid="epic-sidebar-task-header-rename"
+            disabled={rename.titleBusy}
             onClick={rename.startEditing}
           >
             <Pencil />
@@ -261,8 +266,9 @@ function PanelTaskHeaderRow(props: {
 function usePanelTaskTitleRename(
   epicId: string,
   title: string,
-): InlineRename & { readonly canEdit: boolean } {
+): InlineRename & { readonly canEdit: boolean; readonly titleBusy: boolean } {
   const handle = useMaybeOpenEpicHandle();
+  const titleBusy = useTaskTitleBusy(epicId, handle);
   const queryClient = useQueryClient();
   const permissionRole = useRegisteredEpicPermissionRole(epicId);
   const localHome = useRegisteredEpicLocalHome(epicId);
@@ -288,11 +294,13 @@ function usePanelTaskTitleRename(
       const hostId = sessionClient?.getActiveHostId() ?? null;
       const userId = sessionClient?.getRequestContextUserId() ?? null;
       const state = handle.store.getState();
-      const commandId = await state.enqueueWriteCommand({
+      const submission = state.submitWriteCommand({
         kind: "update-epic-title",
         title: next,
         updatedAt: Date.now(),
       });
+      if (submission === "busy") return;
+      const commandId = await submission;
       if (commandId === null) return;
       settleEpicTitleWrite(state.waitForWriteCommand(commandId), {
         onCommitted: () => {
@@ -305,6 +313,7 @@ function usePanelTaskTitleRename(
           );
         },
         source: "Epic panel header",
+        handle,
       });
     },
     [epicId, handle, localHome, queryClient],
@@ -312,11 +321,12 @@ function usePanelTaskTitleRename(
   const rename = useInlineRename({
     value: title,
     canEdit,
+    isBlocked: () => readTaskTitleBusy(epicId, handle),
     onCommit: (next: string) => {
       settleDetachedEpicTitleCommit(commit(next), "Epic panel header");
     },
   });
-  return { ...rename, canEdit };
+  return { ...rename, canEdit, titleBusy };
 }
 
 /**

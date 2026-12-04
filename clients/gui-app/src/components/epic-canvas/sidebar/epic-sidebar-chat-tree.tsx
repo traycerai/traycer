@@ -1,3 +1,4 @@
+import { usePoolSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -348,8 +349,10 @@ import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-regi
 import { chatActivityIndicator } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { IndicatorRunningKind } from "@/components/notifications/notification-indicator-icon";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
+  type ChatTreeSurface,
   useChatTreeSurface,
   useRevealRowControls,
 } from "@/components/epic-canvas/sidebar/chat-tree-surface";
@@ -1753,12 +1756,16 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     hasChildren,
     expanded,
     onToggleExpanded,
-    canMutate,
+    canMutate: treeCanMutate,
     selectionMode,
     selectedIds,
     onToggleSelection,
   } = props;
   const node = useChatRowNode(nodeId);
+  // A row held from the session this one replaced: shown and openable, never
+  // written through until this session's own list answers for it.
+  const provisional = useEpicStore((s) => isProvisionalRecordRow(s, nodeId));
+  const canMutate = treeCanMutate && !provisional;
   const { openTile } = useEpicTileNavigation();
   // Non-null only where this tree is mounted on a surface that cannot express
   // the desktop open gestures - see `ChatTreeSurface`.
@@ -1960,7 +1967,6 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
   // Read HERE rather than in the shell body because `startRename` needs it:
   // an unadopted chat's title must never become editable in the first place.
   const writeRoute = useChatWriteRoute(artifactType === "chat", nodeId);
-
   const startRename = useCallback(() => {
     if (!canMutate) return;
     // The menu entry that calls this is already disabled, so this is the
@@ -1996,6 +2002,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     // no-RPC-arm `else` retired the stamp and left the input open forever,
     // because the only `setIsRenaming(false)` lived in the success callback.
     setIsRenaming(false);
+    if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
     // The optimistic overlay, in place of the `renameArtifact` doc write this
     // used to do. That write no-opped for every registry-backed row — which
     // post chats-off-YJS is most of this tree — so these renames had no local
@@ -2094,6 +2101,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
 
   const confirmDelete = () => {
     if (artifactType !== "chat") return;
+    if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
     const rollback = prepareAgentDelete(nodeId);
     const deletion = deleteChat.mutateAsync({
       epicId,
@@ -2370,11 +2378,13 @@ function ChatNodeShellBody(
       ? { ...props.decision, showButton: false }
       : props.decision;
   const copyIdEntry = useSidebarCopyIdMenuEntry(nodeId);
+  const showRowMenu = !isRenaming && !selectionMode;
   const rowMenuEntries = chatRowMenuEntries({
     copyIdEntry,
     nodeId,
     canMutate,
     writeRoute,
+    childCreateSurface,
     archiveEntry: decision.entry,
     sharingEntry: sharing.entry,
     onNewChildAgent: handleNewChildAgent,
@@ -2396,7 +2406,7 @@ function ChatNodeShellBody(
         nodeId={nodeId}
         panelId="chats"
         contextMenu={
-          !isRenaming && !selectionMode ? (
+          showRowMenu ? (
             <ContextMenuContent>
               <SidebarContextMenuItems entries={rowMenuEntries} />
             </ContextMenuContent>
@@ -2452,7 +2462,7 @@ function ChatNodeShellBody(
           />
         ) : null}
 
-        {!isRenaming && !selectionMode ? (
+        {showRowMenu ? (
           <ChatMoreMenu
             nodeId={nodeId}
             nodeName={nodeName}
@@ -2976,6 +2986,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     [epicId, nodeId, sourceHostId, viewTabId],
   );
   const dragDisabled = useDragSourceDisabled();
+  const reparentBlocked = usePoolSidebarReparentBlocked(nodeId, sessionHostId);
   const {
     attributes,
     listeners,
@@ -2983,7 +2994,8 @@ function ChatRowButton(props: ChatRowButtonProps) {
     isDragging,
   } = useDraggable({
     id: getPaneScopedDndId(viewTabId, getSidebarNodeDragId(nodeId)),
-    disabled: dragDisabled || selectionMode || dragData === null,
+    disabled:
+      dragDisabled || reparentBlocked || selectionMode || dragData === null,
     data: dragData ?? undefined,
   });
   const selectionChevronToggle = useCallback(
@@ -3588,6 +3600,10 @@ interface ChatRowMenuEntriesProps {
    * the UI can say. Always `"registry-rpc"` for a non-chat row.
    */
   readonly writeRoute: ChatWriteRoute;
+  readonly childCreateSurface: Pick<
+    ChatTreeSurface,
+    "newChatUnavailable"
+  > | null;
   readonly archiveEntry: ChatRowArchiveEntry | null;
   readonly sharingEntry: ChatSharingMenuDecision;
   readonly onNewChildAgent: () => void;
@@ -3753,7 +3769,9 @@ function chatRowMenuEntries(
       id: "new-child-agent",
       label: "New child agent",
       icon: <Plus className="size-3.5" />,
-      disabled: !props.canMutate,
+      disabled:
+        !props.canMutate ||
+        props.childCreateSurface?.newChatUnavailable === true,
       disabledTooltip: null,
       variant: "default",
       testIds: {

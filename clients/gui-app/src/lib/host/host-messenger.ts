@@ -57,6 +57,10 @@ import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
 import {
+  getWindowLineageId,
+  nextPoolConnectionLineageId,
+} from "@/lib/host/window-lineage";
+import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
@@ -190,6 +194,7 @@ export function buildRawHostMessengerForTarget<
       webSocketFactory: browserStreamWebSocketFactory,
       requestId: params.requestId,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: true,
     });
     if (poolTransport === null) return null;
@@ -227,8 +232,9 @@ export function buildRawHostMessengerForTarget<
       confirmRowBeforeSignIn: params.confirmRowBeforeSignIn,
       door: appHostDoorObserver(params.target.hostId),
       // The same as `buildHostStreamClient`: the first builder of this
-      // `(hostId, userId)` session sets it for every consumer.
+      // `(hostId, userId)` session sets both for every consumer.
       showsNobodySignedIn: true,
+      takesOwnDeleteVerdict: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -245,6 +251,7 @@ export function buildRawHostMessengerForTarget<
       requestId: params.requestId,
       evidence: transportEvidenceRelay,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: getWindowLineageId,
       // A messenger binding carries unary RPCs (and, if a stream client is
       // built over the same session, snapshot-shaped streams): nothing a
       // reconnect replay could double-execute. Messenger-only bindings are in

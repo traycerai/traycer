@@ -63,8 +63,9 @@ const registryMock = vi.hoisted(() => {
     // Modules subscribe to the registry's own change feed when they load.
     getOpenEpicRegistry: () => ({
       get: () => handle,
-      subscribe: () => () => {},
       peek: () => handle,
+      // The one session never changes here, so the registry never notifies.
+      subscribe: () => () => undefined,
     }),
     projectChat: (chat: { readonly id: string; readonly title: string }) => {
       state.chats.byId = {

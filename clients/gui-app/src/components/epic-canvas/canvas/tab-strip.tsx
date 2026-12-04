@@ -1,3 +1,8 @@
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  readWriteFieldBusy,
+  useWriteFieldBusy,
+} from "@/hooks/epic/use-write-field-busy";
 import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
@@ -865,6 +870,17 @@ function TerminalTabItem(
   );
 }
 
+function useTabRenameAvailability(tab: EpicCanvasTileRef) {
+  const handle = useMaybeOpenEpicHandle();
+  const artifactId =
+    isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null;
+  const titleBusy = useWriteFieldBusy(handle, "rename", artifactId);
+  return {
+    renameBlocked: titleBusy,
+    isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
+  };
+}
+
 function useTabRenameControl(args: {
   readonly tab: EpicCanvasTileRef;
   readonly epicId: string;
@@ -913,6 +929,7 @@ function useTabRenameControl(args: {
       ? terminalControl.displayTitle
       : liveTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
+  const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
   const handleRename = (next: string) => {
@@ -931,10 +948,17 @@ function useTabRenameControl(args: {
   };
   const rename = useInlineRename({
     value: displayTitle,
-    canEdit: canRename,
+    canEdit: canRename && !renameBlocked,
+    isBlocked: isBusyNow,
     onCommit: handleRename,
   });
-  return { displayTitle, browserPresentation, canRename, rename };
+  return {
+    displayTitle,
+    browserPresentation,
+    canRename,
+    rename,
+    onEditTitle: renameBlocked ? null : rename.startEditing,
+  };
 }
 
 /**
@@ -1068,7 +1092,7 @@ function TabItemBody(
     disabled: isDragging,
   });
   const { onRename } = menuProps;
-  const { displayTitle, browserPresentation, canRename, rename } =
+  const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
     useTabRenameControl({
       tab,
       epicId,
@@ -1258,7 +1282,7 @@ function TabItemBody(
         canRename={canRename}
         revealRow={revealedPanelRowOf(tab)}
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}
-        onEditTitle={rename.startEditing}
+        onEditTitle={onEditTitle}
         onOpenUsage={onOpenUsage}
         chatRouting={
           tab.type === "chat"

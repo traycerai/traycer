@@ -18,6 +18,7 @@ import {
   type EpicSyncPillState,
   type EpicWriteCommandSummary,
 } from "@/lib/epic-sync-pill-state";
+import { UNCONFIRMED_WRITE_EXPIRY } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
 type Intent = { readonly value: string };
 
@@ -64,6 +65,8 @@ function committed(hostId: string): CommandResolution {
 }
 
 const HEALTHY_INPUTS: EpicSyncPillInputs = {
+  servedByPool: false,
+  hasPendingPoolCommentWrite: false,
   hostTransportStatus: "open",
   cloudSyncStatus: "connected",
   hasFreshCloudSyncStatus: true,
@@ -143,6 +146,8 @@ function allCombinations(): readonly EpicSyncPillInputs[] {
           BOOLEANS.flatMap((hasUnsyncedDocClassChanges) =>
             WRITE_COMMAND_SUMMARIES.flatMap((writeCommands) =>
               BOOLEANS.map((hasConnectedOnce): EpicSyncPillInputs => ({
+                servedByPool: false,
+                hasPendingPoolCommentWrite: false,
                 hostTransportStatus,
                 cloudSyncStatus,
                 hasFreshCloudSyncStatus,
@@ -274,6 +279,39 @@ describe("summarizeEpicWriteCommands", () => {
       rejectedCount: 0,
       supersededCount: 1,
     });
+  });
+
+  it("keeps an expired unknown outcome out of the replaced count and the sync pill", async () => {
+    const queue = makeQueue(
+      () => Promise.reject(new Error("answer lost")),
+      () => ({ kind: "unknown-outcome", reason: "answer lost" }),
+    );
+    const record = queue.enqueue({
+      intent: { value: "rename" },
+      expectedEntityVersion: null,
+    });
+    if (record === null) throw new Error("expected command");
+    await settleQueueMicrotasks();
+    expect(queue.list()[0]?.delivery).toBe("unknown-outcome");
+
+    queue.resolve(record.commandId, {
+      kind: "superseded",
+      observedAtMs: 30_123,
+      via: UNCONFIRMED_WRITE_EXPIRY,
+    });
+
+    const summary = summarizeEpicWriteCommands(queue.list());
+    expect(summary).toEqual({
+      pendingCount: 0,
+      unknownOutcomeCount: 0,
+      hasExpiredUnknownOutcome: true,
+      rejectedCount: 0,
+      supersededCount: 0,
+    });
+    expect(deriveEpicWriteCommandAlert(summary)).toBe("expiredOutcomeUnknown");
+    expect(
+      deriveEpicSyncPillState({ ...HEALTHY_INPUTS, writeCommands: summary }),
+    ).toBe("connected");
   });
 
   // A real bug fix on this branch: the old pill folded `writeCommands.length
@@ -920,6 +958,23 @@ describe("cloud freshness gates the synced claim", () => {
     // key wherever the question does not apply, and a peer below @1.6 cannot
     // send it at all. Neither may lose its current rendering.
     expect(deriveEpicSyncPillState(CLOUD_DURABLE_ARMED)).toBe("synced");
+  });
+
+  it("keeps an unknown pool command visible without claiming saving or synced", () => {
+    const pool: EpicSyncPillInputs = {
+      ...CLOUD_DURABLE_ARMED,
+      servedByPool: true,
+      hostDirtyState: "unknown",
+      writeCommands: UNKNOWN_OUTCOME_SUMMARY,
+    };
+
+    expect(deriveEpicWriteCommandAlert(pool.writeCommands)).toBe(
+      "outcomeUnknown",
+    );
+    expect(deriveEpicSyncPillState(pool)).toBe("connected");
+    expect(
+      deriveEpicSyncPillState({ ...pool, hasPendingPoolCommentWrite: true }),
+    ).toBe("syncing");
   });
 
   it.each([

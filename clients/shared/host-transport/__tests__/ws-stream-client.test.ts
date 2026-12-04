@@ -84,7 +84,11 @@ import {
   SESSION_NOT_READY_FATAL_CODE,
   STREAM_CAPABILITY_CLOUD_VERDICT_UPDATE,
 } from "@traycer/protocol/framework/stream-ws-protocol";
-import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import {
+  CLIENT_CAPABILITY_FINAL_STOP,
+  CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+  type FatalErrorDetails,
+} from "@traycer/protocol/framework/ws-protocol";
 
 /**
  * StubWebSocket - fully scriptable `StreamWebSocketLike` mirror of the
@@ -658,6 +662,70 @@ describe("WsStreamClient", () => {
     },
   );
 
+  it("names the own-delete verdict capability by its wire value", () => {
+    expect(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1).toBe(
+      "epic.ownDeleteVerdict/1",
+    );
+  });
+
+  it.each([
+    {
+      label: "takesOwnDeleteVerdict: true",
+      takes: true,
+      lists: [
+        CLIENT_CAPABILITY_FINAL_STOP,
+        CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+      ],
+    },
+    {
+      label: "takesOwnDeleteVerdict: false",
+      takes: false,
+      lists: [CLIENT_CAPABILITY_FINAL_STOP],
+    },
+    {
+      label: "no takesOwnDeleteVerdict option",
+      takes: undefined,
+      lists: [CLIENT_CAPABILITY_FINAL_STOP],
+    },
+  ])(
+    "lists $lists on every open, redials included, with $label",
+    async ({ takes, lists }) => {
+      const { factory, sockets } = makeFactory();
+      const ctx = makeRequestContext("token-abc");
+      const client = new WsStreamClient({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: hostStreamRpcRegistry,
+        endpoint: () => mockLocalHostEntry,
+        hostId: mockLocalHostEntry.hostId,
+        bearer: () => ctx.credentials,
+        userId: ctx.identity.userId,
+        auth: null,
+        clock: null,
+        hostCredentialMint: null,
+        onHostCredentialState: null,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        openAckTimeoutMs: 1000,
+        pingIntervalMs: 25_000,
+        pongTimeoutMs: 50_000,
+        initialBackoffMs: 10,
+        maxBackoffMs: 1_000,
+        ...(takes === undefined ? {} : { takesOwnDeleteVerdict: takes }),
+      });
+      client.subscribe("epic.subscribe", { epicId: "epic-1" });
+
+      const first = await nthSocket(sockets, 0);
+      first.fireOpen();
+      expect(parseText(first.textSent[0]).capabilities).toEqual(lists);
+
+      first.fireClose(1006, "abnormal", false);
+      const second = await nthSocket(sockets, 1);
+      second.fireOpen();
+      expect(parseText(second.textSent[0]).capabilities).toEqual(lists);
+    },
+  );
+
   it("walks dial → open → openAck → subscribe and transitions to open status", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({
@@ -687,7 +755,7 @@ describe("WsStreamClient", () => {
     expect(stub.textSent).toHaveLength(1);
     const openFrame = parseText(stub.textSent[0]);
     expect(openFrame.kind).toBe("open");
-    expect(openFrame).not.toHaveProperty("capabilities");
+    expect(openFrame.capabilities).toEqual([CLIENT_CAPABILITY_FINAL_STOP]);
     expect(openFrame.token).toBe("token-abc");
     // The open frame's manifest is the client's raw canonical - no per-method
     // substitution needed. A same-major minor skew (e.g. host-v1.0.0's
@@ -1555,6 +1623,63 @@ describe("WsStreamClient", () => {
       });
       expect(sawClosed).toBe(false);
       expect(recorder.ofKind("restartIntent")).toHaveLength(0);
+      expect(recorder.ofKind("finalStop")).toHaveLength(0);
+    });
+
+    it("a capability-enabled host final-stop reports the ACK-matched instance and takes the ordinary retry path without a refusal", async () => {
+      const { factory, sockets } = makeFactory();
+      const recorder = new RecordingTransportEvidence();
+      const client = makeClientWithEvidence({
+        factory,
+        authToken: "t",
+        evidence: recorder,
+        endpoint: () => mockLocalHostEntry,
+      });
+      const session = client.subscribe("epic.subscribe", { epicId: "epic-1" });
+      const statuses: StreamConnectionStatus[] = [];
+      session.onStatusChange((status) => statuses.push(status));
+
+      await flush();
+      const socket = sockets[0]?.socket;
+      if (socket === undefined) throw new Error("expected a stream socket");
+      socket.fireOpen();
+      const open = parseText(socket.textSent[0]);
+      socket.fireText({
+        kind: "openAck",
+        manifest: open.manifest,
+        hostInstanceId: "instance-42",
+      });
+
+      const established = recorder.ofKind("sessionEstablished");
+      expect(established).toHaveLength(1);
+      expect(established[0]?.hostInstanceId).toBe("instance-42");
+      expect(open.capabilities).toEqual([CLIENT_CAPABILITY_FINAL_STOP]);
+
+      socket.fireText({
+        kind: "fatalError",
+        details: {
+          code: "HOST_STOPPING",
+          reason: "The host is stopping",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          retryable: true,
+          finalStop: { hostInstanceId: "instance-42" },
+        },
+      });
+
+      expect(recorder.ofKind("finalStop")).toEqual([
+        {
+          kind: "finalStop",
+          hostId: mockLocalHostEntry.hostId,
+          hostInstanceId: "instance-42",
+        },
+      ]);
+      expect(recorder.ofKind("sessionLost")).toHaveLength(1);
+      expect(recorder.ofKind("dialRefusal")).toHaveLength(0);
+      expect(statuses).toContain("reconnecting");
+      expect(statuses).not.toContain("closed");
+
+      session.close();
     });
 
     it("a fatalError frame carrying restartIntent with retryable absent still reports the tombstone - every arm reports it, not only the retryable one", async () => {

@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   SimulatorCatalogRecord,
   SimulatorSessionEndReason,
@@ -95,6 +96,7 @@ export interface SimulatorListModel {
   readonly loading: boolean;
   readonly nowMs: number;
   readonly refresh: () => void;
+  readonly readHostOffline: (hostId: string) => boolean;
 }
 
 function newestFirst(
@@ -294,8 +296,14 @@ export function useSimulatorListModel(epicId: string): SimulatorListModel {
       catalog === null
         ? () => undefined
         : () => {
-            if (catalogHostId !== null) redialHostForRetry(catalogHostId);
+            if (catalogHostId !== null && catalogHostId !== POOL_HOST_ID) {
+              redialHostForRetry(catalogHostId);
+            }
             catalog.refetch();
           },
+    readHostOffline: (hostId) => {
+      const host = options.readHosts().find((entry) => entry.hostId === hostId);
+      return host?.health.state === "removed" || isBrowserDeviceOffline(host);
+    },
   };
 }

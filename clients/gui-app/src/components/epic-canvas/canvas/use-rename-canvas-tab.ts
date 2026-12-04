@@ -8,6 +8,7 @@ import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-regist
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
 // Shared across panes editing the same host-bound agent; cleared on settlement.
 const snapshotRenames = new Map<string, symbol>();
@@ -101,12 +102,16 @@ export function useRenameCanvasTabCommit(
       // the event only fires on authoritative mutation success.
       if (trimmed.length === 0) return false;
       if (tab.type === "terminal") return false;
+      // A row the host has not confirmed yet has nothing to rename.
+      if (isProvisionalRecordRow(epicHandle.store.getState(), tab.id)) {
+        return false;
+      }
       const id = tab.id;
       if (tab.type !== "chat") {
         const written = renameArtifact
           .mutateAsync({ epicId, artifactId: id, title: trimmed })
           .then(
-            () => true,
+            (result) => result.updated,
             () => {
               // SUPERSEDED IS NOT LOST. `enqueueAndWait` throws for every
               // non-committed terminal state, so a rename whose own

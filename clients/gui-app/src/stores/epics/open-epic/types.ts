@@ -83,6 +83,8 @@ export interface DeletedArtifactProjection {
   readonly kind: EpicArtifactKind;
   readonly title: string;
   readonly deletedAt: string;
+  readonly createdAt?: number;
+  readonly parentId?: string | null;
   /** Last known status (0=Todo, 1=InProgress, 2=Done). Null for spec/review. */
   readonly status: number | null;
 }
@@ -283,6 +285,7 @@ export type EpicArtifactRoomAvailability = "ready" | "unavailable" | "retrying";
  * publish means such a frame is simply retained until the mapping exists.
  */
 export interface ArtifactRoomsSlice {
+  readonly readOnlyByArtifactId?: Readonly<Record<string, true>>;
   readonly stateByArtifactId: Readonly<
     Record<string, EpicArtifactRoomAvailability>
   >;
@@ -299,8 +302,46 @@ export interface ArtifactRoomsSlice {
    * not report it - and must never be read as a claim that the body is synced.
    */
   readonly bodySyncingByArtifactId: Readonly<Record<string, true>>;
+  /** Identity of the body last established by an artifact lane. */
+  readonly docGuidByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** Worker attachment that supplied the current named body. */
+  readonly attachmentByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** Identifies the seed installed on a named body lane within this handle. */
+  readonly bodyGenerationByArtifactId?: Readonly<
+    Partial<Record<string, number>>
+  >;
   /** Reopen count for body streams that have reconnected. */
   readonly reconnectsByArtifactId?: Readonly<Record<string, number>>;
+  /**
+   * The chain position the current named body's seed derives from, raised by
+   * a refresh on the same document, attachment and seed generation. Absent
+   * when the server stated none.
+   */
+  readonly bodyPublishedSeqByArtifactId?: Readonly<
+    Partial<Record<string, number>>
+  >;
+  /** The document stream's minor when it served the current named body's seed. */
+  readonly bodyServedMinorByArtifactId?: Readonly<
+    Partial<Record<string, number>>
+  >;
+  /**
+   * Artifacts this session has seen on the revision chain: a server stated a
+   * position or a receipt for the body, or moved it off its room. A body never
+   * goes back, so an entry outlives the seed, the attachment and any reset.
+   */
+  readonly onChainByArtifactId?: Readonly<Record<string, true>>;
+  /** Demanded artifact bodies whose attachment has not proved live. */
+  readonly reconnectingByArtifactId?: Readonly<Partial<Record<string, true>>>;
+}
+
+export function hasUnprovenArtifactBody(
+  rooms: ArtifactRoomsSlice,
+  isReconnecting: (artifactId: string) => boolean,
+): boolean {
+  return (
+    Object.keys(rooms.reconnectingByArtifactId ?? {}).length > 0 ||
+    Object.keys(rooms.docGuidByArtifactId ?? {}).some(isReconnecting)
+  );
 }
 
 /**
@@ -354,6 +395,27 @@ export const EMPTY_ARTIFACT_ROOM_DIRTY: Readonly<Record<string, boolean>> =
 export const EMPTY_CHATS_SLICE: ChatsSlice = Object.freeze({
   byId: Object.freeze({} as Record<string, ChatProjection>),
   allIds: EMPTY_ARRAY,
+});
+
+/**
+ * The rows the record slices show that are not records: what a swap must not
+ * carry as a record and what no write may act on. See
+ * `runtime/provisional-record-rows.ts`.
+ */
+export interface RecordStandIns {
+  /** Chats shown from a creation this session holds open. */
+  readonly pendingChatIds: readonly string[];
+  /** Chats shown provisionally, each with the host the replaced session showed it on. */
+  readonly provisionalChatSourceHosts: Readonly<Record<string, string | null>>;
+}
+
+const NO_PROVISIONAL_CHAT_SOURCE_HOSTS: Readonly<
+  Record<string, string | null>
+> = Object.freeze({});
+
+export const EMPTY_RECORD_STAND_INS: RecordStandIns = Object.freeze({
+  pendingChatIds: EMPTY_ARRAY,
+  provisionalChatSourceHosts: NO_PROVISIONAL_CHAT_SOURCE_HOSTS,
 });
 
 export const EMPTY_AGENT_ROLES_SLICE: AgentRolesSlice = Object.freeze({

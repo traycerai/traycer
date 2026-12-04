@@ -591,10 +591,21 @@ class RecordingEvidence<
   /** The number of indeterminate outcomes reported. */
   indeterminates = 0;
 
-  sessionEstablished(): void {}
+  sessionEstablished(
+    _hostId: string,
+    _sessionId: string,
+    _transportKind: Kind,
+    _hostInstanceId: string | undefined,
+  ): void {}
   sessionLost(): void {}
-  reportDialSuccess(): void {}
+  reportDialSuccess(
+    _hostId: string,
+    _attemptId: string,
+    _transportKind: Kind,
+    _hostInstanceId: string | undefined,
+  ): void {}
   reportRestartIntent(): void {}
+  reportFinalStop(_hostId: string, _hostInstanceId: string): void {}
 
   reportDialIndeterminate(): void {
     this.indeterminates += 1;

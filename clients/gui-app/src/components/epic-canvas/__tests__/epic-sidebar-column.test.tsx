@@ -11,7 +11,10 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import {
   dispatchAction,
   type KeybindingRouter,
@@ -22,7 +25,7 @@ import {
   MIN_SIDEBAR_WIDTH_PX,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
-import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -30,6 +33,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 const panelRenderCounts = vi.hoisted(() => ({
   live: 0,
@@ -164,10 +168,12 @@ describe("<EpicSidebarColumn />", () => {
     useSidebarRailWidthStore.setState({ naturalWidthPxByTabId: {} });
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useSelectionAuthorityStore.getState().reset();
   });
 
   afterEach(() => {
     cleanup();
+    useSelectionAuthorityStore.getState().reset();
   });
 
   it("shows the loading panel while no session is registered", () => {

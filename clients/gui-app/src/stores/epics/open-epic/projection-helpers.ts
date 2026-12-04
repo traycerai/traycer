@@ -40,6 +40,7 @@ import * as Y from "yjs";
 import type {
   DeadPendingMutation,
   PendingMetadataOverlay,
+  PendingOverlayAuthoritativeState,
 } from "./pending-metadata-overlay";
 import {
   applyPendingOverlayToArtifacts,
@@ -271,11 +272,15 @@ export function projectDeletedArtifact(
     kind === "ticket" || kind === "story"
       ? readMaybeNumber(entry, "status")
       : null;
+  const createdAt = entry.get("createdAt");
+  const parentId = entry.get("parentId");
   return {
     id,
     kind,
     title: readMaybeString(entry, "title"),
     deletedAt: readMaybeString(entry, "deletedAt"),
+    ...(typeof createdAt === "number" ? { createdAt } : {}),
+    ...(typeof parentId === "string" || parentId === null ? { parentId } : {}),
     status,
   };
 }
@@ -397,6 +402,8 @@ export function deletedArtifactProjectionsEq(
     a.kind === b.kind &&
     a.title === b.title &&
     a.deletedAt === b.deletedAt &&
+    a.createdAt === b.createdAt &&
+    a.parentId === b.parentId &&
     a.status === b.status
   );
 }
@@ -1118,15 +1125,15 @@ export interface ProjectionInputs {
    */
   readonly pendingOverlay: PendingMetadataOverlay;
   /**
-   * Receives the request ids of overlay chains this projection proved
-   * finished (`collectDeadPendingMutations`): landed-only chains whose row
-   * caught up or was overwritten. The store deletes them from the retained
-   * map - without republishing, since a dead chain already displays the
-   * authoritative value. `null` for callers with no map to sweep (tests
-   * projecting a bare doc).
+   * Receives dead overlay outcomes and the pre-overlay values. A held write
+   * can lose its target even when no chain was reported dead.
+   * `null` for callers projecting without a sweep.
    */
   readonly reportDeadMutations:
-    | ((outcomes: readonly DeadPendingMutation[]) => void)
+    | ((
+        outcomes: readonly DeadPendingMutation[],
+        state: PendingOverlayAuthoritativeState,
+      ) => void)
     | null;
   /**
    * Whether the doc is still a record source, per population. Required and
@@ -1229,13 +1236,17 @@ export function composeEpicProjection(
   // projection either (the map mutation the callback performs is visible to
   // nothing else mid-projection; the appliers below read the same `pendingOverlay`
   // reference, which the callback edits in place).
-  if (reportDeadMutations !== null && pendingOverlay.size > 0) {
-    const dead = collectDeadPendingMutationOutcomes(pendingOverlay, {
+  if (reportDeadMutations !== null) {
+    const state: PendingOverlayAuthoritativeState = {
       artifacts,
       chats,
       epicTitle: epicHeader.title,
-    });
-    if (dead.length > 0) reportDeadMutations(dead);
+      deletedArtifacts,
+    };
+    reportDeadMutations(
+      collectDeadPendingMutationOutcomes(pendingOverlay, state),
+      state,
+    );
   }
   const agentRoles = projectAgentRolesSliceFromClaims(
     raw.roleClaims,

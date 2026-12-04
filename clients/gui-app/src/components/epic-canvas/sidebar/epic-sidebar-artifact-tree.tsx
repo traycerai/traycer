@@ -22,6 +22,7 @@ import {
 import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
 import type { TreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -870,6 +871,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
     changeConfirmDeleteOpen,
     deleteDisclosure,
     deletePending,
+    renameBusy,
   } = useArtifactRenameDelete({ epicId, tabId, nodeId, nodeName, canMutate });
   const openableType: OpenableEpicNodeKind | null = isOpenableEpicNodeKind(
     artifactType,
@@ -1087,6 +1089,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
       isActive={isActive}
       canEdit={canEdit}
       canMutate={canMutate}
+      renameBusy={renameBusy}
       isDisconnected={isDisconnected}
       showAdd={showAdd}
       openableType={openableType}
@@ -1140,6 +1143,7 @@ interface ArtifactNodeShellProps {
   readonly isActive: boolean;
   readonly canEdit: boolean;
   readonly canMutate: boolean;
+  readonly renameBusy: boolean;
   readonly isDisconnected: boolean;
   readonly showAdd: boolean;
   readonly openableType: OpenableEpicNodeKind | null;
@@ -1193,6 +1197,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     isActive,
     canEdit,
     canMutate,
+    renameBusy,
     isDisconnected,
     showAdd,
     openableType,
@@ -1232,6 +1237,7 @@ function ArtifactNodeShell(props: ArtifactNodeShellProps) {
     nodeId,
     nodeName,
     canMutate,
+    renameBusy,
     onStartRename,
     onPerformDelete,
   });
@@ -1571,6 +1577,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     [activeHostId, epicId, nodeId, viewTabId],
   );
   const dragDisabled = useDragSourceDisabled();
+  const parentBusy = useWriteFieldBusy(useOpenEpicHandle(), "reparent", nodeId);
   const {
     attributes,
     listeners,
@@ -1580,6 +1587,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     id: getPaneScopedDndId(viewTabId, getSidebarNodeDragId(nodeId)),
     disabled:
       dragDisabled ||
+      parentBusy ||
       selectionMode ||
       openableType === null ||
       dragData === null,

@@ -422,7 +422,15 @@ function buildFakeBridge(
       platform: "darwin",
       onCommand: (_handler) => ({ dispose: () => undefined }),
       getSnapshot: async () => ({ revision: 0, menus: [] }),
-      executeItem: async (_revision: number, _itemId: string) => undefined,
+      executeItem: async (
+        _revision: number,
+        _itemId: string,
+        _modality: "mouse" | "keyboard",
+      ) => undefined,
+      reportMenuSession: (
+        _phase: "open" | "close",
+        _modality: "mouse" | "keyboard",
+      ) => undefined,
       onChange: (_handler: () => void) => ({ dispose: () => undefined }),
       openTopLevel: async () => undefined,
     },
@@ -1764,6 +1772,20 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       late.push(snapshot);
     });
     expect(late).toEqual([validSnapshot]);
+  });
+});
+
+describe("DesktopRunnerHost pool address", () => {
+  it("normalizes a missing poolBaseUrl from a legacy preload bridge", () => {
+    const fake = buildFakeBridge(null);
+    expect(Reflect.deleteProperty(fake.bridge, "poolBaseUrl")).toBe(true);
+    expect("poolBaseUrl" in fake.bridge).toBe(false);
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    expect(host.poolBaseUrl).toBe("");
   });
 });
 

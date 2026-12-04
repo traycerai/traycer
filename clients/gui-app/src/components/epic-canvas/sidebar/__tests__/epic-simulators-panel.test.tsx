@@ -26,6 +26,7 @@ import type {
 } from "@traycer/protocol/host/simulator/schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -35,6 +36,8 @@ import type { SimulatorSessionsState } from "@/lib/simulator-view/simulator-sess
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { isSimulatorCatalogQueryKey } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { resetClosedSimulatorCatalogSessionsForTests } from "@/hooks/simulator/simulator-catalog-closed-sessions";
 import { resetSimulatorSessionsCoordinatorsForTests } from "@/lib/simulator-view/simulator-sessions-coordinator";
 import {
@@ -509,6 +512,7 @@ describe("Mobile simulators panel", () => {
   afterEach(() => {
     cleanup();
     useAuthStore.setState(useAuthStore.getInitialState(), true);
+    useSelectionAuthorityStore.getState().reset();
   });
 
   it("shows the live row with the Agent badge and the idle countdown, and a closed row beside it", async () => {
@@ -529,6 +533,34 @@ describe("Mobile simulators panel", () => {
     expect(
       screen.getByTestId("epic-simulator-ended-row-session-ended").textContent,
     ).toContain("Ended when its agent was archived");
+  });
+
+  it("labels a pooled catalog row with its computer, not the serving pool", async () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: HOST,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+    });
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    setCatalog([record("session-live", { hostId: HOST })]);
+
+    renderPanel(vi.fn());
+
+    const group = await screen.findByTestId(`simulator-device-group-${HOST}`);
+    expect(group.getAttribute("aria-label")).toBe("Simulators on Studio Mac");
+    expect(
+      screen
+        .getByTestId("epic-simulators-panel-list")
+        .querySelectorAll(":scope > [data-testid^='simulator-device-group-']"),
+    ).toHaveLength(1);
+    expect(
+      screen.queryByTestId(`simulator-device-group-${POOL_HOST_ID}`),
+    ).toBeNull();
   });
 
   it("registers a live row as a simulator tile drag source", async () => {
@@ -633,6 +665,55 @@ describe("Mobile simulators panel", () => {
       expect(screen.queryByTestId("epic-simulator-row-udid-1")).toBeNull();
     });
   });
+
+  it.each([
+    {
+      action: "Close",
+      sessionId: "session-live",
+      row: () => record("session-live", {}),
+      testId: "epic-simulator-row-close-udid-1",
+    },
+    {
+      action: "Dismiss",
+      sessionId: "session-ended",
+      row: () => record("session-ended", { endedReason: "archived" }),
+      testId: "epic-simulator-row-dismiss-session-ended",
+    },
+  ] as const)(
+    "keeps desktop simulator $action inert on a cold pool and enables it for its ready owner",
+    async (scenario) => {
+      setCatalog([scenario.row()]);
+      const authority = mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: HOST,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay" as const,
+          },
+        ],
+      });
+      renderPanel(vi.fn());
+
+      const action = await screen.findByTestId(scenario.testId);
+      expect(action.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(action);
+      fireEvent.keyDown(action, { key: "Enter", code: "Enter" });
+      expect(host_.closes).toHaveLength(0);
+
+      act(() => {
+        authority.connectComputer(HOST);
+        authority.finishReturnDamping();
+      });
+      expect(action.hasAttribute("disabled")).toBe(false);
+      fireEvent.click(action);
+      await waitFor(() => expect(host_.closes).toHaveLength(1));
+      expect(host_.closes[0]).toMatchObject({
+        epicId: EPIC,
+        sessionId: scenario.sessionId,
+      });
+    },
+  );
 
   it("keeps a session whose close the host confirmed hidden when another in the row fails, and re-sends only the failed one", async () => {
     setCatalog([

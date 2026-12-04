@@ -200,14 +200,17 @@ const ADMITTED_PERSONAL_OWNER_ACCESS = {
 
 function publishTeamChatArm(): PoolArmClient {
   const client = new PoolArmClient();
-  publishEnvironmentArmScope({
-    poolHostId: poolEntry.hostId,
-    client,
-    viewerId: SAVED_CREATOR_USER_ID,
-    environmentIds: [TEAM_ENVIRONMENT_OWNER_ID],
-    environmentIdByTeamId: new Map([["team-1", TEAM_ENVIRONMENT_OWNER_ID]]),
-    supported: new Set(["environment.chats.subscribe"]),
-  });
+  publishEnvironmentArmScope(
+    {
+      poolHostId: poolEntry.hostId,
+      client,
+      viewerId: SAVED_CREATOR_USER_ID,
+      environmentIds: [TEAM_ENVIRONMENT_OWNER_ID],
+      environmentIdByTeamId: new Map([["team-1", TEAM_ENVIRONMENT_OWNER_ID]]),
+      supported: new Set(["environment.chats.subscribe"]),
+    },
+    false,
+  );
   return client;
 }
 

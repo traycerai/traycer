@@ -848,6 +848,7 @@ function buildEvidence(): EvidenceSpies {
         vi.fn<RemoteSessionEvidence["reportDialIndeterminate"]>(),
       reportRestartIntent:
         vi.fn<RemoteSessionEvidence["reportRestartIntent"]>(),
+      reportFinalStop: vi.fn<RemoteSessionEvidence["reportFinalStop"]>(),
     },
     sessionEstablished,
     sessionLost,

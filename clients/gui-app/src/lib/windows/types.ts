@@ -562,7 +562,15 @@ export interface DesktopMenuSnapshot {
 export interface DesktopMenuPopupBridge {
   onChange(handler: () => void): { dispose(): void };
   getSnapshot(): Promise<DesktopMenuSnapshot>;
-  executeItem(revision: number, itemId: string): Promise<void>;
+  executeItem(
+    revision: number,
+    itemId: string,
+    modality: "mouse" | "keyboard",
+  ): Promise<void>;
+  reportMenuSession?: (
+    phase: "open" | "close",
+    modality: "mouse" | "keyboard",
+  ) => void;
 
   openTopLevel(
     menuId: DesktopTopLevelMenuId,

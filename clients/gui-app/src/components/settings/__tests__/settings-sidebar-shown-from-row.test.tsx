@@ -41,7 +41,6 @@ import type {
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
@@ -56,7 +55,6 @@ const harness = vi.hoisted(() => ({
   personalMembershipHostIds: ["host-x"],
   clients: {} as Record<string, HostClient<HostRpcRegistry>>,
   currentClient: null as HostClient<HostRpcRegistry> | null,
-  spine: null as HostClient<HostRpcRegistry> | null,
   statusCalls: {} as Record<string, number>,
   labelResolverHostIds: [] as string[],
   scopedHostId: null as string | null,
@@ -116,8 +114,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     await import("@/components/settings/host-scope/host-scope-model");
   const { localEntry, remoteEntry: fixtureRemoteEntry } =
     await import("@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures");
-  const { useSelectionAuthorityStore: useAuthority } =
-    await import("@/stores/host/selection-authority-store");
   const hostAItem = fixtures.registryItem("host-a", "Host A", "connectable");
   // Listed with no route, so nothing dials A.
   const hostAEntry: HostDirectoryEntry = {
@@ -152,8 +148,10 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   } | null = null;
   return {
     useHostOptions: () => {
-      const leases = useAuthority((state) => state.leases);
-      const authorityAttached = useAuthority((state) => state.attached);
+      const leases = useSelectionAuthorityStore((state) => state.leases);
+      const authorityAttached = useSelectionAuthorityStore(
+        (state) => state.attached,
+      );
       const key = JSON.stringify([
         harness.hostIds,
         harness.activeHostId,
@@ -271,6 +269,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     hostClient: {
       createRequesterForHostId: (hostId: string) =>
         harness.clients[hostId] ?? null,
+      resolveHostById: (hostId: string) =>
+        harness.clients[hostId]?.resolveHostById(hostId) ?? null,
     },
     directory: null,
     auth: {
@@ -396,7 +396,7 @@ vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
 }));
 
 import { HOST_UPDATE_REQUIRED_DETAIL } from "@/components/settings/host-scope/host-health";
-import { hostLeaseFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
@@ -432,27 +432,28 @@ function localService(
   };
 }
 
-/** The selection authority, attached, holding `lease` for X. */
-function publishXLease(lease: HostLeaseSnapshot): void {
-  useSelectionAuthorityStore.getState().applyKernelSnapshot({
-    attached: true,
-    preferredHostId: "host-a",
-    targetHostId: "host-a",
-    effectiveHostId: "host-a",
-    leases: [lease],
-    selectionRevision: 1,
+function mountAuthorityForX() {
+  return mountTestSelectionAuthority({
+    hosts: [
+      {
+        hostId: "host-a",
+        kind: "remote",
+        teamOwned: false,
+        route: "relay" as const,
+      },
+      {
+        hostId: X.hostId,
+        kind: harness.xIsLocalMachine ? "local" : "remote",
+        teamOwned: false,
+        route: "relay" as const,
+      },
+    ],
+    localHostId: harness.xIsLocalMachine ? X.hostId : null,
+    savedPick: "host-a",
+    readyComputers: ["host-a", X.hostId],
+    pool: "disabled",
   });
 }
-
-const X_INCOMPATIBLE_LEASE = hostLeaseFixture("host-x", {
-  reason: "incompatible",
-  detail: {
-    code: "PROTOCOL_MAJOR_MISMATCH",
-    hostVersion: "1.1.4",
-    minSupportedVersion: "1.2.0",
-    clientCompatibility: null,
-  },
-});
 
 /** X's door says it is older than this app supports: the needs-update row. */
 function markXOlderHost(): void {
@@ -547,7 +548,6 @@ function makeClients(): void {
     }),
   );
   const spine = spines["host-a"];
-  harness.spine = spine;
   harness.currentClient = spine.createRequesterForHostId("host-a");
   harness.clients = Object.fromEntries(
     Object.entries(spines).map(([hostId, hostSpine]) => [
@@ -683,7 +683,6 @@ function resetState(): void {
   harness.personalMembershipHostIds = ["host-x"];
   harness.clients = {};
   harness.currentClient = null;
-  harness.spine = null;
   harness.statusCalls = {};
   harness.labelResolverHostIds = [];
   harness.scopedHostId = null;
@@ -1161,7 +1160,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
   });
 
   it("starts no status read when Settings' host page and a second scope surface open over X's stored error with no clear, across an unmount and a remount of the page", async () => {
-    publishXLease(hostLeaseFixture("host-x", null));
+    mountAuthorityForX();
     const queryClient = newQueryClient();
     makeClientsWithSentinel();
     await seedStatusError(queryClient);
@@ -1717,7 +1716,12 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
   it("keeps Update required and Update host for a refused computer whose lease is incompatible", async () => {
     harness.xIsLocalMachine = true;
     harness.xService = localService("running");
-    publishXLease(X_INCOMPATIBLE_LEASE);
+    mountAuthorityForX().reportIncompatible(X.hostId, {
+      code: "PROTOCOL_MAJOR_MISMATCH",
+      hostVersion: "1.1.4",
+      minSupportedVersion: "1.2.0",
+      clientCompatibility: null,
+    });
     const queryClient = newQueryClient();
     makeClients();
     await seedStatusError(queryClient);
@@ -1783,7 +1787,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
   );
 
   it("reads Reported reachable, not Online, when a remote ready lease's status read was refused", async () => {
-    publishXLease(hostLeaseFixture("host-x", null));
+    mountAuthorityForX();
     const queryClient = newQueryClient();
     makeClients();
     await seedStatusError(queryClient);
@@ -1808,7 +1812,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
   });
 
   it("reads Offline for a refused remote computer whose registry uplink is down", () => {
-    publishXLease(hostLeaseFixture("host-x", null));
+    mountAuthorityForX();
     harness.xItem = xRegistryItem("offline");
     const queryClient = newQueryClient();
     makeClients();
@@ -1836,7 +1840,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
   });
 
   it("words the rail row and the switcher trigger offline for a refused computer whose uplink is down", () => {
-    publishXLease(hostLeaseFixture("host-x", null));
+    mountAuthorityForX();
     harness.xItem = xRegistryItem("offline");
     const queryClient = newQueryClient();
     makeClients();
@@ -1862,11 +1866,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
   });
 
   it("keeps Restarting… for a demoted computer whose own health is an expected restart", () => {
-    publishXLease({
-      hostId: "host-x",
-      status: "restarting-expected",
-      dead: null,
-    });
+    mountAuthorityForX().expectRestart(X.hostId);
     const queryClient = newQueryClient();
     makeClients();
     act(() => {

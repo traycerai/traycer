@@ -70,6 +70,7 @@ import type {
   EpicStateLaneEvent,
   EpicStateRow,
 } from "@traycer-clients/shared/epic-lanes";
+import { artifactRowId } from "@traycer-clients/shared/epic-lanes";
 import type {
   LaneCursor,
   RecordChange,
@@ -93,7 +94,11 @@ import {
   EMPTY_PROJECTED_SLICES,
 } from "../types";
 import type { EpicRawProjectionSources } from "../projection-helpers";
-import { artifactProjectionsEq, arrayShallowEq } from "../projection-helpers";
+import {
+  artifactProjectionsEq,
+  arrayShallowEq,
+  deletedArtifactProjectionsEq,
+} from "../projection-helpers";
 import { createRecordTable, type RecordTable } from "./record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 
@@ -188,6 +193,7 @@ export interface EpicLaneStateReplica {
   apply(event: EpicStateLaneEvent): ReplicaApplyOutcome;
   /** The populations, as last recomputed. */
   slices(): EpicLaneStateSlices;
+  artifactRevision(artifactId: string): number | null;
   /**
    * The furthest point on this lane this replica has fully APPLIED, or `null`
    * when it holds nothing.
@@ -273,17 +279,9 @@ function deletedArtifactsSliceEq(
 ): boolean {
   if (a === b) return true;
   if (!arrayShallowEq(a.allIds, b.allIds)) return false;
-  return a.allIds.every((id) => {
-    const left = a.byId[id];
-    const right = b.byId[id];
-    return (
-      left.id === right.id &&
-      left.kind === right.kind &&
-      left.title === right.title &&
-      left.deletedAt === right.deletedAt &&
-      left.status === right.status
-    );
-  });
+  return a.allIds.every((id) =>
+    deletedArtifactProjectionsEq(a.byId[id], b.byId[id]),
+  );
 }
 
 function laneSlicesEq(a: EpicLaneStateSlices, b: EpicLaneStateSlices): boolean {
@@ -318,6 +316,10 @@ function projectTombstone(
     kind: record.kind,
     title: record.title,
     deletedAt: record.deletedAt,
+    ...(typeof record.createdAt === "number"
+      ? { createdAt: record.createdAt }
+      : {}),
+    ...(record.parentId === undefined ? {} : { parentId: record.parentId }),
     status:
       record.kind === "ticket" || record.kind === "story"
         ? (record.status ?? null)
@@ -692,6 +694,8 @@ export function createEpicLaneStateReplica(
     },
 
     slices: () => table.current(),
+    artifactRevision: (artifactId) =>
+      table.retainedRow(artifactRowId(artifactId))?.revision ?? null,
     appliedCursor: () => cursor,
     authorityEpoch: () => epoch,
     trust: () => seedTrust,
