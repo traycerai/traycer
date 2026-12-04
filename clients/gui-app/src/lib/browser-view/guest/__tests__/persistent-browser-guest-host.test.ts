@@ -2166,8 +2166,8 @@ describe("persistent browser guest host", () => {
       expectDrawHeldPosture(wrapper);
       expect(wrapper.style.width).toBe("357px");
       expect(wrapper.style.height).toBe("583px");
-      expect(wrapper.style.transform).toContain("1 / 357");
-      expect(wrapper.style.transform).toContain("1 / 583");
+      expect(wrapper.style.transform).toContain("100vw - 1px) - 1 / 357");
+      expect(wrapper.style.transform).toContain("100vh - 1px) - 1 / 583");
 
       bridge.emitGuestViewportRequested({
         requestId: "held-resize",
@@ -2182,8 +2182,8 @@ describe("persistent browser guest host", () => {
       expect(webview.style.height).toBe("800px");
       expect(wrapper.style.width).toBe("1280px");
       expect(wrapper.style.height).toBe("800px");
-      expect(wrapper.style.transform).toContain("1 / 1280");
-      expect(wrapper.style.transform).toContain("1 / 800");
+      expect(wrapper.style.transform).toContain("100vw - 1px) - 1 / 1280");
+      expect(wrapper.style.transform).toContain("100vh - 1px) - 1 / 800");
 
       bridge.emitGuestDrawHoldReleased({
         holdId: "hold-1",
