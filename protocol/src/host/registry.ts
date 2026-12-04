@@ -1043,6 +1043,7 @@ import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
   epicStatusSubscribeV12,
+  epicStatusSubscribeV13,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1051,6 +1052,7 @@ import {
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   epicGetWorkspaceContextV10,
+  epicRetryChatMigrationV10,
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
 import {
@@ -10693,6 +10695,23 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Try again on the chat migration: starts or joins the task's run, whose
+  // result arrives on `epic.status.subscribe@1.3`. Optional and off the
+  // released floor; a host without it answers unsupported, and the client
+  // hides Try again.
+  "epic.retryChatMigration": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicRetryChatMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // One chat image attachment's bytes off the CHAT plane, resolved by the
   // viewer's tab host (its own disk store, else a bearer pass-through to the
   // published cloud blob). Optional for the usual reason - a new method name is
@@ -15622,10 +15641,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // branch carries on `snapshot` / `cloudSyncStatus` therefore live at `@1.1`;
   // the host gates them on the negotiated minor
   // (`EPIC_STATUS_DURABILITY_LEGS_MINOR`). `@1.2` adds `artifactSync` the same
-  // way (`EPIC_STATUS_ARTIFACT_SYNC_MINOR`).
+  // way (`EPIC_STATUS_ARTIFACT_SYNC_MINOR`). `@1.3` adds the chat migration's
+  // frame, which the host drops for older peers
+  // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -15635,6 +15656,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         2: {
           contract: epicStatusSubscribeV12,
+        },
+        3: {
+          contract: epicStatusSubscribeV13,
         },
       },
     },

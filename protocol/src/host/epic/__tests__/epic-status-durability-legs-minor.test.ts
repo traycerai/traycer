@@ -129,7 +129,10 @@ describe("epic.status.subscribe durability legs", () => {
     // Narrowed rather than read off the union: `pong` carries no epoch, so
     // reading one straight off the projection would be asserting on a type
     // that does not have it.
-    if (projected.kind !== "snapshot" && projected.kind !== "cloudSyncStatus") {
+    if (
+      projected === null ||
+      (projected.kind !== "snapshot" && projected.kind !== "cloudSyncStatus")
+    ) {
       throw new Error("projection changed the frame kind");
     }
     expect(projected.authorityEpoch).toBe("epoch-1");
@@ -194,9 +197,9 @@ describe("epic.status.subscribe artifactSync", () => {
     ];
   }
 
-  it("is served by the top of the line and reaches a peer on it", () => {
+  it("is installed at its own minor and reaches a peer on it", () => {
     const major = hostStreamRpcRegistry["epic.status.subscribe"][1];
-    expect(major.latestMinor).toBe(EPIC_STATUS_ARTIFACT_SYNC_MINOR);
+    expect(major.versions[EPIC_STATUS_ARTIFACT_SYNC_MINOR]).toBeDefined();
     for (const frame of frames()) {
       expect(
         epicStatusFrameForNegotiatedMinor(

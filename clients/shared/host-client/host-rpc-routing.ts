@@ -579,6 +579,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.replyToCommentThread": "target-host",
   "epic.resolveArtifactByPath": "target-host",
   "epic.resolveCloudChatHead": "target-host-live-pool-at-rest",
+  "epic.retryChatMigration": "target-host",
   "epic.retryMigration": "target-host",
   "epic.revokeCollaborator": "target-host",
   "epic.searchArtifacts": "target-host",
