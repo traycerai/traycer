@@ -379,8 +379,9 @@ describe("collaborative tile editor handoff", () => {
     second.doc.destroy();
   });
 
-  it("does not settle on an interim composing transaction before the final input", async () => {
+  it("refuses while composing and retries received input after the final transaction", async () => {
     const first = body("Alpha");
+    const second = body("Alpha remote");
     const user = { name: "Synthetic", color: "#112233" };
     const handoff: { current: EditorHandoff | null } = { current: null };
     const hook = renderHook(() =>
@@ -407,7 +408,9 @@ describe("collaborative tile editor handoff", () => {
     const active = handoff.current;
     const answers: boolean[] = [];
     const settled = vi.fn(() => {
-      answers.push(active.drain());
+      const prepared = active.prepareInstall(second);
+      answers.push(prepared !== null);
+      prepared?.dispose();
     });
     const stop = active.onInputSettled(settled);
     act(() => {
@@ -429,6 +432,7 @@ describe("collaborative tile editor handoff", () => {
         }),
       );
       editor.view.dispatch(editor.view.state.tr.insertText("x", 2));
+      expect(active.drain()).toBe(false);
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionend", { bubbles: true, data: "x" }),
       );
@@ -436,8 +440,8 @@ describe("collaborative tile editor handoff", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(active.drain()).toBe(false);
-    expect(answers.at(-1)).toBe(false);
+    expect(active.drain()).toBe(true);
+    expect(answers.at(-1)).toBe(true);
     act(() => {
       editor.view.dom.dispatchEvent(
         new InputEvent("beforeinput", {
@@ -455,7 +459,7 @@ describe("collaborative tile editor handoff", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(active.drain()).toBe(false);
+    expect(active.drain()).toBe(true);
     expect(answers.at(-1)).toBe(false);
     act(() => editor.view.dispatch(editor.view.state.tr.insertText("y", 3)));
     await waitFor(() => expect(answers.at(-1)).toBe(true));
@@ -463,11 +467,14 @@ describe("collaborative tile editor handoff", () => {
     stop();
     hook.unmount();
     first.awareness.destroy();
+    second.awareness.destroy();
     first.doc.destroy();
+    second.doc.destroy();
   });
 
-  it("waits for the final composition transaction before notifying a waiting handoff", async () => {
+  it("keeps a changed-node preparation blocked across a remote update", async () => {
     const first = body("Alpha");
+    const second = body("Different");
     const user = { name: "Synthetic", color: "#112233" };
     const handoff: { current: EditorHandoff | null } = { current: null };
     const registerHandoff = (value: EditorHandoff) => {
@@ -495,22 +502,25 @@ describe("collaborative tile editor handoff", () => {
     const activeHandoff: EditorHandoff = handoff.current;
     const answers: boolean[] = [];
     const settled = vi.fn(() => {
-      answers.push(activeHandoff.drain());
+      const prepared = activeHandoff.prepareInstall(second);
+      answers.push(prepared !== null);
+      prepared?.dispose();
     });
     const unsubscribe = activeHandoff.onInputSettled(settled);
     act(() => {
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionstart", { bubbles: true }),
       );
+      expect(activeHandoff.drain()).toBe(false);
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionend", { bubbles: true, data: "x" }),
       );
     });
-    expect(activeHandoff.drain()).toBe(false);
+    expect(activeHandoff.drain()).toBe(true);
     await act(async () => {
       await Promise.resolve();
     });
-    expect(answers.at(-1)).toBe(false);
+    expect(answers.at(-1)).toBe(true);
     const remote = new Y.Doc();
     Y.applyUpdate(remote, Y.encodeStateAsUpdate(first.doc));
     const basis = Y.encodeStateVector(first.doc);
@@ -533,7 +543,7 @@ describe("collaborative tile editor handoff", () => {
         new InputEvent("input", { bubbles: true, inputType: "insertText" }),
       );
     });
-    expect(activeHandoff.drain()).toBe(false);
+    expect(activeHandoff.drain()).toBe(true);
     await act(async () => {
       await Promise.resolve();
     });
@@ -545,7 +555,9 @@ describe("collaborative tile editor handoff", () => {
     unsubscribe();
     hook.unmount();
     first.awareness.destroy();
+    second.awareness.destroy();
     first.doc.destroy();
+    second.doc.destroy();
     remote.destroy();
   });
 

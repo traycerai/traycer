@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { Extension } from "@tiptap/core";
+import { DOMParser as ProseMirrorDOMParser } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import {
@@ -49,6 +50,49 @@ import {
 import type { EditorFocusHandover } from "./editor-focus-handover";
 
 const installingEditors = new WeakSet<Editor>();
+
+function isUnchangedEmptyComposition(
+  editor: Editor,
+  event: InputEvent,
+): boolean {
+  if (
+    event.data !== "" ||
+    !["insertCompositionText", "insertFromComposition"].includes(
+      event.inputType,
+    ) ||
+    !editor.view.hasFocus()
+  )
+    return false;
+  const selection = readEditorSelection(editor.view);
+  if (!selection.$from.sameParent(selection.$to) || selection.$from.depth === 0)
+    return false;
+  const node = editor.view.nodeDOM(selection.$from.before());
+  if (node === null) return false;
+  try {
+    const parsed = ProseMirrorDOMParser.fromSchema(editor.schema).parse(node, {
+      topNode: selection.$from.parent,
+    });
+    return parsed.eq(selection.$from.parent);
+  } catch {
+    return false;
+  }
+}
+
+function conflictsWithPendingInput(
+  editor: Editor,
+  prepared: PreparedCollaborationState,
+  hasInput: boolean,
+): boolean {
+  if (!hasInput) return false;
+  const previous = editor.view.hasFocus()
+    ? readEditorSelection(editor.view)
+    : editor.state.selection;
+  const next = prepared.state.selection;
+  return (
+    !previous.$from.parent.eq(next.$from.parent) ||
+    !previous.$to.parent.eq(next.$to.parent)
+  );
+}
 
 export interface PreparedEditorInstall {
   readonly install: () => void;
@@ -248,6 +292,7 @@ export function useCollabTileEditor(
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
   const composing = useRef(false);
+  const receivedInput = useRef(false);
   const inputSettledListeners = useRef(new Set<() => void>());
   if (fallbackBinding !== null && fallbackBinding.doc === doc)
     setFallbackBinding(null);
@@ -347,15 +392,8 @@ export function useCollabTileEditor(
   useLayoutEffect(() => {
     if (editor === null || editor.isDestroyed) return undefined;
     const root = editor.view.dom;
-    let ended = false;
-    let finalInput = false;
-    let transactions = 0;
-    let finalInputBasis = 0;
-    let childInput = false;
-    let childChanges = 0;
-    let childBasis = 0;
-    let domMutated = false;
-    let settlementQueued = false;
+    let hadPendingBeforeInput = false;
+    let hasBeforeInput = false;
     let wakeQueued = false;
     const wake = () => {
       if (wakeQueued) return;
@@ -366,115 +404,33 @@ export function useCollabTileEditor(
         for (const listener of inputSettledListeners.current) listener();
       });
     };
-    const observer = new MutationObserver(() => {
-      if (composing.current) domMutated = true;
-    });
-    observer.observe(root, {
-      childList: true,
-      characterData: true,
-      subtree: true,
-    });
-    const complete = () => {
-      composing.current = false;
-      wake();
-    };
-    const settle = () => {
-      if (
-        settlementQueued ||
-        !composing.current ||
-        !ended ||
-        !finalInput ||
-        (transactions <= finalInputBasis &&
-          (!childInput || childChanges <= childBasis))
-      )
-        return;
-      settlementQueued = true;
-      queueMicrotask(() => {
-        settlementQueued = false;
-        if (
-          !composing.current ||
-          !ended ||
-          !finalInput ||
-          editor.isDestroyed ||
-          editor.view.composing ||
-          (transactions <= finalInputBasis &&
-            (!childInput || childChanges <= childBasis))
-        )
-          return;
-        complete();
-      });
-    };
+    const isChild = (event: Event) =>
+      event.target instanceof Element &&
+      event.target.closest(".cm-editor") !== null;
     const start = (event: CompositionEvent) => {
-      if (
-        event.target instanceof Element &&
-        event.target.closest(".cm-editor") !== null
-      )
-        return;
+      if (isChild(event)) return;
       composing.current = true;
-      ended = false;
-      finalInput = false;
-      transactions = 0;
-      finalInputBasis = 0;
-      childInput = false;
-      childChanges = 0;
-      childBasis = 0;
-      domMutated = false;
-      observer.takeRecords();
     };
     const end = (event: CompositionEvent) => {
+      if (!isChild(event)) composing.current = false;
       wake();
-      if (
-        event.target instanceof Element &&
-        event.target.closest(".cm-editor") !== null
-      )
-        return;
-      ended = true;
-      settle();
-      if (event.data === "")
-        queueMicrotask(() => {
-          if (observer.takeRecords().length > 0) domMutated = true;
-          if (
-            composing.current &&
-            ended &&
-            !finalInput &&
-            !domMutated &&
-            transactions === 0 &&
-            childChanges === 0 &&
-            !editor.isDestroyed &&
-            !editor.view.composing
-          )
-            complete();
-        });
     };
     const beforeInput = (event: Event) => {
-      if (event instanceof InputEvent && composing.current) {
-        finalInputBasis = transactions;
-        childBasis = childChanges;
-        finalInput = false;
-      }
+      if (!(event instanceof InputEvent) || isChild(event)) return;
+      hadPendingBeforeInput = receivedInput.current;
+      hasBeforeInput = true;
+      receivedInput.current = true;
     };
     const input = (event: Event) => {
-      if (!(event instanceof InputEvent) || !composing.current) return;
+      if (!(event instanceof InputEvent)) return;
       wake();
-      // Interim IME input does not establish that the final DOM write landed.
-      if (event.isComposing) return;
-      finalInput = true;
-      childInput =
-        event.target instanceof Element &&
-        event.target.closest(".cm-editor") !== null;
-      queueMicrotask(settle);
-    };
-    const beforeTransaction = ({
-      transaction: tr,
-    }: {
-      transaction: import("@tiptap/pm/state").Transaction;
-    }) => {
-      if (
-        composing.current &&
-        tr.getMeta(ySyncPluginKey) !== undefined &&
-        observer.takeRecords().length > 0
-      ) {
-        domMutated = true;
+      if (!isChild(event)) {
+        const priorPending = hasBeforeInput
+          ? hadPendingBeforeInput
+          : receivedInput.current;
+        receivedInput.current =
+          priorPending || !isUnchangedEmptyComposition(editor, event);
+        hasBeforeInput = false;
       }
     };
     const transaction = ({
@@ -483,43 +439,25 @@ export function useCollabTileEditor(
       transaction: import("@tiptap/pm/state").Transaction;
     }) => {
       wake();
-      if (composing.current && tr.getMeta(ySyncPluginKey) !== undefined) {
-        // The view's synchronous render of a remote transaction is not IME input.
-        observer.takeRecords();
-        return;
-      }
-      if (
-        composing.current &&
-        tr.docChanged &&
-        tr.getMeta(ySyncPluginKey) === undefined
-      ) {
-        transactions += 1;
-        settle();
+      if (tr.docChanged && tr.getMeta(ySyncPluginKey) === undefined) {
+        receivedInput.current = false;
       }
     };
     root.addEventListener("compositionstart", start);
     root.addEventListener("compositionend", end);
     root.addEventListener("beforeinput", beforeInput);
     root.addEventListener("input", input);
-    editor.on("beforeTransaction", beforeTransaction);
     editor.on("transaction", transaction);
-    const stopChildChanges = observeEditorChildChanges(editor, () => {
-      wake();
-      if (composing.current) {
-        childChanges += 1;
-        settle();
-      }
-    });
+    const stopChildChanges = observeEditorChildChanges(editor, wake);
     return () => {
       root.removeEventListener("compositionstart", start);
       root.removeEventListener("compositionend", end);
       root.removeEventListener("beforeinput", beforeInput);
       root.removeEventListener("input", input);
-      editor.off("beforeTransaction", beforeTransaction);
       editor.off("transaction", transaction);
       stopChildChanges();
-      observer.disconnect();
       composing.current = false;
+      receivedInput.current = false;
     };
   }, [editor]);
 
@@ -539,6 +477,10 @@ export function useCollabTileEditor(
         return null;
       }
       if (prepared === null) return null;
+      if (conflictsWithPendingInput(editor, prepared, receivedInput.current)) {
+        prepared.dispose();
+        return null;
+      }
       let childInstalls: Array<() => void> | null;
       try {
         childInstalls = prepareEditorChildHandoffs(editor, prepared.state.doc);
