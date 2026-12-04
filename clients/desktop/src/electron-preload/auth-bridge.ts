@@ -777,7 +777,7 @@ export interface AuthTokenStoreBridgeSurface {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult>;
-  delete(): Promise<void>;
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
   subscribe(handler: Listener<TokenStoreChange>): Disposable;
   migrateLegacyCredentials(
@@ -811,10 +811,11 @@ export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
         RunnerHostInvoke.authTokenStoreRotate,
         expected,
       ) as Promise<TokenRotateResult>,
-    delete: () =>
+    delete: (expectedToken) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authTokenStoreDelete,
-      ) as Promise<void>,
+        expectedToken,
+      ) as Promise<"kept" | void>,
     deleteIfToken: (expectedToken) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authTokenStoreDeleteIfToken,

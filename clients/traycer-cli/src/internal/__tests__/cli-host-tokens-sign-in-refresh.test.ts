@@ -7,13 +7,19 @@ import {
   type BearerLease,
 } from "../../../../shared/auth/bearer-source";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
+import { hostTokenSessionKey } from "../../../../shared/auth/host-token-store";
+import { readAccessTokenFamilyId } from "../../../../shared/auth/jwt-exp";
 import type {
   HostTokenMintOutcome,
+  HostTokenPersistence,
   HostTokenSource,
 } from "../../../../shared/auth/host-token-source";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { CredentialsMutationStore } from "@traycer/protocol/config/credentials-mutation";
-import type { StoredCredentials } from "@traycer/protocol/config/credentials";
+import {
+  readCredentialsFile,
+  type StoredCredentials,
+} from "@traycer/protocol/config/credentials";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { Environment } from "../../runner/environment";
 import {
@@ -49,6 +55,7 @@ const harness = vi.hoisted(() => ({
     readonly answer: (outcome: HostTokenMintOutcome) => void;
   }>,
   table: new Map() as HostTokenTable,
+  sessionScoped: false,
   /** How many of the first mint requests are held; every later one is answered ok. */
   hold: 1,
 }));
@@ -153,14 +160,40 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
   };
 });
 
-vi.mock("@traycer-clients/shared/auth/host-token-file", async () =>
-  (await import("./host-token-file-test-support")).hostTokenFileOver({
-    load: async () => harness.table,
-    update: async (change: (table: HostTokenTable) => HostTokenTable) => {
-      harness.table = change(harness.table);
-      return harness.table;
-    },
-  }),
+vi.mock(
+  "@traycer-clients/shared/auth/host-token-file",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/auth/host-token-file")
+      >();
+    return {
+      ...actual,
+      createHostTokenFilePersistence: (): HostTokenPersistence => ({
+        load: async () => harness.table,
+        update: async (change: (table: HostTokenTable) => HostTokenTable) => {
+          harness.table = change(harness.table);
+          return harness.table;
+        },
+        writeSession: harness.sessionScoped
+          ? async (userId, familyId, change) => {
+              const credentials = await readCredentialsFile(
+                credentialsFile.path,
+              );
+              if (
+                credentials === null ||
+                credentials.user.id !== userId ||
+                readAccessTokenFamilyId(credentials.token) !== familyId
+              )
+                return { table: harness.table, current: false };
+              const table = change(harness.table);
+              harness.table = table;
+              return { table, current: true };
+            }
+          : undefined,
+      }),
+    };
+  },
 );
 vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
   (await import("./host-token-file-test-support")).credentialsHolding(
@@ -212,6 +245,7 @@ beforeEach(async () => {
   credentialsFile.refreshed.splice(0);
   harness.mints.splice(0);
   harness.hold = 1;
+  harness.sessionScoped = false;
   createdSources.splice(0);
   harness.table = new Map();
   hostCount += 1;
@@ -324,6 +358,58 @@ async function saveSignInToFile(token: string): Promise<void> {
     store.dispose();
   }
 }
+
+function signInForFamily(familyId: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none" })).toString(
+    "base64url",
+  );
+  const payload = Buffer.from(
+    JSON.stringify({
+      exp: Math.floor((Date.now() + 3_600_000) / 1000),
+      familyId,
+    }),
+  ).toString("base64url");
+  return `${header}.${payload}.`;
+}
+
+describe("a family-less handle stays on its original sign-in after a return", () => {
+  it("adopts from the real credentials store without reading the returned family's saved pass", async () => {
+    const familylessBearer = "old-familyless-sign-in";
+    const returnedFamily = "returned-family";
+    const returnedBearer = signInForFamily(returnedFamily);
+    await saveSignInToFile(familylessBearer);
+    harness.sessionScoped = true;
+    const original = await acquireAs(familylessBearer);
+    expect(original.lease.getBearerToken()).toBe(familylessBearer);
+
+    await saveSignInToFile(returnedBearer);
+    const returned = await acquireAs(returnedBearer);
+    harness.hold = 0;
+    const returnedMint = await returned.tokens.mintFresh(hostId, null);
+    expect(returnedMint.kind).toBe("ok");
+    if (returnedMint.kind !== "ok")
+      throw new Error("expected the returned family to mint a pass");
+    const returnedPass = returnedMint.bearer.getBearerToken();
+    expect(
+      harness.table
+        .get(hostTokenSessionKey(USER_ID, returnedFamily))
+        ?.get(hostId)?.token,
+    ).toBe(returnedPass);
+
+    await original.revalidator.adoptStoredSignIn();
+
+    expect(original.lease.getBearerToken()).toBe(familylessBearer);
+    const originalRead = await original.tokens.mintBeforeWork(hostId);
+    expect(originalRead?.kind).toBe("ok");
+    if (originalRead?.kind !== "ok")
+      throw new Error("expected the family-less command to remain live");
+    expect(originalRead.bearer.getBearerToken()).not.toBe(returnedPass);
+    expect(harness.mints.map((mint) => mint.signIn)).toEqual([
+      returnedBearer,
+      familylessBearer,
+    ]);
+  });
+});
 
 describe("a mint refusal's recovery refreshes only the sign-in it was refused for", () => {
   it("ends holding the sign-in a foreground recovery saved, with exactly one rotation, when the background mint's refusal of the earlier sign-in arrives late", async () => {

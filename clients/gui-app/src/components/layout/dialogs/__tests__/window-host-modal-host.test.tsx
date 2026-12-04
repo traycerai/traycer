@@ -222,7 +222,9 @@ vi.mock("@/lib/host/runtime", async (load) => {
   const actual = await load<typeof import("@/lib/host/runtime")>();
   // One object, as production builds its auth service once per binding: a new
   // one per call would re-create every revalidator built from it each render.
-  const harnessAuthService = { signOut: signOutRound2Harness.signOut };
+  const harnessAuthService = {
+    prepareSignOut: () => signOutRound2Harness.signOut,
+  };
   return {
     ...actual,
     useHostBinding: () =>

@@ -4,11 +4,13 @@ import {
   errorCode,
   writeJsonFileAtomic,
 } from "@traycer/protocol/config/credentials-fs";
+import { readCredentialsFile } from "@traycer/protocol/config/credentials";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
   cliCredentialsPath,
   type Environment,
 } from "@traycer/protocol/config/paths";
+import { readAccessTokenFamilyId } from "./jwt-exp";
 import type { HostTokenPersistence } from "./host-token-source";
 import {
   parseHostTokenFile,
@@ -41,10 +43,6 @@ export function createHostTokenFilePersistence(options: {
   readonly environment: Environment;
   readonly lockWaitMs: number;
   readonly lockPollIntervalMs: number;
-  /** Run under the lock before each change, for a check of the file it guards. */
-  readonly beforeChange?: () => Promise<void>;
-  /** A fresh credentials read under the lock, used for bulk retirement. */
-  readonly readCurrentUserId?: () => Promise<string | null>;
 }): HostTokenPersistence {
   const path = hostTokensPath(options.environment);
   const lockPath = `${cliCredentialsPath(options.environment)}.lock`;
@@ -60,7 +58,6 @@ export function createHostTokenFilePersistence(options: {
         signal: null,
       },
       async () => {
-        if (options.beforeChange !== undefined) await options.beforeChange();
         const latest = await readTable(path);
         const replacement = change(latest);
         const next =
@@ -74,20 +71,21 @@ export function createHostTokenFilePersistence(options: {
       throw new Error("The credentials lock stayed busy; nothing was saved");
     return result.value;
   };
-  const readCurrentUserId = options.readCurrentUserId;
   return {
     load: () => readTable(path),
     update,
-    ...(readCurrentUserId === undefined
-      ? {}
-      : {
-          updateForCurrentUser: (
-            change: (
-              table: HostTokenTable,
-              userId: string | null,
-            ) => HostTokenTable,
-          ) =>
-            update(async (latest) => change(latest, await readCurrentUserId())),
-        }),
+    writeSession: async (userId, familyId, change) => {
+      let current = false;
+      const next = await update(async (latest) => {
+        const credentials = await readCredentialsFile(
+          cliCredentialsPath(options.environment),
+        );
+        current =
+          credentials?.user.id === userId &&
+          readAccessTokenFamilyId(credentials.token) === familyId;
+        return current ? change(latest) : latest;
+      });
+      return { table: next, current };
+    },
   };
 }
