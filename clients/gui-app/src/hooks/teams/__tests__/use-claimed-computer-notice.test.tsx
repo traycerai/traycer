@@ -38,7 +38,7 @@ const mocks = vi.hoisted(() => {
     >();
   let era: AuthEra = { identity: "user-a", credentialGeneration: 1 };
   const changes = new Set<RequestContextListener>();
-  const bearerRotations = new Set<() => void>();
+  const bearerRotations = new Set<(bearerChanged: boolean) => void>();
   const sessionVerifications = new Set<(nextEra: AuthEra) => void>();
   const requestContextProvider: Pick<
     RequestContextProvider,
@@ -86,7 +86,7 @@ const mocks = vi.hoisted(() => {
     },
     rotateBearer: () => {
       era = { ...era, credentialGeneration: era.credentialGeneration + 1 };
-      for (const listener of [...bearerRotations]) listener();
+      for (const listener of [...bearerRotations]) listener(true);
     },
     verifySession: () => {
       for (const listener of [...sessionVerifications]) listener(era);
