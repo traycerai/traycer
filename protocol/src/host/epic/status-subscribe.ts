@@ -908,7 +908,7 @@ const epicStatusSubscribeChatMigrationResultFrameSchemaV13 = lazySchema(() =>
  */
 const epicStatusSubscribeSnapshotFrameSchemaV13 = lazySchema(() =>
   epicStatusSubscribeSnapshotFrameSchemaV12.extend({
-    chatMigrationGeneration: lazySchema(() => z.string().min(1).optional()),
+    chatMigrationGeneration: z.string().min(1).optional(),
   }),
 );
 
