@@ -766,7 +766,9 @@ function selectionEquals(a: SelectionState, b: SelectionState): boolean {
     servingPeerEquals(a.servingPeer, b.servingPeer) &&
     a.noPeerPresentation === b.noPeerPresentation &&
     a.awaitedHostIds.length === b.awaitedHostIds.length &&
-    a.awaitedHostIds.every((hostId, index) => hostId === b.awaitedHostIds[index])
+    a.awaitedHostIds.every(
+      (hostId, index) => hostId === b.awaitedHostIds[index],
+    )
   );
 }
 
@@ -1737,7 +1739,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     evidence.explicitSilenceRetry = false;
     // A return to a host that lost its session counts its window from this
     // answer, not from before the loss.
-    if (this.lostSinceLastAnswer.delete(hostId)) this.usableSince.delete(hostId);
+    if (this.lostSinceLastAnswer.delete(hostId))
+      this.usableSince.delete(hostId);
     if (hostId !== this.fleet.localHostId) return true;
     // Bumped BEFORE the clear so an ensure still in flight can tell that its
     // own failure - whenever it lands - post-dates this moment.

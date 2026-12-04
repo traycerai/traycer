@@ -1447,7 +1447,6 @@ describe("<HostReadyGate />", () => {
 
       const publishLostComputer = (
         noPeerPresentation: "connecting" | "offline",
-        awaitedHostIds: [],
         selectionRevision: number,
       ) => {
         applyAuthoritySnapshot({
@@ -1457,6 +1456,7 @@ describe("<HostReadyGate />", () => {
           effectiveHostId: null,
           servingPeer: null,
           noPeerPresentation,
+          awaitedHostIds: [],
           leases: [deadHost],
           selectionRevision,
         });

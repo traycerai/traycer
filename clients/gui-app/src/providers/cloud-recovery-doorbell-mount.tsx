@@ -27,6 +27,7 @@ import {
   sweepTransientCloudFailures,
 } from "@/lib/host/cloud-recovery-sweep";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 /**
  * Holds one host's cloud-recovery doorbell (`cloud.recovered.subscribe`) for
@@ -40,12 +41,24 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
  * host's key scope and calls only that host's holders. A host with neither
  * has no subscription. A host whose manifest does not carry the method is
  * never dialed for it, and its reads keep Retry as before.
+ *
+ * Every host the selection authority waits to hear from
+ * (`SelectionChange.awaitedHostIds`: the target while the app is not on it,
+ * the computers the app left, a computer judged gone) is held the same way.
+ * The subscription keeps that host's shared session open, so the relay parks
+ * it while the host is away and delivers it when the host attaches again:
+ * that session's ready state is the proof of life the authority's return
+ * waits for. It costs one parked connection per such host per window, and no
+ * timer, poll or extra dial; a host the directory cannot dial is not dialled.
  */
 export function CloudRecoveryDoorbellMount(): ReactNode {
   const queryClient = useQueryClient();
   const readHosts = useHostsWithStrandedReads(queryClient);
   const heldHosts = useHostsHoldingCloudRecoveryRing(queryClient);
-  const hostIds = new Set([...readHosts, ...heldHosts]);
+  const awaitedHosts = useSelectionAuthorityStore(
+    (state) => state.awaitedHostIds,
+  );
+  const hostIds = new Set([...readHosts, ...heldHosts, ...awaitedHosts]);
   return [...hostIds].map((hostId) => (
     <HostCloudRecoveryDoorbell key={hostId} hostId={hostId} />
   ));
