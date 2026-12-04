@@ -489,13 +489,14 @@ function mountGiveDialog(
   onClose: (() => void) | undefined,
 ): Harness {
   const harness = mountComputer(computer, shortLivedQueryClient());
-  renderGiveDialog(harness, onClose);
+  renderGiveDialog(harness, onClose, undefined);
   return harness;
 }
 
 function renderGiveDialog(
   harness: Harness,
   onClose: (() => void) | undefined,
+  onGiveMet: ((attemptId: string) => void) | undefined,
 ): void {
   render(
     <QueryClientProvider client={harness.queryClient}>
@@ -508,6 +509,9 @@ function renderGiveDialog(
         onClose={onClose ?? (() => undefined)}
         onSent={() => () => undefined}
         onGiven={() => undefined}
+        giveUnderWay={null}
+        openedUnfinished={false}
+        onGiveMet={onGiveMet ?? (() => undefined)}
       />
     </QueryClientProvider>,
   );
@@ -1283,10 +1287,9 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
     },
   );
 
-  it("closes when an unadopted same-team give ends", async () => {
-    fixtureMock.originSignIn = false;
-    const onClose = vi.fn();
-    const harness = mountGiveDialog(
+  it("reports a same-team give found after a refused plan", async () => {
+    const onGiveMet = vi.fn();
+    const harness = mountComputer(
       {
         plan: GIVE_PLAN,
         planFailure: NOT_AWAITING,
@@ -1300,38 +1303,10 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
         }),
         servesRetry: true,
       },
-      onClose,
+      shortLivedQueryClient(),
     );
-
-    expect(
-      await screen.findByTestId("team-computer-transfer-progress"),
-    ).toBeTruthy();
-    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(harness.starts).toEqual([]);
-
-    harness.computer.status = environmentStatusFixture({
-      principal: { kind: "team", teamName: "Acme" },
-      move: {
-        state: "done",
-        attemptId: ATTEMPT_ID,
-        acceptanceId: ACCEPTANCE_ID,
-        target: TEAM_TARGET,
-      },
-    });
-    const statusReadsBeforeEnd = harness.statusReads();
-    await act(async () => {
-      await harness.queryClient.invalidateQueries({
-        predicate: (query) => query.queryKey.includes("environment.status"),
-      });
-    });
-    await waitFor(() =>
-      expect(harness.statusReads()).toBeGreaterThan(statusReadsBeforeEnd),
-    );
-
-    expect(onClose).toHaveBeenCalledOnce();
-    expect(screen.queryByText(NOT_AWAITING.message)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    renderGiveDialog(harness, undefined, onGiveMet);
+    await waitFor(() => expect(onGiveMet).toHaveBeenCalledWith(ATTEMPT_ID));
     expect(harness.starts).toEqual([]);
   });
 
@@ -1353,7 +1328,7 @@ describe("<TeamGiveDialog /> after a refused plan read", () => {
       shortLivedQueryClient(),
     );
     harness.failNextStatusReads(1);
-    renderGiveDialog(harness, undefined);
+    renderGiveDialog(harness, undefined, undefined);
 
     expect(await screen.findByText(NOT_AWAITING.message)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -1379,7 +1354,7 @@ describe("<TeamGiveDialog /> reopened over an earlier opening's answer", () => {
       },
       createAppQueryClient(),
     );
-    renderGiveDialog(harness, undefined);
+    renderGiveDialog(harness, undefined, undefined);
     await settle();
     const confirm = (): HTMLElement =>
       screen.getByRole("button", { name: "Confirm at this computer" });
@@ -1387,7 +1362,7 @@ describe("<TeamGiveDialog /> reopened over an earlier opening's answer", () => {
     cleanup();
 
     const answer = harness.holdNextPlanRead();
-    renderGiveDialog(harness, undefined);
+    renderGiveDialog(harness, undefined, undefined);
     await settle();
 
     expect(confirm().hasAttribute("disabled")).toBe(true);

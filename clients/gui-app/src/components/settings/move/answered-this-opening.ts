@@ -19,14 +19,16 @@ export function answerCount(queryClient: QueryClient, hash: string): number {
 }
 
 /**
- * {@link answerCount}, kept current by that entry's own events only. The
- * cache tells its listeners at once when any query is built, which happens
- * while some other component renders; that is never this entry's answer.
+ * {@link answerCount}, kept current by the events that can change it only. The
+ * cache also tells its listeners at once when a query is built or an observer
+ * of one is created, this entry's included, which happens while some other
+ * component renders.
  */
 export function useAnswerCount(queryClient: QueryClient, hash: string): number {
   const subscribe = useCallback(
     (onChange: () => void) =>
       queryClient.getQueryCache().subscribe((event) => {
+        if (event.type !== "updated" && event.type !== "removed") return;
         if (event.query.queryHash === hash) onChange();
       }),
     [queryClient, hash],

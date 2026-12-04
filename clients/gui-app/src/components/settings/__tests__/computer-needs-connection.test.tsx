@@ -393,7 +393,10 @@ async function openGive(onStarted: Mock<() => void>): Promise<Surface> {
         hostName="Old laptop"
         currentEnvironmentId={null}
         team={TEAM}
+        giveUnderWay={null}
+        openedUnfinished={false}
         onClose={() => undefined}
+        onGiveMet={() => undefined}
         onSent={(_team, answer) => {
           void answer.then((result) => {
             if (result.kind === "started") onStarted();

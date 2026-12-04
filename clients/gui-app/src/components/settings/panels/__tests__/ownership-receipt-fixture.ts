@@ -5,4 +5,9 @@ export const NO_RECEIPT: OwnershipReceipt = {
   line: null,
   show: () => undefined,
   giveSent: () => () => undefined,
+  give: null,
+  attemptSeen: () => undefined,
+  giveMet: () => undefined,
+  askAgain: null,
+  askedAgain: () => undefined,
 };
