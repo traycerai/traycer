@@ -3,7 +3,10 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
@@ -339,6 +342,21 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
+/**
+ * A quiet stretch on a fake clock: whatever a settled attempt or a kept answer
+ * would still decide runs inside it, with no real wait.
+ */
+async function quietWindow(): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe("a route that names an agent by its public id", () => {
   it("holds the landing while the question is out, naming the request from the click", async () => {
     answerWith("pending");
@@ -641,6 +659,46 @@ describe("a route that names an agent by its public id", () => {
       );
     });
     expect(latestRequest().agentTarget).toBeNull();
+  });
+
+  it("asks again twice after a transient failure, then refuses with a could-not-check notice and opens nothing", async () => {
+    // The retries wait no real time: only their count is under test.
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, retryDelay: 0 } },
+    });
+    mocks.request.mockImplementation(() =>
+      Promise.reject(
+        new HostTransportFailureError({
+          code: "RPC_ERROR",
+          message: "WebSocket frame timed out after 15000ms",
+          requestId: "req-transient",
+          method: "agent.resolveReference",
+          fatalDetails: null,
+        }),
+      ),
+    );
+
+    mount({
+      focusArtifactId: undefined,
+      focusAgentPublicId: PUBLIC_ID,
+      active: null,
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    expect(mocks.request).toHaveBeenCalledTimes(3);
+    expect(latestRequest().agentTarget).toBeNull();
+    expect(
+      readChatOpenExpectation({
+        epicId: TASK_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      }),
+    ).toBeNull();
   });
 
   it.each([
@@ -955,11 +1013,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
         await gate.promise;
       });
       // The line is on record now, and the kept answer would decide on it.
-      await act(async () => {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 50);
-        });
-      });
+      await quietWindow();
 
       expect(latestRequest()).toMatchObject({
         asking: false,
@@ -1005,11 +1059,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
         gate.resolve();
         await gate.promise;
       });
-      await act(async () => {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 50);
-        });
-      });
+      await quietWindow();
 
       expect(latestRequest()).toMatchObject({
         asking: false,
@@ -1337,6 +1387,83 @@ describe("a route that names an agent whose chat is served by another peer", () 
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(2);
       });
 
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+      await act(async () => {
+        second.resolve();
+        await second.promise;
+      });
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("counts an attempt for its own request only when the route names another agent at the same landing: the second runs its own attempt and decides nothing before it ends", async () => {
+      const SECOND_PUBLIC_ID = "agt-public-2";
+      const second = Promise.withResolvers<void>();
+      let attempts = 0;
+      mocks.settleAttempt.mockImplementation(async () => {
+        attempts += 1;
+        if (attempts === 2) await second.promise;
+        return "settled";
+      });
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      resetNegotiatedStreamVersions();
+      mocks.request.mockImplementation((_method, params) => {
+        const asked = (params as { readonly text: string }).text;
+        return Promise.resolve({
+          result: {
+            match: "agent",
+            agent: {
+              ...agentAnswer({ taskId: TASK_ID }),
+              publicId: asked,
+            },
+          },
+        });
+      });
+      const props: { -readonly [K in keyof RouteProps]: RouteProps[K] } = {
+        ...route,
+      };
+      const view = mountWith(props, () => undefined);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(1);
+      });
+      state(client, "at-rest");
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledTimes(1);
+      });
+
+      // Same landing, another agent named: only the public id moves.
+      act(() => {
+        props.focusAgentPublicId = SECOND_PUBLIC_ID;
+        view.rerender();
+      });
+
+      // The answer of the later request retains the chat's state again.
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(2);
+      });
+      act(() => {
+        client.sessions[1]?.emit(
+          {
+            kind: "serving",
+            hasBinaryPayload: false,
+            serving: {
+              ownerHostId: HOST_ID,
+              state: "at-rest",
+              catchingUp: null,
+            },
+          },
+          null,
+        );
+      });
+      await waitFor(() => {
+        expect(mocks.settleAttempt).toHaveBeenCalledTimes(2);
+      });
+      await quietWindow();
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(latestRequest()).toMatchObject({
         asking: true,

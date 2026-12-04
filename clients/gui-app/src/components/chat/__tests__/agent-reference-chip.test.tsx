@@ -10,6 +10,7 @@ import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import {
   StrictMode,
   startTransition,
+  useEffect,
   useLayoutEffect,
   useState,
   useSyncExternalStore,
@@ -61,6 +62,7 @@ import {
   answerListWith,
   artifactProjection,
   listedRefRow,
+  latestOpenEpicListing,
   openEpicListing,
   referencedAgent,
   resolveCalls,
@@ -80,7 +82,10 @@ import {
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import {
+  ChatServingWitnessContext,
+  useChatServingHostId,
+} from "@/lib/chats/chat-serving-witness";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -171,6 +176,24 @@ function subscribeAgentRoles(listener: () => void): () => void {
     mocks.agentRoles.listeners.delete(listener);
   };
 }
+
+// The directory entry a tile's serving reader sees for the chat's host: the
+// one the click's own directory holds.
+vi.mock("@/hooks/host/use-host-directory-entry", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useHostDirectoryEntry: (hostId: string | null): HostDirectoryEntry | null =>
+      useSyncExternalStore(
+        (listener: () => void) => {
+          serving.directoryListeners.add(listener);
+          return () => {
+            serving.directoryListeners.delete(listener);
+          };
+        },
+        () => (hostId === "host-test" ? serving.entry : null),
+      ),
+  };
+});
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -379,6 +402,37 @@ function onlyChip(container: HTMLElement): HTMLElement {
 
 async function chipOfChatA(): Promise<HTMLElement> {
   return screen.findByRole("button", { name: "Fix the build" });
+}
+
+const SERVED_CHAT = {
+  hostId: HOST_ID,
+  epicId: OPEN_TASK_ID,
+  chatId: CHAT_A_ID,
+} as const;
+
+/**
+ * The first reads a tile of the opened chat makes of its serving state: the
+ * hosts it would dial, in order, through the same hook the tile uses.
+ */
+function mountServingReader(): {
+  readonly hosts: ReadonlyArray<string>;
+  readonly unmount: () => void;
+} {
+  const hosts: string[] = [];
+  function Reader(): ReactNode {
+    const hostId = useChatServingHostId(SERVED_CHAT);
+    useEffect(() => {
+      hosts.push(hostId);
+    });
+    return null;
+  }
+  const view = render(
+    <EpicSessionContext value={latestOpenEpicListing()}>
+      <Reader />
+    </EpicSessionContext>,
+    { wrapper: Providers },
+  );
+  return { hosts, unmount: view.unmount };
 }
 
 beforeEach(() => {
@@ -1839,6 +1893,21 @@ describe("a chat the host is still converting from a terminal agent", () => {
     expect(resolveCalls(mocks.request)).toBe(0);
   });
 
+  it("opens a chip drawn from a row with no owner directly at the click, with the text typed in another letter case than the chat's storage id", async () => {
+    const ownerless = { ...CHAT_A, userId: null };
+    const handle = openEpicListing({ chats: [ownerless] });
+    renderMarkdown(handle, `Ask ${CHAT_A_ID.toUpperCase()} now.`);
+    const chip = await chipOfChatA();
+
+    fireEvent.click(chip);
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(resolveCalls(mocks.request)).toBe(0);
+  });
+
   it("opens nothing, for a chip drawn from a row with no owner, when its chat turns converting before the click", async () => {
     const ownerless = { ...CHAT_A, userId: null };
     const handle = openEpicListing({ chats: [ownerless] });
@@ -2188,7 +2257,83 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(client.sessions[0]?.closed).toBe(true);
+    // The tile this open creates has not read yet: the state is kept for it.
+    expect(client.sessions[0]?.closed).toBe(false);
+    mountServingReader().unmount();
+    await waitFor(() => {
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
+  });
+
+  /** A cross-host chat's chip, decided on the pool below the line, whose open has not been read by its tile yet. */
+  async function openedUnpinnedOnThePool(): Promise<FakeStreamClient> {
+    const client = serveChat(AT_THE_LINE - 1);
+    // The chat lives on another machine than the task's list does: a
+    // cross-host chat, whose serving state the pool witness answers.
+    serving.entry = remoteEntry(HOST_ID, null);
+    const handle = listedReady();
+    handleHostIds.set(handle, "host-list");
+    const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
+    await answered(client, held);
+    state(client, "at-rest");
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    return client;
+  }
+
+  it("keeps the serving state an open was decided on for the tile it opens: the tile's first read names the pool the click decided on, not the owner at the line", async () => {
+    const client = await openedUnpinnedOnThePool();
+    // The tile has not read yet: the state is still kept for it.
+    expect(client.sessions[0]?.closed).toBe(false);
+
+    const tile = mountServingReader();
+
+    expect(tile.hosts[0]).toBe(POOL_HOST_ID);
+    tile.unmount();
+    await waitFor(() => {
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
+  });
+
+  it("lets the chat's state go when the tile the click opened closes before it reads", async () => {
+    const client = await openedUnpinnedOnThePool();
+    expect(client.sessions[0]?.closed).toBe(false);
+
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+      useEpicCanvasStore.getState().openTileInTab(
+        "tab-open",
+        makeOpenableNodeRef({
+          id: CHAT_A_ID,
+          instanceId: "inst-opened",
+          type: "chat",
+          name: "Fix the build",
+          hostId: HOST_ID,
+        }),
+      );
+    });
+    expect(client.sessions[0]?.closed).toBe(false);
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+
+    await waitFor(() => {
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
+  });
+
+  it("lets the chat's state go when the chip is unmounted after the click opened a tile that has not read yet", async () => {
+    const client = await openedUnpinnedOnThePool();
+    expect(client.sessions[0]?.closed).toBe(false);
+
+    cleanup();
+
+    await waitFor(() => {
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
   });
 
   it("opens nothing, says nothing, and lets the chat's state go when the chip is unmounted while the click waits for the peer", async () => {
@@ -2479,42 +2624,46 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         epicId: OPEN_TASK_ID,
         chatId: CHAT_A_ID,
       });
-      const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
-      resetNegotiatedStreamVersions();
-      const gate = Promise.withResolvers<void>();
-      mocks.settleAttempt.mockImplementation(async (hostId) => {
-        await gate.promise;
-        servingChatSubscribe(AT_THE_LINE, hostId);
-        return "settled";
-      });
-      await answered(client, held);
-      await waitFor(() => {
+      try {
+        const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
+        resetNegotiatedStreamVersions();
+        const gate = Promise.withResolvers<void>();
+        mocks.settleAttempt.mockImplementation(async (hostId) => {
+          await gate.promise;
+          servingChatSubscribe(AT_THE_LINE, hostId);
+          return "settled";
+        });
+        await answered(client, held);
+        await waitFor(() => {
+          expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+        });
+        expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
+
+        // The pool ends the chat's stream before any state, and the tile
+        // stops continuing the chat on its own host: nothing serves it now.
+        act(() => {
+          client.sessions[0]?.emitFatalWithCode(
+            "CHAT_NOT_VISIBLE",
+            "chat is not published yet",
+          );
+        });
+        act(() => {
+          releaseHold();
+        });
+        await act(async () => {
+          gate.resolve();
+          await gate.promise;
+        });
+
+        await waitFor(() => {
+          expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+        });
+        expect(mocks.openTile).not.toHaveBeenCalled();
+        expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
         expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
-      });
-      expect(mocks.settleAttempt.mock.calls[0]?.[0]).toBe(HOST_ID);
-
-      // The pool ends the chat's stream before any state, and the tile
-      // stops continuing the chat on its own host: nothing serves it now.
-      act(() => {
-        client.sessions[0]?.emitFatalWithCode(
-          "CHAT_NOT_VISIBLE",
-          "chat is not published yet",
-        );
-      });
-      act(() => {
+      } finally {
         releaseHold();
-      });
-      await act(async () => {
-        gate.resolve();
-        await gate.promise;
-      });
-
-      await waitFor(() => {
-        expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
-      });
-      expect(mocks.openTile).not.toHaveBeenCalled();
-      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
-      expect(mocks.settleAttempt).toHaveBeenCalledTimes(1);
+      }
     });
 
     it("says it could not check, and opens nothing, when the chat goes live on its owner at the line as the attempt settles, before the click carries on", async () => {
@@ -2565,7 +2714,12 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       await waitFor(() => {
         expect(mocks.openTile).toHaveBeenCalledTimes(1);
       });
-      expect(client.sessions[0]?.closed).toBe(true);
+      // The tile this open creates has not read yet: the state is kept for it.
+      expect(client.sessions[0]?.closed).toBe(false);
+      mountServingReader().unmount();
+      await waitFor(() => {
+        expect(client.sessions[0]?.closed).toBe(true);
+      });
     });
 
     it("lets the chat's state go when the chip is unmounted while the attempt runs", async () => {
@@ -2827,7 +2981,12 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).not.toBeNull();
-    expect(client.sessions[0]?.closed).toBe(true);
+    // The tile this open creates has not read yet: the state is kept for it.
+    expect(client.sessions[0]?.closed).toBe(false);
+    mountServingReader().unmount();
+    await waitFor(() => {
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
   });
 
   it("reads the task's host when it decides, not before the wait: a chat the list holds with no host of its own collides once the session moved to another host", async () => {
@@ -2861,7 +3020,12 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    expect(client.sessions[0]?.closed).toBe(true);
+    // The tile this open creates has not read yet: the state is kept for it.
+    expect(client.sessions[0]?.closed).toBe(false);
+    mountServingReader().unmount();
+    await waitFor(() => {
+      expect(client.sessions[0]?.closed).toBe(true);
+    });
   });
 });
 

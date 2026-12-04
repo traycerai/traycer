@@ -1,6 +1,10 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -215,6 +219,26 @@ function openTiles(): ReadonlyArray<EpicCanvasTileRef> {
       return tile === undefined ? [] : [tile];
     }),
   );
+}
+
+/**
+ * Waits until the host's answer is in the query cache, then flushes the
+ * notification TanStack schedules to the observers, so the route has handled
+ * the answer before a test asserts that it opened nothing.
+ */
+async function answerHandled(): Promise<void> {
+  await waitFor(() => {
+    const queries = queryClient.getQueryCache().getAll();
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.every((query) => query.state.status === "success")).toBe(
+      true,
+    );
+  });
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      notifyManager.schedule(resolve);
+    });
+  });
 }
 
 function activeArtifactId(): string | null {
@@ -442,9 +466,7 @@ describe("a route that names an agent by its public id", () => {
     await waitFor(() => {
       expect(hostMocks.request).toHaveBeenCalledTimes(1);
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await answerHandled();
 
     expect(openTiles().map((tile) => tile.instanceId)).toEqual(["inst-same"]);
     // The landing would replace the route's entry to name a tile that is

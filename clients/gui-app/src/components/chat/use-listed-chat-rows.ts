@@ -156,7 +156,7 @@ export function listedChatAtClick(input: {
   }
   if (owned.length > 1 || owners.length === 0) return { kind: "gone" };
   if (owners[0].pendingMove) return { kind: "gone" };
-  return chatId.startsWith(askedText)
+  return chatId.toLowerCase().startsWith(askedText.toLowerCase())
     ? { kind: "ownerless" }
     : { kind: "gone" };
 }

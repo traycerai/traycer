@@ -996,7 +996,13 @@ describe("the peer a click's open decision reads", () => {
       await Promise.resolve();
 
       facts.change(team());
+      // A macrotask turn drains every promise callback the change could have
+      // queued, so `answered` is read after they ran, not before.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
 
+      expect(facts.listening()).toBeGreaterThan(0);
       expect(outcome.answered).toBe(false);
       expect(client.drivable[0]?.closed).toBe(false);
       frame(client, AT_REST);

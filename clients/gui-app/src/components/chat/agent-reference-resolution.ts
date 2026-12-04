@@ -254,7 +254,7 @@ function wholeChatMatch(
   );
   if (byPublicId.kind !== "none") return byPublicId;
   return single(
-    chats.filter((row) => row.record.id === text),
+    chats.filter((row) => row.record.id.toLowerCase() === folded),
     chatIdentity,
   );
 }
@@ -268,7 +268,7 @@ function prefixChatMatch(
     chats.filter(
       (row) =>
         (matchablePublicId(row)?.startsWith(folded) ?? false) ||
-        row.record.id.startsWith(text),
+        row.record.id.toLowerCase().startsWith(folded),
     ),
     chatIdentity,
   );

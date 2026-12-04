@@ -282,6 +282,13 @@ export function disposeOpenEpicListings(): void {
   for (const handle of openedListings.splice(0)) handle.dispose();
 }
 
+/** The epic `openEpicListing` opened last, for a test that reads it after the click. */
+export function latestOpenEpicListing(): OpenEpicStoreHandle {
+  const handle = openedListings.at(-1);
+  if (handle === undefined) throw new Error("no epic listing was opened");
+  return handle;
+}
+
 /** An open epic on the agent's task, listing `chats` as given. */
 export function openEpicListing(listing: {
   readonly chats: ReadonlyArray<ChatProjection>;

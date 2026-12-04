@@ -23,11 +23,13 @@ import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import {
   hasOpenChatTileAt,
   setChatOpenExpectation,
+  type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
   readChatServingForOpen,
   readChatServingNow,
+  handServingRetainToReader,
   type ChatServingFacts,
   type ChatServingForOpen,
 } from "@/lib/chats/chat-serving-witness";
@@ -54,6 +56,42 @@ import {
 } from "./located-agent-open";
 
 const METHOD = "agent.resolveReference";
+
+/**
+ * Releases the serving state a click decided on. When the click opened a
+ * tile, the state is kept until that tile takes its own retain, so the tile's
+ * first read is that state and not a fresh "unknown" that would route it
+ * elsewhere; released earlier when the tile closes before reading, or when
+ * the click aborts (its chip unmounted). Returns whether the state is kept,
+ * in which case `onReleased` runs once it goes.
+ */
+function releaseServingAfterDecision(
+  tile: ChatOpenAddress | null,
+  decided: AbortController,
+  click: AbortSignal,
+  onReleased: () => void,
+): boolean {
+  if (tile === null) {
+    decided.abort();
+    return false;
+  }
+  let offCanvas: () => void = () => undefined;
+  const release = (): void => {
+    offCanvas();
+    click.removeEventListener("abort", cancel);
+    decided.abort();
+    onReleased();
+  };
+  const cancel = handServingRetainToReader(tile, release);
+  let wasOpen = hasOpenChatTileAt(useEpicCanvasStore.getState(), tile);
+  offCanvas = useEpicCanvasStore.subscribe((state) => {
+    if (hasOpenChatTileAt(state, tile)) wasOpen = true;
+    else if (wasOpen) cancel();
+  });
+  if (click.aborted) cancel();
+  else click.addEventListener("abort", cancel, { once: true });
+  return true;
+}
 
 /**
  * The click of a chip that opens a chat by its address: the chip a chat of the
@@ -151,6 +189,12 @@ export function useAgentAddressOpen(args: {
       if (asking.current) return;
       const modifiers = modifiersFromMouseEvent(event);
       const click = new AbortController();
+      // The tile this click opened, when it was not open before: the serving
+      // state the open was decided on is kept until that tile reads it.
+      const opened: { tile: ChatOpenAddress | null; kept: boolean } = {
+        tile: null,
+        kept: false,
+      };
       const act = (verdict: AgentOpenVerdict): void => {
         if (click.signal.aborted) return;
         switch (verdict.kind) {
@@ -162,6 +206,14 @@ export function useAgentAddressOpen(args: {
             return;
           case "open-here": {
             const { identity, ownerHostId } = verdict.agent;
+            const tile = {
+              epicId: identity.taskId,
+              chatId: identity.chatId,
+              hostId: ownerHostId,
+            };
+            if (!hasOpenChatTileAt(useEpicCanvasStore.getState(), tile)) {
+              opened.tile = tile;
+            }
             if (verdict.expected !== null) {
               setChatOpenExpectation(
                 {
@@ -383,11 +435,18 @@ export function useAgentAddressOpen(args: {
                 : (decide(line) ?? { kind: "not-checked" }),
             );
           } finally {
-            decided.abort();
+            // A kept state keeps its click pending, so the chip unmounting
+            // still aborts it and releases the state.
+            opened.kept = releaseServingAfterDecision(
+              opened.tile,
+              decided,
+              click.signal,
+              () => pendingClicks.current.delete(click),
+            );
           }
         })
         .finally(() => {
-          pendingClicks.current.delete(click);
+          if (!opened.kept) pendingClicks.current.delete(click);
           asking.current = false;
         });
     },

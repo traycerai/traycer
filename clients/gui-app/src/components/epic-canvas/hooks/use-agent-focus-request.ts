@@ -379,7 +379,8 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       enabled: askable,
       staleTime: Number.POSITIVE_INFINITY,
       refetchOnWindowFocus: false,
-      retry: (_failureCount, error) => isTransientHostRpcFailure(error),
+      retry: (failureCount, error) =>
+        failureCount < 2 && isTransientHostRpcFailure(error),
     },
   });
   const result = answer.data?.result;
@@ -464,7 +465,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const lineAttemptSettled = useServingLineAttemptSettled({
     awaiting: decided === AWAITING_LINE,
     servingHostId,
-    requestKey: String(focusedAt),
+    requestKey: `${String(focusedAt)}\u0000${publicId}`,
   });
   const verdict =
     decided === AWAITING_LINE && lineAttemptSettled ? LINE_NOT_STATED : decided;

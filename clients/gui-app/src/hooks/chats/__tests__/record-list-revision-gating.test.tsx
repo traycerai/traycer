@@ -498,6 +498,32 @@ async function askedInTheWindowAfter(
   return caused();
 }
 
+/**
+ * Runs `step` under a fake clock started before it, awaits `settled` (the
+ * observable effect the step causes), then advances the clock through the quiet
+ * window so work the step scheduled has run before the caller asserts nothing
+ * further happened.
+ */
+async function quietWindowAfter(
+  step: () => void,
+  settled: () => void,
+): Promise<void> {
+  vi.useFakeTimers();
+  try {
+    act(() => {
+      step();
+    });
+    await act(async () => {
+      await vi.waitFor(settled);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(QUIET_WINDOW_MS);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 function useFixturePublicationTargets() {
   const handle = useOpenEpicHandle();
   const chatIds = useEpicChatIds();
@@ -2176,20 +2202,15 @@ describe("publication targets follow the real chat-record revision", () => {
       await waitFor(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(2);
       });
-      act(() => {
-        viewChangesTo(VIEWER_ID);
-      });
-      await waitFor(() => {
-        expect(chatCalls(fixture.messenger)).toHaveLength(3);
-      });
-      await waitFor(() => {
-        expect(store.getState().chatRecordListAuthoritative).toBe(true);
-      });
-      await act(async () => {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 100);
-        });
-      });
+      await quietWindowAfter(
+        () => {
+          viewChangesTo(VIEWER_ID);
+        },
+        () => {
+          expect(chatCalls(fixture.messenger)).toHaveLength(3);
+          expect(store.getState().chatRecordListAuthoritative).toBe(true);
+        },
+      );
 
       expect(heldRefChatIds()).toEqual([]);
       // Nothing was asked again because of the kept data.
@@ -2255,16 +2276,15 @@ describe("publication targets follow the real chat-record revision", () => {
       await waitFor(() => {
         expect(heldRefChatIds()).toEqual(["chat-a"]);
       });
-      repollChatRecords(fixture.queryClient);
-      await waitFor(() => {
-        expect(fired.done).toBe(true);
-        expect(chatCalls(fixture.messenger)).toHaveLength(3);
-      });
-      await act(async () => {
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 100);
-        });
-      });
+      await quietWindowAfter(
+        () => {
+          repollChatRecords(fixture.queryClient);
+        },
+        () => {
+          expect(fired.done).toBe(true);
+          expect(chatCalls(fixture.messenger)).toHaveLength(3);
+        },
+      );
 
       // The second viewer's request is held: nothing about its list is
       // settled, and the first viewer's verdict is not on its store.

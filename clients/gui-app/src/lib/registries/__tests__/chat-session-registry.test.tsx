@@ -36,7 +36,12 @@ import {
   prepareStreamSubscribeRequest,
   selectStreamSubscribeVersion,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
-import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import { toast } from "sonner";
+import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
 import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
@@ -217,6 +222,7 @@ import {
   disposeAllChatSessions,
   getChatSessionRegistry,
   useChatSessionHandle,
+  useExistingChatSessionFatalClose,
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -1482,10 +1488,21 @@ class NegotiatingChatClient extends FakeStreamClient {
     const peer: SchemaVersion = { major: 1, minor: this.peerMinor() };
     if (pinnedTo !== null && peer.minor < pinnedTo.minor) {
       const refused = this.subscribe(method, null);
-      refused.emitFatalWithCode("INCOMPATIBLE", "the peer is below the pin");
+      // The session does not replay a close it emitted before a handler was
+      // attached, so the refusal is delivered the moment the registry attaches
+      // its own.
+      const attachStatusHandler = refused.onStatusChange.bind(refused);
+      let delivered = false;
+      refused.onStatusChange = (handler) => {
+        attachStatusHandler(handler);
+        if (delivered) return;
+        delivered = true;
+        refused.emitFatalWithCode("INCOMPATIBLE", "the peer is below the pin");
+      };
       this.opened.push({
         hostId: this.hostId,
         pinned: true,
+        requested: pinnedTo,
         refused: true,
         version: null,
         params: null,
@@ -1508,6 +1525,7 @@ class NegotiatingChatClient extends FakeStreamClient {
     this.opened.push({
       hostId: this.hostId,
       pinned: pinnedTo !== null,
+      requested: pinnedTo,
       refused: false,
       version: prepared.onWireVersion,
       params: prepared.onWirePayload,
@@ -1521,6 +1539,8 @@ interface WireOpen {
   readonly hostId: string;
   /** Whether the open was pinned to the expectation's minor. */
   readonly pinned: boolean;
+  /** The `SchemaVersion` the open asked for; `null` for an unpinned open. */
+  readonly requested: SchemaVersion | null;
   /** Whether the peer's line was below the pin, which closes the session. */
   readonly refused: boolean;
   readonly version: SchemaVersion | null;
@@ -1627,6 +1647,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
       pinned: true,
       refused: false,
     });
+    expect(opened[0]?.requested).toEqual({ major: 1, minor: 49 });
     expect(opened[0]?.version?.minor).toBe(AT_THE_LINE);
     expect(states(opened[0])).toBe("expected");
     expect(checked()).toBe(false);
@@ -1669,10 +1690,16 @@ describe("a tile holding an open expectation follows the line of the peer servin
   });
 
   it("pins the first open when the chat is at rest too, so a pool below the line refuses it, and never checks the expectation", async () => {
-    const { opened, serve } = await openExpectingTile();
+    const { result, opened, serve } = await openExpectingTile();
 
     serve("at-rest");
     await waitFor(() => expect(opened).toHaveLength(1));
+    // The registry saw the refusal: its session closed fatally INCOMPATIBLE.
+    await waitFor(() =>
+      expect(result.current?.store.getState().fatalClose?.code).toBe(
+        "INCOMPATIBLE",
+      ),
+    );
 
     expect(opened[0]).toMatchObject({
       hostId: POOL_HOST_ID,
@@ -1764,6 +1791,61 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
       expect(opened).toHaveLength(1);
       expect(opened[0]?.session.closed).toBe(false);
+    });
+  });
+
+  describe("a chat whose open the host refused, opened again by address", () => {
+    /** What a tab of the chat wires: the peeked close, read against the expectation held. */
+    function tab(close: () => void): { readonly rerender: () => void } {
+      const view = renderHook(
+        () => {
+          const fatalClose = useExistingChatSessionFatalClose(
+            ADDRESS.epicId,
+            CHAT_ID,
+            OWNER_HOST_ID,
+          );
+          useCloseRefusedAddressOpen({
+            address: ADDRESS,
+            expectation: readChatOpenExpectation(ADDRESS),
+            fatalClose,
+            close,
+          });
+        },
+        { wrapper },
+      );
+      return { rerender: () => view.rerender() };
+    }
+
+    it("does not close the new open, say anything or forget its expectation on the previous open's refusal", async () => {
+      const toastError = vi.spyOn(toast, "error");
+      const { opened, serve } = await openExpectingTile();
+      serve("live");
+      await waitFor(() => expect(opened).toHaveLength(1));
+      act(() => {
+        opened[0]?.session.emitFatalWithCode(
+          CHAT_EXPECTATION_MISMATCH_CODE,
+          "the host refused the open",
+        );
+      });
+      const close = vi.fn();
+      const view = tab(close);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+
+      // A new click on the same chat files a new expectation, the tab of the
+      // refused open still being there.
+      act(() => {
+        setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+      });
+      const second = readChatOpenExpectation(ADDRESS)?.token;
+      view.rerender();
+
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(second).toBeDefined();
+      expect(readChatOpenExpectation(ADDRESS)?.token).toBe(second);
+      toastError.mockRestore();
     });
   });
 });
