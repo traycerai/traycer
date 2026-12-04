@@ -257,6 +257,50 @@ describe("profile usage retirement", () => {
     expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
   });
 
+  it("keeps identity evidence when a list temporarily omits a row", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    client.setQueryData(key, list(profile("unknown", identity, null)));
+    client.setQueryData(usage("remote", "work"), "old");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    act(() => {
+      client.setQueryData(key, {
+        providers: [{ providerId: "codex", profiles: [] }],
+      });
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBe("old");
+    const changed = {
+      ...identity,
+      spendScopeKey: { providerId: "codex", email: "other@example.test" },
+    };
+    act(() => {
+      client.setQueryData(key, list(profile("unknown", changed, null)));
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
+  });
+
+  it("applies a tombstone after a temporary row omission", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    client.setQueryData(key, list(profile("unknown", identity, null)));
+    client.setQueryData(usage("remote", "work"), "old");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    act(() => {
+      client.setQueryData(key, {
+        providers: [{ providerId: "codex", profiles: [] }],
+      });
+    });
+    act(() => {
+      client.setQueryData(key, {
+        providers: [{ providerId: "codex", profiles: [] }],
+        removedProfiles: [
+          { providerId: "codex", profileId: "work", aliases: [] },
+        ],
+      });
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
+  });
+
   it("clears only the signed-out profile after the host confirms sign-out", async () => {
     const queryClient = new QueryClient();
     const host = { ...mockLocalHostEntry, hostId: "host-a" };

@@ -4,8 +4,11 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { spendScopeKeysEqual } from "@traycer/protocol/host/provider-profile-inheritance";
-import { providersListQueryKey } from "@/lib/query-keys";
-import { profileObservations } from "@/lib/rate-limits/profile-observation-store";
+import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
+import {
+  profileComparisonObservations,
+  profileObservations,
+} from "@/lib/rate-limits/profile-observation-store";
 import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 
 function revisionChanged(
@@ -95,42 +98,40 @@ function listHostId(queryKey: readonly unknown[]): string | null {
 export function observeProfileUsageRetirements(
   queryClient: QueryClient,
 ): () => void {
-  const previous = profileObservations(queryClient);
+  const latest = profileObservations(queryClient);
+  const previous = profileComparisonObservations(queryClient);
+  function observe(hostId: string, next: ProvidersListResponse): void {
+    const old = previous.get(hostId);
+    if (old === undefined) {
+      previous.set(hostId, next);
+    } else {
+      retireChangedProfiles(queryClient, hostId, old, next);
+      const current = retainKnownObservations(old, next);
+      previous.set(
+        hostId,
+        retainOmittedRows(queryClient, hostId, old, current),
+      );
+    }
+    latest.set(hostId, next);
+  }
   for (const query of queryClient.getQueryCache().getAll()) {
     const hostId = listHostId(query.queryKey);
     if (hostId === null) continue;
     const list = queryClient.getQueryData<ProvidersListResponse>(
       providersListQueryKey(hostId),
     );
-    if (list !== undefined) {
-      const old = previous.get(hostId);
-      if (old !== undefined)
-        retireChangedProfiles(queryClient, hostId, old, list);
-      previous.set(
-        hostId,
-        old === undefined ? list : retainKnownObservations(old, list),
-      );
-    }
+    if (list !== undefined) observe(hostId, list);
   }
   return queryClient.getQueryCache().subscribe((event) => {
-    if (event.type !== "updated" && event.type !== "removed") return;
+    if (event.type !== "updated" || event.action.type !== "success") return;
     const queryKey: unknown = event.query.queryKey;
     if (!Array.isArray(queryKey)) return;
     const hostId = listHostId(queryKey);
     if (hostId === null) return;
-    if (event.type === "removed") return;
-    if (event.action.type !== "success") return;
     const next = queryClient.getQueryData<ProvidersListResponse>(
       providersListQueryKey(hostId),
     );
-    const old = previous.get(hostId);
-    if (next === undefined) return;
-    if (old !== undefined)
-      retireChangedProfiles(queryClient, hostId, old, next);
-    previous.set(
-      hostId,
-      old === undefined ? next : retainKnownObservations(old, next),
-    );
+    if (next !== undefined) observe(hostId, next);
   });
 }
 
@@ -239,4 +240,62 @@ function retainKnownIdentity(
   )
     return before;
   return current;
+}
+
+/** Missing rows can reappear; a tombstone is the only removal evidence. */
+function retainOmittedRows(
+  queryClient: QueryClient,
+  hostId: string,
+  old: ProvidersListResponse,
+  current: ProvidersListResponse,
+): ProvidersListResponse {
+  const tombstones = new Set<string>();
+  for (const removed of current.removedProfiles ?? []) {
+    for (const id of [removed.profileId, ...removed.aliases])
+      tombstones.add(JSON.stringify([removed.providerId, id]));
+  }
+  const providers = new Map(
+    current.providers.map((provider) => [provider.providerId, provider]),
+  );
+  for (const oldProvider of old.providers) {
+    const currentProvider = providers.get(oldProvider.providerId);
+    const profiles = currentProvider?.profiles ?? [];
+    const seen = new Set(profiles.map((profile) => profile.profileId));
+    const missing = oldProvider.profiles.filter(
+      (profile) =>
+        !seen.has(profile.profileId) &&
+        !tombstones.has(
+          JSON.stringify([oldProvider.providerId, profile.profileId]),
+        ) &&
+        hasUsage(queryClient, hostId, oldProvider.providerId, profile),
+    );
+    if (missing.length === 0) continue;
+    providers.set(oldProvider.providerId, {
+      ...(currentProvider ?? oldProvider),
+      profiles: [...profiles, ...missing],
+    });
+  }
+  return { ...current, providers: [...providers.values()] };
+}
+
+function hasUsage(
+  queryClient: QueryClient,
+  hostId: string,
+  providerId: string,
+  profile: ProviderProfile,
+): boolean {
+  const key = [
+    ...hostQueryKeys.methodScope(hostId, "host.getRateLimitUsage"),
+    {
+      providerId,
+      profileId: profile.kind === "ambient" ? null : profile.profileId,
+    },
+  ];
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: key })
+    .some(
+      (query) =>
+        query.state.data !== undefined || query.state.fetchStatus !== "idle",
+    );
 }

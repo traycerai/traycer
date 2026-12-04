@@ -16,3 +16,19 @@ export function profileObservations(
   }
   return entries;
 }
+
+const comparisons = new WeakMap<
+  QueryClient,
+  Map<string, ProvidersListResponse>
+>();
+
+export function profileComparisonObservations(
+  queryClient: QueryClient,
+): Map<string, ProvidersListResponse> {
+  let entries = comparisons.get(queryClient);
+  if (entries === undefined) {
+    entries = new Map();
+    comparisons.set(queryClient, entries);
+  }
+  return entries;
+}
