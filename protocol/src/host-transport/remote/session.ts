@@ -2,6 +2,7 @@ import { HOST_RESTARTING_FATAL_CODE } from "../../framework/ws-protocol";
 import {
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1,
+  CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   checkCompatibility,
   isRpcErrorCode,
   schemaVersionSchema,
@@ -12,6 +13,10 @@ import {
   type SchemaVersion,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
+import {
+  CLIENT_CAPABILITY_FINAL_STOP,
+  isFinalStopForHostInstance,
+} from "@traycer/protocol/framework/ws-protocol";
 import {
   mergeConnectionManifests,
   selectConnectionManifestForPeer,
@@ -64,7 +69,7 @@ import {
   HostRpcError,
   HostTransportFailureError,
   markMayHaveReachedHost,
-  markNeverSent,
+  markRequestNotSent,
   markUpdateRestartRefusedBeforeEntry,
   markTargetAnswer,
   negotiatedVersionMeetsRequirement,
@@ -396,12 +401,14 @@ export interface RemoteSessionEvidence<
     hostId: string,
     sessionId: string,
     transportKind: Kind,
+    hostInstanceId: string | null | undefined,
   ): void;
   sessionLost(hostId: string, sessionId: string, transportKind: Kind): void;
   reportDialSuccess(
     hostId: string,
     attemptId: string,
     transportKind: Kind,
+    hostInstanceId: string | undefined,
   ): void;
   reportDialRefusal(
     hostId: string,
@@ -438,6 +445,7 @@ export interface RemoteSessionEvidence<
     tombstoneId: string,
     expiresAt: number | null,
   ): void;
+  reportFinalStop(hostId: string, hostInstanceId: string): void;
 }
 
 /**
@@ -494,6 +502,14 @@ interface SessionCommonOptions<
    * of its own.
    */
   readonly showsNobodySignedIn: boolean;
+  /**
+   * Whether every OPEN lists {@link CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1}:
+   * `true` only for a client that closes a task it deletes from the delete's
+   * answer and ignores a deleted verdict while that delete is pending. Absent
+   * is not listed, which a host serves as it serves a client that never heard
+   * of the name.
+   */
+  readonly takesOwnDeleteVerdict?: boolean;
   /**
    * Verdict on whether this machine's WALL CLOCK is trustworthy, from the
    * shared server-time offset tracker. The twin of
@@ -561,6 +577,8 @@ interface SessionCommonOptions<
    * cache on it.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** The window lineage to send, read once for every OPEN this session sends. */
+  readonly windowLineageId?: () => string;
   /**
    * The probe behind the session-silence verdict, or `null` to make no
    * silence claims at all.
@@ -630,6 +648,8 @@ export interface PoolSessionOptions<
   /** The pool's `wss:` URL, from trusted client configuration only. */
   readonly poolUrl: string;
   readonly auth: PoolSessionAuth;
+  /** Stream versions required by the client when reading from this pool. */
+  readonly minimumStreamVersions?: ReadonlyMap<string, SchemaVersion>;
   /**
    * Where this session's open, loss and restart intent go. Never the
    * selection authority's sink: the pool is not a host it may choose.
@@ -639,9 +659,17 @@ export interface PoolSessionOptions<
 
 /** A session's evidence sink with its transport kind already applied. */
 interface BoundSessionEvidence {
-  established(hostId: string, sessionId: string): void;
+  established(
+    hostId: string,
+    sessionId: string,
+    hostInstanceId: string | null | undefined,
+  ): void;
   lost(hostId: string, sessionId: string): void;
-  dialSuccess(hostId: string, attemptId: string): void;
+  dialSuccess(
+    hostId: string,
+    attemptId: string,
+    hostInstanceId: string | undefined,
+  ): void;
   dialRefusal(hostId: string, attemptId: string): void;
   dialHostAbsent(hostId: string, attemptId: string, parkId: string): void;
   hostAbsenceEnded(hostId: string, parkId: string): void;
@@ -651,6 +679,7 @@ interface BoundSessionEvidence {
     tombstoneId: string,
     expiresAt: number | null,
   ): void;
+  finalStop(hostId: string, hostInstanceId: string): void;
 }
 
 function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
@@ -661,11 +690,11 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
     return null;
   }
   return {
-    established: (hostId, sessionId) =>
-      evidence.sessionEstablished(hostId, sessionId, kind),
+    established: (hostId, sessionId, hostInstanceId) =>
+      evidence.sessionEstablished(hostId, sessionId, kind, hostInstanceId),
     lost: (hostId, sessionId) => evidence.sessionLost(hostId, sessionId, kind),
-    dialSuccess: (hostId, attemptId) =>
-      evidence.reportDialSuccess(hostId, attemptId, kind),
+    dialSuccess: (hostId, attemptId, hostInstanceId) =>
+      evidence.reportDialSuccess(hostId, attemptId, kind, hostInstanceId),
     dialRefusal: (hostId, attemptId) =>
       evidence.reportDialRefusal(hostId, attemptId, kind),
     dialHostAbsent: (hostId, attemptId, parkId) =>
@@ -676,6 +705,8 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
       evidence.reportDialIndeterminate(hostId, attemptId, kind),
     restartIntent: (hostId, tombstoneId, expiresAt) =>
       evidence.reportRestartIntent(hostId, tombstoneId, expiresAt),
+    finalStop: (hostId, hostInstanceId) =>
+      evidence.reportFinalStop(hostId, hostInstanceId),
   };
 }
 
@@ -709,6 +740,8 @@ export interface IRemoteSession<
   start(): void;
   isClosed(): boolean;
   isReady(): boolean;
+  /** Identity and capabilities of this pool's current ready handshake. */
+  getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
   /**
    * Whether this session is READY and has received no in-channel frame for at
    * least `ms` - the session's own answer to "is the host still talking to
@@ -1032,6 +1065,8 @@ interface ActiveConnection {
   readonly reassembler: ChunkReassembler;
   readonly inboundCredits: InboundCreditTracker;
   hostManifest: SessionManifests | null;
+  hostInstanceId: string | undefined;
+  poolStreamHandshake: ReadonlyMap<string, SchemaVersion> | null;
   /**
    * `hostManifest.rpc` + `hostManifest.optionalRpc`, merged once at ack.
    * Version selection and dispatch read THIS (an optional method must
@@ -1708,6 +1743,12 @@ export class RemoteSession<
     );
   }
 
+  getReadyPoolStreamHandshake(): ReadonlyMap<string, SchemaVersion> | null {
+    return this.isReady()
+      ? (this.connection?.poolStreamHandshake ?? null)
+      : null;
+  }
+
   /** See {@link IRemoteSession.isSilentFor}. */
   isSilentFor(ms: number): boolean {
     const connection = this.connection;
@@ -1932,15 +1973,17 @@ export class RemoteSession<
     const hostManifest = connection.hostManifest;
     if (hostManifest === null) {
       return Promise.reject(
-        new RetryableTransportError({
-          code: "RPC_ERROR",
-          message: "Remote session manifest is not negotiated",
-          requestId,
-          method,
-          fatalDetails: null,
-          // Pre-send, same as the detached case above.
-          replaySafetyFromKey: false,
-        }),
+        markRequestNotSent(
+          new RetryableTransportError({
+            code: "RPC_ERROR",
+            message: "Remote session manifest is not negotiated",
+            requestId,
+            method,
+            fatalDetails: null,
+            // Pre-send, same as the detached case above.
+            replaySafetyFromKey: false,
+          }),
+        ),
       );
     }
 
@@ -2147,16 +2190,11 @@ export class RemoteSession<
     requestId: string,
     method: string,
   ): RetryableTransportError {
-    return new RetryableTransportError({
-      code: "RPC_ERROR",
-      message: "Remote host is detached from the relay",
+    return unsentUnaryFailure(
       requestId,
       method,
-      fatalDetails: null,
-      // Pre-send: the frame was never enqueued, so the next attempt is a
-      // first send however it is keyed.
-      replaySafetyFromKey: false,
-    });
+      "Remote host is detached from the relay",
+    );
   }
 
   /**
@@ -2179,19 +2217,16 @@ export class RemoteSession<
       method,
       fatalDetails,
     };
-    if (!this.isClosed()) {
-      return new RetryableTransportError({
-        ...notReady,
-        // "Not ready" is decided before anything is enqueued, so this
-        // retryability is the no-dispatch guarantee, not a key.
-        replaySafetyFromKey: false,
-      });
-    }
-    const closed = new HostTransportFailureError(notReady);
-    // Closed by its caller it carries no verdict, so only the mark tells it
-    // from a post-send drop.
-    markNeverSent(closed);
-    return closed;
+    return markRequestNotSent(
+      this.isClosed()
+        ? new HostTransportFailureError(notReady)
+        : new RetryableTransportError({
+            ...notReady,
+            // "Not ready" is decided before anything is enqueued, so this
+            // retryability is the no-dispatch guarantee, not a key.
+            replaySafetyFromKey: false,
+          }),
+    );
   }
 
   /**
@@ -2219,10 +2254,12 @@ export class RemoteSession<
     const refusal = connection.refusedMethods.get(method);
     if (refusal !== undefined) {
       return Promise.reject(
-        HostRpcError.fromWireEnvelope(
-          { code: "E_HOST_UNSUPPORTED", message: refusal },
-          requestId,
-          method,
+        markRequestNotSent(
+          HostRpcError.fromWireEnvelope(
+            { code: "E_HOST_UNSUPPORTED", message: refusal },
+            requestId,
+            method,
+          ),
         ),
       );
     }
@@ -2237,7 +2274,9 @@ export class RemoteSession<
         method,
       );
     } catch (cause) {
-      return Promise.reject(asHostRpcError(cause, requestId, method));
+      return Promise.reject(
+        markRequestNotSent(asHostRpcError(cause, requestId, method)),
+      );
     }
 
     const wireIdempotencyKey = connection.idempotencyKeySupported
@@ -2334,7 +2373,7 @@ export class RemoteSession<
           this.traffic?.end(streamId, true);
           // Nothing was enqueued, so nothing follows on this stream.
           this.retireOutboundSeq(streamId);
-          reject(asHostRpcError(cause, requestId, method));
+          reject(markRequestNotSent(asHostRpcError(cause, requestId, method)));
         }
       }
     });
@@ -3131,6 +3170,8 @@ export class RemoteSession<
       reassembler: new ChunkReassembler(undefined),
       inboundCredits: new InboundCreditTracker(),
       hostManifest: null,
+      hostInstanceId: undefined,
+      poolStreamHandshake: null,
       hostRpcMerged: null,
       hostUpdateIdleActivationSupported: false,
       credentialUpdateSupported: false,
@@ -3618,11 +3659,18 @@ export class RemoteSession<
         SESSION_CAPABILITY_FINE_CREDITS,
         SESSION_CAPABILITY_RESUME,
         CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
+        ...(this.dial.kind === "relay" && this.evidence !== null
+          ? [CLIENT_CAPABILITY_FINAL_STOP]
+          : []),
         ...(this.options.showsNobodySignedIn
           ? [CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1]
           : []),
+        ...(this.options.takesOwnDeleteVerdict === true
+          ? [CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1]
+          : []),
       ],
       clientIdentity: this.clientIdentity,
+      windowLineageId: this.options.windowLineageId?.(),
       // Read HERE, per handshake, not captured at construction: this session
       // re-opens across relay drops and wake redials, and each of those must
       // assert the verdict it holds now. A capture would let a session that
@@ -3677,7 +3725,7 @@ export class RemoteSession<
       case MuxFrameType.FATAL: {
         const parsed = fatalPayloadSchema.safeParse(message.json);
         if (parsed.success) {
-          this.handleSessionFatal(generation, parsed.data.details);
+          this.handleSessionFatal(generation, connection, parsed.data.details);
         } else {
           this.handleConnectionLost(
             generation,
@@ -3978,7 +4026,7 @@ export class RemoteSession<
     // this composition's served majors are checked against each other - a raw
     // manifest key would not answer the question. Re-published on every
     // re-attach, which is when a host upgraded underneath us re-handshakes.
-    this.publishNegotiatedStreamMethodVersions();
+    this.publishNegotiatedStreamMethodVersions(connection);
     connection.credentialUpdateSupported = parsed.data.capabilities.includes(
       SESSION_CAPABILITY_CREDENTIAL_UPDATE,
     );
@@ -4010,6 +4058,8 @@ export class RemoteSession<
         FINE_INITIAL_BULK_SEND_CREDITS,
       );
     }
+    connection.hostInstanceId =
+      this.dial.kind === "relay" ? parsed.data.hostInstanceId : undefined;
     this.completeOpen(generation, connection);
   }
 
@@ -4550,6 +4600,9 @@ export class RemoteSession<
     if (hostManifest === null) {
       return;
     }
+    if (connection.poolStreamHandshake !== null) {
+      stream.recordPoolStreamHandshake(connection.poolStreamHandshake);
+    }
     if (
       streamMethodIsTunnel(stream.method) &&
       !connection.tunnelStreamsSupported
@@ -4611,7 +4664,12 @@ export class RemoteSession<
     if (
       !compat.ok ||
       clientCanonical === undefined ||
-      hostCanonical === undefined
+      hostCanonical === undefined ||
+      !this.poolStreamVersionSupported(
+        stream.method,
+        clientCanonical,
+        hostCanonical,
+      )
     ) {
       const details: FatalErrorDetails = compat.ok
         ? incompatibleStreamDetails(
@@ -4729,9 +4787,12 @@ export class RemoteSession<
    * session - one source, two readers. It also warms that method cache, which
    * is keyed on the very manifest object just installed.
    */
-  private publishNegotiatedStreamMethodVersions(): void {
+  private publishNegotiatedStreamMethodVersions(
+    connection: ActiveConnection,
+  ): void {
     const publish = this.options.onNegotiatedStreamMethodVersions;
-    if (publish === undefined) {
+    const pool = "poolUrl" in this.options;
+    if (publish === undefined && !pool) {
       return;
     }
     const versions = new Map<string, SchemaVersion>();
@@ -4741,7 +4802,8 @@ export class RemoteSession<
         versions.set(method, schemaVersion);
       }
     }
-    publish(this.options.hostId, versions);
+    if (pool) connection.poolStreamHandshake = versions;
+    publish?.(this.options.hostId, versions);
   }
 
   private streamMethodCapability(method: string): StreamMethodCapability {
@@ -4782,7 +4844,11 @@ export class RemoteSession<
     );
     const clientCanonical = selectedClientManifest[method];
     const hostCanonical = hostManifest.stream[method];
-    if (clientCanonical === undefined || hostCanonical === undefined) {
+    if (
+      clientCanonical === undefined ||
+      hostCanonical === undefined ||
+      !this.poolStreamVersionSupported(method, clientCanonical, hostCanonical)
+    ) {
       return UNSUPPORTED_STREAM_METHOD_CAPABILITY;
     }
     const compatibility = checkStreamMethodCompatibility(
@@ -4803,6 +4869,21 @@ export class RemoteSession<
         ? clientCanonical
         : hostCanonical;
     return { support: "supported", schemaVersion };
+  }
+
+  private poolStreamVersionSupported(
+    method: string,
+    clientCanonical: SchemaVersion,
+    hostCanonical: SchemaVersion,
+  ): boolean {
+    if (!("poolUrl" in this.options)) return true;
+    const minimum = this.options.minimumStreamVersions?.get(method);
+    if (minimum === undefined) return true;
+    return (
+      clientCanonical.major === minimum.major &&
+      hostCanonical.major === minimum.major &&
+      Math.min(clientCanonical.minor, hostCanonical.minor) >= minimum.minor
+    );
   }
 
   private notifyMethodSupportListeners(): void {
@@ -5321,7 +5402,7 @@ export class RemoteSession<
         `(${resentFrames} frame(s) resent${resumedFromDown ? ", from down" : ""})`,
     );
     if (resumedFromDown) {
-      this.takeResumedEdge();
+      this.takeResumedEdge(connection);
     } else if (this.stableResetTimer === null) {
       // A relink stood the probation down without the session going down.
       this.armStableResetTimer();
@@ -5337,13 +5418,20 @@ export class RemoteSession<
    * de-duplicates by both, and a reused id would swallow the success that
    * clears this host's death streak.
    */
-  private takeResumedEdge(): void {
+  private takeResumedEdge(connection: ActiveConnection): void {
     this.resumedEdges += 1;
     const edge = `${this.connectGeneration}-resumed-${this.resumedEdges}`;
     this.armStableResetTimer();
     this.connectionLostAt = 0;
-    this.reportEvidenceOutcome(`${this.evidenceScope}#${edge}`, "success");
-    this.announceSession(`${this.evidenceScope}:s${edge}`);
+    this.evidence?.dialSuccess(
+      this.options.hostId,
+      `${this.evidenceScope}#${edge}`,
+      connection.hostInstanceId,
+    );
+    this.announceSession(
+      `${this.evidenceScope}:s${edge}`,
+      connection.hostInstanceId,
+    );
     for (const stream of this.subscriptions.values()) {
       stream.notifyContinued();
     }
@@ -5371,16 +5459,15 @@ export class RemoteSession<
     const parsed = fatalPayloadSchema.safeParse(
       connection.reassembler.accept(frame)?.json,
     );
+    let provenance: ConnectionLossProvenance = "host-transport-plane";
     if (parsed.success) {
-      this.reportRestartIntentIfPresent(parsed.data.details);
+      const details = parsed.data.details;
+      this.reportRestartIntentIfPresent(details);
+      provenance = this.reportFinalStopIfMatched(connection, details)
+        ? "not-host-evidence"
+        : sessionFatalProvenance(details);
     }
-    this.handleConnectionLost(
-      generation,
-      "resume-refused",
-      parsed.success
-        ? sessionFatalProvenance(parsed.data.details)
-        : "host-transport-plane",
-    );
+    this.handleConnectionLost(generation, "resume-refused", provenance);
   }
 
   /**
@@ -5968,6 +6055,7 @@ export class RemoteSession<
    */
   private handleSessionFatal(
     generation: number,
+    connection: ActiveConnection,
     details: FatalErrorDetails,
   ): void {
     // An observer may start a new request synchronously on this refusal.
@@ -5991,6 +6079,7 @@ export class RemoteSession<
     // the expected-outage HOLD above the death streak the loss feeds. Two
     // honest reports beat one that tries to mean both.
     this.reportRestartIntentIfPresent(details);
+    const finalStop = this.reportFinalStopIfMatched(connection, details);
     // Every session fatal ends this connection: it is no longer admitted when
     // its own refusal is reported.
     if (this.isCurrent(generation)) this.releaseDoorAdmission();
@@ -6007,7 +6096,9 @@ export class RemoteSession<
     // false-Offline class invariant 5 exists to prevent, reintroduced through
     // the very arm whose own comment says "a prior genuine UNAUTHORIZED
     // episode" flows through here.
-    const provenance = sessionFatalProvenance(details);
+    const provenance = finalStop
+      ? "not-host-evidence"
+      : sessionFatalProvenance(details);
     if (details.retryable === true) {
       // A transient host blip must not count toward the credential give-up
       // bound - clear any streak left by a prior genuine UNAUTHORIZED episode.
@@ -6019,7 +6110,7 @@ export class RemoteSession<
         generation,
         "session-fatal-retryable",
         provenance,
-        details,
+        finalStop ? null : details,
         updateRefusedWaiters,
       );
       return;
@@ -7377,7 +7468,7 @@ export class RemoteSession<
    * callers can tell it from a host refusal, which arrives as the same class.
    * The mark lives on the error, so `failure` mints one per call. A closed
    * session has no retry to offer, so a call never sealed keeps the terminal
-   * verdict and goes unmarked.
+   * verdict with the local pre-send mark.
    */
   private rejectAllPendingUnary(failure: () => HostRpcError): void {
     for (const [streamId, entry] of Array.from(this.pendingUnary)) {
@@ -7390,6 +7481,8 @@ export class RemoteSession<
       const error = failure();
       if (entry.sealed) {
         markMayHaveReachedHost(error);
+      } else {
+        markRequestNotSent(error);
       }
       entry.reject(error);
     }
@@ -7489,6 +7582,7 @@ export class RemoteSession<
    * that needs one reads it there.
    */
   private maybeReachReadyBoundary(): void {
+    const connection = this.connection;
     if (
       this.phase !== "ready" ||
       this.readyBoundaryGeneration === this.connectGeneration ||
@@ -7502,8 +7596,8 @@ export class RemoteSession<
       // had just stood down, and publish a recovery that `isReady()` denies in
       // the same tick. `onHostAttached` runs a full re-attach, which reaches
       // this crossing honestly.
-      this.connection === null ||
-      !this.connection.hostAttached
+      connection === null ||
+      !connection.hostAttached
     ) {
       return;
     }
@@ -7521,11 +7615,15 @@ export class RemoteSession<
     // once per connect generation (the guard above). Order matters: the dial
     // success clears the host's death streak, and the announcement then makes
     // every later failure for this host inert until the session is retracted.
-    this.reportEvidenceOutcome(
+    this.evidence?.dialSuccess(
+      this.options.hostId,
       this.dialAttemptId(this.connectGeneration),
-      "success",
+      connection.hostInstanceId,
     );
-    this.announceSession(`${this.evidenceScope}:s${this.connectGeneration}`);
+    this.announceSession(
+      `${this.evidenceScope}:s${this.connectGeneration}`,
+      connection.hostInstanceId,
+    );
     // Recovery is NOT held behind the dwell either: every ready boundary is
     // availability evidence, the clean first open included - queries that
     // raced this session's first dial have already errored pre-send and
@@ -7566,13 +7664,6 @@ export class RemoteSession<
   }
 
   /**
-   * The ONE place a dial outcome leaves this session. Written as a closed set
-   * of outcomes rather than an error-classifying helper: the classification
-   * decision belongs at the call site, where the attempt's own error is in
-   * hand, and there is deliberately no path here that could consult a
-   * directory verdict (invariant 5).
-   */
-  /**
    * Forwards a host-published restart tombstone to the selection authority.
    *
    * Every observation is forwarded, including duplicates across reconnects:
@@ -7593,17 +7684,26 @@ export class RemoteSession<
     );
   }
 
+  private reportFinalStopIfMatched(
+    connection: ActiveConnection,
+    details: FatalErrorDetails,
+  ): boolean {
+    const hostInstanceId = connection.hostInstanceId;
+    if (!isFinalStopForHostInstance(details, hostInstanceId)) {
+      return false;
+    }
+    this.evidence?.finalStop(this.options.hostId, hostInstanceId);
+    return true;
+  }
+
+  /** The caller classifies a failed dial from its own transport evidence. */
   private reportEvidenceOutcome(
     attemptId: string,
-    outcome: "success" | "refusal" | "indeterminate",
+    outcome: "refusal" | "indeterminate",
   ): void {
     const hostId = this.options.hostId;
     const evidence = this.evidence;
     if (evidence === null) {
-      return;
-    }
-    if (outcome === "success") {
-      evidence.dialSuccess(hostId, attemptId);
       return;
     }
     if (outcome === "indeterminate") {
@@ -7637,13 +7737,20 @@ export class RemoteSession<
     this.evidence?.hostAbsenceEnded(this.options.hostId, parkId);
   }
 
-  private announceSession(sessionId: string): void {
+  private announceSession(
+    sessionId: string,
+    hostInstanceId: string | undefined,
+  ): void {
     // A generation cannot reach its ready boundary twice, so an announcement
     // while one is outstanding would mean the retraction funnel was bypassed.
     // Retract first rather than leaking the previous id.
     this.retractSession();
     this.announcedSessionId = sessionId;
-    this.evidence?.established(this.options.hostId, sessionId);
+    this.evidence?.established(
+      this.options.hostId,
+      sessionId,
+      this.dial.kind === "relay" ? (hostInstanceId ?? null) : undefined,
+    );
   }
 
   private retractSession(): void {
@@ -8232,14 +8339,16 @@ function unsentUnaryFailure(
   method: string,
   message: string,
 ): RetryableTransportError {
-  return new RetryableTransportError({
-    code: "RPC_ERROR",
-    message,
-    requestId,
-    method,
-    fatalDetails: null,
-    replaySafetyFromKey: false,
-  });
+  return markRequestNotSent(
+    new RetryableTransportError({
+      code: "RPC_ERROR",
+      message,
+      requestId,
+      method,
+      fatalDetails: null,
+      replaySafetyFromKey: false,
+    }),
+  );
 }
 
 /**

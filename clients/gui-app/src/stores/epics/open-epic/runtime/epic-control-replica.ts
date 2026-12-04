@@ -718,7 +718,7 @@ export function createEpicControlReplica(
     // keeps every local write path valid. Losing the role entirely is the only
     // downgrade left, and it returned above.
     currentRole = role;
-    publish({ permissionRole: role });
+    publish({ permissionRole: role, accessLost: false });
   }
 
   /**

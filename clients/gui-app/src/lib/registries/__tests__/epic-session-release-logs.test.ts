@@ -15,7 +15,6 @@ import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
   openTestEpicTab,
-  setTestEffectiveHost,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import {
@@ -30,8 +29,8 @@ import {
   __setAgentActivityPlaneAnsweringForTests,
 } from "@/stores/agent-activity-store";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { appLogger } from "@/lib/logger";
 
@@ -62,7 +61,14 @@ describe("epic session release lines", () => {
     __setAgentActivityPlaneAnsweringForTests();
     resetFakeDurableStreamTransports();
     installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
-    setTestEffectiveHost("host-a", true);
+    mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      savedPick: "host-a",
+      readyComputers: ["host-a"],
+      pool: "disabled",
+    });
     signIn("alice@example.com");
   });
 
@@ -73,7 +79,6 @@ describe("epic session release lines", () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     __resetEpicParkingForTests();
     __resetAgentActivityStoreForTests();
-    useSelectionAuthorityStore.getState().reset();
     useAuthStore.setState({
       status: "signed-out",
       profile: null,

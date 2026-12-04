@@ -394,6 +394,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   useOptionalHostClient: () => state.hostClient,
 }));
 

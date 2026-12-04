@@ -43,6 +43,15 @@ vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
 const commandFixture = await vi.hoisted(async () => {
   // Hoisted above the static imports, so the store factory is imported here.
   const { createStore } = await import("zustand/vanilla");
+  const { forwardWriteSubmission, idleWriteAdmission } =
+    await import("@/stores/epics/open-epic/test-support/write-admission-fixture");
+  const { writeFieldKey } =
+    await import("@/stores/epics/open-epic/write-field-key");
+  const enqueueWriteCommand = vi.fn<(intent: unknown) => string | null>();
+  const submitWriteCommand: (
+    intent: unknown,
+  ) => Promise<string | null> | "busy" =
+    forwardWriteSubmission(enqueueWriteCommand);
   const state = {
     writeCommands: [] as ReadonlyArray<{
       readonly state: string;
@@ -51,7 +60,23 @@ const commandFixture = await vi.hoisted(async () => {
         readonly artifactId?: string;
       };
     }>,
-    enqueueWriteCommand: vi.fn<(intent: unknown) => string | null>(),
+    get occupiedWriteFields() {
+      const occupied: Record<string, true> = {};
+      for (const { state: delivery, intent } of this.writeCommands) {
+        if (delivery !== "pending" || intent.artifactId === undefined) continue;
+        if (intent.kind === "rename-artifact") {
+          occupied[writeFieldKey("rename", intent.artifactId)] = true;
+        }
+        if (intent.kind === "update-artifact-status") {
+          occupied[writeFieldKey("status", intent.artifactId)] = true;
+        }
+      }
+      return Object.keys(occupied).length === 0
+        ? idleWriteAdmission.occupiedWriteFields
+        : occupied;
+    },
+    enqueueWriteCommand,
+    submitWriteCommand,
     waitForWriteCommand: vi.fn<(commandId: string) => Promise<unknown>>(),
   };
   // A real vanilla store, not a callable stub: since the hook-order fix the
@@ -59,7 +84,7 @@ const commandFixture = await vi.hoisted(async () => {
   // must carry `subscribe` as well as `getState` or every render throws
   // "subscribe is not a function" from the passive-effect commit.
   const store = createStore<typeof state>(() => state);
-  return { state, handle: { store } };
+  return { state, handle: { store }, forwardWriteSubmission };
 });
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
@@ -93,12 +118,17 @@ import {
   useEpicRenameArtifact,
 } from "@/hooks/epic/use-epic-node-mutations";
 import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+} from "@/lib/local-epic-write-outcome";
+import {
   HostRpcError,
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { toastFromOwnerHostBatchWriteFailures } from "@/lib/owner-host-write-error-toast";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { UNCONFIRMED_WRITE_EXPIRY } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { hostQueryKeys } from "@/lib/query-keys";
 
 function makeError(code: RpcErrorCode): HostRpcError {
@@ -139,6 +169,10 @@ beforeEach(() => {
   commandFixture.state.writeCommands = [];
   commandFixture.state.enqueueWriteCommand.mockReset();
   commandFixture.state.waitForWriteCommand.mockReset();
+  commandFixture.state.submitWriteCommand =
+    commandFixture.forwardWriteSubmission(
+      commandFixture.state.enqueueWriteCommand,
+    );
   vi.clearAllMocks();
 });
 
@@ -174,6 +208,76 @@ describe("useEpicCreateArtifact", () => {
     });
     expect(floor({ artifactType: "spec" })).toBeNull();
   });
+});
+
+it("keeps expired artifact writes out of individual operation-failure notices", async () => {
+  commandFixture.state.enqueueWriteCommand.mockReturnValue("command-1");
+  commandFixture.state.waitForWriteCommand.mockResolvedValue({
+    state: "superseded",
+    resolution: { kind: "superseded", via: UNCONFIRMED_WRITE_EXPIRY },
+  });
+  const { result } = renderHook(() => ({
+    deleteArtifact: useEpicDeleteArtifact("artifact-1"),
+    status: useEpicUpdateArtifactStatus("artifact-1"),
+    rename: useEpicRenameArtifact("artifact-1", true),
+  }));
+  const target = { epicId: "epic-1", artifactId: "artifact-1" };
+  await expect(
+    result.current.deleteArtifact.mutateAsync(target),
+  ).rejects.toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+  await expect(
+    result.current.status.mutateAsync({
+      ...target,
+      artifactType: "story",
+      status: 1,
+    }),
+  ).rejects.toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+  await expect(
+    result.current.rename.mutateAsync({ ...target, title: "Renamed" }),
+  ).rejects.toBeInstanceOf(ExpiredEpicWriteOutcomeError);
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it("presents proven pool-replacement abandonment through each original artifact hook", async () => {
+  const abandoned = new PoolReplacementAbandonedWriteError();
+  commandFixture.state.enqueueWriteCommand.mockReturnValue("command-1");
+  commandFixture.state.waitForWriteCommand.mockRejectedValue(abandoned);
+  const track = vi.spyOn(Analytics.getInstance(), "track");
+  const { result } = renderHook(() => ({
+    deleteArtifact: useEpicDeleteArtifact("artifact-1"),
+    batchDelete: useEpicDeleteArtifactInBatch(),
+    status: useEpicUpdateArtifactStatus("artifact-1"),
+    rename: useEpicRenameArtifact("artifact-1", true),
+  }));
+  const variables = { epicId: "epic-1", artifactId: "artifact-1" };
+
+  await expect(
+    result.current.deleteArtifact.mutateAsync(variables),
+  ).rejects.toBe(abandoned);
+  await expect(
+    result.current.status.mutateAsync({
+      ...variables,
+      artifactType: "ticket",
+      status: 2,
+    }),
+  ).rejects.toBe(abandoned);
+  await expect(
+    result.current.rename.mutateAsync({
+      ...variables,
+      title: "Synthetic new title",
+    }),
+  ).rejects.toBe(abandoned);
+  await expect(result.current.batchDelete.mutateAsync(variables)).rejects.toBe(
+    abandoned,
+  );
+
+  expect(vi.mocked(toast.error).mock.calls).toEqual([
+    ["Couldn't delete artifact.", { description: undefined }],
+    ["Couldn't update status.", { description: undefined }],
+    ["Couldn't rename artifact.", { description: undefined }],
+  ]);
+  expect(queryClientFixture.invalidateQueries).not.toHaveBeenCalled();
+  expect(track).not.toHaveBeenCalled();
 });
 
 describe("useEpicDeleteArtifact", () => {
@@ -286,6 +390,24 @@ describe("useEpicUpdateArtifactStatus", () => {
 });
 
 describe("useEpicRenameArtifact", () => {
+  it("treats busy admission as an ordinary refusal with no error toast or later enqueue", async () => {
+    commandFixture.state.submitWriteCommand = () => "busy";
+    const { result } = renderHook(() =>
+      useEpicRenameArtifact("artifact-1", true),
+    );
+
+    await expect(
+      result.current.mutateAsync({
+        epicId: "epic-1",
+        artifactId: "artifact-1",
+        title: "Blocked title",
+      }),
+    ).resolves.toEqual({ updated: false });
+    expect(commandFixture.state.enqueueWriteCommand).not.toHaveBeenCalled();
+    expect(commandFixture.state.waitForWriteCommand).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it("tracks ArtifactRenamed after a committed command", async () => {
     commitCommand();
     const track = vi.spyOn(Analytics.getInstance(), "track");

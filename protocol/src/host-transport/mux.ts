@@ -7,6 +7,7 @@ import type {
 import {
   connectionManifestSchema,
   fatalErrorDetailsSchema,
+  hostInstanceIdWireFieldSchema,
   hostResponseErrorSchema,
   schemaVersionSchema,
 } from "../framework/ws-protocol";
@@ -291,6 +292,12 @@ export interface SessionOpenPayload {
    * logical stream.
    */
   readonly cloudAuthorized?: boolean;
+  /**
+   * Window UUID v4 and a generation, separated by a dot. The generation grows
+   * with each page load and with each connection to the server pool. Older
+   * peers may omit it.
+   */
+  readonly windowLineageId?: string;
 }
 
 /**
@@ -333,6 +340,7 @@ export interface SessionManifests {
 export interface SessionOpenAckPayload {
   readonly manifest: SessionManifests;
   readonly capabilities: readonly string[];
+  readonly hostInstanceId?: string;
 }
 
 /** Host-standing evidence payload (REAUTH_NOTICE, R4-D2). */
@@ -446,6 +454,16 @@ const reservedAuthzSlotSchema: z.ZodType<ReservedAuthzSlot> = lazySchema(() =>
     .nullable(),
 );
 
+export const windowLineageIdSchema: z.ZodType<string> = lazySchema(() =>
+  z
+    .string()
+    .max(53)
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[1-9][0-9]{0,15}$/,
+    )
+    .refine((value) => Number.isSafeInteger(Number(value.slice(37)))),
+);
+
 export const sessionOpenPayloadSchema: z.ZodType<SessionOpenPayload> =
   lazySchema(() =>
     z.object({
@@ -462,6 +480,8 @@ export const sessionOpenPayloadSchema: z.ZodType<SessionOpenPayload> =
       // only the second may later be withdrawn by a control frame - so the parse
       // boundary keeps them apart instead of collapsing them.
       cloudAuthorized: z.boolean().optional(),
+      // Lineage conveys no privilege, so an invalid value must not refuse the session.
+      windowLineageId: windowLineageIdSchema.optional().catch(undefined),
     }),
   );
 
@@ -470,6 +490,7 @@ export const sessionOpenAckPayloadSchema: z.ZodType<SessionOpenAckPayload> =
     z.object({
       manifest: sessionManifestsSchema,
       capabilities: z.array(z.string()),
+      hostInstanceId: hostInstanceIdWireFieldSchema,
     }),
   );
 

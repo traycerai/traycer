@@ -108,6 +108,28 @@ describe("install", () => {
     expect(text).not.toContain("original");
   });
 
+  it("replaces a guarded same-GUID seed that lacks a resident deletion", () => {
+    const store = createStore();
+    const seed = snapshotWith("restored text");
+    const install = {
+      docKey: DOC_KEY,
+      update: seed.update,
+      docGuid: seed.guid,
+      seedMode: "full" as const,
+      hostStateVector: null,
+    };
+    store.install(install);
+    const original = store.fragment(DOC_KEY, ARTIFACT);
+    if (original === null) throw new Error("expected the original fragment");
+    original.delete(0, original.length);
+
+    store.install({ ...install, stage: () => {} });
+
+    expect(store.fragment(DOC_KEY, ARTIFACT)).not.toBe(original);
+    expect(textOf(store)).toContain("restored text");
+    store.drop(DOC_KEY);
+  });
+
   it("merges when the guid is the same, and does so idempotently", () => {
     // The other direction, so the replace pin cannot be satisfied by a store
     // that throws everything away on every install.

@@ -77,6 +77,10 @@ export const RPC_ERROR_CODES = [
   // refusal of a write's LATER call does not prove its earlier calls did not
   // land. Same additive degrade story as E_INVALID_ARGUMENT.
   "E_CLOUD_REQUEST_REFUSED",
+  // The authoritative write did not start and no authoritative write request
+  // was sent. This is a definite refusal in the ordinary unary response.
+  // Older peers narrow the unfamiliar code to RPC_ERROR.
+  "E_WRITE_NOT_STARTED",
   // A HOME-partitioned request (`clearAll@1.1`'s `home: "local"`) arrived
   // while this host could not read local-home membership. RETRYABLE (503) and
   // deliberately NOT collapsed into a generic failure: the alternative to
@@ -126,10 +130,12 @@ export const RPC_ERROR_CODES = [
   // negotiated `unary.idempotencyKey` capability; changing it requires a new
   // capability name, never a reinterpretation of this code.
   "E_IDEMPOTENCY_CACHE_SATURATED",
-  // The original keyed unary exceeded the host's in-flight replay ceiling.
-  // The host will never dispatch the key again while that execution remains
-  // live, but it can no longer promise a committed or rejected answer to a
-  // later joiner. Clients reconcile this ambiguous outcome through echo/TTL.
+  // The authoritative write was or may have been dispatched, and its result
+  // cannot be confirmed. The peer will not dispatch the write again to find
+  // out. This includes a keyed unary that exceeds the in-flight replay
+  // ceiling. The answer implies neither a request key nor permission to
+  // replay. Clients reconcile through authoritative observation or present
+  // the outcome as uncertain.
   "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
   // The original keyed unary SETTLED, and its response was too large for the
   // host to retain for replay. Distinct from E_IDEMPOTENCY_OUTCOME_UNKNOWN in

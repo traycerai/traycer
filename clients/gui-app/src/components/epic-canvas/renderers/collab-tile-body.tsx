@@ -1,4 +1,7 @@
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import { useStore } from "zustand";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { isEditableRole } from "@/lib/epic-permissions";
 import {
   FloatingDraftPopover,
   ThreadAnchorHoverPopover,
@@ -12,15 +15,21 @@ import {
   type ArtifactCommentAction,
   type CollabUser,
 } from "@/editor-core";
+import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
-import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
+import {
+  useCommentThreadsReadScope,
+  useEpicCommentThreadsForClient,
+} from "@/hooks/comments/use-epic-comment-threads";
 import {
   resolveArtifactCommentThreads,
   useEpicLaneCommentThreads,
   useEpicLaneCommentThreadsDroppedAt,
+  type ArtifactCommentThreads,
 } from "@/hooks/comments/use-lane-comment-threads";
-import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import { ArtifactAttachmentScopeContext } from "@/lib/attachments/artifact-attachment-scope-context";
 import { ArtifactImageRetryProvider } from "@/lib/attachments/artifact-image-retry-provider";
 import { useArtifactAttachmentScopeValue } from "@/lib/attachments/use-artifact-attachment-scope-value";
@@ -39,6 +48,10 @@ import {
 } from "@/lib/artifacts/node-display";
 import { consumeArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
+import {
+  captureDraftRelativeRange,
+  draftQuoteMatchesBody,
+} from "@/lib/comments/draft-body-projection";
 import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import {
   useChildIdsOf,
@@ -50,12 +63,13 @@ import {
   useEpicCommentsHaveNoUsableRoom,
   useEpicPermissionRole,
   useEpicSnapshotLoaded,
+  useHeldEpicArtifactBody,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
+  commentDraftEditorIdentity,
   useActiveThreadId,
   useCommentThreadsStore,
   useDraftRange,
@@ -64,6 +78,8 @@ import {
   type DraftRange,
 } from "@/stores/comments/comment-threads-store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { observeArtifactBodyEditorMount } from "@/lib/registries/epic-session-body-carry";
 import { cn } from "@/lib/utils";
 import {
   useArrangementValue,
@@ -72,10 +88,14 @@ import {
 } from "@/lib/layout-overrides";
 import type { EpicArtifactRoomAvailability } from "@/stores/epics/open-epic/types";
 import type { Editor } from "@tiptap/core";
+import type { Transaction } from "@tiptap/pm/state";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import { EditorContent } from "@tiptap/react";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -90,10 +110,20 @@ import {
   resolveArtifactEditorBackgroundFocusPosition,
   shouldHandleArtifactEditorBackgroundFocus,
 } from "./artifact-editor-background-focus";
+import { EditorFocusBoundary } from "./editor-focus-boundary";
+import type { EditorFocusHandover } from "./editor-focus-handover";
+import {
+  useEditorFocusAvailable,
+  useEditorFocusHandover,
+} from "./editor-focus-scope-context";
 import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-find-adapter";
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
 import { useCollabTileEditor } from "./use-collab-tile-editor";
+import {
+  useRepairCommentHighlights,
+  type StaleCommentRead,
+} from "./use-repair-comment-highlights";
 import { useArtifactLinkOpener } from "./use-artifact-link-opener";
 import { ArtifactQuotePopover } from "./artifact-quote/artifact-quote-popover";
 import {
@@ -119,6 +149,8 @@ interface CollabTileBodyProps {
 }
 
 interface CollabTileBodyEditorProps extends CollabTileBodyProps {
+  readonly heldSource: OpenEpicStoreHandle | undefined;
+  readonly focusHandover: EditorFocusHandover;
   readonly fragment: Y.XmlFragment;
   readonly doc: Y.Doc;
   readonly awareness: Awareness;
@@ -158,14 +190,39 @@ function artifactPasteHandlers(
 export function CollabTileBody(props: CollabTileBodyProps) {
   // `useEpicArtifactFragment` takes the artifact-room lease itself, which is
   // what materializes the room and pins it for this editor's lifetime.
-  const fragment = useEpicArtifactFragment(props.node.id);
-  const artifactRoomAwareness = useEpicArtifactBodyAwareness(props.node.id);
-  const bodyAvailability = useEpicArtifactBodyAvailability(props.node.id);
+  const held = useHeldEpicArtifactBody(props.node.id);
+  const heldSource = held?.source;
+  const fragment = useEpicArtifactFragment(props.node.id, heldSource);
+  const artifactRoomAwareness = useEpicArtifactBodyAwareness(
+    props.node.id,
+    heldSource,
+  );
+  const bodyAvailability = useEpicArtifactBodyAvailability(
+    props.node.id,
+    heldSource,
+  );
   const bodySubscribeAnswered = useEpicArtifactBodySubscribeAnswered(
     props.node.id,
+    heldSource,
   );
   const snapshotLoaded = useEpicSnapshotLoaded();
+  const epicId = useOpenEpicId();
+  const { tileId, node } = props;
+  useEffect(() => {
+    if (!bodySubscribeAnswered || bodyAvailability !== "unavailable") return;
+    const store = useCommentThreadsStore.getState();
+    const draft = store.draftByEpicId[epicId] ?? null;
+    if (draftRangeOwnedByTile(draft, tileId, node.id) !== null) {
+      store.clearDraft(epicId);
+    }
+  }, [bodyAvailability, bodySubscribeAnswered, epicId, node.id, tileId]);
   const fragmentDoc = fragment?.doc ?? null;
+  const focusHandover = useEditorFocusHandover(
+    epicId,
+    props.viewTabId,
+    node.instanceId,
+    node.id,
+  );
 
   /**
    * Latched, because the question this tile has is "has this body EVER been
@@ -210,7 +267,7 @@ export function CollabTileBody(props: CollabTileBodyProps) {
   }
 
   const bodyPending =
-    !snapshotLoaded ||
+    (!snapshotLoaded && held === null) ||
     fragment === null ||
     fragmentDoc === null ||
     artifactRoomAwareness === null;
@@ -270,6 +327,8 @@ export function CollabTileBody(props: CollabTileBodyProps) {
   return (
     <CollabTileBodyEditor
       {...props}
+      heldSource={heldSource}
+      focusHandover={focusHandover}
       fragment={fragment}
       doc={fragmentDoc}
       awareness={artifactRoomAwareness}
@@ -379,7 +438,7 @@ function draftRangeOwnedByTile(
   draft: DraftRange | null,
   tileId: string,
   artifactId: string,
-): { readonly from: number; readonly to: number } | null {
+): DraftRange | null {
   if (
     draft === null ||
     draft.tileId !== tileId ||
@@ -387,7 +446,189 @@ function draftRangeOwnedByTile(
   ) {
     return null;
   }
-  return { from: draft.from, to: draft.to };
+  return draft;
+}
+
+function useOwnedDraftForBody(args: {
+  readonly epicId: string;
+  readonly tileId: string;
+  readonly artifactId: string;
+  readonly doc: Y.Doc;
+  readonly editor: Editor | null;
+  readonly bodyReadOnly: boolean;
+  readonly commentsUnavailable: boolean;
+}) {
+  const {
+    epicId,
+    tileId,
+    artifactId,
+    doc,
+    editor,
+    bodyReadOnly,
+    commentsUnavailable,
+  } = args;
+  const draft = useDraftRange(epicId);
+  const ownedDraft = draftRangeOwnedByTile(draft, tileId, artifactId);
+  const editorIdentity =
+    editor === null || ownedDraft === null
+      ? null
+      : commentDraftEditorIdentity(editor);
+  const draftId = ownedDraft?.draftId ?? null;
+  const needsValidation =
+    ownedDraft !== null &&
+    (ownedDraft.bodyDoc !== doc || ownedDraft.bodyEditor !== editorIdentity);
+  useLayoutEffect(() => {
+    const store = useCommentThreadsStore.getState();
+    if (draftId === null) return;
+    if (!needsValidation) {
+      if (commentsUnavailable || bodyReadOnly) {
+        store.clearDraft(epicId);
+      }
+      return;
+    }
+    if (editor === null || editorIdentity === null) return;
+
+    const restoreDraft = () => {
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (
+        current?.draftId !== draftId ||
+        current.bodyEditor === editorIdentity ||
+        commentsUnavailable ||
+        bodyReadOnly ||
+        editor.isDestroyed ||
+        !draftQuoteMatchesBody(editor.state.doc, current)
+      )
+        return;
+
+      store.updateDraft(epicId, current.draftId, {
+        bodyDoc: doc,
+        bodyEditor: editorIdentity,
+        bodyRelativeRange: captureDraftRelativeRange(editor, doc, current),
+      });
+      // This transaction does not focus or scroll the body. The draft
+      // decoration keeps the selection visible while the composer owns focus.
+      editor.commands.setTextSelection({ from: current.from, to: current.to });
+    };
+
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged) return;
+      if (transaction.getMeta(ySyncPluginKey) !== undefined) {
+        restoreDraft();
+        return;
+      }
+      if (
+        transaction.getMeta("addToHistory") === false ||
+        transaction.getMeta(AUTOMATIC_BODY_EDIT_META) === true ||
+        transaction.before.eq(transaction.doc)
+      )
+        return;
+      const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+      if (
+        current?.draftId === draftId &&
+        current.bodyEditor !== editorIdentity
+      ) {
+        store.clearDraft(epicId);
+      }
+    };
+
+    // A readable seed can still be an older local copy. Keep the saved
+    // offsets until an incoming projection matches, or the draft is retired.
+    return observeMountedEditorView(editor, () => {
+      editor.on("transaction", onTransaction);
+      restoreDraft();
+      return () => {
+        editor.off("transaction", onTransaction);
+      };
+    });
+  }, [
+    bodyReadOnly,
+    commentsUnavailable,
+    doc,
+    draftId,
+    editor,
+    editorIdentity,
+    epicId,
+    needsValidation,
+  ]);
+
+  const from = ownedDraft?.from ?? null;
+  const to = ownedDraft?.to ?? null;
+  const range = useMemo(
+    () => (from === null || to === null ? null : { from, to }),
+    [from, to],
+  );
+  return {
+    ownedDraftRange: needsValidation ? null : range,
+    canShowDraft: !needsValidation,
+  };
+}
+
+function useArtifactBodyPermissions(
+  artifactId: string,
+  commentsSupported: boolean,
+  bodyHandle: OpenEpicStoreHandle,
+) {
+  const role = useEpicPermissionRole();
+  const bodyReadOnly = useStore(
+    bodyHandle.store,
+    (state) => state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true,
+  );
+  return {
+    bodyReadOnly,
+    editable: !bodyReadOnly && isEditableRole(role),
+    canDraftComment: !bodyReadOnly && commentsSupported,
+  };
+}
+
+function currentThreadsForHighlightRepair(
+  resolved: ArtifactCommentThreads,
+  {
+    commentsSupported,
+    bodySyncing,
+    laneDroppedAt,
+    poll,
+  }: {
+    readonly commentsSupported: boolean;
+    readonly bodySyncing: boolean;
+    readonly laneDroppedAt: number | null;
+    readonly poll: {
+      readonly isSuccess: boolean;
+      readonly isStale: boolean;
+      readonly isPlaceholderData: boolean;
+      readonly dataUpdatedAt: number;
+      readonly refetch: StaleCommentRead["refetch"];
+    };
+  },
+): {
+  readonly threads: ArtifactCommentThreads["threads"];
+  readonly ready: boolean;
+  readonly staleRead: StaleCommentRead | null;
+  readonly pollUpdatedAt?: number;
+} {
+  const ready = commentsSupported && !bodySyncing;
+  const waiting = { threads: null, ready, staleRead: null };
+  if (!ready || resolved.threads === null) return waiting;
+  if (resolved.source === "state-lane") {
+    return laneDroppedAt === null
+      ? { ...waiting, threads: resolved.threads }
+      : waiting;
+  }
+  if (poll.isPlaceholderData) return waiting;
+  if (poll.isStale) {
+    return {
+      ...waiting,
+      staleRead: {
+        updatedAt: poll.dataUpdatedAt,
+        refetch: poll.refetch,
+      },
+    };
+  }
+  if (!poll.isSuccess) return waiting;
+  return {
+    ...waiting,
+    threads: resolved.threads,
+    pollUpdatedAt: poll.dataUpdatedAt,
+  };
 }
 
 function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
@@ -398,13 +639,13 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     tileId,
     isActive,
     testId,
+    heldSource,
+    focusHandover,
     fragment,
     doc,
     awareness,
   } = props;
-  const role = useEpicPermissionRole();
   const profile = useAuthStore((s) => s.profile);
-  const editable = role === "owner" || role === "editor";
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(
     null,
@@ -438,16 +679,17 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const commentsUnavailable = useEpicCommentsHaveNoUsableRoom();
   const commentsSupported =
     commentArtifactKind !== null && !commentsUnavailable;
+  const activeHandle = useOpenEpicHandle();
+  const bodyHandle = heldSource ?? activeHandle;
+  const { bodyReadOnly, editable, canDraftComment } =
+    useArtifactBodyPermissions(node.id, commentsSupported, bodyHandle);
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const activeThreadId = useActiveThreadId(epicId);
   const hoverThreadId = useHoverThreadId(epicId);
   const flashThread = useFlashThread(epicId);
-  const draft = useDraftRange(epicId);
-  // The artifact this tile edits is served by the TAB's host, so its threads
-  // are read (and its comments written) on that client - never the app-wide
-  // one, which answers a different machine mid re-point (D15). Resolved once
-  // here and handed to both comment popovers so all three share one cache key.
-  const tabHostClient = useTabHostClient();
+  // Comments and attachment bytes belong to the body session. The tile's
+  // lifetime host stamp can still name the previous peer after a handover.
+  const sessionHostClient = useEpicSessionHostClient();
   // The byte scope for images inside THIS artifact's body. On the lane arm the
   // root doc is never seeded, so its `attachments` map cannot answer and the
   // node view asks the host instead; the id pair is the authorization subject
@@ -457,23 +699,24 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const artifactAttachmentScope = useArtifactAttachmentScopeValue(
     epicId,
     node.id,
-    useTabHostId(),
-    tabHostClient,
+    useEpicSessionHostId(),
+    sessionHostClient,
   );
   // Read BEFORE the query below, which now takes it: the poll has to know
   // whether the lane is still pushing to decide its cadence.
   const laneDroppedAt = useEpicLaneCommentThreadsDroppedAt();
-  const threadsQuery = useEpicCommentThreadsForClient({
-    client: tabHostClient,
+  const commentThreadAddress = {
     epicId,
-    artifactType: commentArtifactKind ?? "spec",
+    artifactType: commentArtifactKind ?? ("spec" as const),
     artifactId: node.id,
+  };
+  const threadsQuery = useEpicCommentThreadsForClient({
+    client: sessionHostClient,
+    ...commentThreadAddress,
     options: { enabled: commentsSupported, laneDroppedAt },
   });
   const clearFlashThread = useCommentThreadsStore((s) => s.clearFlashThread);
-  useEffect(() => {
-    if (commentsUnavailable) setDraft(epicId, null);
-  }, [commentsUnavailable, epicId, setDraft]);
+
   // The state lane's records for this artifact, or `null` where it has said
   // nothing. Resolved once here and fed to the decoration sets AND the hover
   // preview below, because they must agree by construction: a thread the
@@ -514,11 +757,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         : new Set(commentThreads.threads.map((thread) => thread.threadId)),
     [commentThreads.threads],
   );
-  const ownedDraftRange = useMemo(
-    () => draftRangeOwnedByTile(draft, tileId, node.id),
-    [draft, tileId, node.id],
-  );
-
   // Stable callback for the keymap extension. Reads via closure; the
   // extension caches it on `this.options` so a callback identity flip
   // would NOT reach it without rebuilding the editor - keeping the deps
@@ -527,26 +765,82 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const onCommentShortcut = useMemo<
     ((editor: Editor) => boolean) | null
   >(() => {
-    if (!commentsSupported) return null;
+    if (!canDraftComment) return null;
     return (ed) =>
       startCommentDraft(
         ed,
-        { epicId, tabId: viewTabId, tileId, artifactId: node.id },
+        { epicId, tabId: viewTabId, tileId, artifactId: node.id, bodyDoc: doc },
         setDraft,
       ).started;
-  }, [commentsSupported, epicId, viewTabId, tileId, node.id, setDraft]);
+  }, [canDraftComment, doc, epicId, viewTabId, tileId, node.id, setDraft]);
 
   const hasChildren = useChildIdsOf(node.id).length > 0;
+  const isBodyWriterSealed = bodyHandle.isBodyWriterSealed;
+  const isWriteSealed = useCallback(
+    () => isBodyWriterSealed?.(node.id) === true,
+    [isBodyWriterSealed, node.id],
+  );
   const editor = useCollabTileEditor({
     doc,
     fragment,
     awareness,
     editable,
+    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope: commentsSupported ? { epicId, artifactId: node.id } : null,
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
+  });
+  const focusAvailable = useEditorFocusAvailable(editable);
+  const canRestoreFocus = useEffectEvent(() => focusAvailable);
+  useLayoutEffect(() => {
+    if (editor === null) return undefined;
+    return observeArtifactBodyEditorMount(node.id, activeHandle, heldSource);
+  }, [activeHandle, editor, heldSource, node.id]);
+  useLayoutEffect(() => {
+    if (!editable || editor === null) return undefined;
+    return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
+      if (suspended && canRestoreFocus()) focusHandover.capture(editor);
+      editor.setEditable(!suspended, false);
+      if (!suspended && canRestoreFocus()) focusHandover.restore(editor);
+    });
+  }, [bodyHandle, doc, editable, editor, focusHandover, node.id]);
+  const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
+    epicId,
+    tileId,
+    artifactId: node.id,
+    doc,
+    editor,
+    bodyReadOnly,
+    commentsUnavailable,
+  });
+  const bodySyncing = useEpicArtifactBodySyncing(node.id);
+  const { cacheKeyIdentity } = useCommentThreadsReadScope(
+    sessionHostClient,
+    epicId,
+  );
+  const commentThreadReadHash = useHostQueryEntryHash({
+    client: sessionHostClient,
+    method: "epic.listCommentThreads",
+    params: commentThreadAddress,
+    cacheKeyIdentity,
+  });
+  const repairReadScope = useMemo(
+    () => ({ sessionHostClient, commentThreadReadHash }),
+    [sessionHostClient, commentThreadReadHash],
+  );
+  useRepairCommentHighlights({
+    editor,
+    fragment,
+    ...currentThreadsForHighlightRepair(commentThreads, {
+      commentsSupported,
+      bodySyncing,
+      laneDroppedAt,
+      poll: threadsQuery,
+    }),
+    editable,
+    readScope: repairReadScope,
   });
   const artifactImagePaste = useArtifactImagePaste(editor, epicId, node.id);
 
@@ -585,17 +879,32 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   }, [editor, isActive, editable, node.id, node.instanceId, node.type]);
 
   const commentAction = useMemo<ArtifactCommentAction | null>(() => {
-    if (!commentsSupported || editor === null) return null;
+    if (!canDraftComment || editor === null) return null;
     return {
       onStart: () => {
         startCommentDraft(
           editor,
-          { epicId, tabId: viewTabId, tileId, artifactId: node.id },
+          {
+            epicId,
+            tabId: viewTabId,
+            tileId,
+            artifactId: node.id,
+            bodyDoc: doc,
+          },
           setDraft,
         );
       },
     };
-  }, [commentsSupported, editor, epicId, viewTabId, tileId, node.id, setDraft]);
+  }, [
+    canDraftComment,
+    doc,
+    editor,
+    epicId,
+    viewTabId,
+    tileId,
+    node.id,
+    setDraft,
+  ]);
 
   // Send to chat: the excerpt is frozen the moment the button is pressed and
   // kept tile-local - a sibling pane editing the same artifact must not adopt
@@ -701,21 +1010,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     ownedDraftRange,
   ]);
 
-  // Anchor positions: the `AnchorReporter` Tiptap extension (mounted by
-  // `useCollabTileEditor` when `anchorScope` is non-null) writes into
-  // `useAnchorPositionsStore` on every editor transaction. We only need
-  // an unmount-time cleanup here so a closed tile's bucket doesn't outlive
-  // the editor instance.
-  const clearAnchorPositions = useAnchorPositionsStore(
-    (s) => s.clearForArtifact,
-  );
-  useEffect(() => {
-    if (!commentsSupported) return;
-    return () => {
-      clearAnchorPositions(epicId, node.id);
-    };
-  }, [commentsSupported, epicId, node.id, clearAnchorPositions]);
-
   // Preserve the document's reading position across epic switches and remount.
   // Gated on the editor existing so restore waits for real content to lay out.
   const {
@@ -752,7 +1046,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col">
       <MobileDrawerVisibleTilePaintReporter ready={editor !== null} />
-      <CollabTileBodySyncStrip artifactId={node.id} testId={testId} />
+      <CollabTileBodySyncStrip
+        artifactId={node.id}
+        reconnecting={heldSource !== undefined}
+        testId={testId}
+      />
       <ArtifactHeadingMinimapMount
         editor={editor}
         node={node}
@@ -791,7 +1089,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                   artifactId={node.id}
                   fragment={fragment}
                 >
-                  <EditorContent editor={editor} />
+                  <EditorFocusBoundary
+                    editor={editor}
+                    handover={focusHandover}
+                    available={focusAvailable}
+                    isWriteSealed={isWriteSealed}
+                  >
+                    <EditorContent editor={editor} />
+                  </EditorFocusBoundary>
                 </ArtifactImageRetryProvider>
               </ArtifactAttachmentScopeContext.Provider>
             </div>
@@ -817,18 +1122,20 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
         </div>
         {editor !== null && commentsSupported ? (
           <>
-            <FloatingDraftPopover
-              epicId={epicId}
-              hostClient={tabHostClient}
-              artifactType={commentArtifactKind}
-              artifactId={node.id}
-              tileId={tileId}
-              editor={editor}
-              onCreated={onActivateThread}
-            />
+            {canDraftComment && canShowDraft ? (
+              <FloatingDraftPopover
+                epicId={epicId}
+                hostClient={sessionHostClient}
+                artifactType={commentArtifactKind}
+                artifactId={node.id}
+                tileId={tileId}
+                editor={editor}
+                onCreated={onActivateThread}
+              />
+            ) : null}
             <ThreadAnchorHoverPopover
               epicId={epicId}
-              hostClient={tabHostClient}
+              hostClient={sessionHostClient}
               artifactType={commentArtifactKind}
               artifactId={node.id}
               laneThreads={laneThreads}
@@ -883,9 +1190,11 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
  */
 function CollabTileBodySyncStrip(props: {
   readonly artifactId: string;
+  readonly reconnecting: boolean;
   readonly testId: string;
 }) {
-  const syncing = useEpicArtifactBodySyncing(props.artifactId);
+  const peerSyncing = useEpicArtifactBodySyncing(props.artifactId);
+  const syncing = props.reconnecting || peerSyncing;
   const escalated = useLoadDeadline(
     syncing ? props.artifactId : null,
     LINK_DOWN_ESCALATION_MS,
@@ -907,7 +1216,9 @@ function CollabTileBodySyncStrip(props: {
         data-testid={`${props.testId}-body-syncing-label`}
         className="sr-only"
       >
-        {streamSyncingLabel(escalated)}
+        {props.reconnecting
+          ? collabTileNotice("retrying", false, true, true)
+          : streamSyncingLabel(escalated)}
       </span>
     </div>
   );

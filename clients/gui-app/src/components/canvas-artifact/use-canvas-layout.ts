@@ -9,7 +9,7 @@ import {
 export function useCanvasLayout(artifactId: string): CanvasLayoutStore | null {
   // The fragment accessor leases the body and returns its projection, including
   // all four layout roots. It never reads the root epic document.
-  const fragment = useEpicArtifactFragment(artifactId);
+  const fragment = useEpicArtifactFragment(artifactId, undefined);
   return useCanvasLayoutDocument(fragment?.doc ?? null, artifactId);
 }
 export function useCanvasLayoutDocument(

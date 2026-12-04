@@ -115,6 +115,7 @@ describe("<EpicRouteSessionBody />", () => {
     useInitialChatHandoffMock.mockReset();
     useEpicRouteSynchronizationMock.mockReset();
     useEpicSyncChatRecordsMock.mockReset();
+    useEpicSyncChatRecordsMock.mockReturnValue(null);
   });
 
   it("keeps visual state mounted but suppresses route-global effects when inactive", () => {
@@ -140,7 +141,10 @@ describe("<EpicRouteSessionBody />", () => {
     renderBody({ ...BODY_PROPS, active: true });
 
     expect(screen.getByTestId("epic-shell").dataset.active).toBe("true");
-    expect(useEpicRouteSynchronizationMock).toHaveBeenCalledWith(BODY_PROPS);
+    expect(useEpicRouteSynchronizationMock).toHaveBeenCalledWith({
+      ...BODY_PROPS,
+      poolChats: null,
+    });
     expect(screen.getByTestId("epic-migration-modal").dataset.tabId).toBe(
       "tab-a",
     );

@@ -46,12 +46,9 @@ import {
   useRowSwipeTray,
 } from "@/components/epics/mobile/use-row-swipe-tray";
 import { useLongPress } from "@/hooks/ui/use-long-press";
-import { useEpicUpdateTitle } from "@/hooks/epic/use-epic-title-mutation";
-import { useEpicPinLocalHomeSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
-import {
-  useInlineRename,
-  type InlineRenameInputProps,
-} from "@/hooks/ui/use-inline-rename";
+import { useHistoryTitleRename } from "@/components/epics/history-title-rename";
+import { useHistoryRowLocalHomePinSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
+import type { InlineRenameInputProps } from "@/hooks/ui/use-inline-rename";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { cn } from "@/lib/utils";
 
@@ -74,6 +71,7 @@ interface TrayAction {
   readonly icon: ReactNode;
   readonly destructive: boolean;
   readonly unavailableReason: HistoryPinUnavailableReason | null;
+  readonly disabled?: boolean;
   readonly run: () => void;
 }
 
@@ -141,10 +139,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
   // offers neither.
   const canRename =
     canEditHistoryItemTitle(item, cloudAuthorized) && !isDeleteInFlight;
-  // `null` for the same reason as the desktop row, and it dispatches through
-  // that row's handler: History's local-home readings come from the window's
-  // own host, so gate and dispatch name the same machine.
-  const localHomePinSupported = useEpicPinLocalHomeSupported(null);
+  const localHomePinSupported = useHistoryRowLocalHomePinSupported(item);
   const pinUnavailableReason = historyPinUnavailableReason(
     item,
     cloudAuthorized,
@@ -155,33 +150,12 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     (s) => s.resolveTabIdForEpic(item.epicId) ?? item.epicId,
   );
 
-  const { mutate: renameEpicTitle, isPending: isRenamePending } =
-    useEpicUpdateTitle();
-  const commitTitle = useCallback(
-    (nextTitle: string) => {
-      // Re-checked at COMMIT, as the desktop row does: a rename begun before
-      // a demotion must not land on the retained credential afterwards.
-      if (
-        item.isLocalHome !== true &&
-        !authorizesCloudCapability(useAuthStore.getState().status)
-      ) {
-        return;
-      }
-      renameEpicTitle({
-        epicDelta: { id: item.epicId, title: nextTitle, updatedAt: Date.now() },
-      });
-    },
-    [item.epicId, item.isLocalHome, renameEpicTitle],
-  );
   const {
     isEditing: isRenaming,
     startEditing: startRenaming,
     inputProps: renameInputProps,
-  } = useInlineRename({
-    value: item.title,
-    canEdit: canRename && !isRenamePending,
-    onCommit: commitTitle,
-  });
+    titleBusy,
+  } = useHistoryTitleRename(item, canRename);
 
   const setTrayOpen = useCallback(
     (open: boolean) => {
@@ -197,6 +171,7 @@ export const MobileHistoryRow = memo(function MobileHistoryRow(
     displayTitle,
     pinUnavailableReason,
     canRename,
+    titleBusy,
     canDelete,
     isPinPending,
     onSetPinned,
@@ -657,6 +632,7 @@ function RowActionTray(props: {
           <button
             type="button"
             aria-label={action.label}
+            disabled={action.disabled}
             aria-disabled={action.unavailableReason !== null || undefined}
             data-local-home-pin-unavailable={
               action.unavailableReason !== null || undefined
@@ -665,7 +641,9 @@ function RowActionTray(props: {
             style={{ width: `${TRAY_ACTION_PX}px` }}
             className={cn(
               "flex shrink-0 items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
-              action.unavailableReason === null && "active:press-scrim",
+              action.unavailableReason === null &&
+                action.disabled !== true &&
+                "active:press-scrim",
               trayActionToneClass(action),
             )}
             onClick={() => {
@@ -687,7 +665,7 @@ function RowActionTray(props: {
  * that cannot run should not still read as dangerous.
  */
 function trayActionToneClass(action: TrayAction): string {
-  if (action.unavailableReason !== null) {
+  if (action.unavailableReason !== null || action.disabled === true) {
     return "cursor-default bg-foreground/8 text-muted-foreground opacity-60";
   }
   if (action.destructive) {
@@ -701,6 +679,7 @@ function buildTrayActions(args: {
   readonly displayTitle: string;
   readonly pinUnavailableReason: HistoryPinUnavailableReason | null;
   readonly canRename: boolean;
+  readonly titleBusy: boolean;
   readonly canDelete: boolean;
   readonly isPinPending: boolean;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
@@ -738,6 +717,7 @@ function buildTrayActions(args: {
   if (args.canRename) {
     actions.push({
       kind: "rename",
+      disabled: args.titleBusy,
       label: `Rename ${displayTitle}`,
       icon: <Pencil className="size-4" />,
       destructive: false,

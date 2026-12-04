@@ -75,6 +75,10 @@ import { processReconnectEngine } from "@traycer-clients/shared/host-client/host
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
+import {
+  getWindowLineageId,
+  nextPoolConnectionLineageId,
+} from "@/lib/host/window-lineage";
 import { appLogger } from "@/lib/logger";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
@@ -302,6 +306,7 @@ function buildSharedSessionTransport(
       webSocketFactory: browserStreamWebSocketFactory,
       requestId: uuidv4,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: params.proactiveWakeEligible,
     });
     if (poolTransport === null) return null;
@@ -342,8 +347,9 @@ function buildSharedSessionTransport(
         () => getHostBindingSnapshot()?.directory ?? null,
       ),
       door: appHostDoorObserver(params.target.hostId),
-      // The same as the runtime messenger: the first builder of this session sets it.
+      // The same as the runtime messenger: the first builder of this session sets both.
       showsNobodySignedIn: true,
+      takesOwnDeleteVerdict: true,
       onState: noteHostTokenRefusal,
       cloudAuthorized: params.cloudAuthorized,
       auth: params.auth,
@@ -358,6 +364,7 @@ function buildSharedSessionTransport(
       requestId: uuidv4,
       evidence: transportEvidenceRelay,
       clientIdentity: getGuiClientIdentity(),
+      windowLineageId: getWindowLineageId,
       proactiveWakeEligible: params.proactiveWakeEligible,
     });
     if (remoteTransport === null) return null;
@@ -497,6 +504,8 @@ export function buildHostStreamClient(
     initialBackoffMs: DEFAULT_INITIAL_BACKOFF_MS,
     maxBackoffMs: DEFAULT_MAX_BACKOFF_MS,
     clientIdentity: getGuiClientIdentity(),
+    // Its task tabs close on their own delete's answer: see `EpicAccessCoordinator`.
+    takesOwnDeleteVerdict: true,
   });
   if (params.watchHostTokens) {
     const stopWatching = params.hostTokens.subscribe((change) => {

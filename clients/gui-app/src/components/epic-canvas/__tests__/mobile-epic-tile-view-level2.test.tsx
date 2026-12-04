@@ -112,7 +112,10 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => null,
 }));
-vi.mock("@/lib/host", () => ({ useHostClient: () => null }));
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
+  useHostClient: () => null,
+}));
 // The owner of a tab opened by address is a host query, which this
 // provider-less suite has no client for; no tab here was opened that way.
 vi.mock("@/hooks/agent/use-agent-reference-query", async (importOriginal) => ({

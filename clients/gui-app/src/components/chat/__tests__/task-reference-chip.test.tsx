@@ -104,7 +104,7 @@ import {
   referencedAgent,
   resolveCalls,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const SIBLING_HOST_ID = "host-sibling";
 const TASK_ID = "6f1c2a9e-4b7d-4e21-9c3a-1d2e3f4a5b6c";
@@ -1458,7 +1458,14 @@ describe("a bare agent public id in a message", () => {
     });
 
     it("stays the thread's chip, and no lookup is sent, for a thread the window holds", async () => {
-      useSelectionAuthorityStore.setState({ effectiveHostId: HOST_ID });
+      const selection = mountTestSelectionAuthority({
+        hosts: [
+          { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
+        ],
+        savedPick: HOST_ID,
+        readyComputers: [HOST_ID],
+      });
+      expect(selection.snapshot().effectiveHostId).toBe(HOST_ID);
       holdThreads(queryClient, [threadSummary(THREAD_ID, EXCERPT)], {
         botId: BOT_ID,
         hostId: HOST_ID,
