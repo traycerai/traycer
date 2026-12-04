@@ -230,7 +230,11 @@ interface PreloadBridge {
     };
     onChange(handler: () => void): { dispose: () => void };
     getSnapshot(): Promise<DesktopMenuSnapshot>;
-    executeItem(revision: number, itemId: string): Promise<void>;
+    executeItem(
+      revision: number,
+      itemId: string,
+      modality: "mouse" | "keyboard",
+    ): Promise<void>;
     requestWindowReload(ignoreCache: boolean): Promise<void>;
     setWindowReloadDirty(dirty: boolean): void;
     setWindowReloadDialogAvailable(available: boolean): void;
@@ -849,7 +853,7 @@ describe("preload new-capability wiring", () => {
       revision: 8,
       menus: [],
     });
-    await bridge.menu.executeItem(8, "file/0");
+    await bridge.menu.executeItem(8, "file/0", "keyboard");
     bridge.menu.setWindowReloadDirty(true);
     bridge.menu.setWindowReloadDialogAvailable(true);
     await bridge.menu.requestWindowReload(false);

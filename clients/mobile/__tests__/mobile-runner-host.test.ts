@@ -29,6 +29,7 @@ import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directo
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
+import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   MobileVoiceAudio,
   type MicrophonePermissionState,
@@ -789,6 +790,173 @@ describe("MobileRunnerHost", () => {
       },
     );
     nativeMocks.browserOpen.mockResolvedValue(undefined);
+  });
+
+  it("sends phone account removal with an explicit JSON body and preserves refusal", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({}), { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const host = runner(null);
+
+    await expect(
+      host.deregisterHostFromAccount("fake-bearer", "host-1"),
+    ).resolves.toEqual({ kind: "not-found" });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:32350/api/v3/hosts/host-1/deregister",
+      expect.objectContaining({
+        method: "POST",
+        body: "{}",
+        redirect: "manual",
+        headers: expect.objectContaining({
+          Authorization: "Bearer fake-bearer",
+          "Content-Type": "application/json",
+        }),
+      }),
+    );
+  });
+
+  it("sends environment and sandbox requests through the phone consumer", async () => {
+    const host = runner(null);
+    const sandboxFetch = vi.fn(
+      async (_input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const path = String(_input);
+        if (path.endsWith("/hosts?include=binding")) {
+          return new Response(JSON.stringify({ hosts: [] }), { status: 200 });
+        }
+        if (path.endsWith("/api/sandboxes") && init?.method === "GET") {
+          return new Response(JSON.stringify({ sandboxes: [] }), {
+            status: 200,
+          });
+        }
+        if (path.endsWith("/api/sandboxes")) {
+          return new Response(
+            JSON.stringify({
+              code: "shape_not_offered",
+              reason: "cpus-out-of-range",
+            }),
+            { status: 400 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: "sandbox_transition_conflict",
+            reason: "transition-in-progress",
+            message: "This sandbox is already changing.",
+          }),
+          { status: 409 },
+        );
+      },
+    );
+    vi.stubGlobal("fetch", sandboxFetch);
+
+    nativeMocks.httpAnswers.push(
+      { status: 200, data: { items: [] } },
+      { status: 200, data: { deleted: true } },
+    );
+    const environmentOutcome = await deleteConfigurationMcpServer(
+      {
+        authnBaseUrl: "http://localhost:32350",
+        bearer: { kind: "cloud", getBearerToken: () => "fake-bearer" },
+        transport: host.environmentTransport,
+        onOriginSignIn: () => true,
+      },
+      {
+        environmentId: "env-1",
+        serverId: "mcp-test-server",
+      },
+    );
+    expect(environmentOutcome).toEqual({ outcome: "saved", reason: null });
+
+    await host.listTeamComputers("fake-bearer", "env-1");
+    const create = await host.createSandbox("fake-bearer", {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: null,
+      displayName: "phone-test",
+      idleMinutes: null,
+      burst: true,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: null,
+      createdByTaskId: null,
+      clientRequestId: null,
+    });
+    expect(create.kind).toBe("refused");
+    expect(create).toMatchObject({
+      kind: "refused",
+      status: 400,
+      code: "shape_not_offered",
+      reason: "cpus-out-of-range",
+    });
+    for (const verb of ["start", "stop", "resume"] as const) {
+      await expect(
+        host.runSandboxVerb("fake-bearer", "sbx_test", verb, null, 5_000),
+      ).resolves.toMatchObject({
+        kind: "refused",
+        status: 409,
+        code: "sandbox_transition_conflict",
+        reason: "transition-in-progress",
+        message: "This sandbox is already changing.",
+      });
+    }
+    expect(nativeMocks.httpRequests[1]).toMatchObject({
+      url: "http://localhost:32350/api/v3/environments/env-1/mcp-servers/mcp-test-server",
+      method: "DELETE",
+      data: {},
+      headers: {
+        Authorization: "Bearer fake-bearer",
+        "Content-Type": "application/json",
+      },
+    });
+    expect(
+      sandboxFetch.mock.calls.map(([input, init]) => ({
+        url: String(input),
+        method: init?.method,
+        body: init?.body,
+      })),
+    ).toEqual([
+      {
+        url: "http://localhost:32350/api/v3/environments/env-1/hosts?include=binding",
+        method: "GET",
+        body: undefined,
+      },
+      {
+        url: "http://localhost:5010/api/sandboxes",
+        method: "POST",
+        body: expect.any(String),
+      },
+      ...(["start", "stop", "resume"] as const).map((verb) => ({
+        url: `http://localhost:5010/api/sandboxes/sbx_test/${verb}`,
+        method: "POST",
+        body: "{}",
+      })),
+    ]);
+    for (const [, init] of sandboxFetch.mock.calls.slice(1)) {
+      expect(init?.headers).toMatchObject({
+        Authorization: "Bearer fake-bearer",
+        "Content-Type": "application/json",
+      });
+    }
+    expect(JSON.parse(String(sandboxFetch.mock.calls[1]?.[1]?.body))).toEqual({
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: null,
+      displayName: "phone-test",
+      idleMinutes: null,
+      burst: true,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: null,
+      createdByTaskId: null,
+      clientRequestId: null,
+    });
   });
 
   afterEach(() => {
