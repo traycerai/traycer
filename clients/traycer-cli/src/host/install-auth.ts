@@ -977,7 +977,7 @@ async function giveInstalledHostToTeam(
   moveTarget: EnvironmentOperationTarget,
   planHash: string,
 ): Promise<EnvironmentHostBinding> {
-  const { cloud, signInRejected } = createCliEnvironmentCloud(auth);
+  const { cloud, signInRefusal } = createCliEnvironmentCloud(auth);
   // The computer can start the move and restart before `start`'s reply is
   // sent; the staged attempt is then followed on the status instead.
   const sent: { attemptId: string | null; startReplyLost: boolean } = {
@@ -1028,7 +1028,7 @@ async function giveInstalledHostToTeam(
   } catch (error) {
     if (error instanceof CliError) throw error;
     if (error instanceof EnvironmentCloudError)
-      throw acceptanceFailure(error, signInRejected());
+      throw acceptanceFailure(error, signInRefusal() === "rejected");
     if (!sent.startReplyLost || sent.attemptId === null)
       throw hostRpcToCliError(error);
     attemptId = sent.attemptId;
