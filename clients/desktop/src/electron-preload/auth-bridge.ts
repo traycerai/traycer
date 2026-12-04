@@ -793,9 +793,12 @@ export interface AuthTokenStoreBridgeSurface {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult>;
-  delete(): Promise<void>;
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
-  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion>;
   cancelPendingSignIn?(
     accountId: string,
     pendingToken: string,
@@ -833,17 +836,21 @@ export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
         RunnerHostInvoke.authTokenStoreRotate,
         expected,
       ) as Promise<TokenRotateResult>,
-    delete: () =>
-      invokeRunnerHost(RunnerHostInvoke.authTokenStoreDelete) as Promise<void>,
+    delete: (expectedToken) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.authTokenStoreDelete,
+        expectedToken,
+      ) as Promise<"kept" | void>,
     deleteIfToken: (expectedToken) =>
       invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreDeleteIfToken,
         expectedToken,
       ) as Promise<"deleted" | "kept">,
-    deleteIfAccount: (accountId) =>
+    deleteIfAccount: (accountId, expectedToken) =>
       invokeRunnerHost(
         RunnerHostInvoke.authTokenStoreDeleteIfAccount,
         accountId,
+        expectedToken,
       ) as Promise<AccountCredentialDeletion>,
     cancelPendingSignIn: (accountId, pendingToken) =>
       invokeRunnerHost(

@@ -9,6 +9,7 @@ import type {
   HostTokenMintOutcome,
   HostTokenRenewal,
 } from "@traycer-clients/shared/auth/host-token-source";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import { forgetHostTokensOnSignOut } from "@traycer-clients/shared/auth/host-token-sign-out";
 import { startHostTokenRenewals } from "@traycer-clients/shared/auth/host-token-renewals";
 import { listTeamComputersViaHttp } from "@traycer-clients/shared/host-client/team-computers";
@@ -187,8 +188,30 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   const tokens = bridge.hostTokens;
   const readSignedInUser = async (): Promise<string | null> =>
     (await bridge.authTokenStore.get())?.user.id ?? null;
-  let confirmedChanges = 0;
-  let confirmSignedInUser: (userId: string | null) => void = () => undefined;
+  let revision = 0;
+  let observed: {
+    readonly userId: string;
+    readonly familyId: string | null;
+  } | null = null;
+  const observeSession = async (): Promise<void> => {
+    const started = ++revision;
+    const credentials = await bridge.authTokenStore.get();
+    if (started !== revision) return;
+    const previous = observed;
+    observed =
+      credentials === null
+        ? null
+        : {
+            userId: credentials.user.id,
+            familyId: readAccessTokenFamilyId(credentials.token),
+          };
+    if (
+      previous !== null &&
+      (previous.userId !== observed?.userId ||
+        previous.familyId !== observed.familyId)
+    )
+      await tokens.forgetSession?.(previous.userId, previous.familyId);
+  };
   // A window may ask before its refreshed sign-in reaches main: the ask then waits for
   // main's next sign-in change, one per person, a newer one answering the older
   // `already-current`. One from before a sign-out answers `superseded` and never mints.
@@ -419,13 +442,8 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
     RunnerHostInvoke.hostTokensForgetUser,
     async (_event, userId: unknown): Promise<HostTokenEraReply> => {
       assertString(userId, "hostTokensForgetUser.userId");
-      if (tokens.hasAuthoritativeUserRead === true) {
-        // A renderer can observe the same departure as main, or report it
-        // after the account has returned. Only main's confirmed transition
-        // advances the era. Discard any read overtaken by its watcher.
-        const startedAt = confirmedChanges;
-        const current = await readSignedInUser();
-        if (confirmedChanges === startedAt) confirmSignedInUser(current);
+      if (tokens.sessionScoped === true) {
+        await observeSession().catch(() => undefined);
       } else {
         await tokens.forgetUser(userId);
       }
@@ -462,23 +480,29 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
       });
     }),
   );
-  bridge.disposeFns.push(
-    forgetHostTokensOnSignOut(
-      {
-        current: readSignedInUser,
-        onChange: (listener) => {
-          confirmSignedInUser = (userId) => {
-            confirmedChanges += 1;
-            listener(userId);
-          };
-          return bridge.authTokenStore.subscribe((change) => {
-            confirmSignedInUser(change.present ? change.userId : null);
-          });
+  if (tokens.sessionScoped === true && tokens.forgetSession !== undefined) {
+    const stop = bridge.authTokenStore.subscribe(() => {
+      void observeSession().catch(() => undefined);
+    });
+    bridge.disposeFns.push(() => {
+      revision += 1;
+      stop();
+    });
+    void observeSession().catch(() => undefined);
+  } else {
+    bridge.disposeFns.push(
+      forgetHostTokensOnSignOut(
+        {
+          current: readSignedInUser,
+          onChange: (listener) =>
+            bridge.authTokenStore.subscribe((change) => {
+              listener(change.present ? change.userId : null);
+            }),
         },
-      },
-      tokens,
-    ),
-  );
+        tokens,
+      ),
+    );
+  }
 }
 
 /** The renderer's attachment request, checked field by field before it is sent. */

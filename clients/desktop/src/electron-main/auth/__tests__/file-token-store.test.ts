@@ -41,7 +41,10 @@ import {
   type SidecarState,
 } from "@traycer/protocol/config/credentials-wal";
 import { credentialsSignOutGenerationPath } from "@traycer/protocol/config/credentials-sign-out";
-import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
+import {
+  quarantinePath,
+  type RemovedAccountCredentials,
+} from "@traycer/protocol/config/credentials-mutation";
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
 import { DesktopAuthSession } from "../desktop-auth-session";
 import { registerAuthSessionIpc } from "../../ipc/auth-session-ipc";
@@ -1143,7 +1146,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
     const stage = join(homeDir, "desktop-state", "legacy-sends.staged.json");
     writeFileSync(stage, "{");
-    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+    expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+      "deleted",
+    );
 
     const faulted = await registerAccountRetirement(makeStore(), null, {
       ...options,
@@ -1242,7 +1247,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const directory = join(homeDir, "desktop-state");
     const path = join(directory, UNDELIVERED_SENDS_FILE_NAME);
     writeFileSync(path, readFileSync(path, "utf8").trimEnd().slice(0, -3));
-    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+    expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+      "deleted",
+    );
 
     const restarted = await registerAccountRetirement(
       makeStore(),
@@ -1286,7 +1293,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       `composer-run-settings.${credentialAccountHash("other-account")}.unreadable-1.json`,
     );
     writeFileSync(sibling, "recoverable sibling pick");
-    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+    expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+      "deleted",
+    );
     const restarted = await registerAccountRetirement(makeStore(), null, {
       seedPicks: false,
       sharedRecords: true,
@@ -1339,7 +1348,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       const saved = readFileSync(path, "utf8");
       if (kind === "temp") writeFileSync(path + ".12345.1.tmp", saved);
       else writeFileSync(path, saved.trimEnd().slice(0, -1));
-      expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+      expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+        "deleted",
+      );
       const restarted = await registerAccountRetirement(
         makeStore(),
         null,
@@ -1423,7 +1434,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         },
       }),
     );
-    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+    expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+      "deleted",
+    );
     const restarted = await registerAccountRetirement(makeStore(), null, opts);
     try {
       expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
@@ -1510,7 +1523,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         },
       }),
     );
-    expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+    expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+      "deleted",
+    );
     const restarted = await registerAccountRetirement(makeStore(), null, opts);
     try {
       expect(restarted.state.sharedAccountRecordsReady()).toBe(true);
@@ -1666,7 +1681,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await first.state.flush();
       } else {
         await first.dispose();
-        expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+        expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+          "deleted",
+        );
         if (when === "while quit with unread WAL") {
           const failure = vi
             .spyOn(coldAuth, "readAccountRetirements")
@@ -1962,7 +1979,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           { token: `other-token-${index}`, refreshToken: "other-refresh" },
           user,
         );
-        await store.deleteIfAccount(user.id);
+        await store.deleteIfAccount(user.id, undefined);
         await afterEach();
       }
     }
@@ -2083,7 +2100,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         } finally {
           await first.dispose();
         }
-        expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+        expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+          "deleted",
+        );
         if (receipt === "evicted")
           await signOthersInAndOut(auth, () => Promise.resolve());
         const history = await auth.readAccountRetirements();
@@ -2316,14 +2335,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           await first.dispose();
         }
 
-        expect((await auth.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+        expect((await auth.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+          "deleted",
+        );
         await auth.signIn(
           { token: "legacy-token", refreshToken: "legacy-refresh" },
           legacyOwner,
         );
-        expect((await auth.deleteIfAccount(legacyOwner.id)).kind).toBe(
-          "deleted",
-        );
+        expect(
+          (await auth.deleteIfAccount(legacyOwner.id, undefined)).kind,
+        ).toBe("deleted");
         await signOthersInAndOut(auth, () => Promise.resolve());
         const history = await auth.readAccountRetirements();
         expect(history.evictedThrough).toBeGreaterThan(0);
@@ -2453,7 +2474,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       await before.flush();
 
       // The desktop is closed while A signs out and 65 accounts follow.
-      await store.deleteIfAccount(IDENTITY.id);
+      await store.deleteIfAccount(IDENTITY.id, undefined);
       await signOthersInAndOut(store, () => Promise.resolve());
       const history = await store.readAccountRetirements();
       expect(
@@ -2489,7 +2510,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await store.readAccountRetirements(),
       );
       await before.flush();
-      await store.deleteIfAccount(IDENTITY.id);
+      await store.deleteIfAccount(IDENTITY.id, undefined);
       await signOthersInAndOut(store, () => Promise.resolve());
       await store.signIn(
         { token: "a-token-again", refreshToken: "a-refresh" },
@@ -2523,7 +2544,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         IDENTITY,
       );
       // A keeps its picks only in Local Storage; main holds no file for it.
-      await store.deleteIfAccount(IDENTITY.id);
+      await store.deleteIfAccount(IDENTITY.id, undefined);
       await signOthersInAndOut(store, () => Promise.resolve());
       await store.signIn(
         { token: "a-token-again", refreshToken: "a-refresh" },
@@ -2610,7 +2631,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         credentialVersion: 0,
       });
       expect(await load(other.id, null)).toMatchObject({ kind: "loaded" });
-      await writer.delete();
+      await writer.delete(undefined);
       await writer.signIn(
         { token: "other-session", refreshToken: "other-refresh" },
         other,
@@ -2678,7 +2699,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
     try {
       expect((await signIn("legacy-a", IDENTITY)).outcome).toBe("applied");
-      expect((await cli.signOut(null)).outcome).toBe("deleted");
+      expect((await cli.signOut(null, undefined)).outcome).toBe("deleted");
       expect((await signIn("new-owner-token", replacement)).outcome).toBe(
         "applied",
       );
@@ -2809,9 +2830,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             { token: "watch-history-b", refreshToken: "new-refresh" },
             b,
           );
-          await writer.delete();
+          await writer.delete(undefined);
         } else {
-          await writer.delete();
+          await writer.delete(undefined);
           const tokens = {
             token: replacementToken,
             refreshToken: "new-refresh",
@@ -3771,10 +3792,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
       try {
         if (where === "in the app") {
-          expect((await app.deleteIfAccount(IDENTITY.id)).kind).toBe("deleted");
+          expect((await app.deleteIfAccount(IDENTITY.id, undefined)).kind).toBe(
+            "deleted",
+          );
         } else {
           if (where === "by the CLI while the app is closed") app.dispose();
-          expect((await cli.signOut(null)).outcome).toBe("deleted");
+          expect((await cli.signOut(null, undefined)).outcome).toBe("deleted");
         }
         const accountHash = credentialAccountHash(IDENTITY.id);
         if (where !== "by the CLI while the app is closed") {
@@ -3919,14 +3942,51 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     expect(existsSync(credentialsPath())).toBe(true);
   });
 
-  it("delete removes the file", async () => {
+  it("retires an account only when the scoped sign-out still matches its sign-in", async () => {
+    const store = makeStore();
+    const previous = {
+      token: "fixture-previous-bearer",
+      refreshToken: "fixture-previous-refresh",
+    };
+    const replacement = {
+      token: "fixture-replacement-bearer",
+      refreshToken: "fixture-replacement-refresh",
+    };
+    await store.signIn(previous, IDENTITY);
+    await store.signIn(replacement, IDENTITY);
+    const removed = vi.fn();
+    const stop = store.onCredentialRemoved(removed);
+    try {
+      const stale = await store.deleteIfAccount(IDENTITY.id, previous.token);
+      expect(stale.kind).toBe("kept");
+      expect(removed).not.toHaveBeenCalled();
+      expect((await store.get())?.token === replacement.token).toBe(true);
+      expect(existsSync(quarantinePath(credentialsPath()))).toBe(false);
+
+      const current = await store.deleteIfAccount(
+        IDENTITY.id,
+        replacement.token,
+      );
+      expect(current.kind).toBe("deleted");
+      expect(removed).toHaveBeenCalledTimes(1);
+      expect(await store.get()).toBeNull();
+    } finally {
+      stop();
+    }
+  });
+
+  it("delete removes only the matching credentials without quarantining a bearer", async () => {
     const store = makeStore();
     await store.signIn({ token: "tok-1", refreshToken: "rt-1" }, IDENTITY);
-    expect(existsSync(credentialsPath())).toBe(true);
 
-    await store.delete();
+    await expect(store.delete("tok-departed")).resolves.toBe("kept");
+    expect(await store.get()).toMatchObject({ token: "tok-1" });
+    expect(existsSync(quarantinePath(credentialsPath()))).toBe(false);
+
+    await store.delete("tok-1");
     expect(await store.get()).toBeNull();
     expect(existsSync(credentialsPath())).toBe(false);
+    expect(existsSync(quarantinePath(credentialsPath()))).toBe(false);
   });
 
   it("delete rejects when the file cannot be removed", async () => {
@@ -3950,7 +4010,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       // contract is "delete rejects" (so AuthService stays signed in) — the
       // failure may surface as a typed non-deleted outcome or as an EACCES
       // throw from the lock/WAL path; either way the file must remain.
-      await expect(store.delete()).rejects.toThrow();
+      await expect(store.delete(undefined)).rejects.toThrow();
       expect(existsSync(credentialsPath())).toBe(true);
     } finally {
       chmodSync(parent, 0o700);
@@ -4039,7 +4099,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         probeChanges.push(change);
       });
 
-      await store.delete();
+      await store.delete(undefined);
       await vi.waitFor(
         () => {
           expect(probeChanges.some((c) => c.present === false)).toBe(true);
@@ -4061,7 +4121,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it("signIn on a second instance supersedes a prior sign-out tombstone", async () => {
     const a = makeStore();
     await a.signIn({ token: "tok-1", refreshToken: "rt-1" }, IDENTITY);
-    await a.delete();
+    await a.delete("tok-1");
     expect(await a.get()).toBeNull();
 
     const b = makeStore();
@@ -4265,7 +4325,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           expect(
             (await fixture.readAccount())?.records[fixture.key]?.value,
           ).toEqual(fixture.picks);
-          await writer.delete();
+          await writer.delete(undefined);
           expect(existsSync(path)).toBe(false);
           const deliver = await notice.promise;
           vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });

@@ -2326,8 +2326,8 @@ export type SignInSaveResult = "saved" | "disk-full";
 
 /**
  * What an explicit sign-out found under the file lock.
- * `deleted` carries the pair the lock removed. `kept` is a different
- * account still on disk. `absent` is an empty file.
+ * `deleted` carries the pair the lock removed. `kept` means the captured
+ * account or credential no longer matches. `absent` is an empty file.
  */
 export type AccountCredentialDeletion =
   | {
@@ -2337,7 +2337,7 @@ export type AccountCredentialDeletion =
       /** The removed pair's refresh token: its server session is this one. */
       readonly refreshToken: string;
     }
-  | { readonly kind: "kept"; readonly credentials: StoredCredentials }
+  | { readonly kind: "kept"; readonly credentials: StoredCredentials | null }
   | { readonly kind: "absent" };
 
 /**
@@ -2376,7 +2376,8 @@ export interface ITokenStore {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult>;
-  delete(): Promise<void>;
+  /** Returns `kept` if the captured token or empty state no longer matches. */
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   /**
    * Conditional delete for undoing a superseded sign-in's write: removes the
    * stored pair ONLY if it still holds exactly `expectedToken`, with the
@@ -2387,12 +2388,14 @@ export interface ITokenStore {
    */
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
   /**
-   * Explicit sign-out. Removes the file only when it holds `accountId`,
-   * whatever bearer is in it. `kept` is another account's pair, still on
-   * disk. `absent` is no pair. The removed token is the one the locked
-   * delete actually took.
+   * Explicit sign-out. Compares the account and any captured credential
+   * under the same lock as the removal. The removed token is the one the
+   * locked delete actually took.
    */
-  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion>;
   /** Cancels an uncommitted sign-in using the shell's locked save provenance. */
   cancelPendingSignIn?(
     accountId: string,

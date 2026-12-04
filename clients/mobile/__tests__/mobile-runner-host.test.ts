@@ -1222,7 +1222,7 @@ describe("MobileRunnerHost", () => {
     expect(closed).toBe(0);
 
     const signedOut = notifyWhen(host, false);
-    await host.tokenStore.delete();
+    await host.tokenStore.delete(undefined);
     await signedOut;
     expect(closed).toBe(1);
   });

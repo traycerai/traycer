@@ -391,9 +391,12 @@ export interface IpcAuthTokenStore {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult>;
-  delete(): Promise<void>;
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
-  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion>;
   acceptVerifiedSignIn?(
     token: string,
     accept: () => number | null,

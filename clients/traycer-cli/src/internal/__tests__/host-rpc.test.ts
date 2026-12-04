@@ -50,6 +50,7 @@ import {
   createHostTokenFilePersistence,
   hostTokensPath,
 } from "@traycer-clients/shared/auth/host-token-file";
+import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
 import type {
   HostRequestOptions,
   IHostMessenger,
@@ -341,14 +342,49 @@ const rotateMock = vi.fn();
 // read after a landed save installs them in the lease.
 let landed: StoredCredentials | null = null;
 // The person this case signs in as; a new one per case (see `nextCasePerson`).
-let person: CasePerson = nextCasePerson();
-function signedIn(): StoredCredentials {
+function familyIdFor(userId: string): string {
+  return `family-${userId}`;
+}
+
+function bearerForFamily(tag: string, familyId: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      familyId,
+      iat: 1_800_000_000,
+      exp: 1_900_000_000,
+      jti: tag,
+    }),
+  ).toString("base64url");
+  return `header.${payload}.signature`;
+}
+
+function personWithFamily(): CasePerson {
+  const person = nextCasePerson();
   return {
-    token: person.signIn,
-    refreshToken: `${person.signIn}-refresh`,
+    ...person,
+    signIn: bearerForFamily(
+      `sign-in-${person.userId}`,
+      familyIdFor(person.userId),
+    ),
+  };
+}
+
+let person: CasePerson = personWithFamily();
+function personFamilyId(): string {
+  return familyIdFor(person.userId);
+}
+
+function credentialsFor(token: string): StoredCredentials {
+  return {
+    token,
+    refreshToken: `${person.userId}-refresh`,
     savedAt: "2026-01-01T00:00:00.000Z",
     user: { id: person.userId, email: "a@b.c", name: "A" },
   };
+}
+
+function signedIn(): StoredCredentials {
+  return credentialsFor(person.signIn);
 }
 // When set, the first store read after the call asked the gate is held until `release` settles.
 const readHold: {
@@ -370,6 +406,12 @@ const fakeStore: CredentialsMutationStore = {
   rotate: vi.fn(async (...args: unknown[]): Promise<MutationResult> => {
     const result: MutationResult = await rotateMock(...args);
     landed = result.credentials;
+    if (landed !== null)
+      await writeCredentialsFile(
+        cliCredentialsPath(config.environment),
+        landed,
+        0,
+      );
     return result;
   }),
   signIn: vi.fn(),
@@ -390,19 +432,27 @@ const METHOD = "agent.list";
  * A host token already run out is held: a call is sent with it at once while
  * the mint for a new one runs beside it.
  */
-async function holdRanOutHostToken(): Promise<void> {
+async function holdHostToken(
+  hostId: string,
+  token: string,
+  expiresAtMs: number,
+): Promise<void> {
   await createHostTokenFilePersistence({
     environment: config.environment,
     lockWaitMs: 1_000,
     lockPollIntervalMs: 10,
   }).update((table) => {
-    const users = new Map(table);
-    users.set(
-      person.userId,
-      new Map([["d1", { token: "ran-out", expiresAtMs: Date.now() - 1_000 }]]),
-    );
-    return users;
+    const sessions = new Map(table);
+    const partition = hostTokenSessionKey(person.userId, personFamilyId());
+    const hosts = new Map(sessions.get(partition) ?? []);
+    hosts.set(hostId, { token, expiresAtMs });
+    sessions.set(partition, hosts);
+    return sessions;
   });
+}
+
+async function holdRanOutHostToken(): Promise<void> {
+  await holdHostToken("d1", "ran-out", Date.now() - 1_000);
 }
 
 function agentSendCommand(): Promise<unknown> {
@@ -463,7 +513,7 @@ beforeEach(async () => {
   }
   gateHooks.refusalEnding.afterAnswer = null;
   gateHooks.listeners.length = 0;
-  person = nextCasePerson();
+  person = personWithFamily();
   presentedHostTokens.length = 0;
   openedHostSessions.length = 0;
   agentEnvironment.capability = undefined;
@@ -660,24 +710,7 @@ describe("callHostRpc", () => {
   });
 
   it("opens with the stored host-only token without asking authn", async () => {
-    const persistence = createHostTokenFilePersistence({
-      environment: config.environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 10,
-    });
-    await persistence.update((table) => {
-      const users = new Map(table);
-      users.set(
-        person.userId,
-        new Map([
-          [
-            "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
-          ],
-        ]),
-      );
-      return users;
-    });
+    await holdHostToken("d1", "held-host-token", Date.now() + 10 * 60_000);
     requestMock.mockResolvedValue({ agents: [] });
 
     await callHostRpcAtEndpoint(
@@ -705,8 +738,12 @@ describe("callHostRpc", () => {
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     const saved = await readFile(path, "utf8");
     expect(JSON.parse(saved)).toMatchObject({
-      version: 1,
-      users: { [person.userId]: { d1: { token: "host-token-1" } } },
+      version: 2,
+      sessions: {
+        [hostTokenSessionKey(person.userId, personFamilyId())]: {
+          d1: { token: "host-token-1" },
+        },
+      },
     });
     expect(saved).not.toContain(person.signIn);
   });
@@ -866,10 +903,10 @@ describe("callHostRpc", () => {
     rotateMock.mockResolvedValue({
       outcome: "applied",
       credentials: {
-        token: "tok-2",
+        ...credentialsFor(
+          bearerForFamily("refreshed-sign-in", personFamilyId()),
+        ),
         refreshToken: "tok-2-refresh",
-        savedAt: "2026-01-01T00:00:00.000Z",
-        user: { id: person.userId, email: "a@b.c", name: "A" },
       },
       rejection: null,
       diskPressure: "clear",
@@ -968,11 +1005,14 @@ describe("callHostRpc", () => {
     try {
       await gateRead;
       landed = {
-        token: "sibling-sign-in",
+        ...credentialsFor(bearerForFamily("sibling-sign-in", personFamilyId())),
         refreshToken: "sibling-sign-in-refresh",
-        savedAt: "2026-01-01T00:00:01.000Z",
-        user: { id: person.userId, email: "a@b.c", name: "A" },
       };
+      await writeCredentialsFile(
+        cliCredentialsPath(config.environment),
+        landed,
+        0,
+      );
       release();
 
       expect(await settled).toMatchObject({
@@ -1058,11 +1098,16 @@ describe("callHostRpc", () => {
           await gateRead;
           // The sibling's save lands in the held read.
           landed = {
-            token: "sibling-sign-in",
+            ...credentialsFor(
+              bearerForFamily("sibling-sign-in", personFamilyId()),
+            ),
             refreshToken: "sibling-sign-in-refresh",
-            savedAt: "2026-01-01T00:00:01.000Z",
-            user: { id: person.userId, email: "a@b.c", name: "A" },
           };
+          await writeCredentialsFile(
+            cliCredentialsPath(config.environment),
+            landed,
+            0,
+          );
           storedWhenReleased = (await fakeStore.read())?.token;
           release();
         }
@@ -1076,7 +1121,9 @@ describe("callHostRpc", () => {
     it("maps the refusal the call failed with, not a rejected sign-in, when a sibling saves a sign-in during the gate's read", async () => {
       const { error, storedWhenReleased } = await failedByDoorRefusal(true);
 
-      expect(storedWhenReleased).toBe("sibling-sign-in");
+      expect(storedWhenReleased).toBe(
+        bearerForFamily("sibling-sign-in", personFamilyId()),
+      );
       expect(error).toMatchObject({
         code: CLI_ERROR_CODES.AUTH_REJECTED,
         message: "host refused the token",
@@ -1099,24 +1146,7 @@ describe("callHostRpc", () => {
   });
 
   it("reports a rejected stored credential when an expired host token's mint and sign-in refresh are refused", async () => {
-    const persistence = createHostTokenFilePersistence({
-      environment: config.environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 10,
-    });
-    await persistence.update((table) => {
-      const users = new Map(table);
-      users.set(
-        person.userId,
-        new Map([
-          [
-            "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
-          ],
-        ]),
-      );
-      return users;
-    });
+    await holdHostToken("d1", "held-host-token", Date.now() + 10 * 60_000);
     requestMock.mockRejectedValue(
       new HostRpcError({
         code: "UNAUTHORIZED",
@@ -2110,10 +2140,10 @@ describe("the pre-work gate's budget", () => {
     rotateMock.mockResolvedValue({
       outcome: "applied",
       credentials: {
-        token: "tok-2",
+        ...credentialsFor(
+          bearerForFamily("refreshed-sign-in", personFamilyId()),
+        ),
         refreshToken: "tok-2-refresh",
-        savedAt: "2026-01-01T00:00:00.000Z",
-        user: { id: person.userId, email: "a@b.c", name: "A" },
       },
       rejection: null,
       diskPressure: "clear",
@@ -2233,23 +2263,7 @@ describe("a caller that has given up", () => {
   }
 
   async function holdValidHostToken(): Promise<void> {
-    await createHostTokenFilePersistence({
-      environment: config.environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 10,
-    }).update((table) => {
-      const users = new Map(table);
-      users.set(
-        person.userId,
-        new Map([
-          [
-            "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
-          ],
-        ]),
-      );
-      return users;
-    });
+    await holdHostToken("d1", "held-host-token", Date.now() + 10 * 60_000);
   }
 
   /** The mint is refused and so is the sign-in's refresh: the gate would end the call. */

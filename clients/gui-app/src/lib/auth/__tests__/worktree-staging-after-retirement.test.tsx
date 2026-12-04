@@ -244,7 +244,7 @@ describe("mounted landing worktree staging at account retirement", () => {
     try {
       await vi.waitFor(() => expect(lane.hold.held).toBe(1));
       await act(async () => {
-        await lane.file.store.deleteIfAccount("user-1");
+        await lane.file.store.deleteIfAccount("user-1", undefined);
         await shared.signInAs(first, lane.host, a2);
       });
       expect(lane.session.get().token).toBe(a2);

@@ -40,8 +40,11 @@ describe("main owns retirement: store ownership", () => {
       const deleteReply = Promise.withResolvers<void>();
       const deleteCommitted =
         Promise.withResolvers<shared.AccountCredentialDeletion>();
-      pair.host.tokenStore.deleteIfAccount = async (accountId) => {
-        const result = await deleteA(accountId);
+      pair.host.tokenStore.deleteIfAccount = async (
+        accountId,
+        expectedToken,
+      ) => {
+        const result = await deleteA(accountId, expectedToken);
         deleteCommitted.resolve(result);
         await deleteReply.promise;
         return result;
@@ -438,7 +441,7 @@ describe("main owns retirement: store ownership", () => {
         pair.bus.holdTokens.add("fresh-a-token");
         await shared.beginSignIn(pair.first, pair.host, "fresh-a-token");
         await shared.waitUntilHeld(pair.bus, pair.first, "fresh-a-token");
-        await pair.file.store.deleteIfAccount("user-1");
+        await pair.file.store.deleteIfAccount("user-1", undefined);
         pair.bus.releaseHolds();
         await shared.waitInflight(pair.bus);
         expect(pair.session.get().token).toBe("account-b-token");
@@ -470,7 +473,7 @@ describe("main owns retirement: store ownership", () => {
         await vi.waitFor(() => {
           expect(built.hold.held).toBe(1);
         });
-        await built.file.store.deleteIfAccount("user-1");
+        await built.file.store.deleteIfAccount("user-1", undefined);
         await built.file.store.signIn(
           { token: "account-b-token", refreshToken: "account-b-refresh" },
           shared.ACCOUNT_B,

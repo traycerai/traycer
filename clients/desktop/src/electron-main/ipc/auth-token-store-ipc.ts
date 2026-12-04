@@ -91,9 +91,14 @@ export function registerAuthTokenStoreIpc(
     },
   );
 
-  bridge.handleInvoke(RunnerHostInvoke.authTokenStoreDelete, () => {
-    return bridge.authTokenStore.delete();
-  });
+  bridge.handleInvoke(
+    RunnerHostInvoke.authTokenStoreDelete,
+    (_event, expectedToken: unknown) => {
+      if (expectedToken !== null && expectedToken !== undefined)
+        assertString(expectedToken, "authTokenStoreDelete.expectedToken");
+      return bridge.authTokenStore.delete(expectedToken);
+    },
+  );
   // One IPC call for the whole conditional delete: the comparison and the
   // delete run inside a single locked FileTokenStore mutation, never composed
   // from separate get/delete invokes in a renderer.
@@ -106,9 +111,14 @@ export function registerAuthTokenStoreIpc(
   );
   bridge.handleInvoke(
     RunnerHostInvoke.authTokenStoreDeleteIfAccount,
-    (_event, accountId: unknown) => {
+    (_event, accountId: unknown, expectedToken: unknown) => {
       assertString(accountId, "authTokenStoreDeleteIfAccount");
-      return bridge.authTokenStore.deleteIfAccount(accountId);
+      if (expectedToken !== null && expectedToken !== undefined)
+        assertString(
+          expectedToken,
+          "authTokenStoreDeleteIfAccount.expectedToken",
+        );
+      return bridge.authTokenStore.deleteIfAccount(accountId, expectedToken);
     },
   );
   bridge.handleInvoke(

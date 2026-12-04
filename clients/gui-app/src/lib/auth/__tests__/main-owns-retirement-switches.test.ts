@@ -32,7 +32,7 @@ describe("main owns retirement: switch and cleanup", () => {
             "user-2",
           );
         });
-        await pair.file.store.deleteIfAccount("user-2");
+        await pair.file.store.deleteIfAccount("user-2", undefined);
         await vi.waitFor(() => {
           expect(pair.session.get().status).toBe("signed-out");
         });
@@ -68,7 +68,7 @@ describe("main owns retirement: switch and cleanup", () => {
           { token: "account-b-token", refreshToken: "account-b-refresh" },
           shared.ACCOUNT_B,
         );
-        await pair.file.store.deleteIfAccount("user-2");
+        await pair.file.store.deleteIfAccount("user-2", undefined);
         await pair.main.flush();
 
         expect(pair.session.get().profile?.userId).toBe("user-1");
@@ -115,7 +115,7 @@ describe("main owns retirement: switch and cleanup", () => {
       const keyA = shared.stage("user-1", "old-a-staging");
       const dispose = shared.registerDesktopStateRemovalIpc(pair);
       try {
-        await pair.file.store.deleteIfAccount("user-1");
+        await pair.file.store.deleteIfAccount("user-1", undefined);
         await vi.waitFor(async () => {
           expect(pair.session.get().status).toBe("signed-out");
           expect(shared.windowFace(pair.first).status).toBe("signed-out");

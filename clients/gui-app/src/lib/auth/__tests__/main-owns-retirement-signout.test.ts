@@ -330,7 +330,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
           ).toContain("/before-retirement"),
         );
         pair.file.gate.open = false;
-        await pair.file.store.deleteIfAccount(shared.ACCOUNT_A.id);
+        await pair.file.store.deleteIfAccount(shared.ACCOUNT_A.id, undefined);
         await vi.waitFor(async () => {
           expect(await read()).toEqual([
             expect.objectContaining({ pending: false }),
@@ -411,7 +411,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
             "/coalesced-a1-staging",
           );
         });
-        await otherStore.delete();
+        await otherStore.delete(undefined);
         const next = shared.signedInSnapshot(
           "account-a2-token",
           shared.PROFILE_A,
@@ -430,7 +430,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
           { token: "other-token", refreshToken: "other-refresh" },
           shared.ACCOUNT_B,
         );
-        await otherStore.delete();
+        await otherStore.delete(undefined);
         await pair.main.service.observeAccountRetirements(
           await otherStore.readAccountRetirements(),
         );
@@ -551,6 +551,49 @@ describe("main owns retirement: sign-out lifecycle", () => {
         expect(pair.session.get().token).toBe("account-c-token");
       } finally {
         pair.bus.releaseHolds();
+        disposeAuthInvoke();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps a same-account replacement that lands before explicit sign-out reaches main",
+    async () => {
+      const pair = await shared.bootOnA();
+      const disposeAuthInvoke = shared.registerAuthTokenStoreInvokes(pair);
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const deleteIfAccount = pair.file.store.deleteIfAccount.bind(
+        pair.file.store,
+      );
+      const parked = vi
+        .spyOn(pair.file.store, "deleteIfAccount")
+        .mockImplementationOnce(async (accountId, expectedToken) => {
+          entered.resolve();
+          await resume.promise;
+          return deleteIfAccount(accountId, expectedToken);
+        });
+      const replacement = {
+        token: "account-a2-token",
+        refreshToken: "account-a2-refresh",
+      };
+      const signOut = pair.first.service.signOut();
+      try {
+        await entered.promise;
+        await pair.file.store.signIn(replacement, shared.ACCOUNT_A);
+        resume.resolve();
+        await expect(signOut).resolves.toBe(true);
+        expect((await pair.file.store.get())?.token === replacement.token).toBe(
+          true,
+        );
+        expect(
+          (await pair.file.store.readAccountRetirements()).receipts,
+        ).toEqual([]);
+      } finally {
+        resume.resolve();
+        await signOut.catch(() => undefined);
+        parked.mockRestore();
         disposeAuthInvoke();
       }
     },

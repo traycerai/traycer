@@ -568,9 +568,9 @@ function startSignOutWaitingOnStorage(): Deferred<void> {
   const storage = deferred<void>();
   const deleteIfAccount = host.tokenStore.deleteIfAccount.bind(host.tokenStore);
   vi.spyOn(host.tokenStore, "deleteIfAccount").mockImplementation(
-    async (accountId) => {
+    async (accountId, expectedToken) => {
       await storage.promise;
-      return deleteIfAccount(accountId);
+      return deleteIfAccount(accountId, expectedToken);
     },
   );
   void service.signOut();

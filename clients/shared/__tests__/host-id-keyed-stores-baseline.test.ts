@@ -313,7 +313,7 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/auth/host-token-source.ts::storedIn": {
     class: "NOT-AN-ANSWER",
     reason:
-      "The local storage era of a token for a user and host id. Retiring the user clears the mark and advances the required era, so an old token is hidden before deletion lands.",
+      "The in-process era of a token for a user and host id. A live slot without a saved session partition is read only in the era that accepted it.",
   },
   "shared/auth/host-token-source.ts::tokens": { class: "RULING", ruling: "G3" },
   "shared/auth/host-token-store.ts::table": { class: "RULING", ruling: "G3" },

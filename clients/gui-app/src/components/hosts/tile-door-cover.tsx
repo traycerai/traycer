@@ -82,7 +82,7 @@ function TileDoorCoverAction(props: {
       onClick={() => {
         void useSignOutConfirmStore
           .getState()
-          .signOut(queryClient, hostBinding.auth, "signOut");
+          .signOut(queryClient, hostBinding.auth.prepareSignOut());
       }}
     >
       Switch account

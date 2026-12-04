@@ -145,7 +145,8 @@ export type DiskPressure = "low" | "clear";
 /**
  * The typed result of a mutation. `credentials` carries:
  *   - `applied`       -> the newly-committed pair;
- *   - `superseded`    -> the file pair the caller should adopt instead;
+ *   - `superseded`    -> the file pair the caller should adopt instead
+ *                        (explicit sign-out carries no pair);
  *   - `user-mismatch` -> the foreign file pair (for the reconcile worker);
  *   - `commit-failed` -> the minted pair the caller keeps active in memory;
  * and is `null` for `deleted`/`tombstoned`/`lock-busy`/`disk-full`/`spend-pending`/
@@ -227,8 +228,15 @@ export interface CredentialsMutationStore {
     preserveRefreshTokenIfBlank: boolean,
     signal: AbortSignal | null,
   ): Promise<MutationResult>;
-  /** Delete under the lock (ENOENT-tolerant); always advances the tombstone. */
-  signOut(signal: AbortSignal | null): Promise<MutationResult>;
+  /**
+   * Delete under the lock and advance the tombstone. An expected token (or
+   * null for an empty file) compares the captured state without quarantining
+   * it. Undefined signs out whatever the file holds under the lock.
+   */
+  signOut(
+    signal: AbortSignal | null,
+    expectedToken: string | null | undefined,
+  ): Promise<MutationResult>;
   /**
    * Conditional delete: removes the file ONLY if it still holds exactly
    * `expectedToken`, with the comparison and the delete inside the same
@@ -244,8 +252,8 @@ export interface CredentialsMutationStore {
   ): Promise<MutationResult>;
   /**
    * Explicit sign-out of one account. Inside the lock: deletes when the file
-   * holds `accountId`, whatever the bearer; keeps another account's pair;
-   * reports an empty file. A pending cancellation only discards its own
+   * holds `accountId` and matches the captured credential when supplied;
+   * keeps a replacement. A pending cancellation only discards its own
    * bearer and never retires the account.
    */
   signOutIfAccount(
@@ -354,6 +362,7 @@ function ownsPendingCredential(
 
 interface AccountSignOutOptions {
   readonly accountId: string | null;
+  readonly expectedToken: string | null | undefined;
   readonly cancellation: (() => PendingSignInOwnership) | null;
   readonly signal: AbortSignal | null;
   readonly onRemoved: (removed: RemovedAccountCredentials) => void;
@@ -377,7 +386,7 @@ export type AccountSignOutResult =
       /** The removed pair's refresh token: its server session is this one. */
       readonly refreshToken: string;
     } & RemovedAccountCredentials)
-  | { readonly kind: "kept"; readonly credentials: StoredCredentials }
+  | { readonly kind: "kept"; readonly credentials: StoredCredentials | null }
   | { readonly kind: "absent" }
   | { readonly kind: "failed" };
 
@@ -936,13 +945,9 @@ export function createCredentialsMutationStore(
   async function runMutation(
     signal: AbortSignal | null,
     interactive: boolean,
-    // Whether the body may observe a QUARANTINED current pair. Only the two
-    // operations that HEAL the quarantine (the conditional delete and the
-    // drain) see it; every other mutation is served the same filtered view
-    // `read()` gives — so no mutation outcome can ever return, spend, or
-    // CAS against a pair whose delete is pending. Without this gate, a
-    // rotate could hand the quarantined pair out as `superseded`, or
-    // refresh it into a successor the quarantine no longer names.
+    // Deletions that compare the actual file and the quarantine drain can
+    // inspect a quarantined pair. Ordinary mutations take the same filtered
+    // view as read(), so a rotate cannot return or spend a quarantined pair.
     servesQuarantined: boolean,
     checkSpace: boolean,
     body: (ctx: {
@@ -1386,13 +1391,21 @@ export function createCredentialsMutationStore(
     return file;
   }
 
-  async function signOut(signal: AbortSignal | null): Promise<MutationResult> {
+  async function signOut(
+    signal: AbortSignal | null,
+    expectedToken: string | null | undefined,
+  ): Promise<MutationResult> {
     return runMutation(
       signal,
       true,
-      false,
+      expectedToken !== undefined,
       false,
       async ({ state, file }): Promise<MutationBodyResult> => {
+        if (
+          expectedToken !== undefined &&
+          (file?.token ?? null) !== expectedToken
+        )
+          return { outcome: "superseded", credentials: null, rejection: null };
         const commit = await commitMutation({
           paths: commitPaths,
           op: "signOut",
@@ -1484,7 +1497,14 @@ export function createCredentialsMutationStore(
   async function signOutIfAccount(
     options: AccountSignOutOptions,
   ): Promise<AccountSignOutResult> {
-    const { accountId, cancellation, signal, onRemoved, onDiscarded } = options;
+    const {
+      accountId,
+      expectedToken,
+      cancellation,
+      signal,
+      onRemoved,
+      onDiscarded,
+    } = options;
     const captured: { decision: AccountSignOutResult | null } = {
       decision: null,
     };
@@ -1498,6 +1518,18 @@ export function createCredentialsMutationStore(
         const pendingCancel = cancellation?.();
         const cancelled = pendingCancel?.owner ?? null;
         const save = pendingCancel?.save ?? null;
+        if (
+          expectedToken !== undefined &&
+          (file?.token ?? null) !== expectedToken
+        ) {
+          const served = await withoutQuarantine(file);
+          captured.decision = { kind: "kept", credentials: served };
+          return {
+            outcome: "superseded",
+            credentials: served,
+            rejection: null,
+          };
+        }
         if (
           (accountId !== null && file?.user.id !== accountId) ||
           (pendingCancel !== undefined &&

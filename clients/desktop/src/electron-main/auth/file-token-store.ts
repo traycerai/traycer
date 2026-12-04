@@ -684,8 +684,11 @@ export class FileTokenStore {
    * shared file). Rejects if the delete cannot land, so a failed sign-out stays
    * signed in rather than falsely reporting success.
    */
-  async delete(): Promise<void> {
-    await this.enqueue(() => this.removeAccount(null, null));
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
+    return this.enqueue(async () => {
+      const result = await this.removeAccount(null, null, expectedToken);
+      if (result.kind === "kept") return "kept";
+    });
   }
 
   /**
@@ -730,20 +733,28 @@ export class FileTokenStore {
    * Explicit sign-out of one account. The removed identity is the pair the
    * lock deleted, not the watcher's counter and not `read()`.
    */
-  deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion> {
-    return this.enqueue(() => this.removeAccount(accountId, null));
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion> {
+    return this.enqueue(() =>
+      this.removeAccount(accountId, null, expectedToken),
+    );
   }
 
   cancelPendingSignIn(
     accountId: string,
     pendingToken: string,
   ): Promise<AccountCredentialDeletion> {
-    return this.enqueue(() => this.removeAccount(accountId, pendingToken));
+    return this.enqueue(() =>
+      this.removeAccount(accountId, pendingToken, undefined),
+    );
   }
 
   private async removeAccount(
     accountId: string | null,
     pendingToken: string | null,
+    expectedToken: string | null | undefined,
   ): Promise<AccountCredentialDeletion> {
     const cancellation =
       pendingToken === null
@@ -756,6 +767,7 @@ export class FileTokenStore {
           };
     const result = await this.store.signOutIfAccount({
       accountId,
+      expectedToken,
       cancellation,
       signal: null,
       onRemoved: (removed) => {
@@ -779,7 +791,7 @@ export class FileTokenStore {
         refreshToken: result.refreshToken,
       };
     }
-    if (result.kind === "kept") {
+    if (result.kind === "kept" && result.credentials !== null) {
       this.rememberFile(result.credentials, ++this.nextObservation);
     }
     return result;

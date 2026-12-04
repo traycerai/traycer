@@ -681,11 +681,11 @@ export function attachFileStore(
     Promise.resolve(store.getSignInStorageLow());
   host.tokenStore.signIn = (tokens, identity) => store.signIn(tokens, identity);
   host.tokenStore.rotate = (expected) => store.rotate(expected);
-  host.tokenStore.delete = () => store.delete();
+  host.tokenStore.delete = (expectedToken) => store.delete(expectedToken);
   host.tokenStore.deleteIfToken = (expectedToken) =>
     store.deleteIfToken(expectedToken);
-  host.tokenStore.deleteIfAccount = (accountId) =>
-    store.deleteIfAccount(accountId);
+  host.tokenStore.deleteIfAccount = (accountId, expectedToken) =>
+    store.deleteIfAccount(accountId, expectedToken);
   host.tokenStore.cancelPendingSignIn = (accountId, pendingToken) =>
     store.cancelPendingSignIn(accountId, pendingToken);
   Object.assign(host.tokenStore, { retiresAccountsInMain: true });
@@ -1454,8 +1454,12 @@ export function registerAuthTokenStoreInvokes(pair: Pair): () => void {
   const cancelPendingSignIn = pair.host.tokenStore.cancelPendingSignIn?.bind(
     pair.host.tokenStore,
   );
-  pair.host.tokenStore.deleteIfAccount = (accountId) =>
-    invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, accountId);
+  pair.host.tokenStore.deleteIfAccount = (accountId, expectedToken) =>
+    invoke(
+      RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+      accountId,
+      expectedToken,
+    );
   pair.host.tokenStore.cancelPendingSignIn = (accountId, pendingToken) =>
     invoke(
       RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
@@ -1550,9 +1554,13 @@ export function registerMainAuthIpc(
   );
   const previousCancelPendingSignIn =
     pair.host.tokenStore.cancelPendingSignIn?.bind(pair.host.tokenStore);
-  pair.host.tokenStore.deleteIfAccount = async (accountId) =>
+  pair.host.tokenStore.deleteIfAccount = async (accountId, expectedToken) =>
     accountCredentialDeletion(
-      await invoke(RunnerHostInvoke.authTokenStoreDeleteIfAccount, accountId),
+      await invoke(
+        RunnerHostInvoke.authTokenStoreDeleteIfAccount,
+        accountId,
+        expectedToken,
+      ),
     );
   pair.host.tokenStore.cancelPendingSignIn = async (accountId, pendingToken) =>
     accountCredentialDeletion(
@@ -1683,6 +1691,7 @@ export function accountCredentialDeletion(
   }
   if (kind === "kept") {
     const credentials = objectField(value, "credentials");
+    if (credentials === null) return { kind, credentials };
     const user = objectField(credentials, "user");
     const token = objectField(credentials, "token");
     const refreshToken = objectField(credentials, "refreshToken");
@@ -1737,7 +1746,7 @@ export async function runQueuedRetirement(): Promise<LaneObservation> {
     await vi.waitFor(() => {
       expect(built.hold.held).toBe(1);
     });
-    await built.file.store.deleteIfAccount("user-1");
+    await built.file.store.deleteIfAccount("user-1", undefined);
     built.session.set(signedInSnapshot("account-a2-token", PROFILE_A));
     releaseHold(built.hold);
     await blocking;
@@ -2458,7 +2467,7 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
     await vi.waitFor(() => {
       expect(built.hold.held).toBe(1);
     });
-    await built.file.store.deleteIfAccount("user-1");
+    await built.file.store.deleteIfAccount("user-1", undefined);
     await beginSignIn(first, built.host, "account-a2-token");
     await waitUntilHeld(built.bus, first, "account-a2-token");
 

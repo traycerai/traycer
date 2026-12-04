@@ -138,7 +138,7 @@ it("keeps a replacement when the backing store only supports token-scoped cancel
   const backing = makeBackingStore(replacement);
   const store = new AuthTokenStore(backing.store);
   await expect(
-    store.deleteIfAccount(IDENTITY.id, "pending", null),
+    store.deleteIfAccount(IDENTITY.id, "pending", null, undefined),
   ).resolves.toEqual({
     kind: "kept",
     credentials: replacement,
