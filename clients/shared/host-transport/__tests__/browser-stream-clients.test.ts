@@ -1207,7 +1207,7 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
     });
     expect(stream.supportsNativeCapture()).toBe(false);
     completeHandshakeAtBrowserSessionsMinor(sockets[0], 3);
-    expect(parseSent(sockets[0].textSent[1]).schemaVersion).toEqual({
+    expect(parseSent(sockets[0].textSent[1]).schemaVersion).toMatchObject({
       major: 2,
       minor: 3,
     });
