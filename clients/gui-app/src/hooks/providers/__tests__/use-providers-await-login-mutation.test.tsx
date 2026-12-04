@@ -571,6 +571,41 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     expect(queryClient.getQueryData(key)).toBe("previous usage");
   });
 
+  it("leaves another provider's authenticated reconnect unchanged", async () => {
+    recordNegotiatedHostManifest(HOST_ID, {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    const { queryClient, wrapper } = makeWrapper();
+    const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+      HOST_ID,
+      "host.getRateLimitUsage",
+      {
+        accountContext: { type: "PERSONAL" },
+        providerId: "codex",
+        profileId: null,
+      },
+    );
+    queryClient.setQueryData(key, "previous usage");
+    mocks.requestWithOptions.mockResolvedValue({
+      state: v21Echo({ providerId: "codex" }),
+      existingProfileId: null,
+      codeRejected: false,
+      refusal: null,
+    });
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        request: { providerId: "codex", profileId: null },
+        signal: new AbortController().signal,
+        readsProfileOutcome: false,
+      });
+    });
+    expect(queryClient.getQueryData(key)).toBe("previous usage");
+    expect(
+      mocks.requestWithOptions.mock.calls[0]?.[2].requiredHostMethodVersion,
+    ).toBeNull();
+  });
+
   it("keeps usage when a non-null login echo is not authenticated", async () => {
     const { queryClient, wrapper } = makeWrapper();
     const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
