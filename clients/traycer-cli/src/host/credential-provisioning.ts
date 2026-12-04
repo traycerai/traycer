@@ -137,6 +137,8 @@ export interface ClaimedHostHandoff {
   readonly endpoint: HostTransportEndpoint;
   readonly beforeRelease: HostPidMetadata | null;
   readonly claimantUserId: string;
+  /** The ownership the claim ended, `null` when the computer cannot name it. */
+  readonly endedGeneration: number | null;
 }
 
 export interface ProvisionHostCredentialOptions {
@@ -741,26 +743,32 @@ export async function provisionInstalledHostCredential(
       )
         return null;
       // A separate CLI can sign out or switch accounts while the ack is in
-      // flight. The live lease only knows which account this process admitted.
-      const stored = await readCredentials();
-      if (
-        stored === null ||
-        stored.user.id !== afterClaim.claimantUserId ||
-        stored.token.length === 0
-      )
-        return { kind: "unauthorized" };
+      // flight or the process is read. The live lease only knows which account
+      // this process admitted.
+      const claimantUserId = afterClaim.claimantUserId;
+      const claimantStored = async (): Promise<boolean> => {
+        const stored = await readCredentials();
+        return (
+          stored !== null &&
+          stored.user.id === claimantUserId &&
+          stored.token.length > 0
+        );
+      };
+      if (!(await claimantStored())) return { kind: "unauthorized" };
       // The owner invite is tied to the /stream open. Check the process again
       // after its ack, including a restart the endpoint poll has not seen yet.
       const current = await readHostPidMetadata(options.environment);
       if (
-        current !== null &&
-        samePublishedHostProcess(observed, current) &&
-        processReleasedHosts.isCurrent(invitedOwner) &&
-        remaining() > 0 &&
-        releasedSignOn.mayPresentSignIn()
+        current === null ||
+        !samePublishedHostProcess(observed, current) ||
+        !processReleasedHosts.isCurrent(invitedOwner) ||
+        remaining() <= 0 ||
+        !releasedSignOn.mayPresentSignIn()
       )
-        return { kind: "active", minted: false };
-      return null;
+        return null;
+      return (await claimantStored())
+        ? { kind: "active", minted: false }
+        : { kind: "unauthorized" };
     };
     let verifyBackoffMs = VERIFY_BACKOFF_INITIAL_MS;
     for (;;) {

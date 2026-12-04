@@ -374,7 +374,7 @@ vi.mock("@traycer/protocol/config/credentials", async (importOriginal) =>
     await importOriginal<
       typeof import("@traycer/protocol/config/credentials")
     >(),
-    () => storedCredentialsUserId,
+    () => storedAccountRead(),
   ),
 );
 
@@ -547,10 +547,22 @@ let clearIntervalSpy: MockInstance;
 // A person no earlier case used: the process-scope judge of a sign-in is kept per person.
 let caseUserId = "";
 let storedCredentialsUserId = "";
+// Set to make the next read of the stored sign-in the last one that names this
+// account: a second CLI process replaces it right after that read.
+let accountChangesAfterNextRead = false;
+function storedAccountRead(): string {
+  const read = storedCredentialsUserId;
+  if (accountChangesAfterNextRead) {
+    accountChangesAfterNextRead = false;
+    storedCredentialsUserId = nextCasePerson().userId;
+  }
+  return read;
+}
 
 beforeEach(() => {
   caseUserId = nextCasePerson().userId;
   storedCredentialsUserId = caseUserId;
+  accountChangesAfterNextRead = false;
   mocks.callOrder = [];
   mocks.sessions = [];
   mocks.capturedOptions = null;
@@ -1371,20 +1383,26 @@ describe("provisionInstalledHostCredential", () => {
   it.each([
     {
       description: "confirms the current claimant's invited active ack",
-      accountChanged: false,
+      accountChange: null,
       expected: { kind: "active", minted: false },
     },
     {
       description:
         "rejects claim confirmation after the stored sign-in changes",
-      accountChanged: true,
+      accountChange: "before-ack",
+      expected: { kind: "unauthorized" },
+    },
+    {
+      description:
+        "rejects claim confirmation when the stored sign-in changes while the process is read",
+      accountChange: "while-process-read",
       expected: { kind: "unauthorized" },
     },
   ] satisfies Array<{
     description: string;
-    accountChanged: boolean;
+    accountChange: "before-ack" | "while-process-read" | null;
     expected: HostCredentialProvisionOutcome;
-  }>)("$description", async ({ accountChanged, expected }) => {
+  }>)("$description", async ({ accountChange, expected }) => {
     const hostId = "host-claim-ack-provenance";
     const releasedTeamProcess: HostPidMetadata = {
       ...localHostMetadata(),
@@ -1507,11 +1525,13 @@ describe("provisionInstalledHostCredential", () => {
             ),
           );
           const invited = processReleasedHosts.currentInstance(hostId);
-          if (lapIndex === 4 && accountChanged) {
+          if (lapIndex === 4 && accountChange === "before-ack") {
             // A second CLI process can replace the stored account while this
             // claimant process and its owner-invited ACK are still current.
             storedCredentialsUserId = nextCasePerson().userId;
           }
+          if (lapIndex === 4 && accountChange === "while-process-read")
+            accountChangesAfterNextRead = true;
           deliver(options, lapIndex === 3 ? "missing" : "active", invited);
           if (lapIndex === 4) sequenceDone.resolve();
         })().catch((error: unknown) => {
@@ -1532,6 +1552,7 @@ describe("provisionInstalledHostCredential", () => {
           endpoint: releasedEndpoint,
           beforeRelease: releasedTeamProcess,
           claimantUserId: caseUserId,
+          endedGeneration: 1,
         },
       }),
     );
