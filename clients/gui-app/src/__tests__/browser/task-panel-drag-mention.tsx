@@ -190,7 +190,7 @@ const messengerFactory = createFixtureMessengerFactory({
   extra: {
     "host.status": () => ({
       ready: true,
-      hostVersion: "1.2.3",
+      hostVersion: "2.0.0",
       protocolVersion: { major: 1, minor: 2 },
       busy: false,
       busySessionCount: 0,
