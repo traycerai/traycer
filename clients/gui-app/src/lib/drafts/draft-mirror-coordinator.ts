@@ -640,9 +640,9 @@ export function unbindNewChatDraftHost(epicId: string, hostId: string): void {
 }
 
 const sink: DraftMirrorSink = {
-  isDirty(draftId, purpose) {
+  isDirty(draftId) {
     return (
-      landingDraftIsDirty(draftId, purpose) ||
+      landingDraftIsDirty(draftId) ||
       composerDraftIsDirty(draftId) ||
       interviewDraftIsDirty(draftId) ||
       newChatDraftIsDirty(draftId)
@@ -1177,7 +1177,7 @@ function landingComposerWrite(draft: LandingDraftTab) {
     kind: "landing",
     target: landingTarget(),
     revision: draft.hostRevision,
-    lastTouchedAt: draft.importRepairLastTouchedAt ?? draft.lastTouchedAt,
+    lastTouchedAt: draft.lastTouchedAt,
     content: draft.content,
     selection: draft.selection,
     runSettings: draft.settings,
@@ -1353,22 +1353,6 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     out.push({
       generation: draft.generation,
       write: landingComposerWrite(draft),
-      ...(draft.importRepairLastTouchedAt === undefined
-        ? {}
-        : {
-            repairStillCurrent: () => {
-              const current = useLandingDraftStore
-                .getState()
-                .drafts.find(({ id }) => id === draft.id);
-              return (
-                current !== undefined &&
-                current.importRepairLastTouchedAt ===
-                  draft.importRepairLastTouchedAt &&
-                current.hostRevision === draft.hostRevision &&
-                current.generation === draft.generation
-              );
-            },
-          }),
     });
   }
   for (const { address, draft } of collectComposerDirtyWrites()) {

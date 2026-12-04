@@ -169,8 +169,6 @@ export interface LandingDraftTab {
   /** The last content edit made locally, compared with the host's write ACK. */
   readonly localContentGeneration?: number | undefined;
   readonly localContentEditId?: string | undefined;
-  /** Edit time of restored content awaiting an automatic mirror repair. */
-  readonly importRepairLastTouchedAt?: number | undefined;
   /** The edit received from main before this replacement was edited locally. */
   readonly retainedContentEditId?: string | null | undefined;
   readonly generation: number;
@@ -1627,10 +1625,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         if (!contentChanged && sameDraftSelection(draft.selection, selection)) {
           return;
         }
-        const localContentEditId =
-          contentChanged && desktopProjectionBridge !== null
-            ? uuidv4()
-            : draft.localContentEditId;
+        const edit = contentChanged
+          ? landingContentEdit(draft)
+          : { generation: draft.generation + 1 };
         set((state) => ({
           drafts: state.drafts.map((d) =>
             d.id === id
@@ -1639,14 +1636,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                   content,
                   selection,
                   lastTouchedAt: Date.now(),
-                  localContentEditId,
-                  importRepairLastTouchedAt: contentChanged
-                    ? undefined
-                    : d.importRepairLastTouchedAt,
-                  generation: d.generation + 1,
-                  localContentGeneration: contentChanged
-                    ? d.generation + 1
-                    : d.localContentGeneration,
+                  ...edit,
                 }
               : d,
           ),
@@ -1846,19 +1836,14 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts.map(
-          ({ importRepairLastTouchedAt: _repair, ...draft }) => ({
-            ...draft,
-            settings:
-              draft.settings === null
-                ? null
-                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-            ...stripBase64ImageNodesWithSelection(
-              draft.content,
-              draft.selection,
-            ),
-          }),
-        ),
+        drafts: state.drafts.map((draft) => ({
+          ...draft,
+          settings:
+            draft.settings === null
+              ? null
+              : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+          ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
+        })),
         activeDraftId: state.activeDraftId,
         resumeDraftId: state.resumeDraftId,
       }),
@@ -2217,15 +2202,27 @@ export function legacyStashLandingRow(input: {
   });
 }
 
+function landingContentEdit(
+  draft: LandingDraftTab,
+): Pick<
+  LandingDraftTab,
+  "generation" | "localContentGeneration" | "localContentEditId"
+> {
+  const generation = draft.generation + 1;
+  return {
+    generation,
+    localContentGeneration: generation,
+    localContentEditId:
+      desktopProjectionBridge === null ? draft.localContentEditId : uuidv4(),
+  };
+}
+
 function projectLandingMirrorState(
   draft: LandingDraftTab,
 ): Pick<
   DesktopPerWindowLandingDraft,
   "mirrorHostId" | "localContentEdit" | "localContentEditId"
 > {
-  // Until acknowledged, save the original unmirrored row. On restart the
-  // next offer can still decide it, including an explicit host deletion.
-  if (draft.importRepairLastTouchedAt !== undefined) return {};
   const mirrorHostId =
     draft.ownerHostId ??
     (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
@@ -2291,7 +2288,7 @@ function projectLandingDraftForDesktop(
       stripped.selection === null
         ? null
         : { from: stripped.selection.from, to: stripped.selection.to },
-    lastTouchedAt: draft.importRepairLastTouchedAt ?? draft.lastTouchedAt,
+    lastTouchedAt: draft.lastTouchedAt,
     settings: accountPreferencesServedByMainProcess()
       ? null
       : chatRunSettingsToDesktopValue(draft.settings),
@@ -2863,7 +2860,6 @@ function mirrorFieldsFromExisting(
   | "adoption"
   | "hostRevision"
   | "generation"
-  | "importRepairLastTouchedAt"
   | "localContentGeneration"
   | "syncedGeneration"
   | "ownerHostId"
@@ -2892,7 +2888,6 @@ function mirrorFieldsFromExisting(
     adoption: existing.adoption,
     hostRevision: existing.hostRevision,
     generation: existing.generation,
-    importRepairLastTouchedAt: existing.importRepairLastTouchedAt,
     localContentGeneration: existing.localContentGeneration,
     syncedGeneration: existing.syncedGeneration,
     ownerHostId: existing.ownerHostId,
@@ -2959,17 +2954,13 @@ function nonNegativeNumber(value: unknown): number {
     : 0;
 }
 
-export function landingDraftIsDirty(
-  draftId: string,
-  purpose: "sync" | "apply-host",
-): boolean {
+export function landingDraftIsDirty(draftId: string): boolean {
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((entry) => entry.id === draftId);
   return (
     draft !== undefined &&
     draft.generation > draft.syncedGeneration &&
-    (purpose === "sync" || draft.importRepairLastTouchedAt === undefined) &&
     landingDraftMayRestore(draftId)
   );
 }
@@ -3023,10 +3014,6 @@ export function landingDraftRememberSynced(
       collectedGeneration >= draft.generation
         ? draft.generation
         : draft.syncedGeneration,
-    ...(draft.importRepairLastTouchedAt !== undefined &&
-    collectedGeneration >= draft.generation
-      ? { importRepairLastTouchedAt: undefined }
-      : {}),
     // The host holds the row (and the retraction debt) from the first
     // ACK on: the one-shot pointer must not ride a later write.
     supersedes: hostRevision > 0 ? null : draft.supersedes,
@@ -3294,41 +3281,20 @@ function landingRowFromHostDocument(
   };
 }
 
-function restoredLandingEditToRepair(
+function importedLandingEditWins(
   draft: LandingDraftTab | undefined,
   hostEditTime: number,
   hostContent: JsonContent,
-): number | undefined {
-  if (draft === undefined || desktopProjectionBridge === null) return undefined;
-  // The 1.5.x window file saved content and edit time without mirror state.
-  // Require an older live offer before scheduling a repair.
-  const editTime =
-    draft.adoption.state === "unadopted" && draft.generation === 0
-      ? draft.lastTouchedAt
-      : draft.importRepairLastTouchedAt;
-  return editTime !== undefined &&
-    editTime > hostEditTime &&
+): boolean {
+  // The 1.5.x window file kept the content and edit time without mirror state.
+  return (
+    desktopProjectionBridge !== null &&
+    draft !== undefined &&
+    draft.adoption.state === "unadopted" &&
+    draft.generation === 0 &&
+    draft.lastTouchedAt > hostEditTime &&
     !sameJsonContent(draft.content, hostContent)
-    ? editTime
-    : undefined;
-}
-
-function nextImportRepairGeneration(
-  draft: LandingDraftTab,
-  document: Extract<DraftDocument, { kind: "landing" }>,
-): number {
-  const sameRevision =
-    document.revision === 0 ||
-    (draft.hostRevision === document.revision &&
-      draft.ownerHostId === document.ownerHostId);
-  // A repair can only use the offer it was collected against. A refreshed
-  // offer needs its own generation so the write queue can replace the old one.
-  return draft.importRepairLastTouchedAt !== undefined &&
-    draft.adoption.state === "adopted" &&
-    draft.adoption.hostId === document.adoption.hostId &&
-    sameRevision
-    ? draft.generation
-    : draft.generation + 1;
+  );
 }
 
 /**
@@ -3355,34 +3321,25 @@ export function applyLandingHostDocument(
     existing.hostRevision > document.revision
   )
     return false;
-  const importEditTime = restoredLandingEditToRepair(
+  const importedEdit = importedLandingEditWins(
     existing,
     document.lastTouchedAt,
     content,
   );
   if (
     existing !== undefined &&
-    (importEditTime !== undefined ||
-      (existing.importRepairLastTouchedAt === undefined &&
-        existing.generation > existing.syncedGeneration))
+    (importedEdit || existing.generation > existing.syncedGeneration)
   ) {
+    if (importedEdit) {
+      const edit = landingContentEdit(existing);
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === document.draftId ? { ...draft, ...edit } : draft,
+        ),
+      }));
+    }
     // A local edit in flight wins on content; the host wins on placement.
-    useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.map((draft) =>
-        draft.id === document.draftId
-          ? {
-              ...draft,
-              adoption: document.adoption,
-              ...(importEditTime !== undefined
-                ? {
-                    generation: nextImportRepairGeneration(draft, document),
-                    importRepairLastTouchedAt: importEditTime,
-                  }
-                : {}),
-            }
-          : draft,
-      ),
-    }));
+    adoptLandingDraft(document.draftId, document.adoption.hostId);
     // The document's OWNER, not its adoption host: this records whose
     // revision `document.revision` is, and the two differ on a replica.
     landingDraftRememberSynced(
@@ -3391,7 +3348,7 @@ export function applyLandingHostDocument(
       existing.syncedGeneration,
       document.ownerHostId,
     );
-    if (importEditTime !== undefined) notifyDraftLocalEdit(document.draftId);
+    if (importedEdit) notifyDraftLocalEdit(document.draftId);
     return true;
   }
   const next = landingRowFromHostDocument(document, content, existing);

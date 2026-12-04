@@ -468,7 +468,6 @@ export function sameOrdinaryDraftPayload(
 export interface DraftDirtyWrite {
   readonly write: DraftWrite;
   readonly generation: number;
-  readonly repairStillCurrent?: () => boolean;
 }
 
 /**
@@ -487,7 +486,7 @@ export interface QueuedDraftUpsert {
 }
 
 export interface DraftMirrorSink {
-  isDirty(draftId: string, purpose: "sync" | "apply-host"): boolean;
+  isDirty(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
   /**
@@ -1111,7 +1110,7 @@ export class DraftMirrorSession {
     // stream was opened for, and if that account is gone the frame is not this
     // window's to apply. `closed` cannot answer it - the close is on its way.
     if (this.sessionOwnerChanged()) return;
-    const localDirty = this.sink.isDirty(frame.draftId, "apply-host");
+    const localDirty = this.sink.isDirty(frame.draftId);
     const held = this.held.get(frame.draftId) ?? { kind: "absent" };
     const applies = clientDraftSubscribeFrameApplies({
       held,
@@ -1173,7 +1172,7 @@ export class DraftMirrorSession {
       this.writeIsRetired(document.draftId) ||
       held?.kind !== "row" ||
       held.revision !== document.revision ||
-      this.sink.isDirty(document.draftId, "sync")
+      this.sink.isDirty(document.draftId)
     )
       return;
     this.sink.rememberSynced(
@@ -1274,12 +1273,9 @@ export class DraftMirrorSession {
     entry: DraftDirtyWrite,
     signal: AbortSignal,
   ): Promise<void> {
+    if (!this.isCurrentWrite(signal)) return;
     const draftId = entry.write.draftId;
-    const canDispatch = () =>
-      this.isCurrentWrite(signal) &&
-      !this.writeIsRetired(draftId) &&
-      this.repairCanWrite(entry);
-    if (!canDispatch()) return;
+    if (this.writeIsRetired(draftId)) return;
     try {
       const prepared = await this.sink.prepareWrite(
         this.hostId,
@@ -1288,13 +1284,9 @@ export class DraftMirrorSession {
       );
       // Blob preparation is asynchronous. Submission can fence the row while
       // this write is waiting there, so gate again at actual RPC dispatch.
-      if (!canDispatch()) return;
-      const dispatch =
-        entry.repairStillCurrent === undefined
-          ? signal
-          : guardHostDispatch(AbortSignal.any([signal]), canDispatch);
-      const response = await this.rpc.upsert(prepared, dispatch);
-      if (!this.isCurrentWrite(signal) || !this.repairCanWrite(entry)) return;
+      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
+      const response = await this.rpc.upsert(prepared, signal);
+      if (!this.isCurrentWrite(signal)) return;
       // A committed write still advances the host frontier after retirement.
       // Deletion derives its tombstone from this frontier, and another stream
       // may already have delivered a newer row or tombstone while RPC awaited.
@@ -1316,7 +1308,7 @@ export class DraftMirrorSession {
       // leaves that handle out of `clearAllTimers()`'s reach - it would then
       // fire after `close()`.
       this.clearTimer(draftId);
-      if (this.sink.isDirty(response.draft.draftId, "sync")) {
+      if (this.sink.isDirty(response.draft.draftId)) {
         this.schedule(response.draft.draftId);
       }
     } catch (error: unknown) {
@@ -1330,20 +1322,10 @@ export class DraftMirrorSession {
       });
       // Dirty gate is correct (keep suppressing host frames) but it must
       // have a live retry behind it — re-arm with bounded backoff.
-      if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId, "sync")) {
+      if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId)) {
         this.scheduleRetry(draftId);
       }
     }
-  }
-
-  private repairCanWrite(entry: DraftDirtyWrite): boolean {
-    if (entry.repairStillCurrent === undefined) return true;
-    const held = this.held.get(entry.write.draftId);
-    return (
-      held?.kind !== "tombstone" &&
-      this.revisionOfHeld(entry.write.draftId) <= entry.write.revision &&
-      entry.repairStillCurrent()
-    );
   }
 
   private isCurrentWrite(signal: AbortSignal): boolean {
@@ -1483,7 +1465,7 @@ export class DraftMirrorSession {
         kind: "row",
         revision: document.revision,
       });
-      if (this.sink.isDirty(document.draftId, "apply-host")) continue;
+      if (this.sink.isDirty(document.draftId)) continue;
       if (failure.first !== null) await failure.first;
       const { installed } = await this.sink.queueUpsert(document);
       const acknowledgement = installed.then(() => {
@@ -1519,7 +1501,7 @@ export class DraftMirrorSession {
         revision: tombstone.revision,
         storeSeq: snapshotSeq,
       });
-      if (this.sink.isDirty(tombstone.draftId, "apply-host")) continue;
+      if (this.sink.isDirty(tombstone.draftId)) continue;
       this.sink.applyDelete(tombstone.draftId);
       this.sink.rememberSynced(
         tombstone.draftId,

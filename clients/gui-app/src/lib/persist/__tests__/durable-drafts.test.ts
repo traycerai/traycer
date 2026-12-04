@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
+import { draftsUpsertRequestSchema } from "@traycer/protocol/host/drafts/schemas";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -24,7 +25,7 @@ import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/des
 import { writeLegacyStage } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/desktop-state-test-support";
 import { BOT_BOX_DRAFTS_ROUTE_KEY } from "@traycer-clients/shared/bot-box-draft-operations";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type {
@@ -428,8 +429,8 @@ describe("landing drafts saved by 1.5.x", () => {
     );
     return {
       landing,
-      projection,
       mirror,
+      projection,
       close: () => {
         projection.dispose();
         landing.setLandingDraftDesktopProjectionBridge(null);
@@ -441,12 +442,8 @@ describe("landing drafts saved by 1.5.x", () => {
     "older live row",
     "newer live row",
     "tombstone",
-    "newer live row after failed repair",
-    "tombstone after failed repair",
-    "tombstone on the stream during repair",
-    "newer live row after failed repair and a local edit",
-    "newer live row after a caret move and restart during repair",
-    "second older live row during repair",
+    "older live row with a restart before upload",
+    "older live row with an account switch before upload",
   ] as const)(
     "reconciles a saved draft with a host %s and keeps the result after restart",
     async (hostState) => {
@@ -486,21 +483,15 @@ describe("landing drafts saved by 1.5.x", () => {
       let renderer = await openLandingRenderer(main, windowId);
       const { EMPTY_LANDING_DRAFT_CONTENT } =
         await import("@/stores/home/landing-draft-content");
-      const newerContent = doc("edited on the host later");
-      const authoredContent = doc("typed again while the repair waited");
-      const authorsAfterFailure = hostState.endsWith("and a local edit");
-      const failsFirstRepair = hostState.includes("after failed repair");
-      const endsWithTombstone = hostState.startsWith("tombstone");
-      const streamDeletes =
-        hostState === "tombstone on the stream during repair";
-      const reopensDuringRepair =
-        hostState ===
-        "newer live row after a caret move and restart during repair";
-      const refreshesRepair =
-        hostState === "second older live row during repair";
-      const firstWriteStarted = Promise.withResolvers<void>();
-      const releaseFirstWrite = Promise.withResolvers<void>();
-      const stream = new FakeStreamClient(true);
+      const reopens =
+        hostState === "older live row with a restart before upload";
+      const switchesAccount =
+        hostState === "older live row with an account switch before upload";
+      const keepsLocal = hostState.startsWith("older live row");
+      const hostContent =
+        hostState === "newer live row"
+          ? doc("edited on the host later")
+          : EMPTY_LANDING_DRAFT_CONTENT;
       const entry = { ...mockLocalHostEntry, hostId: "host-1" };
       let document: Extract<DraftDocument, { kind: "landing" }> = {
         draftId,
@@ -523,10 +514,7 @@ describe("landing drafts saved by 1.5.x", () => {
           halted: null,
         },
         portable: {
-          content:
-            hostState === "newer live row"
-              ? newerContent
-              : EMPTY_LANDING_DRAFT_CONTENT,
+          content: hostContent,
           selection: null,
           runSettings: null,
           composerMode: "chat",
@@ -540,61 +528,17 @@ describe("landing drafts saved by 1.5.x", () => {
         handlers: {},
       });
       const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
-      let repairFailed = false;
-      let streamRemovedDraft = false;
-      messenger.setHandlerAtVersion("drafts.list", callerVersion, () => {
-        if (repairFailed && authorsAfterFailure)
-          renderer.landing.useLandingDraftStore
-            .getState()
-            .setDraftContent(draftId, authoredContent, null);
-        const deleted =
-          hostState === "tombstone" ||
-          (endsWithTombstone && repairFailed && !streamDeletes);
-        return {
-          drafts: deleted ? [] : [document],
-          tombstones: deleted ? [{ draftId, revision: 2 }] : [],
-          snapshotSeq: 2,
-        };
-      });
+      messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
+        drafts: hostState === "tombstone" || switchesAccount ? [] : [document],
+        tombstones: hostState === "tombstone" ? [{ draftId, revision: 2 }] : [],
+        snapshotSeq: 2,
+      }));
       messenger.setHandlerAtVersion(
         "drafts.upsert",
         callerVersion,
         ({ draft }) => {
           if (draft.kind !== "landing")
             throw new Error("expected a landing upsert");
-          if (refreshesRepair && draft.revision === 1) {
-            firstWriteStarted.resolve();
-            const acknowledged = { ...document, ...draft, revision: 2 };
-            return releaseFirstWrite.promise.then(() => ({
-              draft: acknowledged,
-            }));
-          }
-          if ((failsFirstRepair || streamDeletes) && !repairFailed) {
-            repairFailed = true;
-            if (streamDeletes) {
-              stream.sessions[0]?.emit(
-                {
-                  kind: "delete",
-                  draftId,
-                  revision: 2,
-                  storeSeq: 3,
-                  hasBinaryPayload: false,
-                },
-                null,
-              );
-              streamRemovedDraft =
-                renderer.landing.useLandingDraftStore.getState().drafts
-                  .length === 0;
-              throw new Error("the repair collided with a deletion");
-            }
-            document = {
-              ...document,
-              revision: 2,
-              lastTouchedAt: lastTouchedAt + 40_000,
-              portable: { ...document.portable, content: newerContent },
-            };
-            throw new Error("the first repair write failed");
-          }
           document = { ...document, ...draft, revision: document.revision + 1 };
           return { draft: document };
         },
@@ -605,154 +549,111 @@ describe("landing drafts saved by 1.5.x", () => {
         findHostById: (id) => (id === entry.hostId ? entry : null),
         messenger,
       });
+      const account = switchesAccount ? ACCOUNT_B : ACCOUNT_A;
       host.setRequestContext(
         createRequestContextFixture({
           identity: {
-            userId: ACCOUNT_A,
-            username: ACCOUNT_A,
+            userId: account,
+            username: account,
             providerHandle: null,
           },
           origin: "renderer",
         }),
       );
-      const keepsLocal = hostState === "older live row" || refreshesRepair;
-      const assertHostWrites = () => {
-        const writes = messenger.calls.filter(
-          ({ method }) => method !== "drafts.list",
-        );
-        expect(writes).toHaveLength(
-          Number(keepsLocal || failsFirstRepair || streamDeletes) +
-            Number(authorsAfterFailure || refreshesRepair),
-        );
-        if (keepsLocal || failsFirstRepair || streamDeletes)
-          expect(writes[0]).toMatchObject({
-            method: "drafts.upsert",
-            params: {
-              draft: {
-                draftId,
-                revision: 1,
-                lastTouchedAt,
-                portable: { content: localContent },
-              },
-            },
-          });
-        if (authorsAfterFailure)
-          expect(writes[1]).toMatchObject({
-            method: "drafts.upsert",
-            params: {
-              draft: { draftId, portable: { content: authoredContent } },
-            },
-          });
-        if (refreshesRepair)
-          expect(writes[1]).toMatchObject({
-            params: {
-              draft: {
-                draftId,
-                revision: 2,
-                lastTouchedAt,
-                portable: { content: localContent },
-              },
-            },
-          });
-      };
       try {
-        if (reopensDuringRepair) {
-          renderer.landing.applyLandingHostDocument(
-            document,
-            document.portable.content,
-          );
-          const clock = vi
-            .spyOn(Date, "now")
-            .mockReturnValue(lastTouchedAt + 80_000);
-          try {
-            renderer.landing.useLandingDraftStore
-              .getState()
-              .setDraftSelection(draftId, { from: 3, to: 3 });
-            await renderer.projection.flush();
-          } finally {
-            clock.mockRestore();
-          }
+        expect(
+          renderer.landing.useLandingDraftStore.getState().drafts[0]?.content,
+        ).toEqual(localContent);
+        if (reopens) {
+          renderer.landing.applyLandingHostDocument(document, hostContent);
+          await renderer.projection.flush();
           renderer.close();
           await main.quit();
           activeMain = await launchMain();
           renderer = await openLandingRenderer(activeMain, windowId);
-          expect(
-            renderer.landing.useLandingDraftStore.getState().drafts[0]
-              ?.selection,
-          ).toEqual({ from: 3, to: 3 });
-          document = {
-            ...document,
-            revision: 2,
-            lastTouchedAt: lastTouchedAt + 40_000,
-            portable: { ...document.portable, content: newerContent },
-          };
+          expect(renderer.landing.landingDraftIsDirty(draftId)).toBe(true);
         }
-        expect(
-          renderer.landing.useLandingDraftStore.getState().drafts[0]?.content,
-        ).toEqual(localContent);
+        let authoredId: string | null = null;
+        if (switchesAccount) {
+          const { useAuthStore } = await import("@/stores/auth/auth-store");
+          const { draftRuntimeRegistry } =
+            await import("@/stores/home/draft-runtime-registry");
+          useAuthStore.setState({
+            status: "signed-in",
+            contextMetadata: { userId: ACCOUNT_A, username: ACCOUNT_A },
+          });
+          const { landing } = renderer;
+          landing.applyLandingHostDocument(document, hostContent);
+          const store = landing.useLandingDraftStore.getState();
+          authoredId = store.createDraft(null);
+          landing.adoptLandingDraft(authoredId, entry.hostId);
+          store.setDraftContent(authoredId, localContent, null);
+          expect(landing.landingDraftIsDirty(draftId)).toBe(true);
+          expect(landing.landingDraftIsDirty(authoredId)).toBe(true);
+          draftRuntimeRegistry.teardown();
+          useAuthStore.setState({
+            status: "signed-in",
+            contextMetadata: { userId: ACCOUNT_B, username: ACCOUNT_B },
+          });
+        }
         const session = renderer.mirror.acquireDraftMirrorSession({
           hostId: entry.hostId,
-          streamClient: stream,
+          streamClient: fakeDraftStreamClient(),
           timing: undefined,
           client: host.createRequester(entry),
         });
-        if (refreshesRepair) {
-          await firstWriteStarted.promise;
-          document = { ...document, revision: 2 };
-          stream.sessions[0].emit(
-            {
-              kind: "upsert",
-              draftId,
-              revision: 2,
-              storeSeq: 3,
-              hasBinaryPayload: false,
-              draft: document,
-            },
-            null,
-          );
-          await vi.waitFor(() =>
-            expect(
-              renderer.landing.useLandingDraftStore.getState().drafts[0]
-                ?.hostRevision,
-            ).toBe(2),
-          );
-          const collected = vi.spyOn(
-            renderer.landing,
-            "collectLandingDirtyWrites",
-          );
-          try {
-            const flushed = session.flush([draftId]);
-            await vi.waitFor(() => expect(collected).toHaveBeenCalled());
-            releaseFirstWrite.resolve();
-            await flushed;
-          } finally {
-            collected.mockRestore();
-          }
-        } else {
-          await session.refresh();
+        await session.refresh();
+        if (authoredId !== null) {
+          const listedAccounts = messenger.calls
+            .filter(({ method }) => method === "drafts.list")
+            .map(({ authority }) => authority.bearer.identity.userId);
+          expect(new Set(listedAccounts)).toEqual(new Set([ACCOUNT_B]));
+          const accountsWriting = (id: string) =>
+            messenger.calls
+              .filter(({ method }) => method === "drafts.upsert")
+              .filter(
+                ({ params }) =>
+                  draftsUpsertRequestSchema.parse(params).draft.draftId === id,
+              )
+              .map(({ authority }) => authority.bearer.identity.userId);
+          expect(accountsWriting(draftId)).toEqual(accountsWriting(authoredId));
+          return;
         }
         await renderer.projection.flush();
         await activeMain.quit();
         const next = await launchMain();
         const reopened = await openWindowFile(next);
         const savedDrafts = reopened.windows.get(windowId).landingDrafts;
-        const expectedContent = keepsLocal ? localContent : newerContent;
-        if (streamDeletes) expect(streamRemovedDraft).toBe(true);
         expect(savedDrafts).toMatchObject(
-          endsWithTombstone
+          hostState === "tombstone"
             ? []
             : [
                 {
                   id: draftId,
-                  content: authorsAfterFailure
-                    ? authoredContent
-                    : expectedContent,
+                  content: keepsLocal ? localContent : hostContent,
                 },
               ],
         );
-        assertHostWrites();
+        expect(
+          messenger.calls.filter(({ method }) => method !== "drafts.list"),
+        ).toMatchObject(
+          keepsLocal
+            ? [
+                {
+                  method: "drafts.upsert",
+                  params: {
+                    draft: {
+                      draftId,
+                      revision: reopens ? 0 : 1,
+                      lastTouchedAt,
+                      portable: { content: localContent },
+                    },
+                  },
+                },
+              ]
+            : [],
+        );
       } finally {
-        releaseFirstWrite.resolve();
         renderer.mirror.releaseDraftMirrorSession(entry.hostId);
         host.dispose();
         renderer.close();
