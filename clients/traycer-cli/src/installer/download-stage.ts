@@ -25,6 +25,7 @@ import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
   readHostStagedRecord,
   writeHostStagedRecordAt,
+  writeStageCountersignatureEvidence,
   type HostStagedRecord,
 } from "../manifest/host-staged";
 import {
@@ -631,6 +632,8 @@ export async function downloadAndStageHostInSegment(
       ...contenderOptions,
       reason: "host-download-stage-record",
     });
+    // Before the record, so a stage never exists without its evidence.
+    await writeStageCountersignatureEvidence(tempPath, stagedRecord);
     await writeHostStagedRecordAt(tempPath, stagedRecord);
 
     // Phase 3 - brief lock: reconcile, re-read, re-check the install

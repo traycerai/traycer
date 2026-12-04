@@ -7,8 +7,8 @@ import type { Environment } from "../runner/environment";
 import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
-  readHostStagedRecord,
   readHostStagedRecordAt,
+  stageLacksCountersignature,
 } from "../manifest/host-staged";
 import { hostInstallDir, hostStagedDir } from "../store/paths";
 import { sweepOwnedTempDirsWithVerifier } from "../store/owned-temp";
@@ -39,7 +39,8 @@ import { renameWithRetry } from "./rename-retry";
 //      `install.old-*` litter).
 //   3. stage deletion rules (malformed/unknown-schema sidecar,
 //      platform-arch mismatch, missing executable, comparable
-//      staged <= installed, orphan/no install record).
+//      staged <= installed, orphan/no install record, a registry stage
+//      without the ML-DSA evidence a build that requires it writes).
 //   4. `staged.old-*` aside recovery (delete when `staged/` exists, else
 //      restore the newest valid aside).
 //   5. owner-tokened temp sweep (identity outranks age).
@@ -53,7 +54,9 @@ export type StageDeletionReason =
   | "platform-arch-mismatch"
   | "executable-missing"
   | "stale-or-equal-version"
-  | "orphan-no-install-record";
+  | "orphan-no-install-record"
+  // A registry stage this build cannot show passed its ML-DSA check.
+  | "missing-countersignature";
 
 export type StagedAsideOutcome = "deleted" | "restored" | "none";
 
@@ -200,6 +203,9 @@ async function evaluateStageForDeletion(
   if (cmp.comparable && cmp.ordering !== "greater") {
     return "stale-or-equal-version";
   }
+  if (await stageLacksCountersignature(stagedDir, record)) {
+    return "missing-countersignature";
+  }
   return null;
 }
 
@@ -280,7 +286,8 @@ export async function purgeHostStage(
   const verify = verifyMutationCapability;
   const logger = createCliLogger(environment);
   const stagedDir = hostStagedDir(environment);
-  const staged = await readHostStagedRecord(environment);
+  // Raw, not the decision view: a purge must see the stage that is on disk.
+  const staged = await readHostStagedRecordAt(stagedDir);
   const actualStageFingerprint =
     staged?.stageId === null || staged?.stageId === undefined
       ? null

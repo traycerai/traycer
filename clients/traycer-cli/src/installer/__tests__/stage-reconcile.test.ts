@@ -142,6 +142,8 @@ import {
   writeHostStagedRecordAt,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
+import { config } from "../../config";
+import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { invalidateAsideDir } from "../aside-dirs";
 import { purgeHostStage, reconcileHostStage } from "../stage-reconcile";
 
@@ -579,5 +581,64 @@ describe("reconcileHostStage", () => {
     await reconcileHostStage(ENV);
     const read = await readHostInstallRecord(ENV);
     expect(read?.version).toBe(written.version);
+  });
+});
+
+describe("reconcileHostStage countersignature evidence", () => {
+  let originalMldsaPubkeys: readonly string[];
+
+  beforeEach(async () => {
+    sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-stage-mldsa-test-"));
+    osHome.current = sandboxRoot;
+    originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+    config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+    await writeInstall("1.0.0", {});
+  });
+
+  afterEach(() => {
+    config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+    rmSync(sandboxRoot, { recursive: true, force: true });
+  });
+
+  function writeEvidence(stageId: string, archiveSha256: string | null): void {
+    writeFileSync(
+      join(stagedDirFor(ENV), "staged.mldsa.json"),
+      JSON.stringify({ stageId, archiveSha256 }),
+    );
+  }
+
+  it.each([
+    ["there is none", null],
+    ["it names another stage", "other-stage-id"],
+  ])("deletes a registry stage when %s", async (_name, evidenceStageId) => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    if (evidenceStageId !== null) {
+      writeEvidence(evidenceStageId, record.archiveSha256);
+    }
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  });
+
+  it("keeps a stage whose evidence matches its record", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(existsSync(stagedDirFor(ENV))).toBe(true);
+  });
+
+  it("keeps a stage without evidence when no key is baked", async () => {
+    config.hostTrustedMldsaPubkeys = [];
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect(existsSync(stagedDirFor(ENV))).toBe(true);
   });
 });

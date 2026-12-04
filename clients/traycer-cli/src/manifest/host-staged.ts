@@ -1,4 +1,4 @@
-import { rename, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { HostStagedRecord as SharedHostStagedRecord } from "@traycer/protocol/config/installation";
 import {
@@ -8,6 +8,7 @@ import {
 } from "@traycer/protocol/config/installation";
 import type { Environment } from "../runner/environment";
 import { createCliLogger } from "../logger";
+import { mldsaCountersignatureRequired } from "../registry/trusted-keys";
 import { hostStagedDir } from "../store/paths";
 
 // The staged-store sidecar (`staged.json`) - Host Update Layer Redesign
@@ -37,17 +38,72 @@ export async function readHostStagedRecordAt(
   return readSharedHostStagedRecordAt(stagedDirPath);
 }
 
+// The stage every update decision may act on. A registry stage that a build
+// requiring the ML-DSA countersignature cannot show passed it reads as no
+// stage at all, so each planner takes its nothing-staged path and downloads
+// the host again through both checks; reconcile deletes the tree itself.
 export async function readHostStagedRecord(
   environment: Environment,
 ): Promise<HostStagedRecord | null> {
   const logger = createCliLogger(environment);
-  const record = await readHostStagedRecordAt(hostStagedDir(environment));
+  const stagedDir = hostStagedDir(environment);
+  const record = await readHostStagedRecordAt(stagedDir);
+  const lacksCountersignature =
+    record !== null && (await stageLacksCountersignature(stagedDir, record));
   logger.debug("Host staged record read completed", {
     environment,
     found: record !== null,
+    lacksCountersignature,
     version: record?.version ?? null,
   });
-  return record;
+  return lacksCountersignature ? null : record;
+}
+
+// A build that requires the ML-DSA countersignature stages a registry host
+// only after its registry client verified both signatures, and says so with
+// this file beside `staged.json`. A CLI that checked minisign alone never
+// writes it.
+const COUNTERSIGNATURE_EVIDENCE_FILENAME = "staged.mldsa.json";
+
+export async function writeStageCountersignatureEvidence(
+  stagedDirPath: string,
+  record: HostStagedRecord,
+): Promise<void> {
+  if (!mldsaCountersignatureRequired()) return;
+  await writeFile(
+    join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME),
+    `${JSON.stringify({ stageId: record.stageId, archiveSha256: record.archiveSha256 })}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+}
+
+export async function stageLacksCountersignature(
+  stagedDirPath: string,
+  record: HostStagedRecord,
+): Promise<boolean> {
+  if (!mldsaCountersignatureRequired() || record.source.kind !== "registry") {
+    return false;
+  }
+  let evidence: unknown;
+  try {
+    evidence = JSON.parse(
+      await readFile(
+        join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME),
+        "utf8",
+      ),
+    );
+  } catch {
+    return true;
+  }
+  return !(
+    record.stageId !== null &&
+    evidence !== null &&
+    typeof evidence === "object" &&
+    "stageId" in evidence &&
+    evidence.stageId === record.stageId &&
+    "archiveSha256" in evidence &&
+    evidence.archiveSha256 === record.archiveSha256
+  );
 }
 
 // Writes the sidecar atomically at an explicit directory - used both to

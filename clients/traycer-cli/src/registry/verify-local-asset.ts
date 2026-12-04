@@ -11,7 +11,7 @@ export async function verifyLocalAsset(opts: {
   readonly sizeBytes: number;
   readonly sha256: string;
   readonly publicKeyId: string;
-  readonly signatureText: string;
+  readonly signature: Buffer;
   readonly signatureSourceLabel: string;
   readonly trustedKeys: readonly ParsedMinisignPublicKey[];
   readonly mldsa: MldsaSidecarCheck | null;

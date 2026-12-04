@@ -147,7 +147,9 @@ export function parseMinisignSignatureFile(
 
 export interface VerifyMinisignArchiveOptions {
   readonly archivePath: string;
-  readonly signatureText: string;
+  // The signature file's exact bytes: the minisign parser reads them as
+  // text, and a countersignature covers them as they are.
+  readonly signature: Buffer;
   readonly signatureSourceLabel: string;
   readonly trustedKeys: readonly ParsedMinisignPublicKey[];
   // The required ML-DSA countersignature, or null in a build that bakes no
@@ -156,8 +158,9 @@ export interface VerifyMinisignArchiveOptions {
 }
 
 export interface MldsaSidecarCheck {
-  // The sidecar beside the signature, or null when there is none.
-  readonly sidecarText: string | null;
+  // Reads the sidecar beside the signature; null when there is none. Called
+  // only once the minisign signature has verified.
+  readonly readSidecar: () => Promise<string | null>;
   readonly sidecarSourceLabel: string;
   readonly keys: readonly ParsedMldsaPublicKey[];
 }
@@ -185,7 +188,7 @@ export async function verifyMinisignArchive(
     });
   }
   const parsed = parseMinisignSignatureFile(
-    opts.signatureText,
+    opts.signature.toString("utf8"),
     opts.signatureSourceLabel,
   );
   const trustedKey = opts.trustedKeys.find((key) => key.keyId === parsed.keyId);
@@ -234,7 +237,8 @@ export async function verifyMinisignArchive(
     opts.signatureSourceLabel,
   );
   if (opts.mldsa !== null) {
-    const { sidecarText, sidecarSourceLabel, keys } = opts.mldsa;
+    const { readSidecar, sidecarSourceLabel, keys } = opts.mldsa;
+    const sidecarText = await readSidecar();
     verifyMldsaCountersignature({
       signature:
         sidecarText === null
@@ -245,7 +249,7 @@ export async function verifyMinisignArchive(
         parsed.algorithm === "prehashed"
           ? archiveMessage
           : createHash("blake2b512").update(archiveMessage).digest(),
-      minisignSignature: Buffer.from(opts.signatureText, "utf8"),
+      minisignSignature: opts.signature,
       keys,
     });
   }

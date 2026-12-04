@@ -161,18 +161,11 @@ describe("signed feed countersignature", () => {
     },
   );
 
-  it.each(BAD_FIELDS)(
-    "refuses an archived CLI feed whose mldsa field %s",
-    async (_name, build) => {
-      const envelope = cliEnvelope();
-
-      await expect(
-        verifyArchivedCliFeed(
-          JSON.stringify({ ...envelope, mldsa: build(envelope) }),
-        ),
-      ).rejects.toThrow("release feed: FEED_SIGNATURE_INVALID");
-    },
-  );
+  it("refuses an archived CLI feed with no mldsa field", async () => {
+    await expect(
+      verifyArchivedCliFeed(JSON.stringify(cliEnvelope())),
+    ).rejects.toThrow("release feed: FEED_SIGNATURE_INVALID");
+  });
 
   it("ignores a garbage mldsa field in a build that bakes no key", async () => {
     config.hostTrustedMldsaPubkeys = [];
@@ -235,8 +228,16 @@ describe("ML-DSA key overlay", () => {
     }
   });
 
-  it("refuses to load a malformed baked key", async () => {
-    config.hostTrustedMldsaPubkeys = ["not-a-key"];
+  it.each([
+    ["a malformed entry", ["not-a-key"], false],
+    ["a blank entry alone", [""], false],
+    ["a comment entry alone", ["#comment"], false],
+    ["a blank entry beside a key", [""], true],
+    ["a comment entry beside a key", ["#comment"], true],
+  ])("refuses to load %s in the baked list", async (_name, bad, withKey) => {
+    config.hostTrustedMldsaPubkeys = withKey
+      ? [mldsaKey.publicKeyText, ...bad]
+      : bad;
 
     await expect(loadTrustedKeys()).rejects.toMatchObject({
       code: "E_CONFIG_INVALID",

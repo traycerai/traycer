@@ -51,9 +51,12 @@ export function trustedKeysOverlayPath(): string {
   return join(cliSharedHomeDir(), "host-trusted-pubkeys");
 }
 
-/** The operator overlay file of extra trusted ML-DSA keys. */
-export function trustedMldsaKeysOverlayPath(): string {
-  return join(cliSharedHomeDir(), "host-trusted-mldsa-pubkeys");
+/**
+ * Whether this build requires an ML-DSA countersignature: it does as soon as
+ * it bakes any ML-DSA key entry, and every baked entry must then parse.
+ */
+export function mldsaCountersignatureRequired(): boolean {
+  return config.hostTrustedMldsaPubkeys.length > 0;
 }
 
 export async function loadTrustedKeys(): Promise<TrustedKeySet> {
@@ -121,12 +124,11 @@ export async function loadTrustedKeys(): Promise<TrustedKeySet> {
 async function loadMldsaKeys(): Promise<
   readonly ParsedMldsaPublicKey[] | null
 > {
-  const baked = config.hostTrustedMldsaPubkeys
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0 && !value.startsWith("#"));
-  if (baked.length === 0) return null;
-  const keys = baked.map((value) => parseMldsaPublicKey(value, "embedded"));
-  const overlayPath = trustedMldsaKeysOverlayPath();
+  if (!mldsaCountersignatureRequired()) return null;
+  const keys = config.hostTrustedMldsaPubkeys.map((value) =>
+    parseMldsaPublicKey(value, "embedded"),
+  );
+  const overlayPath = join(cliSharedHomeDir(), "host-trusted-mldsa-pubkeys");
   let contents: string;
   try {
     contents = await readFile(overlayPath, "utf8");

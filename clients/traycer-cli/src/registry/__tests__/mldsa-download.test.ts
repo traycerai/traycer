@@ -53,20 +53,24 @@ import {
   makeMldsaKey,
   mldsaSidecar,
   mldsaSignature,
+  withNonUtf8Comment,
   type MldsaKey,
 } from "./mldsa-test-helpers";
 import {
   createFeedSigningKey,
-  feedPayload,
-  signFeedPayload,
   type FeedSigningKey,
 } from "./signed-feed-test-helpers";
+import {
+  archiveManifestData,
+  signedManifest,
+  type ArchiveMirror,
+} from "./manifest-test-helpers";
 
 const ARCHIVE = "abcdef";
 
 interface Reply {
   readonly status: number;
-  readonly body: string;
+  readonly body: string | Buffer;
 }
 
 let minisignKey: FeedSigningKey;
@@ -111,38 +115,21 @@ function minisign(prehashed: boolean, trustedComment: string): string {
 
 // The feed envelope carries its own countersignature, so a baked build
 // accepts the manifest and the verdict under test is the archive's.
-function manifest(baseUrl: string): string {
-  const payload = JSON.stringify(
-    feedPayload({
-      versions: [
-        {
-          version: "1.5.0",
-          releasedAt: "2026-05-15T12:00:00Z",
-          releaseNotesUrl: "https://example.com/notes/1.5.0",
-          yanked: false,
-          deprecationReason: null,
-          requiredCliVersion: null,
-          platforms: {
-            "darwin-arm64": {
-              available: true,
-              unavailableReason: null,
-              url: `${baseUrl}/archive`,
-              sizeBytes: ARCHIVE.length,
-              sha256: sha256(ARCHIVE),
-              signatureUrl: `${baseUrl}/archive.minisig`,
-              signatureAlgorithm: "minisign",
-              publicKeyId: minisignKey.keyId,
-            },
-          },
-        },
-      ],
-    }),
-  );
-  const envelope = signFeedPayload(payload, minisignKey);
-  const parsed: { readonly signature: string } = JSON.parse(envelope);
+function manifest(baseUrl: string, mirrors: readonly ArchiveMirror[]): string {
+  const envelope: { readonly payload: string; readonly signature: string } =
+    JSON.parse(
+      signedManifest(
+        archiveManifestData(baseUrl, minisignKey.keyId, mirrors),
+        minisignKey,
+      ),
+    );
   return JSON.stringify({
-    ...parsed,
-    mldsa: mldsaSignature(Buffer.from(payload), parsed.signature, mldsaKey),
+    ...envelope,
+    mldsa: mldsaSignature(
+      Buffer.from(envelope.payload),
+      envelope.signature,
+      mldsaKey,
+    ),
   });
 }
 
@@ -153,26 +140,46 @@ function send(response: ServerResponse, reply: Reply): void {
   response.end(reply.body);
 }
 
-async function download(
-  signature: string,
-  sidecar: Reply,
-): Promise<{
+// What one origin serves for the signature and for its sidecar.
+interface Origin {
+  readonly signature: string | Buffer;
+  readonly sidecar: Reply;
+}
+
+interface Download {
   readonly result: Promise<{ readonly archivePath: string }>;
   readonly requested: string[];
-}> {
+}
+
+async function downloadFrom(
+  primary: Origin,
+  mirror: Origin | null,
+): Promise<Download> {
   const requested: string[] = [];
   let baseUrl = "";
   baseUrl = await startFaultServer((request, response) => {
     const path = request.url ?? "";
     requested.push(path);
+    const origin = path.startsWith("/mirror/") ? mirror : primary;
     if (path === "/versions.signed.json") {
-      send(response, { status: 200, body: manifest(baseUrl) });
-    } else if (path === "/archive") {
+      const mirrors =
+        mirror === null
+          ? []
+          : [
+              {
+                url: `${baseUrl}/mirror/archive`,
+                signatureUrl: `${baseUrl}/mirror/archive.minisig`,
+              },
+            ];
+      send(response, { status: 200, body: manifest(baseUrl, mirrors) });
+    } else if (path.endsWith("/archive")) {
       send(response, { status: 200, body: ARCHIVE });
-    } else if (path === "/archive.minisig") {
-      send(response, { status: 200, body: signature });
+    } else if (origin === null) {
+      send(response, { status: 404, body: "" });
+    } else if (path.endsWith(".minisig")) {
+      send(response, { status: 200, body: origin.signature });
     } else {
-      send(response, sidecar);
+      send(response, origin.sidecar);
     }
   }, servers);
   state.manifestUrl = `${baseUrl}/versions.signed.json`;
@@ -189,6 +196,13 @@ async function download(
   return { result, requested };
 }
 
+function download(
+  signature: string | Buffer,
+  sidecar: Reply,
+): Promise<Download> {
+  return downloadFrom({ signature, sidecar }, null);
+}
+
 // The cached archive's name is private to the cache, so look for its bytes.
 function cachedArchives(): string[] {
   const dir = join(state.root, "download-cache");
@@ -198,7 +212,7 @@ function cachedArchives(): string[] {
   );
 }
 
-function validSidecar(signature: string): string {
+function validSidecar(signature: string | Buffer): string {
   return mldsaSidecar(Buffer.from(ARCHIVE), signature, mldsaKey);
 }
 
@@ -259,7 +273,7 @@ describe("downloaded archive countersignature", () => {
     expect(cachedArchives()).toHaveLength(1);
   });
 
-  it("refuses a sidecar over 16 KiB even when its JSON is valid", async () => {
+  it("discards the archive over a sidecar past 16 KiB with valid JSON", async () => {
     const signature = minisign(true, "archive");
 
     const { result } = await download(signature, {
@@ -267,7 +281,60 @@ describe("downloaded archive countersignature", () => {
       body: `${validSidecar(signature).trimEnd()}${" ".repeat(16 * 1024)}`,
     });
 
-    await expect(result).rejects.toThrow(/16384/);
+    await expect(result).rejects.toMatchObject({
+      code: "E_HOST_VERIFY_FAILED",
+    });
+    expect(cachedArchives()).toEqual([]);
+  });
+
+  it("covers the minisig's exact bytes, not its decoded text", async () => {
+    const signature = withNonUtf8Comment(minisign(true, "archive"));
+
+    const { result } = await download(signature, {
+      status: 200,
+      body: validSidecar(signature),
+    });
+
+    await expect(result).resolves.toMatchObject({
+      archiveSha256: sha256(ARCHIVE),
+    });
+  });
+
+  it.each([
+    ["primary has none and the mirror is down", 404, 503],
+    ["primary is down and the mirror has none", 503, 404],
+  ])(
+    "reports the trust failure when the %s",
+    async (_name, primaryStatus, mirrorStatus) => {
+      const signature = minisign(true, "archive");
+
+      const { result, requested } = await downloadFrom(
+        { signature, sidecar: { status: primaryStatus, body: "" } },
+        { signature, sidecar: { status: mirrorStatus, body: "" } },
+      );
+
+      await expect(result).rejects.toMatchObject({
+        code: "E_HOST_VERIFY_FAILED",
+      });
+      expect(requested).toContain("/mirror/archive.minisig.mldsa");
+      expect(cachedArchives()).toEqual([]);
+    },
+  );
+
+  it("accepts the mirror's valid pair when the primary has no sidecar", async () => {
+    const signature = minisign(true, "archive");
+
+    const { result } = await downloadFrom(
+      { signature, sidecar: { status: 404, body: "" } },
+      {
+        signature,
+        sidecar: { status: 200, body: validSidecar(signature) },
+      },
+    );
+
+    await expect(result).resolves.toMatchObject({
+      archiveSha256: sha256(ARCHIVE),
+    });
   });
 
   it("requests no sidecar in a build that bakes no ML-DSA key", async () => {

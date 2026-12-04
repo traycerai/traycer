@@ -34,7 +34,7 @@ describe("verifyMinisignArchive", () => {
     });
     const result = await verifyMinisignArchive({
       archivePath,
-      signatureText,
+      signature: Buffer.from(signatureText),
       signatureSourceLabel: "test://ok",
       trustedKeys: [key.trustedPublicKey],
       mldsa: null,
@@ -56,7 +56,7 @@ describe("verifyMinisignArchive", () => {
     });
     const result = await verifyMinisignArchive({
       archivePath,
-      signatureText,
+      signature: Buffer.from(signatureText),
       signatureSourceLabel: "test://ok-pure",
       trustedKeys: [key.trustedPublicKey],
       mldsa: null,
@@ -78,7 +78,7 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://untrusted",
         trustedKeys: [otherKey.trustedPublicKey],
         mldsa: null,
@@ -101,7 +101,7 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://tampered",
         trustedKeys: [key.trustedPublicKey],
         mldsa: null,
@@ -126,7 +126,7 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText: tampered,
+        signature: Buffer.from(tampered),
         signatureSourceLabel: "test://tampered-comment",
         trustedKeys: [key.trustedPublicKey],
         mldsa: null,
@@ -147,7 +147,7 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://empty",
         trustedKeys: [],
         mldsa: null,

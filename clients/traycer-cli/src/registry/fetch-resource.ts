@@ -1,9 +1,13 @@
 import { readFile, rm, stat } from "node:fs/promises";
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { hashFileSha256 } from "../installer/sha256";
-import { MLDSA_SIDECAR_MAX_BYTES } from "./mldsa";
+import {
+  MLDSA_SIDECAR_MAX_BYTES,
+  oversizeMldsaSidecarError,
+  readMldsaSidecarFile,
+} from "./mldsa";
 import { registryFetch } from "./staging-release-auth";
 
 // Tiny resource fetcher used by the registry client. Supports the two
@@ -129,17 +133,25 @@ export async function fetchText(
   );
 }
 
-// Whether a sidecar exists is the caller's trust verdict, not a transport
-// failure: an origin answering 404 or 410, or a file:// path that does not
-// exist, yields null. Every other failure is retried and reported like any
-// registry read.
+// Whether a sidecar exists, and whether it fits, is the caller's trust
+// verdict, not a transport failure: an origin answering 404 or 410, or a
+// file:// path that does not exist, yields null, and a sidecar over the cap
+// fails as an unverifiable signature. Every other failure is retried and
+// reported like any registry read.
 export async function fetchOptionalSidecarText(
   url: string,
   opts: FetchOptions,
   fetchDocument: ((url: string, opts: FetchOptions) => Promise<string>) | null,
 ): Promise<string | null> {
-  if (fetchDocument === null && isFileUrl(url)) return readLocalSidecar(url);
+  if (fetchDocument === null && isFileUrl(url)) {
+    try {
+      return await readMldsaSidecarFile(fileUrlToPath(url));
+    } catch (err) {
+      throw isCliError(err) ? err : networkError(url, err);
+    }
+  }
   let missing = false;
+  let oversized = false;
   let attempt = 0;
   const read = async (
     target: string,
@@ -148,15 +160,18 @@ export async function fetchOptionalSidecarText(
     attempt += 1;
     try {
       return fetchDocument === null
-        ? await fetchTextAttempt(
-            target,
-            { ...readOpts, resource: "mldsa-sidecar" },
-            attempt,
-            4,
-          )
+        ? (
+            await fetchBodyAttempt(
+              target,
+              { ...readOpts, resource: "mldsa-sidecar" },
+              attempt,
+              4,
+            )
+          ).toString("utf8")
         : await fetchDocument(target, readOpts);
     } catch (err) {
       missing = isMissingDocument(err);
+      oversized = err instanceof Error && OVERSIZE_ERRORS.has(err);
       throw err;
     }
   };
@@ -169,23 +184,9 @@ export async function fetchOptionalSidecarText(
     );
   } catch (err) {
     if (missing) return null;
+    if (oversized) throw oversizeMldsaSidecarError(url);
     throw err;
   }
-}
-
-async function readLocalSidecar(url: string): Promise<string | null> {
-  let raw: Buffer;
-  try {
-    raw = await readFile(fileUrlToPath(url));
-  } catch (err) {
-    if (isErrnoException(err) && err.code === "ENOENT") return null;
-    throw networkError(url, err);
-  }
-  const maxBytes = FETCH_TEXT_MAX_BYTES["mldsa-sidecar"];
-  if (raw.byteLength > maxBytes) {
-    throw oversizeError(url, raw.byteLength, maxBytes);
-  }
-  return raw.toString("utf8");
 }
 
 function isMissingDocument(err: unknown): boolean {
@@ -201,6 +202,21 @@ export async function fetchTextFromOrigins<T>(
   urls: readonly string[],
   opts: FetchTextOptions,
   accept: (body: string, url: string, signal: AbortSignal) => Promise<T>,
+  fetchDocument: ((url: string, opts: FetchOptions) => Promise<string>) | null,
+): Promise<T> {
+  return fetchBytesFromOrigins(
+    urls,
+    opts,
+    (body, url, signal) => accept(body.toString("utf8"), url, signal),
+    fetchDocument,
+  );
+}
+
+// The same read for a caller that needs the exact bytes an origin served.
+export async function fetchBytesFromOrigins<T>(
+  urls: readonly string[],
+  opts: FetchTextOptions,
+  accept: (body: Buffer, url: string, signal: AbortSignal) => Promise<T>,
   fetchDocument: ((url: string, opts: FetchOptions) => Promise<string>) | null,
 ): Promise<T> {
   const controller = new AbortController();
@@ -239,17 +255,20 @@ export async function fetchTextFromOrigins<T>(
           }
           attempt += 1;
           emitHeartbeat(opts.onHeartbeat, "attempt", attempt, urls.length * 4);
-          let body: string;
+          let body: Buffer;
           try {
             body =
               fetchDocument === null
-                ? await fetchTextAttempt(
+                ? await fetchBodyAttempt(
                     url,
                     { ...opts, signal },
                     attempt,
                     urls.length * 4,
                   )
-                : await fetchDocument(url, { ...opts, signal });
+                : Buffer.from(
+                    await fetchDocument(url, { ...opts, signal }),
+                    "utf8",
+                  );
           } catch (err) {
             const shutdownCode = httpClientShutdownCode(err);
             if (shutdownCode !== null)
@@ -289,12 +308,12 @@ export async function fetchTextFromOrigins<T>(
   }
 }
 
-async function fetchTextAttempt(
+async function fetchBodyAttempt(
   url: string,
   opts: FetchTextOptions,
   attempt: number,
   maxAttempts: number,
-): Promise<string> {
+): Promise<Buffer> {
   const maxBytes = FETCH_TEXT_MAX_BYTES[opts.resource];
   if (isFileUrl(url)) {
     const path = fileUrlToPath(url);
@@ -307,7 +326,7 @@ async function fetchTextAttempt(
     if (raw.byteLength > maxBytes) {
       throw oversizeError(url, raw.byteLength, maxBytes);
     }
-    return raw.toString("utf8");
+    return raw;
   }
   const controller = new AbortController();
   const linkedSignal = linkAbortSignals(controller, opts.signal);
@@ -327,10 +346,9 @@ async function fetchTextAttempt(
       throw await httpStatusFailure(url, response);
     }
     if (response.body === null) {
-      const body = await response.text();
-      const byteLength = Buffer.byteLength(body);
-      if (byteLength > maxBytes) {
-        throw oversizeError(url, byteLength, maxBytes);
+      const body = Buffer.from(await response.arrayBuffer());
+      if (body.byteLength > maxBytes) {
+        throw oversizeError(url, body.byteLength, maxBytes);
       }
       return body;
     }
@@ -350,7 +368,7 @@ async function fetchTextAttempt(
       }
       chunks.push(chunk);
     }
-    return Buffer.concat(chunks).toString("utf8");
+    return Buffer.concat(chunks);
   } finally {
     controller.abort();
     watchdog.clear();
@@ -1172,13 +1190,19 @@ function networkError(url: string, cause: unknown): Error {
   });
 }
 
+// Lets a caller that judges an oversized document itself tell the cap apart
+// from every other registry failure, without changing what this one says.
+const OVERSIZE_ERRORS = new WeakSet<Error>();
+
 function oversizeError(url: string, received: number, cap: number): Error {
-  return cliError({
+  const error = cliError({
     code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
     message: `host registry: GET ${url} exceeded ${cap}-byte cap (received >= ${received}); aborted to protect local disk`,
     details: { url, receivedBytes: received, capBytes: cap },
     exitCode: 1,
   });
+  OVERSIZE_ERRORS.add(error);
+  return error;
 }
 
 // Wire a caller-provided AbortSignal so triggering it also aborts the

@@ -9,9 +9,9 @@ import {
 } from "./download-cache";
 import {
   downloadToFile,
+  fetchBytesFromOrigins,
   fetchOptionalSidecarText,
   fetchText,
-  fetchTextFromOrigins,
   type FetchOptions,
   type NetworkHeartbeat,
   type NetworkHeartbeatListener,
@@ -403,24 +403,29 @@ export async function createRegistryClient(
           emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat);
         // The countersignature comes from the origin that served the
         // minisign signature it covers.
-        const readMldsaSidecarCheck = async (
+        const mldsaSidecarCheck = (
           signatureUrl: string,
           signal: AbortSignal,
-        ): Promise<MldsaSidecarCheck | null> => {
+        ): MldsaSidecarCheck | null => {
           const keys = trustedKeySet.mldsaKeys;
           if (keys === null) return null;
           const sidecarUrl = `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
           return {
-            sidecarText: await fetchOptionalSidecarText(
-              sidecarUrl,
-              { signal, onHeartbeat: onSignatureHeartbeat },
-              fetchDocument,
-            ),
+            readSidecar: () =>
+              fetchOptionalSidecarText(
+                sidecarUrl,
+                { signal, onHeartbeat: onSignatureHeartbeat },
+                fetchDocument,
+              ),
             sidecarSourceLabel: sidecarUrl,
             keys,
           };
         };
-        const verified = await fetchTextFromOrigins(
+        // One origin's trust verdict outlives a later origin's transport
+        // failure, whichever order the origins are tried in: the verdict
+        // condemns the archive, the outage says nothing about it.
+        let trustFailure: unknown = null;
+        const verified = await fetchBytesFromOrigins(
           [
             asset.signatureUrl,
             ...(asset.mirrors ?? []).map((mirror) => mirror.signatureUrl),
@@ -430,19 +435,27 @@ export async function createRegistryClient(
             resource: "metadata",
             onHeartbeat: onSignatureHeartbeat,
           },
-          async (signatureText, signatureSourceLabel, signal) =>
-            verifyLocalAsset({
-              archivePath,
-              sizeBytes: asset.sizeBytes,
-              sha256: asset.sha256,
-              publicKeyId: asset.publicKeyId,
-              signatureText,
-              signatureSourceLabel,
-              trustedKeys: trustedKeySet.keys,
-              mldsa: await readMldsaSidecarCheck(signatureSourceLabel, signal),
-            }),
+          async (signature, signatureSourceLabel, signal) => {
+            try {
+              return await verifyLocalAsset({
+                archivePath,
+                sizeBytes: asset.sizeBytes,
+                sha256: asset.sha256,
+                publicKeyId: asset.publicKeyId,
+                signature,
+                signatureSourceLabel,
+                trustedKeys: trustedKeySet.keys,
+                mldsa: mldsaSidecarCheck(signatureSourceLabel, signal),
+              });
+            } catch (err) {
+              if (isTrustFailure(err)) trustFailure = err;
+              throw err;
+            }
+          },
           fetchDocument,
-        );
+        ).catch((err: unknown): never => {
+          throw trustFailure ?? err;
+        });
         succeeded = true;
         logger.info("Registry download and verification completed", {
           environment: opts.environment,

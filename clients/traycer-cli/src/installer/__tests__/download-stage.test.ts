@@ -148,6 +148,7 @@ import type {
   RegistryClient,
 } from "../../registry";
 import { config } from "../../config";
+import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import { acquireCliLock } from "../../store/cli-lock";
 import {
@@ -977,6 +978,50 @@ describe("downloadAndStageHost", () => {
       reason: "already-staged",
     });
     expect(downloadStarted).toBe(false);
+  });
+
+  it("downloads again over a stage an older CLI left without countersignature evidence", async () => {
+    await writeInstall("1.0.0", {});
+    let downloads = 0;
+    const stage = () =>
+      downloadAndStageHost({
+        environment: ENV,
+        versionRequest: "1.5.0",
+        automatic: false,
+        onProgress: noopProgress,
+        registryClient: fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [{ version: "1.5.0", yanked: false }],
+          downloadGate: null,
+          onDownloadStart: () => {
+            downloads += 1;
+          },
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+      });
+    const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+    const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+    try {
+      // The older CLI: bakes no key, so writes no evidence.
+      config.hostTrustedMldsaPubkeys = [];
+      await stage();
+      expect(existsSync(evidencePath)).toBe(false);
+
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      const outcome = await stage();
+
+      expect(outcome.outcome).not.toBe("short-circuit");
+      expect(downloads).toBe(2);
+      const record = await readHostStagedRecord(ENV);
+      expect(JSON.parse(readFileSync(evidencePath, "utf8"))).toEqual({
+        stageId: record?.stageId,
+        archiveSha256: record?.archiveSha256,
+      });
+    } finally {
+      config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+    }
   });
 
   it("replaces a legacy target-stage with no handoff fingerprint instead of short-circuiting it forever", async () => {

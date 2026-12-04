@@ -118,15 +118,19 @@ export async function readMldsaSidecarFile(
     const buffer = Buffer.alloc(MLDSA_SIDECAR_MAX_BYTES + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead > MLDSA_SIDECAR_MAX_BYTES) {
-      throw countersignatureFailure(
-        path,
-        `sidecar exceeds ${MLDSA_SIDECAR_MAX_BYTES} bytes`,
-      );
+      throw oversizeMldsaSidecarError(path);
     }
     return buffer.subarray(0, bytesRead).toString("utf8");
   } finally {
     await handle.close();
   }
+}
+
+export function oversizeMldsaSidecarError(sourceLabel: string): Error {
+  return countersignatureFailure(
+    sourceLabel,
+    `sidecar exceeds ${MLDSA_SIDECAR_MAX_BYTES} bytes`,
+  );
 }
 
 export interface VerifyMldsaCountersignatureOptions {
@@ -141,10 +145,10 @@ export interface VerifyMldsaCountersignatureOptions {
   readonly keys: readonly ParsedMldsaPublicKey[];
 }
 
-// Fails closed with HOST_VERIFY_FAILED; returns the verifying key id.
+// Fails closed with HOST_VERIFY_FAILED.
 export function verifyMldsaCountersignature(
   opts: VerifyMldsaCountersignatureOptions,
-): string {
+): void {
   if (opts.signature === null) {
     throw countersignatureFailure(opts.sourceLabel, "missing");
   }
@@ -173,7 +177,6 @@ export function verifyMldsaCountersignature(
       `signature did not verify against trusted key id '${parsed.keyId}'`,
     );
   }
-  return key.keyId;
 }
 
 function parseSignatureObject(

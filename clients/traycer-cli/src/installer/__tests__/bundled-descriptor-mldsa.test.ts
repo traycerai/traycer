@@ -23,6 +23,7 @@ import {
   makeMldsaKey,
   mldsaSidecar,
   mldsaSignature,
+  withNonUtf8Comment,
   type MldsaKey,
 } from "../../registry/__tests__/mldsa-test-helpers";
 import {
@@ -121,6 +122,20 @@ describe("bundled host countersignature", () => {
     await expect(verifyBundle()).resolves.toBe(
       createHash("sha256").update(ARCHIVE).digest("hex"),
     );
+  });
+
+  it("covers each minisig's exact bytes, not its decoded text", async () => {
+    for (const path of [descriptorPath, archivePath]) {
+      const content = readFileSync(path);
+      const signature = withNonUtf8Comment(minisign(content, true));
+      writeFileSync(`${path}.minisig`, signature);
+      writeFileSync(
+        `${path}.minisig.mldsa`,
+        mldsaSidecar(content, signature, mldsaKey),
+      );
+    }
+
+    await expect(verifyBundle()).resolves.toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("refuses a descriptor without its sidecar", async () => {

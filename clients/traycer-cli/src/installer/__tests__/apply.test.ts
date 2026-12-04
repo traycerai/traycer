@@ -317,6 +317,8 @@ import {
   NO_INSTALL_PHASE_HOOKS,
   type InstallPhaseHooks,
 } from "../install";
+import { config } from "../../config";
+import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { applyHostWithAttempt } from "../../host/update-mutation";
 import type { WithCliUpdateContenderOptions } from "../../host/update-contender";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
@@ -483,6 +485,40 @@ describe("applyHost", () => {
     expect(result).toEqual({ outcome: "no-op", installedVersion: "1.0.0" });
     expect(mocks.lifecycleCalls).toHaveLength(0);
   });
+
+  it.each([
+    ["does not commit", true, "no-op", "1.0.0"],
+    ["commits as before", false, "applied", "2.0.0"],
+  ])(
+    "%s a stage without countersignature evidence (key baked: %s)",
+    async (_name, baked, outcome, installedVersion) => {
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = baked
+        ? [makeMldsaKey().publicKeyText]
+        : [];
+      try {
+        await writeInstall("1.0.0", {});
+        await writeStaged("2.0.0", {});
+
+        const result = await applyHost({
+          environment: ENV,
+          command: "host apply",
+          force: false,
+          noService: false,
+          expectedStageFingerprint: null,
+          onProgress: () => {},
+        });
+
+        expect(result.outcome).toBe(outcome);
+        expect((await readHostInstallRecord(ENV))?.version).toBe(
+          installedVersion,
+        );
+        expect(mocks.lifecycleCalls).toHaveLength(baked ? 0 : 1);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
 
   it("consults the store-format floor BEFORE the busy check, and refuses without ever probing busy when the floor refuses - even with force: true", async () => {
     await writeInstall("1.0.0", {});

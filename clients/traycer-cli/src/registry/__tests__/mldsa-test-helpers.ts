@@ -33,13 +33,13 @@ export function makeMldsaKey(): MldsaKey {
 
 export function mldsaSignature(
   content: Uint8Array,
-  minisignText: string,
+  minisignature: string | Uint8Array,
   key: MldsaKey,
 ): MldsaSignatureObject {
   const message = Buffer.concat([
     Buffer.from("traycer-release-pq-v1\0", "ascii"),
     createHash("blake2b512").update(content).digest(),
-    createHash("blake2b512").update(minisignText, "utf8").digest(),
+    createHash("blake2b512").update(minisignature).digest(),
   ]);
   return {
     v: 1,
@@ -51,10 +51,21 @@ export function mldsaSignature(
 
 export function mldsaSidecar(
   content: Uint8Array,
-  minisignText: string,
+  minisignature: string | Uint8Array,
   key: MldsaKey,
 ): string {
-  return `${JSON.stringify(mldsaSignature(content, minisignText, key))}\n`;
+  return `${JSON.stringify(mldsaSignature(content, minisignature, key))}\n`;
+}
+
+// A minisign file whose untrusted comment is not valid UTF-8. The comment is
+// unsigned, so the classical signature still verifies.
+export function withNonUtf8Comment(minisignText: string): Buffer {
+  const end = minisignText.indexOf("\n");
+  return Buffer.concat([
+    Buffer.from(minisignText.slice(0, end), "utf8"),
+    Buffer.from([0xff]),
+    Buffer.from(minisignText.slice(end), "utf8"),
+  ]);
 }
 
 // Each entry spoils exactly one property of an otherwise valid object.

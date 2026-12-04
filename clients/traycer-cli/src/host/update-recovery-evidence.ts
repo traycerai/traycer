@@ -19,7 +19,10 @@ import {
 } from "../internal/host-rpc";
 import { isRefusalAfterRejectedSignIn } from "../internal/sign-in-rejection";
 import { readHostInstallRecord } from "../manifest/host-install";
-import { readHostStagedRecord } from "../manifest/host-staged";
+import {
+  readHostStagedRecordAt,
+  stageLacksCountersignature,
+} from "../manifest/host-staged";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { Environment } from "../runner/environment";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
@@ -375,7 +378,7 @@ async function readStagedObservation(
 ): Promise<StagedObservation> {
   let record;
   try {
-    record = await readHostStagedRecord(environment);
+    record = await readHostStagedRecordAt(hostStagedDir(environment));
   } catch {
     return withoutStageFingerprint(unreadableArtifact());
   }
@@ -395,6 +398,9 @@ async function readStagedObservation(
     stageFingerprint,
   });
   const stagedDir = hostStagedDir(environment);
+  if (await stageLacksCountersignature(stagedDir, record)) {
+    return identified(unreadableArtifact());
+  }
   const executablePath = join(stagedDir, record.executablePath);
   if (!containedPath(stagedDir, executablePath)) {
     return identified(unreadableArtifact());
