@@ -1366,7 +1366,7 @@ describe("a unary call whose held token ends within the lead", () => {
       unary.openAt.set(0, ANSWERS_AT_ONCE("admit"));
 
       expect(await whenDone("the call's end", call())).toMatchObject({
-        bots: [],
+        content: "",
       });
 
       expect(
