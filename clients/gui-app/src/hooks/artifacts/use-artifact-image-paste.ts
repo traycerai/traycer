@@ -65,6 +65,48 @@ const pendingImageSettlements = new WeakMap<
   () => void
 >();
 const bodyUndoManagers = new WeakMap<Y.Doc, Set<Y.UndoManager>>();
+const pendingBodyImages = new WeakMap<Y.Doc, number>();
+
+function beginBodyImageSettlement(editor: Editor): () => void {
+  const releaseEditor = beginArtifactImageSettlement(editor);
+  const doc = collaborationFragment(editor)?.doc;
+  if (doc === null || doc === undefined) return releaseEditor;
+  pendingBodyImages.set(doc, (pendingBodyImages.get(doc) ?? 0) + 1);
+  return () => {
+    const remaining = (pendingBodyImages.get(doc) ?? 1) - 1;
+    if (remaining === 0) pendingBodyImages.delete(doc);
+    else pendingBodyImages.set(doc, remaining);
+    releaseEditor();
+  };
+}
+
+function selectionContainsImage(editor: Editor): boolean {
+  let contains = false;
+  editor.state.selection.content().content.descendants((node) => {
+    if (node.type.name === "image") contains = true;
+    return !contains;
+  });
+  return contains;
+}
+
+function preventPendingImageDrag(editor: Editor): () => void {
+  const dom = editor.view.dom;
+  const prevent = (event: DragEvent): void => {
+    const doc = collaborationFragment(editor)?.doc;
+    if (doc === null || doc === undefined || !pendingBodyImages.has(doc))
+      return;
+    if (editor.state.selection.empty || selectionContainsImage(editor)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  dom.addEventListener("dragstart", prevent, true);
+  dom.addEventListener("drop", prevent, true);
+  return () => {
+    dom.removeEventListener("dragstart", prevent, true);
+    dom.removeEventListener("drop", prevent, true);
+  };
+}
 
 function editorUndoManager(editor: Editor): Y.UndoManager | null {
   return (
@@ -104,7 +146,7 @@ function insertWithImageSettlement(
   image: PreparedArtifactImage,
   insert: () => boolean,
 ): boolean {
-  pendingImageSettlements.set(image, beginArtifactImageSettlement(editor));
+  pendingImageSettlements.set(image, beginBodyImageSettlement(editor));
   let inserted = false;
   try {
     inserted = insert();
@@ -220,7 +262,12 @@ export function useArtifactImagePaste(
   const { canInsert, subscribe: subscribeReadiness } = readiness;
   useLayoutEffect(() => {
     if (editor === null || editor.isDestroyed) return;
-    return registerBodyUndoManager(editor);
+    const unregister = registerBodyUndoManager(editor);
+    const removeDragGuard = preventPendingImageDrag(editor);
+    return () => {
+      unregister();
+      removeDragGuard();
+    };
   });
   const admission = useRef({ ready: false, epoch: 0 });
   const updateAdmission = useCallback(() => {

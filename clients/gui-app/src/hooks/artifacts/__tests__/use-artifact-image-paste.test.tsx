@@ -955,6 +955,127 @@ describe("useArtifactImagePaste", () => {
     },
   );
 
+  it.each(["same editor", "sibling editor"] as const)(
+    "blocks dragstart for a pending image in the %s but permits text-only dragstart",
+    async (dragFrom) => {
+      let rejectFinish: (error: Error) => void = () => {
+        throw new Error("Finish was not started");
+      };
+      commit.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFinish = reject;
+          }),
+      );
+      const ydoc = new Y.Doc();
+      const editorA = makeEditorForDoc(ydoc);
+      const editorB = makeEditorForDoc(ydoc);
+      const duplicateImage = {
+        type: "image",
+        attrs: {
+          src: "images/hash-1.png",
+          alt: "shot.png",
+          attachmentHash: "hash-1",
+          mediaType: "image/png",
+        },
+      };
+      editorA.commands.setContent({
+        type: "doc",
+        content: [
+          duplicateImage,
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "move this text" }],
+          },
+        ],
+      });
+      await waitFor(() => expect(countImages(editorB)).toBe(1));
+      const unrelatedImage = fragmentImageElements(editorFragment(editorA)).at(
+        0,
+      );
+      if (unrelatedImage === undefined) {
+        throw new Error("Expected the pre-existing collaborative image");
+      }
+      const dragEditor = dragFrom === "same editor" ? editorA : editorB;
+      const hookA = renderHook(() =>
+        useArtifactImagePaste(editorA, "epic-1", "artifact-1", {
+          canInsert: () => true,
+          subscribe: noReadinessSubscription,
+        }),
+      );
+      const hookB = renderHook(() =>
+        useArtifactImagePaste(editorB, "epic-1", "artifact-1", {
+          canInsert: () => true,
+          subscribe: noReadinessSubscription,
+        }),
+      );
+      act(() =>
+        hookA.result.current.paste.attachImageFiles([tinyPngFile("shot.png")]),
+      );
+      await waitFor(() => {
+        expect(countImages(editorA)).toBe(2);
+        expect(countImages(editorB)).toBe(2);
+        expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+      });
+      const imagePositions: number[] = [];
+      dragEditor.state.doc.descendants((node, position) => {
+        if (node.type.name === "image") imagePositions.push(position);
+        return true;
+      });
+      const pendingImagePosition = imagePositions.at(1);
+      if (pendingImagePosition === undefined) {
+        throw new Error("Expected the pending image in the selected document");
+      }
+      act(() => {
+        dragEditor.commands.setNodeSelection(pendingImagePosition);
+      });
+      const imageDragStart = new Event("dragstart", {
+        bubbles: true,
+        cancelable: true,
+      });
+      dragEditor.view.dom.dispatchEvent(imageDragStart);
+      expect(imageDragStart.defaultPrevented).toBe(true);
+
+      const textPositions: number[] = [];
+      dragEditor.state.doc.descendants((node, position) => {
+        if (node.isText && node.text === "move this text") {
+          textPositions.push(position);
+        }
+        return true;
+      });
+      const textPosition = textPositions.at(0);
+      if (textPosition === undefined) {
+        throw new Error("Expected selectable synthetic text");
+      }
+      act(() => {
+        dragEditor.commands.setTextSelection({
+          from: textPosition,
+          to: textPosition + "move this text".length,
+        });
+      });
+      const textDragStart = new Event("dragstart", {
+        bubbles: true,
+        cancelable: true,
+      });
+      dragEditor.view.dom.dispatchEvent(textDragStart);
+      expect(textDragStart.defaultPrevented).toBe(false);
+
+      act(() => rejectFinish(new Error("synthetic failure")));
+      await waitFor(() => expect(artifactImagesSettled(editorA)).toBe(true));
+      expect(countImages(editorA)).toBe(1);
+      expect(countImages(editorB)).toBe(1);
+      expect(fragmentImageElements(editorFragment(editorA))).toEqual([
+        unrelatedImage,
+      ]);
+      expect(unrelatedImage.getAttributes()).toEqual(duplicateImage.attrs);
+      hookA.unmount();
+      hookB.unmount();
+      editorA.destroy();
+      editorB.destroy();
+      ydoc.destroy();
+    },
+  );
+
   it("restores a text caret when undo removes a pasted image", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>
