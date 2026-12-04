@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as artifactSubscribeExports from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   ARTIFACT_SUBSCRIBE_PUBLISHED_POSITION_MINOR,
   artifactSubscribeServerFrameSchemaV10,
@@ -240,5 +241,120 @@ describe("artifact.subscribe@1.6 minimum position", () => {
         minPublishedSeq: Number.MAX_SAFE_INTEGER + 1,
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("artifact.subscribe@1.6 minimum published sequence", () => {
+  const line = hostStreamRpcRegistry["artifact.subscribe"][1];
+  const request = {
+    kind: "needPublishedSeq",
+    artifactId: "artifact-1",
+    docGuid: "seed-guid",
+    minPublishedSeq: 7,
+    hasBinaryPayload: false,
+  } as const;
+
+  function contractAtMinor(minor: number) {
+    return Object.values(line.versions).find(
+      ({ contract }) => contract.schemaVersion.minor === minor,
+    )?.contract;
+  }
+
+  function minimumPositionContract() {
+    const contract = contractAtMinor(6);
+    expect(contract).toBeDefined();
+    if (contract === undefined)
+      throw new Error("artifact.subscribe@1.6 is not registered");
+    return contract;
+  }
+
+  it("adds a position request without changing the open request or server frames", () => {
+    const contract = minimumPositionContract();
+    expect(
+      Reflect.get(
+        artifactSubscribeExports,
+        "ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR",
+      ),
+    ).toBe(6);
+    expect(
+      Reflect.get(artifactSubscribeExports, "artifactSubscribeContractV16"),
+    ).toBe(contract);
+    expect(contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 6,
+    });
+    expect(line.latestMinor).toBe(6);
+    expect(
+      contract.openRequestSchema.parse({
+        epicId: "epic-1",
+        artifactId: "artifact-1",
+        authorityEpoch: "epoch-1",
+      }),
+    ).toEqual(
+      artifactSubscribeV15.openRequestSchema.parse({
+        epicId: "epic-1",
+        artifactId: "artifact-1",
+        authorityEpoch: "epoch-1",
+      }),
+    );
+    expect(contract).toBe(contractAtMinor(6));
+    expect(line.versions[5]?.contract).toBe(artifactSubscribeV15);
+  });
+
+  it.each(frames)(
+    "does not change the %s server frame schema",
+    (_kind, base) => {
+      const frame = { ...base, publishedSeq: 15 };
+      expect(minimumPositionContract().serverFrameSchema.parse(frame)).toEqual(
+        artifactSubscribeServerFrameSchemaV15.parse(frame),
+      );
+    },
+  );
+
+  it("parses a non-binary request for the named document and required floor", () => {
+    expect(minimumPositionContract().clientFrameSchema.parse(request)).toEqual(
+      request,
+    );
+    expect(
+      artifactSubscribeV15.clientFrameSchema.safeParse(request).success,
+    ).toBe(false);
+  });
+
+  it.each([1, 7, Number.MAX_SAFE_INTEGER])(
+    "accepts the positive safe integer floor %d",
+    (minPublishedSeq) => {
+      expect(
+        minimumPositionContract().clientFrameSchema.parse({
+          ...request,
+          minPublishedSeq,
+        }),
+      ).toMatchObject({ minPublishedSeq });
+    },
+  );
+
+  it.each([
+    ["zero", 0],
+    ["negative", -1],
+    ["fractional", 1.5],
+    ["above MAX_SAFE_INTEGER", Number.MAX_SAFE_INTEGER + 1],
+  ])("rejects a %s requested position", (_label, minPublishedSeq) => {
+    const result = minimumPositionContract().clientFrameSchema.safeParse({
+      ...request,
+      minPublishedSeq,
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it.each([
+    ["empty artifact id", { artifactId: "" }],
+    ["empty document guid", { docGuid: "" }],
+    ["missing floor", { minPublishedSeq: undefined }],
+    ["binary payload", { hasBinaryPayload: true }],
+  ])("rejects a request with %s", (_label, invalidField) => {
+    const result = minimumPositionContract().clientFrameSchema.safeParse({
+      ...request,
+      ...invalidField,
+    });
+    expect(result.success).toBe(false);
   });
 });
