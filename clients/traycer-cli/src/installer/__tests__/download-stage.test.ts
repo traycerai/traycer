@@ -1,11 +1,14 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { platform as osPlatform } from "node:os";
@@ -980,7 +983,11 @@ describe("downloadAndStageHost", () => {
     expect(downloadStarted).toBe(false);
   });
 
-  it("downloads again over a stage an older CLI left without countersignature evidence", async () => {
+  it.each([
+    ["no evidence", null],
+    ["evidence symlinked to staged.json", symlinkSync],
+    ["evidence hard-linked to staged.json", linkSync],
+  ])("downloads again over an older CLI's stage with %s", async (_n, forge) => {
     await writeInstall("1.0.0", {});
     let downloads = 0;
     const stage = () =>
@@ -1008,6 +1015,9 @@ describe("downloadAndStageHost", () => {
       config.hostTrustedMldsaPubkeys = [];
       await stage();
       expect(existsSync(evidencePath)).toBe(false);
+      if (forge !== null) {
+        forge(join(stagedDirFor(ENV), "staged.json"), evidencePath);
+      }
 
       config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
       const outcome = await stage();
@@ -1019,6 +1029,46 @@ describe("downloadAndStageHost", () => {
         stageId: record?.stageId,
         archiveSha256: record?.archiveSha256,
       });
+    } finally {
+      config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+    }
+  });
+
+  it("promotes nothing from an archive that carries the evidence name", async () => {
+    await writeInstall("1.0.0", {});
+    const client = fakeRegistryClient({
+      latest: "1.5.0",
+      versions: [{ version: "1.5.0", yanked: false }],
+      downloadGate: null,
+      onDownloadStart: null,
+    });
+    const tree = mkdtempSync(join(archiveTmpDir, "tree-"));
+    writeFileSync(join(tree, executableBasename()), "fake host binary");
+    symlinkSync(executableBasename(), join(tree, "staged.mldsa.json"));
+    const archivePath = join(archiveTmpDir, "host.tar.gz");
+    execFileSync("tar", ["-czf", archivePath, "-C", tree, "."]);
+    const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+    config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+    try {
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: "1.5.0",
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: {
+            ...client,
+            downloadAndVerify: async (entry, asset, onProgress) => ({
+              ...(await client.downloadAndVerify(entry, asset, onProgress)),
+              archivePath,
+            }),
+          },
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        }),
+      ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
     } finally {
       config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
     }

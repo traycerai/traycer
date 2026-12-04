@@ -237,6 +237,9 @@ async function reconcileStagedAside(
       if (!(await stagedExecutableIsFile(candidate, record.executablePath))) {
         continue;
       }
+      // The re-evaluation after a restore would delete this one; an older
+      // aside that carries the evidence is the one to restore.
+      if (await stageLacksCountersignature(candidate, record)) continue;
       await renameWithRetry(candidate, stagedDir, verifyMutationCapability);
       logger.info("Stage reconcile restored staged/ from an aside copy", {
         environment,

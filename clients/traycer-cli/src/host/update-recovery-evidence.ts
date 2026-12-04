@@ -390,6 +390,14 @@ async function readStagedObservation(
       absent ? absentArtifact() : unreadableArtifact(),
     );
   }
+  const stagedDir = hostStagedDir(environment);
+  // A stage this build cannot show passed the ML-DSA check holds no usable
+  // bytes, the reading `resolveUpdatePlan` takes too. It is known, not
+  // unreadable, so recovery goes on to the installed leg or a fresh transfer
+  // instead of refusing on it.
+  if (await stageLacksCountersignature(stagedDir, record)) {
+    return withoutStageFingerprint(absentArtifact());
+  }
   // As on the install side: the stage's identity comes off the record as
   // parsed, so an unattested stage still says WHICH stage it is.
   const stageFingerprint = record.stageId;
@@ -397,10 +405,6 @@ async function readStagedObservation(
     ...observation,
     stageFingerprint,
   });
-  const stagedDir = hostStagedDir(environment);
-  if (await stageLacksCountersignature(stagedDir, record)) {
-    return identified(unreadableArtifact());
-  }
   const executablePath = join(stagedDir, record.executablePath);
   if (!containedPath(stagedDir, executablePath)) {
     return identified(unreadableArtifact());

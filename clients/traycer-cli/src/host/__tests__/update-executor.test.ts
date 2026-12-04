@@ -147,6 +147,10 @@ import {
   writeHostInstallRecord,
 } from "../../manifest/host-install";
 import * as paths from "../../store/paths";
+import { config } from "../../config";
+import { writeHostStagedRecordAt } from "../../manifest/host-staged";
+import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
+import { observeAttemptRecoveryEvidence } from "../update-recovery-evidence";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../../../../../scripts/git-output-limit.cjs";
 import type { AttemptRecoveryEvidenceObservation } from "../update-recovery-evidence";
 
@@ -1336,6 +1340,119 @@ describe("runAttemptExecutorSegment - recovery path runs the injected reader und
     // The generation bump is recovery's, and the re-park rides the same
     // generation (an advance bumps only `sequence`).
     expect(outcome.claim.record.generation).toBe(2);
+  });
+
+  // What an older CLI leaves when it dies mid-update: the active record, an
+  // older install, and a stage of the target with no countersignature
+  // evidence. Evidence is read by the real observer.
+  async function recoverOverOlderStage(
+    requestedTarget: string,
+    baked: boolean,
+  ) {
+    mockCohortEligible("linux");
+    const hostHomeDir = await freshHome();
+    await seedInterruptedActiveRecord(hostHomeDir);
+    currentHome.value = hostHomeDir;
+    const digest = createHash("sha256").update("binary-bytes").digest("hex");
+    const installDir = paths.hostInstallDir("production");
+    const stagedDir = paths.hostStagedDir("production");
+    for (const dir of [installDir, stagedDir]) {
+      await mkdir(dir, { recursive: true });
+      writeFileSync(join(dir, "traycer-host"), "binary-bytes");
+    }
+    const common = {
+      runtimeVersion: null,
+      platform: "linux" as const,
+      arch: "x64" as const,
+      archiveSha256: "a".repeat(64),
+      executableSha256: digest,
+      signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+      signatureKeyId: "test-key",
+      sizeBytes: 1234,
+    };
+    await writeHostInstallRecord("production", {
+      ...common,
+      installId: "install-1",
+      version: "1.0.0",
+      installedAt: "2026-01-01T00:00:00.000Z",
+      source: { kind: "registry", value: "1.0.0" },
+      executablePath: join(installDir, "traycer-host"),
+    });
+    await writeHostStagedRecordAt(stagedDir, {
+      ...common,
+      schemaVersion: 1,
+      stageId: "stage-1",
+      version: "1.2.3",
+      source: { kind: "registry", value: "1.2.3" },
+      executablePath: "traycer-host",
+    });
+    const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+    config.hostTrustedMldsaPubkeys = baked
+      ? [makeMldsaKey().publicKeyText]
+      : [];
+    try {
+      const read = () =>
+        observeAttemptRecoveryEvidence(
+          "production",
+          hostHomeDir,
+          "identity-required",
+        );
+      const { evidence } = await read();
+      const outcome = await runAttemptExecutorSegment(
+        claimOptions(hostHomeDir, {
+          request: fixedSelection({
+            targetVersion: requestedTarget,
+            trigger: "manual",
+            action: "start",
+            expected: null,
+            newAttemptId: "attempt-2",
+            initialPhase: "downloading",
+            initialContinuation: null,
+            claim: null,
+          }),
+          readRecoveryEvidence: read,
+        }),
+        async () => {},
+        async (_capability, claim) => claim,
+      );
+      return {
+        staged: evidence.staged,
+        outcome,
+        record: await readUpdateAttemptRecord(hostHomeDir),
+      };
+    } finally {
+      config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+    }
+  }
+
+  it("fails an interrupted attempt for the same target over a stage lacking evidence", async () => {
+    const { staged, outcome, record } = await recoverOverOlderStage(
+      "1.2.3",
+      true,
+    );
+
+    expect(staged).toEqual({ kind: "absent" });
+    expect(outcome).toMatchObject({ kind: "terminalized", outcome: "failed" });
+    expect(record).toMatchObject({
+      kind: "valid",
+      value: { phase: "failed" },
+    });
+  });
+
+  it("supersedes that attempt for another requested target", async () => {
+    const { outcome } = await recoverOverOlderStage("1.3.0", true);
+
+    // The replacement claim exists only once the old attempt is superseded.
+    expect(outcome).toMatchObject({
+      kind: "executed",
+      result: { record: { attemptId: "attempt-2", targetVersion: "1.3.0" } },
+    });
+  });
+
+  it("still reads that stage as verified in a build that bakes no key", async () => {
+    const { staged } = await recoverOverOlderStage("1.2.3", false);
+
+    expect(staged).toEqual({ kind: "verified", version: "1.2.3" });
   });
 
   it("terminalizes (rather than claims) when recovery evidence proves the interrupted attempt already completed", async () => {

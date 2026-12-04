@@ -1,10 +1,12 @@
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import type { PathLike, RmOptions } from "node:fs";
@@ -140,6 +142,7 @@ import {
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
   writeHostStagedRecordAt,
+  writeStageCountersignatureEvidence,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
 import { config } from "../../config";
@@ -620,6 +623,74 @@ describe("reconcileHostStage countersignature evidence", () => {
 
     expect(result.stageDeletedReason).toBe("missing-countersignature");
     expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  });
+
+  // An archive chooses what its own tree holds, so these stand where the
+  // installer's evidence would, over a stage an older CLI recorded.
+  it.each([
+    ["is a symlink to staged.json", symlinkSync],
+    ["is a hard link to staged.json", linkSync],
+  ])("deletes a stage whose evidence %s", async (_name, link) => {
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    link(
+      join(stagedDirFor(ENV), "staged.json"),
+      join(stagedDirFor(ENV), "staged.mldsa.json"),
+    );
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+    expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  });
+
+  it("deletes a stage whose evidence carries an extra key", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeFileSync(
+      join(stagedDirFor(ENV), "staged.mldsa.json"),
+      JSON.stringify({
+        stageId: record.stageId,
+        archiveSha256: record.archiveSha256,
+        extra: true,
+      }),
+    );
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+  });
+
+  it("refuses to write evidence through an entry already at its name", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    const executable = join(stagedDirFor(ENV), record.executablePath);
+    symlinkSync(executable, join(stagedDirFor(ENV), "staged.mldsa.json"));
+
+    await expect(
+      writeStageCountersignatureEvidence(stagedDirFor(ENV), record),
+    ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
+    expect(readFileSync(executable, "utf8")).toBe("binary");
+  });
+
+  it("restores an older aside with evidence over a newer one without", async () => {
+    const stagedDir = stagedDirFor(ENV);
+    const older = `${stagedDir}.old-${Date.now() - 1000}`;
+    const newer = `${stagedDir}.old-${Date.now()}`;
+    const record = await writeStagedAt(older, "1.5.0", { stageId: "older" });
+    writeFileSync(
+      join(older, "staged.mldsa.json"),
+      JSON.stringify({
+        stageId: record.stageId,
+        archiveSha256: record.archiveSha256,
+      }),
+    );
+    await writeStagedAt(newer, "1.6.0", { stageId: "newer" });
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stagedAsideOutcome).toBe("restored");
+    expect(result.stageDeletedReason).toBeNull();
+    expect(
+      JSON.parse(readFileSync(join(stagedDir, "staged.mldsa.json"), "utf8")),
+    ).toMatchObject({ stageId: "older" });
   });
 
   it("keeps a stage whose evidence matches its record", async () => {

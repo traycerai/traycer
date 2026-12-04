@@ -1,4 +1,4 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { HostStagedRecord as SharedHostStagedRecord } from "@traycer/protocol/config/installation";
 import {
@@ -9,6 +9,7 @@ import {
 import type { Environment } from "../runner/environment";
 import { createCliLogger } from "../logger";
 import { mldsaCountersignatureRequired } from "../registry/trusted-keys";
+import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
 import { hostStagedDir } from "../store/paths";
 
 // The staged-store sidecar (`staged.json`) - Host Update Layer Redesign
@@ -62,19 +63,32 @@ export async function readHostStagedRecord(
 // A build that requires the ML-DSA countersignature stages a registry host
 // only after its registry client verified both signatures, and says so with
 // this file beside `staged.json`. A CLI that checked minisign alone never
-// writes it.
+// writes it. The stage directory is the extracted archive, so the archive
+// may carry an entry at this name: the writer creates the file exclusively
+// and the reader accepts only a regular file holding exactly the evidence.
 const COUNTERSIGNATURE_EVIDENCE_FILENAME = "staged.mldsa.json";
+const EVIDENCE_KEYS = ["archiveSha256", "stageId"];
 
 export async function writeStageCountersignatureEvidence(
   stagedDirPath: string,
   record: HostStagedRecord,
 ): Promise<void> {
   if (!mldsaCountersignatureRequired()) return;
-  await writeFile(
-    join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME),
-    `${JSON.stringify({ stageId: record.stageId, archiveSha256: record.archiveSha256 })}\n`,
-    { encoding: "utf8", mode: 0o600 },
-  );
+  try {
+    await writeFile(
+      join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME),
+      `${JSON.stringify({ stageId: record.stageId, archiveSha256: record.archiveSha256 })}\n`,
+      { encoding: "utf8", mode: 0o600, flag: "wx" },
+    );
+  } catch (err) {
+    if (!isErrnoException(err) || err.code !== "EEXIST") throw err;
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message: `host archive: contains '${COUNTERSIGNATURE_EVIDENCE_FILENAME}', a name the CLI reserves for its own stage evidence`,
+      details: { stagedDirPath },
+      exitCode: 1,
+    });
+  }
 }
 
 export async function stageLacksCountersignature(
@@ -84,21 +98,19 @@ export async function stageLacksCountersignature(
   if (!mldsaCountersignatureRequired() || record.source.kind !== "registry") {
     return false;
   }
+  if (record.stageId === null) return true;
+  const evidencePath = join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME);
   let evidence: unknown;
   try {
-    evidence = JSON.parse(
-      await readFile(
-        join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME),
-        "utf8",
-      ),
-    );
+    if (!(await lstat(evidencePath)).isFile()) return true;
+    evidence = JSON.parse(await readFile(evidencePath, "utf8"));
   } catch {
     return true;
   }
   return !(
-    record.stageId !== null &&
     evidence !== null &&
     typeof evidence === "object" &&
+    Object.keys(evidence).sort().join() === EVIDENCE_KEYS.join() &&
     "stageId" in evidence &&
     evidence.stageId === record.stageId &&
     "archiveSha256" in evidence &&

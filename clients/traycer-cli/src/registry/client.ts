@@ -421,9 +421,10 @@ export async function createRegistryClient(
             keys,
           };
         };
-        // One origin's trust verdict outlives a later origin's transport
-        // failure, whichever order the origins are tried in: the verdict
-        // condemns the archive, the outage says nothing about it.
+        // One origin's trust verdict outlives another origin's outage,
+        // whichever order the origins are tried in: the verdict condemns the
+        // archive, the outage says nothing about it. A terminal error
+        // (shutdown, the budget) still ends the search as itself.
         let trustFailure: unknown = null;
         const verified = await fetchBytesFromOrigins(
           [
@@ -449,13 +450,13 @@ export async function createRegistryClient(
               });
             } catch (err) {
               if (isTrustFailure(err)) trustFailure = err;
-              throw err;
+              throw trustFailure !== null && isOriginUnavailable(err)
+                ? trustFailure
+                : err;
             }
           },
           fetchDocument,
-        ).catch((err: unknown): never => {
-          throw trustFailure ?? err;
-        });
+        );
         succeeded = true;
         logger.info("Registry download and verification completed", {
           environment: opts.environment,
@@ -640,6 +641,12 @@ function registryHeartbeatMessage(
 function isTrustFailure(err: unknown): boolean {
   return (
     err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_VERIFY_FAILED
+  );
+}
+
+function isOriginUnavailable(err: unknown): boolean {
+  return (
+    err instanceof CliError && err.code === CLI_ERROR_CODES.REGISTRY_UNAVAILABLE
   );
 }
 

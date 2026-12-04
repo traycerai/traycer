@@ -337,6 +337,41 @@ describe("downloaded archive countersignature", () => {
     });
   });
 
+  it.each([
+    ["with", true],
+    ["without", false],
+  ])(
+    "reports a shut-down HTTP client over an earlier trust failure, %s a baked key",
+    async (_name, baked) => {
+      if (!baked) config.hostTrustedMldsaPubkeys = [];
+      const realFetch = globalThis.fetch;
+      vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
+        String(input).endsWith("/mirror/archive.minisig")
+          ? Promise.reject(
+              new TypeError("fetch failed", {
+                cause: Object.assign(new Error("The client is closed"), {
+                  code: "UND_ERR_CLOSED",
+                }),
+              }),
+            )
+          : realFetch(input, init),
+      );
+      const origin = {
+        signature: "not-a-signature",
+        sidecar: { status: 404, body: "" },
+      };
+
+      try {
+        const { result } = await downloadFrom(origin, origin);
+
+        await expect(result).rejects.toMatchObject({ code: "E_UNEXPECTED" });
+        expect(cachedArchives()).toHaveLength(1);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
   it("requests no sidecar in a build that bakes no ML-DSA key", async () => {
     config.hostTrustedMldsaPubkeys = [];
 
