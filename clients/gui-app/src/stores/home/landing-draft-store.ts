@@ -1625,10 +1625,9 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         if (!contentChanged && sameDraftSelection(draft.selection, selection)) {
           return;
         }
-        const localContentEditId =
-          contentChanged && desktopProjectionBridge !== null
-            ? uuidv4()
-            : draft.localContentEditId;
+        const edit = contentChanged
+          ? landingContentEdit(draft)
+          : { generation: draft.generation + 1 };
         set((state) => ({
           drafts: state.drafts.map((d) =>
             d.id === id
@@ -1637,11 +1636,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
                   content,
                   selection,
                   lastTouchedAt: Date.now(),
-                  localContentEditId,
-                  generation: d.generation + 1,
-                  localContentGeneration: contentChanged
-                    ? d.generation + 1
-                    : d.localContentGeneration,
+                  ...edit,
                 }
               : d,
           ),
@@ -2205,6 +2200,21 @@ export function legacyStashLandingRow(input: {
     returnedSandbox: null,
     namedHostId: null,
   });
+}
+
+function landingContentEdit(
+  draft: LandingDraftTab,
+): Pick<
+  LandingDraftTab,
+  "generation" | "localContentGeneration" | "localContentEditId"
+> {
+  const generation = draft.generation + 1;
+  return {
+    generation,
+    localContentGeneration: generation,
+    localContentEditId:
+      desktopProjectionBridge === null ? draft.localContentEditId : uuidv4(),
+  };
 }
 
 function projectLandingMirrorState(
@@ -3271,6 +3281,22 @@ function landingRowFromHostDocument(
   };
 }
 
+function importedLandingEditWins(
+  draft: LandingDraftTab | undefined,
+  hostEditTime: number,
+  hostContent: JsonContent,
+): boolean {
+  // The 1.5.x window file kept the content and edit time without mirror state.
+  return (
+    desktopProjectionBridge !== null &&
+    draft !== undefined &&
+    draft.adoption.state === "unadopted" &&
+    draft.generation === 0 &&
+    draft.lastTouchedAt > hostEditTime &&
+    !sameJsonContent(draft.content, hostContent)
+  );
+}
+
 /**
  * Applies a landing document to the store. Returns whether the row was
  * mutated by it: a retired id, or an older document from the row's current
@@ -3295,10 +3321,23 @@ export function applyLandingHostDocument(
     existing.hostRevision > document.revision
   )
     return false;
+  const importedEdit = importedLandingEditWins(
+    existing,
+    document.lastTouchedAt,
+    content,
+  );
   if (
     existing !== undefined &&
-    existing.generation > existing.syncedGeneration
+    (importedEdit || existing.generation > existing.syncedGeneration)
   ) {
+    if (importedEdit) {
+      const edit = landingContentEdit(existing);
+      useLandingDraftStore.setState((state) => ({
+        drafts: state.drafts.map((draft) =>
+          draft.id === document.draftId ? { ...draft, ...edit } : draft,
+        ),
+      }));
+    }
     // A local edit in flight wins on content; the host wins on placement.
     adoptLandingDraft(document.draftId, document.adoption.hostId);
     // The document's OWNER, not its adoption host: this records whose
@@ -3309,6 +3348,7 @@ export function applyLandingHostDocument(
       existing.syncedGeneration,
       document.ownerHostId,
     );
+    if (importedEdit) notifyDraftLocalEdit(document.draftId);
     return true;
   }
   const next = landingRowFromHostDocument(document, content, existing);
@@ -3504,14 +3544,12 @@ function evictAdoptedLandingMirrors(
   drafts: ReadonlyArray<LandingDraftTab>,
 ): ReadonlyArray<LandingDraftTab> {
   const activeId = useLandingDraftStore.getState().activeDraftId;
-  // Replicas are the account directory's projection on this device and are
-  // not counted: the History list is the only place they show, so evicting
-  // one would silently drop a draft from the list while its cloud row
-  // remains. Own mirrors keep the cap.
+  // Only confirmed own mirrors count. A restored replica knows its host
+  // before the listing supplies its origin and must not evict an own row.
   const adopted = drafts.filter(
     (draft) =>
       draft.adoption.state === "adopted" &&
-      draft.origin !== "replica" &&
+      draft.origin === "own" &&
       draft.id !== activeId &&
       draft.generation <= draft.syncedGeneration,
   );
