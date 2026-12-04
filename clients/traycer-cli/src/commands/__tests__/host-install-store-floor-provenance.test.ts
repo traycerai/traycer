@@ -520,6 +520,7 @@ function installCommand(
     team: null,
     versionRequest: version,
     fromPath,
+    bundledPath: null,
     enableLinger: false,
     allowSelfInvocation: false,
     noServiceRegister: profile !== "desktop-service",
