@@ -54,6 +54,8 @@ import type {
   EnvironmentStatusResponseV11,
   EnvironmentStatusResponseV13,
 } from "@traycer/protocol/host/environment-schemas";
+import { GIVE_NEEDS_CONNECTION } from "@/lib/environment/computer-needs-connection";
+import type { EnvironmentMoveStageResponse } from "@traycer/protocol/host/environment/move-contracts";
 import type { EnvironmentMoveOutcomeAnswer } from "@traycer/protocol/host/environment/move-contracts";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
@@ -1209,6 +1211,57 @@ describe("HostEnvironmentSection's give and claim receipt across the computer's 
     expect(screen.getAllByText(GIVE_LINE)).toHaveLength(1);
     expect(toasts.error).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "unreachable",
+      "E_CLOUD_UNREACHABLE",
+      "cloud is unavailable",
+      GIVE_NEEDS_CONNECTION,
+    ],
+    [
+      "another refusal",
+      "RPC_ERROR",
+      "the host refused the stage",
+      "the host refused the stage",
+    ],
+  ] as const)(
+    "shows the %s stage failure once after the dialog closes",
+    async (_name, code, message, expected) => {
+      const calls = giveCalls();
+      const events: string[] = [];
+      const stage = Promise.withResolvers<EnvironmentMoveStageResponse>();
+      await openGive({
+        ...giveHostHandlers(calls, events),
+        "environment.move.stage": (request) => {
+          calls.stages.push(request);
+          return stage.promise;
+        },
+      });
+      installGiveAcceptanceTransport(() => true, events);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      await waitFor(() => expect(calls.stages).toHaveLength(1));
+      fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await act(async () => {
+        stage.reject(
+          new HostRpcError({
+            code,
+            message,
+            requestId: "stage",
+            method: "environment.move.stage",
+            fatalDetails: null,
+          }),
+        );
+        await stage.promise.catch(() => undefined);
+      });
+      await waitFor(() =>
+        expect(toasts.error).toHaveBeenCalledExactlyOnceWith(expected),
+      );
+    },
+  );
 
   it("shows one toast when its closed dialog's give start fails", async () => {
     const start = Promise.withResolvers<EnvironmentMoveOutcomeAnswer>();

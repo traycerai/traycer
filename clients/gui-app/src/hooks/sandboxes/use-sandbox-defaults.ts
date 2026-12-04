@@ -25,6 +25,7 @@ import {
   environmentCloudQuery,
   beginEnvironmentCloudOperation,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import {
   authorizesCloudCapability,
@@ -53,6 +54,7 @@ export function useSandboxDefaults(
     authorizesCloudCapability(state.status),
   );
   const cloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   const idsKey = environmentIds.join("\n");
   const ids = useMemo(
     () => idsKey.split("\n").filter((id) => id.length > 0),
@@ -98,7 +100,7 @@ export function useSandboxDefaults(
         queryFn: async (): Promise<ConfigurationSandboxDefaults> =>
           sandboxDefaultsOf(
             (
-              await beginEnvironmentCloudOperation(cloud)(METHOD, {
+              await beginEnvironmentCloudOperation(cloud, handOver)(METHOD, {
                 environmentId,
               })
             ).items,

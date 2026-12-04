@@ -10,6 +10,7 @@ import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-enviro
 import {
   invalidateEnvironmentReads,
   useEnvironmentCloud,
+  useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { environmentCloudHostError } from "@/lib/environment/environment-cloud-calls";
@@ -27,6 +28,7 @@ export function useEnvironmentReviewHeldApplyMutation(
 ) {
   const queryClient = useQueryClient();
   const cloud = useEnvironmentCloud();
+  const handOver = useEnvironmentHandOver();
   const { environmentId } = usePersonalEnvironment(true);
   return useMutation<
     ReviewChoiceOutcome,
@@ -42,7 +44,14 @@ export function useEnvironmentReviewHeldApplyMutation(
         const entry = entries.find((row) => row.entryId === heldId);
         if (entry === undefined) return { outcome: "gone" };
         try {
-          return await applyReviewChoice(cloud(), environmentId, entry, choice);
+          const applied = await applyReviewChoice(
+            cloud(),
+            environmentId,
+            entry,
+            choice,
+          );
+          await handOver(environmentId);
+          return applied;
         } catch (error) {
           throw environmentCloudHostError(METHOD, error);
         }

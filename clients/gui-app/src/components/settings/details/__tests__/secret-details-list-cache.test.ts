@@ -141,7 +141,9 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
       { environmentId: ENVIRONMENT, kind: "secret", key: SECRET },
       {
         auth: null,
-        environmentCloud: beginEnvironmentCloudOperation(teamCloud),
+        environmentCloud: beginEnvironmentCloudOperation(teamCloud, () =>
+          Promise.resolve(),
+        ),
         environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
         ownHostId: null,
@@ -183,7 +185,9 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
       { environmentId: ENVIRONMENT, kind: "secret", key: SECRET },
       {
         auth: null,
-        environmentCloud: beginEnvironmentCloudOperation(teamCloud),
+        environmentCloud: beginEnvironmentCloudOperation(teamCloud, () =>
+          Promise.resolve(),
+        ),
         environmentAnswers: beginEnvironmentCloudAnswers(teamCloud),
         queryClient: harness.queryClient,
         ownHostId: null,
@@ -214,7 +218,9 @@ describe("loadSecretDetails for a removed secret whose host failed", () => {
       { environmentId: ENVIRONMENT, kind: "secret", key: SECRET },
       {
         auth: null,
-        environmentCloud: beginEnvironmentCloudOperation(signInMoves),
+        environmentCloud: beginEnvironmentCloudOperation(signInMoves, () =>
+          Promise.resolve(),
+        ),
         environmentAnswers: beginEnvironmentCloudAnswers(signInMoves),
         queryClient: harness.queryClient,
         ownHostId: null,
