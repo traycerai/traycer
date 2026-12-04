@@ -995,7 +995,7 @@ function holdDocumentBlobs(document: DraftDocument): string | null {
  * of one per draft. The wait is a timer, so in a hidden window, whose timers
  * the browser clamps, it stretches to the clamp.
  */
-const LANDING_APPLY_WINDOW_MS = 16;
+export const LANDING_APPLY_WINDOW_MS = 16;
 
 let landingApplyTurn: Promise<void> | null = null;
 

@@ -524,6 +524,16 @@ async function elapse(ms: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(ms);
 }
 
+/** A landing apply waits out its batch window, which only fake time ends here. */
+async function applyIncoming(
+  target: SendWindow,
+  document: DraftDocument,
+): Promise<void> {
+  const applied = target.mirror.applyIncomingDraftDocument(document);
+  await elapse(target.mirror.LANDING_APPLY_WINDOW_MS);
+  await applied;
+}
+
 async function startMain(directory: string | null) {
   const main = await LandingSendsTestMain.start(directory);
   mains.push(main);
@@ -1512,7 +1522,7 @@ describe("a landing Send on the desktop", () => {
     await vi.waitFor(() => expect(relaunched.view().deliveries).toEqual([]));
     expect(host.rows.has(DRAFT)).toBe(false);
     // A stale listing may finish after the owning host acknowledged deletion.
-    await after.mirror.applyIncomingDraftDocument(adoptedOffer(DRAFT, HOST));
+    await applyIncoming(after, adoptedOffer(DRAFT, HOST));
     expect(shownDrafts(after)).toEqual([]);
   });
 
@@ -1858,7 +1868,7 @@ describe("a landing Send on the desktop", () => {
 
     signIn(renderer.auth, ALICE);
     expect(host.rows.has(DRAFT)).toBe(true);
-    await renderer.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(renderer, offer);
     expect(shownDrafts(renderer)).toEqual([]);
     host.deleteBlocked = false;
     await elapse(30_000);
@@ -1875,8 +1885,8 @@ describe("a landing Send on the desktop", () => {
     const sibling = await openWindow(first, { id: "w2", userId: ALICE, host });
     const offer = adoptedOffer(DRAFT, HOST);
     host.rows.set(DRAFT, offer);
-    await window.mirror.applyIncomingDraftDocument(offer);
-    await sibling.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(window, offer);
+    await applyIncoming(sibling, offer);
     await landed(window.drafts.flushLandingDraftProjection());
     await landed(sibling.drafts.flushLandingDraftProjection());
     await stageLandingPick(first, "/before-discard");
@@ -1904,7 +1914,7 @@ describe("a landing Send on the desktop", () => {
     reloaded.bindMirror();
     reloaded.drive();
     await vi.waitFor(() => expect(host.rows.has(DRAFT)).toBe(false));
-    await reloaded.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(reloaded, offer);
     expect(shownDrafts(reloaded)).toEqual([]);
   });
 
@@ -1942,7 +1952,7 @@ describe("a landing Send on the desktop", () => {
     main.hold("w2");
     await send.send.settle("landed");
 
-    await sibling.mirror.applyIncomingDraftDocument(adoptedOffer(DRAFT, HOST));
+    await applyIncoming(sibling, adoptedOffer(DRAFT, HOST));
     expect(shownDrafts(sibling)).toEqual([]);
   });
 
@@ -1953,9 +1963,9 @@ describe("a landing Send on the desktop", () => {
     const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
     const offer = adoptedOffer(DRAFT, HOST);
     if (offer.kind !== "landing") throw new Error("not a landing draft");
-    await sibling.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(sibling, offer);
     await landed(sibling.drafts.flushLandingDraftProjection());
-    await sender.mirror.applyIncomingDraftDocument({
+    await applyIncoming(sender, {
       ...offer,
       revision: 5,
       portable: { ...offer.portable, content: doc("final text that was sent") },
@@ -1986,7 +1996,7 @@ describe("a landing Send on the desktop", () => {
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
     const offer = adoptedOffer(DRAFT, HOST);
-    await sender.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(sender, offer);
     await landed(sender.drafts.flushLandingDraftProjection());
     const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
     if (sent.kind !== "send") throw new Error(sent.reason);
@@ -2009,7 +2019,7 @@ describe("a landing Send on the desktop", () => {
       userId: ALICE,
       host,
     });
-    await after.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(after, offer);
     const repeat = await pressSend(after, "epic-duplicate", ALICE, DRAFT);
     expect({ shown: shownDrafts(after), admission: repeat.kind }).toEqual({
       shown: [],
@@ -2156,7 +2166,7 @@ describe("a landing Send on the desktop", () => {
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
     const offer = adoptedOffer(DRAFT, HOST);
-    await sender.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(sender, offer);
     await landed(sender.drafts.flushLandingDraftProjection());
     const initial = await pressSend(sender, "epic-never-created", ALICE, DRAFT);
     if (initial.kind !== "send") throw new Error(initial.reason);
@@ -2166,7 +2176,7 @@ describe("a landing Send on the desktop", () => {
 
     const restarted = await startMain(main.directory);
     const w = await openWindow(restarted, { id: "w1", userId: ALICE, host });
-    await w.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(w, offer);
     host.reachable = false;
     w.drive();
     await elapse(DEADLINE_MS);
@@ -2188,8 +2198,8 @@ describe("a landing Send on the desktop", () => {
     const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
     const offer = adoptedOffer(DRAFT, HOST);
     if (offer.kind !== "landing") throw new Error("not a landing draft");
-    await sender.mirror.applyIncomingDraftDocument(offer);
-    await sibling.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(sender, offer);
+    await applyIncoming(sibling, offer);
     await landed(sender.drafts.flushLandingDraftProjection());
     await landed(sibling.drafts.flushLandingDraftProjection());
     const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
@@ -2204,7 +2214,7 @@ describe("a landing Send on the desktop", () => {
       .drafts.find(({ id }) => id === DRAFT);
     if (edit === undefined) throw new Error("missing edit");
     sibling.drafts.landingDraftRememberSynced(DRAFT, 5, edit.generation, HOST);
-    await sibling.mirror.applyIncomingDraftDocument({
+    await applyIncoming(sibling, {
       ...offer,
       revision: 5,
       portable: { ...offer.portable, content: doc("new unsent text") },
@@ -2295,7 +2305,7 @@ describe("a landing Send on the desktop", () => {
       const main = await startMain(null);
       const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
       const offer = adoptedOffer(DRAFT, HOST);
-      await sender.mirror.applyIncomingDraftDocument(offer);
+      await applyIncoming(sender, offer);
       await landed(sender.drafts.flushLandingDraftProjection());
       const initial = await pressSend(
         sender,
@@ -2317,7 +2327,7 @@ describe("a landing Send on the desktop", () => {
         userId: ALICE,
         host,
       });
-      await reloaded.mirror.applyIncomingDraftDocument(offer);
+      await applyIncoming(reloaded, offer);
       reloaded.drive();
       await elapse(DEADLINE_MS + 10_000);
       expect(host.asked).toContain("epic-never-created");
@@ -2336,8 +2346,8 @@ describe("a landing Send on the desktop", () => {
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
     const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
     const offer = adoptedOffer(DRAFT, HOST);
-    await sender.mirror.applyIncomingDraftDocument(offer);
-    await sibling.mirror.applyIncomingDraftDocument(offer);
+    await applyIncoming(sender, offer);
+    await applyIncoming(sibling, offer);
     await landed(sender.drafts.flushLandingDraftProjection());
     await landed(sibling.drafts.flushLandingDraftProjection());
     const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
