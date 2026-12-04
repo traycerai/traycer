@@ -241,6 +241,15 @@ describe("a pool candidate that changes while the outgoing chat read is parked",
     await releaseRead(swap);
     await waitFor(() => expect(swap.presented).toContain("failed"));
 
+    const presentation = swap.controller.readTabSnapshot(
+      EPIC_ID,
+      TAB_ID,
+    ).presentation;
+    expect(presentation.kind).toBe("failed");
+    if (presentation.kind !== "failed")
+      throw new Error("Expected terminal failure");
+    expect(presentation.successorPending).not.toBe(true);
+
     expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(
       swap.outgoingHandle,
     );

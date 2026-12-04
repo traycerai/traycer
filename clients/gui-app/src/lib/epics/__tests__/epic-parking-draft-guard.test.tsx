@@ -293,6 +293,8 @@ function FloatingDraftHarness({
             tileId="tile-1"
             editor={editor}
             onCreated={() => undefined}
+            canUseServer
+            canSubmit={() => true}
           />
         </EpicSessionGate>
       </TestEpicSessionTab>

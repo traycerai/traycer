@@ -437,6 +437,7 @@ interface ActiveRun {
    * without it and nothing is to be presented as failed.
    */
   outlivesCandidate: (candidate: OpenEpicStoreHandle | null) => boolean;
+  hasPendingSuccessor: () => boolean;
 }
 
 /**
@@ -574,7 +575,10 @@ function presentationEquals(
   return (
     left.kind === right.kind &&
     left.targetHostId === right.targetHostId &&
-    left.originalHostId === right.originalHostId
+    left.originalHostId === right.originalHostId &&
+    (left.kind !== "failed" ||
+      right.kind !== "failed" ||
+      left.successorPending === right.successorPending)
   );
 }
 
@@ -818,6 +822,8 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     next: EpicSessionPresentationState,
   ): void {
+    if (next.kind === "failed" && entry.run?.hasPendingSuccessor() === true)
+      next = { ...next, successorPending: true };
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
     if (presentationEquals(entry.presentation, next)) return;
@@ -1971,6 +1977,7 @@ function createEpicSessionController(): EpicSessionController {
       cancelled: false,
       cleanup: () => undefined,
       outlivesCandidate: () => false,
+      hasPendingSuccessor: () => false,
     };
     entry.run = run;
     const createHandle = handleFactoryFor(entry, env, inputs);
@@ -2162,6 +2169,13 @@ function createEpicSessionController(): EpicSessionController {
       });
     }
     let settled = false;
+    let installing = false;
+    run.hasPendingSuccessor = () =>
+      current !== null &&
+      entry.session === current &&
+      !run.cancelled &&
+      (!settled || installing) &&
+      !isEpicSessionHandleDead(nextHandle);
     let cancelHandoffWait: (() => void) | null = null;
     let handoffWaitOwnsCandidate = false;
     function deferUntilHandoffEnds(
@@ -2172,11 +2186,13 @@ function createEpicSessionController(): EpicSessionController {
       const cancel = registry.onBodyHandoffReleased(epicId, () => {
         cancelHandoffWait = null;
         handoffWaitOwnsCandidate = false;
+        installing = false;
         action();
       });
       if (cancel === null) return false;
       cancelHandoffWait = cancel;
       handoffWaitOwnsCandidate = ownsCandidate;
+      if (ownsCandidate) installing = true;
       return true;
     }
     /** The deadline has passed, and the return goes on behind the pool. */
@@ -2355,6 +2371,7 @@ function createEpicSessionController(): EpicSessionController {
       if (!candidateReady() || waitsOnPool()) return;
       if (deferUntilHandoffEnds(commitReplacement, false)) return;
       settled = true;
+      installing = true;
       transferOutgoingBeforeReplacement();
     };
 
@@ -2369,6 +2386,7 @@ function createEpicSessionController(): EpicSessionController {
           ? readPendingChatCreations(current.handle)
           : null;
       if (transfer === null && creations === null) {
+        installing = false;
         completeReplacement(current, false, null);
         return;
       }
@@ -2376,6 +2394,7 @@ function createEpicSessionController(): EpicSessionController {
         transfer ?? Promise.resolve(false),
         creations ?? Promise.resolve(null),
       ]).then(([transferred, read]) => {
+        installing = false;
         completeAfterOutgoingRead(transferred, read);
       });
     }
@@ -2767,6 +2786,7 @@ function createEpicSessionController(): EpicSessionController {
       cancelHandoffWait = null;
       if (handoffWaitOwnsCandidate) settled = false;
       handoffWaitOwnsCandidate = false;
+      installing = false;
       disposePending();
     };
     commitReplacement();
