@@ -63,7 +63,11 @@ import {
   landingDraftFingerprint,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
-import { landingPlacementHostId } from "@/lib/drafts/draft-local-edits";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  fleetConfirmsHostAbsent,
+  fleetMembershipMatchesAccount,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   deleteDeliveredLandingDraft,
   drainDeliveredDraftWrites,
@@ -189,13 +193,11 @@ export function beginLandingSend(input: {
   if (draft === undefined) return { kind: "refused", reason: "changed" };
   const draftHostId =
     draft.ownerHostId ??
-    (draft.adoption.state === "adopted"
-      ? draft.adoption.hostId
-      : landingPlacementHostId());
+    (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
   const stamp: LandingSendStamp = {
     epicId: input.epicId,
     hostId: input.hostId,
-    draftHostId: draftHostId ?? undefined,
+    draftHostId,
     accountId: input.accountId,
     sentAt: input.sentAt,
     fingerprint: landingDraftFingerprint(draft),
@@ -320,16 +322,24 @@ function attemptDeliveryDelete(
   if (deleteTarget === null || sendingAccount(deleteTarget) !== "signed-in")
     return null;
   const client = deps.deleteClientFor?.(deleteTarget.hostId) ?? null;
-  if (deps.deleteClientFor !== undefined && client === null) return null;
-  return deleteDeliveredLandingDraft(deleteTarget, draftId, client).then(
-    (outcome) => {
-      if (
-        (outcome === "deleted" || outcome === "absent") &&
-        sendingAccount(deleteTarget) === "signed-in"
-      )
-        confirmDeliveredLandingDraftDelete(draftId, revision, deleteTarget);
-    },
-  );
+  const { attached, fleetMembership } = useSelectionAuthorityStore.getState();
+  const hostAbsent =
+    client === null &&
+    attached &&
+    fleetMembershipMatchesAccount(fleetMembership, deleteTarget.accountId) &&
+    fleetConfirmsHostAbsent(fleetMembership, deleteTarget.hostId);
+  if (!hostAbsent && deps.deleteClientFor !== undefined && client === null)
+    return null;
+  const deletion = hostAbsent
+    ? Promise.resolve("absent" as const)
+    : deleteDeliveredLandingDraft(deleteTarget, draftId, client);
+  return deletion.then((outcome) => {
+    if (
+      (outcome === "deleted" || outcome === "absent") &&
+      sendingAccount(deleteTarget) === "signed-in"
+    )
+      confirmDeliveredLandingDraftDelete(draftId, revision, deleteTarget);
+  });
 }
 
 /**
@@ -338,7 +348,7 @@ function attemptDeliveryDelete(
  */
 export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const startedAt = deps.windowStartedAt ?? Date.now();
-  let recoveryReadyBy: number | null = null;
+  const recoveryDeadlines = new WeakMap<LandingSendStamp, number>();
   const waiting = new Map<
     string,
     { readonly stamp: LandingSendStamp; readonly controller: AbortController }
@@ -389,8 +399,8 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
 
   const followDeliveries = (view: LandingSendsView): void => {
     const revision = view.deliveryRevision;
-    const taken = view.deliveries.flatMap(({ taken, draftId }) =>
-      taken ? [draftId] : [],
+    const taken = view.deliveries.flatMap(({ taken, writePending, draftId }) =>
+      taken || writePending ? [draftId] : [],
     );
     if (taken.length > 0 && revision > takenAcknowledged) {
       takenAcknowledged = revision;
@@ -437,17 +447,17 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   ): number => {
     const deadline = deadlineOf(stamp);
     const readyBy = deadlineReadinessUntil(deadline, startedAt);
-    const { bootstrapRead } = useLandingSendStamps.getState();
-    if (
-      deadline <= startedAt &&
-      bootstrapRead.kind === "recovered" &&
-      sameStamp(bootstrapRead.recoveredStamps[draftId] ?? null, stamp)
-    ) {
-      // Start the recovery budget when the driver can first act on this view.
-      recoveryReadyBy ??= lateReadinessUntil(readyBy);
-      return recoveryReadyBy;
-    }
-    return readyBy;
+    const { ledgerRead } = useLandingSendStamps.getState();
+    if (ledgerRead.kind !== "recovered") return readyBy;
+    const recovered = ledgerRead.recoveredStamps.get(draftId);
+    if (recovered === undefined || !sameStamp(recovered, stamp)) return readyBy;
+    const previous = recoveryDeadlines.get(recovered);
+    if (previous !== undefined) return previous;
+    // A read hold can hide a stamp across its deadline, even in a window
+    // that started with a readable ledger. Give that stamp one bounded look.
+    const recoveredReadyBy = lateReadinessUntil(readyBy);
+    recoveryDeadlines.set(recovered, recoveredReadyBy);
+    return recoveredReadyBy;
   };
 
   const reconcile = (): void => {
@@ -471,7 +481,9 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       const controller = new AbortController();
       waiting.set(draftId, { stamp, controller });
       void settleAtDeadline(draftId, stamp, deps, {
-        readyBy: readinessDeadline(draftId, stamp),
+        readinessDeadline: () => readinessDeadline(draftId, stamp),
+        resumedBeforeDeadline:
+          stamp.sentAt < startedAt && deadlineOf(stamp) > startedAt,
         waiting: controller.signal,
         driver: driver.signal,
       })
@@ -487,6 +499,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
 
   const stop = useLandingSendStamps.subscribe(reconcile);
   const stopAuth = useAuthStore.subscribe(scheduleDeletes);
+  const stopFleet = useSelectionAuthorityStore.subscribe(scheduleDeletes);
   const stopClient = deps.subscribeClientChanges?.(scheduleDeletes);
   const stopImported = followImportedHandoffDeadlines(
     deps,
@@ -498,6 +511,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   return () => {
     driver.abort();
     stopAuth();
+    stopFleet();
     stopClient?.();
     stopImported();
     landingsSettled.delete(reconcile);
@@ -689,24 +703,36 @@ async function settleAtDeadline(
   stamp: LandingSendStamp,
   deps: HeldLandingSendsDeps,
   options: {
-    readonly readyBy: number;
+    readonly readinessDeadline: () => number;
+    readonly resumedBeforeDeadline: boolean;
     readonly waiting: AbortSignal;
     readonly driver: AbortSignal;
   },
 ): Promise<void> {
-  const { readyBy, waiting: signal, driver } = options;
+  const { readinessDeadline, waiting: signal, driver } = options;
+  // Preserve the time a recovered stamp became actionable, including when
+  // its first complete view reached this document before the driver mounted.
+  let readyBy = readinessDeadline();
   await waitFor(Math.max(0, deadlineOf(stamp) - Date.now()), signal);
+  let resumedReadyBy: number | null = null;
+  let readRetries = 0;
   for (;;) {
     if (signal.aborted) return;
     const outcome = await withLock(
       landingSendLock(draftId),
       signal,
       async () => {
-        if (readLandingSendStamps() === null) return "retry";
-        const view = useLandingSendStamps.getState().view;
-        const live =
-          view?.stamps[draftId] ?? view?.clearedStamps[draftId] ?? null;
-        if (!sameStamp(live, stamp)) return "done";
+        const view = readLandingSendStamps();
+        if (view === null) return "retry";
+        const stamps = { ...view.clearedStamps, ...view.stamps };
+        const live = Object.hasOwn(stamps, draftId) ? stamps[draftId] : null;
+        if (!sameStamp(live, stamp))
+          return view.coverage === "complete" ? "done" : "retry";
+        readyBy = readinessDeadline();
+        if (options.resumedBeforeDeadline) {
+          resumedReadyBy ??= lateReadinessUntil(readyBy);
+          readyBy = Math.max(readyBy, resumedReadyBy);
+        }
         const decided = await decideAtDeadline(stamp, deps, readyBy);
         if (decided === "awaiting-readiness") return decided;
         const release = decided === "landed" ? holdLandingAcks() : null;
@@ -730,9 +756,13 @@ async function settleAtDeadline(
       },
     );
     if (outcome === "done") return;
-    if (outcome === "awaiting-readiness")
+    if (outcome === "awaiting-readiness") {
+      readRetries = 0;
       await waitForDeadlineReadiness(stamp, deps, readyBy, signal);
-    else await waitFor(SETTLE_RETRY_MS, signal);
+    } else {
+      await waitFor(settlementRetryDelay(readRetries), signal);
+      readRetries += 1;
+    }
   }
 }
 

@@ -14,6 +14,7 @@ import type {
   ChatDraftSendScope,
   DisplacedDraftRecovery,
   QueueEditDraftProof,
+  LandingDelivery,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
   LandingSendStamp,
@@ -71,6 +72,7 @@ export const LANDING_SENDS_CLEARED_BY_STORE: ReadonlySet<string> = new Set([
 /** The record envelope `DesktopStateService` writes. */
 const FORMAT_VERSION = 2;
 const RETRY_BASE_MS = 1_000;
+const QUIT_LANDING_DELETE_WAIT_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 
 type LandingSendWrite =
@@ -114,6 +116,7 @@ interface PendingRetirement {
   readonly delivery: Omit<StoredDelivery, "revision"> | null;
   readonly confirmedAt: number | null;
   readonly windowId: string | null;
+  readonly deleteRevision?: number;
 }
 
 type SettleRequest = Extract<LandingSendsRequest, { kind: "settle" }>;
@@ -269,7 +272,7 @@ export class LandingSendStore {
     string,
     DisplacedDraftReturn
   >();
-  private takenDeliveryRevision = 0;
+  private inMemoryDeliveryRevision = 0;
   private knownChatSends: readonly TrackedChatSend[] = [];
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
   private readonly heldChatSends = new Map<string, HeldChatSend>();
@@ -576,6 +579,36 @@ export class LandingSendStore {
       ({ send }) => send.drafts,
     );
     if (drafts.length > 0) await removeSubmitted(drafts);
+  }
+
+  /** Keep the renderers alive for a confirmed landing's outstanding delete. */
+  async flushLandingRetirementsAtQuit(): Promise<void> {
+    this.flushPendingRetirements();
+    const owesDelete = (): boolean =>
+      (this.liveWindows?.().length ?? 0) > 0 &&
+      [...this.pendingRetirements.values()].some(
+        ({ delivery, deleteRevision, confirmedAt }) =>
+          deleteRevision !== undefined &&
+          confirmedAt === null &&
+          delivery?.deleteTarget != null &&
+          this.isCurrentDraftAccount(delivery.deleteTarget.accountId),
+      );
+    if (!owesDelete()) return;
+    await new Promise<void>((resolve) => {
+      const finish = (): void => {
+        stop();
+        timer.cancel();
+        resolve();
+      };
+      const stop = this.onChange(() => {
+        if (!owesDelete()) finish();
+      });
+      const timer = this.options.clock.schedule(
+        QUIT_LANDING_DELETE_WAIT_MS,
+        finish,
+      );
+    });
+    this.flushPendingRetirements();
   }
 
   /** A change not made by a window's call: a load or a clear. */
@@ -933,14 +966,13 @@ export class LandingSendStore {
 
   /** What every window hears: the stamps, and the deliveries still kept. */
   view(): LandingSendsView | null {
-    if (this.takenDraftReceipts.size > 0) return this.viewOf(this.readyState());
     if (
       this.status.kind !== "ready" ||
       !(this.indexHeld
         ? this.options.ledger.unreadIndexAllowsSends?.() === true
         : this.accountEvidenceReady())
     )
-      return null;
+      return this.hasInMemoryDeletes() ? this.viewOf(EMPTY_STATE) : null;
     return this.viewOf(this.status.state);
   }
 
@@ -980,11 +1012,16 @@ export class LandingSendStore {
       return this.observeTakenDraft(request);
     if (request.kind === "ack" && request.takenDraftIds !== undefined)
       return this.acknowledgeDeliveries(windowId, request);
-    if (this.takenDraftReceipts.size > 0) {
+    if (request.kind === "confirm-delete") {
+      const pending = this.pendingRetirements.get(request.draftId);
+      if (pending?.deleteRevision !== undefined)
+        return this.confirmPendingLandingDelete(request, pending);
+    }
+    if (this.hasInMemoryDeletes()) {
       if (request.kind === "list")
         return unchanged({
           kind: "listed",
-          view: this.viewOf(this.readyState()),
+          view: this.view() ?? this.viewOf(EMPTY_STATE),
         });
       if (request.kind === "ack")
         return this.acknowledgeDeliveries(windowId, request);
@@ -1941,7 +1978,7 @@ export class LandingSendStore {
       const requested = new Set(takenDraftIds);
       for (const delivery of view.deliveries) {
         if (
-          delivery.taken &&
+          (delivery.taken || delivery.writePending) &&
           requested.has(delivery.draftId) &&
           delivery.revision <= revision &&
           (acknowledged.get(delivery.draftId) ?? 0) < delivery.revision
@@ -1973,9 +2010,11 @@ export class LandingSendStore {
     observedRevision: number,
   ): void {
     const revision =
-      Math.max(this.takenDeliveryRevision, this.readyState().deliveryRevision) +
-      1;
-    this.takenDeliveryRevision = revision;
+      Math.max(
+        this.inMemoryDeliveryRevision,
+        this.readyState().deliveryRevision,
+      ) + 1;
+    this.inMemoryDeliveryRevision = revision;
     this.takenDraftReceipts.set(draftId, {
       fence: {
         scopeHash: takenDraftScopeHash(draftId, target),
@@ -2091,7 +2130,7 @@ export class LandingSendStore {
           deliveries,
           deliveryRevision: Math.max(
             state.deliveryRevision,
-            this.takenDeliveryRevision,
+            this.inMemoryDeliveryRevision,
           ),
         },
         "retire-draft",
@@ -2227,7 +2266,11 @@ export class LandingSendStore {
     if (!this.retirementView.pendingIds?.includes(draftId))
       this.emitRetirementChange();
     this.scheduleRetirementRetry();
-    return unchanged({ kind: "unavailable", reason: "retirement not saved" });
+    return {
+      response: { kind: "unavailable", reason: "retirement not saved" },
+      changed: this.publishPendingLandingDelete(draftId, nextIntent),
+      delivered: null,
+    };
   }
 
   private persistRetirement(
@@ -2286,7 +2329,7 @@ export class LandingSendStore {
       const cleared = settles && clearedStampIds.delete(draftId);
       if (settles) stamps.delete(draftId);
       const revision =
-        Math.max(state.deliveryRevision, this.takenDeliveryRevision) +
+        Math.max(state.deliveryRevision, this.inMemoryDeliveryRevision) +
         (retired ? 0 : 1);
       const next: LandingSendsState = {
         ...state,
@@ -2301,7 +2344,9 @@ export class LandingSendStore {
                 ? { ...row, deleteTarget: target }
                 : row,
             )
-          : retired || delivery === null || confirmedAt !== null
+          : retired ||
+              delivery === null ||
+              (confirmedAt !== null && delivery.epicId === null)
             ? state.deliveries
             : [
                 ...state.deliveries,
@@ -2311,9 +2356,45 @@ export class LandingSendStore {
       if (!this.commit(next, what)) return false;
     }
     this.pendingRetirements.delete(draftId);
+    for (const observed of this.takeAcks.values()) observed.delete(draftId);
     if (this.retirementView.pendingIds?.includes(draftId))
       this.emitRetirementChange();
     return true;
+  }
+
+  private publishPendingLandingDelete(
+    id: string,
+    intent: PendingRetirement,
+  ): boolean {
+    if (
+      intent.delivery?.epicId == null ||
+      intent.delivery.deleteTarget === null ||
+      intent.confirmedAt !== null ||
+      intent.deleteRevision !== undefined
+    )
+      return false;
+    const deleteRevision =
+      Math.max(
+        this.inMemoryDeliveryRevision,
+        this.readyState().deliveryRevision,
+      ) + 1;
+    this.inMemoryDeliveryRevision = deleteRevision;
+    this.pendingRetirements.set(id, { ...intent, deleteRevision });
+    return true;
+  }
+
+  private flushPendingRetirements(): void {
+    for (const [id, intent] of this.pendingRetirements) {
+      const what = intent.delivery?.epicId != null ? "settle" : "retire-draft";
+      const before = this.readyState();
+      if (!this.persistRetirement(id, intent, what)) {
+        if (this.publishPendingLandingDelete(id, intent)) this.emit();
+        continue;
+      }
+      if (!before.retirements.entries.has(id))
+        this.retryCommitted?.(id, intent.windowId);
+      if (this.readyState() !== before) this.emit();
+    }
   }
 
   private scheduleRetirementRetry(): void {
@@ -2328,15 +2409,7 @@ export class LandingSendStore {
       if (this.status.kind !== "ready" && this.retry === null) this.load();
       this.flushTakenDraftReceipts();
       if (this.replayHeldChatSends()) this.emit();
-      for (const [id, intent] of this.pendingRetirements) {
-        const what =
-          intent.delivery?.epicId != null ? "settle" : "retire-draft";
-        const before = this.readyState();
-        if (!this.persistRetirement(id, intent, what)) continue;
-        if (!before.retirements.entries.has(id))
-          this.retryCommitted?.(id, intent.windowId);
-        if (this.readyState() !== before) this.emit();
-      }
+      this.flushPendingRetirements();
       if (this.replayChatDeliveries()) this.emit();
       if (this.settleLandingRecoveryWrites()) this.emit();
       if (this.settleReturnedChatDrafts()) this.emit();
@@ -2369,7 +2442,13 @@ export class LandingSendStore {
     )
       return unchanged({ kind: "changed", view: this.viewOf(state) });
     const sendSequence = state.sendSequence + 1;
-    const stamp: StoredStamp = { ...request.stamp, sendSequence };
+    const publishedTo = this.publishingDrafts.get(request.draftId);
+    const draftHostId =
+      request.stamp.draftHostId === null &&
+      publishedTo?.accountId === request.stamp.accountId
+        ? publishedTo.hostId
+        : request.stamp.draftHostId;
+    const stamp: StoredStamp = { ...request.stamp, draftHostId, sendSequence };
     const stamps = new Map(state.stamps);
     stamps.set(request.draftId, stamp);
     const next: LandingSendsState = { ...state, stamps, sendSequence };
@@ -2469,6 +2548,16 @@ export class LandingSendStore {
     state: LandingSendsState,
     windowId: string | null,
   ): PendingRetirement {
+    const publishedTo = this.publishingDrafts.get(draftId);
+    // The create can target a different host from the draft's mirror. A
+    // renderer without a mirror owner lets the first owner document resolve
+    // the route. Older stamps omitted draftHostId and used the create host.
+    const hostId =
+      stamp.draftHostId === null
+        ? publishedTo?.accountId === stamp.accountId
+          ? publishedTo.hostId
+          : null
+        : (stamp.draftHostId ?? stamp.hostId);
     return {
       confirmedAt: null,
       windowId,
@@ -2477,10 +2566,8 @@ export class LandingSendStore {
         epicId: stamp.epicId,
         sendSequence: stamp.sendSequence,
         fingerprint: stamp.fingerprint,
-        deleteTarget: {
-          hostId: stamp.draftHostId ?? stamp.hostId,
-          accountId: stamp.accountId,
-        },
+        deleteTarget:
+          hostId === null ? null : { hostId, accountId: stamp.accountId },
         cleared: state.clearedStampIds.has(draftId),
       },
     };
@@ -2521,6 +2608,36 @@ export class LandingSendStore {
       changed: true,
       delivered: null,
     };
+  }
+
+  private confirmPendingLandingDelete(
+    request: Extract<LandingSendsRequest, { kind: "confirm-delete" }>,
+    intent: PendingRetirement,
+  ): LandingSendsAnswer {
+    const { deleteRevision, delivery } = intent;
+    if (
+      deleteRevision !== request.revision ||
+      delivery?.deleteTarget?.hostId !== request.hostId ||
+      delivery.deleteTarget.accountId !== request.accountId ||
+      delivery.deleteTarget.retract !== request.retract ||
+      !this.final(request.revision, request.draftId)
+    )
+      return unchanged({ kind: "stale", view: this.viewOf(this.readyState()) });
+    if (intent.confirmedAt !== null)
+      return unchanged({
+        kind: "delete-confirmed",
+        view: this.viewOf(this.readyState()),
+      });
+    this.pendingRetirements.set(request.draftId, {
+      ...intent,
+      confirmedAt: this.options.clock.now(),
+    });
+    this.flushPendingRetirements();
+    this.emit();
+    return unchanged({
+      kind: "delete-confirmed",
+      view: this.viewOf(this.readyState()),
+    });
   }
 
   private confirmDelete(
@@ -2597,14 +2714,73 @@ export class LandingSendStore {
       this.commit(next, "prune");
   }
 
+  private hasInMemoryDeletes(): boolean {
+    return (
+      this.takenDraftReceipts.size > 0 ||
+      [...this.pendingRetirements.values()].some(
+        ({ deleteRevision, confirmedAt }) =>
+          deleteRevision !== undefined && confirmedAt === null,
+      )
+    );
+  }
+
   private viewOf(state: LandingSendsState): LandingSendsView {
     const stamps = [...state.stamps]
       .filter(([id]) => !this.indexHeld || this.freshDraftIds.has(id))
       .map(
         ([id, { sendSequence: _sequence, ...stamp }]) => [id, stamp] as const,
       );
+    const durableDeliveries = [
+      ...state.deliveries.filter(
+        ({ draftId }) => !this.takenDraftReceipts.has(draftId),
+      ),
+      ...[...this.takenDraftReceipts.values()].flatMap(
+        ({ delivery, confirmedAt }) => (confirmedAt === null ? [delivery] : []),
+      ),
+    ];
+    const deliveries: LandingDelivery[] = [];
+    for (const { draftId, revision, deleteTarget } of durableDeliveries) {
+      const taking = this.takenDraftReceipts.has(draftId);
+      if (
+        this.pendingRetirements.get(draftId)?.deleteRevision !== undefined ||
+        (this.indexHeld && !this.freshDraftIds.has(draftId) && !taking)
+      )
+        continue;
+      const taken =
+        taking || state.retirements.entries.get(draftId)?.taken !== undefined;
+      deliveries.push({
+        draftId,
+        revision,
+        deleteTarget:
+          hostDeleteConfirmed(state, draftId) && !taking ? null : deleteTarget,
+        final: this.final(revision, taken ? draftId : undefined),
+        ...(taken ? { taken: true as const } : {}),
+      });
+    }
+    for (const {
+      delivery,
+      confirmedAt,
+      deleteRevision,
+    } of this.pendingRetirements.values()) {
+      if (
+        delivery?.deleteTarget == null ||
+        confirmedAt !== null ||
+        deleteRevision === undefined
+      )
+        continue;
+      deliveries.push({
+        draftId: delivery.draftId,
+        revision: deleteRevision,
+        deleteTarget: delivery.deleteTarget,
+        final: this.final(deleteRevision, delivery.draftId),
+        writePending: true,
+      });
+    }
     return {
-      coverage: this.retirementReady() ? "complete" : "fresh-only",
+      coverage:
+        this.retirementReady() && this.accountEvidenceReady()
+          ? "complete"
+          : "fresh-only",
       displacedDraftRevision: this.displacedDraftRevision,
       stamps: Object.fromEntries(
         stamps.filter(([id]) => !state.clearedStampIds.has(id)),
@@ -2615,39 +2791,9 @@ export class LandingSendStore {
       retiredDraftIds: [...state.retirements.entries.keys()],
       deliveryRevision: Math.max(
         state.deliveryRevision,
-        this.takenDeliveryRevision,
+        this.inMemoryDeliveryRevision,
       ),
-      deliveries: [
-        ...state.deliveries.filter(
-          ({ draftId }) => !this.takenDraftReceipts.has(draftId),
-        ),
-        ...[...this.takenDraftReceipts.values()].flatMap(
-          ({ delivery, confirmedAt }) =>
-            confirmedAt === null ? [delivery] : [],
-        ),
-      ]
-        .filter(
-          ({ draftId }) =>
-            !this.indexHeld ||
-            this.freshDraftIds.has(draftId) ||
-            this.takenDraftReceipts.has(draftId),
-        )
-        .map(({ draftId, revision, deleteTarget }) => {
-          const taken =
-            this.takenDraftReceipts.has(draftId) ||
-            state.retirements.entries.get(draftId)?.taken !== undefined;
-          return {
-            draftId,
-            revision,
-            deleteTarget:
-              hostDeleteConfirmed(state, draftId) &&
-              !this.takenDraftReceipts.has(draftId)
-                ? null
-                : deleteTarget,
-            final: this.final(revision, taken ? draftId : undefined),
-            ...(taken ? { taken: true as const } : {}),
-          };
-        }),
+      deliveries,
     };
   }
 
@@ -3177,7 +3323,9 @@ function parseStamp(value: unknown): ParsedStamp | null {
     sendSequence: readSendSequence(value.sendSequence),
     fingerprint: value.fingerprint,
     draftHostId:
-      typeof value.draftHostId === "string" ? value.draftHostId : undefined,
+      typeof value.draftHostId === "string" || value.draftHostId === null
+        ? value.draftHostId
+        : undefined,
   };
 }
 

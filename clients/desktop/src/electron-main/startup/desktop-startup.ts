@@ -1917,10 +1917,14 @@ function wireAppLifecycle(
       windows: services.desktopStateStore,
       service: {
         flush: async () => {
-          await services.desktopStateService.flush();
-          await services.landingSends.flushChatDraftsAtQuit((drafts) =>
-            services.desktopStateService.removeSubmittedDraftVersions(drafts),
-          );
+          try {
+            await services.desktopStateService.flush();
+          } finally {
+            await services.landingSends.flushLandingRetirementsAtQuit();
+            await services.landingSends.flushChatDraftsAtQuit((drafts) =>
+              services.desktopStateService.removeSubmittedDraftVersions(drafts),
+            );
+          }
         },
         isDrained: () => services.desktopStateService.isDrained(),
         unsavedStores: () => services.desktopStateService.unsavedStores(),

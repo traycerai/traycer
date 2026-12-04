@@ -24,7 +24,7 @@ export interface LandingSendStamp {
   /** The account that sent it; only it may ask the host whether it landed. */
   readonly accountId: string;
   /** The host that owns the mirrored draft, when different from the create host. */
-  readonly draftHostId?: string | undefined;
+  readonly draftHostId?: string | null | undefined;
   readonly sentAt: number;
   /** {@link landingDraftContentFingerprint} of the content as sent. */
   readonly fingerprint: string;
@@ -136,7 +136,7 @@ const stampSchema = z.strictObject({
   epicId: idSchema,
   hostId: idSchema,
   accountId: idSchema,
-  draftHostId: idSchema.optional(),
+  draftHostId: idSchema.nullable().optional(),
   sentAt: z.number().int().nonnegative(),
   fingerprint: z.string().min(1).max(64),
 });
@@ -295,12 +295,14 @@ export type LandingSendStamps = Readonly<Record<string, LandingSendStamp>>;
 export interface LandingDelivery {
   readonly draftId: string;
   readonly revision: number;
-  /** Older delivery records may have no saved route. */
+  /** Null until the draft owner is known, or after confirmation. */
   readonly deleteTarget: LandingDraftDeleteTarget | null;
   /** Every live window has drained its writes for the delivered id. */
   readonly final: boolean;
   /** The draft was removed when the send took custody. */
   readonly taken?: true;
+  /** Main knows the create landed but is still saving the retirement. */
+  readonly writePending?: true;
 }
 
 export interface LandingDraftDeleteTarget {
