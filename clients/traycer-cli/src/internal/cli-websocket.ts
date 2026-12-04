@@ -6,6 +6,7 @@ import { createWhatwgStreamWebSocketFactoryWith } from "@traycer-clients/shared/
 import type { IStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-stream-factory";
 import { createWhatwgWebSocketFactoryWith } from "@traycer-clients/shared/host-transport/whatwg-ws-factory";
 import type { IWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-factory";
+import { createWebSocketProxyDispatcher } from "../net/env-proxy";
 
 const CLOSE_GRACE_MS = 500;
 
@@ -64,8 +65,23 @@ function createCliWebSocket(url: string): WebSocket {
           },
         }),
       );
-  const dispatcher = getGlobalDispatcher().compose(interceptor);
-  const native = new UndiciWebSocket(url, { dispatcher });
+  const ownedDispatcher = createWebSocketProxyDispatcher();
+  let retired = false;
+  const retire = (): void => {
+    if (retired || ownedDispatcher === null) return;
+    retired = true;
+    void ownedDispatcher.destroy().catch(() => {});
+  };
+  const dispatcher = (ownedDispatcher ?? getGlobalDispatcher()).compose(
+    interceptor,
+  );
+  let native: UndiciWebSocket;
+  try {
+    native = new UndiciWebSocket(url, { dispatcher });
+  } catch (error) {
+    retire();
+    throw error;
+  }
   const close = native.close.bind(native);
   native.addEventListener("close", () => {
     if (timer !== null) clearTimeout(timer);
@@ -73,15 +89,23 @@ function createCliWebSocket(url: string): WebSocket {
     graceExpired = true;
     socket?.destroy();
     socket = null;
+    retire();
   });
+  native.addEventListener("error", retire);
   native.close = (code, reason) => {
-    close(code, reason);
+    const connecting = native.readyState === native.CONNECTING;
+    try {
+      close(code, reason);
+    } finally {
+      if (connecting) retire();
+    }
     if (timer === null) {
       timer = setTimeout(() => {
         timer = null;
         graceExpired = true;
         socket?.destroy();
         socket = null;
+        retire();
       }, CLOSE_GRACE_MS);
     }
   };

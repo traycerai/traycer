@@ -61,6 +61,7 @@ if (
     "remote-no-close",
     "remote-ping",
     "remote-connect",
+    "remote-connect-stall",
     "local-no-close",
     "local-rejected-upgrade",
     "remote-incompatible",
@@ -301,6 +302,7 @@ const proxy = createServer((client) => {
   sockets.add(upstream);
   let closeWasSuppressed = false;
   let proxyTunnel = false;
+  let connectHeadersWithheld = false;
   let rejectedUpgrade = false;
   let upstreamHandshaking = true;
   let responseHeader = Buffer.alloc(0);
@@ -344,6 +346,8 @@ const proxy = createServer((client) => {
       console.error("PROXY_REJECTED_UPGRADE_CLIENT_TCP_CLOSED_PEER_OPEN");
     if (proxyTunnel && closeWasSuppressed && !upstream.destroyed)
       console.error("PROXY_CONNECT_CLIENT_TCP_CLOSED_PEER_OPEN");
+    if (connectHeadersWithheld && !upstream.destroyed)
+      console.error("PROXY_CONNECT_STALL_CLIENT_TCP_CLOSED_PEER_OPEN");
     if (closeWasSuppressed && !upstream.destroyed)
       console.error("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
     upstream.destroy();
@@ -360,6 +364,11 @@ const proxy = createServer((client) => {
         buffered = buffered.subarray(headerEnd + 4);
         if (header.toString("latin1").startsWith("CONNECT ")) {
           proxyTunnel = true;
+          if (mode === "remote-connect-stall") {
+            connectHeadersWithheld = true;
+            console.error("PROXY_CONNECT_HEADERS_WITHHELD");
+            return;
+          }
           client.write(
             "HTTP/1.1 200 Connection Established\r\nProxy-Agent: synthetic-fixture\r\n\r\n",
           );
@@ -429,10 +438,12 @@ const environment = {
   TRAYCER_DEV_SERVER_BASE_URL: baseUrl,
   TRAYCER_DEV_CLOUD_UI_BASE_URL: baseUrl,
   TRAYCER_DEV_RELAY_BASE_URL:
-    mode === "remote-connect"
+    mode === "remote-connect" || mode === "remote-connect-stall"
       ? `ws://localhost:${server.port}/attach`
       : `ws://127.0.0.1:${proxyPort}/attach`,
-  ...(mode === "remote-connect" || mode === "local-no-close"
+  ...(mode === "remote-connect" ||
+  mode === "remote-connect-stall" ||
+  mode === "local-no-close"
     ? {
         HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
         http_proxy: `http://127.0.0.1:${proxyPort}`,
@@ -459,7 +470,10 @@ const child = spawn(nodeBinary, [bundlePath, ...args], {
   env: environment,
   stdio: ["ignore", "pipe", "pipe"],
 });
-const childSafetyTimer = setTimeout(() => child.kill("SIGKILL"), 12_000);
+const childSafetyTimer = setTimeout(
+  () => child.kill("SIGKILL"),
+  mode === "remote-connect-stall" ? 55_000 : 12_000,
+);
 childSafetyTimer.unref();
 process.once("SIGTERM", () => {
   child.kill("SIGTERM");

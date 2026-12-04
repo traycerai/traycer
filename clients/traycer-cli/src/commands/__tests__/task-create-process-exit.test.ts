@@ -56,11 +56,14 @@ function runFixture(
       child.kill("SIGTERM");
       forceStopTimer = setTimeout(() => child.kill("SIGKILL"), 5_000);
     };
-    const startupTimer = setTimeout(() => {
-      stopFixture(
-        `fixture produced no result within 10s in ${mode}: ${output}`,
-      );
-    }, 10_000);
+    const startupTimer = setTimeout(
+      () => {
+        stopFixture(
+          `fixture produced no result within ${mode === "remote-connect-stall" ? 50 : 10}s in ${mode}: ${output}`,
+        );
+      },
+      mode === "remote-connect-stall" ? 50_000 : 10_000,
+    );
     const armExitDeadline = (): void => {
       if (resultSeen) return;
       resultSeen = true;
@@ -130,6 +133,17 @@ describe("task create process exit over a local remote host", () => {
     expect(result.output).toContain("PROXY_CLIENT_TCP_CLOSED_PEER_OPEN");
     expect(result.output).not.toContain("exit stalled 15000ms");
   }, 20_000);
+
+  it("exits after a synthetic proxy stalls the CONNECT response", async () => {
+    const result = await runFixture("remote-connect-stall");
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain("PROXY_CONNECT_HEADERS_WITHHELD");
+    expect(result.output).toContain(
+      "PROXY_CONNECT_STALL_CLIENT_TCP_CLOSED_PEER_OPEN",
+    );
+    expect(result.output).toContain('"status":"error"');
+    expect(result.output).not.toContain("exit stalled 15000ms");
+  }, 60_000);
 
   it("destroys an Undici socket after a rejected local HTTP upgrade", async () => {
     const result = await runFixture("local-rejected-upgrade");
