@@ -1290,8 +1290,7 @@ export class AuthService
       held !== null &&
       end !== undefined &&
       (held.session.token === end.token ||
-        held.session.token === end.committedToken ||
-        held.session.token === end.cancelledToken);
+        held.session.token === end.committedToken);
     if (held !== null && !ended && held.generation === this.identityGeneration)
       this.applyUnverifiedSession(held.session);
   }
@@ -1349,9 +1348,7 @@ export class AuthService
     const holdsEndedToken =
       heldToken !== null &&
       end !== undefined &&
-      (heldToken === end.token ||
-        heldToken === end.committedToken ||
-        (heldToken === end.cancelledToken && heldAccountId === end.accountId));
+      (heldToken === end.token || heldToken === end.committedToken);
     const holdsDiscardedToken = end?.retired === false && holdsEndedToken;
     if (snapshot.status === "signed-out") {
       if (end !== undefined) {
@@ -1508,8 +1505,6 @@ export class AuthService
     this.reconcileGeneration += 1;
     try {
       this.clearPendingSignIn(end.token);
-      if (end.cancelledToken !== undefined)
-        this.clearPendingSignIn(end.cancelledToken);
       this.retireCacheOwnerOnEnd(end, heldToken);
       if (!holdsEndedToken) {
         if (
@@ -2863,7 +2858,7 @@ export class AuthService
       await this.requestReconcile();
       return "stayed";
     }
-    if (removed.kind === "absent") {
+    if (removed.kind === "absent" || pendingToken !== null) {
       this.applySignedOut("unclassified", false);
       return "signed-out";
     }

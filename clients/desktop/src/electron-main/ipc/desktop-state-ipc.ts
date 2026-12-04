@@ -485,12 +485,9 @@ export function registerDesktopStateIpc(
 
   const endRemovedCredential = (
     { accountId, token }: RemovedAccountCredentials,
-    cancelledToken: string | null,
     retired: boolean,
   ): void => {
     bridge.authSession.fenceRemovedToken(token);
-    if (cancelledToken !== null)
-      bridge.authSession.fenceRemovedToken(cancelledToken);
     const live = bridge.authSession.get();
     const committedToken =
       live.profile?.userId === accountId &&
@@ -501,7 +498,6 @@ export function registerDesktopStateIpc(
       accountId,
       token,
       committedToken,
-      ...(cancelledToken === null ? {} : { cancelledToken }),
       retired,
     });
     if (ended) return;
@@ -518,7 +514,7 @@ export function registerDesktopStateIpc(
     });
   };
   const unsubscribeRemoval = bridge.authTokenStore?.onCredentialRemoved?.(
-    (removed, cancelledToken) => {
+    (removed) => {
       const receipt = removed.accountRetirement;
       void service
         .retireAccount({
@@ -534,7 +530,7 @@ export function registerDesktopStateIpc(
                 legacyEmail: removed.legacyEmail,
                 ...(receipt === undefined ? {} : { retirementId: receipt.id }),
               });
-            endRemovedCredential(removed, cancelledToken, true);
+            endRemovedCredential(removed, true);
             if (firstNotice && accounts.current() === before)
               accounts.retire(removed.accountId);
           },
@@ -543,7 +539,7 @@ export function registerDesktopStateIpc(
     },
   );
   const unsubscribeAbsence = bridge.authTokenStore?.onCredentialAbsent?.(
-    (previous) => endRemovedCredential(previous, null, false),
+    (previous) => endRemovedCredential(previous, false),
   );
   const unsubscribeReceipts = bridge.authTokenStore?.onAccountRetirements?.(
     (history) => {

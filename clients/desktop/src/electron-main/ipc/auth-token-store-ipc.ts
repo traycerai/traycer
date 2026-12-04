@@ -119,10 +119,9 @@ export function registerAuthTokenStoreIpc(
         pendingToken,
         "authTokenStoreCancelPendingSignIn.pendingToken",
       );
-      return (
-        bridge.authTokenStore.cancelPendingSignIn?.(accountId, pendingToken) ??
-        bridge.authTokenStore.deleteIfAccount(accountId)
-      );
+      if (bridge.authTokenStore.cancelPendingSignIn === undefined)
+        throw new Error("pending sign-in cancellation is unavailable");
+      return bridge.authTokenStore.cancelPendingSignIn(accountId, pendingToken);
     },
   );
   // §6 one-time legacy→file migration. The renderer decrypts its legacy

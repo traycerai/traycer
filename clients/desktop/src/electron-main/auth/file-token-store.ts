@@ -84,16 +84,15 @@ export interface FileTokenStoreOptions {
 
 type ChangeListener = (change: TokenStoreChange) => void;
 
-type RemovalListener = (
-  removed: RemovedAccountCredentials,
-  cancelledToken: string | null,
-) => void;
+type RemovalListener = (removed: RemovedAccountCredentials) => void;
 type DiscardListener = (removed: RemovedAccountCredentials) => void;
 
 // Lock hold time includes at most one bounded in-lock refresh (~10s, see
 // `refreshOnceAbortable`); a competing mutation (e.g. a sign-out click) must be
 // able to wait that out rather than fail, so the wait budget sits just above it.
 const LOCK_WAIT_MS = 12_000;
+// Bound ownership left by windows that close before their attempt settles.
+const MAX_PENDING_SIGN_INS = 64;
 const LOCK_POLL_INTERVAL_MS = 50;
 // Backoff before a background retry of an outstanding commit-failed continuation.
 const CONTINUATION_RETRY_MS = 1_000;
@@ -493,14 +492,11 @@ export class FileTokenStore {
       if (observation.kind === "absent" && previous !== null) {
         const receipt = observation.accountRetirement;
         if (receipt === undefined) {
-          this.publishRemoval(previous, null);
+          this.publishRemoval(previous);
         } else if (
           receipt.accountHash === credentialAccountHash(previous.accountId)
         ) {
-          this.publishRemoval(
-            { ...previous, accountRetirement: receipt },
-            null,
-          );
+          this.publishRemoval({ ...previous, accountRetirement: receipt });
         } else {
           // The empty file ends our auth view. The WAL names a different
           // retirement, which was delivered separately by hash.
@@ -598,11 +594,24 @@ export class FileTokenStore {
         const result = await this.store.signInObserved(
           credentials,
           (change) => {
-            this.signInOwners.set(
-              bearerFingerprint(change.saved.token),
-              change.saved.user,
-            );
-            this.lastSignIn = change;
+            const fingerprint = bearerFingerprint(change.saved.token);
+            this.signInOwners.delete(fingerprint);
+            this.signInOwners.set(fingerprint, change.saved.user);
+            if (this.signInOwners.size > MAX_PENDING_SIGN_INS) {
+              const oldest = this.signInOwners.keys().next();
+              if (!oldest.done) this.signInOwners.delete(oldest.value);
+            }
+            const previous = this.lastSignIn;
+            this.lastSignIn =
+              change.displaced?.token === change.saved.token
+                ? {
+                    ...change,
+                    displaced:
+                      previous?.saved.token === change.saved.token
+                        ? previous.displaced
+                        : null,
+                  }
+                : change;
             const revision = ++this.nextObservation;
             this.rememberFile(change.saved, revision);
             this.publishAccountRetirements(change.retirementHistory, revision);
@@ -693,6 +702,7 @@ export class FileTokenStore {
     return this.enqueue(async () => {
       const result = await this.store.signOutIfTokenObserved(
         expectedToken,
+        () => this.pendingSignInOwnership(expectedToken),
         (removed) => {
           // Fence older file reads before the matched unlink can become visible.
           this.latestObservation = ++this.nextObservation;
@@ -702,6 +712,9 @@ export class FileTokenStore {
       this.applyDiskPressure(result.diskPressure);
       if (result.outcome === "deleted") return "deleted";
       if (result.outcome === "superseded") {
+        const discarded = this.signInOwnerOf(expectedToken);
+        if (discarded !== null && result.credentials?.token !== expectedToken)
+          this.publishDiscard(discarded);
         if (result.credentials !== null) {
           this.rememberFile(result.credentials, ++this.nextObservation);
         }
@@ -732,30 +745,24 @@ export class FileTokenStore {
     accountId: string | null,
     pendingToken: string | null,
   ): Promise<AccountCredentialDeletion> {
-    const owner =
-      pendingToken === null
-        ? undefined
-        : this.signInOwners.get(bearerFingerprint(pendingToken));
     const cancellation =
-      pendingToken !== null && owner !== undefined && owner.id === accountId
-        ? { accountId: owner.id, token: pendingToken, legacyEmail: owner.email }
-        : null;
-    const change = this.lastSignIn;
-    const pendingSave =
-      cancellation !== null && change?.saved.token === cancellation.token
-        ? change
-        : null;
+      pendingToken === null
+        ? null
+        : () => {
+            const pending = this.pendingSignInOwnership(pendingToken);
+            return pending.owner?.accountId === accountId
+              ? pending
+              : { owner: null, save: null };
+          };
     const result = await this.store.signOutIfAccount({
       accountId,
-      pendingSignIn: pendingSave,
       cancellation,
       signal: null,
       onRemoved: (removed) => {
         const revision = ++this.nextObservation;
         this.rememberFile(null, revision);
         this.latestRetirementObservation = revision;
-        // A rotation may have replaced the bearer the window is cancelling.
-        this.publishRemoval(removed, cancellation?.token ?? null);
+        this.publishRemoval(removed);
       },
       onDiscarded: (removed) => this.publishDiscard(removed),
     });
@@ -763,6 +770,8 @@ export class FileTokenStore {
       throw new Error("credentials sign-out did not land");
     }
     if (result.kind === "deleted") {
+      if (cancellation !== null)
+        this.rememberFile(null, ++this.nextObservation);
       return {
         kind: "deleted",
         accountId: result.accountId,
@@ -878,24 +887,65 @@ export class FileTokenStore {
     return true;
   }
 
+  private signInOwnerOf(token: string): RemovedAccountCredentials | null {
+    const identity = this.signInOwners.get(bearerFingerprint(token));
+    return identity === undefined
+      ? null
+      : { accountId: identity.id, token, legacyEmail: identity.email };
+  }
+
+  private pendingSignInOwnership(token: string) {
+    const change = this.lastSignIn;
+    return {
+      owner: this.signInOwnerOf(token),
+      save: change?.saved.token === token ? change : null,
+    };
+  }
+
+  acceptVerifiedSignIn(
+    token: string,
+    accept: () => number | null,
+  ): Promise<number | null> {
+    // Only the final publication takes the mutation lane. Verification itself
+    // can run while cancel or undo holds it.
+    return this.enqueue(async () => {
+      await this.recoveryGate;
+      if (this.disposed || (await this.store.hasCredentialUndo(token)))
+        return null;
+      // A cancellation can land a displaced pair before the WAL finalizes.
+      // A still-pending bearer must agree with the credential we can serve.
+      if (
+        this.signInOwners.has(bearerFingerprint(token)) &&
+        (await this.store.read())?.token !== token
+      )
+        return null;
+      const version = accept();
+      if (version !== null) this.settleSignIn(token);
+      return version;
+    });
+  }
+
+  private settleSignIn(token: string): void {
+    this.signInOwners.delete(bearerFingerprint(token));
+    if (this.lastSignIn?.saved.token === token) this.lastSignIn = null;
+  }
+
   private publishDiscard(removed: RemovedAccountCredentials): void {
-    this.signInOwners.delete(bearerFingerprint(removed.token));
-    if (this.lastSignIn?.saved.token === removed.token) this.lastSignIn = null;
+    this.settleSignIn(removed.token);
+    const change = this.lastSignIn;
+    if (change?.displaced?.token === removed.token)
+      this.lastSignIn = { ...change, displaced: null };
     for (const listener of this.discardListeners) listener(removed);
   }
 
-  private publishRemoval(
-    removed: RemovedAccountCredentials,
-    cancelledToken: string | null,
-  ): void {
+  private publishRemoval(removed: RemovedAccountCredentials): void {
     if (removed.accountId.length === 0 || removed.token.length === 0) return;
     if (this.lastSignIn?.saved.user.id === removed.accountId)
       this.lastSignIn = null;
     for (const [fingerprint, owner] of this.signInOwners) {
       if (owner.id === removed.accountId) this.signInOwners.delete(fingerprint);
     }
-    for (const listener of this.removalListeners)
-      listener(removed, cancelledToken);
+    for (const listener of this.removalListeners) listener(removed);
   }
 
   /**

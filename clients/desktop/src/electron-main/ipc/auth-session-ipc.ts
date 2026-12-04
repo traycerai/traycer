@@ -16,6 +16,10 @@ interface AuthSessionIpcBridge {
   readonly authTokenStore?:
     | {
         reconcileAccountRetirements?(): Promise<void>;
+        acceptVerifiedSignIn?(
+          token: string,
+          accept: () => number | null,
+        ): Promise<number | null>;
       }
     | undefined;
   readonly options: { readonly authnBaseUrl: string };
@@ -73,8 +77,9 @@ export function registerAuthSessionIpc(
       // retirement of this credential can fence the set while JWKS is held.
       const generation = bridge.authSession.beginCredentialSet(parsed);
       try {
+        const token = parsed.token;
         const reason = await bearerVerifier.verify(
-          parsed.token,
+          token,
           parsed.profile.userId,
         );
         if (reason !== null) {
@@ -89,12 +94,18 @@ export function registerAuthSessionIpc(
         }
         // Reported, not swallowed: an `accepted` for a set main did not
         // install would leave the sender believing main holds what it sent.
-        return bridge.authSession.setVerified(parsed, generation)
-          ? {
-              outcome: "accepted",
-              credentialVersion: bridge.authSession.get().credentialVersion,
-            }
-          : { outcome: "superseded" };
+        const accept = (): number | null =>
+          bridge.authSession.setVerified(parsed, generation)
+            ? bridge.authSession.get().credentialVersion
+            : null;
+        const store = bridge.authTokenStore;
+        const credentialVersion =
+          store?.acceptVerifiedSignIn === undefined
+            ? accept()
+            : await store.acceptVerifiedSignIn(token, accept);
+        return credentialVersion === null
+          ? { outcome: "superseded" }
+          : { outcome: "accepted", credentialVersion };
       } finally {
         // On every path, a throw included: the version this set took must not
         // stay pending, where a later retirement of a different credential

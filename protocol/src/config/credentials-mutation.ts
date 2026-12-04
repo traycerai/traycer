@@ -245,7 +245,8 @@ export interface CredentialsMutationStore {
   /**
    * Explicit sign-out of one account. Inside the lock: deletes when the file
    * holds `accountId`, whatever the bearer; keeps another account's pair;
-   * reports an empty file. The deleted branch names the pair the lock removed.
+   * reports an empty file. A pending cancellation only discards its own
+   * bearer and never retires the account.
    */
   signOutIfAccount(
     options: AccountSignOutOptions,
@@ -320,8 +321,10 @@ export interface SignInFileChange {
 
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
   observe(precedingToken: string | null): Promise<CredentialsStoreObservation>;
+  hasCredentialUndo(token: string): Promise<boolean>;
   signOutIfTokenObserved(
     expectedToken: string,
+    readPending: () => PendingSignInOwnership,
     onUndo: (removed: RemovedAccountCredentials) => void,
   ): Promise<MutationResult>;
   signInObserved(
@@ -330,10 +333,28 @@ export interface ObservableCredentialsMutationStore extends CredentialsMutationS
   ): Promise<MutationResult>;
 }
 
+interface PendingSignInOwnership {
+  readonly owner: RemovedAccountCredentials | null;
+  readonly save: SignInFileChange | null;
+}
+
+function ownsPendingCredential(
+  pending: PendingSignInOwnership,
+  file: StoredCredentials | null,
+): boolean {
+  const { owner, save } = pending;
+  return (
+    owner !== null &&
+    file !== null &&
+    file.user.id === owner.accountId &&
+    file.token === owner.token &&
+    (save === null || digestCredentials(file) === digestCredentials(save.saved))
+  );
+}
+
 interface AccountSignOutOptions {
   readonly accountId: string | null;
-  readonly pendingSignIn: SignInFileChange | null;
-  readonly cancellation: RemovedAccountCredentials | null;
+  readonly cancellation: (() => PendingSignInOwnership) | null;
   readonly signal: AbortSignal | null;
   readonly onRemoved: (removed: RemovedAccountCredentials) => void;
   readonly onDiscarded: (removed: RemovedAccountCredentials) => void;
@@ -964,16 +985,10 @@ export function createCredentialsMutationStore(
                   rejection: null,
                 };
               }
-              let file = await readCredentialsFile(paths.credentialsPath);
-              if (!servesQuarantined && file !== null) {
-                const quarantined = await readQuarantinedDigests(qPath);
-                if (quarantined.has(digestToken(file.token))) {
-                  file = null;
-                }
-              }
+              const file = await readCredentialsFile(paths.credentialsPath);
               return body({
                 state,
-                file,
+                file: servesQuarantined ? file : await withoutQuarantine(file),
                 assertPreflight: () => {
                   if (preflightError !== null) throw preflightError;
                 },
@@ -1030,14 +1045,30 @@ export function createCredentialsMutationStore(
     const result = await readWithOverlay(
       await readCredentialsFile(paths.credentialsPath),
     );
-    if (result === null) return null;
-    // Quarantine suppression: a pair whose conditional delete was requested
-    // but has not provably landed is NEVER served — to this process or,
-    // because every renderer read routes here, to any window. The delete
-    // itself is completed by drainQuarantine (startup + retry cadence).
+    return withoutQuarantine(result);
+  }
+
+  // A conditional delete can still be pending across startup or a retry.
+  async function withoutQuarantine(
+    credentials: StoredCredentials | null,
+  ): Promise<StoredCredentials | null> {
+    if (credentials === null) return null;
     const quarantined = await readQuarantinedDigests(qPath);
-    if (quarantined.has(digestToken(result.token))) return null;
-    return result;
+    return quarantined.has(digestToken(credentials.token)) ? null : credentials;
+  }
+
+  async function hasCredentialUndo(token: string): Promise<boolean> {
+    const digest = digestToken(token);
+    const [quarantined, sidecar] = await Promise.all([
+      readQuarantinedDigests(qPath),
+      readSidecar(paths.metaPath),
+    ]);
+    return (
+      quarantined.has(digest) ||
+      (sidecar.kind === "present" &&
+        (sidecar.state.pending?.undoTokenDigest === digest ||
+          sidecar.state.undoTokenDigest === digest))
+    );
   }
 
   async function observe(
@@ -1386,6 +1417,7 @@ export function createCredentialsMutationStore(
   async function signOutIfToken(
     expectedToken: string,
     signal: AbortSignal | null,
+    readPending: (() => PendingSignInOwnership) | null,
     onUndo: ((removed: RemovedAccountCredentials) => void) | null,
   ): Promise<MutationResult> {
     return runMutation(
@@ -1396,23 +1428,31 @@ export function createCredentialsMutationStore(
       true,
       false,
       async ({ state, file }): Promise<MutationBodyResult> => {
-        // QUARANTINE FIRST, inside this same lock, before any attempt: from
-        // this write on, no read anywhere serves the pair, a crash leaves
-        // the intent durable for the next launch's drain, and a failed
-        // commit below leaves it armed for the retry cadence.
         const digest = digestToken(expectedToken);
         const quarantined = await readQuarantinedDigests(qPath);
+        if (file === null || file.token !== expectedToken) {
+          if (quarantined.delete(digest))
+            await writeQuarantinedDigests(qPath, quarantined);
+          return {
+            outcome: "superseded",
+            credentials: await withoutQuarantine(file),
+            rejection: null,
+          };
+        }
         if (!quarantined.has(digest)) {
+          if (
+            readPending !== null &&
+            !ownsPendingCredential(readPending(), file)
+          )
+            return {
+              outcome: "superseded",
+              credentials: file,
+              rejection: null,
+            };
+          // The durable undo intent authorizes retries after onUndo clears
+          // the in-memory ownership, including after restart.
           quarantined.add(digest);
           await writeQuarantinedDigests(qPath, quarantined);
-        }
-        // The comparison lives under the same lock as the delete below: a
-        // sign-in that landed since the caller captured `expectedToken` is
-        // observed here and kept, never destroyed by the stale undo.
-        if (file === null || file.token !== expectedToken) {
-          quarantined.delete(digest);
-          await writeQuarantinedDigests(qPath, quarantined);
-          return { outcome: "superseded", credentials: file, rejection: null };
         }
         onUndo?.({
           accountId: file.user.id,
@@ -1444,14 +1484,7 @@ export function createCredentialsMutationStore(
   async function signOutIfAccount(
     options: AccountSignOutOptions,
   ): Promise<AccountSignOutResult> {
-    const {
-      accountId,
-      pendingSignIn,
-      cancellation,
-      signal,
-      onRemoved,
-      onDiscarded,
-    } = options;
+    const { accountId, cancellation, signal, onRemoved, onDiscarded } = options;
     const captured: { decision: AccountSignOutResult | null } = {
       decision: null,
     };
@@ -1462,29 +1495,38 @@ export function createCredentialsMutationStore(
       true,
       false,
       async ({ state, file }): Promise<MutationBodyResult> => {
-        if (accountId !== null && file?.user.id !== accountId) {
-          // A sibling already displaced the pending save. Its own pair stays
-          // on disk, and the canceled save can no longer be adopted.
-          if (cancellation !== null) onDiscarded(cancellation);
+        const pendingCancel = cancellation?.();
+        const cancelled = pendingCancel?.owner ?? null;
+        const save = pendingCancel?.save ?? null;
+        if (
+          (accountId !== null && file?.user.id !== accountId) ||
+          (pendingCancel !== undefined &&
+            !ownsPendingCredential(pendingCancel, file))
+        ) {
+          if (cancelled !== null && file?.token !== cancelled.token)
+            onDiscarded(cancelled);
           if (file === null) {
             captured.decision = { kind: "absent" };
             return { outcome: "deleted", credentials: null, rejection: null };
           }
-          captured.decision = { kind: "kept", credentials: file };
-          return { outcome: "superseded", credentials: file, rejection: null };
+          const served = await withoutQuarantine(file);
+          if (served === null) {
+            captured.decision = { kind: "failed" };
+            return {
+              outcome: "commit-failed",
+              credentials: null,
+              rejection: null,
+            };
+          }
+          captured.decision = { kind: "kept", credentials: served };
+          return {
+            outcome: "superseded",
+            credentials: served,
+            rejection: null,
+          };
         }
-        // A rotated pair for the same account can still be signed out.
-        // Restoration requires the exact pair written by the canceled save.
-        const displaced =
-          file !== null &&
-          pendingSignIn !== null &&
-          digestCredentials(pendingSignIn.saved) === digestCredentials(file)
-            ? pendingSignIn.displaced
-            : null;
-        const restored =
-          displaced !== null && displaced.user.id !== accountId
-            ? displaced
-            : null;
+        // The displaced session can belong to the same account.
+        const restored = await withoutQuarantine(save?.displaced ?? null);
         const commit = await commitMutation({
           paths: commitPaths,
           op: restored === null ? "signOut" : "signIn",
@@ -1492,7 +1534,9 @@ export function createCredentialsMutationStore(
             restored === null
               ? {
                   kind: "delete",
-                  ...retirementHashes(file),
+                  ...(cancelled === null
+                    ? retirementHashes(file)
+                    : { undoTokenDigest: digestToken(cancelled.token) }),
                 }
               : { kind: "write", credentials: restored },
           currentState: state,
@@ -1521,11 +1565,11 @@ export function createCredentialsMutationStore(
               ...removed,
               refreshToken: file.refreshToken,
             };
-            onRemoved(removed);
+            if (cancelled === null) onRemoved(removed);
           } else {
             captured.decision = { kind: "kept", credentials: restored };
-            onDiscarded(removed);
           }
+          if (cancelled !== null) onDiscarded(removed);
         }
         await clearSpentBaseMarker(paths.credentialsPath);
         return {
@@ -1823,6 +1867,7 @@ export function createCredentialsMutationStore(
   return {
     read,
     observe,
+    hasCredentialUndo,
     rotate,
     signIn: (credentials, preserveRefreshTokenIfBlank, signal) =>
       writeSignIn(credentials, preserveRefreshTokenIfBlank, signal, null),
@@ -1830,9 +1875,9 @@ export function createCredentialsMutationStore(
       writeSignIn(credentials, false, null, onSaved),
     signOut,
     signOutIfToken: (expectedToken, signal) =>
-      signOutIfToken(expectedToken, signal, null),
-    signOutIfTokenObserved: (expectedToken, onUndo) =>
-      signOutIfToken(expectedToken, null, onUndo),
+      signOutIfToken(expectedToken, signal, null, null),
+    signOutIfTokenObserved: (expectedToken, readPending, onUndo) =>
+      signOutIfToken(expectedToken, null, readPending, onUndo),
     signOutIfAccount,
     drainQuarantine,
     updateProfile,

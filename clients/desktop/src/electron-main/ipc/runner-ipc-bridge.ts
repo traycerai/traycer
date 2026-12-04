@@ -394,6 +394,10 @@ export interface IpcAuthTokenStore {
   delete(): Promise<void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
   deleteIfAccount(accountId: string): Promise<AccountCredentialDeletion>;
+  acceptVerifiedSignIn?(
+    token: string,
+    accept: () => number | null,
+  ): Promise<number | null>;
   cancelPendingSignIn?(
     accountId: string,
     pendingToken: string,
@@ -402,10 +406,7 @@ export interface IpcAuthTokenStore {
     listener: (removed: RemovedAccountCredentials) => void,
   ): () => void;
   onCredentialRemoved?(
-    listener: (
-      removed: RemovedAccountCredentials,
-      cancelledToken: string | null,
-    ) => void,
+    listener: (removed: RemovedAccountCredentials) => void,
   ): () => void;
   onCredentialAbsent?(
     listener: (previous: RemovedAccountCredentials) => void,
