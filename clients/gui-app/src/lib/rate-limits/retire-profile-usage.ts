@@ -109,8 +109,8 @@ export function retireProfileUsageForRecord(
   const latest = list ?? profileObservations(queryClient).get(hostId);
   const matches = matchingRecordIds(providerId, recordId, [
     latest,
-    retained?.profileRecordsEnvironmentId ===
-    latest?.profileRecordsEnvironmentId
+    latest?.profileRecordsEnvironmentId !== undefined &&
+    retained?.profileRecordsEnvironmentId === latest.profileRecordsEnvironmentId
       ? retained
       : undefined,
   ]);

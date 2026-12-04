@@ -122,6 +122,7 @@ export function observeProfileUsageRetirements(
     recordRows.set(
       hostId,
       priorRecords !== undefined &&
+        next.profileRecordsEnvironmentId !== undefined &&
         priorRecords.profileRecordsEnvironmentId ===
           next.profileRecordsEnvironmentId
         ? retainOmittedRows(queryClient, hostId, priorRecords, next)

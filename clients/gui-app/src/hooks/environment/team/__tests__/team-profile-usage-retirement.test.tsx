@@ -6,6 +6,7 @@ import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
 import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
+import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
 import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
 
 vi.mock("@/lib/host", () => ({
@@ -118,5 +119,26 @@ it("does not apply an old team witness to a newer mirrorless list", async () => 
     });
   });
   expect(client.getQueryData(usage("former", "local-row"))).toBe("local usage");
+  stopObserving();
+});
+
+it("does not retain omitted aliases without an environment witness", () => {
+  const client = new QueryClient();
+  const key = providersListQueryKey("host");
+  client.setQueryData(key, {
+    providers: [
+      {
+        providerId: "codex",
+        profiles: [{ profileId: "local-row", environmentProfileId: "record" }],
+      },
+    ],
+  });
+  client.setQueryData(usage("host", "local-row"), "old");
+  const stopObserving = observeProfileUsageRetirements(client);
+  client.setQueryData(key, {
+    providers: [{ providerId: "codex", profiles: [] }],
+  });
+  retireProfileUsageForRecord(client, "host", "codex", "record");
+  expect(client.getQueryData(usage("host", "local-row"))).toBe("old");
   stopObserving();
 });
