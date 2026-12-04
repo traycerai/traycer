@@ -1251,6 +1251,54 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(mocks.settleAttempt).not.toHaveBeenCalled();
   });
 
+  it("says the not-checked notice once, and publishes it refused, when the stream ended unserved at render and the pool then serves below the line as the refusal is published", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    meanwhile.atCommit = {
+      when: () =>
+        serving.witness?.endedUnservedFor({
+          hostId: HOST_ID,
+          epicId: TASK_ID,
+          chatId: CHAT_ID,
+        }) ?? false,
+      change: () => {
+        client.sessions[0]?.emit(
+          {
+            kind: "serving",
+            hasBinaryPayload: false,
+            serving: {
+              ownerHostId: HOST_ID,
+              state: "at-rest",
+              catchingUp: null,
+            },
+          },
+          null,
+        );
+      },
+      fired: false,
+    };
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+
+    endUnserved(client, 0);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    await quietWindow();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    expect(expectationOf()).toBeNull();
+  });
+
   describe("after an earlier holder's stream ended unserved, the holder keeping the chat retained", () => {
     const CHAT_KEY = { hostId: HOST_ID, epicId: TASK_ID, chatId: CHAT_ID };
 

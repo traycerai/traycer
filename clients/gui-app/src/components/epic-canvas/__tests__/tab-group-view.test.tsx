@@ -2532,11 +2532,11 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
        */
       function bareSessionClosedAsAbsent(): void {
         const token = readChatOpenExpectation(ADDRESS)?.token;
-        if (token === undefined) throw new Error("no expectation is held");
+        // A session built with no open held ends its scope in "no-expectation".
         const bare = createChatHandle({
           instanceId: null,
           servingHostId: CHAT.hostId,
-          scopeKey: `clicked-owner:pool-chat\u0000${token}`,
+          scopeKey: `clicked-owner:pool-chat\u0000${token ?? "no-expectation"}`,
         });
         bare.callbacks.onConnectionStatus(
           "closed",
@@ -2574,6 +2574,37 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
         testState.tileSessionAddresses.set(tagged.instanceId, CHAT.id);
         rerender(groupView([tagged], tagged.instanceId, true));
         await settledOn(container, true, OWNER_B_COPY);
+      });
+
+      describe("the same fixture with and without an open by address", () => {
+        /** A fresh tile of the chat, the task served by another host: the chat's own session is the only one that says it is absent. */
+        function freshTile(held: boolean): HTMLElement {
+          __resetChatOpenExpectationsForTests();
+          if (held) holdAddress(true);
+          bareSessionClosedAsAbsent();
+          seedCanvas([CHAT], CHAT.instanceId);
+          return render(groupView([CHAT], CHAT.instanceId, true)).container;
+        }
+
+        it("shows the published copy when no open by address is held, as it does without one: the chat's shared session is read", async () => {
+          const container = freshTile(false);
+
+          await waitFor(() => {
+            expect(publishedTiles(container)).toEqual([OWNER_B_COPY]);
+          });
+        });
+
+        it("keeps the ordinary surface when an open by address is held: the shared session's close is not read before the tile's binding records one", async () => {
+          const container = freshTile(true);
+
+          await waitFor(() => {
+            expect(liveSurface(container)).not.toBeNull();
+          });
+          await act(async () => {
+            await Promise.resolve();
+          });
+          expect(publishedTiles(container)).toEqual([]);
+        });
       });
 
       it("substitutes nothing for the duplicate of a tab whose tile recorded its session", async () => {

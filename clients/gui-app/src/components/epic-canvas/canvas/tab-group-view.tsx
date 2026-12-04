@@ -1595,17 +1595,7 @@ function usePublishedChatFallbackRef(args: {
   const ownerHostLabel = useChatTileHostLabel(reachability, activeTab.hostId);
   const tabServing = useChatTabServing(activeTab, epicId);
   const addressEntry = useTabAddressOpen(activeTab, epicId);
-  // The tab's OWN bound host (`activeTab.hostId`), which is exactly the host
-  // `chat-tile.tsx` opened the session under - peeking any other host's
-  // session for this chat id would read a different machine's terminate.
-  // A tile whose binding has selected no session yet has no close to read.
-  const sessionAddress = useTileSessionAddress(activeTab.instanceId);
-  const fatalClose = useExistingChatSessionFatalClose(
-    epicId,
-    sessionAddress ?? activeTab.id,
-    sessionAddress === null ? null : activeTab.hostId,
-    addressEntry,
-  );
+  const fatalClose = useTabFatalClose(epicId, activeTab, addressEntry);
   const fatalCode = fatalClose?.code ?? null;
   const confirmedAbsent = fatalCode === CHAT_SESSION_NOT_VISIBLE_CODE;
   const {
@@ -1704,6 +1694,30 @@ function usePublishedChatFallbackRef(args: {
     fatalClose: isChat ? fatalClose : null,
     addressOpen: addressOpen.entry,
   };
+}
+
+/**
+ * The chat session's fatal close for a chat tab, on the tab's OWN bound host
+ * (`activeTab.hostId`), which is exactly the host `chat-tile.tsx` opened the
+ * session under: peeking any other host's session for this chat id would read
+ * a different machine's terminate. A tab with no open by address reads the
+ * chat's shared session. Under an open by address it reads the session the
+ * tile's binding selected, and nothing before the binding selects one, so a
+ * new, restored or duplicated tile never takes another session's close.
+ */
+function useTabFatalClose(
+  epicId: string,
+  activeTab: EpicCanvasTileRef,
+  addressEntry: ChatOpenExpectationEntry | null,
+): FatalErrorDetails | null {
+  const selected = useTileSessionAddress(activeTab.instanceId);
+  const address = addressEntry === null ? activeTab.id : selected;
+  return useExistingChatSessionFatalClose(
+    epicId,
+    address ?? activeTab.id,
+    address === null ? null : activeTab.hostId,
+    addressEntry,
+  );
 }
 
 /** What a chat tab's open by address expects, while it is held. */
