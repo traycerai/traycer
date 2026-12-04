@@ -371,7 +371,7 @@ function TaskBotRow(props: {
 }): ReactNode {
   const { epicId, bot, line, startsThreads, revealed } = props;
   const title = displayTitle(bot.chat.title, "bot");
-  const powers = useChatPowers(bot.chat.id);
+  const powers = useChatPowers(bot.chat.id, bot.chat.hostId);
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -571,7 +571,7 @@ function TaskThreadRow(props: {
     sessionHostId: props.sessionHostId,
   });
   const inFront = useInFrontOnCanvas([thread.chat.id]);
-  const powers = useChatPowers(thread.chat.id);
+  const powers = useChatPowers(thread.chat.id, thread.chat.hostId);
   const {
     setNodeRef: dragRef,
     onPointerDown,

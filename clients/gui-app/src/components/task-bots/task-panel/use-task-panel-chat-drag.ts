@@ -47,7 +47,7 @@ export function useTaskPanelChatDrag(input: {
   const { epicId, viewTabId, sessionHostId, chat, rowKind, label } = input;
   const occurrenceId = useId();
   const deviceHasNoDrag = useDragSourceDisabled();
-  const powers = useChatPowers(chat.id);
+  const powers = useChatPowers(chat.id, chat.hostId);
   const dragDisabled = deviceHasNoDrag || powers !== "full";
   const data = useMemo<EpicCanvasTaskPanelChatDragData>(
     () => ({

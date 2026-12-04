@@ -145,7 +145,7 @@ function ChatStreamPrewarmLease(props: {
     return () => clearTimeout(timer);
   }, [props.snapshotLoaded, handedOff, startedBeforeSnapshot]);
   // A chat set aside reads nothing, prewarm included.
-  const setAside = useChatPowers(props.chatId) === "set-aside";
+  const setAside = useChatPowers(props.chatId, props.hostId) === "set-aside";
   useChatSessionHandle(
     props.chatId,
     props.hostId,

@@ -740,7 +740,7 @@ function ChatTileForChat(props: ChatTileProps) {
   // tile either, and reads nothing, while the reason holds. A released
   // session stays warm with its stream open, so the one this tile held ends
   // now.
-  const setAside = useChatPowers(chatId) === "set-aside";
+  const setAside = useChatPowers(chatId, tabHostId) === "set-aside";
   useEffect(() => {
     if (setAside) {
       getChatSessionRegistry().forceRelease(epicId, chatId, tabHostId);
@@ -2738,14 +2738,18 @@ function useChatTileSessionViewModel(
   // A chat that carries a reason while the task's chats are updated takes no
   // person's message either, read the same two ways and closed at the same
   // points. A stated kind never carries one.
-  const migrationPowers = useChatPowers(node.id);
+  const viewModelHostId = useTabHostId();
+  const migrationPowers = useChatPowers(node.id, viewModelHostId);
   const readOnlyReason = isReadOnlyChatPowers(migrationPowers)
     ? migrationPowers
     : null;
   const inputClosed = statedAgent || readOnlyReason !== null;
   const migrationPowersNow = useCallback(
-    () => (openEpic === null ? "full" : readChatPowers(openEpic, node.id)),
-    [node.id, openEpic],
+    () =>
+      openEpic === null
+        ? "full"
+        : readChatPowers(openEpic, node.id, viewModelHostId),
+    [node.id, openEpic, viewModelHostId],
   );
   const inputClosedNow = useCallback(
     (): boolean => statedAgentNow() || migrationPowersNow() !== "full",
@@ -2756,7 +2760,6 @@ function useChatTileSessionViewModel(
     const powers = migrationPowersNow();
     return powers === "full" ? null : CHAT_POWERS_NOTICE[powers];
   }, [statedAgentNow, migrationPowersNow]);
-  const viewModelHostId = useTabHostId();
   const projectedChatTitle = useEpicLiveArtifactTitle(node.id);
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
   // on screen = the pane is shown AND this tab is the pane's front tab. Pane

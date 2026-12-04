@@ -1075,11 +1075,13 @@ function autoOpenCandidates(
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
     }
-    if (chatPowersIn(epicState, laneHostId, record.id) !== "full") return false;
-    const role = settledTaskChatRole(
-      classifiableChat(chats[record.id]),
-      census,
-    );
+    const chat = chats[record.id];
+    if (
+      chatPowersIn(epicState, laneHostId, record.id, chat.hostId) !== "full"
+    ) {
+      return false;
+    }
+    const role = settledTaskChatRole(classifiableChat(chat), census);
     return role !== null && role !== "thread" && role !== "agent";
   });
 }
@@ -1173,8 +1175,11 @@ function chatsWithoutReason(
   epicState: OpenEpicState,
   laneHostId: string | null,
 ): OpenEpicState["chats"] {
+  const { byId } = epicState.chats;
   const allIds = epicState.chats.allIds.filter(
-    (id) => chatPowersIn(epicState, laneHostId, id) === "full",
+    (id) =>
+      !Object.hasOwn(byId, id) ||
+      chatPowersIn(epicState, laneHostId, id, byId[id].hostId) === "full",
   );
   return allIds.length === epicState.chats.allIds.length
     ? epicState.chats

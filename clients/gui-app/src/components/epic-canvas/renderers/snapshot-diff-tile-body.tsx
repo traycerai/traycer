@@ -95,7 +95,7 @@ export function SnapshotDiffTileBody(
   const { node, viewTabId } = props;
   const hostId = useTabHostId();
   // A chat set aside reads nothing: not its session, not its edits.
-  const setAside = useChatPowers(node.diff.chatId) === "set-aside";
+  const setAside = useChatPowers(node.diff.chatId, hostId) === "set-aside";
   const handle = useChatSessionHandle(node.diff.chatId, hostId, !setAside);
 
   if (setAside) {

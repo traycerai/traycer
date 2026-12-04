@@ -8,17 +8,25 @@ import type {
 } from "@/stores/epics/open-epic/store";
 
 /**
- * The powers of the task's chat `chatId`, from its row and the chat
- * migration's current result on the status lane bound to `laneHostId`. A chat
- * the task holds no row for keeps today's powers.
+ * The powers of the task's chat `chatId` on `hostId`, the host the caller
+ * reads it on, from its row and the chat migration's current result on the
+ * status lane bound to `laneHostId`.
+ *
+ * The task's rows hold one chat per id, so a chat with the same id on another
+ * host can hold that slot; its reason is not this chat's. A chat the task
+ * holds no row for on `hostId` keeps today's powers.
  */
 export function chatPowersIn(
   state: Pick<OpenEpicState, "chats" | "chatMigration">,
   laneHostId: string | null,
   chatId: string,
+  hostId: string | null,
 ): ChatPowers {
   const chats = state.chats.byId;
-  const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : null;
+  const chat =
+    Object.hasOwn(chats, chatId) && chats[chatId].hostId === hostId
+      ? chats[chatId]
+      : null;
   return chatPowers(
     chat === null
       ? null
@@ -33,10 +41,13 @@ export function chatPowersIn(
 }
 
 /** {@link chatPowersIn} for a chat of the surrounding task, as it changes. */
-export function useChatPowers(chatId: string): ChatPowers {
+export function useChatPowers(
+  chatId: string,
+  hostId: string | null,
+): ChatPowers {
   const laneHostId = useEpicSessionHostId();
   return useMaybeEpicStore(
-    (state) => chatPowersIn(state, laneHostId, chatId),
+    (state) => chatPowersIn(state, laneHostId, chatId, hostId),
     "full",
   );
 }
@@ -45,11 +56,13 @@ export function useChatPowers(chatId: string): ChatPowers {
 export function readChatPowers(
   handle: OpenEpicStoreHandle,
   chatId: string,
+  hostId: string | null,
 ): ChatPowers {
   return chatPowersIn(
     handle.store.getState(),
     getEpicSessionHandleHostId(handle),
     chatId,
+    hostId,
   );
 }
 
