@@ -42,6 +42,10 @@ import {
   transferArtifactEditorPresence,
 } from "@/editor-core/extensions/build-artifact-extensions";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
+import {
+  artifactImagesSettled,
+  subscribeArtifactImageSettlement,
+} from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import type { EditorFocusHandover } from "./editor-focus-handover";
 
 export interface PreparedEditorInstall {
@@ -100,18 +104,20 @@ function readScrollAnchor(
   };
 }
 
-function destroyFailedEditor(
+function rebuildEditor(
   editor: Editor,
   prepared: PreparedCollaborationState | null,
   recreate: () => void,
+  reportFault: boolean,
 ): void {
   try {
-    captureReportIssueError({
-      error: new Error("Editor installation failed"),
-      componentStack: null,
-      errorCode: null,
-      sourceAction: "Canvas tile",
-    });
+    if (reportFault)
+      captureReportIssueError({
+        error: new Error("Editor installation failed"),
+        componentStack: null,
+        errorCode: null,
+        sourceAction: "Canvas tile",
+      });
   } finally {
     try {
       editor.destroy();
@@ -545,8 +551,11 @@ export function useCollabTileEditor(
           status = "failed";
           setFallbackBinding(binding);
           void error;
-          destroyFailedEditor(editor, prepared, () =>
-            setGeneration((value) => value + 1),
+          rebuildEditor(
+            editor,
+            prepared,
+            () => setGeneration((value) => value + 1),
+            true,
           );
         },
       };
@@ -555,7 +564,11 @@ export function useCollabTileEditor(
   );
 
   const drain = useCallback(
-    () => editor !== null && !composing.current && drainEditorInput(editor),
+    () =>
+      editor !== null &&
+      !composing.current &&
+      artifactImagesSettled(editor) &&
+      drainEditorInput(editor),
     [editor],
   );
   const ownsBinding = useCallback(
@@ -578,21 +591,29 @@ export function useCollabTileEditor(
           inputSettledListeners.current.delete(listener);
         };
       const stopDrains = observeEditorDrainsChanged(editor, listener);
+      const stopImages = subscribeArtifactImageSettlement(editor, listener);
       return () => {
         inputSettledListeners.current.delete(listener);
         stopDrains();
+        stopImages();
       };
     },
     [editor],
   );
+  const handoffRegistered = useRef(false);
   useLayoutEffect(() => {
     if (editor === null || registerHandoff === undefined) return undefined;
-    return registerHandoff({
+    const unregister = registerHandoff({
       ownsBinding,
       drain,
       onInputSettled,
       prepareInstall,
     });
+    handoffRegistered.current = unregister !== undefined;
+    return () => {
+      handoffRegistered.current = false;
+      unregister?.();
+    };
   }, [
     drain,
     editor,
@@ -601,5 +622,21 @@ export function useCollabTileEditor(
     prepareInstall,
     registerHandoff,
   ]);
+  useLayoutEffect(() => {
+    if (editor === null || editor.isDestroyed || handoffRegistered.current)
+      return;
+    const current = editorYjsBinding(editor);
+    if (current?.doc === doc && current.type === fragment) return;
+    focusHandover?.capture(editor);
+    rebuildEditor(
+      editor,
+      null,
+      () => {
+        setFallbackBinding({ doc, fragment, awareness });
+        setGeneration((value) => value + 1);
+      },
+      false,
+    );
+  }, [editor, doc, fragment, awareness, focusHandover]);
   return editor;
 }

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { registerEditorInputDrain } from "@/editor-core/editor-input-drain";
+import { beginArtifactImageSettlement } from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import {
   useCollabTileEditor,
   type EditorHandoff,
@@ -33,9 +34,9 @@ describe("collaborative tile editor handoff", () => {
       };
     };
     const hook = renderHook(
-      ({ editable }) =>
+      ({ editable, binding }) =>
         useCollabTileEditor({
-          ...first,
+          ...binding,
           editable,
           user,
           onCommentShortcut: null,
@@ -44,7 +45,7 @@ describe("collaborative tile editor handoff", () => {
           titlePlaceholderText: "Title",
           registerHandoff,
         }),
-      { initialProps: { editable: true } },
+      { initialProps: { editable: true, binding: first } },
     );
     await waitFor(() => expect(hook.result.current).not.toBeNull());
     const editor = hook.result.current;
@@ -56,10 +57,10 @@ describe("collaborative tile editor handoff", () => {
     const text = view.dom.querySelector("p")?.firstChild;
     if (text === undefined || text === null) throw new Error("Expected text");
     window.getSelection()?.setBaseAndExtent(text, 3, text, 3);
-    hook.rerender({ editable: false });
+    hook.rerender({ editable: false, binding: first });
     expect(hook.result.current).toBe(editor);
     expect(editor.isEditable).toBe(false);
-    hook.rerender({ editable: true });
+    hook.rerender({ editable: true, binding: first });
     expect(editor.isEditable).toBe(true);
     expect(window.getSelection()?.anchorOffset).toBe(3);
     expect(view.hasFocus()).toBe(true);
@@ -75,6 +76,14 @@ describe("collaborative tile editor handoff", () => {
       return Promise.resolve();
     });
     expect(settled).toHaveBeenCalledOnce();
+    const finishImage = beginArtifactImageSettlement(editor);
+    expect(activeHandoff.drain()).toBe(false);
+    act(() => {
+      view.dispatch(view.state.tr.insertText("!", 2));
+      finishImage();
+    });
+    expect(settled).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(first.fragment.toJSON())).toContain("A!lpha one");
     unsubscribe();
     expect(activeHandoff.ownsBinding(first)).toBe(true);
     expect(activeHandoff.ownsBinding(second)).toBe(false);
@@ -85,6 +94,7 @@ describe("collaborative tile editor handoff", () => {
     const prepared = activeHandoff.prepareInstall(second);
     if (prepared === null) throw new Error("Expected prepared handoff");
     act(() => prepared.install());
+    hook.rerender({ editable: true, binding: second });
     expect(activeHandoff.ownsBinding(first)).toBe(false);
     expect(activeHandoff.ownsBinding(second)).toBe(true);
     expect(hook.result.current).toBe(editor);

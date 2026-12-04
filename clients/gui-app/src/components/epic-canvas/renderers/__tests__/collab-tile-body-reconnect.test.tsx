@@ -126,6 +126,7 @@ import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  EpicSessionPresentationContext,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicSyncPillState } from "@/lib/epic-selectors";
 import "@/lib/registries/epic-session-controller";
@@ -152,6 +153,8 @@ const EPOCH = "epoch-1";
 const EPIC_ID = "epic-collab-tile-reconnect";
 const fixture = vi.hoisted(() => ({
   mountDraftPopover: false,
+  moving: false,
+  commentsUnavailable: false,
   queryHash: "reconnect-query",
 }));
 const renderedEditors = new Set<Editor>();
@@ -228,7 +231,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     // `useEpicArtifactBodySubscribeAnswered`) are LEFT REAL - see the header.
     // Comment-room durability is unrelated; this suite never seeds or asserts
     // on it. Snapshot readiness comes from the real records lane below.
-    useEpicCommentsHaveNoUsableRoom: () => false,
+    useEpicCommentsHaveNoUsableRoom: () => fixture.commentsUnavailable,
   };
 });
 
@@ -370,7 +373,21 @@ function stateSnapshot(): EpicStateSnapshotFrame {
     position: 0,
     reconciledWithCloud: false,
     epicMeta: { revision: 0, meta: { title: "Task", updatedAt: 1000 } },
-    artifactRecords: [],
+    artifactRecords: fixture.mountDraftPopover
+      ? [
+          {
+            kind: "spec",
+            id: "artifact-a",
+            folderName: "Synthetic",
+            title: "Synthetic",
+            createdAt: 1,
+            updatedAt: 1,
+            createdManually: false,
+            parentId: null,
+            revision: 0,
+          },
+        ]
+      : [],
     deletedArtifacts: [],
     roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
@@ -998,13 +1015,27 @@ function tileElement(
   return (
     <EpicSessionHostClientContext.Provider value={client ?? null}>
       <EpicSessionContext.Provider value={handle}>
-        <CollabTileBody
-          node={node}
-          viewTabId="view-1"
-          tileId="tile-1"
-          isActive
-          testId={TEST_ID}
-        />
+        <EpicSessionPresentationContext.Provider
+          value={
+            fixture.moving
+              ? {
+                  kind: "establishing",
+                  targetHostId: null,
+                  originalHostId: null,
+                  retry: () => {},
+                  openOnOriginalHost: () => {},
+                }
+              : null
+          }
+        >
+          <CollabTileBody
+            node={node}
+            viewTabId="view-1"
+            tileId="tile-1"
+            isActive
+            testId={TEST_ID}
+          />
+        </EpicSessionPresentationContext.Provider>
       </EpicSessionContext.Provider>
     </EpicSessionHostClientContext.Provider>
   );
@@ -1212,6 +1243,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
   afterEach(() => {
     fixture.mountDraftPopover = false;
+    fixture.moving = false;
+    fixture.commentsUnavailable = false;
     cleanup();
     renderedEditors.clear();
     for (const handle of opened.splice(0)) handle.dispose();
@@ -1431,8 +1464,29 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       rangeStart,
       submitted,
       view,
+      rig,
+      queryClient,
+      client,
     };
   }
+
+  it("retains an open composer during a move and clears it on positive loss", async () => {
+    const args = await prepareBoundDraft();
+    const composer = composerEditorAt(0);
+    fixture.moving = true;
+    fixture.commentsUnavailable = true;
+    args.view.rerender(
+      <QueryClientProvider client={args.queryClient}>
+        {tileElement(args.rig.handle, COMMENT_NODE_A, args.client)}
+      </QueryClientProvider>,
+    );
+    expect(latestBodyEditor()).toBe(args.editor);
+    expect(composerEditorAt(0)).toBe(composer);
+    expect(composer.getText()).toBe("Unsent words stay attached");
+    await args.rig.seedDoc(NODE_A.id, "bound-draft-seed", true);
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
+    expect(composerEditors()).toHaveLength(0);
+  });
 
   it("a cold first open reported retrying keeps the skeleton, never a reconnect sentence", async () => {
     const rig = rigUnderTest();
