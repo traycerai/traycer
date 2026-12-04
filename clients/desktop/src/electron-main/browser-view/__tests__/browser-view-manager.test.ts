@@ -68,7 +68,6 @@ import type {
   BrowserSessionProfileRequest,
 } from "../browser-session";
 import {
-  debuggerKey,
   FROM_DEBUGGER,
   personKey,
 } from "../manager/__tests__/input-event-fixtures";
