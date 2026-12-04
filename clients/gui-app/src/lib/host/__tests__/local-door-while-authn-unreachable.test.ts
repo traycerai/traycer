@@ -462,6 +462,7 @@ describe("local stream while authn cannot mint", () => {
       });
       await vi.waitFor(() => expect(mintCalls()).toBeGreaterThanOrEqual(1));
       await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 3);
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
       expect(sentTokens()).not.toContain(expired.token);
       expect(hostDoorStateFor(hostId)?.kind ?? null).toBe(door);
       session.close();
@@ -894,6 +895,11 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(probe)).token).toBe(NO_HOST_TOKEN_PROBE);
     probe.fireMessage(namedRefusal("owner_sign_in"));
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
+    // The one redial in the backoff probes again.
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
+    expect((await readOpen(FakeNativeWebSocket.instances[1])).token).toBe(
+      NO_HOST_TOKEN_PROBE,
+    );
     expect(sentTokens()).not.toContain(SIGN_IN_TOKEN);
     session.close();
     client.close("test complete");
@@ -1549,6 +1555,7 @@ describe("local stream while authn cannot mint", () => {
     const { client, session } = openClient(hostId, source, owner);
     await vi.waitFor(() => expect(mintCalls()).toBeGreaterThanOrEqual(1));
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 3);
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([]);
     session.close();
     client.close("test complete");
@@ -1577,6 +1584,7 @@ describe("local stream while authn cannot mint", () => {
     expect(open.token).toBe(NO_HOST_TOKEN_PROBE);
     socket.fireMessage(namedRefusal("not_admitted"));
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE]);
     expect(heard).toEqual([]);
     session.close();
@@ -1766,6 +1774,7 @@ describe("local stream while authn cannot mint", () => {
     socket.fireMessage(namedRefusal("not_admitted"));
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
     expect(mintCalls()).toBe(0);
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE]);
     expect(heard).toEqual([]);
     session.close();
@@ -1813,6 +1822,7 @@ describe("local stream while authn cannot mint", () => {
         expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE, SIGN_IN_TOKEN]);
       } else {
         await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
+        expect(FakeNativeWebSocket.instances).toHaveLength(1);
         expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE]);
       }
       expect(heard).toEqual([]);

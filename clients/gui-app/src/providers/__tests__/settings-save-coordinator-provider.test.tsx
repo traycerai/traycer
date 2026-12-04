@@ -17,6 +17,7 @@ import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   acquireRemoteSession,
+  liveRemoteSessionHostIds,
   remoteSessionBorrowCountForTest,
   remoteSessionRefCountForTest,
   retireAllRemoteSessions,
@@ -612,6 +613,8 @@ describe("SettingsSaveCoordinatorProvider on a computer reached through the rela
     expect(harness.proposalReads).toEqual([]);
     expect(sent).toEqual([]);
     expect(remoteSessionRefCountForTest(REMOTE_IDENTITY)).toBe(0);
+    // Nor a session of this account under any other identity.
+    expect(liveRemoteSessionHostIds(ACCOUNT_A)).toEqual([]);
 
     // The follow-ups ran and read nothing; the application follows the connection.
     act(() => holdFromAnotherSurface(held));
