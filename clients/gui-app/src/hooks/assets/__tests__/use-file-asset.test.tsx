@@ -1008,8 +1008,9 @@ describe("useFileAsset", () => {
     remounted.unmount();
   });
 
-  it("opens a fresh stream after a decode failure discards the old entry", async () => {
+  it("keeps a replacement URL after another subscriber reports the old one", async () => {
     const first = renderHook(() => useFileAsset(WORKSPACE_REQUEST));
+    const stale = renderHook(() => useFileAsset(WORKSPACE_REQUEST));
     const firstSession = mockWsStreamClient.sessions[0];
     act(() => {
       emitHeader(firstSession, "decode-remount", 3);
@@ -1017,6 +1018,7 @@ describe("useFileAsset", () => {
     });
     await flushPromises();
     expect(first.result.current.status).toBe("ready");
+    expect(stale.result.current.url).toBe(first.result.current.url);
 
     act(() => {
       first.result.current.reportDecodeFailure();
@@ -1033,7 +1035,13 @@ describe("useFileAsset", () => {
     await flushPromises();
 
     expect(second.result.current.status).toBe("ready");
+    const replacementUrl = second.result.current.url;
     expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
+
+    act(() => stale.result.current.reportDecodeFailure());
+    expect(stale.result.current.status).toBe("fallback");
+    expect(revokeObjectUrlMock).not.toHaveBeenCalledWith(replacementUrl);
+    stale.unmount();
     second.unmount();
   });
 
@@ -1474,44 +1482,64 @@ describe("useFileAsset", () => {
     expect(result.current.status).toBe("ready");
   });
 
-  it("reports a displayed image's decode error while its refresh is pending", async () => {
-    const host = installHostRow(FILE_ASSET_HOST_ROW);
-    const paneState: PaneTestState = { focused: true, visible: true };
-    const { result, rerender } = renderHook(
-      () => useFileAsset(WORKSPACE_REQUEST),
-      { wrapper: makePaneWrapper(paneState) },
-    );
-    const first = mockWsStreamClient.sessions[0];
-    act(() => {
-      emitHeader(first, "displayed-image", 3);
-      emitBytes(first, [1, 2, 3]);
-    });
-    await flushPromises();
+  it.each([
+    {
+      content: "the same content",
+      identity: "displayed-image",
+      bytes: [1, 2, 3],
+    },
+    {
+      content: "changed content",
+      identity: "replacement-image",
+      bytes: [4, 5, 6],
+    },
+  ])(
+    "refetches $content after the displayed image fails to decode",
+    async ({ identity, bytes }) => {
+      const host = installHostRow(FILE_ASSET_HOST_ROW);
+      const paneState: PaneTestState = { focused: true, visible: true };
+      const { result, rerender } = renderHook(
+        () => useFileAsset(WORKSPACE_REQUEST),
+        { wrapper: makePaneWrapper(paneState) },
+      );
+      const first = mockWsStreamClient.sessions[0];
+      act(() => {
+        emitHeader(first, "displayed-image", 3);
+        emitBytes(first, [1, 2, 3]);
+      });
+      await flushPromises();
 
-    paneState.focused = false;
-    rerender();
-    paneState.focused = true;
-    rerender();
-    expect(result.current.status).toBe("ready");
-    const refresh = mockWsStreamClient.sessions[1];
+      paneState.focused = false;
+      rerender();
+      paneState.focused = true;
+      rerender();
+      expect(result.current.status).toBe("ready");
+      const rejectedUrl = result.current.url;
+      const refresh = mockWsStreamClient.sessions[1];
 
-    act(() => result.current.reportDecodeFailure());
-    expect(result.current).toMatchObject({
-      status: "fallback",
-      reason: "This image could not be decoded.",
-    });
+      act(() => result.current.reportDecodeFailure());
+      expect(result.current).toMatchObject({
+        status: "fallback",
+        reason: "This image could not be decoded.",
+      });
+      expect(revokeObjectUrlMock).toHaveBeenCalledWith(rejectedUrl);
 
-    act(() => host.report({ ...FILE_ASSET_HOST_ROW, version: "2.0.0" }));
-    expect(mockWsStreamClient.sessions).toHaveLength(2);
-    expect(refresh.closed).toBe(false);
+      act(() => host.report({ ...FILE_ASSET_HOST_ROW, version: "2.0.0" }));
+      expect(mockWsStreamClient.sessions).toHaveLength(2);
+      expect(refresh.closed).toBe(false);
 
-    act(() => {
-      emitHeader(refresh, "replacement-image", 3);
-      emitBytes(refresh, [4, 5, 6]);
-    });
-    await flushPromises();
-    expect(result.current.url).toBe("blob:image/2");
-  });
+      act(() => {
+        emitHeader(refresh, identity, 3);
+        emitBytes(refresh, bytes);
+      });
+      await flushPromises();
+      expect(result.current).toMatchObject({
+        status: "ready",
+        url: "blob:image/2",
+        servedFromCache: false,
+      });
+    },
+  );
 
   it("does not coalesce one pane's refocus refresh onto another pane's stream", async () => {
     const firstPaneState: PaneTestState = { focused: true, visible: true };
