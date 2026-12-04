@@ -429,7 +429,7 @@ async function verifyDesktopTabsCompatibility(
     const supported =
       acknowledgement !== undefined &&
       Number.isSafeInteger(acknowledgement.revision) &&
-      acknowledgement.revision > minimumRevision() &&
+      acknowledgement.revision >= minimumRevision() &&
       isDesktopTabsCapabilitySupported(acknowledgement.capabilities);
     return {
       supported,
