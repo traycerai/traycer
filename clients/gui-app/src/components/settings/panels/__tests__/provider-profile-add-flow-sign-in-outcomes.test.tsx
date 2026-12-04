@@ -177,6 +177,58 @@ describe("Add a profile around one sign-in", () => {
   );
 
   it.each([
+    {
+      label: "CLI on a new host",
+      startMinor: 7,
+      acceptsCode: true,
+      codePaste: false,
+      visible: true,
+    },
+    {
+      label: "server on a new host",
+      startMinor: 7,
+      acceptsCode: false,
+      codePaste: true,
+      visible: false,
+    },
+    {
+      label: "unknown attempt on a new host",
+      startMinor: 7,
+      acceptsCode: null,
+      codePaste: true,
+      visible: false,
+    },
+    {
+      label: "older host",
+      startMinor: 5,
+      acceptsCode: null,
+      codePaste: true,
+      visible: true,
+    },
+  ] as const)(
+    "uses the attempted route for $label",
+    async ({ startMinor, acceptsCode, codePaste, visible }) => {
+      renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        harness: "antigravity",
+        offers: true,
+        profilesBefore: [],
+        profilesAfter: [],
+        outcome: null,
+        codePaste,
+        startMinor,
+        acceptsCode,
+        holdAwait: true,
+      });
+      await pressAccount();
+      await screen.findByText("Approve sign-in in your browser");
+      expect(screen.queryByRole("textbox", { name: /code/i }) !== null).toBe(
+        visible,
+      );
+    },
+  );
+
+  it.each([
     ["a plain Google code", "4/0AbCdEf-gh_IjKl"],
     [
       "the full callback URL",

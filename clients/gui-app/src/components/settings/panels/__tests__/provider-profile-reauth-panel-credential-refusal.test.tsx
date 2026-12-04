@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ProviderCliState,
   ProviderProfile,
-  ProvidersStartLoginResponseV15,
+  ProvidersStartLoginResponseV17,
 } from "@traycer/protocol/host/provider-schemas";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
     vi.fn<
       (
         variables: unknown,
-      ) => Promise<ProvidersStartLoginResponseV15> | undefined
+      ) => Promise<ProvidersStartLoginResponseV17> | undefined
     >(),
   awaitLoginMutate:
     vi.fn<
@@ -238,6 +238,7 @@ it("awaits the login handle returned for a witnessed listed start", async () => 
     pending: null,
     pack: null,
     targetRefusal: null,
+    acceptsCode: null,
   });
   renderPanel(vi.fn(), "listed-environment");
   await waitFor(() => {
@@ -267,6 +268,7 @@ it.each(ANTIGRAVITY_PASTES)(
       pending: null,
       pack: null,
       targetRefusal: null,
+      acceptsCode: null,
     });
     const profile = managedProfile();
     const base = codexState(profile);
@@ -301,5 +303,56 @@ it.each(ANTIGRAVITY_PASTES)(
     });
 
     expect(mocks.submittedCodes.mock.calls).toEqual([[value]]);
+  },
+);
+
+it.each([
+  [true, true],
+  [false, false],
+  [null, false],
+] as const)(
+  "uses the Antigravity attempt marker %s in Settings",
+  async (acceptsCode, visible) => {
+    mocks.startMinor = 7;
+    mocks.startLoginAsync.mockResolvedValueOnce({
+      started: true,
+      url: "https://synthetic.test/login",
+      profileId: "profile-managed",
+      userCode: null,
+      failure: null,
+      pending: null,
+      pack: null,
+      targetRefusal: null,
+      acceptsCode,
+    });
+    const profile = managedProfile();
+    const base = codexState(profile);
+    render(
+      <TooltipProvider>
+        <ProviderProfileReauthPanel
+          state={{
+            ...base,
+            providerId: "antigravity",
+            loginCapability: {
+              oauthArgs: [],
+              token: null,
+              codePaste: {},
+              terminalLogin: null,
+              remoteSafe: null,
+              selfOpensBrowser: null,
+            },
+          }}
+          profile={profile}
+          recordEnvironmentId={undefined}
+          isLocalHost={false}
+          onSameAccountReconnected={null}
+          onCancel={() => undefined}
+          onDone={() => undefined}
+          signInOutcomes={null}
+        />
+      </TooltipProvider>,
+    );
+    await screen.findByText("Approve sign-in in your browser");
+    expect(screen.queryByRole("textbox") !== null).toBe(visible);
   },
 );

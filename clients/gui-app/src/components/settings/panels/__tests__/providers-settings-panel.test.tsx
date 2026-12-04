@@ -2725,6 +2725,7 @@ describe("<ProvidersSettingsPanel />", () => {
           pending: null,
           pack: null,
           targetRefusal: null,
+          acceptsCode: null,
         }),
       },
     });

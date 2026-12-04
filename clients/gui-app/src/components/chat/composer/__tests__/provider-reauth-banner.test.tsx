@@ -1862,6 +1862,9 @@ describe("<ProviderReauthBanner />", () => {
       "https://antigravity.google/oauth-callback?state=s1&code=4/0AbCd-ef&scope=email%20profile",
     ],
   ])("submits %s unchanged for Antigravity", async (_name, value) => {
+    recordNegotiatedHostManifest("host-1", {
+      "providers.startLogin": { major: 1, minor: 6 },
+    });
     mockStartLoginAlwaysSucceeds();
     render(
       <ProviderReauthBanner
@@ -1892,6 +1895,56 @@ describe("<ProviderReauthBanner />", () => {
       code: value,
     });
   });
+
+  it.each([
+    [true, true],
+    [false, false],
+    [null, false],
+  ] as const)(
+    "uses the Antigravity attempt marker %s in the banner",
+    async (acceptsCode, visible) => {
+      recordNegotiatedHostManifest("host-1", {
+        "providers.startLogin": { major: 1, minor: 7 },
+      });
+      mocks.startLoginMutate.mockImplementation(
+        (
+          _vars: unknown,
+          opts: {
+            onSuccess: (value: {
+              url: string;
+              started: boolean;
+              profileId: string | null;
+              acceptsCode: boolean | null;
+            }) => void;
+          },
+        ) => {
+          opts.onSuccess({
+            url: "https://example.test/login",
+            started: true,
+            profileId: null,
+            acceptsCode,
+          });
+        },
+      );
+      render(
+        <ProviderReauthBanner
+          epicId={null}
+          viewTabId={null}
+          providerId="antigravity"
+          state={antigravityState({
+            ...ANTIGRAVITY_ACP_AUTH_CAP,
+            codePaste: {},
+          })}
+          reason="provider_unauthenticated"
+          profileId={null}
+          profileLabel={null}
+          onContinueOnAmbient={null}
+        />,
+      );
+      await clickAuthenticate();
+      expect(screen.queryByRole("textbox") !== null).toBe(visible);
+    },
+  );
 
   it("does not submit a Claude code without #", async () => {
     mockStartLoginAlwaysSucceeds();

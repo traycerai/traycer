@@ -1,4 +1,5 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
@@ -531,6 +532,7 @@ export interface ProviderProfileLoginFlowCodePaste {
 interface UseProviderProfileLoginFlowInput {
   readonly hostBlock: ProviderHostBlock | null;
   readonly supportsLoginOwnership: boolean;
+  readonly startLoginHostId?: string | null;
   readonly mode: ProviderProfileLoginFlowMode;
   readonly providerId: ProviderCliState["providerId"];
   /** Reauth mode always targets this existing profile - the flow awaits THIS
@@ -663,6 +665,7 @@ export function useProviderDestinationLoginFlow(
   const {
     hostBlock,
     supportsLoginOwnership,
+    startLoginHostId,
     retainAwaitOnUnmount,
     mode,
     providerId,
@@ -685,6 +688,7 @@ export function useProviderDestinationLoginFlow(
       : { kind: "start" },
   );
   const [restartNotice, setRestartNotice] = useState<string | null>(null);
+  const [attemptAcceptsCode, setAttemptAcceptsCode] = useState(false);
   // Mirrors `attemptIdRef` for render-safe reads (`codePaste.attemptId` is
   // read during render, where refs must not be touched). `attemptIdRef`
   // stays the source of truth for the async "is this callback stale"
@@ -1342,6 +1346,17 @@ export function useProviderDestinationLoginFlow(
             return;
           }
           lastAnswerRef.current = data;
+          setAttemptAcceptsCode(
+            providerLoginAcceptsCode(
+              providerId,
+              loginCapability,
+              data.acceptsCode,
+              readHostMethodSchemaVersion(
+                startLoginHostId ?? null,
+                "providers.startLogin",
+              ),
+            ),
+          );
           const targetRefusal =
             target === null ? null : (data.targetRefusal ?? null);
           if (targetRefusal !== null) {
@@ -1634,6 +1649,7 @@ export function useProviderDestinationLoginFlow(
       settleAttempt,
       settleProfileOutcome,
       startLogin,
+      startLoginHostId,
       supportsLoginOwnership,
       submitLoginCode,
       touchLogin,
@@ -1864,8 +1880,9 @@ export function useProviderDestinationLoginFlow(
 
   const codePasteEnabled =
     !waitingForReaders &&
-    loginCapability !== null &&
-    loginCapability.codePaste !== null;
+    (providerId === "antigravity"
+      ? attemptAcceptsCode
+      : (loginCapability?.codePaste ?? null) !== null);
 
   // Keep the provider child alive throughout the browser-approval leg. Users
   // may spend several minutes in account pickers or 2FA before interacting

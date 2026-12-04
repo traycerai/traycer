@@ -1,3 +1,5 @@
+import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
+import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import { useProvidersLoginOwnership } from "@/hooks/providers/use-providers-login-ownership";
 import {
@@ -486,10 +488,11 @@ const NOT_STARTED_MESSAGE = "Sign-in did not start. Try again.";
 function useOnboardingWaitingCodePaste(args: {
   readonly providerId: ProviderId;
   readonly loginCapability: ProviderCliState["loginCapability"];
+  readonly acceptsCode: boolean;
   readonly loginUrl: string | null;
   readonly userCode: string | null;
 }): ProviderProfileLoginFlowCodePaste {
-  const { providerId, loginCapability, loginUrl, userCode } = args;
+  const { providerId, loginCapability, acceptsCode, loginUrl, userCode } = args;
   const submittedLoginCode = useSubmittedSecretInput<string>(
     "Provider login code input is unavailable.",
   );
@@ -498,7 +501,10 @@ function useOnboardingWaitingCodePaste(args: {
     submittedLoginCode.clear,
   );
   const touchLogin = useProvidersTouchLogin();
-  const codePasteEnabled = (loginCapability?.codePaste ?? null) !== null;
+  const codePasteEnabled =
+    providerId === "antigravity"
+      ? acceptsCode
+      : (loginCapability?.codePaste ?? null) !== null;
   const touchLoginMutate = touchLogin.mutate;
   const attemptKey = `${loginUrl ?? ""}|${userCode ?? ""}`;
   const [acceptedAttempt, setAcceptedAttempt] = useState<string | null>(null);
@@ -550,9 +556,16 @@ function OnboardingLoginWaiting(props: {
   readonly loginUrl: string | null;
   readonly userCode: string | null;
   readonly isLocalHost: boolean;
+  readonly acceptsCode: boolean;
 }): ReactNode {
-  const { providerId, loginCapability, loginUrl, userCode, isLocalHost } =
-    props;
+  const {
+    providerId,
+    loginCapability,
+    loginUrl,
+    userCode,
+    isLocalHost,
+    acceptsCode,
+  } = props;
   const openLink = useOpenLink();
   const autoOpen = useAutoOpenLoginUrl(
     isLocalHost,
@@ -565,6 +578,7 @@ function OnboardingLoginWaiting(props: {
   const codePaste = useOnboardingWaitingCodePaste({
     providerId,
     loginCapability,
+    acceptsCode,
     loginUrl,
     userCode,
   });
@@ -659,13 +673,19 @@ function showOnboardingWaitingAffordance(
   waitingLogin: {
     readonly url: string | null;
     readonly userCode: string | null;
+    readonly acceptsCode: boolean;
   } | null,
+  providerId: ProviderId,
   loginCapability: ProviderCliState["loginCapability"],
 ): boolean {
   if (waitingLogin === null) return false;
-  if (waitingLogin.url !== null) return true;
-  if (waitingLogin.userCode !== null) return true;
-  return (loginCapability?.codePaste ?? null) !== null;
+  return (
+    waitingLogin.url !== null ||
+    waitingLogin.userCode !== null ||
+    (providerId === "antigravity"
+      ? waitingLogin.acceptsCode
+      : (loginCapability?.codePaste ?? null) !== null)
+  );
 }
 
 /**
@@ -766,6 +786,7 @@ function SignInToEnableButton(props: {
 }) {
   const { state, enablementPending, isLocalHost, onEnable } = props;
   const supportsLoginOwnership = useProvidersLoginOwnership();
+  const loginClient = useOptionalHostClient();
   const startLogin = useProvidersStartLogin();
   const awaitLogin = useHostScopedProvidersAwaitLogin();
   const ensurePack = useProvidersEnsurePack();
@@ -787,6 +808,7 @@ function SignInToEnableButton(props: {
   const [waitingLogin, setWaitingLogin] = useState<{
     readonly url: string | null;
     readonly userCode: string | null;
+    readonly acceptsCode: boolean;
   } | null>(null);
   // Pending re-poll timer, plus the latch that stops one already in flight
   // from scheduling its successor after the act has moved on. Onboarding
@@ -944,6 +966,15 @@ function SignInToEnableButton(props: {
         setWaitingLogin({
           url: result.url ?? null,
           userCode: result.userCode ?? null,
+          acceptsCode: providerLoginAcceptsCode(
+            providerId,
+            state.loginCapability,
+            result.acceptsCode,
+            readHostMethodSchemaVersion(
+              loginClient?.getActiveHostId() ?? null,
+              "providers.startLogin",
+            ),
+          ),
         });
         // Per-attempt budget, scoped to this closure so a later press starts
         // over with a full one - the same shape Settings' login flow gives
@@ -1062,6 +1093,7 @@ function SignInToEnableButton(props: {
   if (unavailableHint !== null) return null;
   const waitingLoginToShow = showOnboardingWaitingAffordance(
     waitingLogin,
+    state.providerId,
     state.loginCapability,
   )
     ? waitingLogin
@@ -1074,6 +1106,7 @@ function SignInToEnableButton(props: {
           loginCapability={state.loginCapability}
           loginUrl={waitingLoginToShow.url}
           userCode={waitingLoginToShow.userCode}
+          acceptsCode={waitingLoginToShow.acceptsCode}
           isLocalHost={isLocalHost}
         />
       ) : null}

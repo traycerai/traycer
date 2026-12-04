@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import {
   createContext,
@@ -259,6 +260,7 @@ function TeamProfileReauthDialog(
   },
 ): ReactNode {
   const client = props.client;
+  const startLoginHostId = useRequesterHostId(client);
   const openLink = useOpenLink();
   const startLogin = useProvidersStartLoginForClient(client);
   const awaitLogin = useProvidersDestinationAwaitLoginForClient(
@@ -281,6 +283,7 @@ function TeamProfileReauthDialog(
     {
       hostBlock: null,
       supportsLoginOwnership,
+      startLoginHostId,
       mode: "reauth",
       providerId: props.providerId,
       existingProfileId: null,

@@ -282,6 +282,7 @@ function ProviderProfileSignInDialog({
     {
       hostBlock,
       supportsLoginOwnership,
+      startLoginHostId: signInHostId,
       mode: "create",
       providerId: state.providerId,
       existingProfileId: null,

@@ -1647,6 +1647,7 @@ import {
   providersStartLoginResponseSchemaV12,
   providersStartLoginResponseSchemaV13,
   providersStartLoginResponseSchemaV15,
+  providersStartLoginResponseSchemaV17,
   providersSubmitLoginCodeRequestSchema,
   providersSubmitLoginCodeResponseSchema,
   providersTouchLoginRequestSchema,
@@ -5006,6 +5007,24 @@ export const providersStartLoginUpgradeV15ToV16 = defineUpgradePath<
   to: { major: 1, minor: 6 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+// v1.7 reports the actual login attempt's code-paste capability.
+export const providersStartLoginV17 = defineRpcContract({
+  method: "providers.startLogin",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: providersStartLoginRequestSchemaV15,
+  responseSchema: providersStartLoginResponseSchemaV17,
+});
+
+export const providersStartLoginUpgradeV16ToV17 = defineUpgradePath<
+  typeof providersStartLoginV16,
+  typeof providersStartLoginV17
+>({
+  from: { major: 1, minor: 6 },
+  to: { major: 1, minor: 7 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, acceptsCode: null }),
 });
 
 export const providersAwaitLoginV10 = defineRpcContract({
@@ -13222,7 +13241,7 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
   },
   "providers.startLogin": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: providersStartLoginV10,
@@ -13251,6 +13270,10 @@ const HOST_RPC_PROVIDERS_REGISTRY_DEFINITION = {
         6: {
           contract: providersStartLoginV16,
           upgradeFromPreviousVersion: providersStartLoginUpgradeV15ToV16,
+        },
+        7: {
+          contract: providersStartLoginV17,
+          upgradeFromPreviousVersion: providersStartLoginUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},

@@ -16,11 +16,13 @@ import {
   providersAwaitLoginResponseSchemaV24,
   providersStartLoginRequestSchemaV15,
   providersStartLoginResponseSchemaV15,
+  providersStartLoginResponseSchemaV17,
   type ProvidersAwaitLoginRequest,
   type ProvidersAwaitLoginResponse,
   type ProviderLoginSignInRequest,
   type ProvidersStartLoginRequestV15,
   type ProvidersStartLoginResponseV15,
+  type ProvidersStartLoginResponseV17,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   decodeResponsePayload,
@@ -849,7 +851,7 @@ const awaitResponseV10DownCases = [
 
 describe("provider login targets and outcomes", () => {
   it("advertises start 1.6 and upgrades older ordinary starts unchanged", () => {
-    expect(startRegistry[1].latestMinor).toBe(6);
+    expect(startRegistry[1].latestMinor).toBe(7);
     const ordinary = providersStartLoginRequestSchemaV15.parse({
       providerId: "codex",
       profileId: "listed-profile",
@@ -859,6 +861,32 @@ describe("provider login targets and outcomes", () => {
     expect(
       upgradeRequestToVersion(startRegistry, startV15, startV16, ordinary),
     ).toEqual(ordinary);
+  });
+
+  it("keeps the attempt capability through 1.7 and safely bridges 1.6", () => {
+    const current = { major: 1, minor: 7 } as const;
+    for (const acceptsCode of [true, false, null]) {
+      const currentBody = providersStartLoginResponseSchemaV17.parse({
+        ...startV15Projection,
+        acceptsCode,
+      });
+      expect(currentBody.acceptsCode).toBe(acceptsCode);
+      const older = providersStartLoginResponseSchemaV15.parse(currentBody);
+      expect(older).not.toHaveProperty("acceptsCode");
+      const upgraded = decodeResponsePayload<ProvidersStartLoginResponseV17>(
+        startRegistry,
+        current,
+        startV16,
+        older,
+        "response-fixture",
+        "providers.startLogin",
+      );
+      expect(upgraded.acceptsCode).toBeNull();
+    }
+    expect(
+      providersStartLoginResponseSchemaV17.safeParse(startV15Projection)
+        .success,
+    ).toBe(false);
   });
 
   it("validates detached target, refusal, outcome, and default cases", () => {

@@ -167,6 +167,8 @@ export const ADD_FLOW_DEFAULTS = {
   holdListRefresh: false,
   unknownProfileOutcome: false,
   codePaste: false,
+  startMinor: 5,
+  acceptsCode: null,
   holdStart: false,
   holdAwait: false,
   failRecolor: false,
@@ -191,6 +193,8 @@ export const ADD_FLOW_DEFAULTS = {
   readonly holdListRefresh: boolean;
   readonly unknownProfileOutcome: boolean;
   readonly codePaste: boolean;
+  readonly startMinor: number;
+  readonly acceptsCode: boolean | null;
   readonly holdStart: boolean;
   readonly holdAwait: boolean;
   readonly failRecolor: boolean;
@@ -358,6 +362,7 @@ function startedBody(): StartResponse {
     pending: null,
     pack: null,
     targetRefusal: null,
+    acceptsCode: null,
   };
 }
 
@@ -448,6 +453,8 @@ export function renderAddFlow(input: {
   readonly holdListRefresh: boolean;
   readonly unknownProfileOutcome: boolean;
   readonly codePaste: boolean;
+  readonly startMinor: number;
+  readonly acceptsCode: boolean | null;
   readonly holdStart: boolean;
   readonly holdAwait: boolean;
   readonly submitOutcome: SubmitLoginCodeResponse["outcome"];
@@ -511,11 +518,12 @@ export function renderAddFlow(input: {
         calls.push({ method: "providers.startLogin", params });
         if (input.holdStart) {
           return new Promise<StartResponse>((resolve) => {
-            releaseStart = () => resolve(startedBody());
+            releaseStart = () =>
+              resolve({ ...startedBody(), acceptsCode: input.acceptsCode });
             settleHeldStart = () => releaseStart?.();
           });
         }
-        return startedBody();
+        return { ...startedBody(), acceptsCode: input.acceptsCode };
       },
       "providers.awaitLogin": (params) => {
         calls.push({ method: "providers.awaitLogin", params });
@@ -622,7 +630,10 @@ export function renderAddFlow(input: {
     },
     "providers.startLogin": {
       major: 1,
-      minor: input.offers === "10.11" || input.offers === "absent" ? 4 : 5,
+      minor:
+        input.offers === "10.11" || input.offers === "absent"
+          ? 4
+          : input.startMinor,
     },
     "providers.awaitLogin": {
       major: 2,

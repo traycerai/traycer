@@ -86,6 +86,7 @@ describe("ProviderProfileScopedSection usage sign-in line", () => {
             pending: null,
             pack: null,
             targetRefusal: null,
+            acceptsCode: null,
           };
         },
       },
