@@ -156,13 +156,13 @@ import {
   DESKTOP_LOCK_WAIT_MS,
   HostController,
   type HostControllerHostLifecycle,
-  type HostControllerSupervisorRun,
 } from "../host-controller";
 import { __resetHostRemovalStateForTest } from "../host-removal-state";
 import { hostManagesHostLoginItem } from "../../app/host-login-item";
 import { prereleaseUpdatesEnabled } from "../../app/update-preferences";
 import { waitForHostReady } from "../host-readiness";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
+import { NO_SUPERVISOR_RUN } from "./fixtures/no-supervisor-run";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -219,15 +219,6 @@ function fakeHostLifecycle(): HostControllerHostLifecycle {
     })),
   };
 }
-
-const NO_SUPERVISOR_RUN: HostControllerSupervisorRun = {
-  readSupervisorRun: async () => ({
-    state: "not-running",
-    supervisorPid: null,
-    admittedAs: null,
-    cliVersion: null,
-  }),
-};
 
 function newController(): HostController {
   return new HostController({

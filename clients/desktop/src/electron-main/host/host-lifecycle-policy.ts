@@ -8,9 +8,15 @@ import {
   verifyProcessIdentityAsync,
   type ProcessIdentityVerdict,
 } from "@traycer-clients/shared/host-lock/process-identity";
-import { readRegularFileNoFollow } from "@traycer-clients/shared/host-update";
+import {
+  readRegularFileNoFollow,
+  type RegularFileNoFollowRead,
+} from "@traycer-clients/shared/host-update";
 import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs";
-import { queryPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
+import {
+  holderProvablyDead,
+  queryPidStartFingerprintAsync,
+} from "@traycer/protocol/config/credentials-lock";
 import {
   desktopPresencePath,
   parseDesktopPresenceText,
@@ -27,9 +33,11 @@ import {
   type HostLifecyclePolicy,
 } from "@traycer/protocol/config/host-lifecycle-policy";
 import {
+  readRecordProvingAbsence,
   recordClaimPath,
   removeStaleRecordClaims,
   republishOwnRecord,
+  unreadableRecordVerdict,
 } from "@traycer/protocol/config/record-claim";
 import {
   parseSupervisorRecordText,
@@ -240,7 +248,92 @@ export class HostLifecyclePolicyStore {
    * too for a record written before the field existed. Never throws.
    */
   async readSupervisorRun(): Promise<SupervisorRunRead> {
-    const record = await this.readLiveSupervisorRecord();
+    return this.supervisorRunOf(await readTextOrNull(this.supervisorPath));
+  }
+
+  /**
+   * `readSupervisorRun` for a decision that acts on finding no terminal run:
+   * `supervisor.json` is read with the proving read, and that one read is
+   * what is classified. `in-motion` when a writer has the record in hand -
+   * it appeared at the read, or a supervisor has claimed it aside to check
+   * whose it is (`unreadableRecordVerdict`). A record unreadable for a
+   * lasting reason is classified as no record, as `readSupervisorRun` does.
+   */
+  async readSupervisorRunProvingAbsence(): Promise<
+    SupervisorRunRead | "in-motion"
+  > {
+    const read = await this.readSupervisorProvingAbsence();
+    if (
+      read.kind === "unreadable" &&
+      unreadableRecordVerdict(read.cause) === "in-motion"
+    ) {
+      return "in-motion";
+    }
+    return this.supervisorRunOf(read.kind === "text" ? read.text : null);
+  }
+
+  /**
+   * Whether the terminal run a health-monitor hold was keyed on, by its
+   * supervisor's pid, may still be running. It has ended on a proven absence
+   * of `supervisor.json`, on a record naming another live supervisor or none
+   * (`readIdentifiedSupervisorPid`), and on `heldPid` provably dead by the
+   * store lock's rule (`holderProvablyDead`); a record that cannot be read
+   * keeps the hold until then.
+   */
+  async terminalRunHolds(heldPid: number): Promise<boolean> {
+    const read = await this.readSupervisorProvingAbsence();
+    if (read.kind === "unreadable") {
+      return !(await holderProvablyDead(heldPid, null));
+    }
+    const record = await this.liveSupervisorRecordOf(
+      read.kind === "text" ? read.text : null,
+    );
+    return (
+      record !== null && record.startIdentity !== null && record.pid === heldPid
+    );
+  }
+
+  /**
+   * The terminal run an observation follows, given the supervisor pid it
+   * followed last (`null` for none). `terminal` names a live supervisor
+   * admitted `foreground`. Anything else has ended (`none`) only on a
+   * proven absence of `supervisor.json`, a record naming no live terminal
+   * run, or the followed pid provably dead by the store lock's rule
+   * (`holderProvablyDead`); a record that cannot be read while that pid
+   * may live is `unknown`, and the run is still followed.
+   */
+  async readTerminalRun(
+    followedPid: number | null,
+  ): Promise<
+    | { readonly kind: "terminal"; readonly supervisorPid: number }
+    | { readonly kind: "none" | "unknown" }
+  > {
+    const read = await this.readSupervisorProvingAbsence();
+    if (read.kind === "unreadable") {
+      return followedPid !== null &&
+        !(await holderProvablyDead(followedPid, null))
+        ? { kind: "unknown" }
+        : { kind: "none" };
+    }
+    const run = await this.supervisorRunOf(
+      read.kind === "text" ? read.text : null,
+    );
+    return run.admittedAs === "foreground" && run.supervisorPid !== null
+      ? { kind: "terminal", supervisorPid: run.supervisorPid }
+      : { kind: "none" };
+  }
+
+  private readSupervisorProvingAbsence(): Promise<RegularFileNoFollowRead> {
+    return readRecordProvingAbsence(this.supervisorPath, async (text) => {
+      const record = parseSupervisorRecordText(text);
+      return record === null || (await this.supervisorRecordIsStale(record));
+    });
+  }
+
+  private async supervisorRunOf(
+    text: string | null,
+  ): Promise<SupervisorRunRead> {
+    const record = await this.liveSupervisorRecordOf(text);
     if (record !== null) {
       return {
         state: "enforcing",
@@ -283,7 +376,14 @@ export class HostLifecyclePolicyStore {
    * supervisor as enforcing and never bring the host up.
    */
   private async readLiveSupervisorRecord(): Promise<SupervisorRecord | null> {
-    const text = await readTextOrNull(this.supervisorPath);
+    return this.liveSupervisorRecordOf(
+      await readTextOrNull(this.supervisorPath),
+    );
+  }
+
+  private async liveSupervisorRecordOf(
+    text: string | null,
+  ): Promise<SupervisorRecord | null> {
     const record = text === null ? null : parseSupervisorRecordText(text);
     if (
       record === null ||
