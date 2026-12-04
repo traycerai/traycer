@@ -1,6 +1,10 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import * as m from "motion/react-m";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import {
+  useEpicDndStore,
+  useTopLevelStripPairPreview,
+} from "@/components/epic-canvas/dnd/dnd-store";
+import type { MergeSide } from "@/components/epic-canvas/dnd/strip-drag-model";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import { leaderDigitFor } from "@/components/ui/leader-digit-shortcuts";
@@ -8,6 +12,7 @@ import { hasUnreadNonTerminalFailure } from "@/components/notifications/notifica
 import { makeTaskAFactoryAction } from "@/components/task-bots/new-conversation-actions";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { useAppearanceHeaderStripItem } from "@/stores/tabs/use-header-tabs";
+import { SplitPairPreview } from "../split-pair-preview";
 import {
   StripTabContextMenu,
   StripTabTitleInput,
@@ -19,6 +24,7 @@ import {
   type HeaderTabDndConfig,
 } from "../use-strip-tab-item";
 import {
+  sideTabSessionOf,
   stripTabItemInputOf,
   type DropIndicator,
   type SideStripHandlers,
@@ -87,6 +93,7 @@ export function TaskListTabItem(props: {
     props.handlers,
   );
   const { rootRef, ...item } = useStripTabItem(input);
+  const pairPreview = useTopLevelStripPairPreview(tab.kind, tab.id);
   // Any drag, of a tab or from the canvas, keeps every row's card shut: a card
   // opens with no wait, so each row the pointer crosses would show one.
   const dragging = useEpicDndStore(
@@ -176,7 +183,9 @@ export function TaskListTabItem(props: {
             }
             close={close}
             accentColor={item.appearance?.color ?? null}
+            session={sideTabSessionOf(tab, props.isActive)}
             dropIndicator={props.dropIndicator}
+            pairPreview={pairPreviewOf(pairPreview, title)}
             dragSource={item.isDragging}
             card={
               tab.kind === "epic" ? (
@@ -201,6 +210,19 @@ export function TaskListTabItem(props: {
         </div>
       </StripTabContextMenu>
     </m.div>
+  );
+}
+
+/** The split pair a drop on the row would make, or `null`. */
+function pairPreviewOf(side: MergeSide | null, title: string): ReactNode {
+  if (side === null) return null;
+  return (
+    <SplitPairPreview
+      placement="side"
+      side={side}
+      title={title}
+      testId="side-tab-pair-preview"
+    />
   );
 }
 

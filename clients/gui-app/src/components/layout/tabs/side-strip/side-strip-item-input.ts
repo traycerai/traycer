@@ -12,6 +12,15 @@ import type { StripTabMember } from "./strip-sections";
 /** Where a drop would land relative to one row. */
 export type DropIndicator = "before" | "after" | null;
 
+/** The layout session's own tab (L-163): filled while active, capped at rest. */
+export function sideTabSessionOf(
+  tab: HeaderTab,
+  isActive: boolean,
+): "active" | "rest" | null {
+  if (tab.kind !== "sample-workspace") return null;
+  return isActive ? "active" : "rest";
+}
+
 /** The insertion line on the row it lands before, or after the last row. */
 export function dropIndicatorOf(
   dropIndex: number | null,

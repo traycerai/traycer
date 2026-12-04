@@ -455,9 +455,10 @@ async function assertSessionRow(page: Page): Promise<void> {
     const zero = { x: 0, y: 0, width: 0, height: 0 };
     const marker = document.querySelector('[data-testid="side-tab-strip"] [data-layout-session-tab]');
     if (marker === null) return { error: "no session row in the strip", marker: null, active: null, rect: zero, titleColor: null, background: "" };
-    const row = marker.closest("[data-side-tab]");
+    const row = marker.closest("[data-task-list-row]");
     if (row === null) return { error: "the session marker is outside a row", marker: null, active: null, rect: zero, titleColor: null, background: "" };
-    const title = row.querySelector('[data-testid="side-tab-title"]');
+    // The task list row's tab element holds the title as its first text.
+    const title = row.querySelector('[role="tab"] > span');
     const probe = document.createElement("span");
     probe.style.display = "none";
     row.append(probe);
@@ -468,7 +469,7 @@ async function assertSessionRow(page: Page): Promise<void> {
     return {
       error: null,
       marker: marker.getAttribute("data-layout-session-tab"),
-      active: row.getAttribute("data-active"),
+      active: row.getAttribute("data-selected"),
       rect: { x: r.x, y: r.y, width: r.width, height: r.height },
       titleColor: title === null ? null : getComputedStyle(title).color,
       background,

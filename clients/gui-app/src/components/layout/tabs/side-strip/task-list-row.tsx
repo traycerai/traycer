@@ -12,6 +12,7 @@ import { FAILURE_TONE } from "@/components/notifications/notification-indicator-
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import { SESSION_TAB_LABEL_CLASS } from "../header-tab-visual";
 import type { TaskListGroupInput } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { SideTabFailedChip } from "./side-tab-failed-chip";
@@ -19,12 +20,14 @@ import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
   SIDE_TAB_HOVER_CLASS,
+  SIDE_TAB_SESSION_ACTIVE_CLASS,
   SIDE_TAB_TITLE_CLASS,
   SIDE_TAB_TRAILING_CLASS,
   TASK_ROW_CONTAINER_CLASS,
 } from "./side-strip-tokens";
 import {
   REVEAL_CLASS,
+  SideSessionMark,
   SideTabAccent,
   SideTabDropIndicator,
   YIELD_TO_CLOSE_CLASS,
@@ -80,7 +83,17 @@ export function TaskListRow(props: {
   readonly close: SideTabRowClose | null;
   /** The tab's own colour, drawn as a bar on its leading edge. */
   readonly accentColor: string | null;
+  /**
+   * Set only on the layout session's own tab (L-163): filled while active,
+   * capped at rest, and lit while the other rows dim.
+   */
+  readonly session: "active" | "rest" | null;
   readonly dropIndicator: "before" | "after" | null;
+  /**
+   * The split pair a drop on this row would make, drawn in place of its
+   * content while a dragged tab is over it; `null` otherwise.
+   */
+  readonly pairPreview: ReactNode | null;
   /** The row is being dragged; its overlay draws it meanwhile. */
   readonly dragSource: boolean;
   /** What the row's hover card shows; mounted only while the card is open. */
@@ -120,12 +133,12 @@ export function TaskListRow(props: {
         "group/side-tab relative flex items-center rounded-lg select-none",
         TASK_ROW_CONTAINER_CLASS,
         box.row,
-        props.selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS,
+        rowFill(props.selected, props.session),
         !props.selected && cardOpen && SIDE_TAB_CARD_OPEN_CLASS,
         props.dragSource && "opacity-0",
       )}
     >
-      <SideTabAccent variant="expanded" color={props.accentColor} />
+      <RowEdgeMark session={props.session} color={props.accentColor} />
       <div
         {...frame}
         aria-describedby={described.tab}
@@ -135,42 +148,52 @@ export function TaskListRow(props: {
           frame.className,
         )}
       >
-        {props.row.kind === "factory" ? (
-          <FactoryBadge color={props.row.badgeColor} className={undefined} />
-        ) : null}
-        <span
-          className={cn(
-            SIDE_TAB_TITLE_CLASS,
-            "flex min-w-0 flex-1 items-center truncate",
-            box.title,
-          )}
-        >
-          {props.title}
-        </span>
-        <RowTrailing
-          leaderBadge={props.leaderBadge}
-          // In the drawer the close is in the card.
-          close={inDrawer ? null : props.close}
-          mark={
-            inDrawer ? (
-              <CardOpener
-                selected={props.selected}
-                open={cardOpen}
-                describedBy={described.opener}
-                onOpen={() => {
-                  setCardOpen(true);
-                }}
-              >
-                {/* What the opener holds, which its own name leaves out. */}
-                <span id={described.contentId} className="flex items-center">
-                  {markNode}
-                </span>
-              </CardOpener>
-            ) : (
-              markNode
-            )
-          }
-        />
+        {props.pairPreview ?? (
+          <>
+            {props.row.kind === "factory" ? (
+              <FactoryBadge
+                color={props.row.badgeColor}
+                className={undefined}
+              />
+            ) : null}
+            <span
+              className={cn(
+                SIDE_TAB_TITLE_CLASS,
+                "flex min-w-0 flex-1 items-center truncate",
+                box.title,
+              )}
+            >
+              {props.title}
+            </span>
+            <RowTrailing
+              leaderBadge={props.leaderBadge}
+              // In the drawer the close is in the card.
+              close={inDrawer ? null : props.close}
+              mark={
+                inDrawer ? (
+                  <CardOpener
+                    selected={props.selected}
+                    open={cardOpen}
+                    describedBy={described.opener}
+                    onOpen={() => {
+                      setCardOpen(true);
+                    }}
+                  >
+                    {/* What the opener holds, which its own name leaves out. */}
+                    <span
+                      id={described.contentId}
+                      className="flex items-center"
+                    >
+                      {markNode}
+                    </span>
+                  </CardOpener>
+                ) : (
+                  markNode
+                )
+              }
+            />
+          </>
+        )}
       </div>
       {/* Outside the tab element, so it describes the control and adds
           nothing to the tab's name. */}
@@ -190,6 +213,7 @@ export function TaskListRow(props: {
     props.cardEnabled &&
     !props.dragSource &&
     props.dropIndicator === null &&
+    props.pairPreview === null &&
     !pressShut;
   return (
     <TaskRowHoverCard
@@ -257,6 +281,31 @@ function RowTrailing(props: {
       </span>
     </span>
   );
+}
+
+/**
+ * The row's leading edge: the tab's colour bar, or on the layout session's
+ * own tab its marker, which also keeps the row lit while the others dim.
+ */
+function RowEdgeMark(props: {
+  readonly session: "active" | "rest" | null;
+  readonly color: string | null;
+}): ReactNode {
+  if (props.session === null) {
+    return <SideTabAccent variant="expanded" color={props.color} />;
+  }
+  return <SideSessionMark session={props.session} tint={props.color} />;
+}
+
+/**
+ * The row's fill: the layout session's solid fill while it is active, with
+ * the background's text; else the selected fill, or a hover fill.
+ */
+function rowFill(selected: boolean, session: "active" | "rest" | null): string {
+  if (session === "active") {
+    return cn(SIDE_TAB_SESSION_ACTIVE_CLASS, SESSION_TAB_LABEL_CLASS);
+  }
+  return selected ? SIDE_TAB_ACTIVE_CLASS : SIDE_TAB_HOVER_CLASS;
 }
 
 /** A row's classes: on the row, on its frame, and on its name. */

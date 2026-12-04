@@ -427,7 +427,7 @@ function collapsedFill(props: SideTabRowProps): string {
  * inline-start edge; filled, it paints nothing and stays in the tree so the
  * dim exemption's `:has([data-layout-session-tab])` keeps the row lit.
  */
-function SideSessionMark(props: {
+export function SideSessionMark(props: {
   readonly session: "active" | "rest";
   readonly tint: string | null;
 }) {
