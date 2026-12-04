@@ -20,10 +20,10 @@ import {
   recordEndedSandboxHost,
 } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store";
-import {
-  useChatTileHostUpdate,
-  type ChatTileHostUpdate,
-} from "../use-chat-tile-host-update";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useOlderHostUpdate } from "@/hooks/host/use-older-host-update";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   ChatTilePreContent,
   type ChatTilePreContentSession,
@@ -36,8 +36,14 @@ import {
   type ChatTilePreContentFrame,
 } from "../chat-pre-content";
 
-vi.mock("../use-chat-tile-host-update", () => ({
-  useChatTileHostUpdate: vi.fn(),
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: vi.fn(),
+}));
+vi.mock("@/hooks/host/use-older-host-update", () => ({
+  useOlderHostUpdate: vi.fn(),
+}));
+vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
+  useHostProvisioningProgress: () => null,
 }));
 
 vi.mock(
@@ -86,17 +92,16 @@ function publishLease(lease: HostLeaseSnapshot | null): void {
   });
 }
 
-function stubHostUpdate(
-  hostAppVersion: string | null,
-  clientAppVersion: string | null,
-): ChatTileHostUpdate {
-  const stub: ChatTileHostUpdate = {
-    hostAppVersion,
-    clientAppVersion,
-    openHostUpdate: vi.fn(),
+const requestHostUpdate = vi.fn();
+
+function publishHostVersion(version: string | null): void {
+  const entry = remoteEntry(HOST_ID, null);
+  const versionedEntry: RemoteHostDirectoryEntry = {
+    ...entry,
+    version,
+    remoteStatus: { ...entry.remoteStatus, appVersion: version },
   };
-  vi.mocked(useChatTileHostUpdate).mockReturnValue(stub);
-  return stub;
+  vi.mocked(useHostDirectoryEntry).mockReturnValue(versionedEntry);
 }
 
 function reachability(status: HostReachability["status"]): HostReachability {
@@ -189,7 +194,17 @@ function arm(): string | null {
 }
 
 beforeEach(() => {
-  stubHostUpdate(null, null);
+  publishHostVersion(null);
+  requestHostUpdate.mockClear();
+  vi.mocked(useOlderHostUpdate).mockReturnValue({
+    update: requestHostUpdate,
+    pending: false,
+    writable: true,
+    remotePending: false,
+    remoteRequested: false,
+    localStatus: null,
+    failure: null,
+  });
   publishLease(READY);
   useDesktopDialogStore.setState({ reportIssueAvailable: true });
 });
@@ -592,7 +607,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
   });
 
   it("offers the host update on a stalled load only when the versions prove the host is behind", () => {
-    stubHostUpdate("1.2.0", MINIMUM_HOST_VERSION);
+    publishHostVersion("1.2.0");
     const { unmount } = renderPreContent(
       frameFor(firstRenderWait(), "reachable", vi.fn()),
       session({
@@ -606,7 +621,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     );
     unmount();
 
-    stubHostUpdate(MINIMUM_HOST_VERSION, MINIMUM_HOST_VERSION);
+    publishHostVersion(MINIMUM_HOST_VERSION);
     renderPreContent(
       frameFor(firstRenderWait(), "reachable", vi.fn()),
       session({
@@ -690,7 +705,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
   });
 
   it("offers the host update and Try again for HOST_OLDER_THAN_DATA", () => {
-    const hostUpdate = stubHostUpdate("1.2.0", "1.3.0");
+    publishHostVersion("1.2.0");
     const onRetry = vi.fn();
     renderPreContent(
       frameFor(firstRenderWait(), "reachable", vi.fn()),
@@ -717,7 +732,8 @@ describe("<ChatTilePreContent />: verdicts", () => {
     const update = screen.getByTestId("chat-tile-host-update");
     expect(update.textContent).toBe("Update now");
     fireEvent.click(update);
-    expect(hostUpdate.openHostUpdate).toHaveBeenCalledTimes(1);
+    expect(useOlderHostUpdate).toHaveBeenCalledWith(HOST_ID);
+    expect(requestHostUpdate).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });

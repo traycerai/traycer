@@ -14,18 +14,31 @@ import {
 } from "@/lib/host/version-skew-copy";
 import { HostUpdateCheckInLine } from "@/components/settings/host-scope/host-registry-updates";
 
-/** The same disconnected update action on the cover and in Settings. */
+/** Checks which side needs the update for a compatibility refusal. */
 export function HostUpdateRequiredAction(props: {
   readonly hostId: string;
   readonly detail: SelectionIncompatibility;
   readonly testId: string;
   readonly buttonVariant?: "default" | "outline";
 }): ReactNode {
+  const { detail, ...action } = props;
+  if (!hostUpdateActionApplies(detail, getClientAppVersion())) return null;
+  return <HostUpdateAction key={action.hostId} {...action} />;
+}
+
+/** Updates the named host even while the surface has no host connection. */
+export function HostUpdateAction(props: {
+  readonly hostId: string;
+  readonly testId: string;
+  readonly buttonVariant?: "default" | "outline";
+}): ReactNode {
   const update = useOlderHostUpdate(props.hostId);
   const localHostId = useReactiveLocalHostId();
   const progress = useHostProvisioningProgress();
-  if (!hostUpdateActionApplies(props.detail, getClientAppVersion()))
-    return null;
+  const localStatus =
+    props.hostId === localHostId
+      ? (progress?.heading ?? update.localStatus)
+      : null;
   return (
     <div className="flex w-full flex-col items-start gap-2">
       {update.remotePending ? (
@@ -54,16 +67,24 @@ export function HostUpdateRequiredAction(props: {
           {HOST_UPDATE_SKEW_COPY.action}
         </Button>
       )}
-      {props.hostId === localHostId && progress !== null ? (
+      {update.remoteRequested && !update.remotePending ? (
         <p className="text-ui-sm text-muted-foreground" role="status">
-          {progress.heading}
+          Update requested. The host checks for it at its next check-in and
+          waits for running work to finish before updating.
+        </p>
+      ) : null}
+      {localStatus ? (
+        <p className="text-ui-sm text-muted-foreground" role="status">
+          {localStatus}
         </p>
       ) : null}
       {update.failure === null ? null : (
-        <HostEnsureFailureMessage
-          message={update.failure.message}
-          code={update.failure.code}
-        />
+        <div role="alert">
+          <HostEnsureFailureMessage
+            message={update.failure.message}
+            code={update.failure.code}
+          />
+        </div>
       )}
     </div>
   );
