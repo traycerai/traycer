@@ -6,6 +6,7 @@ import {
   waitForPreviousAccountPurge,
 } from "../host/previous-account";
 import { callHostRpcWithDispatch, PLAIN_DISPATCH } from "../internal/host-rpc";
+import type { Environment } from "../runner/environment";
 import type { CommandFn, CommandResult } from "../runner/runner";
 
 const OUTCOME_LINES = {
@@ -22,7 +23,11 @@ export const hostRemovePreviousCommand: CommandFn = async (ctx) => {
     !ctx.runtime.json &&
     !ctx.runtime.nonInteractive &&
     process.stdin.isTTY === true;
-  const outcome = await removePrevious(interactive, ctx.output.humanRequired);
+  const outcome = await removePrevious(
+    ctx.runtime.environment,
+    interactive,
+    ctx.output.humanRequired,
+  );
   return {
     data: { outcome },
     human: OUTCOME_LINES[outcome],
@@ -31,6 +36,7 @@ export const hostRemovePreviousCommand: CommandFn = async (ctx) => {
 };
 
 async function removePrevious(
+  environment: Environment,
   interactive: boolean,
   show: (line: string) => void,
 ): Promise<Outcome> {
@@ -55,7 +61,10 @@ async function removePrevious(
       { ...PLAIN_DISPATCH, failFast: true },
     ).catch(() => null);
     if (result?.outcome === "stale") continue;
-    if (result?.outcome === "removed" && !(await waitForPreviousAccountPurge()))
+    if (
+      result?.outcome === "removed" &&
+      !(await waitForPreviousAccountPurge(environment))
+    )
       return "failed";
     return result?.outcome ?? "failed";
   }

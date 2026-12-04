@@ -8,8 +8,12 @@ import {
 } from "@traycer-clients/shared/host-client/previous-account-words";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { retryWhileHostNotYet } from "../doctor/host-not-yet";
 import { callHostRpcWithDispatch, PLAIN_DISPATCH } from "../internal/host-rpc";
+import type { Environment } from "../runner/environment";
+import {
+  defaultSupervisorRelaunchWaitDeps,
+  waitForSupervisorRelaunch,
+} from "./service-supervisor-relaunch";
 
 export const REMOVE_PREVIOUS_SUBCOMMAND = "remove-previous";
 export const REMOVE_PREVIOUS_COMMAND = `traycer host ${REMOVE_PREVIOUS_SUBCOMMAND}`;
@@ -41,16 +45,19 @@ export function isPreviousAccountClearing(error: unknown): boolean {
   );
 }
 
-export async function waitForPreviousAccountPurge(): Promise<boolean> {
-  const signal = AbortSignal.timeout(5_000);
-  try {
-    const answer = await retryWhileHostNotYet(() =>
-      requestPreviousAccount(signal),
-    );
-    return !answer.held;
-  } catch {
-    return false;
-  }
+export async function waitForPreviousAccountPurge(
+  environment: Environment,
+): Promise<boolean> {
+  const result = await waitForSupervisorRelaunch(environment, {
+    ...defaultSupervisorRelaunchWaitDeps,
+    observe: async (remainingMs) => {
+      if (remainingMs <= 0) return null;
+      const signal = AbortSignal.timeout(remainingMs);
+      const answer = await requestPreviousAccount(signal).catch(() => null);
+      return answer?.held === false && !signal.aborted ? "host-ready" : null;
+    },
+  });
+  return result.kind === "host-ready";
 }
 
 export function previousAccountDoctorMessage(
