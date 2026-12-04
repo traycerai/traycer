@@ -5,6 +5,7 @@ import {
   readLeaseBearer,
   type BearerLease,
 } from "@traycer-clients/shared/auth/bearer-source";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import {
   fetchEnvironmentTransport,
   type EnvironmentCloud,
@@ -60,6 +61,7 @@ export function createCliEnvironmentCloud(
   auth: HostAuth,
   followAccount: boolean,
 ): CliEnvironmentCloud {
+  const originalFamily = readAccessTokenFamilyId(auth.token);
   let lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
   let verifiedToken: string | null = followAccount ? null : auth.token;
   let refreshSpent = false;
@@ -84,7 +86,10 @@ export function createCliEnvironmentCloud(
         if (
           stored === null ||
           stored.user.id !== auth.userId ||
-          stored.token.length === 0
+          stored.token.length === 0 ||
+          (followAccount &&
+            originalFamily !== null &&
+            readAccessTokenFamilyId(stored.token) !== originalFamily)
         ) {
           verifiedToken = null;
           return "lost";
@@ -185,7 +190,8 @@ export function createCliEnvironmentCloud(
     if (refused === null) return answer;
     const outcome = await refreshSignIn(refused, request.signal);
     if (outcome === "rejected") rejected = true;
-    if (outcome !== "refreshed" || !onOriginSignIn()) return answer;
+    if ((outcome !== "refreshed" && outcome !== "adopted") || !onOriginSignIn())
+      return answer;
     const token = readLeaseBearer(lease);
     if (token === null) return answer;
     const again = await fetchEnvironmentTransport({

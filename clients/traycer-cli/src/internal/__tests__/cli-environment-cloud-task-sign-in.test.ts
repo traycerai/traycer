@@ -9,9 +9,10 @@ import {
 } from "@traycer/protocol/config/credentials";
 import { quarantinePath } from "@traycer/protocol/config/credentials-mutation";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
+import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import * as credentialsStore from "../../store/credentials-store";
 import { createCliEnvironmentCloud } from "../cli-environment-cloud";
-import { readTaskCloud } from "../task-placement";
+import { checkedTaskBearer, readTaskCloud } from "../task-placement";
 
 const originalCreateCliCredentialsStore =
   credentialsStore.createCliCredentialsStore;
@@ -50,6 +51,7 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
 const USER_ID = "synthetic-user-for-task-cloud";
 const ORIGINAL_TOKEN = "synthetic-original-sign-in";
 const ROTATED_TOKEN = "synthetic-rotated-sign-in";
+const FAMILY_A = "synthetic-family-a";
 let home = "";
 
 function credentials(userId: string, token: string): StoredCredentials {
@@ -74,6 +76,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await rm(home, { recursive: true, force: true });
 });
 
@@ -96,6 +99,43 @@ describe("task placement sign-in boundary", () => {
     await expect(service.synchronize()).resolves.toBe("valid");
     expect(service.cloud.bearer.getBearerToken()).toBe(ROTATED_TOKEN);
     expect(service.cloud.onOriginSignIn()).toBe(true);
+  });
+
+  it("retries one environment 401 with a committed same-family sign-in", async () => {
+    const original = unsignedJwt({ familyId: FAMILY_A });
+    const replacement = unsignedJwt({ familyId: FAMILY_A, generation: 2 });
+    await storeCredentials(USER_ID, original);
+    const service = createCliEnvironmentCloud(
+      { token: original, userId: USER_ID, authnBaseUrl: "https://authn.test" },
+      true,
+    );
+    await expect(service.synchronize()).resolves.toBe("valid");
+    const requests: Request[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        requests.push(new Request(input, init));
+        if (requests.length === 1) {
+          await storeCredentials(USER_ID, replacement);
+          return new Response("unauthorized", { status: 401 });
+        }
+        return new Response("ok", { status: 200 });
+      }),
+    );
+
+    const answer = await service.cloud.transport({
+      url: "https://authn.test/api/v3/computers",
+      method: "GET",
+      headers: { Authorization: `Bearer ${original}` },
+      body: null,
+      signal: new AbortController().signal,
+    });
+
+    expect(answer.status).toBe(200);
+    expect(requests).toHaveLength(2);
+    expect(
+      requests.map((request) => request.headers.get("authorization")),
+    ).toEqual([`Bearer ${original}`, `Bearer ${replacement}`]);
   });
 
   it("reports transient when the same-account snapshot cannot be read", async () => {
@@ -161,5 +201,31 @@ describe("task placement sign-in boundary", () => {
       }),
     ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
     expect(identityProbe.sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops a task before dispatch when the stored account changes family", async () => {
+    const original = unsignedJwt({ familyId: FAMILY_A });
+    const replacement = unsignedJwt({ familyId: "synthetic-family-b" });
+    await storeCredentials(USER_ID, original);
+    const taskCloud = await readTaskCloud({
+      token: original,
+      userId: USER_ID,
+      authnBaseUrl: "https://authn.test",
+    });
+    await storeCredentials(USER_ID, replacement);
+    const fetchMock = vi.fn(async () => new Response("ok", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const operation = checkedTaskBearer(taskCloud).then((token) =>
+      taskCloud.environment.transport({
+        url: "https://authn.test/api/v3/computers",
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+        body: null,
+        signal: new AbortController().signal,
+      }),
+    );
+    await expect(operation).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
