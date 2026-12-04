@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
+import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { withCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
   createHostTokenSource,
@@ -11,16 +12,20 @@ import {
   type HostTokenMintOutcome,
 } from "../host-token-source";
 import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
-import type { HostTokenChange, HostTokenTable } from "../host-token-store";
+import {
+  hostTokenSessionKey,
+  type HostTokenChange,
+  type HostTokenTable,
+} from "../host-token-store";
 import {
   createHostTokenFilePersistence,
   hostTokensPath,
 } from "../host-token-file";
+import { hostTokenBearer, trackHostTokenMints } from "../host-token-lease";
 import {
   forgetHostTokensOnSignOut,
   type SignedInWatch,
 } from "../host-token-sign-out";
-import { hostTokenBearer, trackHostTokenMints } from "../host-token-lease";
 import { createReleasedHostMemory } from "../../host-transport/released-sign-on";
 
 const USER_A = "user-a";
@@ -95,6 +100,31 @@ function filePersistence(environment: string) {
   });
 }
 
+function familyBearer(familyId: string | null): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none" })).toString(
+    "base64url",
+  );
+  const claims = familyId === null ? {} : { familyId };
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  return `${header}.${payload}.`;
+}
+
+async function writeSessionCredentials(
+  environment: string,
+  token: string,
+): Promise<void> {
+  await writeCredentialsFile(
+    cliCredentialsPath(environment),
+    {
+      token,
+      refreshToken: "rt",
+      savedAt: new Date().toISOString(),
+      user: { id: USER_A, email: "a@example.test", name: "A" },
+    },
+    0,
+  );
+}
+
 describe("host-token file persistence", () => {
   it("stores only per-user, per-host tokens and ends with private atomic replacement", async () => {
     const environment = "host-token-file-records";
@@ -105,13 +135,13 @@ describe("host-token file persistence", () => {
     const first = await persistence.update((table) => {
       const users = new Map(table);
       users.set(
-        USER_A,
+        hostTokenSessionKey(USER_A, "family-a"),
         new Map([
           ["computer-a", { token: "host-token-a1", expiresAtMs: 10_000 }],
         ]),
       );
       users.set(
-        "user-b",
+        hostTokenSessionKey("user-b", "family-b"),
         new Map([
           ["computer-a", { token: "host-token-b", expiresAtMs: 20_000 }],
         ]),
@@ -121,7 +151,7 @@ describe("host-token file persistence", () => {
     const firstStat = await stat(path);
     const second = new Map(first);
     second.set(
-      USER_A,
+      hostTokenSessionKey(USER_A, "family-a"),
       new Map([
         ["computer-a", { token: "host-token-a2", expiresAtMs: 30_000 }],
       ]),
@@ -134,12 +164,12 @@ describe("host-token file persistence", () => {
     if (process.platform !== "win32")
       expect((await stat(path)).ino).not.toBe(firstStat.ino);
     expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
-      version: 1,
-      users: {
-        [USER_A]: {
+      version: 2,
+      sessions: {
+        [hostTokenSessionKey(USER_A, "family-a")]: {
           "computer-a": { token: "host-token-a2", expiresAt: 30_000 },
         },
-        "user-b": {
+        [hostTokenSessionKey("user-b", "family-b")]: {
           "computer-a": { token: "host-token-b", expiresAt: 20_000 },
         },
       },
@@ -149,25 +179,21 @@ describe("host-token file persistence", () => {
     ).toEqual([]);
   });
 
-  it("announces only the signed-in person's token read during the sweep", async () => {
-    const environment = "host-token-file-forget-other-users-announces-held";
-    const persistence = createHostTokenFilePersistence({
-      environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      readCurrentUserId: async () => USER_A,
-    });
-    const otherProcess = filePersistence(environment);
-    await persistence.update(() => new Map());
+  it("announces sibling writes only from the current sign-in's partition", async () => {
+    const environment = "host-token-file-family-announces-held";
+    const persistence = filePersistence(environment);
+    const family = "family-a";
+    const signIn = familyBearer(family);
+    await writeSessionCredentials(environment, signIn);
     const tokens = createHostTokenSource({
       persistence,
       mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
+      signIn: () => signIn,
       now: () => 0,
     });
     const heldToken = { token: "held-a", expiresAtMs: 10_000 };
     const laterToken = { token: "external-a", expiresAtMs: 20_000 };
-    const otherPersonToken = { token: "external-b", expiresAtMs: 30_000 };
+    const departedToken = { token: "external-b", expiresAtMs: 30_000 };
     await tokens.adopt(
       USER_A,
       "computer-a",
@@ -178,26 +204,41 @@ describe("host-token file persistence", () => {
     const changes: HostTokenChange[] = [];
     tokens.subscribe((change) => changes.push(change));
 
-    await otherProcess.update((table) => {
+    await filePersistence(environment).update((table) => {
       const next = new Map(table);
-      next.set(USER_A, new Map([["computer-a", laterToken]]));
-      next.set("user-b", new Map([["computer-b", otherPersonToken]]));
+      next.set(
+        hostTokenSessionKey(USER_A, family),
+        new Map([["computer-a", laterToken]]),
+      );
+      next.set(
+        hostTokenSessionKey(USER_A, "departed"),
+        new Map([["computer-b", departedToken]]),
+      );
       return next;
     });
-    const forgetOtherUsers = tokens.forgetOtherUsers;
-    if (forgetOtherUsers === undefined)
-      throw new Error("the host-token source supports user sweeps");
-    await forgetOtherUsers(() => USER_A);
+    await tokens.adopt(
+      USER_A,
+      "computer-c",
+      { token: "adopted-c", expiresAtMs: 40_000 },
+      tokens.era(USER_A),
+      () => true,
+    );
 
     expect(changes).toEqual([
       { userId: USER_A, hostId: "computer-a", replaced: heldToken.token },
+      { userId: USER_A, hostId: "computer-c", replaced: null },
     ]);
     expect(tokens.current(USER_A, "computer-a")).toEqual(laterToken);
   });
 
   it("persists a later-issued recovery token with a higher access revision and a shorter lifetime", async () => {
     const hostId = "computer-a";
-    const persistence = filePersistence("host-token-file-access-recovery");
+    const environment = "host-token-file-access-recovery";
+    const persistence = filePersistence(environment);
+    const family = "family-a";
+    const signIn = familyBearer(family);
+    const session = hostTokenSessionKey(USER_A, family);
+    await writeSessionCredentials(environment, signIn);
     const claims = { tokenVersion: 1, sharingGeneration: 2 };
     const held = {
       token: unsignedJwt({
@@ -218,12 +259,12 @@ describe("host-token file persistence", () => {
       expiresAtMs: 1_600_000,
     };
     await persistence.update(
-      () => new Map([[USER_A, new Map([[hostId, held]])]]),
+      () => new Map([[session, new Map([[hostId, held]])]]),
     );
     const source = createHostTokenSource({
       persistence,
       mint: () => Promise.resolve({ kind: "ok", token: revised }),
-      signIn: () => "sign-in",
+      signIn: () => signIn,
       now: () => 1_001_000,
     });
 
@@ -234,7 +275,7 @@ describe("host-token file persistence", () => {
 
     expect(recovered).toEqual({ kind: "ok", token: revised });
     expect(source.current(USER_A, hostId)).toEqual(revised);
-    expect((await persistence.load()).get(USER_A)?.get(hostId)).toEqual(
+    expect((await persistence.load()).get(session)?.get(hostId)).toEqual(
       revised,
     );
   });
@@ -248,7 +289,7 @@ describe("host-token file persistence", () => {
       expect(existsSync(lockPath)).toBe(true);
       const users = new Map(table);
       users.set(
-        USER_A,
+        hostTokenSessionKey(USER_A, "family-a"),
         new Map([
           ["computer-a", { token: "locked-token", expiresAtMs: 50_000 }],
         ]),
@@ -256,76 +297,6 @@ describe("host-token file persistence", () => {
       return users;
     });
     expect(observedLock).toBe(true);
-  });
-
-  it("removes the signed-out user's entries through the sign-in change listener", async () => {
-    const persistence = filePersistence("host-token-file-signout");
-    const tokens = createHostTokenSource({
-      persistence,
-      mint: (): Promise<HostTokenMintOutcome> =>
-        Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => 1,
-    });
-    await tokens.adopt(
-      USER_A,
-      "computer-a",
-      {
-        token: "host-token-a",
-        expiresAtMs: 10_000,
-      },
-      tokens.era(USER_A),
-      () => true,
-    );
-    await tokens.adopt(
-      USER_A,
-      "computer-b",
-      {
-        token: "host-token-b",
-        expiresAtMs: 20_000,
-      },
-      tokens.era(USER_A),
-      () => true,
-    );
-
-    const watch: {
-      onChange: ((userId: string | null) => void) | null;
-      resolveCurrent: ((userId: string | null) => void) | null;
-    } = { onChange: null, resolveCurrent: null };
-    const currentRead = new Promise<string | null>((resolve) => {
-      watch.resolveCurrent = resolve;
-    });
-    const signedIn: SignedInWatch = {
-      current: () => currentRead,
-      onChange: (listener) => {
-        watch.onChange = listener;
-        return () => {
-          watch.onChange = null;
-        };
-      },
-    };
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn, tokens);
-    const finishRead = watch.resolveCurrent;
-    if (finishRead === null) throw new Error("sign-in read was not started");
-    finishRead(USER_A);
-    await currentRead;
-    const forgotten = new Promise<void>((resolve) => {
-      const stop = tokens.subscribe((change) => {
-        if (change.userId === USER_A) {
-          stop();
-          resolve();
-        }
-      });
-    });
-    const notify = watch.onChange;
-    if (notify === null) throw new Error("sign-in listener was not registered");
-    notify(null);
-    await forgotten;
-
-    expect(tokens.current(USER_A, "computer-a")).toBeNull();
-    expect(tokens.current(USER_A, "computer-b")).toBeNull();
-    expect(tokens.current("user-b", "computer-a")).toBeNull();
-    unsubscribe();
   });
 });
 
@@ -730,590 +701,251 @@ describe("forgetHostTokensOnSignOut with a late initial read", () => {
     expect(forget).not.toHaveBeenCalled();
     unsubscribe();
   });
+});
 
-  it("removes persisted token partitions on sign-out when the first identity read rejects", async () => {
-    const environment = "host-token-file-rejected-signin-read";
+describe("saved host passes belong to a server session", () => {
+  it("keeps a returned family after late cleanup of the departing family and misses the old family", async () => {
+    const environment = "host-token-file-session-return";
     const persistence = filePersistence(environment);
-    const tokens = createHostTokenSource({
+    const oldFamily = "family-old";
+    const freshFamily = "family-returned";
+    const oldBearer = familyBearer(oldFamily);
+    const freshBearer = familyBearer(freshFamily);
+    const oldPass = { token: "old-pass", expiresAtMs: 10_000 };
+    const freshPass = { token: "fresh-pass", expiresAtMs: 20_000 };
+
+    await writeSessionCredentials(environment, oldBearer);
+    const departing = createHostTokenSource({
       persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
+      mint: () => Promise.resolve({ kind: "ok", token: oldPass }),
+      signIn: () => oldBearer,
       now: () => 0,
     });
-    await tokens.adopt(
-      USER_A,
-      "computer-a",
-      { token: "user-a-token", expiresAtMs: 10_000 },
-      tokens.era(USER_A),
-      () => true,
-    );
-    await tokens.adopt(
-      "user-b",
-      "computer-b",
-      { token: "user-b-token", expiresAtMs: 20_000 },
-      tokens.era("user-b"),
-      () => true,
-    );
+    await expect(
+      departing.obtain(USER_A, "computer-a", false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "ok", token: oldPass });
 
-    const signedIn = deferredSignedInWatch();
-    const forgotten = new Promise<void>((resolve) => {
-      const unsubscribe = tokens.subscribe((change) => {
-        if (change.replaced === null) {
-          unsubscribe();
-          resolve();
-        }
-      });
-    });
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    signedIn.emit(null);
-    signedIn.rejectCurrent(new Error("identity read failed"));
-    await signedIn.settled.catch(() => undefined);
-    expect(tokens.heldFor(USER_A)).toEqual(new Map());
-    expect(tokens.heldFor("user-b")).toEqual(new Map());
-    await forgotten;
-
-    expect(await persistence.load()).toEqual(new Map());
-    unsubscribe();
-  });
-
-  it("keeps B's persisted token when null then B arrive before the first identity read rejects", async () => {
-    const environment = "host-token-file-rejected-read-switch";
-    const persistence = filePersistence(environment);
-    const tokens = createHostTokenSource({
+    await writeSessionCredentials(environment, freshBearer);
+    const returning = createHostTokenSource({
       persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
+      mint: () => Promise.resolve({ kind: "ok", token: freshPass }),
+      signIn: () => freshBearer,
       now: () => 0,
     });
-    await tokens.adopt(
-      USER_A,
-      "computer-a",
-      { token: "user-a-token", expiresAtMs: 10_000 },
-      tokens.era(USER_A),
-      () => true,
-    );
+    await expect(
+      returning.obtain(USER_A, "computer-a", false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "ok", token: freshPass });
 
-    const signedIn = deferredSignedInWatch();
-    const retiredA = new Promise<void>((resolve) => {
-      const stop = tokens.subscribe((change) => {
-        if (change.userId === USER_A && change.replaced === null) {
-          stop();
-          resolve();
-        }
-      });
-    });
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    signedIn.emit(null);
-    signedIn.emit("user-b");
+    await departing.forgetSession(USER_A, oldFamily);
 
-    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
-    expect(
-      await tokens.adopt(
-        "user-b",
-        "computer-b",
-        userBToken,
-        tokens.era("user-b"),
-        () => true,
-      ),
-    ).toBe(true);
-    signedIn.rejectCurrent(new Error("identity read failed"));
-    await signedIn.settled.catch(() => undefined);
-    await retiredA;
-
-    expect(await persistence.load()).toEqual(
-      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
-    );
-    unsubscribe();
-  });
-
-  it("uses the committed file identity when the sign-out watcher has not observed B", async () => {
-    const environment = "host-token-file-authoritative-identity-lag";
-    const updateWaiting = deferred<void>();
-    const releaseUpdate = deferred<void>();
-    let holdNextUpdate = false;
-    let currentUserId: string | null = null;
-    const persistence = createHostTokenFilePersistence({
-      environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      beforeChange: async () => {
-        if (!holdNextUpdate) return;
-        holdNextUpdate = false;
-        updateWaiting.resolve(undefined);
-        await releaseUpdate.promise;
-      },
-      readCurrentUserId: async () => currentUserId,
-    });
-    const tokens = createHostTokenSource({
-      persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => 0,
-    });
-    await tokens.adopt(
-      USER_A,
-      "computer-a",
-      { token: "user-a-token", expiresAtMs: 10_000 },
-      tokens.era(USER_A),
-      () => true,
-    );
-
-    const signedIn = deferredSignedInWatch();
-    const retiredA = new Promise<void>((resolve) => {
-      const stop = tokens.subscribe((change) => {
-        if (change.userId === USER_A && change.replaced === null) {
-          stop();
-          resolve();
-        }
-      });
-    });
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    onTestFinished(() => {
-      releaseUpdate.resolve(undefined);
-      unsubscribe();
-    });
-
-    currentUserId = "user-b";
-    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
-    expect(
-      await tokens.adopt(
-        "user-b",
-        "computer-b",
-        userBToken,
-        tokens.era("user-b"),
-        () => true,
-      ),
-    ).toBe(true);
-    holdNextUpdate = true;
-    signedIn.emit(null);
-    signedIn.rejectCurrent(new Error("identity read failed"));
-    await signedIn.settled.catch(() => undefined);
-    await updateWaiting.promise;
-
+    expect(returning.current(USER_A, "computer-a")).toEqual(freshPass);
     expect(await persistence.load()).toEqual(
       new Map([
         [
-          USER_A,
-          new Map([
-            ["computer-a", { token: "user-a-token", expiresAtMs: 10_000 }],
-          ]),
+          hostTokenSessionKey(USER_A, freshFamily),
+          new Map([["computer-a", freshPass]]),
         ],
-        ["user-b", new Map([["computer-b", userBToken]])],
       ]),
     );
-    expect(currentUserId).toBe("user-b");
 
-    releaseUpdate.resolve(undefined);
-    await retiredA;
-
-    expect(await persistence.load()).toEqual(
-      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
-    );
-  });
-
-  it("leaves the file untouched when the authoritative identity read rejects", async () => {
-    const environment = "host-token-file-authoritative-read-rejected";
-    const authoritativeReadStarted = deferred<void>();
-    let authoritativeReads = 0;
-    let rejectAuthoritativeRead = false;
-    const persistence = createHostTokenFilePersistence({
-      environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      readCurrentUserId: async () => {
-        authoritativeReads += 1;
-        if (!rejectAuthoritativeRead) return "user-b";
-        authoritativeReadStarted.resolve(undefined);
-        throw new Error("credentials read failed");
+    let oldFamilyMintCalls = 0;
+    const oldReimport = createHostTokenSource({
+      persistence,
+      mint: () => {
+        oldFamilyMintCalls += 1;
+        return Promise.resolve({
+          kind: "unavailable",
+          detail: "authn offline",
+        });
       },
-    });
-    const tokens = createHostTokenSource({
-      persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
+      signIn: () => oldBearer,
       now: () => 0,
     });
-    const userAToken = { token: "user-a-token", expiresAtMs: 10_000 };
-    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
-    await tokens.adopt(
-      USER_A,
-      "computer-a",
-      userAToken,
-      tokens.era(USER_A),
-      () => true,
-    );
-    await tokens.adopt(
-      "user-b",
-      "computer-b",
-      userBToken,
-      tokens.era("user-b"),
-      () => true,
-    );
-
-    let stopRetirement = (): void => undefined;
-    const retiredA = new Promise<void>((resolve) => {
-      stopRetirement = tokens.subscribe((change) => {
-        if (change.userId === USER_A && change.replaced === null) {
-          stopRetirement();
-          resolve();
-        }
-      });
-    });
-    const signedIn = deferredSignedInWatch();
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    onTestFinished(() => {
-      unsubscribe();
-      stopRetirement();
-    });
-    signedIn.emit(null);
-    rejectAuthoritativeRead = true;
-    signedIn.rejectCurrent(new Error("identity read failed"));
-    await signedIn.settled.catch(() => undefined);
-    await authoritativeReadStarted.promise;
-    await persistence.update((table) => table);
-
-    expect(await persistence.load()).toEqual(
-      new Map([
-        [USER_A, new Map([["computer-a", userAToken]])],
-        ["user-b", new Map([["computer-b", userBToken]])],
-      ]),
-    );
-
-    rejectAuthoritativeRead = false;
-    signedIn.emit("user-b");
-    let timeout: NodeJS.Timeout | undefined;
-    const retirementTimeout = new Promise<boolean>((resolve) => {
-      timeout = setTimeout(() => resolve(false), 1_000);
-    });
-    const retiredBeforeTimeout = await Promise.race([
-      retiredA.then(() => true),
-      retirementTimeout,
-    ]);
-    if (timeout !== undefined) clearTimeout(timeout);
-    expect(retiredBeforeTimeout).toBe(true);
-    expect(authoritativeReads).toBeGreaterThan(1);
-    expect(await persistence.load()).toEqual(
-      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
-    );
+    await oldReimport.whenLoaded();
+    expect(oldReimport.current(USER_A, "computer-a")).toBeNull();
+    await expect(
+      oldReimport.obtain(USER_A, "computer-a", false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "unavailable", detail: "authn offline" });
+    expect(oldFamilyMintCalls).toBe(1);
   });
 
-  it("keeps a returning account's tokens when its sign-out notification arrives late", async () => {
-    const persistence = createHostTokenFilePersistence({
-      environment: "host-token-file-returning-owner",
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      readCurrentUserId: async () => USER_A,
-    });
-    const tokens = createHostTokenSource({
-      persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
+  it("treats old rows as misses and keeps a family-less pass live without saving it", async () => {
+    const oldEnvironment = "host-token-file-v1-miss";
+    const familyBearerWithOldRows = familyBearer("family-current");
+    await writeSessionCredentials(oldEnvironment, familyBearerWithOldRows);
+    await writeFile(
+      hostTokensPath(oldEnvironment),
+      JSON.stringify({
+        version: 1,
+        users: {
+          [USER_A]: {
+            "computer-a": { token: "legacy-pass", expiresAt: 10_000 },
+          },
+        },
+      }),
+    );
+    const oldPersistence = filePersistence(oldEnvironment);
+    const oldRows = createHostTokenSource({
+      persistence: oldPersistence,
+      mint: () =>
+        Promise.resolve({ kind: "unavailable", detail: "authn offline" }),
+      signIn: () => familyBearerWithOldRows,
       now: () => 0,
     });
-    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
-    const initialEra = tokens.era(USER_A);
-    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
-    await tokens.adopt(
-      USER_A,
-      "computer-old",
-      oldToken,
-      initialEra,
-      () => true,
-    );
-    const signedIn = deferredSignedInWatch();
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    onTestFinished(unsubscribe);
-    signedIn.settleCurrent(USER_A);
-    await signedIn.settled;
-    await persistence.update((table) => table);
+    await oldRows.whenLoaded();
+    expect(oldRows.current(USER_A, "computer-a")).toBeNull();
 
-    // Another process has already signed A back in and saved a fresh token.
-    const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
-    const newTable = new Map([
-      [
-        USER_A,
-        new Map([
-          ["computer-a", freshToken],
-          ["computer-old", oldToken],
-        ]),
-      ],
-    ]);
-    await persistence.update(() => newTable);
-    const priorEra = tokens.era(USER_A);
-    let stopRetirement = (): void => undefined;
-    const retiredA = new Promise<void>((resolve) => {
-      stopRetirement = tokens.subscribe((change) => {
-        if (change.userId === USER_A && change.replaced === null) {
-          stopRetirement();
-          resolve();
-        }
-      });
+    const environment = "host-token-file-familyless";
+    const persistence = filePersistence(environment);
+    const bearerWithoutFamily = familyBearer(null);
+    await writeSessionCredentials(environment, bearerWithoutFamily);
+    const livePass = { token: "live-only-pass", expiresAtMs: 10_000 };
+    const familyless = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "ok", token: livePass }),
+      signIn: () => bearerWithoutFamily,
+      now: () => 0,
     });
-    onTestFinished(() => stopRetirement());
-    signedIn.emit(null);
-    expect(tokens.era(USER_A)).toBe(priorEra + 1);
-    await retiredA;
-    expect(await persistence.update((table) => table)).toEqual(newTable);
-    expect(tokens.heldFor(USER_A)).toEqual(
-      new Map([["computer-a", freshToken]]),
-    );
-  }, 2_000);
+    await expect(
+      familyless.obtain(USER_A, "computer-a", false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "ok", token: livePass });
+    expect(familyless.current(USER_A, "computer-a")).toEqual(livePass);
+    expect(await persistence.load()).toEqual(new Map());
+  });
 
-  it("keeps a returning account's tokens when the sweep takes the lock before the late sign-out's retirement", async () => {
-    const file = createHostTokenFilePersistence({
-      environment: "host-token-file-returning-owner-sweep-first",
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      readCurrentUserId: async () => USER_A,
+  it("keeps a newer live pass when a delayed older mint saves after a failed write", async () => {
+    const environment = "host-token-file-newer-live-pass";
+    const credentialsPath = cliCredentialsPath(environment);
+    onTestFinished(async () => {
+      await rm(hostTokensPath(environment), { force: true });
+      await rm(credentialsPath, { force: true });
+      await rm(`${credentialsPath}.meta.json`, { force: true });
     });
-    const fileUpdateForCurrentUser = file.updateForCurrentUser;
-    if (fileUpdateForCurrentUser === undefined) {
-      throw new Error("the file persistence reads the current user");
-    }
-    let gating = false;
-    let gatedCalls = 0;
-    const sweepFinished = deferred<void>();
-    const finishedUpdates: string[] = [];
-    // The first update after the emit is the late sign-out's retirement; it is
-    // held until the sweep's own update has finished.
+    const disk = filePersistence(environment);
+    const writeSession = disk.writeSession;
+    if (writeSession === undefined)
+      throw new Error("file persistence has no session writer");
+    let sessionWrites = 0;
     const persistence: HostTokenPersistence = {
-      load: () => file.load(),
-      update: (change) => file.update(change),
-      updateForCurrentUser: async (change) => {
-        if (!gating) return fileUpdateForCurrentUser(change);
-        gatedCalls += 1;
-        if (gatedCalls === 1) {
-          await sweepFinished.promise;
-          const table = await fileUpdateForCurrentUser(change);
-          finishedUpdates.push("retirement");
-          return table;
-        }
-        const table = await fileUpdateForCurrentUser(change);
-        finishedUpdates.push("sweep");
-        sweepFinished.resolve(undefined);
-        return table;
+      load: () => disk.load(),
+      update: (change) => disk.update(change),
+      writeSession: async (userId, familyId, change) => {
+        sessionWrites += 1;
+        if (sessionWrites === 1)
+          throw new Error("simulated cache write failure");
+        return writeSession(userId, familyId, change);
       },
     };
-    const tokens = createHostTokenSource({
+    const hostId = "computer-a";
+    const family = "family-current";
+    const partition = hostTokenSessionKey(USER_A, family);
+    const firstBearer = unsignedJwt({
+      exp: 10_000,
+      familyId: family,
+      jti: "sign-in-a",
+    });
+    const nextBearer = unsignedJwt({
+      exp: 10_001,
+      familyId: family,
+      jti: "sign-in-b",
+    });
+    await writeSessionCredentials(environment, firstBearer);
+    const saved = {
+      token: unsignedJwt({ exp: 6_000, iat: 1_000, jti: "pass-1" }),
+      expiresAtMs: 6_000_000,
+    };
+    const newer = {
+      token: unsignedJwt({ exp: 6_003, iat: 1_003, jti: "pass-3" }),
+      expiresAtMs: 6_003_000,
+    };
+    const delayedOlder = {
+      token: unsignedJwt({ exp: 6_002, iat: 1_002, jti: "pass-2" }),
+      expiresAtMs: 6_002_000,
+    };
+    await disk.update(() => new Map([[partition, new Map([[hostId, saved]])]]));
+
+    const olderAnswer = deferred<HostTokenMintOutcome>();
+    const newerAnswer = deferred<HostTokenMintOutcome>();
+    const olderStarted = deferred<void>();
+    const newerStarted = deferred<void>();
+    let mintCount = 0;
+    let signIn = firstBearer;
+    const source = createHostTokenSource({
       persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => 0,
-    });
-    const oldToken = { token: "old-a", expiresAtMs: 9_000 };
-    const initialEra = tokens.era(USER_A);
-    await tokens.adopt(USER_A, "computer-a", oldToken, initialEra, () => true);
-    await tokens.adopt(
-      USER_A,
-      "computer-old",
-      oldToken,
-      initialEra,
-      () => true,
-    );
-    const signedIn = deferredSignedInWatch();
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    onTestFinished(unsubscribe);
-    signedIn.settleCurrent(USER_A);
-    await signedIn.settled;
-    await persistence.update((table) => table);
-
-    const freshToken = { token: "fresh-a", expiresAtMs: 10_000 };
-    const newTable = new Map([
-      [
-        USER_A,
-        new Map([
-          ["computer-a", freshToken],
-          ["computer-old", oldToken],
-        ]),
-      ],
-    ]);
-    await persistence.update(() => newTable);
-    let stopRetirement = (): void => undefined;
-    const retiredA = new Promise<void>((resolve) => {
-      stopRetirement = tokens.subscribe((change) => {
-        if (change.userId === USER_A && change.replaced === null) {
-          stopRetirement();
-          resolve();
+      mint: () => {
+        mintCount += 1;
+        if (mintCount === 1) {
+          olderStarted.resolve();
+          return olderAnswer.promise;
         }
-      });
-    });
-    onTestFinished(() => stopRetirement());
-    gating = true;
-    signedIn.emit(null);
-    await retiredA;
-
-    expect(finishedUpdates).toEqual(["sweep", "retirement"]);
-    expect(await persistence.update((table) => table)).toEqual(newTable);
-    expect(tokens.heldFor(USER_A)).toEqual(
-      new Map([["computer-a", freshToken]]),
-    );
-  }, 2_000);
-
-  it("retries a failed known-owner retirement on the next desktop identity event", async () => {
-    const environment = "host-token-file-known-retirement-retry";
-    const failedRetirement = deferred<void>();
-    let currentUserId: string | null = USER_A;
-    let failNextUpdate = false;
-    const persistence = createHostTokenFilePersistence({
-      environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      beforeChange: async () => {
-        if (!failNextUpdate) return;
-        failNextUpdate = false;
-        failedRetirement.resolve(undefined);
-        throw new Error("known-owner retirement failed");
+        if (mintCount === 2) {
+          newerStarted.resolve();
+          return newerAnswer.promise;
+        }
+        throw new Error("unexpected extra host-token mint");
       },
-      readCurrentUserId: async () => currentUserId,
+      signIn: () => signIn,
+      now: () => 1_000_000,
     });
-    const tokens = createHostTokenSource({
-      persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => 0,
-    });
-    const userAToken = { token: "user-a-token", expiresAtMs: 10_000 };
-    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
-    await tokens.adopt(
-      USER_A,
-      "computer-a",
-      userAToken,
-      tokens.era(USER_A),
-      () => true,
+    await source.whenLoaded();
+
+    const ask = {
+      signal: null,
+      owner: { hostId, observed: null },
+      observedNow: () => null,
+    } as const;
+    const older = source.obtainIdentified(USER_A, hostId, true, ask).then(
+      (result) => ({ kind: "completed" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
     );
-
-    let stopRetirement = (): void => undefined;
-    const retiredA = new Promise<void>((resolve) => {
-      stopRetirement = tokens.subscribe((change) => {
-        if (change.userId === USER_A && change.replaced === null) {
-          stopRetirement();
-          resolve();
-        }
-      });
-    });
-    const signedIn = deferredSignedInWatch();
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    onTestFinished(() => {
-      unsubscribe();
-      stopRetirement();
-    });
-
-    signedIn.settleCurrent(USER_A);
-    await signedIn.settled;
-    await persistence.update((table) => table);
-
-    currentUserId = "user-b";
     expect(
-      await tokens.adopt(
-        "user-b",
-        "computer-b",
-        userBToken,
-        tokens.era("user-b"),
-        () => true,
-      ),
-    ).toBe(true);
-    failNextUpdate = true;
-    signedIn.emit("user-b");
-    await failedRetirement.promise;
-    await persistence.update((table) => table);
-
-    expect(await persistence.load()).toEqual(
-      new Map([
-        [USER_A, new Map([["computer-a", userAToken]])],
-        ["user-b", new Map([["computer-b", userBToken]])],
+      await Promise.race([
+        olderStarted.promise.then(() => "started" as const),
+        older.then(() => "completed" as const),
       ]),
+    ).toBe("started");
+    signIn = nextBearer;
+    const later = source.obtainIdentified(USER_A, hostId, true, ask).then(
+      (result) => ({ kind: "completed" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
     );
+    expect(
+      await Promise.race([
+        newerStarted.promise.then(() => "started" as const),
+        later.then(() => "completed" as const),
+      ]),
+    ).toBe("started");
+    newerAnswer.resolve({ kind: "ok", token: newer });
 
-    signedIn.emit("user-b");
-    await retiredA;
-    expect(await persistence.load()).toEqual(
-      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
-    );
-  }, 2_000);
-
-  it("retires tokens from a sign-in that the watcher coalesced into a signed-out notification", async () => {
-    const environment = "host-token-file-coalesced-sign-in";
-    const startupRead = deferred<void>();
-    const persistence = createHostTokenFilePersistence({
-      environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      readCurrentUserId: async () => {
-        startupRead.resolve(undefined);
-        return null;
+    await expect(later).resolves.toMatchObject({
+      kind: "completed",
+      result: {
+        outcome: { kind: "ok", token: newer },
+        purchase: expect.any(Object),
       },
     });
-    const tokens = createHostTokenSource({
-      persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => 0,
-    });
-    const signedIn = deferredSignedInWatch();
-    onTestFinished(forgetHostTokensOnSignOut(signedIn.watch, tokens));
-    signedIn.settleCurrent(null);
-    await startupRead.promise;
-    await persistence.update((table) => table);
+    expect(source.current(USER_A, hostId)).toEqual(newer);
+    expect((await disk.load()).get(partition)?.get(hostId)).toEqual(saved);
 
-    const token = {
-      token: "user-a-token",
-      expiresAtMs: 10_000,
-    };
-    await persistence.update(
-      () => new Map([[USER_A, new Map([["computer-a", token]])]]),
-    );
-    signedIn.emit(null);
-    await vi.waitFor(
-      async () => expect(await persistence.load()).toEqual(new Map()),
-      { timeout: 800 },
-    );
-  }, 2_000);
+    olderAnswer.resolve({ kind: "ok", token: delayedOlder });
 
-  it("reconciles persisted token partitions from the authoritative startup identity without a watcher event", async () => {
-    const environment = "host-token-file-startup-identity-reconciliation";
-    const persistence = createHostTokenFilePersistence({
-      environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-      readCurrentUserId: async () => "user-b",
+    await expect(older).resolves.toMatchObject({
+      kind: "completed",
+      result: { outcome: { kind: "ok", token: newer }, purchase: null },
     });
-    const userAToken = { token: "user-a-token", expiresAtMs: 10_000 };
-    const userBToken = { token: "user-b-token", expiresAtMs: 20_000 };
-    await persistence.update(
-      () =>
-        new Map([
-          [USER_A, new Map([["computer-a", userAToken]])],
-          ["user-b", new Map([["computer-b", userBToken]])],
-        ]),
-    );
-    const tokens = createHostTokenSource({
-      persistence,
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => 0,
-    });
-
-    let stopRetirement = (): void => undefined;
-    const retiredA = new Promise<void>((resolve) => {
-      stopRetirement = tokens.subscribe((change) => {
-        if (change.userId === USER_A && change.replaced === null) {
-          stopRetirement();
-          resolve();
-        }
-      });
-    });
-    const signedIn = deferredSignedInWatch();
-    const unsubscribe = forgetHostTokensOnSignOut(signedIn.watch, tokens);
-    onTestFinished(() => {
-      unsubscribe();
-      stopRetirement();
-    });
-
-    signedIn.settleCurrent("user-b");
-    await retiredA;
-
-    expect(await persistence.load()).toEqual(
-      new Map([["user-b", new Map([["computer-b", userBToken]])]]),
-    );
-  }, 2_000);
+    expect(source.current(USER_A, hostId)).toEqual(newer);
+    expect((await disk.load()).get(partition)?.get(hostId)).toEqual(saved);
+  });
 });

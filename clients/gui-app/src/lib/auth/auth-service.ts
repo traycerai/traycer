@@ -188,7 +188,10 @@ import {
   DEFAULT_REFRESH_MIN_DELAY_MS,
   type ProactiveRefreshScheduler,
 } from "@traycer-clients/shared/auth/token-refresh-scheduler";
-import { readAccessTokenExpiryMs } from "@traycer-clients/shared/auth/jwt-exp";
+import {
+  readAccessTokenExpiryMs,
+  readAccessTokenFamilyId,
+} from "@traycer-clients/shared/auth/jwt-exp";
 import { usernameFromAuthenticatedUser } from "@traycer/protocol/auth/request-context";
 import type { SubscriptionStatus } from "@traycer/protocol/auth/user";
 import {
@@ -221,7 +224,7 @@ import {
   recordAuthServerTime,
   recordRotatedBearer,
 } from "@/lib/clock/app-server-clock";
-import { AuthTokenStore } from "./auth-token-store";
+import { AuthTokenStore, sameSignInSession } from "./auth-token-store";
 import {
   clearProvisionalSessionSnapshot,
   readProvisionalSessionSnapshot,
@@ -2464,22 +2467,55 @@ export class AuthService
   }
 
   signOut(): Promise<boolean> {
-    return this.finishSignOut(true);
+    return this.finishSignOut(true, this.currentBearer ?? undefined);
   }
 
-  /** Session management already revoked this family (and its dependants). */
-  signOutAfterRevocation(): Promise<boolean> {
-    return this.finishSignOut(false);
+  /** Keep this confirmation and its retries on the same sign-in. */
+  prepareSignOut(): () => Promise<boolean> {
+    const bearer = this.currentBearer;
+    return () => {
+      if (!sameSignInSession(bearer, this.currentBearer))
+        return Promise.resolve(true);
+      return bearer === null ? this.finishSignOut(true, null) : this.signOut();
+    };
   }
 
-  private async finishSignOut(endServerSession: boolean): Promise<boolean> {
-    if (this.isDisposed()) {
-      return false;
-    }
+  prepareSessionRevocation(familyId: string | null): {
+    readonly isCurrent: () => boolean;
+    readonly finishSignOut: () => Promise<boolean>;
+  } {
+    const bearer = this.currentBearer;
+    const generation = this.identityGeneration;
+    const matched =
+      familyId === null ||
+      (bearer !== null && readAccessTokenFamilyId(bearer) === familyId);
+    return {
+      isCurrent: () =>
+        bearer !== null &&
+        !this.isDisposed() &&
+        this.identityGeneration === generation &&
+        this.currentBearer === bearer,
+      finishSignOut: () =>
+        matched ? this.finishSignOut(false, bearer) : Promise.resolve(true),
+    };
+  }
+
+  private async finishSignOut(
+    endServerSession: boolean,
+    expectedToken: string | null | undefined,
+  ): Promise<boolean> {
+    if (this.isDisposed()) return false;
+    if (
+      expectedToken !== undefined &&
+      !sameSignInSession(expectedToken, this.currentBearer)
+    )
+      return true;
     // Invalidate any sign-in finalization that already passed its epoch fence
     // and is now awaiting its token save - the sign-out wins.
     const priorStatus = useAuthStore.getState().status;
+    const priorBearer = this.currentBearer;
     this.advanceIdentityGeneration();
+    const generation = this.identityGeneration;
     // Stop the proactive refresh timer up front so a timer firing during the
     // delete can't race a `rotate` against the credential removal; the
     // recovery loop stands down for the same reason (explicit intent settles
@@ -2493,20 +2529,29 @@ export class AuthService
     // The single file-destroying path in the app (the other is `traycer logout`).
     // A failed delete must surface: server revocation may have succeeded,
     // but the credentials are still on disk and local cleanup is unfinished.
-    const deleteError = await this.tokenStore
-      .delete(endServerSession ? this.runnerHost.authnBaseUrl : null)
+    const deletion = await this.tokenStore
+      .delete(
+        endServerSession ? this.runnerHost.authnBaseUrl : null,
+        expectedToken,
+      )
       .then(
-        () => null,
-        (error: unknown) => error ?? new Error("sign-out delete rejected"),
+        (outcome) => ({ kind: "ok" as const, outcome }),
+        (error: unknown) => ({ kind: "error" as const, error }),
       );
     // dispose() may have landed during the delete await — re-read fresh.
     if (this.isDisposed()) {
       return false;
     }
-    if (deleteError !== null) {
+    if (
+      generation !== this.identityGeneration ||
+      (this.currentBearer !== null &&
+        !sameSignInSession(priorBearer, this.currentBearer))
+    )
+      return true;
+    if (deletion.kind === "error") {
       appLogger.warn(
         "[auth] sign-out could not delete the credentials file; staying signed in",
-        { error: describeLogError(deleteError) },
+        { error: describeLogError(deletion.error) },
       );
       // Restore what the sign-out stood down, BY THE STATE IT STOOD DOWN
       // FROM. A verified session had the proactive scheduler; an unverified
@@ -2524,6 +2569,10 @@ export class AuthService
       // Resume refresh so it can observe the server verdict after a failed delete.
       this.refreshScheduler.start();
       return false;
+    }
+    if (deletion.outcome === "kept") {
+      this.requestReconcile();
+      return true;
     }
     this.setLastError(null);
     this.applySignedOut("retired");

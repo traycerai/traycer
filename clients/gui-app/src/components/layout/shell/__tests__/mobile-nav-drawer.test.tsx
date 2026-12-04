@@ -161,7 +161,7 @@ vi.mock("@/lib/analytics", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
-  useAuthService: () => ({ signOut: () => testState.signOut() }),
+  useAuthService: () => ({ prepareSignOut: () => testState.signOut }),
 }));
 
 // The fixed Tracy row asks for this window's host and the hosts this client
