@@ -1603,6 +1603,116 @@ describe("<ProviderReauthBanner />", () => {
     ).toBeNull();
   });
 
+  function mountAntigravityReconnect(minor: 0 | 1) {
+    mocks.useRealAwaitLogin = true;
+    mockStartLoginAlwaysSucceeds();
+    const initial = antigravityState(CLAUDE_CAP);
+    const replies: Array<(answer: ProvidersAwaitLoginResponse) => void> = [];
+    const { client, spine, messenger } = buildEnvironmentClient({
+      hostId: "host-1",
+      handlers: {
+        "providers.list": () => ({ providers: [initial], native: null }),
+        "providers.awaitLogin": () =>
+          new Promise<ProvidersAwaitLoginResponse>((resolve) => {
+            replies.push(resolve);
+          }),
+      },
+    });
+    realKeyChangeRigs.push({ spine });
+    mocks.realAwaitClient = client;
+    recordNegotiatedHostManifest("host-1", {
+      "host.getRateLimitUsage": { major: 6, minor },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    renderedClients.push(queryClient);
+    queryClient.setQueryData(providersListQueryKey("host-1"), {
+      providers: [initial],
+      native: null,
+    });
+    const screenFor = (showBanner: boolean) => (
+      <QueryClientProvider client={queryClient}>
+        {showBanner ? (
+          <ProviderReauthBanner
+            epicId={null}
+            viewTabId={null}
+            providerId="antigravity"
+            state={initial}
+            reason="provider_unauthenticated"
+            profileId={null}
+            profileLabel={null}
+            onContinueOnAmbient={null}
+          />
+        ) : null}
+      </QueryClientProvider>
+    );
+    const view = baseRender(screenFor(true));
+    return {
+      initial,
+      queryClient,
+      replies,
+      showBanner: (show: boolean) => view.rerender(screenFor(show)),
+      wireWaits: () =>
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+    };
+  }
+
+  it("aborts an unguarded Antigravity await on unmount", async () => {
+    const { queryClient, showBanner, wireWaits } = mountAntigravityReconnect(0);
+    await clickAuthenticate();
+    await waitFor(() => expect(wireWaits()).toHaveLength(1));
+    showBanner(false);
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
+      ).toBe(0),
+    );
+  });
+
+  it("keeps a fresh banner attempt off an earlier await", async () => {
+    const { initial, queryClient, replies, showBanner, wireWaits } =
+      mountAntigravityReconnect(1);
+    await clickAuthenticate();
+    await waitFor(() => expect(wireWaits()).toHaveLength(1));
+    const previousReply = replies[0];
+    showBanner(false);
+    showBanner(true);
+    await clickAuthenticate();
+    expect(mocks.startLoginMutate).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getMutationCache()
+          .findAll({ mutationKey: ["providers.awaitLogin"] }),
+      ).toHaveLength(2),
+    );
+    await waitFor(() => expect(wireWaits()).toHaveLength(2));
+    act(() => {
+      previousReply(
+        providersAwaitLoginResponseSchema.parse({
+          state: {
+            ...initial,
+            auth: { ...initial.auth, status: "authenticated" },
+          },
+          existingProfileId: null,
+          codeRejected: false,
+          refusal: null,
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
+      ).toBe(1),
+    );
+  });
+
   it("does not re-read providers.list for a named completion on the real reauth await path", async () => {
     mocks.useRealAwaitLogin = true;
     const { client, messenger } = buildEnvironmentClient({
