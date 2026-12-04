@@ -1,3 +1,4 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   readWriteFieldBusy,
@@ -220,6 +221,8 @@ function useTabElementRegistry() {
  * insertion index from the cursor x against rendered tab rects.
  */
 export function TabStrip(props: TabStripProps) {
+  const presentation = useContext(EpicSessionPresentationContext);
+  const readOnly = presentation !== null && presentation.kind !== "ready";
   const {
     epicId,
     tabId,
@@ -254,6 +257,7 @@ export function TabStrip(props: TabStripProps) {
   const { setNodeRef: stripEndDropRef } = useDroppable({
     id: getArtifactTabStripEndDropId(groupId),
     data: stripEndDropData,
+    disabled: readOnly,
   });
 
   // Auto-scroll active tab into view when it changes.
@@ -725,6 +729,19 @@ function canRenameCanvasTab(
   return terminalControl.mode === "capable" && terminalControl.canMutate;
 }
 
+function useTabDragDisabled(): boolean {
+  const presentation = useContext(EpicSessionPresentationContext);
+  return (
+    useDragSourceDisabled() ||
+    (presentation !== null && presentation.kind !== "ready")
+  );
+}
+
+function useTabDropDisabled(isDragging: boolean): boolean {
+  const presentation = useContext(EpicSessionPresentationContext);
+  return isDragging || (presentation !== null && presentation.kind !== "ready");
+}
+
 function TabItemBody(
   props: TabItemProps & {
     readonly terminalControl: TerminalTabControl | null;
@@ -769,7 +786,7 @@ function TabItemBody(
     }),
     [epicId, groupId, isPreview, tab.instanceId, tabId],
   );
-  const dragDisabled = useDragSourceDisabled();
+  const dragDisabled = useTabDragDisabled();
   const {
     listeners,
     setNodeRef: dragRef,
@@ -789,13 +806,14 @@ function TabItemBody(
     }),
     [groupId, index, tab.instanceId, tabId],
   );
+  const dropDisabled = useTabDropDisabled(isDragging);
   const { setNodeRef: dropRef } = useDroppable({
     id: getArtifactTabDropId(groupId, tab.instanceId),
     data: dropData,
     // Keep the dimmed source frame as layout space, never as a drop target.
     // Otherwise provisional reordering can slide it beneath the pointer and
     // mask the adjacent tab that should drive the next insertion boundary.
-    disabled: isDragging,
+    disabled: dropDisabled,
   });
   const { onRename } = menuProps;
   const fileTreeShown = useRegionValue("railFileTree", "shown") === "shown";

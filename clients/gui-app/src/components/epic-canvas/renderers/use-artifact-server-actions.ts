@@ -1,0 +1,163 @@
+import { use, useCallback, useLayoutEffect, useRef } from "react";
+import { useStore } from "zustand";
+import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
+import { isEditableRole } from "@/lib/epic-permissions";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+
+type ActionMode = "write" | "comment" | "navigate";
+
+function hasCurrentArtifact(
+  state: OpenEpicState,
+  artifactId: string,
+  artifactKind: string,
+): boolean {
+  return (
+    !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
+    Object.hasOwn(state.artifacts.byId, artifactId) &&
+    state.artifacts.byId[artifactId].kind === artifactKind
+  );
+}
+
+function permitsMode(
+  mode: ActionMode,
+  current: { canWrite: boolean; canComment: boolean; canNavigate: boolean },
+  role: PermissionRole | null,
+): boolean {
+  switch (mode) {
+    case "write":
+      return current.canWrite && isEditableRole(role);
+    case "comment":
+      return current.canComment && role !== null;
+    case "navigate":
+      return current.canNavigate && role !== null;
+  }
+}
+
+function subscribeActionReadiness(
+  handle: OpenEpicStoreHandle,
+  observeController: boolean,
+  listener: () => void,
+): () => void {
+  const stopStore = handle.store.subscribe(listener);
+  const stopController = observeController
+    ? getEpicSessionController().subscribe(listener)
+    : () => undefined;
+  return () => {
+    stopStore();
+    stopController();
+  };
+}
+
+/** The displayed body can outlive its server; only local editing uses that grant. */
+export function useArtifactServerActions(args: {
+  readonly handle: OpenEpicStoreHandle;
+  readonly epicId: string;
+  readonly viewTabId: string;
+  readonly artifactId: string;
+  readonly artifactKind: string;
+  readonly held: boolean;
+  readonly editable: boolean;
+  readonly canDraftComment: boolean;
+  readonly hasRole: boolean;
+  readonly hasPositiveLoss: boolean;
+}) {
+  const {
+    handle,
+    epicId,
+    viewTabId,
+    artifactId,
+    artifactKind,
+    held,
+    editable,
+    canDraftComment,
+    hasRole,
+    hasPositiveLoss,
+  } = args;
+  const presentation = use(EpicSessionPresentationContext);
+  const bodyReady = useStore(
+    handle.store,
+    (state) =>
+      hasCurrentArtifact(state, artifactId, artifactKind) &&
+      state.hostTransportStatus === "open" &&
+      !state.writeSessionEnded &&
+      !state.accessLost &&
+      state.epicDeleted === null &&
+      state.getArtifactBodyAvailability(artifactId) === "ready" &&
+      state.artifactRooms.reconnectingByArtifactId?.[artifactId] !== true,
+  );
+  const serverReady =
+    bodyReady &&
+    !held &&
+    (presentation === null || presentation.kind === "ready");
+  const blockChrome =
+    held || (presentation !== null && presentation.kind !== "ready");
+  // T2 will include a same-handle retained outgoing body when its signal lands.
+  const isMovePending = held || presentation?.kind === "establishing";
+  const canWrite = serverReady && editable;
+  const canComment = serverReady && hasRole && canDraftComment;
+  const canNavigate = serverReady && hasRole;
+  const current = useRef({ canWrite, canComment, canNavigate });
+  useLayoutEffect(() => {
+    current.current = { canWrite, canComment, canNavigate };
+  }, [canWrite, canComment, canNavigate]);
+
+  const check = useCallback(
+    (mode: ActionMode): boolean => {
+      const state = handle.store.getState();
+      if (!hasCurrentArtifact(state, artifactId, artifactKind)) return false;
+      if (presentation !== null) {
+        const snapshot = getEpicSessionController().readTabSnapshot(
+          epicId,
+          viewTabId,
+        );
+        if (
+          snapshot.handle !== handle ||
+          snapshot.presentation.kind !== "ready"
+        )
+          return false;
+      }
+      const permitted = permitsMode(
+        mode,
+        current.current,
+        state.permissionRole,
+      );
+      return (
+        permitted &&
+        state.hostTransportStatus === "open" &&
+        !state.writeSessionEnded &&
+        !state.accessLost &&
+        state.epicDeleted === null &&
+        state.getArtifactBodyAvailability(artifactId) === "ready" &&
+        state.artifactRooms.reconnectingByArtifactId?.[artifactId] !== true &&
+        (mode === "navigate" ||
+          state.artifactRooms.readOnlyByArtifactId?.[artifactId] !== true)
+      );
+    },
+    [handle, epicId, viewTabId, artifactId, artifactKind, presentation],
+  );
+  const subscribeReadiness = useCallback(
+    (listener: () => void) =>
+      subscribeActionReadiness(handle, presentation !== null, listener),
+    [handle, presentation],
+  );
+  const canWriteNow = useCallback(() => check("write"), [check]);
+  const canCommentNow = useCallback(() => check("comment"), [check]);
+  const canNavigateNow = useCallback(() => check("navigate"), [check]);
+  return {
+    blockChrome,
+    isMovePending,
+    hasPositiveLoss,
+    canWrite,
+    canComment,
+    canNavigate,
+    canWriteNow,
+    canCommentNow,
+    canNavigateNow,
+    subscribeReadiness,
+  };
+}

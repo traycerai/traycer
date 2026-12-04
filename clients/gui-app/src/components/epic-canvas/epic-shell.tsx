@@ -76,7 +76,12 @@ export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
-  const failure = presentation?.kind === "failed" ? presentation : null;
+  const waitingForReturn =
+    sessionReady &&
+    presentation?.kind === "failed" &&
+    presentation.successorPending === true;
+  const failure =
+    presentation?.kind === "failed" && !waitingForReturn ? presentation : null;
   // A restart can take the entire canvas out through the session gate.
   const [editorFocusScope] = useState(createEditorFocusScope);
   useEffect(() => editorFocusScope.clear, [editorFocusScope]);
@@ -108,9 +113,8 @@ export function EpicShell(props: EpicShellProps) {
          * necessarily wrong with the session at all (see the deadline trigger
          * below).
          *
-         * The pattern was already one line away: `establishing` keeps the body
-         * mounted and degrades it to read-only. `failed` differed only in
-         * destroying it, and that asymmetry was the whole defect.
+         * `establishing` keeps the body mounted. `failed` must retain it too,
+         * so a recoverable retry does not discard the live tile state.
          *
          * BOTH triggers are covered here because neither releases the handle,
          * which is what makes one fix sufficient - checked rather than assumed:
@@ -133,7 +137,11 @@ export function EpicShell(props: EpicShellProps) {
             epicId={epicId}
             tabId={tabId}
             active={active}
-            readOnly={presentation?.kind === "establishing" || failure !== null}
+            readOnly={
+              presentation?.kind === "establishing" ||
+              presentation?.kind === "failed"
+            }
+            blockAll={failure !== null}
           />
           {failure === null ? null : (
             /*
@@ -162,6 +170,7 @@ export function EpicShell(props: EpicShellProps) {
 function EpicShellSessionBody(
   props: EpicShellProps & {
     readonly readOnly: boolean;
+    readonly blockAll: boolean;
     readonly editorFocusScope: EditorFocusScope;
   },
 ) {
@@ -206,12 +215,9 @@ function EpicShellSessionBody(
             // height forward. A wrapper left at `height: auto` gives that
             // percentage nothing to resolve against, and the canvas collapses
             // to its tab strip (~36px) with the tile body at 0.
-            className={cn(
-              "h-full min-h-0",
-              props.readOnly && "pointer-events-none select-none",
-            )}
+            className="h-full min-h-0"
             data-epic-repoint-read-only={props.readOnly ? "true" : "false"}
-            inert={props.readOnly}
+            inert={props.blockAll}
           >
             <EditorFocusScopeContext.Provider value={props.editorFocusScope}>
               <TileCanvas epicId={props.epicId} tabId={props.tabId} />

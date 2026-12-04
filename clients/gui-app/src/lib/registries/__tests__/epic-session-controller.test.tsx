@@ -67,6 +67,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { tabRequiresCloseConfirm } from "@/stores/tabs/registry";
 import type { HeaderTab } from "@/stores/tabs/types";
+import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   CALL_RESPONSE_PARSERS,
@@ -19184,12 +19185,77 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(read().presentation).toMatchObject({
       kind: "failed",
       targetHostId: POOL_HOST_ID,
+      successorPending: true,
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
     });
     expect(read().presentation).toMatchObject({
       kind: "failed",
+      targetHostId: "host-a",
+    });
+  });
+
+  it("keeps a failed pool successor pending until the outgoing pending-chat read completes", async () => {
+    const EPIC_ID = "epic-return-pool-failed-pending-chat-read";
+    const TAB_ID = "tab-return-pool-failed-pending-chat-read";
+    const { controller, registry, spy, poolHandle, poolSession } =
+      await openPoolServedTask(EPIC_ID, TAB_ID);
+    const read = () => controller.readTabSnapshot(EPIC_ID, TAB_ID);
+
+    act(() => {
+      beginPendingChatCreation(EPIC_ID, {
+        chatId: "synthetic-return-chat",
+        hostId: POOL_HOST_ID,
+        parentChatId: null,
+        title: "",
+        ownerUserId: "synthetic-user",
+      });
+    });
+    await waitFor(() =>
+      expect(poolHandle.store.getState().holdsPendingChatCreations).toBe(true),
+    );
+    const outgoingWorker = spy.workers.at(1);
+    assertTestFixture(outgoingWorker, "expected the outgoing pool worker");
+    const releasePendingRead = outgoingWorker.holdNextMainFrame((message) => {
+      if (typeof message !== "object" || message === null) return false;
+      const frame: unknown = Reflect.get(message, "frame");
+      const call: unknown = Reflect.get(message, "call");
+      return (
+        frame === "call" &&
+        typeof call === "object" &&
+        call !== null &&
+        Reflect.get(call, "kind") === "chat-creations/read"
+      );
+    });
+
+    setTestEffectiveHost("host-a", true);
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    const candidate = spy.sessions.at(2);
+    assertTestFixture(candidate, "expected the returning computer candidate");
+    openLanes(candidate, "return-pool-failed-pending-chat-read-epoch");
+    deliverTaskSnapshot(
+      candidate,
+      "return-pool-failed-pending-chat-read-epoch",
+      "Return task",
+    );
+    await waitFor(() => expect(read().presentation.kind).toBe("ready"));
+    expect(registry.peek(EPIC_ID)).toBe(poolHandle);
+
+    await failPoolTask(poolSession, poolHandle);
+    expect(read().presentation).toMatchObject({
+      kind: "failed",
+      successorPending: true,
+    });
+    expect(registry.peek(EPIC_ID)).toBe(poolHandle);
+
+    releasePendingRead();
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(poolHandle));
+    const successor = registry.peek(EPIC_ID);
+    assertTestFixture(successor, "expected the installed computer successor");
+    expect(successor.hostId).toBe("host-a");
+    expect(read().presentation).toMatchObject({
+      kind: "ready",
       targetHostId: "host-a",
     });
   });

@@ -1,0 +1,390 @@
+import {
+  act,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { Editor } from "@tiptap/core";
+import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
+import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import { useSyncExternalStore } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
+import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  EpicSessionPresentationContext,
+} from "@/lib/registries/epic-session-registry";
+import {
+  useWaitRigHooks,
+  type WaitRig,
+  WAIT_RIG_BASE_TEXT,
+} from "@/lib/registries/test-support/epic-session-wait-rig";
+import { openAllOnPool } from "@/lib/registries/test-support/epic-session-wait-rig-more";
+import {
+  assertPoolTaskLanes,
+  poolStatusLaneSnapshot,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  group,
+  pane,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+
+const noop = (): void => undefined;
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
+  new MockHostMessenger({
+    registry,
+    requestId: () => "synthetic-request",
+    handlers: {},
+  });
+const router: KeybindingRouter = {
+  getPathname: () => "/",
+  navigateHome: noop,
+  navigateSettings: noop,
+  navigateToEpic: noop,
+  navigateToEpicTab: noop,
+  navigateToEpicList: noop,
+  navigateSettingsSection: noop,
+  navigateToTabIntent: noop,
+  goBack: noop,
+  goForward: noop,
+  isHistoryNavAvailable: () => false,
+  canGoBack: () => false,
+  canGoForward: () => false,
+};
+
+function SessionSurface({ rig }: { readonly rig: WaitRig }) {
+  const snapshot = useSyncExternalStore(
+    (listener) => rig.controller.subscribe(listener),
+    () => rig.controller.readTabSnapshot(rig.epicId, rig.tabId),
+  );
+  return (
+    <EpicSessionContext.Provider value={snapshot.handle}>
+      <EpicSessionHostClientContext.Provider value={snapshot.sessionHostClient}>
+        <EpicSessionPresentationContext.Provider
+          value={{
+            ...snapshot.presentation,
+            retry: noop,
+            openOnOriginalHost: noop,
+          }}
+        >
+          <EpicShell epicId={rig.epicId} tabId={rig.tabId} active={false} />
+        </EpicSessionPresentationContext.Provider>
+      </EpicSessionHostClientContext.Provider>
+    </EpicSessionContext.Provider>
+  );
+}
+
+describe("canvas structure during a server move", () => {
+  useWaitRigHooks();
+
+  it.each(["viewer", "deletion", "pool-fenced-deadline"])(
+    "keeps the real document mounted during a move with the expected gate for %s",
+    async (loss) => {
+      if (loss === "pool-fenced-deadline") {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+      }
+      const name = `structural-move-${loss}`;
+      const rig = await openAllOnPool(name, 1);
+      const docId = rig.documents[0].artifactId;
+      assertPoolTaskLanes(rig.poolSession, "Expected the pool status lane");
+      const cloudStatus = epicStatusSubscribeServerFrameSchemaV11.parse({
+        kind: "cloudSyncStatus",
+        hasBinaryPayload: false,
+        authorityEpoch: `${name}-pool`,
+        status: "connected",
+        durability: "cloud",
+      });
+      if (cloudStatus.kind !== "cloudSyncStatus")
+        throw new Error("Expected cloud status");
+      const statusLane = rig.poolSession.status;
+      act(() => statusLane.onTransition(cloudStatus, true));
+      await rig.flush();
+      const documentTile = {
+        type: "spec" as const,
+        id: docId,
+        instanceId: "document-instance",
+        name: "Document",
+        hostId: "host-a",
+      };
+      const otherTile = {
+        type: "blank" as const,
+        id: "blank",
+        instanceId: "blank-instance",
+        name: "New tab",
+        hostId: "host-a",
+      };
+      useEpicCanvasStore.setState({
+        tabsById: {
+          [rig.tabId]: {
+            tabId: rig.tabId,
+            epicId: rig.epicId,
+            name: "Example",
+          },
+        },
+        canvasByTabId: {
+          [rig.tabId]: {
+            root: group("root", "horizontal", [
+              pane("document-pane", [documentTile.instanceId]),
+              pane("other-pane", [otherTile.instanceId]),
+            ]),
+            activePaneId: "document-pane",
+            tilesByInstanceId: {
+              [documentTile.instanceId]: documentTile,
+              [otherTile.instanceId]: otherTile,
+            },
+            sizesByGroupId: {},
+          },
+        },
+        openTabOrder: [rig.tabId],
+        activeTabId: rig.tabId,
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const runnerHost = new MockRunnerHost({
+        signInUrl: "https://example.com",
+        authnBaseUrl: "https://example.com",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      const result = render(
+        <TestRouterProvider>
+          <QueryClientProvider client={client}>
+            <RunnerHostProvider runnerHost={runnerHost}>
+              <HostRuntimeProvider
+                registry={hostRpcRegistry}
+                messengerFactory={messengerFactory}
+                invalidator={null}
+                requestId={null}
+                remoteFetcher={() =>
+                  Promise.resolve({ kind: "hosts", entries: [] })
+                }
+                fallback={null}
+              >
+                <TooltipProvider>
+                  <CommandPaletteRouterContext.Provider value={router}>
+                    <SessionSurface rig={rig} />
+                  </CommandPaletteRouterContext.Provider>
+                </TooltipProvider>
+              </HostRuntimeProvider>
+            </RunnerHostProvider>
+          </QueryClientProvider>
+        </TestRouterProvider>,
+      );
+      const editor = () => {
+        const element = result.container.querySelector<HTMLElement>(
+          "[data-artifact-editor]",
+        );
+        if (element === null)
+          throw new Error("Expected the real document editor");
+        return element;
+      };
+      await waitFor(() =>
+        expect(editor().textContent).toBe(WAIT_RIG_BASE_TEXT),
+      );
+      const documentPane = result.container.querySelector<HTMLElement>(
+        '[data-group-id="document-pane"]',
+      );
+      const otherPane = result.container.querySelector<HTMLElement>(
+        '[data-group-id="other-pane"]',
+      );
+      if (documentPane === null || otherPane === null)
+        throw new Error("Expected both real panes");
+      const docTab = within(documentPane).getByTestId(
+        "tab-item-document-instance",
+      );
+      const otherTab = within(otherPane).getByTestId("tab-item-blank-instance");
+      const resize = within(result.container).getByTestId(
+        "split-resize-handle",
+      );
+      const otherBody = otherPane.querySelector<HTMLElement>(
+        '[data-tab-instance-id="blank-instance"]',
+      );
+      if (otherBody === null) throw new Error("Expected the other tile body");
+      const expectFence = (active: boolean) => {
+        expect(editor().closest("[inert]")).toBeNull();
+        expect(docTab.closest("[inert]") !== null).toBe(active);
+        expect(otherTab.closest("[inert]") !== null).toBe(active);
+        expect(otherBody.closest("[inert]") !== null).toBe(active);
+        expect(resize.closest("[inert]") !== null).toBe(active);
+      };
+      expectFence(false);
+      const selectAndComment = () => {
+        const instance = (editor() as HTMLElement & { editor: Editor }).editor;
+        act(() => {
+          instance.commands.focus();
+          instance.commands.setTextSelection({ from: 1, to: 5 });
+          instance.commands.keyboardShortcut("Mod-Alt-m");
+        });
+      };
+      expect(rig.poolHandle.store.getState().permissionRole).toBe("owner");
+      expect(rig.poolHandle.store.getState().hostTransportStatus).toBe("open");
+      selectAndComment();
+      await waitFor(() =>
+        expect(
+          useCommentThreadsStore.getState().draftByEpicId[rig.epicId],
+        ).toBeTruthy(),
+      );
+      const computer = await rig.beginReturn({
+        sessionIndex: 2,
+        explicit: false,
+      });
+      if (loss === "pool-fenced-deadline") {
+        const liveEditor = editor();
+        act(() => {
+          statusLane.onSnapshot(
+            poolStatusLaneSnapshot(`${name}-replacement`),
+            true,
+          );
+        });
+        await waitFor(() =>
+          expect(rig.poolHandle.store.getState().poolTaskStatus).toBe(
+            "replace",
+          ),
+        );
+        await waitFor(() =>
+          expect(rig.presentation().kind).toBe("establishing"),
+        );
+        expectFence(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+        });
+        await waitFor(() => expect(rig.presentation().kind).toBe("failed"));
+        expect(rig.presentation()).toMatchObject({
+          kind: "failed",
+          targetHostId: "host-a",
+        });
+        expect(editor()).toBe(liveEditor);
+        expect(liveEditor.isConnected).toBe(true);
+        expectFence(true);
+        expect(liveEditor.getAttribute("contenteditable")).toBe("true");
+        const boundEditor = (liveEditor as HTMLElement & { editor: Editor })
+          .editor;
+        act(() => {
+          boundEditor.commands.insertContent("synthetic key");
+        });
+        expect(liveEditor.textContent).toContain("synthetic key");
+        return;
+      }
+      await rig.computerSeeds(computer, docId);
+      await waitFor(() => expect(rig.servingHostId()).toBe("host-a"));
+      act(() => rig.computerGoesAway());
+      await waitFor(() => expect(rig.presentation().kind).toBe("establishing"));
+      expectFence(true);
+      selectAndComment();
+      expect(
+        useCommentThreadsStore.getState().draftByEpicId[rig.epicId],
+      ).toBeTruthy();
+      const draftBeforeEscape =
+        useCommentThreadsStore.getState().draftByEpicId[rig.epicId];
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(
+        useCommentThreadsStore.getState().draftByEpicId[rig.epicId] ?? null,
+      ).toBe(draftBeforeEscape);
+      const image = new File(["synthetic"], "example.png", {
+        type: "image/png",
+      });
+      const transfer = {
+        files: [image],
+        items: [{ kind: "file", type: image.type, getAsFile: () => image }],
+        getData: (type: string) =>
+          type === "text/plain" ? "synthetic paste" : "",
+        types: ["Files", "text/plain"],
+      };
+      fireEvent.paste(editor(), { clipboardData: transfer });
+      const pastedText = editor().textContent;
+      expect(pastedText).toContain("synthetic paste");
+      expect(pastedText.split("synthetic paste")).toHaveLength(2);
+      expect(editor().querySelector("img")).toBeNull();
+      const editorInstance = (editor() as HTMLElement & { editor: Editor })
+        .editor;
+      expect(editorInstance.state.selection.$from.parent.textContent).toContain(
+        "synthetic paste",
+      );
+      expect(editorInstance.state.selection.$from.parentOffset).toBe(
+        editorInstance.state.selection.$from.parent.textContent.indexOf(
+          "synthetic paste",
+        ) + "synthetic paste".length,
+      );
+      const afterPaste = editor().textContent;
+      fireEvent.drop(editor(), { dataTransfer: transfer });
+      expect(editor().textContent).toBe(afterPaste);
+      expect(editor().querySelector("img")).toBeNull();
+      await act(async () => {
+        await rig.poolServesAgain(3);
+      });
+      await waitFor(() => expect(rig.presentation().kind).toBe("ready"));
+      expectFence(false);
+      const resumed = rig.spy.sessions.at(3);
+      if (resumed === undefined)
+        throw new Error("Expected the resumed pool session");
+      assertPoolTaskLanes(resumed, "Expected the resumed pool lanes");
+      const previousEditor = editor();
+      if (loss === "viewer") {
+        const viewer = epicStatusSubscribeServerFrameSchemaV11.parse({
+          kind: "permissionChanged",
+          hasBinaryPayload: false,
+          authorityEpoch: `${name}-pool-3`,
+          securityEpoch: 2,
+          permissionRole: "viewer",
+        });
+        if (viewer.kind !== "permissionChanged")
+          throw new Error("Expected permission transition");
+        act(() => resumed.status.onTransition(viewer, true));
+      } else {
+        const deleted = epicStateSubscribeServerFrameSchemaV11.parse({
+          kind: "delta",
+          hasBinaryPayload: false,
+          authorityEpoch: `${name}-pool-3`,
+          seq: 1,
+          artifactUpserts: [],
+          artifactTombstones: [
+            {
+              kind: "spec",
+              id: docId,
+              title: "Synthetic document",
+              deletedAt: "2026-12-04T00:00:00.000Z",
+              revision: 2,
+            },
+          ],
+          commentThreadUpserts: [],
+          commentThreadRemovals: [],
+          epicMeta: null,
+          roleClaims: null,
+        });
+        if (deleted.kind !== "delta")
+          throw new Error("Expected deletion transition");
+        act(() => resumed.state.onDelta(deleted));
+      }
+      await rig.flush();
+      await waitFor(() =>
+        expect(
+          !previousEditor.isConnected ||
+            previousEditor.getAttribute("contenteditable") === "false",
+        ).toBe(true),
+      );
+    },
+  );
+});

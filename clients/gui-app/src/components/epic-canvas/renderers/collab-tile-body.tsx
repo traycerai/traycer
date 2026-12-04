@@ -13,6 +13,7 @@ import {
   deriveCollabUser,
   updateArtifactToolbarPosition,
   type ArtifactCommentAction,
+  type ArtifactQuoteAction,
   type CollabUser,
 } from "@/editor-core";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
@@ -120,6 +121,7 @@ import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-fi
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
 import { useCollabTileEditor } from "./use-collab-tile-editor";
+import { useArtifactServerActions } from "./use-artifact-server-actions";
 import {
   useRepairCommentHighlights,
   type StaleCommentRead,
@@ -164,19 +166,56 @@ const GUEST_COLLAB_USER: CollabUser = deriveCollabUser({
 type ArtifactPasteHandlers = Pick<
   UseComposerPasteResult,
   "onPaste" | "onDrop" | "onDragOver" | "onDragEnter" | "onDragLeave"
->;
+> & {
+  readonly onPasteCapture: UseComposerPasteResult["onPaste"];
+  readonly onDropCapture: UseComposerPasteResult["onDrop"];
+};
+
+function containsImageTransfer(data: DataTransfer): boolean {
+  return (
+    data.files.length > 0 ||
+    Array.from(data.items).some((item) => item.kind === "file") ||
+    /<img(?:\s|>)/i.test(data.getData("text/html"))
+  );
+}
 
 function artifactPasteHandlers(
   enabled: boolean,
-  paste: UseComposerPasteResult,
+  paste: UseComposerPasteResult | null,
+  canInsert: () => boolean,
+  editor: Editor | null,
 ): Partial<ArtifactPasteHandlers> {
   if (!enabled) return {};
   return {
-    onPaste: paste.onPaste,
-    onDrop: paste.onDrop,
-    onDragOver: paste.onDragOver,
-    onDragEnter: paste.onDragEnter,
-    onDragLeave: paste.onDragLeave,
+    onPasteCapture: (event) => {
+      if (!canInsert() && containsImageTransfer(event.clipboardData)) {
+        event.preventDefault();
+        event.stopPropagation();
+        const text = event.clipboardData.getData("text/plain");
+        if (text.length > 0 && editor !== null && editor.isEditable) {
+          editor.view.dispatch(editor.state.tr.insertText(text));
+        }
+      }
+    },
+    onDropCapture: (event) => {
+      if (!canInsert() && containsImageTransfer(event.dataTransfer)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    onPaste: (event) => {
+      if (canInsert()) paste?.onPaste(event);
+    },
+    onDrop: (event) => {
+      if (canInsert()) paste?.onDrop(event);
+    },
+    onDragOver: (event) => {
+      if (canInsert()) paste?.onDragOver(event);
+    },
+    onDragEnter: (event) => {
+      if (canInsert()) paste?.onDragEnter(event);
+    },
+    onDragLeave: (event) => paste?.onDragLeave(event),
   };
 }
 
@@ -565,18 +604,52 @@ function useOwnedDraftForBody(args: {
 
 function useArtifactBodyPermissions(
   artifactId: string,
+  artifactKind: EpicNodeRef["type"],
   commentsSupported: boolean,
   bodyHandle: OpenEpicStoreHandle,
 ) {
-  const role = useEpicPermissionRole();
+  const activeRole = useEpicPermissionRole();
+  const activeHandle = useOpenEpicHandle();
+  const accessLost = useStore(
+    activeHandle.store,
+    (state) => state.accessLost || state.epicDeleted !== null,
+  );
+  const heldRole = useStore(bodyHandle.store, (state) => state.permissionRole);
+  const heldAccessLost = useStore(
+    bodyHandle.store,
+    (state) => state.accessLost || state.epicDeleted !== null,
+  );
+  const role = accessLost || heldAccessLost ? null : (activeRole ?? heldRole);
+  const activeReadOnly = useStore(
+    activeHandle.store,
+    (state) => state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true,
+  );
+  const kindChanged = useStore(activeHandle.store, (state) => {
+    if (!Object.hasOwn(state.artifacts.byId, artifactId)) return false;
+    return state.artifacts.byId[artifactId].kind !== artifactKind;
+  });
   const bodyReadOnly = useStore(
     bodyHandle.store,
     (state) => state.artifactRooms.readOnlyByArtifactId?.[artifactId] === true,
   );
+  const artifactDeleted = useStore(activeHandle.store, (state) =>
+    Object.hasOwn(state.deletedArtifacts.byId, artifactId),
+  );
+  const hasPositiveLoss =
+    accessLost ||
+    heldAccessLost ||
+    artifactDeleted ||
+    activeReadOnly ||
+    bodyReadOnly ||
+    kindChanged;
   return {
     bodyReadOnly,
-    editable: !bodyReadOnly && isEditableRole(role),
-    canDraftComment: !bodyReadOnly && commentsSupported,
+    activeRole,
+    hasPositiveLoss,
+    editable: !hasPositiveLoss && isEditableRole(role),
+    serverEditable:
+      !hasPositiveLoss && isEditableRole(role) && isEditableRole(activeRole),
+    canDraftComment: !hasPositiveLoss && commentsSupported,
   };
 }
 
@@ -653,7 +726,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const editorRootRef = useRef<HTMLDivElement>(null);
   const headingMinimapRefreshRef = useRef<() => void>(() => undefined);
   const epicId = useOpenEpicId();
-  const artifactLinkOpener = useArtifactLinkOpener({
+  const { openLink: openLinkFromArtifact } = useArtifactLinkOpener({
     epicId,
     artifactId: node.id,
     viewTabId,
@@ -681,8 +754,51 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     commentArtifactKind !== null && !commentsUnavailable;
   const activeHandle = useOpenEpicHandle();
   const bodyHandle = heldSource ?? activeHandle;
-  const { bodyReadOnly, editable, canDraftComment } =
-    useArtifactBodyPermissions(node.id, commentsSupported, bodyHandle);
+  const {
+    bodyReadOnly,
+    editable,
+    serverEditable,
+    canDraftComment,
+    activeRole,
+    hasPositiveLoss,
+  } = useArtifactBodyPermissions(
+    node.id,
+    node.type,
+    commentsSupported,
+    bodyHandle,
+  );
+  const {
+    blockChrome,
+    canWrite: canUseServer,
+    canComment: canUseComments,
+    canNavigate,
+    canNavigateNow,
+    canWriteNow: canInsertImage,
+    canCommentNow: mayUseComments,
+    subscribeReadiness,
+  } = useArtifactServerActions({
+    handle: activeHandle,
+    epicId,
+    viewTabId,
+    artifactId: node.id,
+    artifactKind: node.type,
+    held: heldSource !== undefined,
+    editable: serverEditable,
+    canDraftComment,
+    hasRole: activeRole !== null,
+    hasPositiveLoss,
+  });
+  const openArtifactLink = useCallback<typeof openLinkFromArtifact>(
+    (link, event) => {
+      if (link.kind === "file" && !canNavigateNow()) return;
+      openLinkFromArtifact(link, event);
+    },
+    [openLinkFromArtifact, canNavigateNow],
+  );
+  const mayUseCommentsRef = useRef(mayUseComments);
+  useLayoutEffect(() => {
+    mayUseCommentsRef.current = mayUseComments;
+  }, [mayUseComments]);
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const activeThreadId = useActiveThreadId(epicId);
   const hoverThreadId = useHoverThreadId(epicId);
@@ -766,12 +882,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     ((editor: Editor) => boolean) | null
   >(() => {
     if (!canDraftComment) return null;
-    return (ed) =>
-      startCommentDraft(
+    return (ed) => {
+      if (!mayUseCommentsRef.current()) return true;
+      return startCommentDraft(
         ed,
         { epicId, tabId: viewTabId, tileId, artifactId: node.id, bodyDoc: doc },
         setDraft,
       ).started;
+    };
   }, [canDraftComment, doc, epicId, viewTabId, tileId, node.id, setDraft]);
 
   const hasChildren = useChildIdsOf(node.id).length > 0;
@@ -792,6 +910,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
   });
+  useLayoutEffect(() => {
+    if (editor !== null && !editable) editor.setEditable(false, false);
+  }, [editor, editable]);
   const focusAvailable = useEditorFocusAvailable(editable);
   const canRestoreFocus = useEffectEvent(() => focusAvailable);
   useLayoutEffect(() => {
@@ -842,7 +963,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     editable,
     readScope: repairReadScope,
   });
-  const artifactImagePaste = useArtifactImagePaste(editor, epicId, node.id);
+  const artifactImagePaste = useArtifactImagePaste(editor, epicId, node.id, {
+    canInsert: canInsertImage,
+    subscribe: subscribeReadiness,
+  });
 
   // Notion-style title inheritance: a hand-created artifact whose title still
   // follows the doc renames itself from the leading `# ` heading as the user
@@ -853,6 +977,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     node,
     viewTabId,
     editable,
+    serverReady: canUseServer,
+    isServerReady: canInsertImage,
+    subscribeReadiness,
   });
 
   // One-shot handoff from the create flows: when this tile exists because the
@@ -882,6 +1009,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     if (!canDraftComment || editor === null) return null;
     return {
       onStart: () => {
+        if (!mayUseComments()) return;
         startCommentDraft(
           editor,
           {
@@ -897,6 +1025,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     };
   }, [
     canDraftComment,
+    mayUseComments,
     doc,
     editor,
     epicId,
@@ -916,6 +1045,15 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     artifactKind: commentArtifactKind,
     editor,
   });
+  const quoteAction = useMemo<ArtifactQuoteAction | null>(() => {
+    if (quote.action === null) return null;
+    const action = quote.action;
+    return {
+      onStart: () => {
+        if (canNavigateNow()) action.onStart();
+      },
+    };
+  }, [quote.action, canNavigateNow]);
   const selectionSurfaceOpen = isSelectionSurfaceOpen({
     ownedDraftRange,
     linkPopoverOpen,
@@ -958,11 +1096,17 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
 
   // Shared by the floating-draft `onCreated` callback, the anchor tap and the
   // hover popover's click, so every path lands on the same surface.
-  const onActivateThread = useActivateCommentThread({
+  const activateThread = useActivateCommentThread({
     epicId,
     artifactId: node.id,
     viewTabId,
   });
+  const onActivateThread = useCallback(
+    (threadId: string) => {
+      if (mayUseComments()) activateThread(threadId);
+    },
+    [activateThread, mayUseComments],
+  );
 
   useEffect(() => {
     if (flashThread === null) return;
@@ -1075,8 +1219,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
             <div
               className="tc-editor-body"
               {...artifactPasteHandlers(
-                artifactImagePaste.supported && editable,
-                artifactImagePaste.paste,
+                editable,
+                artifactImagePaste.supported ? artifactImagePaste.paste : null,
+                canInsertImage,
+                editor,
               )}
             >
               {editor !== null && isMarkdownArtifactKind(node.type) ? (
@@ -1106,18 +1252,20 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                 className={undefined}
                 scrollTarget={scrollContainer}
                 commentAction={commentAction}
-                quoteAction={quote.action}
+                quoteAction={quoteAction}
                 suppressBubbleMenu={selectionSurfaceOpen}
               />
             ) : null}
           </div>
           {isMarkdownArtifactKind(node.type) ? (
-            <ArtifactChildIndex
-              epicId={epicId}
-              parentId={node.id}
-              viewTabId={viewTabId}
-              hostId={node.hostId}
-            />
+            <div inert={blockChrome}>
+              <ArtifactChildIndex
+                epicId={epicId}
+                parentId={node.id}
+                viewTabId={viewTabId}
+                hostId={node.hostId}
+              />
+            </div>
           ) : null}
         </div>
         {editor !== null && commentsSupported ? (
@@ -1130,10 +1278,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                 artifactId={node.id}
                 tileId={tileId}
                 editor={editor}
-                onCreated={onActivateThread}
+                onCreated={activateThread}
+                canUseServer={canUseComments}
+                canSubmit={mayUseComments}
               />
             ) : null}
             <ThreadAnchorHoverPopover
+              blocked={!canUseComments}
+              canInteract={mayUseComments}
               epicId={epicId}
               hostClient={sessionHostClient}
               artifactType={commentArtifactKind}
@@ -1151,13 +1303,15 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
           viewTabId={viewTabId}
           editor={editor}
           quote={quote}
+          canNavigate={canNavigate}
+          canNavigateNow={canNavigateNow}
         />
         {editor !== null ? (
           <ArtifactLinkPopover
             editor={editor}
             editable={editable}
             scrollContainer={scrollContainer}
-            openLink={artifactLinkOpener.openLink}
+            openLink={openArtifactLink}
             onOpenChange={setLinkPopoverOpen}
           />
         ) : null}
@@ -1294,6 +1448,8 @@ function ArtifactQuotePopoverMount(props: {
   readonly viewTabId: string;
   readonly editor: Editor | null;
   readonly quote: ArtifactQuoteSurface;
+  readonly canNavigate: boolean;
+  readonly canNavigateNow: () => boolean;
 }) {
   const { editor, quote } = props;
   if (editor === null || quote.snapshot === null) return null;
@@ -1303,6 +1459,8 @@ function ArtifactQuotePopoverMount(props: {
       viewTabId={props.viewTabId}
       editor={editor}
       snapshot={quote.snapshot}
+      canAct={props.canNavigateNow}
+      inert={!props.canNavigate}
       onSendToChat={quote.actions.quoteToChat}
       onSendToNewChat={quote.actions.quoteToNewChat}
       onDone={quote.dismiss}

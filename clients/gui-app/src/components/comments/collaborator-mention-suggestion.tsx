@@ -47,8 +47,12 @@ export interface MentionSuggestionListProps {
 
 export function CommentMentionPortal({
   editor,
+  inert,
   ...list
-}: MentionSuggestionListProps & { readonly editor: Editor | null }) {
+}: MentionSuggestionListProps & {
+  readonly editor: Editor | null;
+  readonly inert?: boolean;
+}) {
   const paneContainer = usePanePortalContainer();
   const commentContainer = useContext(FrameCommentPortalContext);
   const fullscreenContainer = useContext(FrameFullscreenContext);
@@ -63,7 +67,9 @@ export function CommentMentionPortal({
         document.body
       }
     >
-      <MentionSuggestionList {...list} />
+      <div inert={inert}>
+        <MentionSuggestionList {...list} />
+      </div>
     </EditorOverlayPortal>
   );
 }

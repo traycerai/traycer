@@ -213,7 +213,7 @@ function TileSurfaceRecord(props: {
     <div
       ref={elementRef}
       aria-hidden={!visible}
-      inert={!visible}
+      inert={!visible || environment?.presentation.readOnly === true}
       className={cn(
         "pointer-events-auto absolute left-0 top-0 overflow-hidden",
         // `visibility: hidden` can leave independently composited descendant

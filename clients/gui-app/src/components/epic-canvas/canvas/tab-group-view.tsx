@@ -1,3 +1,5 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import {
   isPoolHostDirectoryEntry,
   POOL_HOST_ID,
@@ -24,6 +26,7 @@ import { browserSessionTileId } from "@/stores/epics/canvas/tile-schema/browser-
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 import {
   memo,
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -228,6 +231,9 @@ export const TabGroupView = memo(function TabGroupView(
   props: TabGroupViewProps,
 ) {
   const { epicId, tabId, pane } = props;
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const tabs = usePaneTabRefs(tabId, pane);
   const navigateNested = useEpicNestedFocusNavigation();
   const prepareSetActiveTileTabFocusTarget = useEpicCanvasStore(
@@ -517,61 +523,73 @@ export const TabGroupView = memo(function TabGroupView(
             onPointerCancelCapture={paneActivation.onPointerCancelCapture}
           >
             {showTabStrip ? (
-              <TabStrip
-                epicId={epicId}
-                tabId={tabId}
-                groupId={pane.id}
-                tabs={tabs}
-                activeTabId={pane.activeTabId}
-                onSelectTab={handleSelectTab}
-                onCloseTab={handleCloseTab}
-                onPromotePreview={handlePromotePreview}
-                onSplit={handleSplit}
-                onCloseGroup={handleCloseGroup}
-                onOpenBlankTab={handleOpenBlankTab}
-                canRenameTabs={canRenameTabs}
-                menuHandlers={{
-                  onClose: handleCloseTab,
-                  onCloseOthers: (gid, tid) =>
-                    navigateNested(
-                      epicId,
-                      tabId,
-                      () =>
-                        prepareCloseOtherCanvasTabsFocusTarget(tabId, gid, tid),
-                      "user",
-                    ),
-                  onCloseRight: (gid, tid) =>
-                    navigateNested(
-                      epicId,
-                      tabId,
-                      () =>
-                        prepareCloseRightCanvasTabsFocusTarget(tabId, gid, tid),
-                      "user",
-                    ),
-                  onCloseAll: (gid) =>
-                    navigateNested(
-                      epicId,
-                      tabId,
-                      () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
-                      "user",
-                    ),
-                  onSplit: handleSplitFromMenu,
-                  onRevealInSidebar: handleRevealInSidebar,
-                  onRename: handleRename,
-                }}
-              />
+              <div inert={readOnly}>
+                <TabStrip
+                  epicId={epicId}
+                  tabId={tabId}
+                  groupId={pane.id}
+                  tabs={tabs}
+                  activeTabId={pane.activeTabId}
+                  onSelectTab={handleSelectTab}
+                  onCloseTab={handleCloseTab}
+                  onPromotePreview={handlePromotePreview}
+                  onSplit={handleSplit}
+                  onCloseGroup={handleCloseGroup}
+                  onOpenBlankTab={handleOpenBlankTab}
+                  canRenameTabs={canRenameTabs}
+                  menuHandlers={{
+                    onClose: handleCloseTab,
+                    onCloseOthers: (gid, tid) =>
+                      navigateNested(
+                        epicId,
+                        tabId,
+                        () =>
+                          prepareCloseOtherCanvasTabsFocusTarget(
+                            tabId,
+                            gid,
+                            tid,
+                          ),
+                        "user",
+                      ),
+                    onCloseRight: (gid, tid) =>
+                      navigateNested(
+                        epicId,
+                        tabId,
+                        () =>
+                          prepareCloseRightCanvasTabsFocusTarget(
+                            tabId,
+                            gid,
+                            tid,
+                          ),
+                        "user",
+                      ),
+                    onCloseAll: (gid) =>
+                      navigateNested(
+                        epicId,
+                        tabId,
+                        () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
+                        "user",
+                      ),
+                    onSplit: handleSplitFromMenu,
+                    onRevealInSidebar: handleRevealInSidebar,
+                    onRename: handleRename,
+                  }}
+                />
+              </div>
             ) : null}
             <div
               data-testid="tab-group-body"
               className="relative flex min-h-0 flex-1 flex-col"
             >
               {activeTab === null ? (
-                <PaneOpener
-                  epicId={epicId}
-                  tabId={tabId}
-                  groupId={pane.id}
-                  active={globallyActive}
-                />
+                <div inert={readOnly} className="flex min-h-0 flex-1">
+                  <PaneOpener
+                    epicId={epicId}
+                    tabId={tabId}
+                    groupId={pane.id}
+                    active={globallyActive}
+                  />
+                </div>
               ) : null}
               {activeTab !== null
                 ? mountedTabs.map((tab) => {
@@ -599,6 +617,11 @@ export const TabGroupView = memo(function TabGroupView(
                           !selected && !keepsBox && "hidden",
                         )}
                         aria-hidden={selected ? undefined : true}
+                        inert={
+                          readOnly
+                            ? !isMarkdownArtifactKind(tab.type)
+                            : undefined
+                        }
                       >
                         <TabBodySelectedContext.Provider value={selected}>
                           <ActiveTabBody
@@ -614,11 +637,13 @@ export const TabGroupView = memo(function TabGroupView(
                     );
                   })
                 : null}
-              <PaneDropZone
-                paneId={pane.id}
-                viewTabId={tabId}
-                tabCount={pane.tabInstanceIds.length}
-              />
+              <div inert={readOnly}>
+                <PaneDropZone
+                  paneId={pane.id}
+                  viewTabId={tabId}
+                  tabCount={pane.tabInstanceIds.length}
+                />
+              </div>
             </div>
           </div>
           <PaneEmphasis activeInstanceId={activeTab?.instanceId ?? null} />

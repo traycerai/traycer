@@ -1,6 +1,5 @@
 import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   AbortArtifactImageResponse,
@@ -25,8 +24,12 @@ export type ArtifactImagePreparation = Extract<
 >;
 
 interface FinishImageVariables {
-  readonly poolClient: HostClient<HostRpcRegistry> | null | undefined;
+  readonly capturedClient: HostClient<HostRpcRegistry> | null;
   readonly request: FinishArtifactImageRequest;
+}
+interface PrepareImageVariables {
+  readonly capturedClient: HostClient<HostRpcRegistry> | null;
+  readonly request: PrepareArtifactImageRequest;
 }
 
 export interface ArtifactImageOperations {
@@ -50,16 +53,14 @@ export function useArtifactImageOperations(
 ): ArtifactImageOperations {
   const client = useEpicSessionHostClient();
   const hostId = useEpicSessionHostId();
-  const poolClient = hostId === POOL_HOST_ID ? client : undefined;
   const prepareMutation = useHostMutation({
-    client,
+    client: ({ capturedClient }: PrepareImageVariables) => capturedClient,
     method: PREPARE_ARTIFACT_IMAGE_METHOD,
-    mapVariables: (variables: PrepareArtifactImageRequest) => variables,
+    mapVariables: (variables: PrepareImageVariables) => variables.request,
     options: { mutationKey: epicMutationKeys.prepareArtifactImage() },
   });
   const finishMutation = useHostMutation({
-    client: ({ poolClient: finishClient }: FinishImageVariables) =>
-      finishClient === undefined ? client : finishClient,
+    client: ({ capturedClient }: FinishImageVariables) => capturedClient,
     method: FINISH_ARTIFACT_IMAGE_METHOD,
     mapVariables: (variables: FinishImageVariables) => variables.request,
     options: { mutationKey: epicMutationKeys.finishArtifactImage() },
@@ -76,11 +77,14 @@ export function useArtifactImageOperations(
     async (
       source: PrepareArtifactImageRequest["source"],
     ): Promise<ArtifactImagePreparation> => {
-      const response = await prepareMutation.mutateAsync({ epicId, source });
+      const response = await prepareMutation.mutateAsync({
+        capturedClient: client,
+        request: { epicId, source },
+      });
       if (!response.ok) throw new Error(response.message);
       return response;
     },
-    [epicId, prepareMutation],
+    [client, epicId, prepareMutation],
   );
   const prepareBytes = useCallback(
     (bytes: Uint8Array) =>
@@ -97,7 +101,7 @@ export function useArtifactImageOperations(
       operationId: string,
     ): Promise<CommitArtifactImageResponse> => {
       const response = await finishMutation.mutateAsync({
-        poolClient,
+        capturedClient: client,
         request: { epicId, artifactId, operationId, commit: true },
       });
       if ("status" in response && response.status === "aborted") {
@@ -105,7 +109,7 @@ export function useArtifactImageOperations(
       }
       return response;
     },
-    [epicId, finishMutation, poolClient],
+    [client, epicId, finishMutation],
   );
   const abort = useCallback(
     async (
@@ -113,7 +117,7 @@ export function useArtifactImageOperations(
       operationId: string,
     ): Promise<AbortArtifactImageResponse> => {
       const response = await finishMutation.mutateAsync({
-        poolClient,
+        capturedClient: client,
         request: { epicId, artifactId, operationId, commit: false },
       });
       if (
@@ -125,7 +129,7 @@ export function useArtifactImageOperations(
       }
       return response;
     },
-    [epicId, finishMutation, poolClient],
+    [client, epicId, finishMutation],
   );
   return {
     supported: prepareSupported && finishSupported,

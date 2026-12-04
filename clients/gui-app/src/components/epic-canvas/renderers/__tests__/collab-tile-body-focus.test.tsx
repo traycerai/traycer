@@ -346,7 +346,7 @@ describe("focus in a collaborative document tile", () => {
     expectCaret();
   });
 
-  it("gives the next key to the recovered document after the canvas was inert", async () => {
+  it("keeps the displayed document focused and editable while the server changes", async () => {
     const { rig } = await mountTile("focus-inert");
     const computer = await rig.beginReturn({
       sessionIndex: 2,
@@ -357,14 +357,15 @@ describe("focus in a collaborative document tile", () => {
     const editor = placeCaret();
     act(() => rig.computerGoesAway());
     await waitFor(() => expect(rig.presentation().kind).toBe("establishing"));
-    expect(editor.closest("[inert]")).not.toBeNull();
-    // jsdom does not implement inert focus loss.
-    act(() => editor.blur());
+    expect(editor.isConnected).toBe(true);
+    expect(editor.closest("[inert]")).toBeNull();
+    expect(editor.getAttribute("contenteditable")).toBe("true");
+    expect(document.activeElement).toBe(editor);
+    await userEvent.keyboard("X");
+    expect(editorRoot().textContent).toBe("publishedX words");
+
     await rig.poolServesAgain(3);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
     expect(editorRoot().closest("[inert]")).toBeNull();
-    expectCaret();
-    await userEvent.keyboard("X");
-    expect(editorRoot().textContent).toBe("publishedX words");
   });
 });

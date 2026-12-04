@@ -2,7 +2,8 @@ import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
-import { useRef, useState, type ReactNode } from "react";
+import { use, useRef, useState, type ReactNode } from "react";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -327,6 +328,9 @@ export function ArtifactVersionHistoryEntryPoint(props: {
 function ArtifactVersionHistoryEntryPointContent(props: {
   readonly artifactId: string;
 }): ReactNode {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   const available = useArtifactVersionHistoryAvailable();
   const openEpicHandle = useMaybeOpenEpicHandle();
   const hostId = useTabHostId();
@@ -337,7 +341,10 @@ function ArtifactVersionHistoryEntryPointContent(props: {
 
   if (!open) {
     return (
-      <div className="pointer-events-none absolute top-2 right-2 z-10 flex items-center">
+      <div
+        inert={readOnly}
+        className="pointer-events-none absolute top-2 right-2 z-10 flex items-center"
+      >
         <span className="pointer-events-auto flex shrink-0 items-center rounded-md border border-border/60 bg-canvas px-0.5 shadow-sm">
           <TooltipWrapper
             label="Version history"
@@ -367,6 +374,7 @@ function ArtifactVersionHistoryEntryPointContent(props: {
       hostId={hostId}
       client={client}
       openEpicHandle={openEpicHandle}
+      readOnly={readOnly}
       onClose={() => setOpen(false)}
     />
   );
@@ -375,6 +383,7 @@ function ArtifactVersionHistoryEntryPointContent(props: {
 // This coordinates the restore union and both panel modes as one state machine.
 // eslint-disable-next-line complexity
 function ArtifactVersionHistoryPanel(props: {
+  readonly readOnly: boolean;
   readonly onClose: () => void;
   readonly artifactId: string;
   readonly epicId: string;
@@ -613,6 +622,7 @@ function ArtifactVersionHistoryPanel(props: {
   return (
     <>
       <aside
+        inert={props.readOnly}
         aria-label="Version history"
         data-testid="artifact-version-history-panel"
         data-artifact-version-history-panel
@@ -1258,12 +1268,15 @@ function RestoreVersionDialog(props: {
   readonly onRetry: () => void;
   readonly onConfirm: () => void;
 }): ReactNode {
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
   return (
     <Dialog
       open={props.target !== null}
       onOpenChange={(open) => !open && props.onCancel()}
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent inert={readOnly} className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Restore this version?</DialogTitle>
           <DialogDescription>

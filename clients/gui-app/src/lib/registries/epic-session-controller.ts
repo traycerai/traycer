@@ -437,6 +437,7 @@ interface ActiveRun {
    * without it and nothing is to be presented as failed.
    */
   outlivesCandidate: (candidate: OpenEpicStoreHandle | null) => boolean;
+  hasPendingSuccessor: () => boolean;
 }
 
 /**
@@ -574,7 +575,10 @@ function presentationEquals(
   return (
     left.kind === right.kind &&
     left.targetHostId === right.targetHostId &&
-    left.originalHostId === right.originalHostId
+    left.originalHostId === right.originalHostId &&
+    (left.kind !== "failed" ||
+      right.kind !== "failed" ||
+      left.successorPending === right.successorPending)
   );
 }
 
@@ -818,6 +822,8 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     next: EpicSessionPresentationState,
   ): void {
+    if (next.kind === "failed" && entry.run?.hasPendingSuccessor() === true)
+      next = { ...next, successorPending: true };
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
     if (presentationEquals(entry.presentation, next)) return;
@@ -1971,6 +1977,7 @@ function createEpicSessionController(): EpicSessionController {
       cancelled: false,
       cleanup: () => undefined,
       outlivesCandidate: () => false,
+      hasPendingSuccessor: () => false,
     };
     entry.run = run;
     const createHandle = handleFactoryFor(entry, env, inputs);
@@ -2162,6 +2169,13 @@ function createEpicSessionController(): EpicSessionController {
       });
     }
     let settled = false;
+    let installing = false;
+    run.hasPendingSuccessor = () =>
+      current !== null &&
+      entry.session === current &&
+      !run.cancelled &&
+      (!settled || installing) &&
+      !isEpicSessionHandleDead(nextHandle);
     /** The deadline has passed, and the return goes on behind the pool. */
     let returnHeld = false;
     /** The computer's session ended, and the next try is still to come. */
@@ -2337,6 +2351,7 @@ function createEpicSessionController(): EpicSessionController {
       presentWithoutPool();
       if (!candidateReady() || waitsOnPool()) return;
       settled = true;
+      installing = true;
       const transfer =
         current !== null && shouldTransferRoot(current)
           ? transferLegacyRoot(current.handle)
@@ -2347,6 +2362,7 @@ function createEpicSessionController(): EpicSessionController {
           ? readPendingChatCreations(current.handle)
           : null;
       if (transfer === null && creations === null) {
+        installing = false;
         completeReplacement(current, false, null);
         return;
       }
@@ -2354,6 +2370,7 @@ function createEpicSessionController(): EpicSessionController {
         transfer ?? Promise.resolve(false),
         creations ?? Promise.resolve(null),
       ]).then(([transferred, read]) => {
+        installing = false;
         // The candidate's updates were not looked at while the outgoing
         // session was read, and the pool watcher only sees transitions after
         // install, so a pool candidate's readiness is decided again here.
