@@ -199,10 +199,9 @@ function movedPickCarry(input: {
 }
 
 /**
- * The one site that writes the carry ({@link movedPickCarry}), from the
- * stores' state at the moment it runs, never from a render: the same answer
- * whether it is woken by the status or the list answering, or by a named
- * entry settling.
+ * The one site that writes the carry ({@link movedPickCarry}), reading the
+ * pending entry and the pick from the stores at the moment it runs: the same
+ * answer whatever woke it.
  */
 function settleMovedPick(moved: LocalPick, list: MovedPickList): void {
   const picks = useSettingsEnvironmentPickStore.getState();
@@ -229,9 +228,13 @@ function settleMovedPick(moved: LocalPick, list: MovedPickList): void {
 
 /**
  * Turns the Local pick on screen whose computer moved to Personal into
- * Personal with that computer still shown (`settleMovedPick`). It asks once
- * the status or Personal's list answers, and again whenever a named entry
- * settles (lands or is abandoned).
+ * Personal with that computer still shown (`settleMovedPick`). The decision
+ * runs only in this effect, after a commit, and every wake is a render: the
+ * status or Personal's list answering, and the pending entry changing
+ * (requested, replaced, landed or abandoned). Never from inside a store's
+ * notification, so a store passing through "no entry" while one entry
+ * replaces another is never seen. A pick the person makes changes `pick`,
+ * which remounts or unmounts this.
  *
  * Mounted by the dropdown and by the upkeep alike; the first to write wins
  * and the other then finds no moved pick to turn.
@@ -241,16 +244,13 @@ function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
   const running = useHostsRunningPersonal(true);
   const answered = running.state !== "loading";
   const named = running.hosts.some((host) => host.hostId === hostId);
+  // Wakes the decision only; the decision reads the pending entry live.
+  const pendingHostId = useSettingsHostScopeStore(
+    (state) => state.pendingHostId,
+  );
   useEffect(() => {
-    const moved: LocalPick = { kind: "local", hostId, hostName };
-    const list: MovedPickList = { answered, named };
-    settleMovedPick(moved, list);
-    return useSettingsHostScopeStore.subscribe((state, previous) => {
-      if (previous.pendingHostId !== null && state.pendingHostId === null) {
-        settleMovedPick(moved, list);
-      }
-    });
-  }, [answered, named, hostId, hostName]);
+    settleMovedPick({ kind: "local", hostId, hostName }, { answered, named });
+  }, [answered, named, hostId, hostName, pendingHostId]);
   return null;
 }
 

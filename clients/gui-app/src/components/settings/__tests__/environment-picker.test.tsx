@@ -11,7 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentPicker } from "@/components/settings/environment-picker";
 import type {
@@ -1260,6 +1260,63 @@ describe("a Local pick whose computer moved to Personal", () => {
     );
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
+
+  it.each([
+    {
+      phase: "layout",
+      note: "the entry writes before the carry's passive effect",
+    },
+    {
+      phase: "passive",
+      note: "the carry is woken first and finds the entry pending",
+    },
+  ] as const)(
+    "ends on the computer an entry lands on in the commit that wakes the carry: $note",
+    ({ phase }) => {
+      answer("old", running, V11);
+      useSettingsEnvironmentPickStore.setState({ pick: oldLocal });
+      showMacUnderPersonal();
+      runningOn([], { state: "loading" });
+      const view = renderPicker("mac");
+      act(() => useSettingsHostScopeStore.getState().requestHost("other"));
+      const seen: string[] = [];
+      function EntryLands(): null {
+        const land = (): void => {
+          const picks = useSettingsEnvironmentPickStore.getState();
+          seen.push(`${phase}: pick is ${picks.pick?.kind ?? "none"} first`);
+          picks.followPick(
+            useSettingsHostScopeStore.getState().pendingAct,
+            PERSONAL_PICK,
+          );
+          useSettingsHostScopeStore
+            .getState()
+            .completeHostEntry(otherShown, PERSONAL_PICK);
+        };
+        useLayoutEffect(() => {
+          if (phase === "layout") land();
+        }, []);
+        useEffect(() => {
+          if (phase === "passive") land();
+        }, []);
+        return null;
+      }
+
+      runningOn(["old"], {});
+      view.rerender(
+        <>
+          {pickerElement("mac")}
+          <EntryLands />
+        </>,
+      );
+
+      expect(seen).toEqual([`${phase}: pick is local first`]);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+      expect(shownUnderPersonal()).toEqual(otherShown);
+      expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    },
+  );
 
   it("shows the held default on the trigger until the list answers, then Personal with the computer", () => {
     answer("old", awaiting, V11);
