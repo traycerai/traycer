@@ -107,19 +107,15 @@ function editableText(root: Node): string {
   return text;
 }
 
-function inputHasLanded(editor: Editor, positions: number[]): boolean {
-  for (const pos of positions) {
-    const node = editor.state.doc.nodeAt(pos);
-    const dom = editor.view.nodeDOM(pos);
-    if (
-      node === null ||
-      !node.isTextblock ||
-      dom === null ||
-      editableText(dom) !== node.textContent
-    )
+function inputHasLanded(editor: Editor, blocks: Node[]): boolean {
+  for (const dom of blocks) {
+    if (!editor.view.dom.contains(dom)) continue;
+    const position = editor.view.posAtDOM(dom, 0);
+    const node = editor.state.doc.resolve(position).parent;
+    if (!node.isTextblock || editableText(dom) !== node.textContent)
       return false;
   }
-  positions.length = 0;
+  blocks.length = 0;
   return true;
 }
 
@@ -321,7 +317,7 @@ export function useCollabTileEditor(
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
   const composing = useRef(false);
-  const receivedInput = useRef<number[]>([]);
+  const receivedInput = useRef<Node[]>([]);
   const inputSettledListeners = useRef(new Set<() => void>());
   if (fallbackBinding !== null && fallbackBinding.doc === doc)
     setFallbackBinding(null);
@@ -430,7 +426,9 @@ export function useCollabTileEditor(
         : editor.state.selection;
       if (selection.$from.depth === 0) return;
       const pos = selection.$from.before();
-      if (!receivedInput.current.includes(pos)) receivedInput.current.push(pos);
+      const dom = editor.view.nodeDOM(pos);
+      if (dom !== null && !receivedInput.current.includes(dom))
+        receivedInput.current.push(dom);
     };
     const input = (event: Event) => {
       if (!(event instanceof InputEvent)) return;
@@ -438,16 +436,8 @@ export function useCollabTileEditor(
       if (!isChild(event) && receivedInput.current.length === 0)
         beforeInput(event);
     };
-    const transaction = ({
-      transaction: tr,
-    }: {
-      transaction: import("@tiptap/pm/state").Transaction;
-    }) => {
+    const transaction = () => {
       wake();
-      if (tr.docChanged)
-        receivedInput.current = receivedInput.current.map((pos) =>
-          tr.mapping.map(pos, 1),
-        );
     };
     root.addEventListener("compositionstart", start);
     root.addEventListener("compositionend", end);

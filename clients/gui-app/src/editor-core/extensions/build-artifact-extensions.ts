@@ -290,7 +290,11 @@ export function buildArtifactExtensions(
       });
     },
     onDestroy() {
-      presenceLeases.get(this.editor)?.release();
+      try {
+        presenceLeases.get(this.editor)?.release();
+      } catch {
+        // Presence observers must not prevent the editor view from closing.
+      }
       presenceLeases.delete(this.editor);
     },
   });

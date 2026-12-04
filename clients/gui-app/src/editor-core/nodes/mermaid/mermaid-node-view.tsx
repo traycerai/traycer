@@ -200,7 +200,7 @@ export function MermaidNodeView(props: NodeViewProps) {
       window.clearTimeout(attrTimerRef.current);
     attrTimerRef.current = window.setTimeout(() => {
       attrTimerRef.current = null;
-      commitDraft(draftRef.current);
+      if (pendingDraftRef.current) commitDraft(draftRef.current);
     }, ATTR_DEBOUNCE_MS);
     return () => {
       if (attrTimerRef.current !== null) {
