@@ -342,7 +342,10 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
         hostId,
         userId,
         method,
-        ...(callerContract === undefined ? [] : [callerContract]),
+        ...(callerContract !== undefined &&
+        ("callerVersion" in callerContract || mode === "join")
+          ? [callerContract]
+          : []),
         scope === undefined
           ? requestKey
           : { latestScope: stableWireJson(scope) },
