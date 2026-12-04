@@ -1,7 +1,14 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type {
+  ChatKind,
   ChatRecordSummaryV17,
   ChatRecordSummaryV18,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -13,6 +20,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { submitCapture } from "./chat-tile-queue-edit-captures";
 import {
@@ -21,6 +29,7 @@ import {
   cleanUpQueueEditTileTest,
   editRow,
   emitChatSnapshot,
+  emitPendingQuestion,
   EPIC_ID,
   hostState,
   LOCAL_PICK,
@@ -40,6 +49,8 @@ import {
 const UPDATING_NOTICE = "This chat is read-only until its update finishes.";
 const UNCHECKED_NOTICE =
   "We couldn't finish checking this chat. It's read-only for now.";
+const AGENT_NOTICE =
+  "Agents take their work from their bot. Message the bot instead.";
 const SET_ASIDE_NOTICE =
   "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
 const NAMED = [{ ownerUserId: "owner-1", chatId: CHAT_ARTIFACT.id }];
@@ -80,6 +91,11 @@ function liveHandle() {
 
 /** The tile's chat, with no kind, living on the host the status lane is bound to. */
 function publishKindlessRecord(): void {
+  publishRecord(null);
+}
+
+/** The tile's chat, stating `chatKind`, living on the host the status lane is bound to. */
+function publishRecord(chatKind: ChatKind | null): void {
   const handle = liveHandle();
   const laneHostId = getEpicSessionHandleHostId(handle);
   if (laneHostId === null) throw new Error("expected the session's host");
@@ -103,6 +119,7 @@ function publishKindlessRecord(): void {
       head: null,
       evicted: false,
       pendingMove: false,
+      ...(chatKind === null ? {} : { chatKind }),
     };
   act(() => {
     handle.store.getState().applyChatRecords([record], null);
@@ -183,6 +200,40 @@ describe("a chat with a reason while the task's chats are updated", () => {
     expect(screen.getByTestId("teardown-commit-dialog")).toBeTruthy();
     expect(toastTitles().slice(toastsBefore)).toContain(UPDATING_NOTICE);
   });
+});
+
+describe("a pending question drawn in full", () => {
+  afterEach(() => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, false);
+  });
+
+  it.each([
+    ["being updated", null, { kindlessAreUpdating: true }, UPDATING_NOTICE],
+    ["whose stated kind is agent", "agent", {}, AGENT_NOTICE],
+  ] as const)(
+    "a chat %s says why above the card, and the card still answers",
+    async (_what, chatKind, result, notice) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      // A question waits on the person only while its turn runs.
+      hostState.turnRunning = true;
+      renderChatTile();
+      await screen.findByText("Host chat content");
+      publishRecord(chatKind);
+      setResult(result);
+
+      emitPendingQuestion("Which path should we take?");
+
+      const card = await screen.findByTestId("interview-card");
+      expect(screen.getByText(notice)).not.toBeNull();
+      fireEvent.click(
+        within(card).getByRole("button", { name: "1. Option A" }),
+      );
+      fireEvent.click(within(card).getByRole("button", { name: "Submit" }));
+      expect(chatHarness.sent.map((frame) => frame.kind)).toEqual([
+        "interviewAnswer",
+      ]);
+    },
+  );
 });
 
 describe("a chat set aside", () => {

@@ -1151,10 +1151,19 @@ function ComposerSurface(props: {
     );
   }
   if (model.interview.pending !== null) {
+    // A chat that takes no person's message says why above the card, which
+    // stays answerable: answering a pending question is still allowed.
+    const explained = !model.access.messageInput;
     return (
       <>
         {escapeHatch}
-        <ComposerSlotShell topSpacing={belowSpacing} bottomSpacing="normal">
+        {explained ? (
+          <AgentChatNotice topSpacing={belowSpacing} turn={model.turn} />
+        ) : null}
+        <ComposerSlotShell
+          topSpacing={explained ? "connected" : belowSpacing}
+          bottomSpacing="normal"
+        >
           <PendingInterviewCard
             key={`${model.composer.nodeId}:${model.interview.pending.blockId}`}
             chatId={model.composer.nodeId}
