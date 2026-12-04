@@ -807,6 +807,9 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   draftImageStore.registerPersistedImageRootSource(() =>
     undeliveredSends.rootHashes(),
   );
+  draftImageStore.registerPersistedImageRootSource(() =>
+    landingSends.chatDraftRootHashes(),
+  );
 
   const launchDisplay =
     readResolutionTestDisplay(process.env) ??
@@ -1320,6 +1323,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     tray,
     desktopStateStore,
     desktopStateService,
+    landingSends,
     windowGeometryPersistence,
     quitState: shellQuitState,
   });
@@ -1776,6 +1780,7 @@ interface LifecycleServices {
   readonly tray: DesktopTrayController | null;
   readonly desktopStateStore: DesktopStateStore;
   readonly desktopStateService: DesktopStateService;
+  readonly landingSends: LandingSendStore;
   readonly windowGeometryPersistence: WindowGeometryPersistence;
   readonly quitState: ShellQuitState;
 }
@@ -1800,7 +1805,16 @@ function wireAppLifecycle(state: BootState, services: LifecycleServices): void {
   const quitGate = new QuitGate({
     ...quitStateFlushes({
       windows: services.desktopStateStore,
-      service: services.desktopStateService,
+      service: {
+        flush: async () => {
+          await services.desktopStateService.flush();
+          await services.landingSends.flushChatDraftsAtQuit((drafts) =>
+            services.desktopStateService.removeSubmittedDraftVersions(drafts),
+          );
+        },
+        isDrained: () => services.desktopStateService.isDrained(),
+        unsavedStores: () => services.desktopStateService.unsavedStores(),
+      },
       geometry: services.windowGeometryPersistence,
       endPicksCopy: () => services.bridge.endLegacyLandingPicks(),
     }),

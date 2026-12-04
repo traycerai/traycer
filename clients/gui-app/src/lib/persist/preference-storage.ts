@@ -1,7 +1,6 @@
-import {
-  mirroredDraftFingerprint,
-  parseMirroredDraftRow,
-} from "@traycer-clients/shared/landing-send-operations";
+import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
+import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
+import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { appLogger } from "@/lib/logger";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
@@ -46,7 +45,6 @@ let routeBaseline: {
 } | null = null;
 let currentOperation: PreferenceOperation | undefined;
 let currentOutcome: ((result: PreferenceSendResult) => void) | null = null;
-
 /**
  * Run `write`, a store `set` whose persisted change is exactly `operation`:
  * the store's write sends the named operation, which the main process
@@ -187,48 +185,6 @@ function policedFields(
   });
 }
 
-function withDraftEditBases(
-  name: string,
-  edit: PreferenceEdit,
-  previous: unknown,
-  served: unknown,
-): PreferenceEdit {
-  if (!DRAFT_KEYS.has(name)) return edit;
-  return {
-    ...edit,
-    fields: edit.fields.map((field) => {
-      const [collection, address] = field.path;
-      if (
-        field.kind === "delete" ||
-        field.path.length !== 2 ||
-        (collection !== "drafts" && collection !== "draftPatchesByEpicId")
-      )
-        return field;
-      const member = (state: unknown) => {
-        const rows = isFieldRecord(state) ? state[collection] : undefined;
-        return parseMirroredDraftRow(
-          isFieldRecord(rows) ? rows[address] : undefined,
-        );
-      };
-      const before = member(previous);
-      const actual = member(served);
-      const fingerprint =
-        before === null ? null : mirroredDraftFingerprint(before);
-      let revision =
-        typeof before?.admittedRevision === "number"
-          ? before.admittedRevision
-          : 0;
-      if (
-        actual !== null &&
-        typeof actual.admittedRevision === "number" &&
-        mirroredDraftFingerprint(actual) === fingerprint
-      )
-        revision = actual.admittedRevision;
-      return { ...field, draftBase: { revision, fingerprint } };
-    }),
-  };
-}
-
 function projectedEdit(
   name: string,
   value: PreferenceRecordValue,
@@ -261,7 +217,34 @@ function projectedEdit(
     before.version < value.version;
   return {
     version: value.version,
-    fields: policedFields(name, fields, migrating),
+    fields: policedFields(name, fields, migrating).map((edit) => {
+      if (edit.kind !== "delete" || edit.path.length !== 2) return edit;
+      const [field, address] = edit.path;
+      const composer =
+        name === "traycer-gui-app:composer-drafts-by-task" &&
+        field === "drafts";
+      if (
+        !composer &&
+        !(
+          name === "traycer-gui-app:new-conversation-drafts" &&
+          field === "draftPatchesByEpicId"
+        )
+      )
+        return edit;
+      const rows = before?.[field];
+      const row = isFieldRecord(rows)
+        ? parseMirroredDraftRow(rows[address])
+        : null;
+      if (row === null) return edit;
+      const chatId = composer
+        ? chatDraftAddressFromKey(address)?.chatId
+        : undefined;
+      const draftId =
+        chatId === undefined
+          ? row.draftId
+          : persistedComposerDraftId(row, chatId);
+      return typeof draftId === "string" ? { ...edit, draftId } : edit;
+    }),
   };
 }
 
@@ -282,6 +265,7 @@ export interface PreferenceRecord {
   /** From one counter in the main process: larger is later, across records. */
   readonly revision: number;
   readonly draftProjection?: true;
+  readonly reconciling?: true;
 }
 
 export interface PreferenceRecordId {
@@ -630,6 +614,7 @@ const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
  */
 const DRAFT_KEYS: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
 
+/** An optimistic draft write can identify the exact payload before admission. */
 export function isRoutedPreferenceKey(key: string): boolean {
   return DEVICE_KEYS.has(key);
 }
@@ -837,6 +822,12 @@ export function preferenceLedgerHeld(): boolean {
   return desktopPreferences?.ledgerHeld() ?? false;
 }
 
+/** Whether the record has attached and is outside an import index hold. */
+export function isPreferenceServed(key: string): boolean {
+  requireRouted(key);
+  return backend.knows(key);
+}
+
 export function onPreferenceLedgerReady(listener: () => void): () => void {
   ledgerReadyListeners.add(listener);
   return () => {
@@ -898,8 +889,7 @@ export const preferenceStorage: PreferenceStorage = {
   },
   editClearRevision: () => backend.editClearRevision(),
   servedItem: (key) => {
-    requireRouted(key);
-    if (!backend.knows(key)) {
+    if (!isPreferenceServed(key)) {
       throw new Error(`the preference record is not known yet: ${key}`);
     }
     return backend.getItem(key);
@@ -1649,6 +1639,8 @@ class DesktopPreferences implements PreferenceBackend {
     advanceAppliedClear(this.knownClear, false);
   }
 
+  private readonly reconcilingRecords = new Set<string>();
+
   private installSnapshot(
     snapshot: PreferenceSnapshot,
     importReport: PreferenceImportReport,
@@ -1671,6 +1663,8 @@ class DesktopPreferences implements PreferenceBackend {
         ? snapshot.records[key]
         : undefined;
       if (record !== undefined && !this.localKeys.has(key)) {
+        if (!clearedSinceSnapshot && record.reconciling === true)
+          this.reconcilingRecords.add(key);
         this.copies.set(
           key,
           clearedSinceSnapshot && record.revision <= heardClear
@@ -1690,7 +1684,9 @@ class DesktopPreferences implements PreferenceBackend {
   }
 
   knows = (key: string): boolean =>
-    this.attached && (!this.heldLedger || this.localKeys.has(key));
+    this.attached &&
+    (this.localKeys.has(key) ||
+      (!this.heldLedger && !this.reconcilingRecords.has(key)));
 
   whenServed(key: string): Promise<void> {
     if (this.knows(key)) return Promise.resolve();
@@ -1733,13 +1729,6 @@ class DesktopPreferences implements PreferenceBackend {
         return;
       edit = { ...edit, initialize: parsed.state };
     }
-    if (edit !== undefined)
-      edit = withDraftEditBases(
-        key,
-        edit,
-        preferenceBaseline(key),
-        parseRecordValue(this.copyOf(key).served ?? "")?.state,
-      );
     this.writeDevice(
       key,
       { edit, listener, clearRevision: this.knownClear },
@@ -2153,6 +2142,7 @@ class DesktopPreferences implements PreferenceBackend {
       // main refuses it: none stays on what this window shows.
       copy.sentEdits.clear();
       if (revision > copy.revision) {
+        this.reconcilingRecords.delete(key);
         copy.revision = revision;
         copy.value = null;
         copy.served = null;
@@ -2874,11 +2864,16 @@ class DesktopPreferences implements PreferenceBackend {
     copy: PreferenceCopy,
     record: PreferenceRecord,
   ): void {
+    const wasReconciling = this.reconcilingRecords.has(key);
+    if (record.reconciling === true) this.reconcilingRecords.add(key);
+    else this.reconcilingRecords.delete(key);
     copy.revision = record.revision;
     copy.served = serialize(record.value);
     let value = copy.served;
     for (const write of copy.heldEdits.values()) value = write(value);
     this.show(key, copy, value);
+    if (wasReconciling && record.reconciling !== true)
+      this.releaseServedWaiters();
     if (record.draftProjection !== true || this.copies.get(key) !== copy)
       return;
     const previous = projectingDraftRecord;

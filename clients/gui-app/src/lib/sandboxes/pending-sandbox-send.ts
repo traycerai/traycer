@@ -61,6 +61,10 @@ import {
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  finishDesktopSandboxDraftReturn,
+  reserveDesktopSandboxDraft,
+} from "@/lib/persist/landing-sends-port";
+import {
   desktopUndeliveredSends,
   markMintedUndeliveredSend,
   takeMintedUndeliveredSend,
@@ -220,6 +224,38 @@ export interface PendingSandboxSendInput {
   readonly now: number;
 }
 
+function sandboxDraftSource(
+  input: PendingSandboxSendInput,
+  id: string,
+): Pick<
+  PendingSandboxSend,
+  | "draftDeliveries"
+  | "sandboxSetupFixFile"
+  | "sandboxSetupOrigin"
+  | "sandboxSetupStage"
+> {
+  const {
+    draftDeliveries,
+    sandboxSetupFixFile,
+    sandboxSetupOrigin,
+    sandboxSetupStage,
+  } = input;
+  return {
+    ...(draftDeliveries === undefined
+      ? {}
+      : {
+          draftDeliveries: draftDeliveries.map((delivery) =>
+            delivery.source === undefined
+              ? delivery
+              : { ...delivery, sandboxSendId: id },
+          ),
+        }),
+    ...(sandboxSetupFixFile === undefined ? {} : { sandboxSetupFixFile }),
+    ...(sandboxSetupOrigin === undefined ? {} : { sandboxSetupOrigin }),
+    ...(sandboxSetupStage === undefined ? {} : { sandboxSetupStage }),
+  };
+}
+
 /**
  * Hands a surface's staged send to its task: the stage moves, its create key
  * with it, under a pending send's key, and the message and its settings are
@@ -251,6 +287,8 @@ export function handPendingSandboxSend(
   markPendingSandboxSendHanded(id);
   const store = useStagedSandboxStore.getState();
   const clientRequestId = stage.clientRequestId ?? id;
+  const userId = useAuthStore.getState().profile?.userId ?? null;
+  const draftSource = sandboxDraftSource(input, id);
   let restoreStage: (() => void) | null = null;
   // On the desktop a send main did not save stays the surface's: its stage
   // goes back, nothing is created, and the caller keeps the draft.
@@ -272,7 +310,6 @@ export function handPendingSandboxSend(
     return null;
   };
   try {
-    const userId = useAuthStore.getState().profile?.userId ?? null;
     restoreStage = handOverStagedSandbox(
       input.fromSurfaceKey,
       surfaceKey,
@@ -293,18 +330,7 @@ export function handPendingSandboxSend(
       epicId: input.epicId,
       request: input.request,
       content: input.content,
-      ...(input.draftDeliveries === undefined
-        ? {}
-        : { draftDeliveries: input.draftDeliveries }),
-      ...(input.sandboxSetupFixFile === undefined
-        ? {}
-        : { sandboxSetupFixFile: input.sandboxSetupFixFile }),
-      ...(input.sandboxSetupOrigin === undefined
-        ? {}
-        : { sandboxSetupOrigin: input.sandboxSetupOrigin }),
-      ...(input.sandboxSetupStage === undefined
-        ? {}
-        : { sandboxSetupStage: input.sandboxSetupStage }),
+      ...draftSource,
       text: input.text,
       settings: input.settings,
       createdAt: input.now,
@@ -318,7 +344,13 @@ export function handPendingSandboxSend(
   }
   if (
     !stagedCreateKeySaved(surfaceKey, clientRequestId) ||
-    pendingSandboxSendWithdrawalState(id) === "gone"
+    pendingSandboxSendWithdrawalState(id) === "gone" ||
+    !reserveDesktopSandboxDraft(
+      id,
+      input.epicId,
+      userId,
+      draftSource.draftDeliveries,
+    )
   )
     return abandon();
   return id;
@@ -897,6 +929,7 @@ async function returnBoundMessage(
     await outcome.readsSettled;
     if (outcome.draftId === null || !boundReturnCurrent(send))
       return { kind: "none" };
+    finishDesktopSandboxDraftReturn(id, send.userId);
     returned = { kind: "landing-draft", draftId: outcome.draftId };
   } else {
     const qualified =

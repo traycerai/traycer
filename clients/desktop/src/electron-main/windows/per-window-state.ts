@@ -1,3 +1,4 @@
+import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { isDeepStrictEqual } from "node:util";
 import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
 import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
@@ -8,7 +9,10 @@ import {
   type LandingDraftLineage,
   type LandingDraftLineageEdit,
 } from "@traycer-clients/shared/landing-draft-lineage";
-import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import {
+  landingDraftContentFingerprint,
+  type DisplacedDraftRecovery,
+} from "@traycer-clients/shared/landing-send-operations";
 import { createHash, randomUUID } from "node:crypto";
 import { movedTabLayout } from "./moved-tab-layout";
 import { EventEmitter } from "node:events";
@@ -19,7 +23,10 @@ import type {
   PerWindowStatePatch,
   PerWindowStateUpdateAcknowledgement,
 } from "../../ipc-contracts/window-types";
-import type { DesktopStateStore } from "./desktop-state-store";
+import type {
+  DesktopStateStore,
+  LandingRecoveryReceiptCandidate,
+} from "./desktop-state-store";
 
 export interface PerWindowStateChange {
   readonly windowId: string;
@@ -48,6 +55,35 @@ export interface DeliveredLandingDrafts {
   /** The window file no longer holds a delivered copy up to `revision`. */
   removalsWritten(revision: number): void;
   onRetirementChange(listener: () => void): () => void;
+  bindLandingRecoveryProof?(
+    read: (
+      token: string,
+      waiting: Omit<LandingRecoveryReceiptCandidate, "token"> | null,
+    ) => boolean | null,
+  ): void;
+  landingRecoveryUpgrades?(
+    windowId: string,
+  ): Readonly<Record<string, LandingRecoveryUpgrade>> | null;
+  issuedLandingRecoveryUpgrades?(
+    windowId: string,
+  ): Readonly<Record<string, LandingRecoveryUpgrade>>;
+  checkLandingRecoveryWrites?(): void;
+  activeLandingRecoveryClaims?(): ReadonlySet<string> | null;
+  claimLandingRecoveryWrite?(
+    recovery: DisplacedDraftRecovery,
+    draftId: string,
+    clearRevision: number,
+    fingerprint: string,
+    previousFingerprint: string | null,
+    ownerWindowId: string,
+  ): string | null;
+}
+
+interface LandingRecoveryWrite {
+  readonly token: string;
+  readonly windowId: string;
+  readonly draft: PerWindowLandingDraft;
+  readonly upgrade: boolean;
 }
 
 type PerWindowStateListener = (change: PerWindowStateChange) => void;
@@ -251,8 +287,22 @@ export class PerWindowState {
       this.pendingLandingMoves.get(windowId) ??
       heldRoute?.id ??
       this.store?.heldLandingRoute(windowId);
+    const served = this.get(windowId);
+    const upgradeClaims = this.delivered?.landingRecoveryUpgrades?.(windowId);
+    const landingRecoveryUpgrades = Object.fromEntries(
+      served.landingDrafts.flatMap((draft) => {
+        const upgrade = upgradeClaims?.[draft.id];
+        return upgrade !== undefined &&
+          landingDraftContentFingerprint(draft.content) === upgrade.fingerprint
+          ? [[draft.id, upgrade]]
+          : [];
+      }),
+    );
     const snapshot = {
-      ...this.get(windowId),
+      ...served,
+      ...(Object.keys(landingRecoveryUpgrades).length === 0
+        ? {}
+        : { landingRecoveryUpgrades }),
       ...(pending === undefined ? {} : { pendingLandingDraftId: pending }),
       ...(this.landingClearRevision === 0
         ? {}
@@ -430,6 +480,7 @@ export class PerWindowState {
       this.landingClearRevision > 0 &&
       (patch.landingDrafts ?? []).length > 0;
     const restoredDraftIds: string[] = [];
+    const recoveryWrites = new Map<string, LandingRecoveryWrite>();
     const accepted = staleList
       ? uniqueLandingDrafts(current.landingDrafts)
       : patch.landingDraftEdits !== undefined
@@ -438,6 +489,7 @@ export class PerWindowState {
             current.landingDrafts,
             patch.landingDraftEdits,
             restoredDraftIds,
+            recoveryWrites,
           )
         : "landingDrafts" in patch
           ? this.acceptLandingDrafts(
@@ -527,29 +579,38 @@ export class PerWindowState {
       capabilities: this.capabilities(),
       revision: next.revision ?? 0,
     };
-    const publish = (): void => {
-      const snapshot = this.landingProjection(windowId);
-      this.events.emit("change", {
-        windowId,
-        snapshot:
-          restoredDraftIds.length === 0
-            ? snapshot
-            : { ...snapshot, landingDraftsRestored: restoredDraftIds },
-        origin: restoredDraftIds.length === 0 ? "update" : "landing-restore",
-      });
-    };
+    const entries: Record<string, PerWindowSnapshot> = { [windowId]: next };
+    const upgrades = this.applyLandingRecoveryUpgrades(
+      windowId,
+      entries,
+      recoveryWrites,
+    );
     if (this.store === null) {
-      publish();
+      this.publishWindowUpdate(windowId, restoredDraftIds);
       return Promise.resolve(acknowledgement);
     }
+    this.store.recordLandingRecoveryWrites(
+      [...recoveryWrites.values()].map(
+        ({ token, windowId: owner, draft, upgrade }) => ({
+          token,
+          windowId: owner,
+          draftId: draft.id,
+          fingerprint: landingDraftContentFingerprint(draft.content),
+          ...(upgrade ? { upgrade: true } : {}),
+        }),
+      ),
+    );
+    const confirmed = this.recordConfirmedLandingRecoveries(windowId, patch);
     // Equal updates still inherit the record's pending durability.
     const durableWrite = this.store.setWindowSnapshots(
-      { [windowId]: next },
+      entries,
       lineageEdits,
       null,
     );
     return durableWrite.then(() => {
-      publish();
+      this.publishWindowUpdate(windowId, restoredDraftIds);
+      for (const [owner, draftIds] of upgrades)
+        if (owner !== windowId) this.publishWindowUpdate(owner, draftIds);
       if (lineageEdits.length > 0) {
         for (const other of this.snapshots.keys()) {
           if (other === windowId) continue;
@@ -563,8 +624,80 @@ export class PerWindowState {
           });
         }
       }
+      if (!confirmed)
+        throw new Error("landing recovery confirmation is pending");
       return acknowledgement;
     });
+  }
+
+  private publishWindowUpdate(
+    windowId: string,
+    restoredDraftIds: readonly string[],
+  ): void {
+    const snapshot = this.landingProjection(windowId);
+    this.events.emit("change", {
+      windowId,
+      snapshot:
+        restoredDraftIds.length === 0
+          ? snapshot
+          : {
+              ...snapshot,
+              landingDraftsRestored: restoredDraftIds,
+            },
+      origin: restoredDraftIds.length === 0 ? "update" : "landing-restore",
+    });
+  }
+
+  private recordConfirmedLandingRecoveries(
+    windowId: string,
+    patch: PerWindowStatePatch,
+  ): boolean {
+    const confirmations = (patch.landingDraftEdits ?? [])
+      .filter((edit) => edit.kind === "confirm-recovery")
+      .filter(
+        ({ clearRevision }) => clearRevision === this.landingClearRevision,
+      );
+    if (confirmations.length === 0) return true;
+    const readable = this.delivered?.landingRecoveryUpgrades?.(windowId);
+    const issued =
+      readable ?? this.delivered?.issuedLandingRecoveryUpgrades?.(windowId);
+    // Record proof alongside an edit or removal, even if the ledger cannot
+    // yet consume it. This still requires an earlier durable offer.
+    const accepted = this.store?.acknowledgeLandingRecoveryWrites(
+      confirmations.flatMap(({ draftId, token }) => {
+        const claim = issued?.[draftId];
+        return claim?.token === token
+          ? [{ windowId, draftId, token, fingerprint: claim.fingerprint }]
+          : [];
+      }),
+    );
+    return readable !== null && accepted === true;
+  }
+
+  private applyLandingRecoveryUpgrades(
+    writer: string,
+    entries: Record<string, PerWindowSnapshot>,
+    writes: ReadonlyMap<string, LandingRecoveryWrite>,
+  ): ReadonlyMap<string, readonly string[]> {
+    const upgrades = new Map<string, string[]>();
+    for (const { windowId, draft, upgrade } of writes.values()) {
+      if (!upgrade) continue;
+      const restored = upgrades.get(windowId) ?? [];
+      restored.push(draft.id);
+      upgrades.set(windowId, restored);
+      if (windowId === writer) continue;
+      const current = entries[windowId] ?? this.storedSnapshot(windowId);
+      const upgraded = {
+        ...current,
+        revision: (current.revision ?? 0) + 1,
+        landingDrafts: current.landingDrafts.map((row) =>
+          row.id === draft.id ? draft : row,
+        ),
+      };
+      entries[windowId] = upgraded;
+      this.snapshots.set(windowId, upgraded);
+    }
+    return upgrades;
   }
 
   legacyLandingAccount(): string | null {
@@ -660,6 +793,7 @@ export class PerWindowState {
     current: readonly PerWindowLandingDraft[],
     edits: NonNullable<PerWindowStatePatch["landingDraftEdits"]>,
     restoredDraftIds: string[],
+    recoveryWrites: Map<string, LandingRecoveryWrite>,
   ): readonly PerWindowLandingDraft[] {
     const rows = new Map(current.map((draft) => [draft.id, draft]));
     for (const edit of edits) {
@@ -670,16 +804,34 @@ export class PerWindowState {
         continue;
       if (edit.kind === "create") {
         const { id } = edit.draft;
-        if (!rows.has(id) && !this.transferredDrafts.has(id))
-          rows.set(
-            id,
-            this.orderLocalContentEdit(
-              { ...edit.draft, settings: null },
-              undefined,
-            ),
+        if (edit.recovery !== undefined) {
+          if (recoveryWrites.has(id)) continue;
+          const accepted = this.claimLandingRecovery(
+            windowId,
+            rows.get(id),
+            edit.draft,
+            edit.recovery,
+            edit.clearRevision,
           );
+          if (accepted === null) continue;
+          recoveryWrites.set(id, accepted);
+          if (accepted.windowId === windowId) {
+            restoredDraftIds.push(id);
+            rows.set(id, accepted.draft);
+          }
+          continue;
+        }
+        if (rows.has(id) || this.transferredDrafts.has(id)) continue;
+        rows.set(
+          id,
+          this.orderLocalContentEdit(
+            { ...edit.draft, settings: null },
+            undefined,
+          ),
+        );
         continue;
       }
+      if (edit.kind === "confirm-recovery") continue;
       const original = rows.get(edit.draftId);
       const row =
         original ?? this.deliveredRows.get(windowId)?.get(edit.draftId);
@@ -723,6 +875,51 @@ export class PerWindowState {
       }
     }
     return [...rows.values()];
+  }
+
+  private claimLandingRecovery(
+    writer: string,
+    local: PerWindowLandingDraft | undefined,
+    offered: PerWindowLandingDraft,
+    recovery: DisplacedDraftRecovery,
+    clearRevision: number,
+  ): LandingRecoveryWrite | null {
+    let windowId = writer;
+    let previous = local;
+    for (const [owner, snapshot] of this.savedLandingSnapshots()) {
+      if (owner === writer) continue;
+      const candidate = snapshot.landingDrafts.find(
+        ({ id }) => id === offered.id,
+      );
+      if (candidate === undefined) continue;
+      if (previous !== undefined) return null;
+      windowId = owner;
+      previous = candidate;
+    }
+    if (
+      this.delivered?.retiredState(offered.id) !== "live" ||
+      (previous === undefined && this.transferredDrafts.has(offered.id)) ||
+      previous?.localContentEditId !== undefined
+    )
+      return null;
+    const previousFingerprint =
+      previous === undefined
+        ? null
+        : landingDraftContentFingerprint(previous.content);
+    const token = this.delivered.claimLandingRecoveryWrite?.(
+      recovery,
+      offered.id,
+      clearRevision,
+      landingDraftContentFingerprint(offered.content),
+      previousFingerprint,
+      windowId,
+    );
+    if (token === undefined || token === null) return null;
+    const draft: PerWindowLandingDraft =
+      previous === undefined
+        ? this.orderLocalContentEdit({ ...offered, settings: null }, undefined)
+        : { ...previous, content: offered.content, localContentEdit: true };
+    return { token, windowId, draft, upgrade: previousFingerprint !== null };
   }
 
   private orderLocalContentEdit(
@@ -856,6 +1053,23 @@ export class PerWindowState {
    */
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
+    delivered.bindLandingRecoveryProof?.((token, waiting) => {
+      const written = this.store?.hasDurableLandingRecoveryWrite(token) ?? null;
+      if (written !== false || waiting === null) return written;
+      const row = this.store
+        ?.durableWindowSnapshots()
+        ?.[waiting.windowId]?.landingDrafts.find(
+          ({ id }) => id === waiting.draftId,
+        );
+      return row !== undefined &&
+        landingDraftContentFingerprint(row.content) === waiting.fingerprint
+        ? null
+        : false;
+    });
+    this.store?.bindLandingRecoveryWrites(
+      () => delivered.activeLandingRecoveryClaims?.() ?? null,
+      () => delivered.checkLandingRecoveryWrites?.(),
+    );
     const reconcile = (): void => {
       this.commitDelivered(null, null).catch(() => {
         // Not yet written: the deliveries are kept until it is.

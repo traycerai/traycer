@@ -1,3 +1,4 @@
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -938,3 +939,201 @@ it("can stamp and settle after a Clear recovers the startup index", async () => 
     store.dispose();
   }
 });
+
+it.each([
+  "before its previous delete answer",
+  "after its previous delete answer",
+])("keeps a newer host offer owed %s and across restart", async (order) => {
+  const clock = new FakeClock(10_000);
+  const logger = new LinesLogger();
+  const ledger = new DesktopStateService({
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger,
+  });
+  service = ledger;
+  await ledger.load();
+  const create = () => {
+    const result = new LandingSendStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      clock,
+      logger,
+      ledger,
+    });
+    result.load();
+    result.attachWindows(() => ["w1", "w2"]);
+    return result;
+  };
+  const store = create();
+  const scope = {
+    hostId: "host",
+    accountId: "taken-draft-account",
+    epicId: "epic",
+    chatId: "chat",
+  };
+  const target = { hostId: "owner-host", accountId: scope.accountId };
+  const draftId = "sent-draft";
+  const send = {
+    ...scope,
+    messageId: "action",
+    drafts: [
+      {
+        draftId,
+        target,
+        source: {
+          address: { kind: "new-chat" as const, key: scope.epicId },
+          draftId,
+          row: JSON.stringify({ draftId, content: "sent" }),
+          clearRevision: 0,
+          observedEditId: null,
+        },
+      },
+    ],
+  };
+  expect(
+    store.call({ kind: "track-chat-draft-send", send }, "w1", NO_COPIES)
+      .response.kind,
+  ).toBe("chat-draft-send-tracked");
+  store.call(
+    { kind: "confirm-chat-draft-sends", scope, messageIds: [send.messageId] },
+    "w1",
+    NO_COPIES,
+  );
+  const first = store.view()?.deliveries[0];
+  if (first === undefined) throw new Error("the delivered draft has no delete");
+  const ackFirst = {
+    kind: "ack" as const,
+    takenDraftIds: [draftId],
+    revision: first.revision,
+  };
+  store.call(ackFirst, "w1", NO_COPIES);
+  expect(store.view()?.deliveries[0]?.final).toBe(false);
+  store.call(ackFirst, "w2", NO_COPIES);
+  const confirm = {
+    kind: "confirm-delete" as const,
+    draftId,
+    ...target,
+    revision: first.revision,
+  };
+  const offer = {
+    kind: "observe-taken-draft" as const,
+    draftId,
+    ...target,
+    hostRevision: 21,
+  };
+  if (order === "after its previous delete answer") {
+    expect(store.call(confirm, "w1", NO_COPIES).response.kind).toBe(
+      "delete-confirmed",
+    );
+    const path = join(directory, LANDING_SENDS_FILE_NAME);
+    expect(await readFile(path, "utf8")).not.toContain(scope.accountId);
+    const fence = ledger.clearFence();
+    if (fence === null) throw new Error("expected a readable Clear fence");
+    const account = credentialAccountHash(scope.accountId);
+    store.retireAccount(account, fence);
+    store.load();
+    expect(await readFile(path, "utf8")).not.toContain(scope.accountId);
+    expect(store.retiredState(draftId)).toBe("retired");
+    store.resumeAccount(account);
+    expect(
+      store.call(
+        { ...offer, accountId: "another", hostRevision: 22 },
+        "w2",
+        NO_COPIES,
+      ).response.kind,
+    ).toBe("stale");
+  }
+  store.call(offer, "w2", NO_COPIES);
+  if (order === "before its previous delete answer")
+    expect(store.call(confirm, "w1", NO_COPIES).response.kind).toBe("stale");
+  const pending = store.view()?.deliveries[0];
+  expect(pending).toMatchObject({
+    draftId,
+    deleteTarget: target,
+    final: false,
+  });
+  expect(pending?.revision).toBeGreaterThan(first.revision);
+  store.dispose();
+
+  const restarted = create();
+  try {
+    expect(restarted.retiredState(draftId)).toBe("retired");
+    expect(restarted.view()?.deliveries).toEqual([pending]);
+    for (const proof of [
+      offer,
+      { ...offer, hostRevision: 20 },
+      { ...offer, accountId: "other", hostRevision: 22 },
+    ])
+      expect(restarted.call(proof, "w2", NO_COPIES).response.kind).toBe(
+        "stale",
+      );
+    expect(restarted.view()?.deliveries).toEqual([pending]);
+  } finally {
+    restarted.dispose();
+  }
+});
+
+it.each([
+  { count: 10_001, age: 31, remaining: 10_000 },
+  { count: 10_001, age: 29, remaining: 10_001 },
+  { count: 20_001, age: 0, remaining: 20_000 },
+])(
+  "retains $remaining taken IDs from $count confirmed deletions aged $age days",
+  async ({ count, age, remaining }) => {
+    const day = 24 * 60 * 60 * 1_000;
+    const clock = new FakeClock(40 * day);
+    const logger = new LinesLogger();
+    service = new DesktopStateService({
+      directory,
+      routes: DESKTOP_STATE_ROUTES,
+      fs: nodeDesktopStateFs,
+      clock,
+      logger,
+    });
+    await service.load();
+    const entries = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [
+        `taken-${index}`,
+        {
+          sequence: index + 1,
+          hostDeleteConfirmedAt: clock.now() - age * day,
+          taken: { scopeHash: "a".repeat(64), observedRevision: 2 },
+        },
+      ]),
+    );
+    const path = join(directory, LANDING_SENDS_FILE_NAME);
+    await writeFile(
+      path,
+      JSON.stringify({
+        formatVersion: 2,
+        body: {
+          stamps: {},
+          deliveries: [],
+          retirements: { sequence: count, entries },
+        },
+      }),
+    );
+    const store = new LandingSendStore({
+      directory,
+      fs: nodeUndeliveredSendsFs,
+      logger,
+      clock,
+      ledger: service,
+    });
+    try {
+      store.load();
+      expect(store.view()?.retiredDraftIds).toHaveLength(remaining);
+      expect(store.retiredState("taken-0")).toBe(
+        remaining < count ? "live" : "retired",
+      );
+      store.load();
+      expect(store.view()?.retiredDraftIds).toHaveLength(remaining);
+      expect(store.retiredState(`taken-${count - 1}`)).toBe("retired");
+    } finally {
+      store.dispose();
+    }
+  },
+);

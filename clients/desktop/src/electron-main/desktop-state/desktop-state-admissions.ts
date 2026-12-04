@@ -60,12 +60,15 @@ export class DesktopStateAdmissions {
   constructor(session: DesktopStateAdmissionSession) {
     this.session = session;
     const initial = session.get();
-    this.admission = { admissionId: 1, accountId: accountOf(initial) };
+    this.admission = {
+      admissionId: 1,
+      accountId: desktopLocalAccountId(initial),
+    };
     this.onSessionChange = (snapshot) => {
       // As every window's binding does: only a retirement or another account
       // moves the admission.
       if (holdsAccount(snapshot)) return;
-      const accountId = accountOf(snapshot);
+      const accountId = desktopLocalAccountId(snapshot);
       if (accountId === this.admission.accountId) return;
       this.advance({ accountId });
     };
@@ -231,7 +234,9 @@ function holdsAccount(snapshot: DesktopAuthSessionSnapshot): boolean {
 }
 
 /** The account a session holds: signed in, or the stored identity admitted for local data. */
-function accountOf(snapshot: DesktopAuthSessionSnapshot): string | null {
+export function desktopLocalAccountId(
+  snapshot: DesktopAuthSessionSnapshot,
+): string | null {
   if (snapshot.status !== "signed-in" && snapshot.status !== "unverified") {
     return null;
   }
