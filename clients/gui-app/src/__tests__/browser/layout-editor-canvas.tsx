@@ -54,6 +54,10 @@ import { useAppColumnChromeInput } from "@/components/layout/use-app-column-chro
 import { TabChrome } from "@/components/layout/tabs/header-tab-visual";
 import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import {
+  MobileStripFormContext,
+  type MobileStripForm,
+} from "@/components/layout/tabs/mobile-strip-form-context";
+import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MIN_WIDTH_PX,
   SIDE_STRIP_RAIL_WIDTH_PX,
@@ -469,6 +473,12 @@ interface LayoutCanvasProbe {
    */
   readonly restoreLoadState: () => void;
   /**
+   * The strip as the phone shell draws it (`expanded` or `rail`), which keeps
+   * the open tabs' rows, or `null` for the desktop's task list.
+   * `restoreLoadState` puts the desktop's back.
+   */
+  readonly setStripForm: (form: MobileStripForm | null) => void;
+  /**
    * The seeded tabs, as the document loaded them: a reorder or an activation
    * undone. It puts back the very objects the load seeded, so a strip no
    * check changed re-renders nothing and a changed one keeps its rows mounted.
@@ -723,6 +733,23 @@ function subscribeBackdrop(listener: () => void): () => void {
 }
 function readOpenBackdrop(): BackdropKind {
   return openBackdropKind;
+}
+
+/** The phone shell's strip form `setStripForm` puts the strip in, or `null` for the desktop's. */
+let stripForm: MobileStripForm | null = null;
+const stripFormListeners = new Set<() => void>();
+function setStripForm(form: MobileStripForm | null): void {
+  stripForm = form;
+  for (const listener of stripFormListeners) listener();
+}
+function subscribeStripForm(listener: () => void): () => void {
+  stripFormListeners.add(listener);
+  return () => {
+    stripFormListeners.delete(listener);
+  };
+}
+function readStripForm(): MobileStripForm | null {
+  return stripForm;
 }
 
 /**
@@ -1171,6 +1198,7 @@ function buildProbe(): LayoutCanvasProbe {
       useTabsStore.setState({ activeItemId: itemId });
     },
     openBackdrop: setOpenBackdrop,
+    setStripForm,
     // Stands in for the host's reply; `applyFixtureIndicators` keeps every
     // indicator entry answered with it, including ones that appear later.
     setIndicators: (epics, chats) => {
@@ -1218,6 +1246,7 @@ function buildProbe(): LayoutCanvasProbe {
     restoreLoadState: () => {
       const editor = useLayoutEditorStore.getState();
       setOpenBackdrop(null);
+      setStripForm(null);
       editor.endSession();
       editor.setDockMode(VARIANT.dock);
       resetLayout();
@@ -1538,9 +1567,10 @@ function renderFixtureHostedBody(): ReactNode {
  * A task's surface as `EpicSurface` lays it out, through the REAL
  * `EpicSurfaceSheets`: one task sheet, the panel pane on the stored sidebar
  * side, the REAL width handle on the hairline, and the content pane beside it.
- * The panel draws the REAL rail across its top (vertical in the collapsed rail) and the
- * REAL task header; the body below is left out (the real panel needs a live
- * host). The content sheet holds a REAL `TileSurfaceSlot`, and the REAL
+ * The panel draws the REAL rail across its top and the REAL task header; the
+ * body below is left out (the real panel needs a live host). Collapsed, the
+ * panel is hidden and nothing takes its place, as `EpicSidebarColumn` leaves
+ * it. The content sheet holds a REAL `TileSurfaceSlot`, and the REAL
  * `StableTileSurfaceHost` plane sits over the surface as `TopLevelTabHost`
  * mounts it, so the hosted chat body is positioned by the shipped geometry
  * coordinator. The live agents list is the real portal, owned here as the
@@ -1584,25 +1614,12 @@ function EpicSurfaceStandIn(): ReactNode {
       )}
     </div>
   );
-  // `EpicSidebarColumn`'s collapsed rail pane, with its classes: no width of
-  // its own, so it is as wide as the real vertical rail inside it (`w-12`,
-  // 48px). The panel stays mounted and hidden beside it, as in the app.
-  const collapsedRail = mainCollapsed ? (
-    <div
-      data-fixture-collapsed-rail
-      className="shrink-0 overflow-clip bg-background"
-    >
-      <EpicLeftPanelRail
-        epicId={EPIC_SURFACE_ID}
-        tabId={EPIC_SURFACE_ID}
-        orientation="vertical"
-      />
-    </div>
-  ) : null;
   if (EPIC_SURFACE_SESSION === null) return null;
   return (
-    // `TopLevelTabHost`'s own box: the plane's coordinate origin.
-    <div className="relative flex min-h-0 min-w-0 flex-1 overflow-clip">
+    // `TopLevelTabHost`'s own box: the plane's coordinate origin, and a
+    // task's ground (the card tone) for everything inside it, as the host
+    // scopes a task's surface.
+    <div className="task-ground-scope canvas-token-scope relative flex min-h-0 min-w-0 flex-1 overflow-clip">
       <EpicSessionContext value={EPIC_SURFACE_SESSION}>
         <EpicSurfaceSheets
           tabId={EPIC_SURFACE_ID}
@@ -1614,11 +1631,9 @@ function EpicSurfaceStandIn(): ReactNode {
               <>
                 {handle}
                 {panel}
-                {collapsedRail}
               </>
             ) : (
               <>
-                {collapsedRail}
                 {panel}
                 {handle}
               </>
@@ -1663,6 +1678,7 @@ export function CanvasFixture(): ReactNode {
   const chromeInput = useAppColumnChromeInput();
   const chrome = appColumnChrome(chromeInput);
   const stripEdge = sideTabStripEdge(chromeInput.placement);
+  const form = useSyncExternalStore(subscribeStripForm, readStripForm);
 
   useEffect(() => {
     window.__layoutCanvasProbe = buildProbe();
@@ -1682,10 +1698,12 @@ export function CanvasFixture(): ReactNode {
           header={<FixtureHeader />}
           strip={
             stripEdge === null ? null : (
-              <SideTabStrip
-                edge={stripEdge}
-                ownsTitleBar={sideStripOwnsTitleBar(chromeInput)}
-              />
+              <MobileStripFormContext value={form}>
+                <SideTabStrip
+                  edge={stripEdge}
+                  ownsTitleBar={sideStripOwnsTitleBar(chromeInput)}
+                />
+              </MobileStripFormContext>
             )
           }
           banners={null}
