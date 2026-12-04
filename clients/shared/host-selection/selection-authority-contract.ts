@@ -890,6 +890,8 @@ export interface SelectionChange {
   effectiveHostId: string | null;
   /** The previous effective host, for re-point bookkeeping. */
   previousEffectiveHostId: string | null;
+  /** An empty window returned to a host it had automatically left. */
+  returnedToLeftHost?: boolean;
   servingPeer: ServingPeer | null;
   noPeerPresentation: NoPeerPresentation | null;
   /**
@@ -938,6 +940,9 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
     targetHostId,
     effectiveHostId,
     previousEffectiveHostId,
+    ...(record["returnedToLeftHost"] === true && safeCause === "recovery"
+      ? { returnedToLeftHost: true }
+      : {}),
     ...normalizeSelectionServing(
       effectiveHostId,
       record["servingPeer"],

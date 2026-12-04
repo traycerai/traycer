@@ -214,6 +214,7 @@ function narrate(
     toastSelectionSwitched({
       cause: change.cause,
       previousEffectiveHostId: change.previousEffectiveHostId,
+      returnedToLeftHost: change.returnedToLeftHost === true,
       hostLabel: hostLabels.labelFor(effectiveHostId),
     });
   }

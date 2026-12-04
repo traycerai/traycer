@@ -864,6 +864,53 @@ describe("mountSelectionAuthorityBridge", () => {
     },
   );
 
+  it("narrates a sole computer's return after an empty window but not first provision", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: [
+        { hostId: "a", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      identityKey: "acct-sole-return",
+      poolConfigured: true,
+    });
+    const kernel = await startKernel(authority.client);
+    const bridge = mountBridge({ client: authority.client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    onTestFinished(() => {
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    });
+    const session = async (
+      hostId: string,
+      sessionId: string,
+      transition: "established" | "lost",
+    ) => {
+      await authority.client.reportEvidence({
+        kind: "session",
+        hostId,
+        sessionId,
+        transition,
+        transportKind: hostId === POOL_HOST_ID ? "pool-direct" : "remote-relay",
+        at: authority.clock.now(),
+      });
+    };
+    await session(POOL_HOST_ID, "pool", "established");
+    toastSpy.mockClear();
+    await session("a", "a1", "established");
+    expect(toastSpy).not.toHaveBeenCalled();
+    await session("a", "a1", "lost");
+    killHost(authority.engine, "a");
+    expect(authority.engine.snapshot().effectiveHostId).toBeNull();
+    toastSpy.mockClear();
+    await session("a", "a2", "established");
+    expect(authority.engine.snapshot().effectiveHostId).toBe("a");
+    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
+    authority.clock.advance(5_000);
+    expect(toastSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("narrates a real return while the pool completes its serving credit", async () => {
     const authority = buildAuthority({
       localHostId: null,

@@ -569,6 +569,10 @@ export function acquireRemoteSession<
         entry.refCount > 0 ||
         entry.passiveCount > 0
       ) {
+        // A passive retain keeps the socket, but no longer extends the
+        // ordinary owner's proactive credential-renewal eligibility.
+        if (entriesByKey.get(key) === entry && entry.refCount === 0)
+          notifyReadinessChanged();
         return;
       }
       entriesByKey.delete(key);
@@ -975,7 +979,11 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
 export function liveRemoteSessionHostIds(userId: string): readonly string[] {
   const hostIds = new Set<string>();
   for (const entry of entriesByKey.values()) {
-    if (entry.identity.userId === userId && !entry.superseded)
+    if (
+      entry.identity.userId === userId &&
+      !entry.superseded &&
+      (entry.refCount > 0 || entry.lingerTimer !== null)
+    )
       hostIds.add(entry.identity.hostId);
   }
   return Array.from(hostIds);

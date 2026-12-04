@@ -10,6 +10,13 @@ import type { WakeProbeTuning } from "../../host-stream-client";
 import type { StreamMethodSupport } from "../../ws-stream-client";
 import { RemoteStreamClient } from "../remote-stream-client";
 import {
+  createHostTokenSource,
+  createMemoryHostTokenPersistence,
+} from "../../../auth/host-token-source";
+import { startHostTokenRenewals } from "../../../auth/host-token-renewals";
+import { DEFAULT_REFRESH_LEAD_MS } from "../../../auth/token-refresh-scheduler";
+import { unsignedJwt } from "../../../test-fixtures/unsigned-jwt";
+import {
   acquireRemoteSession,
   tryRetainExistingRemoteSession,
   redialRemoteSessionsFor,
@@ -1569,6 +1576,72 @@ describe("RemoteStreamClient reconnectAll routing", () => {
 });
 
 describe("passive remote session retain", () => {
+  it("does not extend proactive host-token renewal beyond ordinary linger", async () => {
+    const now = 1_900_000_000_000;
+    vi.setSystemTime(now);
+    const identity = freshIdentity();
+    const session = fakeSession();
+    const owner = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      () => session,
+    );
+    const hold = tryRetainExistingRemoteSession(identity);
+    expect(hold).not.toBeNull();
+    const mint = vi.fn(() =>
+      Promise.resolve({
+        kind: "ok" as const,
+        token: { token: "renewed", expiresAtMs: now + 3_600_000 },
+      }),
+    );
+    const tokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint,
+      signIn: () => unsignedJwt({ exp: (now + 7_200_000) / 1000 }),
+      now: () => Date.now(),
+    });
+    await tokens.adopt(
+      identity.userId,
+      identity.hostId,
+      {
+        token: "held",
+        expiresAtMs:
+          now + DEFAULT_REFRESH_LEAD_MS + REMOTE_SESSION_LINGER_MS + 1_000,
+      },
+      tokens.era(identity.userId),
+      () => true,
+    );
+    const off = () => () => undefined;
+    const stop = startHostTokenRenewals({
+      tokens,
+      userId: () => identity.userId,
+      localHostId: () => null,
+      onAuthChanged: off,
+      onLocalHostChanged: off,
+      onSystemResumed: off,
+    });
+    let nextOwner: IRemoteSession<
+      VersionedRpcRegistry,
+      VersionedStreamRpcRegistry
+    > | null = null;
+    try {
+      owner.close();
+      await vi.advanceTimersByTimeAsync(REMOTE_SESSION_LINGER_MS + 1_000);
+      expect(mint).not.toHaveBeenCalled();
+      expect(session.closeCalls).toBe(0);
+      const factory = vi.fn(() => fakeSession());
+      nextOwner = acquireRemoteSession(identity, ELIGIBLE_POLICY, factory);
+      expect(factory).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mint).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      nextOwner?.close();
+      hold?.();
+      expireLinger();
+    }
+  });
+
   it("does not create an entry on a miss", () => {
     const identity = freshIdentity();
     const timers = vi.getTimerCount();
@@ -1591,9 +1664,12 @@ describe("passive remote session retain", () => {
       identity.hostId,
     );
     owner.close();
+    expect(liveRemoteSessionHostIds(identity.userId)).toContain(
+      identity.hostId,
+    );
     expireLinger();
     expect(session.closeCalls).toBe(0);
-    expect(liveRemoteSessionHostIds(identity.userId)).toContain(
+    expect(liveRemoteSessionHostIds(identity.userId)).not.toContain(
       identity.hostId,
     );
     wakeHeldRemoteSessions("resume", { probeFirst: false, wakeProbe: null });

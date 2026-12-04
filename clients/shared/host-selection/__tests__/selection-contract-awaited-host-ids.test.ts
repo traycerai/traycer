@@ -39,6 +39,27 @@ function attachedAwaitedHostIds(awaitedHostIds: unknown): readonly string[] {
 }
 
 describe("awaitedHostIds at the selection contract's raw boundary", () => {
+  it("accepts the empty-window return marker only on a recovery", () => {
+    expect(parseSelectionChange(CHANGE)?.returnedToLeftHost).toBeUndefined();
+    expect(
+      parseSelectionChange({
+        ...CHANGE,
+        cause: "recovery",
+        returnedToLeftHost: true,
+      })?.returnedToLeftHost,
+    ).toBe(true);
+    expect(
+      parseSelectionChange({
+        ...CHANGE,
+        cause: "recovery",
+        returnedToLeftHost: "true",
+      })?.returnedToLeftHost,
+    ).toBeUndefined();
+    expect(
+      parseSelectionChange({ ...CHANGE, returnedToLeftHost: true })
+        ?.returnedToLeftHost,
+    ).toBeUndefined();
+  });
   it("reads a change from an authority that predates the field as an empty list", () => {
     expect(parseSelectionChange(CHANGE)?.awaitedHostIds).toEqual([]);
   });

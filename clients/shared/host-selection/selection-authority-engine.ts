@@ -1132,6 +1132,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     reporterId: string,
     request: SelectionAttachRequest,
   ): SelectionAttachResult {
+    if (!this.settleDueDeadline()) return { ok: false, kind: "superseded" };
     const record = this.reporters.get(reporterId) ?? null;
     if (record === null || !this.claimSeq(record, request.attachSeq)) {
       return { ok: false, kind: "superseded" };
@@ -1212,6 +1213,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   refuseMalformedAttach(reporterId: string, attachSeq: number): boolean {
+    if (!this.settleDueDeadline()) return false;
     const record = this.reporters.get(reporterId) ?? null;
     if (record === null || !this.claimSeq(record, attachSeq)) {
       return false;
@@ -1232,6 +1234,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   reporterDetached(reporterId: string): void {
+    if (!this.settleDueDeadline()) return;
     const record = this.reporters.get(reporterId) ?? null;
     if (record === null) return;
     // A hard detach ends any handover in flight: there is no attachment left
@@ -1249,7 +1252,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     incarnationId: string,
     report: SelectionEvidenceReport,
   ): void {
-    const attachment = this.reporters.get(reporterId)?.attachment ?? null;
+    let attachment = this.reporters.get(reporterId)?.attachment ?? null;
     if (attachment === null || attachment.incarnationId !== incarnationId) {
       // A stale renderer generation (reload, HMR) or a report that raced a
       // retirement. Dropped, never an error (mechanism 3).
@@ -1260,6 +1263,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       });
       return;
     }
+    if (!this.settleDueDeadline()) return;
+    attachment = this.reporters.get(reporterId)?.attachment ?? null;
+    if (attachment === null || attachment.incarnationId !== incarnationId)
+      return;
     switch (report.kind) {
       case "dial":
         this.ingestDial(attachment, report);
@@ -1680,6 +1687,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return (
       this.selection.effectiveHostId === hostId ||
       (peer?.kind === "computer" && peer.hostId === hostId)
+    );
+  }
+
+  /** A discovery pick made before a departed host has proved itself again. */
+  private isSpeculativeDeparture(hostId: string): boolean {
+    const departure = this.departures.find((entry) => entry.hostId === hostId);
+    return (
+      departure !== undefined &&
+      departure.since === null &&
+      (this.evidence.get(hostId)?.effectiveSessionLostAt ?? null) === null
     );
   }
 
@@ -2149,7 +2166,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     seen.add(report.tombstoneId);
     this.seenTombstoneIds.set(report.hostId, seen);
     const evidence = this.hostEvidence(report.hostId);
-    if (!this.hasMatchingLiveSession(report.hostId, true)) {
+    if (!this.hasLiveSession(report.hostId)) {
       const departure = this.departures.find(
         (entry) => entry.hostId === report.hostId,
       );
@@ -2190,29 +2207,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
-    // A due return is an already-earned transition on the old fleet. Settle
-    // it before applying a simultaneous fleet change, just as when its timer
-    // callback arrives first; a subsequent fleet pass may then move again.
-    const now = this.options.clock.now();
+    if (source === "published" && !this.settleDueDeadline()) return;
     if (
-      source === "published" &&
-      this.pendingDampingDeadline !== null &&
-      this.pendingDampingDeadline <= now &&
-      this.departures.some(
-        (entry) =>
-          entry.hostId !== this.selection.effectiveHostId &&
-          entry.since !== null &&
-          entry.since + RETURN_TO_TARGET_STABILITY_MS <= now &&
-          this.leaseFor(entry.hostId, this.leases)?.status === "ready",
-      )
-    ) {
-      this.commit("failover");
-      if (
-        snapshot.identityGeneration !== this.identityGeneration ||
-        snapshot.revision <= this.appliedFleetRevision
-      )
-        return;
-    }
+      snapshot.identityGeneration !== this.identityGeneration ||
+      snapshot.revision <= this.appliedFleetRevision
+    )
+      return;
     const previous = this.fleet;
     this.appliedFleetRevision = snapshot.revision;
     this.fleet = snapshot;
@@ -2518,11 +2518,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
 
   private applyLocalOutage(inExpectedOutage: boolean): void {
     const startedAt = this.localOutageStartedAt;
+    if ((startedAt !== null) === inExpectedOutage) return;
+    if (!this.settleDueDeadline()) return;
+    if ((this.localOutageStartedAt !== null) === inExpectedOutage) return;
     if (inExpectedOutage) {
-      if (startedAt !== null) return;
       this.localOutageStartedAt = this.options.clock.now();
+      const localHostId = this.fleet.localHostId;
+      if (localHostId !== null && !this.hasLiveSession(localHostId)) {
+        const departure = this.departures.find(
+          (entry) => entry.hostId === localHostId,
+        );
+        if (departure !== undefined) departure.since = null;
+      }
     } else {
-      if (startedAt === null) return;
       this.localOutageStartedAt = null;
     }
     this.commit("failover");
@@ -2564,7 +2572,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const admittedLeases = leases.filter(
       (lease) =>
         mayExplicitlySelect(lease.hostId) ||
-        lease.hostId === this.selection.effectiveHostId ||
+        (lease.hostId === this.selection.effectiveHostId &&
+          !this.isSpeculativeDeparture(lease.hostId)) ||
         !unadmitted.some((entry) => entry.hostId === lease.hostId),
     );
     const hasAdmitted = admittedLeases.some(
@@ -3369,8 +3378,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       );
       if (
         previousEntry >= 0 &&
-        this.departures[previousEntry]?.since !== null &&
-        this.leaseFor(previous, leases)?.status === "ready"
+        ((this.departures[previousEntry]?.since !== null &&
+          this.leaseFor(previous, leases)?.status === "ready") ||
+          (this.evidence.get(previous)?.effectiveSessionLostAt ?? null) !==
+            null)
       )
         this.departures.splice(previousEntry);
     }
@@ -4010,6 +4021,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.scheduledDeadline = null;
   }
 
+  /** Make an already-due timer visible before a simultaneous observation. */
+  private settleDueDeadline(): boolean {
+    if (this.disposed) return false;
+    if (
+      this.scheduledDeadline !== null &&
+      this.scheduledDeadline <= this.options.clock.now()
+    ) {
+      this.clearDeadlineTimer();
+      this.commit("failover");
+    }
+    return !this.disposed;
+  }
+
   private armDeadlineTimer(now: number): void {
     const deadline = this.nextDeadline(now);
     if (deadline === null) {
@@ -4138,6 +4162,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           now,
         );
       }
+      const changeCause =
+        leftGone &&
+        !returnedToLeftHost &&
+        (cause !== "activate" ||
+          selection.effectiveHostId !== selection.targetHostId) &&
+        cause !== "deregister-clear"
+          ? "failover"
+          : resolveCause(cause, selection, returnedToLeftHost);
       this.eventQueue.push({
         kind: "selection",
         event: {
@@ -4147,17 +4179,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
             targetHostId: selection.targetHostId,
             effectiveHostId: selection.effectiveHostId,
             previousEffectiveHostId,
+            ...(previousEffectiveHostId === null &&
+            returnedToLeftHost &&
+            changeCause === "recovery"
+              ? { returnedToLeftHost: true }
+              : {}),
             servingPeer: selection.servingPeer,
             noPeerPresentation: selection.noPeerPresentation,
             awaitedHostIds: selection.awaitedHostIds,
-            cause:
-              leftGone &&
-              !returnedToLeftHost &&
-              (cause !== "activate" ||
-                selection.effectiveHostId !== selection.targetHostId) &&
-              cause !== "deregister-clear"
-                ? "failover"
-                : resolveCause(cause, selection, returnedToLeftHost),
+            cause: changeCause,
           },
         },
       });
