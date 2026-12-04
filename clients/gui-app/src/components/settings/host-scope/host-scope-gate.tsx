@@ -24,6 +24,7 @@ import { PortalConcealmentProvider } from "@/components/ui/portal-concealment-co
 import { cn } from "@/lib/utils";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { TeamViewingHostReadContext } from "@/components/settings/host-scope/team-viewing-host-read-context";
+import { CONFIGURATION_HOSTS_HIDDEN_NOTICE } from "@/components/settings/host-scope/configuration-hosts-hidden-copy";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -235,15 +236,20 @@ function HostUpdateNeededNotice(props: {
 
 function EmptyHostNotice(props: { readonly scope: HostScope }): ReactNode {
   const { scope } = props;
+  let title = "No hosts yet";
+  let detail: string | null =
+    "Install the Traycer host on a computer and sign in — it appears here on its own.";
+  if (scope.isLoading) {
+    title = "Finding your hosts…";
+    detail = null;
+  } else if (scope.accountHasRegisteredHost) {
+    ({ title, detail } = CONFIGURATION_HOSTS_HIDDEN_NOTICE);
+  }
   return (
     <HostScopeNotice
       tone="idle"
-      title={scope.isLoading ? "Finding your hosts…" : "No hosts yet"}
-      detail={
-        scope.isLoading
-          ? null
-          : "Install the Traycer host on a computer and sign in — it appears here on its own."
-      }
+      title={title}
+      detail={detail}
       action={
         scope.retryEntryStatus === null ? null : (
           <Button

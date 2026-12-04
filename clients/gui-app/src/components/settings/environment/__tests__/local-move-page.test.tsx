@@ -87,6 +87,7 @@ vi.mock(
       ],
       state: "ready" as const,
       thisComputerUnread: false,
+      hiddenRunning: false,
       readFailed: false,
       collisions: [],
       retry: () => undefined,

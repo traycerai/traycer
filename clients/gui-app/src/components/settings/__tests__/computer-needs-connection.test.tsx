@@ -141,6 +141,7 @@ vi.mock(
       thisComputerUnread: false,
       readFailed: false,
       collisions: [],
+      hiddenRunning: false,
       retry: () => undefined,
     }),
   }),

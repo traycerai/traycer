@@ -219,6 +219,7 @@ function runningOn(
     hosts: names.map((name) => runningHost(name, false)),
     state: "ready",
     thisComputerUnread: false,
+    hiddenRunning: false,
     readFailed: false,
     collisions: [],
     retry: () => undefined,
@@ -696,6 +697,7 @@ describe("<EnvironmentPicker />", () => {
       hosts: [runningHost("other", false), runningHost("mac", true)],
       state: "ready",
       thisComputerUnread: false,
+      hiddenRunning: false,
       readFailed: false,
       collisions: [
         { hostName: "windows-test-machine", hostIds: ["other", "mac"] },
@@ -721,6 +723,7 @@ describe("<EnvironmentPicker />", () => {
       hosts: [runningHost("other", false), runningHost("third", false)],
       state: "ready",
       thisComputerUnread: false,
+      hiddenRunning: false,
       readFailed: false,
       collisions: [
         { hostName: "windows-test-machine", hostIds: ["other", "third"] },

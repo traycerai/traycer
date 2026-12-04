@@ -167,7 +167,7 @@ function announceLocalHost(hostId: string): void {
 }
 
 /** Opens the menu with the picker mounted; Personal's row is read by `personalRow`. */
-function renderPicker(): void {
+function renderPicker(): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -191,6 +191,7 @@ function renderPicker(): void {
     ctrlKey: false,
     pointerType: "mouse",
   });
+  return queryClient;
 }
 
 const personalRow = (): string =>
@@ -309,5 +310,18 @@ describe("<EnvironmentPicker /> and a computer with Remote access off", () => {
       );
     });
     expect(app.hostRequests).toBe(requestsBefore);
+  });
+
+  it("claims nothing about where Personal runs while only a computer it may not name runs it", async () => {
+    announceLocalHost(WINDOW_HOST_ID);
+    app.hostRows = [authnRow(C, remoteOff)];
+
+    const queryClient = renderPicker();
+    await waitFor(() => {
+      expect(app.hostRequests).toBeGreaterThan(0);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    expect(personalRow()).toBe("Personalyour settings");
   });
 });
