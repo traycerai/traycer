@@ -330,7 +330,7 @@ describe("UndeliveredSendsStore", () => {
 
   it("scrubs a retired account key that survives on disk only as a tombstone", async () => {
     const first = await launch();
-    const key = undeliveredSendRecordKey(HANDOFFS, "account-aconsumed");
+    const key = undeliveredSendRecordKey(HANDOFFS, "account-a\u001fconsumed");
     const handoff = JSON.stringify({ userId: "account-a", status: "pending" });
     expect(put(first, key, handoff, null).kind).toBe("written");
     expect(put(first, key, "null", handoff).kind).toBe("written");
@@ -357,8 +357,14 @@ describe("UndeliveredSendsStore", () => {
 
   it("expires a given-up handoff after a day without another write or sign-out", async () => {
     const first = await launch();
-    const failedKey = undeliveredSendRecordKey(HANDOFFS, "account-afailed");
-    const pendingKey = undeliveredSendRecordKey(HANDOFFS, "account-apending");
+    const failedKey = undeliveredSendRecordKey(
+      HANDOFFS,
+      "account-a\u001ffailed",
+    );
+    const pendingKey = undeliveredSendRecordKey(
+      HANDOFFS,
+      "account-a\u001fpending",
+    );
     const value = {
       userId: "account-a",
       updatedAt: first.clock.now(),

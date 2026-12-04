@@ -2091,7 +2091,7 @@ describe("landing staging placement", () => {
               clearRevision: 0,
               version: 1,
               changes: [
-                { surfaceKey: `composer${WINDOW_1}`, hostId: "old-host" },
+                { surfaceKey: `composer\u001f${WINDOW_1}`, hostId: "old-host" },
               ],
             });
           }

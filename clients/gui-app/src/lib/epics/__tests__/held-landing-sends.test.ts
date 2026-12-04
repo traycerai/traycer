@@ -1463,6 +1463,7 @@ describe("a landing Send on the desktop", () => {
     expect(heard).toEqual([
       {
         coverage: "complete",
+        displacedDraftRevision: 1,
         stamps: {},
         clearedStamps: {},
         retiredDraftIds: [],
