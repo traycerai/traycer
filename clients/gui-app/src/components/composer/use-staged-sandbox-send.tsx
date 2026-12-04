@@ -57,6 +57,7 @@ import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   runStagedSandbox,
+  stagedWakeRefusalMessage,
   type StagedRunRequest,
   type StagedSandboxRunDeps,
 } from "@/lib/sandboxes/staged-sandbox-run";
@@ -547,6 +548,7 @@ export function useSetupLineFacts(
     stageRow === undefined ? null : stageRow.state === "awake";
   const sandboxResting =
     stageRow?.state === "suspended" || stageRow?.state === "stopped";
+  const sandboxWakeRefusalMessage = stagedWakeRefusalMessage(stage, stageRow);
   const operation = useSandboxOperation(stageSandboxId ?? "");
   const sandboxStoppable = stopOffered(
     stage,
@@ -589,6 +591,7 @@ export function useSetupLineFacts(
         sandboxAwake,
         sandboxStoppable,
         sandboxResting,
+        sandboxWakeRefusalMessage,
       };
     }
     const { shape, configuration } = stage.target;
@@ -625,6 +628,7 @@ export function useSetupLineFacts(
       sandboxAwake,
       sandboxStoppable,
       sandboxResting,
+      sandboxWakeRefusalMessage,
     };
   }, [
     catalogue,
@@ -633,6 +637,7 @@ export function useSetupLineFacts(
     sandboxAwake,
     sandboxResting,
     sandboxStoppable,
+    sandboxWakeRefusalMessage,
     stage,
     teamBalanceMc,
     user,

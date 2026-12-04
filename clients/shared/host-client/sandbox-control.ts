@@ -6,6 +6,8 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  SANDBOX_START_SLOT_UNAVAILABLE,
+  SANDBOX_RESUME_SLOT_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
@@ -1009,7 +1011,8 @@ export interface SandboxDialFacts {
  *  - `wake-not-available` — this control plane does not serve the lifecycle
  *                           verbs yet (`501 verb_not_available`).
  *  - `not-wakeable`       — the sandbox is destroyed or failed.
- *  - `failed`             — anything else, with a stable `detail`.
+ *  - `failed`             — anything else, with a stable `detail` and the
+ *                           provider's failure code when supplied.
  */
 export type SandboxWakeOutcome =
   | { readonly kind: "awake" }
@@ -1026,7 +1029,11 @@ export type SandboxWakeOutcome =
     }
   | { readonly kind: "wake-not-available" }
   | { readonly kind: "not-wakeable"; readonly state: HostSandboxState | null }
-  | { readonly kind: "failed"; readonly detail: string };
+  | {
+      readonly kind: "failed";
+      readonly detail: string;
+      readonly failureCode?: string;
+    };
 
 export interface EnsureSandboxAwakeDeps {
   /** The facts the caller dialed from (its host list row joined to the sandbox id). */
@@ -1103,6 +1110,15 @@ export const SANDBOX_FROZEN_MESSAGE =
 
 /** Said with no remedy, where the reader cannot buy credits or the sandbox may not be theirs. */
 export const SANDBOX_OUT_OF_CREDITS = "This sandbox is out of credits.";
+
+export function sandboxWakeCapacityRefusalMessage(
+  failureCode: string | null | undefined,
+): string | null {
+  return failureCode === SANDBOX_START_SLOT_UNAVAILABLE ||
+    failureCode === SANDBOX_RESUME_SLOT_UNAVAILABLE
+    ? "No room to start this sandbox right now. Try again in a few minutes."
+    : null;
+}
 
 /**
  * Wakes a sandbox before a tab dials it: resume a suspended (or suspending)
@@ -1250,5 +1266,9 @@ function outcomeOfWakeFailure(
   return {
     kind: "failed",
     detail: `the control plane refused the wake (${failure.code})`,
+    ...(failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED &&
+    typeof failure.failureCode === "string"
+      ? { failureCode: failure.failureCode }
+      : {}),
   };
 }
