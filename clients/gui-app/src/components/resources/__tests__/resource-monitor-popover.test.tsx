@@ -2752,8 +2752,8 @@ describe("ResourceMonitorPopover", () => {
       hostId: "host-1",
     };
 
-    /** The resource row of the chat owner, clicked, with its closed tile preserved. */
-    async function clickClosedChatOwner(): Promise<void> {
+    /** The popover open on the chat owner's row, its closed tile preserved. */
+    async function renderClosedChatOwnerRow(): Promise<HTMLButtonElement> {
       routerMock.pathname = "/epics/epic-1/tab-1";
       canvasMock.state.closedTilePayloadsByTabId["tab-closed"] = {
         [CLOSED_CHAT.instanceId]: { node: CLOSED_CHAT, pendingCreate: false },
@@ -2788,7 +2788,12 @@ describe("ResourceMonitorPopover", () => {
           "epic-2\u001fchat\u001fchat-closed",
       );
       if (row === undefined) throw new Error("the chat owner has no row");
-      fireEvent.click(row);
+      return row;
+    }
+
+    /** The resource row of the chat owner, clicked, with its closed tile preserved. */
+    async function clickClosedChatOwner(): Promise<void> {
+      fireEvent.click(await renderClosedChatOwnerRow());
     }
 
     function openedTile(): { tabId: unknown; instanceId: unknown } {
@@ -2811,7 +2816,30 @@ describe("ResourceMonitorPopover", () => {
       });
     });
 
-    it("opens nothing when that instance has been ruled unrestorable and the task lists no chat to open instead", async () => {
+    it("opens nothing from a row drawn before the instance was retired: the click reads the payload as the store holds it then", async () => {
+      const row = await renderClosedChatOwnerRow();
+      // The retirement runs after the row was committed and before it is
+      // clicked: the mark is set, the prune removes the payload, the mark is
+      // forgotten. The row still holds the tile it was drawn with, and
+      // nothing rerenders it.
+      markTileInstancesUnrestorable([CLOSED_CHAT.instanceId]);
+      Reflect.deleteProperty(
+        canvasMock.state.closedTilePayloadsByTabId["tab-closed"] ?? {},
+        CLOSED_CHAT.instanceId,
+      );
+      forgetUnrestorableTileInstances([CLOSED_CHAT.instanceId]);
+
+      fireEvent.click(row);
+
+      expect(tabNavigationMock.resourceEpicTabIntent).not.toHaveBeenCalled();
+      expect(tabNavigationMock.activateTabIntent).not.toHaveBeenCalled();
+      expect(
+        canvasMock.prepareOpenTileInTabFocusTargetFromSource,
+      ).not.toHaveBeenCalled();
+      expect(navigateNestedMock).not.toHaveBeenCalled();
+    });
+
+    it("opens nothing when that instance has been ruled unrestorable and its payload is still held: the row's tile is not enough", async () => {
       markTileInstancesUnrestorable([CLOSED_CHAT.instanceId]);
       onTestFinished(() => {
         forgetUnrestorableTileInstances([CLOSED_CHAT.instanceId]);

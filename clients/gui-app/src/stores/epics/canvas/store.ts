@@ -1,7 +1,10 @@
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { readTabStripLayout } from "@/stores/tabs/store";
-import { forgetUnrestorableTileInstances } from "@/lib/canvas/unrestorable-tile-instances";
+import {
+  forgetUnrestorableTileInstances,
+  markTileInstancesUnrestorable,
+} from "@/lib/canvas/unrestorable-tile-instances";
 import { captureHeaderLocation } from "@/lib/tab-recovery/header-layout";
 import {
   recordClosedHeaderTab,
@@ -790,17 +793,28 @@ export interface EpicCanvasStore {
     hostId: string,
   ) => void;
   /**
-   * Closes every open chat tile at an address (task, chat id, chat host), in
-   * every tab and pane, and retires them and `closedInstanceId` (the instance
-   * the refusal's own close already took off its pane) as a confirmed
-   * deletion retires an agent's: none comes back from a reopen or
-   * Back/Forward. A later independent open of the chat is a new instance.
+   * Marks unrestorable every open chat tile at an address (task, chat id,
+   * chat host) and `observerInstanceId`, and returns that set: the instances a
+   * refusal retires.
+   */
+  markRefusedChatTiles: (
+    epicId: string,
+    chatId: string,
+    hostId: string,
+    observerInstanceId: string,
+  ) => ReadonlySet<string>;
+  /**
+   * Closes every open chat tile at an address, in every tab and pane, and
+   * retires them and `refused` as a confirmed deletion retires an agent's:
+   * none comes back from a reopen or Back/Forward. Their unrestorable marks
+   * are dropped only once that is done. A later independent open of the chat
+   * is a new instance.
    */
   retireRefusedChatTiles: (
     epicId: string,
     chatId: string,
     hostId: string,
-    closedInstanceId: string,
+    refused: ReadonlySet<string>,
   ) => void;
   /**
    * Retires closed tile instances of a task, as a confirmed deletion retires
@@ -3021,15 +3035,27 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           );
         },
 
-        retireRefusedChatTiles: (epicId, chatId, hostId, closedInstanceId) => {
-          const targets = chatTilesAtAddress(get(), epicId, chatId, hostId);
+        markRefusedChatTiles: (epicId, chatId, hostId, observerInstanceId) => {
           const refused = new Set([
-            closedInstanceId,
+            observerInstanceId,
+            ...chatTilesAtAddress(get(), epicId, chatId, hostId).map(
+              ({ instanceId }) => instanceId,
+            ),
+          ]);
+          markTileInstancesUnrestorable(refused);
+          return refused;
+        },
+
+        retireRefusedChatTiles: (epicId, chatId, hostId, refused) => {
+          const targets = chatTilesAtAddress(get(), epicId, chatId, hostId);
+          const retired = new Set([
+            ...refused,
             ...targets.map(({ instanceId }) => instanceId),
           ]);
           closeRetiringTiles(get, epicId, targets, (tile) =>
-            refused.has(tile.instanceId),
+            retired.has(tile.instanceId),
           );
+          forgetUnrestorableTileInstances(retired);
         },
 
         retireChatTileInstances: (epicId, instanceIds) => {

@@ -768,6 +768,89 @@ describe("what a refused open leaves to restore", () => {
     },
   );
 
+  it("brings nothing back from a restore run inside the refusal's own closes, with the expectation checked: every instance is marked before the first one closes", async () => {
+    const bystander = (instanceId: string) =>
+      makeOpenableNodeRef({
+        id: `spec-${instanceId}`,
+        instanceId,
+        type: "spec",
+        name: "Bystander",
+        hostId: ADDRESS.hostId,
+      });
+    // The observing tile in front; a background tile in another header tab;
+    // one more in a header tab already closed, held by recovery history.
+    openChatTile("tab-x", "inst-foreground");
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab("tab-x", bystander("inst-bystander-x"));
+    openChatTile("tab-y", "inst-background");
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab("tab-y", bystander("inst-bystander-y"));
+    openChatTile("tab-z", "inst-in-a-closed-tab");
+    fileExpectation();
+    checkExpectation();
+    seedActiveEpicTabInTabsStore("tab-z");
+    expect(
+      tabCommandCoordinator.closeRefAfterConfirmed({
+        kind: "epic",
+        id: "tab-z",
+      }),
+    ).toBe(true);
+    expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+      "inst-in-a-closed-tab",
+    ]);
+    // Both open tabs are in the strip, as a Back step restores into one only.
+    useEpicCanvasStore.getState().setActiveTab("tab-y");
+    useEpicCanvasStore.getState().setActiveTab("tab-x");
+    // The moment each chat tile leaves a canvas, in the notification of the
+    // close that took it, Back is stepped onto it, as a restore run from that
+    // notification would.
+    const leaving: string[] = [];
+    const cameBack: string[] = [];
+    const stopWatching = useEpicCanvasStore.subscribe((state, previous) => {
+      for (const [tabId, canvas] of Object.entries(previous.canvasByTabId)) {
+        for (const ref of Object.values(canvas?.tilesByInstanceId ?? {})) {
+          if (
+            ref?.type !== "chat" ||
+            ref.id !== ADDRESS.chatId ||
+            leaving.includes(ref.instanceId) ||
+            state.canvasByTabId[tabId]?.tilesByInstanceId[ref.instanceId] !==
+              undefined ||
+            !state.openTabOrder.includes(tabId)
+          ) {
+            continue;
+          }
+          leaving.push(ref.instanceId);
+          stepBackOnto(tabId, ref.instanceId);
+          if (
+            chatInstances().some(
+              ([, instanceId]) => instanceId === ref.instanceId,
+            )
+          ) {
+            cameBack.push(ref.instanceId);
+          }
+        }
+      }
+    });
+
+    try {
+      refuseOnTheForegroundSession();
+    } finally {
+      stopWatching();
+    }
+
+    // Both the observer's own close and the sweep over the other header tab
+    // were watched: the restore ran inside each.
+    expect(leaving.sort()).toEqual(["inst-background", "inst-foreground"]);
+    expect(cameBack).toEqual([]);
+    expect(chatInstances()).toEqual([]);
+    await settled();
+    expect(chatInstances()).toEqual([]);
+    expect(closedChatPayloads()).toEqual([]);
+    expect(recoveryTiles()).toEqual([]);
+  });
+
   it.each(ENTRY_STATES)(
     "with the expectation %s, keeps the payload of an older instance of the chat closed before the open: Back still brings it back",
     async (entry) => {

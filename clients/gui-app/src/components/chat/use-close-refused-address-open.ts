@@ -114,10 +114,19 @@ export function useCloseRefusedAddressOpen(input: {
     if (readChatOpenExpectation({ epicId, chatId, hostId })?.token !== token) {
       return;
     }
+    const store = useEpicCanvasStore.getState();
+    // Every refused instance is unrestorable before the first close, so no
+    // restore run from a close's notification can bring one back.
+    const refused = store.markRefusedChatTiles(
+      epicId,
+      chatId,
+      hostId,
+      instanceId,
+    );
     close();
     useEpicCanvasStore
       .getState()
-      .retireRefusedChatTiles(epicId, chatId, hostId, instanceId);
+      .retireRefusedChatTiles(epicId, chatId, hostId, refused);
     // Keyed by the expectation, so every observer of the same refusal shows
     // one notice.
     toast.error(notice, { id: `address-open-refused:${token}` });

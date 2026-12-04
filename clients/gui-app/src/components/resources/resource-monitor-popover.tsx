@@ -4586,6 +4586,29 @@ function compareNullableMemoryDescending(
   return right - left;
 }
 
+/**
+ * The closed tile a row names, as the store holds it now: the row was built at
+ * render, and its payload can have been retired since.
+ */
+function liveClosedOwnerTile(
+  indexed: ClosedOwnerTile | null,
+): ClosedOwnerTile | null {
+  if (indexed === null) return null;
+  const { instanceId } = indexed.node;
+  const node =
+    useEpicCanvasStore.getState().closedTilePayloadsByTabId[indexed.tabId]?.[
+      instanceId
+    ]?.node;
+  if (
+    node === undefined ||
+    !isOwnerNodeRef(node) ||
+    isTileInstanceUnrestorable(instanceId)
+  ) {
+    return null;
+  }
+  return { tabId: indexed.tabId, node };
+}
+
 function openResourceOwner(args: {
   readonly row: OwnerDisplayRow;
   readonly canvas: CanvasResourceSnapshot;
@@ -4625,11 +4648,8 @@ function openResourceOwner(args: {
   // open-tile preparation re-adds the tile to that tab's canvas. This is the
   // only reopen path for terminals, whose refs (cwd, title) cannot be rebuilt
   // from the resource snapshot or an artifact record.
-  const closedTile = args.row.closedTile;
-  if (
-    closedTile !== null &&
-    !isTileInstanceUnrestorable(closedTile.node.instanceId)
-  ) {
+  const closedTile = liveClosedOwnerTile(args.row.closedTile);
+  if (closedTile !== null) {
     if (
       rejectClosedPlainTerminalRestore({
         queryClient,
