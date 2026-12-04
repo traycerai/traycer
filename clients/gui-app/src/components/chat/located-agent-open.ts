@@ -82,6 +82,11 @@ export interface OpenTaskView {
   readonly opensOntoOpenTile: (agent: ReferencedAgent) => boolean;
   /** Whether an expectation is filed at the agent's address now. */
   readonly holdsExpectation: (agent: ReferencedAgent) => boolean;
+  /**
+   * Whether the open's header tab holds a tile at the agent's address tagged
+   * with another owner: the open is then not checked, and places nothing.
+   */
+  readonly heldByOtherOwner: (agent: ReferencedAgent) => boolean;
 }
 
 export type AgentOpenVerdict =
@@ -160,6 +165,7 @@ export function decideAgentOpen(input: {
   }
   const listed = openTask.matchFor(agent);
   if (listed === "collides") return NOT_IDENTIFIED;
+  if (openTask.heldByOtherOwner(agent)) return NOT_CHECKED;
   if (
     agent.publicId === null &&
     (input.source === "host" || listed !== "same")

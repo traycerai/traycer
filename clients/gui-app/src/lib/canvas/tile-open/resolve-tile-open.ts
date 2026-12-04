@@ -5,6 +5,7 @@
  * table-testable and the executor stays a dumb dispatcher.
  */
 import {
+  findAddressTile,
   findPaneTabForRef,
   type PaneTabLocation,
   type TileIdentity,
@@ -343,15 +344,40 @@ function opensIntoMobileSecondary(
  * never dedupes (B4). `null` is no hit.
  */
 export function openTileHit(
-  open: {
-    readonly node: TileIdentity;
-    readonly dedupe: boolean;
-    readonly modifiers: TileOpenModifiers | null;
-  },
+  open: TileOpenProbe,
   canvas: EpicCanvasState,
 ): PaneTabLocation | null {
+  const owner = open.addressOwnerUserId;
+  if (owner !== undefined) {
+    const held = findAddressTile(canvas, open.node, owner);
+    if (held.foreign) return null;
+    if (!open.dedupe || (open.modifiers ?? NO_MODIFIERS).middle) return null;
+    return held.hit;
+  }
   if (!open.dedupe || (open.modifiers ?? NO_MODIFIERS).middle) return null;
   return findPaneTabForRef(canvas, open.node);
+}
+
+interface TileOpenProbe {
+  readonly node: TileIdentity;
+  readonly dedupe: boolean;
+  readonly modifiers: TileOpenModifiers | null;
+  readonly addressOwnerUserId?: string;
+}
+
+/**
+ * Whether an open by address finds a tile at its address tagged with another
+ * owner than the one its answer verified: it then lands on nothing and opens
+ * nothing beside it ({@link openTileHit}, {@link resolveTileOpen}).
+ */
+export function addressHeldByOtherOwner(
+  open: TileOpenProbe,
+  canvas: EpicCanvasState,
+): boolean {
+  const owner = open.addressOwnerUserId;
+  return (
+    owner !== undefined && findAddressTile(canvas, open.node, owner).foreign
+  );
 }
 
 /** What a tile already on the canvas answers ({@link openTileHit}). */
@@ -408,7 +434,9 @@ export function resolveTileOpen(input: {
   // promotes it.
   const mode = resolveMode(intent.gesture, modifiers);
 
-  // 3. Dedupe.
+  // 3. Dedupe. An open by address whose address another owner's tile holds
+  // places nothing.
+  if (addressHeldByOtherOwner(intent, canvas)) return { kind: "noop" };
   const hit = resolveDedupeHit({
     intent,
     canvas,

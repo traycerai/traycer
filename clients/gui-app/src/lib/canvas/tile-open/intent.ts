@@ -99,6 +99,12 @@ export interface TileOpenIntent {
    * follows the setting.
    */
   readonly landsOnCanvas?: boolean;
+  /**
+   * Set by an open by address, to the owner the answer verified. A tile at
+   * the address tagged with another owner is neither landed on nor opened
+   * beside: such an open places nothing. The created ref stays untagged.
+   */
+  readonly addressOwnerUserId?: string;
 }
 
 /**

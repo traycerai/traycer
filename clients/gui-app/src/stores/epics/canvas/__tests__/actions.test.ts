@@ -11,6 +11,7 @@ import {
   cloneEpicCanvasState,
   dropOnTabStrip,
   findActiveGitFileDiffTile,
+  findAddressTile,
   findPaneTabByContentId,
   openBlankTabInPane,
   openTile,
@@ -38,11 +39,15 @@ import type { TilePane } from "@/stores/epics/canvas/tile-tree";
 import type {
   BrowserSessionTileRef,
   EpicCanvasState,
+  EpicArtifactRef,
   EpicCanvasTileRef,
   EpicNodeRef,
   GitDiffTileRef,
 } from "@/stores/epics/canvas/types";
-import { isBlankTileRef } from "@/stores/epics/canvas/types";
+import {
+  isBlankTileRef,
+  makeOpenableNodeRef,
+} from "@/stores/epics/canvas/types";
 import {
   GIT_BUNDLE_CHANGES,
   GIT_FILE_A,
@@ -1597,6 +1602,81 @@ describe("openTileInPane fill-in-place (blank replacement)", () => {
     }).canvas;
     const pane = rootPane(state);
     expect(paneTabIds(state, pane)).toEqual([SPEC_A.id, SPEC_B.id]);
+  });
+});
+
+describe("findAddressTile", () => {
+  const CHAT_A_ARTIFACT: EpicArtifactRef = makeOpenableNodeRef({
+    id: CHAT_A.id,
+    instanceId: CHAT_A.instanceId,
+    type: "chat",
+    name: "Chat A",
+    hostId: TEST_HOST_ID,
+  });
+  const tagged = (
+    instanceId: string,
+    owner: string | null,
+  ): EpicCanvasTileRef =>
+    owner === null
+      ? { ...CHAT_A, instanceId }
+      : { ...CHAT_A_ARTIFACT, instanceId, ownerUserId: owner };
+
+  function holding(
+    ...tiles: ReadonlyArray<EpicCanvasTileRef>
+  ): EpicCanvasState {
+    return {
+      root: {
+        kind: "pane",
+        id: "p1",
+        tabInstanceIds: tiles.map((tile) => tile.instanceId),
+        activeTabId: tiles[0]?.instanceId ?? null,
+        previewTabId: null,
+        activationHistory: tiles.slice(0, 1).map((tile) => tile.instanceId),
+      },
+      activePaneId: "p1",
+      tilesByInstanceId: Object.fromEntries(
+        tiles.map((tile) => [tile.instanceId, tile]),
+      ),
+      sizesByGroupId: {},
+    };
+  }
+
+  it("is foreign, with no hit, for a tile at the address tagged with another owner", () => {
+    expect(
+      findAddressTile(holding(tagged("a", "owner-a")), CHAT_A, "owner-b"),
+    ).toEqual({ hit: null, foreign: true });
+  });
+
+  it.each([
+    ["tagged with the owner", "owner-b"],
+    ["untagged", null],
+  ])("is a hit, not foreign, for a tile %s", (_name, tag) => {
+    const found = findAddressTile(holding(tagged("a", tag)), CHAT_A, "owner-b");
+
+    expect(found.foreign).toBe(false);
+    expect(found.hit?.instanceId).toBe("a");
+  });
+
+  it("is foreign and still hits the owner's own tile when both are held", () => {
+    const found = findAddressTile(
+      holding(tagged("a", "owner-a"), tagged("b", "owner-b")),
+      CHAT_A,
+      "owner-b",
+    );
+
+    expect(found.foreign).toBe(true);
+    expect(found.hit?.instanceId).toBe("b");
+  });
+
+  it("finds nothing for another chat or another host", () => {
+    const state = holding(tagged("a", "owner-a"));
+
+    expect(
+      findAddressTile(state, { ...CHAT_A, id: "chat-other" }, "owner-b"),
+    ).toEqual({ hit: null, foreign: false });
+    expect(
+      findAddressTile(state, { ...CHAT_A, hostId: "host-other" }, "owner-b"),
+    ).toEqual({ hit: null, foreign: false });
   });
 });
 

@@ -630,10 +630,15 @@ const CHAT: EpicCanvasTileRef = {
   hostId: "host-A",
 };
 
-function createIndexUnavailableChatHandle(instanceId: string | null): {
+function createChatHandle(args: {
+  readonly instanceId: string | null;
+  readonly servingHostId: string;
+  readonly scopeKey: string;
+}): {
   readonly handle: ChatSessionStoreHandle;
   readonly callbacks: ChatStreamCallbacks;
 } {
+  const { instanceId, servingHostId, scopeKey } = args;
   const expectedOwnerUserId = instanceId === null ? null : "clicked-owner";
   const callbacksRef: { current: ChatStreamCallbacks | null } = {
     current: null,
@@ -641,14 +646,16 @@ function createIndexUnavailableChatHandle(instanceId: string | null): {
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: CHAT.hostId,
-    servingHostId: POOL_HOST_ID,
+    servingHostId,
     epicId: "epic-1",
     chatId: CHAT.id,
     userId: "clicked-owner",
     onAuthError: null,
     onProviderAuthError: null,
     wakeTransport: null,
-    poolRead: { expectedOwnerUserId },
+    ...(servingHostId === POOL_HOST_ID
+      ? { poolRead: { expectedOwnerUserId } }
+      : {}),
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
     streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
       callbacksRef.current = nextCallbacks;
@@ -668,7 +675,7 @@ function createIndexUnavailableChatHandle(instanceId: string | null): {
       epicId: "epic-1",
       chatId: CHAT.id,
       hostId: CHAT.hostId,
-      scopeKey: "clicked-owner:pool-chat",
+      scopeKey,
       ...(instanceId === null ? {} : { tileInstanceId: instanceId }),
     },
     () => handle,
@@ -681,6 +688,14 @@ function createIndexUnavailableChatHandle(instanceId: string | null): {
     throw new Error("expected the chat store to open its stream factory");
   }
   return { handle, callbacks };
+}
+
+function createIndexUnavailableChatHandle(instanceId: string | null) {
+  return createChatHandle({
+    instanceId,
+    servingHostId: POOL_HOST_ID,
+    scopeKey: "clicked-owner:pool-chat",
+  });
 }
 
 type WindowedChatSnapshot = Parameters<
@@ -3019,6 +3034,25 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
   });
 });
 
+function closedWith(
+  code: string,
+  hostCanonical: { readonly major: number; readonly minor: number } | null,
+): FatalErrorDetails {
+  return {
+    code,
+    reason: code,
+    incompatibleMethods: [
+      {
+        method: "chat.subscribe",
+        clientCanonical: { major: 1, minor: 49 },
+        hostCanonical,
+        blocking: hostCanonical === null ? "host-missing-method" : "no-bridge",
+      },
+    ],
+    upgradeGuidance: null,
+  };
+}
+
 // A team sandbox's chat is served by its own host while it is live and by the
 // pool otherwise (`chatServingHostId`), so the canvas fallback has to judge
 // the PEER the witness names rather than the tab's bound host. The witness is
@@ -3429,32 +3463,178 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       ),
     ).toBe(false);
   });
+
+  describe("a chat opened by address, tagged with an owner other than the one the address names, whose session the pool serves", () => {
+    const TAG_OWNER = "clicked-owner";
+    const ADDRESS_OWNER = "owner-b";
+    const ADDRESS = { epicId: "epic-1", chatId: CHAT.id, hostId: CHAT.hostId };
+    const PUBLIC_ID = "agt-public-1";
+    const TAG_OWNER_COPY = "published-chat:epic-1:clicked-owner:chat-1";
+    const ADDRESS_OWNER_COPY = "published-chat:epic-1:owner-b:chat-1";
+    const taggedChat: EpicCanvasTileRef = { ...CHAT, ownerUserId: TAG_OWNER };
+
+    function holdExpectation(ownerUserId: string, checked: boolean): string {
+      installChatOpenExpectation(
+        ADDRESS,
+        { ownerUserId, publicId: PUBLIC_ID },
+        PUBLIC_ID,
+      );
+      const entry = readChatOpenExpectation(ADDRESS);
+      if (entry === null) throw new Error("no expectation is held");
+      if (checked) markChatOpenExpectationChecked(ADDRESS, entry.token);
+      return entry.token;
+    }
+
+    /** A session's scope ends in the token of the expectation it was built under. */
+    function scopeBuiltUnder(token: string): string {
+      return `clicked-owner:pool-chat\u0000${token}`;
+    }
+
+    function closeSession(
+      session: { readonly callbacks: ChatStreamCallbacks },
+      details: FatalErrorDetails,
+    ): void {
+      session.callbacks.onConnectionStatus(
+        "closed",
+        { kind: "fatalError", signInVerdict: null, details },
+        null,
+        null,
+      );
+    }
+
+    beforeEach(() => {
+      __resetChatOpenExpectationsForTests();
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: TAG_OWNER,
+          userName: "Clicked owner",
+          email: "c@example.test",
+        },
+        { userId: TAG_OWNER, username: "Clicked owner" },
+        [],
+      );
+      testState.projectedOwnerUserId = TAG_OWNER;
+      testState.useActualChatSessionRegistry = true;
+      seedCanvas([taggedChat], taggedChat.instanceId);
+    });
+
+    afterEach(() => {
+      __resetChatOpenExpectationsForTests();
+      useAuthStore.getState().setSignedOut();
+      testState.projectedOwnerUserId = "user-1";
+      testState.renderedTileRefs.clear();
+    });
+
+    function poolSessionClosed(token: string, details: FatalErrorDetails) {
+      const session = createChatHandle({
+        instanceId: taggedChat.instanceId,
+        servingHostId: POOL_HOST_ID,
+        scopeKey: scopeBuiltUnder(token),
+      });
+      closeSession(session, details);
+      return session;
+    }
+
+    function mountTagged() {
+      return render(
+        <ChatServingWitnessContext.Provider value={witness}>
+          {groupView([taggedChat], taggedChat.instanceId, true)}
+        </ChatServingWitnessContext.Provider>,
+      );
+    }
+
+    it("reads the close from the tile's own pool session: a checked expectation whose peer's line is verified below 1.49 is reissued", async () => {
+      const token = holdExpectation(TAG_OWNER, true);
+      poolSessionClosed(
+        token,
+        closedWith("INCOMPATIBLE", { major: 1, minor: 48 }),
+      );
+
+      mountTagged();
+
+      await waitFor(() => {
+        expect(readChatOpenExpectation(ADDRESS)?.token).not.toBe(token);
+      });
+      expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+        expected: { ownerUserId: TAG_OWNER },
+        checked: true,
+      });
+    });
+
+    it("reads the close from the chat's shared session when the host, not the pool, serves the tagged tile", async () => {
+      const token = holdExpectation(TAG_OWNER, true);
+      const session = createChatHandle({
+        instanceId: null,
+        servingHostId: CHAT.hostId,
+        scopeKey: scopeBuiltUnder(token),
+      });
+      closeSession(
+        session,
+        closedWith("INCOMPATIBLE", { major: 1, minor: 48 }),
+      );
+
+      mountTagged();
+
+      await waitFor(() => {
+        expect(readChatOpenExpectation(ADDRESS)?.token).not.toBe(token);
+      });
+    });
+
+    it("gives the published copy the owner the address names, not the tile's tag", async () => {
+      const token = holdExpectation(ADDRESS_OWNER, true);
+      poolSessionClosed(token, closedWith("INCOMPATIBLE", null));
+
+      mountTagged();
+
+      await waitFor(() => {
+        expect(testState.renderedTileRefs.has(ADDRESS_OWNER_COPY)).toBe(true);
+      });
+      expect(testState.renderedTileRefs.get(ADDRESS_OWNER_COPY)).toMatchObject({
+        type: "published-chat",
+        ownerUserId: ADDRESS_OWNER,
+        hostId: POOL_HOST_ID,
+      });
+      expect(testState.renderedTileRefs.has(TAG_OWNER_COPY)).toBe(false);
+    });
+
+    it("shows the published copy for a rejection of a checked expectation's open, as an open with no address does", async () => {
+      const token = holdExpectation(TAG_OWNER, true);
+      poolSessionClosed(token, closedWith("INCOMPATIBLE", null));
+
+      mountTagged();
+
+      await waitFor(() => {
+        expect(testState.renderedTileRefs.has(TAG_OWNER_COPY)).toBe(true);
+      });
+    });
+
+    it("keeps the ordinary fatal surface, with no published copy, for a rejection of an expectation not yet checked", async () => {
+      const token = holdExpectation(TAG_OWNER, false);
+      poolSessionClosed(
+        token,
+        closedWith("INCOMPATIBLE", { major: 1, minor: 48 }),
+      );
+
+      const { container } = mountTagged();
+
+      await waitFor(() => {
+        expect(
+          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+        ).not.toBeNull();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(testState.renderedTileRefs.has(TAG_OWNER_COPY)).toBe(false);
+      expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
+    });
+  });
 });
 
 describe("<TabGroupView /> a chat opened by address whose session closed fatally", () => {
   const ADDRESS = { epicId: "epic-1", chatId: CHAT.id, hostId: CHAT.hostId };
   const EXPECTED = { ownerUserId: "owner-b", publicId: "agt-public-1" };
   const toastError = vi.spyOn(toast, "error");
-
-  function closedWith(
-    code: string,
-    hostCanonical: { readonly major: number; readonly minor: number } | null,
-  ): FatalErrorDetails {
-    return {
-      code,
-      reason: code,
-      incompatibleMethods: [
-        {
-          method: "chat.subscribe",
-          clientCanonical: { major: 1, minor: 49 },
-          hostCanonical,
-          blocking:
-            hostCanonical === null ? "host-missing-method" : "no-bridge",
-        },
-      ],
-      upgradeGuidance: null,
-    };
-  }
 
   function holdExpectation(checked: boolean): string {
     installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");

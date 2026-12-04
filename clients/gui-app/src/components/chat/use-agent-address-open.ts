@@ -23,7 +23,10 @@ import {
   modifiersFromMouseEvent,
   type TileOpenIntent,
 } from "@/lib/canvas/tile-open/intent";
-import { openTileLandsOnOpenTile } from "@/lib/canvas/tile-open/open-tile";
+import {
+  openTileHeldByOtherOwner,
+  openTileLandsOnOpenTile,
+} from "@/lib/canvas/tile-open/open-tile";
 import {
   CHAT_OPEN_EXPECTATION_UNCHANGED,
   discardUnplacedChatOpenExpectation,
@@ -220,6 +223,7 @@ export function useAgentAddressOpen(args: {
         placement: null,
         dedupe: true,
         source: "direct_ui",
+        addressOwnerUserId: agent.identity.ownerUserId,
       });
       const act = (verdict: AgentOpenVerdict): void => {
         if (click.signal.aborted) return;
@@ -352,6 +356,8 @@ export function useAgentAddressOpen(args: {
                     opensOntoOpenTile: (agent) =>
                       openTileLandsOnOpenTile(chatOpenIntent(agent)),
                     holdsExpectation: addressHoldsExpectation,
+                    heldByOtherOwner: (agent) =>
+                      openTileHeldByOtherOwner(chatOpenIntent(agent)),
                   };
             return decideAgentChipClick({
               shown,

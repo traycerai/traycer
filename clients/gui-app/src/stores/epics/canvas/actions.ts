@@ -325,6 +325,38 @@ export function findPaneTabForRef(
   return null;
 }
 
+/**
+ * {@link findPaneTabForRef} for an open by address whose owner was verified as
+ * `ownerUserId`: a held tile counts only when it is untagged or tagged with
+ * that owner. `foreign` is whether a tile at the address is tagged with
+ * another owner.
+ */
+export function findAddressTile(
+  state: EpicCanvasState,
+  node: TileIdentity,
+  ownerUserId: string,
+): { readonly hit: PaneTabLocation | null; readonly foreign: boolean } {
+  let hit: PaneTabLocation | null = null;
+  let foreign = false;
+  const hostId = tileHostId(node);
+  for (const pane of collectPanes(state.root)) {
+    for (let index = 0; index < pane.tabInstanceIds.length; index += 1) {
+      const instanceId = pane.tabInstanceIds[index];
+      const ref = state.tilesByInstanceId[instanceId];
+      if (
+        ref === undefined ||
+        (ref.id !== node.id && tileContentId(ref) !== tileContentId(node)) ||
+        tileHostId(ref) !== hostId
+      )
+        continue;
+      const tag = ref.type === "chat" ? ref.ownerUserId : undefined;
+      if (tag !== undefined && tag !== ownerUserId) foreign = true;
+      else hit ??= { pane, index, instanceId, ref };
+    }
+  }
+  return { hit, foreign };
+}
+
 function activePaneOrFirst(state: EpicCanvasState): TilePane | null {
   if (state.root === null) return null;
   const active =

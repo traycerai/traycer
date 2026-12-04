@@ -36,6 +36,7 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import {
   MANUAL_TILE_OPEN,
+  openTileHeldByOtherOwner,
   openTileLandsOnOpenTile,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
@@ -734,7 +735,7 @@ export function useEpicRouteSynchronization(
       }
       return;
     }
-    const intent = tileIntent(target, { tabId }, "single", "deep_link");
+    const intent = routeOpenIntent(target, tabId, agentAnswer);
     // Otherwise the request decides again as a new open, and the key stays
     // unspent so that answer opens.
     const install = installAnswerExpectation(epicId, agentAnswer, intent);
@@ -1422,6 +1423,18 @@ function routeAutoOpenTarget(args: {
   return landing === null ? null : landingTileRef(landing, args.session);
 }
 
+/** The route's open, carrying the owner an agent answer verified. */
+function routeOpenIntent(
+  target: EpicCanvasTileRef,
+  tabId: string,
+  answer: AgentFocusOpen | null,
+): TileOpenIntent {
+  const intent = tileIntent(target, { tabId }, "single", "deep_link");
+  return answer === null
+    ? intent
+    : { ...intent, addressOwnerUserId: answer.ownerUserId };
+}
+
 /**
  * Whether the route may open `intent` under the answer it holds, read where it
  * opens. An answer decided as reusing a tile open in this tab files no
@@ -1435,6 +1448,8 @@ function installAnswerExpectation(
   intent: TileOpenIntent,
 ): ChatOpenExpectationInstall {
   if (answer === null) return CHAT_OPEN_EXPECTATION_UNCHANGED;
+  // Another owner's tile at the address: neither landed on nor opened beside.
+  if (openTileHeldByOtherOwner(intent)) return CHAT_OPEN_EXPECTATION_REFUSED;
   if (answer.expected === null) {
     return openTileLandsOnOpenTile(intent)
       ? CHAT_OPEN_EXPECTATION_UNCHANGED

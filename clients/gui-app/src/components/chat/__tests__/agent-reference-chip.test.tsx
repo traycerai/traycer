@@ -696,6 +696,80 @@ describe("a listed chat named by its public id", () => {
   });
 });
 
+describe("a click with the open's tab holding a tile at the chip's address", () => {
+  function listedByPublicId(): OpenEpicStoreHandle {
+    const handle = openEpicListing({ chats: [CHAT_A] });
+    statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
+    return handle;
+  }
+
+  /** The open task's tab holds the chat's tile, tagged with `owner` (untagged for `null`). */
+  function holdChatTile(owner: string | null): void {
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+    const node = makeOpenableNodeRef({
+      id: CHAT_A_ID,
+      instanceId: "inst-held",
+      type: "chat",
+      name: "Fix the build",
+      hostId: HOST_ID,
+    });
+    store.openTileInTab(
+      "tab-open",
+      owner === null ? node : { ...node, ownerUserId: owner },
+    );
+  }
+
+  function answerAsTheListedAgent(): void {
+    answerReference(
+      referencedAgent({
+        taskId: OPEN_TASK_ID,
+        chatId: CHAT_A_ID,
+        publicId: PUBLIC_A,
+      }),
+      {},
+    );
+  }
+
+  it("is not checked when the held tile is tagged with another owner than the re-check names: nothing is focused or placed, and no expectation is filed", async () => {
+    holdChatTile("owner-key-other");
+    answerAsTheListedAgent();
+    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
+
+    fireEvent.click(await chipOfChatA());
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    expect(resolveCalls(mocks.request)).toBe(1);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-held"]);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["tagged with the owner the re-check names", OWNER_KEY],
+    ["untagged", null],
+  ])(
+    "focuses the held tile as it always did when it is %s: no expectation, no notice",
+    async (_name, tag) => {
+      holdChatTile(tag);
+      answerAsTheListedAgent();
+      renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
+
+      fireEvent.click(await chipOfChatA());
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-held"]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("a listed chat's chip gestures", () => {
   function listedByPublicId(): OpenEpicStoreHandle {
     const handle = openEpicListing({ chats: [CHAT_A] });
@@ -1337,6 +1411,50 @@ describe("whether the host can be asked is decided before the click", () => {
     expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
     expect(mocks.openTile).not.toHaveBeenCalled();
     expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  describe("when the session peer's handshake states no agent.resolveReference, with only the pool reachable", () => {
+    it("a chip for a chat the task lists opens the old lookup's winner unpinned: one tile, no expectation, no notice, and nothing is asked", async () => {
+      const handle = openEpicListing({ chats: [CHAT_A] });
+      renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
+      const chip = await chipOfChatA();
+
+      act(() => {
+        recordNegotiatedHostMethods(HOST_ID, ["epic.listTasks"]);
+      });
+      fireEvent.click(chip);
+
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+      expect(mocks.request).not.toHaveBeenCalled();
+    });
+
+    it("a chip for a chat the task does not list is drawn as the text as written once the handshake states no resolver: nothing to click, nothing opens, nothing is said or asked again", async () => {
+      answerReference(
+        referencedAgent({
+          taskId: OPEN_TASK_ID,
+          chatId: CHAT_A_ID,
+          publicId: PUBLIC_A,
+        }),
+        {},
+      );
+      renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
+      const chip = await chipOfChatA();
+      const askedAtDraw = resolveCalls(mocks.request);
+
+      act(() => {
+        recordNegotiatedHostMethods(HOST_ID, ["epic.listTasks"]);
+      });
+      fireEvent.click(chip);
+
+      expect(chip.isConnected).toBe(false);
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+      expect(resolveCalls(mocks.request)).toBe(askedAtDraw);
+    });
   });
 
   describe("when the open task's link to the host is not connected, with the method's support cached", () => {

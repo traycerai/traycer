@@ -57,6 +57,7 @@ import {
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
+  type EpicArtifactRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type {
@@ -379,7 +380,7 @@ function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
   ) : null;
 }
 
-function chatTile(instanceId: string): EpicCanvasTileRef {
+function chatTile(instanceId: string): EpicArtifactRef {
   return makeOpenableNodeRef({
     id: CHAT_ID,
     instanceId,
@@ -992,6 +993,52 @@ describe("a route that names an agent by its public id", () => {
     // The one install the route made was taken back, and the re-run its
     // change of the held entry caused found the request already refused.
     expect(vi.mocked(installChatOpenExpectation)).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens nothing and files no expectation when a tile of another owner arrives at the address between the answer and the open: the route installs nothing, and the request refuses as not checked", async () => {
+    tileLeaves.armed = {
+      when: answerStatesExpectation,
+      happens: () => {
+        useEpicCanvasStore.getState().openTileInTab(TAB_ID, {
+          ...chatTile("inst-of-another-owner"),
+          ownerUserId: "owner-key-other",
+        });
+      },
+    };
+    recordsStore.set([
+      {
+        id: CHAT_ID,
+        parentId: null,
+        name: "Fix the build",
+        type: "chat",
+        hostId: HOST_ID,
+      },
+    ]);
+    vi.mocked(installChatOpenExpectation).mockClear();
+    answerNow(agentAnswer(EPIC_ID));
+
+    mountWith(INTENT, listTheChat);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Only the tile of the other owner is on the canvas, as it arrived.
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
+          ?.tilesByInstanceId ?? {},
+      ).map((ref) => (ref?.type === "chat" ? ref.ownerUserId : undefined)),
+    ).toEqual(["owner-key-other"]);
+    expect(expectationOfTheChat()).toBeNull();
+    expect(vi.mocked(installChatOpenExpectation)).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledTimes(1);
   });
 

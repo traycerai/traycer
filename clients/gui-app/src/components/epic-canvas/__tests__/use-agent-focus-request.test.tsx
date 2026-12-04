@@ -116,18 +116,20 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 
 // The directory the focus request reads the chat's own host from when it asks
 // whether the pool ended the chat's stream unserved.
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostBinding: () =>
-    serving.entry === null
-      ? null
-      : {
-          directory: {
-            findById: (hostId: string) =>
-              hostId === "host-1" ? serving.entry : null,
-          },
-        },
-}));
+vi.mock("@/lib/host", async (importOriginal) => {
+  // One binding for every render, as the runtime's is: the request's read of
+  // the witness is rebuilt when the directory it reads changes.
+  const binding = {
+    directory: {
+      findById: (hostId: string) =>
+        hostId === "host-1" ? serving.entry : null,
+    },
+  };
+  return {
+    ...(await importOriginal<typeof import("@/lib/host")>()),
+    useHostBinding: () => (serving.entry === null ? null : binding),
+  };
+});
 
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => [],
@@ -313,6 +315,31 @@ function holdChatInAnotherHeaderTab(): void {
       name: "Fix the build",
       hostId: HOST_ID,
     }),
+  );
+}
+
+/** The route's own header tab holds the chat's tile `inst-held`, tagged with `owner` (untagged for `null`). */
+function holdChatTile(owner: string | null): void {
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId(TAB_ID, TASK_ID, "Task");
+  const node = makeOpenableNodeRef({
+    id: CHAT_ID,
+    instanceId: "inst-held",
+    type: "chat",
+    name: "Fix the build",
+    hostId: HOST_ID,
+  });
+  store.openTileInTab(
+    TAB_ID,
+    owner === null ? node : { ...node, ownerUserId: owner },
+  );
+}
+
+/** The chat's instances on the route's tab canvas. */
+function heldInstances(): string[] {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+  return Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((ref) =>
+    ref !== undefined && ref.id === CHAT_ID ? [ref.instanceId] : [],
   );
 }
 
@@ -820,6 +847,149 @@ describe("a route that names an agent by its public id", () => {
   );
 });
 
+describe("a route whose answer names an owner other than the one that tagged the tile held at the address", () => {
+  const route = {
+    focusArtifactId: undefined,
+    focusAgentPublicId: PUBLIC_ID,
+    active: null,
+  } as const;
+
+  const listedChat = (handle: OpenEpicStoreHandle): void => {
+    listChat(handle, CHAT_ID);
+  };
+  const unlisted = (): void => undefined;
+
+  const expectationOf = () =>
+    readChatOpenExpectation({
+      epicId: TASK_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+    });
+
+  it.each([
+    ["a chat the task lists", listedChat],
+    ["a chat the task does not list", unlisted],
+  ])(
+    "refuses as not checked, focusing nothing, placing nothing and filing no expectation, for %s whose held tile is tagged with another owner",
+    async (_name, prepare) => {
+      holdChatTile("owner-other");
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+
+      mountWith(route, prepare);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "Couldn't check this agent",
+          expect.anything(),
+        );
+      });
+      expect(latestRequest()).toMatchObject({
+        asking: false,
+        agentTarget: null,
+      });
+      expect(heldInstances()).toEqual(["inst-held"]);
+      expect(expectationOf()).toBeNull();
+      expect(toastError).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ["tagged with the verified owner", OWNER_KEY],
+    ["untagged", null],
+  ])(
+    "focuses the held tile as it always did when it is %s: no expectation, no notice",
+    async (_name, tag) => {
+      holdChatTile(tag);
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+
+      mountWith(route, listedChat);
+
+      await waitFor(() => {
+        expect(latestRequest().agentTarget).not.toBeNull();
+      });
+      expect(latestRequest().agentAnswer?.expected).toBeNull();
+      expect(heldInstances()).toEqual(["inst-held"]);
+      expect(expectationOf()).toBeNull();
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("a route whose session peer's handshake may or may not state the resolver", () => {
+  const route = {
+    focusArtifactId: undefined,
+    focusAgentPublicId: PUBLIC_ID,
+    active: null,
+  } as const;
+
+  it("refuses as not checked, opening nothing and asking nothing, when the handshake states no agent.resolveReference", async () => {
+    recordNegotiatedHostMethods(HOST_ID, ["epic.listTasks"]);
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mount(route);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    await quietWindow();
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(heldInstances()).toEqual([]);
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits, not asking and saying nothing, while no handshake has arrived; asks once it states the resolver", async () => {
+    resetNegotiatedManifests();
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mount(route);
+    await quietWindow();
+
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+
+    act(() => {
+      recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+    });
+
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("refuses as not checked, once, when the handshake that arrives states no resolver: nothing is asked", async () => {
+    resetNegotiatedManifests();
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+
+    mount(route);
+    await quietWindow();
+    expect(toastError).not.toHaveBeenCalled();
+
+    act(() => {
+      recordNegotiatedHostMethods(HOST_ID, ["epic.listTasks"]);
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    await quietWindow();
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a route that names a bare id", () => {
   it("behaves as it always did: the bare id is the request, nothing is asked", async () => {
     answerWith("pending");
@@ -936,9 +1106,9 @@ describe("a route that names an agent whose chat is served by another peer", () 
   });
 
   /** The pool ends the chat's serving stream before it has said anything: a chat it cannot show. */
-  function endUnserved(client: FakeStreamClient): void {
+  function endUnserved(client: FakeStreamClient, session: number): void {
     act(() => {
-      client.sessions[0]?.emitFatalWithCode(
+      client.sessions[session]?.emitFatalWithCode(
         "CHAT_NOT_VISIBLE",
         "chat is not published yet",
       );
@@ -978,7 +1148,7 @@ describe("a route that names an agent whose chat is served by another peer", () 
     });
     expect(toastError).not.toHaveBeenCalled();
 
-    endUnserved(client);
+    endUnserved(client, 0);
 
     await waitFor(() => {
       expect(toastError).toHaveBeenCalledWith(
@@ -992,6 +1162,110 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
     expect(expectationOf()).toBeNull();
     expect(mocks.settleAttempt).not.toHaveBeenCalled();
+  });
+
+  describe("after an earlier holder's stream ended unserved, the holder keeping the chat retained", () => {
+    const CHAT_KEY = { hostId: HOST_ID, epicId: TASK_ID, chatId: CHAT_ID };
+
+    /** An earlier attempt retained the chat and heard its stream end unserved; it keeps holding. */
+    function earlierHolderEndedUnserved(client: FakeStreamClient): () => void {
+      const witness = serving.witness;
+      if (witness === null) throw new Error("no witness is serving");
+      const release = witness.retain(CHAT_KEY);
+      expect(client.sessions).toHaveLength(1);
+      endUnserved(client, 0);
+      expect(witness.endedUnservedFor(CHAT_KEY)).toBe(true);
+      return release;
+    }
+
+    it("stays asking, with no notice, while its own new stream is open and silent, and refuses once when that stream ends unserved", async () => {
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      const release = earlierHolderEndedUnserved(client);
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+
+      mount(route);
+      await waitFor(() => {
+        expect(client.sessions).toHaveLength(2);
+      });
+      await waitFor(() => {
+        expect(mocks.request).toHaveBeenCalledTimes(1);
+      });
+      await quietWindow();
+
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+      expect(toastError).not.toHaveBeenCalled();
+      expect(expectationOf()).toBeNull();
+
+      endUnserved(client, 1);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "Couldn't check this agent",
+          expect.anything(),
+        );
+      });
+      await quietWindow();
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(latestRequest()).toMatchObject({
+        asking: false,
+        agentTarget: null,
+      });
+      expect(expectationOf()).toBeNull();
+      release();
+    });
+
+    it("stays asking, with no notice, with no stream client to open one on, until one is given; then settles from that stream's outcome", async () => {
+      const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+      const release = earlierHolderEndedUnserved(client);
+      serving.witness?.setStreamClient(null);
+      answerWith(agentAnswer({ taskId: TASK_ID }));
+
+      mount(route);
+      await waitFor(() => {
+        expect(mocks.request).toHaveBeenCalledTimes(1);
+      });
+      await quietWindow();
+
+      expect(client.sessions).toHaveLength(1);
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+      expect(toastError).not.toHaveBeenCalled();
+
+      const next = new FakeStreamClient(true);
+      act(() => {
+        serving.witness?.setStreamClient(next);
+      });
+      await waitFor(() => {
+        expect(next.sessions).toHaveLength(1);
+      });
+      await quietWindow();
+      expect(latestRequest()).toMatchObject({
+        asking: true,
+        agentTarget: null,
+      });
+      expect(toastError).not.toHaveBeenCalled();
+
+      endUnserved(next, 0);
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith(
+          "Couldn't check this agent",
+          expect.anything(),
+        );
+      });
+      await quietWindow();
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(latestRequest()).toMatchObject({
+        asking: false,
+        agentTarget: null,
+      });
+      release();
+    });
   });
 
   it("refuses as not checked when the chat is at rest on a pool below the expectation line, though its own host is at it", async () => {

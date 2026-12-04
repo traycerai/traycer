@@ -594,6 +594,17 @@ function useChatSessionRuntime(): ChatSessionRuntime {
   };
 }
 
+/**
+ * Whether a chat tile's session is its own, acquired under its tile instance
+ * rather than the chat's shared key: the pool serves it for a stated owner.
+ */
+export function chatSessionIsTileOwned(
+  servingHostId: string | null,
+  ownerUserId: string | undefined,
+): boolean {
+  return servingHostId === POOL_HOST_ID && ownerUserId !== undefined;
+}
+
 function useChatSessionBinding(
   input: ChatSessionBindingInput,
   peer: {
@@ -617,8 +628,12 @@ function useChatSessionBinding(
   const fromPool = servingHostId === POOL_HOST_ID;
   const recoveryHandshake = input.poolRecoveryHandshake;
   const expectedOwnerUserId = fromPool ? input.ownerUserId : undefined;
-  const tileInstanceId =
-    expectedOwnerUserId === undefined ? undefined : input.instanceId;
+  const tileInstanceId = chatSessionIsTileOwned(
+    servingHostId,
+    input.ownerUserId,
+  )
+    ? input.instanceId
+    : undefined;
   // What an open by address expects this chat to be (memory only). Its token,
   // never the owner, is part of the session's scope, so a new expectation is
   // a fresh subscribe that states it, on whichever peer serves it.

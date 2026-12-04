@@ -49,6 +49,7 @@ function openTask(listed: ListedAgentMatch, tileOpen: boolean): OpenTaskView {
     matchFor: () => listed,
     opensOntoOpenTile: () => tileOpen,
     holdsExpectation: () => false,
+    heldByOtherOwner: () => false,
   };
 }
 
@@ -93,6 +94,7 @@ describe("decideAgentOpen in another task", () => {
       matchFor: () => "absent",
       opensOntoOpenTile: () => false,
       holdsExpectation: () => false,
+      heldByOtherOwner: () => false,
     };
 
     expect(
@@ -211,6 +213,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
         return false;
       },
       holdsExpectation: () => false,
+      heldByOtherOwner: () => false,
     };
     const answered = agent({});
 
@@ -452,6 +455,100 @@ describe("decideAgentOpen when the task's list collides with the agent", () => {
         ).toEqual({ kind: "not-identified" });
       }
     }
+  });
+});
+
+describe("decideAgentOpen when the open's tab holds a tile of another owner at the agent's address", () => {
+  const held: OpenTaskView = {
+    ...openTask(LISTED_SAME, false),
+    heldByOtherOwner: () => true,
+  };
+
+  it.each([
+    ["list", agent({})],
+    ["host", agent({})],
+    ["host", agent({ publicId: null })],
+    ["list", agent({ publicId: null })],
+  ] as const)(
+    "is not checked for a %s open, whatever the public id: nothing is stated and nothing opens",
+    (source, answered) => {
+      expect(
+        decideAgentOpen({
+          source,
+          legacyWinner: true,
+          agent: answered,
+          openTask: held,
+          servingChatSubscribeVersion: null,
+        }),
+      ).toEqual({ kind: "not-checked" });
+    },
+  );
+
+  it("is not checked whether or not the task lists the agent, and whether or not the open lands on an open tile", () => {
+    for (const listed of ["same", "absent"] as const) {
+      for (const tileOpen of [true, false]) {
+        expect(
+          decideAgentOpen({
+            ...LIST,
+            agent: agent({}),
+            openTask: {
+              ...openTask(listed, tileOpen),
+              heldByOtherOwner: () => true,
+            },
+            servingChatSubscribeVersion: null,
+          }),
+        ).toEqual({ kind: "not-checked" });
+      }
+    }
+  });
+
+  it("is still not identified when the task's list collides with the agent", () => {
+    expect(
+      decideAgentOpen({
+        ...LIST,
+        agent: agent({}),
+        openTask: {
+          ...openTask("collides", false),
+          heldByOtherOwner: () => true,
+        },
+        servingChatSubscribeVersion: null,
+      }),
+    ).toEqual({ kind: "not-identified" });
+  });
+
+  it("asks the task about the agent the answer names, and opens as before when it holds no other owner's tile", () => {
+    const asked: ReferencedAgent[] = [];
+    const answered = agent({});
+    const task: OpenTaskView = {
+      ...openTask(LISTED_SAME, false),
+      heldByOtherOwner: (opened) => {
+        asked.push(opened);
+        return false;
+      },
+    };
+
+    const verdict = decideAgentOpen({
+      ...LIST,
+      agent: answered,
+      openTask: task,
+      servingChatSubscribeVersion: null,
+    });
+
+    expect(asked).toEqual([answered]);
+    expect(verdict).toMatchObject({ kind: "open-here" });
+  });
+
+  it("is not checked on a chip click whose re-check names the agent, with the tab holding another owner's tile", () => {
+    expect(
+      decideAgentChipClick({
+        ...LIST,
+        shown: agent({}),
+        legacyWinner: false,
+        now: { result: { match: "agent", agent: agent({}) } },
+        openTask: held,
+        servingChatSubscribeVersion: null,
+      }),
+    ).toEqual({ kind: "not-checked" });
   });
 });
 

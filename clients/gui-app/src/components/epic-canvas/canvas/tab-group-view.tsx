@@ -58,6 +58,7 @@ import {
   useChatServingHostId,
 } from "@/lib/chats/chat-serving-witness";
 import {
+  chatSessionIsTileOwned,
   useExistingChatSessionFatalClose,
   useExistingChatSessionHandle,
   useChatSessionHandle,
@@ -67,6 +68,7 @@ import {
   useChatOpenExpectation,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
+import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -1510,6 +1512,42 @@ function poolPublishedCopyOwner(args: {
     : null;
 }
 
+/**
+ * The owner of a chat tab's published copy. Under an open by address it is the
+ * owner the open verified, never the tile's own tag.
+ */
+function tabCopyOwnerUserId(args: {
+  readonly addressEntry: ChatOpenExpectationEntry | null;
+  readonly activeTab: EpicCanvasTileRef;
+  readonly liveArtifact: EpicArtifactProjection | EpicChatProjection | null;
+  readonly cloudChatRecord: CloudChatSummary | null;
+}): string | null {
+  if (args.addressEntry !== null) return args.addressEntry.expected.ownerUserId;
+  return poolPublishedCopyOwner({
+    openedOwnerUserId: openedChatOwnerUserId(args.activeTab),
+    ownerHostId: args.activeTab.hostId,
+    liveArtifact: args.liveArtifact,
+    cloudChatRecord: args.cloudChatRecord,
+  });
+}
+
+/**
+ * Whether a chat tab may read its published copy from the pool. A chat never
+ * confirmed to be the one asked for shows none: its close keeps the ordinary
+ * fatal surface.
+ */
+function poolCopyFallbackEnabled(args: {
+  readonly isChat: boolean;
+  readonly isRemoteDeleted: boolean;
+  readonly retractedAsRevoked: boolean;
+  readonly addressEntry: ChatOpenExpectationEntry | null;
+}): boolean {
+  if (!args.isChat || args.isRemoteDeleted || args.retractedAsRevoked) {
+    return false;
+  }
+  return args.addressEntry === null || args.addressEntry.checked;
+}
+
 function usePublishedChatFallbackRef(args: {
   readonly activeTab: EpicCanvasTileRef;
   readonly epicId: string;
@@ -1561,9 +1599,10 @@ function usePublishedChatFallbackRef(args: {
   // The tab's OWN bound host (`activeTab.hostId`), which is exactly the host
   // `chat-tile.tsx` opened the session under - peeking any other host's
   // session for this chat id would read a different machine's terminate.
+  const sessionAddress = useTabSessionAddress(activeTab, epicId);
   const fatalClose = useExistingChatSessionFatalClose(
     epicId,
-    activeTab.id,
+    sessionAddress,
     activeTab.hostId,
     addressEntry,
   );
@@ -1586,9 +1625,9 @@ function usePublishedChatFallbackRef(args: {
     activeTab,
     addressEntry,
   );
-  const copyOwnerUserId = poolPublishedCopyOwner({
-    openedOwnerUserId: openedChatOwnerUserId(activeTab),
-    ownerHostId: activeTab.hostId,
+  const copyOwnerUserId = tabCopyOwnerUserId({
+    addressEntry,
+    activeTab,
     // A projection chat that does not stand for an open by address gives its
     // copy no owner.
     liveArtifact: liveArtifactOwnerUserId === null ? null : liveArtifact,
@@ -1627,7 +1666,12 @@ function usePublishedChatFallbackRef(args: {
     scoped,
     witnessedPool: tabServing.servedByPool,
     copyOwnerUserId,
-    enabled: isChat && !isRemoteDeleted && !args.retractedAsRevoked,
+    enabled: poolCopyFallbackEnabled({
+      isChat,
+      isRemoteDeleted,
+      retractedAsRevoked: args.retractedAsRevoked,
+      addressEntry,
+    }),
   });
   const decision = resolveChatFallbackDecision({
     isChat,
@@ -1659,6 +1703,27 @@ function usePublishedChatFallbackRef(args: {
     fatalClose: isChat ? fatalClose : null,
     addressOpen: addressOpen.entry,
   };
+}
+
+/**
+ * The key this chat tab's session was acquired under: an owner-tagged tab the
+ * pool serves holds a stream of its own (`tileInstanceId`), every other tab
+ * the chat's shared one. Its fatal close is read on the session that closed.
+ */
+function useTabSessionAddress(
+  activeTab: EpicCanvasTileRef,
+  epicId: string,
+): ChatSessionAddress {
+  const ownerUserId = openedChatOwnerUserId(activeTab) ?? undefined;
+  const tagged = { chatId: activeTab.id, tileInstanceId: activeTab.instanceId };
+  const own = useExistingChatSessionHandle(
+    epicId,
+    tagged,
+    ownerUserId === undefined ? null : activeTab.hostId,
+  );
+  return chatSessionIsTileOwned(own?.servingHostId ?? null, ownerUserId)
+    ? tagged
+    : activeTab.id;
 }
 
 /** What a chat tab's open by address expects, while it is held. */

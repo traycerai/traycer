@@ -269,6 +269,78 @@ describe("PoolChatServingWitness endedUnservedFor", () => {
     witness.dispose();
   });
 
+  it("tells its listeners when a new stream is opened over an unserved end, so a holder that read the end reads again", () => {
+    const { client, witness, notified } = setup();
+    witness.retain(CHAT);
+    client.drivable[0]?.emitStatusWithReason("closed", NOT_VISIBLE);
+    expect(witness.endedUnservedFor(CHAT)).toBe(true);
+    expect(notified()).toBe(1);
+
+    // Another holder's retain finds the dead session dropped and opens a new one.
+    witness.retain(CHAT);
+
+    expect(client.subscribes).toHaveLength(2);
+    expect(witness.endedUnservedFor(CHAT)).toBe(false);
+    expect(notified()).toBe(2);
+    witness.dispose();
+  });
+
+  it("tells its listeners when the chat's publication reopens a stream over an unserved end", () => {
+    const { client, witness, notified } = setup();
+    witness.retain(CHAT);
+    client.drivable[0]?.emitStatusWithReason("closed", NOT_VISIBLE);
+    expect(notified()).toBe(1);
+
+    witness.reopen(CHAT);
+
+    expect(client.subscribes).toHaveLength(2);
+    expect(witness.endedUnservedFor(CHAT)).toBe(false);
+    expect(notified()).toBe(2);
+    witness.dispose();
+  });
+
+  it.each([
+    ["a client taken away", true],
+    ["no client ever set", false],
+  ])(
+    "clears an unserved end left by an earlier attempt, and tells its listeners, on a new retain with %s: the read waits until a stream client opens one",
+    (_name, hadClient) => {
+      const { client, witness, notified } = setup();
+      witness.retain(CHAT);
+      client.drivable[0]?.emitStatusWithReason("closed", NOT_VISIBLE);
+      expect(witness.endedUnservedFor(CHAT)).toBe(true);
+      if (hadClient) witness.setStreamClient(null);
+      const heard = notified();
+
+      witness.retain(CHAT);
+
+      expect(witness.endedUnservedFor(CHAT)).toBe(false);
+      expect(notified()).toBe(heard + 1);
+      expect(client.subscribes).toHaveLength(hadClient ? 1 : 2);
+      witness.dispose();
+    },
+  );
+
+  it("settles from the new stream's own outcome once a stream client opens one after a retain with none", () => {
+    const first = new StatusDrivableClient(true);
+    const witness = new PoolChatServingWitness();
+    witness.setStreamClient(first);
+    witness.retain(CHAT);
+    first.drivable[0]?.emitStatusWithReason("closed", NOT_VISIBLE);
+    witness.setStreamClient(null);
+    witness.retain(CHAT);
+    expect(witness.endedUnservedFor(CHAT)).toBe(false);
+
+    const second = new StatusDrivableClient(true);
+    witness.setStreamClient(second);
+
+    expect(second.subscribes).toHaveLength(1);
+    expect(witness.endedUnservedFor(CHAT)).toBe(false);
+    second.drivable[0]?.emitStatusWithReason("closed", NOT_VISIBLE);
+    expect(witness.endedUnservedFor(CHAT)).toBe(true);
+    witness.dispose();
+  });
+
   it("is never raised for a stream the chat's publication reopens at once", () => {
     const { client, witness, notified } = setup();
     witness.retain(CHAT);
