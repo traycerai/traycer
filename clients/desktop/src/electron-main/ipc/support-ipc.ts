@@ -133,8 +133,8 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
   // Opens the macOS Privacy → Full Disk Access pane, where the login import
   // sends a user whose Safari jar the OS refused. Hardcoded in main for the
   // same reason as the microphone link: `x-apple.systempreferences:` is not
-  // an http(s) scheme, so `openExternalLink` would refuse it and report
-  // nothing (`safelyOpenExternal` answers `false`, which that handler drops).
+  // an http(s) scheme, so `openExternalLink` would refuse it
+  // (`safelyOpenExternal` answers `false`, and that handler rejects).
   bridge.handleInvoke(RunnerHostInvoke.openFullDiskAccessSettings, async () => {
     if (process.platform !== "darwin") {
       log.warn(
