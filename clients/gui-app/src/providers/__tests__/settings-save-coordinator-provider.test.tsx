@@ -111,18 +111,18 @@ interface BindingHarness {
   readonly dispose: () => void;
 }
 
-/**
- * A binding whose local host answers `environment.proposals` with nothing
- * listed. A binding that starts `connected: false` has a row without an
- * address, so the reconcile effect sees no connection until the row is put
- * back without a notification.
- */
 interface BindingOptions {
   /** The directory row routes through the relay, not the local socket. */
   readonly remote: boolean;
   readonly cloud: EnvironmentCloud;
 }
 
+/**
+ * A binding whose local host answers `environment.proposals` with nothing
+ * listed. A binding that starts `connected: false` has a row without an
+ * address, so the reconcile effect sees no connection until the row is put
+ * back without a notification.
+ */
 function makeBindingHarness(
   connected: boolean,
   options: BindingOptions,
@@ -428,8 +428,12 @@ function cloudHolding(): HeldCloud {
       ...CLOUD,
       transport: (request) => {
         sent.push(request);
-        return Promise.resolve(
-          request.method === "GET" ? held : { status: 200, text: "" },
+        if (request.method === "GET" && request.url === REVIEW_URL)
+          return Promise.resolve(held);
+        if (request.method === "POST" && request.url === APPLY_URL)
+          return Promise.resolve({ status: 200, text: "" });
+        return Promise.reject(
+          new Error(`unexpected ${request.method} ${request.url}`),
         );
       },
     },
@@ -496,13 +500,31 @@ function holdFromAnotherSurface(held: HeldSession): void {
   );
 }
 
+const ENVIRONMENT_URL = `https://authn.test/api/v3/environments/${ENVIRONMENT_ID}`;
+const REVIEW_URL = `${ENVIRONMENT_URL}/review?include=operation`;
+const APPLY_URL = `${ENVIRONMENT_URL}/review/held/held-api-url/apply`;
+
 function appliedPosts(
   sent: readonly EnvironmentTransportRequest[],
-): readonly unknown[] {
-  return sent
-    .filter((request) => request.method === "POST")
-    .map((request) => request.body);
+): readonly EnvironmentTransportRequest[] {
+  return sent.filter((request) => request.method === "POST");
 }
+
+/** Every request the cloud was sent: the held changes read, then the one apply. */
+function cloudRequests(
+  sent: readonly EnvironmentTransportRequest[],
+): readonly { method: string; url: string; body: unknown }[] {
+  return sent.map(({ method, url, body }) => ({ method, url, body }));
+}
+
+const READ_THEN_APPLY = [
+  { method: "GET", url: REVIEW_URL, body: null },
+  {
+    method: "POST",
+    url: APPLY_URL,
+    body: { revision: HELD_REVISION, expectedLiveRevision: 7 },
+  },
+];
 
 function noPromptOrToast(): void {
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -559,9 +581,7 @@ describe("SettingsSaveCoordinatorProvider on a computer reached through the rela
 
     expect(held.sent).toContain("environment.proposals");
     expect(harness.proposalReads).toEqual([]);
-    expect(appliedPosts(sent)).toEqual([
-      { revision: HELD_REVISION, expectedLiveRevision: 7 },
-    ]);
+    expect(cloudRequests(sent)).toEqual(READ_THEN_APPLY);
     expect(applied).toHaveBeenCalledTimes(1);
     expect(remoteSessionBorrowCountForTest(REMOTE_IDENTITY)).toBe(0);
     expect(remoteSessionRefCountForTest(REMOTE_IDENTITY)).toBe(1);
@@ -593,9 +613,7 @@ describe("SettingsSaveCoordinatorProvider on a computer reached through the rela
     await vi.waitFor(() => expect(appliedPosts(sent)).toHaveLength(1));
 
     expect(held.sent).toContain("environment.proposals");
-    expect(appliedPosts(sent)).toEqual([
-      { revision: HELD_REVISION, expectedLiveRevision: 7 },
-    ]);
+    expect(cloudRequests(sent)).toEqual(READ_THEN_APPLY);
     expect(remoteSessionBorrowCountForTest(REMOTE_IDENTITY)).toBe(0);
     noPromptOrToast();
   });

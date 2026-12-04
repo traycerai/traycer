@@ -1319,16 +1319,23 @@ describe("local stream while authn cannot mint", () => {
     expect(hostDoorStateFor(hostId)?.kind).toBe("token-unavailable");
 
     authnAnswers = true;
+    const returnedAt = Date.now();
     probe.fireMessage(retryableProbeFatal());
-    await vi.advanceTimersByTimeAsync(60_000);
 
-    expect(hostDoorStateFor(hostId)?.kind).toBe("token-unavailable");
-    const admitted = FakeNativeWebSocket.instances.at(-1);
-    if (admitted === undefined) throw new Error("no dial after authn's return");
-    expect(admitted).not.toBe(probe);
+    // On the clock: the first redial still presents the placeholder, which the
+    // host answers as before; the next carries the minted token and is admitted.
+    const again = await socketAt(2);
+    expect((await readOpen(again)).token).toBe(NO_HOST_TOKEN_PROBE);
+    again.fireMessage(retryableProbeFatal());
+    const admitted = await socketAt(3);
     expect((await readOpen(admitted)).token).toBe("minted-after-return");
     admitted.fireMessage(openAckFrame([], null));
     await settle();
+
+    expect(hostDoorStateFor(hostId)).toBeNull();
+    const elapsed = Date.now() - returnedAt;
+    expect(elapsed).toBeLessThanOrEqual(60_000);
+    await vi.advanceTimersByTimeAsync(60_000 - elapsed);
     expect(hostDoorStateFor(hostId)).toBeNull();
     session.close();
     client.close("test complete");
