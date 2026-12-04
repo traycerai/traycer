@@ -3483,7 +3483,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     cause: SelectionChangeCause,
   ): void {
     const effective = next.effectiveHostId;
-    if (cause === "activate" && effective === next.targetHostId) {
+    if (
+      cause === "activate" &&
+      effective === next.targetHostId &&
+      this.leaseFor(effective, leases)?.status === "ready"
+    ) {
       this.departures.length = 0;
       return;
     }
@@ -3572,9 +3576,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private deriveLeases(
     now: number,
     cause: SelectionChangeCause,
+    preview: boolean,
   ): readonly HostLeaseSnapshot[] {
     return this.fleet.hosts.map((entry) =>
-      this.deriveLease(entry.hostId, entry.kind === "local", now, cause),
+      this.deriveLease(
+        entry.hostId,
+        entry.kind === "local",
+        now,
+        cause,
+        preview,
+      ),
     );
   }
 
@@ -3849,6 +3860,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     isLocal: boolean,
     now: number,
     cause: SelectionChangeCause,
+    preview: boolean,
   ): HostLeaseSnapshot {
     const evidence = this.evidence.get(hostId) ?? null;
     const lostAt = evidence?.effectiveSessionLostAt ?? null;
@@ -3964,8 +3976,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return { hostId, status: "dead", dead: { reason: "offline" } };
     }
     if (evidence !== null && silenceExpired && this.isIncumbentHost(hostId)) {
-      evidence.silenceDead = true;
-      evidence.explicitSilenceRetry = false;
+      if (!preview) {
+        evidence.silenceDead = true;
+        evidence.explicitSilenceRetry = false;
+      }
       return { hostId, status: "dead", dead: { reason: "offline" } };
     }
     if (
@@ -4140,7 +4154,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     let leases: readonly HostLeaseSnapshot[];
     let desired: DerivedSelection;
     try {
-      leases = this.deriveLeases(now, "failover");
+      leases = this.deriveLeases(now, "failover", true);
       desired = this.deriveSelection(leases, "failover", now, true, true);
     } finally {
       this.coldStartHold = previousHold;
@@ -4164,6 +4178,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
 
   private settleDueDeadline(deferDelivery: boolean): boolean {
     if (this.disposed) return false;
+    if (
+      this.returnReady !== null &&
+      this.scheduledDeadline ===
+        this.returnReady.since + FAILOVER_CANDIDATE_STABILITY_MS &&
+      this.pendingDampingDeadline !== this.scheduledDeadline &&
+      this.departures.length === 0
+    )
+      return true;
     if (
       this.scheduledDeadline !== null &&
       this.scheduledDeadline <= this.options.clock.now()
@@ -4246,9 +4268,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // keeps both answers from the same instant; the alternative - deciding
     // ensure from raw evidence - would duplicate the arm order that IS the
     // evidence hierarchy.
-    const initialLeases = this.deriveLeases(now, cause);
+    const initialLeases = this.deriveLeases(now, cause, false);
     const leases = this.requestLocalEnsureIfDown(initialLeases, now)
-      ? this.deriveLeases(now, cause)
+      ? this.deriveLeases(now, cause, false)
       : initialLeases;
     this.trackUsability(leases, now);
     const derived = this.deriveSelection(

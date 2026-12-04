@@ -142,6 +142,102 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("does not latch an offline verdict during a discarded fleet preview", () => {
+    const clock = createFakeAuthorityClock(0);
+    const hosts = [fleetHost("a", "remote"), fleetHost("b", "local")];
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: "b", hosts },
+      initialIdentityKey: "acct",
+      seedPreferred: "a",
+      clock,
+      localHostEnsure: { ensureReady: () => new Promise(() => {}) },
+    });
+    const engine = authority.engine;
+    const attached = engine.attach(WINDOW, {
+      attachSeq: engine.allocateAttachSeq(WINDOW),
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!attached.ok) throw new Error("attach refused");
+    const session = (hostId: string, transition: "established" | "lost") =>
+      engine.ingestEvidence(WINDOW, attached.incarnationId, {
+        kind: "session",
+        hostId,
+        sessionId: `${hostId}-1`,
+        transition,
+        transportKind: hostId === "b" ? "local-ws" : "remote-relay",
+        at: clock.now(),
+      });
+    session("a", "established");
+    session("b", "established");
+    session("a", "lost");
+    for (let i = 0; i < 3; i++)
+      engine.ingestEvidence(WINDOW, attached.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: `a-${i}`,
+        outcome: "confirmed-refusal",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: clock.now(),
+      });
+    expect(engine.snapshot().effectiveHostId).toBe("b");
+    authority.fleet.publish(0, null, [
+      fleetHost("a", "remote"),
+      fleetHost("b", "remote"),
+    ]);
+    session("b", "lost");
+    clock.elapseWithoutFiring(CEILING_MS);
+    authority.fleet.publish(0, "b", hosts);
+    expect(engine.snapshot().effectiveHostId).toBe("b");
+    expect(
+      engine.snapshot().leases.find((lease) => lease.hostId === "b")?.status,
+    ).toBe("connecting");
+    authority.dispose();
+  });
+  it("does not promote a pool candidate lost at its credit deadline", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    s.answer("a");
+    s.authority.fleet.publish(0, null, [fleetHost("b", "remote")]);
+    s.answer("b");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.clock.elapseWithoutFiring(5_000);
+    s.drop("b");
+    s.clock.advance(0);
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.authority.dispose();
+  });
+  it("keeps an earlier return pending during an unready Activate retry", async () => {
+    const s = scene({
+      hostIds: ["c", "a", "b"],
+      preferred: "c",
+      poolConfigured: false,
+    });
+    s.answer("c");
+    s.answer("a");
+    s.answer("b");
+    s.drop("c");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("a");
+    s.drop("a");
+    s.refuse("a");
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    s.clock.advance(5_000);
+    await s.engine.activate(WINDOW, s.incarnationId, "c");
+    expect(s.effective()).toBe("c");
+    expect(s.engine.snapshot().awaitedHostIds).toContain("a");
+    s.refuse("c");
+    expect(s.effective()).toBe("b");
+    s.clock.advance(15_000);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
   it("retains a new-account return after an older buffered identity trigger", async () => {
     const s = scene({
       hostIds: ["a", "b"],
