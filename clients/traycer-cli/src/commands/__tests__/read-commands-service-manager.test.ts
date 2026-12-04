@@ -89,6 +89,18 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, platform: () => mocks.platform };
 });
 
+// Every test file runs on a temp HOME (`vitest.setup.ts`). Here that home
+// stands for the account's own, the one its service manager runs.
+vi.mock("../../service/home-binding", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/home-binding")>();
+  const os = await import("node:os");
+  return {
+    ...actual,
+    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() },
+  };
+});
+
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const { promisify } = await import("node:util");

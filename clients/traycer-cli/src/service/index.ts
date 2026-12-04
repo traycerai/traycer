@@ -24,6 +24,12 @@ import {
 } from "./platforms/windows";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
+  OS_HOME_PROBE,
+  runsAnotherHome,
+  serviceManagerRunsThisHome,
+  stopForAnotherHome,
+} from "./home-binding";
+import {
   clearStopIntent,
   isSameStopIntent,
   readStopIntent,
@@ -756,6 +762,110 @@ export function withStopIntent(
 }
 
 /**
+ * Outermost: the routes that write, remove, replace or launch through the
+ * service, refused (or, for a removal, skipped) for a home the service does
+ * not run before anything is written - no invocation record, no stop intent,
+ * no registration.
+ *
+ * A launch (`start`, `restart`, the restart halves) would start or restart the
+ * other home's host, and stopping this home's host for a restart that cannot
+ * relaunch it would leave it down; so they are refused with the same sentence
+ * as a registration. `retireCompetingRegistration` keeps
+ * its never-throws contract and answers `not-applicable`: from this home there
+ * is no registration of its own to repair.
+ *
+ * `relaunchRegistration` answers the backend's registration for this home
+ * too. Its callers ask it before a launch, or after a launch went through,
+ * and the launch is what this decorator refuses, so a second home's update,
+ * provision or restart ends in that refusal. Answering `none` would end it
+ * instead in the callers' own answers for a missing registration ("restart
+ * required", or a yielded provision), which tell this home to repair a
+ * registration that is not its own.
+ */
+function withHomeBoundRegistration(
+  controller: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return {
+    ...controller,
+    install: async (options) => {
+      if (!runsThisHome())
+        throw runsAnotherHome("service install", options.label);
+      return controller.install(options);
+    },
+    takeoverDesktopRegistration: async (label) => {
+      if (!runsThisHome()) {
+        throw runsAnotherHome("service install --takeover", label);
+      }
+      return controller.takeoverDesktopRegistration(label);
+    },
+    // Nothing to remove: the registration under the label is the other
+    // home's. Skipped here, before the stop intent and the record
+    // transaction, so a removal that touches nothing writes nothing either.
+    uninstall: async (options) => {
+      if (runsThisHome()) return controller.uninstall(options);
+    },
+    retireCompetingRegistration: async (label) => {
+      if (!runsThisHome()) return { kind: "not-applicable" };
+      return controller.retireCompetingRegistration(label);
+    },
+    start: async (label) => {
+      if (!runsThisHome()) throw runsAnotherHome("service start", label);
+      return controller.start(label);
+    },
+    restart: async (label) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.restart(label);
+    },
+    stopForRestart: async (label, options) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.stopForRestart(label, options);
+    },
+    relaunchAfterRestart: async (label, stop) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.relaunchAfterRestart(label, stop);
+    },
+  };
+}
+
+/**
+ * Innermost, beneath the stop intent: a stop for a home the service does not
+ * run never reaches the service manager (`stopForAnotherHome`).
+ */
+function withHomeBoundStop(
+  controller: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return {
+    ...controller,
+    stop: async (label, options) => {
+      if (runsThisHome()) return controller.stop(label, options);
+      return stopForAnotherHome(label, options);
+    },
+  };
+}
+
+/**
+ * The production stack around a platform backend. The home binding sits at
+ * both ends: outermost, so a registration, removal or launch from a home the
+ * service does not run is refused or skipped before any record or stop intent
+ * is written; and innermost, so a stop from such a home still announces the
+ * intent its own supervisor reads but never reaches the service manager. See
+ * `home-binding.ts`.
+ */
+export function withServiceHomeBinding(
+  backend: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return withHomeBoundRegistration(
+    withCliInvocationRecord(
+      withStopIntent(withHomeBoundStop(backend, runsThisHome)),
+    ),
+    runsThisHome,
+  );
+}
+
+/**
  * Decorator order is load-bearing: the invocation-record decorator is the
  * OUTER one. Its uninstall first validates the state directory and acquires
  * the record transaction, and either can fail before the OS backend is ever
@@ -774,6 +884,7 @@ export function createServiceController():
   | ServiceController
   | WindowsServiceController {
   const platform = osPlatform();
+  const runsThisHome = (): boolean => serviceManagerRunsThisHome(OS_HOME_PROBE);
   const logger = createCliLogger(config.environment);
   logger.debug("Service controller resolving platform backend", {
     environment: config.environment,
@@ -783,23 +894,32 @@ export function createServiceController():
     logger.debug("Service controller selected macOS backend", {
       environment: config.environment,
     });
-    return withCliInvocationRecord(withStopIntent(createMacosController(null)));
+    return withServiceHomeBinding(createMacosController(null), runsThisHome);
   }
   if (platform === "linux") {
     logger.debug("Service controller selected Linux backend", {
       environment: config.environment,
     });
-    return withCliInvocationRecord(withStopIntent(createLinuxController(null)));
+    return withServiceHomeBinding(createLinuxController(null), runsThisHome);
   }
   if (platform === "win32") {
     logger.debug("Service controller selected Windows backend", {
       environment: config.environment,
     });
     const windows = createWindowsController(null, { now: epochMicrosNow });
+    // The two Windows-only routes write, run or start the same Scheduled
+    // Task, so a home the task does not run is refused before either touches
+    // it, as `withHomeBoundRegistration` refuses a restart or a start.
     return {
-      ...withCliInvocationRecord(withStopIntent(windows)),
-      prepareUnattendedHostSwap: windows.prepareUnattendedHostSwap,
-      startForWindowsRecovery: windows.startForWindowsRecovery,
+      ...withServiceHomeBinding(windows, runsThisHome),
+      prepareUnattendedHostSwap: async (label) => {
+        if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+        return windows.prepareUnattendedHostSwap(label);
+      },
+      startForWindowsRecovery: async (label, canRun) => {
+        if (!runsThisHome()) throw runsAnotherHome("service start", label);
+        return windows.startForWindowsRecovery(label, canRun);
+      },
     };
   }
   logger.error(
