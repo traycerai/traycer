@@ -223,11 +223,13 @@ afterAll(() => {
 });
 
 const pendingTimers: NodeJS.Timeout[] = [];
+const pendingRecordRemovals: Promise<void>[] = [];
 
 afterEach(async () => {
   incumbent.hostServing = false;
   adoptionWaitObserver.onWaitStarted = null;
   for (const timer of pendingTimers.splice(0)) clearTimeout(timer);
+  await Promise.all(pendingRecordRemovals.splice(0));
   setWindowsDefinitionDepsForTests(null);
   setWindowsStartEvidenceDepsForTests(null);
   setWindowsTaskUserSidReaderForTests(null);
@@ -351,6 +353,7 @@ interface FakeStatus {
 
 interface FakeController {
   status: () => Promise<FakeStatus>;
+  relaunchRegistration: () => Promise<{ kind: "registered" | "none" }>;
   start: () => Promise<void>;
   hostStartAdoptionLabel: (label: ServiceLabel) => Promise<string>;
 }
@@ -389,6 +392,7 @@ function fakeManagedController(): FakeControllerHandle {
           pid: null,
         };
       },
+      relaunchRegistration: async () => ({ kind: "registered" }),
       start: async () => {
         calls.start += 1;
         await atServiceSpawnEdge();
@@ -425,6 +429,7 @@ function fakeManagedController(): FakeControllerHandle {
 
 interface FakeRelauncher {
   status: () => Promise<FakeStatus>;
+  relaunchRegistration: () => Promise<{ kind: "registered" | "none" }>;
   relaunchAfterRestart: (
     label: ServiceLabel,
     stop: RestartStop,
@@ -461,6 +466,7 @@ function fakeManagedRelauncher(): FakeRelauncherHandle {
           pid: null,
         };
       },
+      relaunchRegistration: async () => ({ kind: "registered" }),
       relaunchAfterRestart: async () => {
         calls.relaunch += 1;
         await atServiceSpawnEdge();
@@ -540,12 +546,16 @@ async function removeLiveServiceSupervisorRecord(): Promise<void> {
   await removeSupervisorRecords(ENVIRONMENT, process.pid, "all");
 }
 
-/** Schedules the live supervisor record's removal `ms` after this call,
- * tracked so `afterEach` can clear anything still pending. Fire-and-forget:
- * best-effort, exactly like the production removal it models. */
-function scheduleSupervisorRecordRemoval(ms: number): void {
+/** Schedule best-effort removal and settle it before deleting the fixture home. */
+function scheduleSupervisorRecordRemoval(
+  ms: number,
+  beforeRemoval: (() => void) | undefined,
+): void {
   const timer = setTimeout(() => {
-    void removeLiveServiceSupervisorRecord().catch(() => undefined);
+    beforeRemoval?.();
+    pendingRecordRemovals.push(
+      removeLiveServiceSupervisorRecord().catch(() => undefined),
+    );
   }, ms);
   pendingTimers.push(timer);
 }
@@ -717,7 +727,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     // cap (WAIT_DEPS_FOR_TEST.waitMs) - never before the timeout, or a
     // retry that already exists today (supervisor gone -> "stopped") would
     // fire for an unrelated reason.
-    scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150);
+    scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150, undefined);
 
     await expect(outcome).resolves.toEqual({ kind: "started" });
     expect(calls.start).toBe(2);
@@ -734,7 +744,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     await noOpDecided;
     service.active = false;
     await writeLiveServiceSupervisorRecord();
-    scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150);
+    scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150, undefined);
 
     await expect(outcome).resolves.toEqual({ kind: "started" });
     expect(calls.relaunch).toBe(2);
@@ -758,7 +768,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     await noOpDecided;
     service.active = false;
     await writeLiveServiceSupervisorRecord();
-    scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150);
+    scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150, undefined);
 
     await expect(outcome).resolves.toEqual({ kind: "started" });
     expect(calls.relaunch).toBe(2);
@@ -1111,11 +1121,9 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     service.active = false;
     await writeLiveServiceSupervisorRecord();
 
-    const timer = setTimeout(() => {
+    scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 50, () => {
       incumbent.hostServing = true;
-      void removeLiveServiceSupervisorRecord().catch(() => undefined);
-    }, ACK_WAIT_MS_FOR_TEST + 50);
-    pendingTimers.push(timer);
+    });
 
     await expect(outcome).resolves.toEqual({ kind: "started" });
     expect(calls.start).toBe(1);

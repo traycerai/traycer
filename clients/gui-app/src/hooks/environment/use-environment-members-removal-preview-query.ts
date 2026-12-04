@@ -15,6 +15,7 @@ import { environmentCloudHostError } from "@/lib/environment/environment-cloud-c
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { environmentQueryKeys } from "@/lib/query-keys";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -42,6 +43,7 @@ export function useEnvironmentMembersRemovalPreviewQuery(
         userId ?? "",
         viewerId,
       ),
+      meta: signInReadMeta(viewerId, null),
       queryFn: () =>
         withHostQueryErrorBoundary(OPERATION, async () => {
           cloudVerdictPreflight(OPERATION)();

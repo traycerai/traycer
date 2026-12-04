@@ -104,16 +104,19 @@ function chatRef(hostId: string): EpicNodeRef {
   };
 }
 
-/** One cloud row, in the only two shapes these tests care about: whose it is
- * and which chat it names. */
-function cloudRow(chatId: string, isOwnedByViewer: boolean): CloudChatSummary {
+/** One cloud row: which chat it names, whose it is and which host owns it. */
+function cloudRow(
+  chatId: string,
+  isOwnedByViewer: boolean,
+  ownerHostId: string,
+): CloudChatSummary {
   return {
     identity: {
       taskId: "e1",
       chatId,
       ownerUserId: isOwnedByViewer ? VIEWER_USER_ID : "someone-else",
     },
-    ownerHostId: mockLocalHostEntry.hostId,
+    ownerHostId,
     createdAt: 0,
     visibility: "task",
     title: "Chat A",
@@ -184,7 +187,6 @@ function seedLiveEpicSession(
   handle.store.setState((state) => ({
     snapshotLoaded: authority.snapshotLoaded,
     chatRecordListAuthoritative: authority.chatRecordListAuthoritative,
-    tuiAgentRecordListAuthoritative: true,
     tree: {
       ...state.tree,
       nodeById: Object.fromEntries(
@@ -1269,7 +1271,7 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
       snapshotLoaded: true,
       chatRecordListAuthoritative: true,
     });
-    seedCloudChatList(hostId, [cloudRow(chat.id, true)]);
+    seedCloudChatList(hostId, [cloudRow(chat.id, true, hostId)]);
 
     const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
     const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
@@ -1393,50 +1395,7 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
     expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
   });
 
-  it.each([
-    ["restores", false, true],
-    ["discards", true, false],
-  ])(
-    "%s a closed same-host terminal agent by its own list's answer",
-    (_verdict, listAnswered, restored) => {
-      const hostId = bindActiveHost();
-      const agent: EpicCanvasTileRef = {
-        id: "tui-closed",
-        instanceId: "inst-tui-closed",
-        type: "terminal-agent",
-        name: "Closed terminal agent",
-        hostId,
-      };
-      const store = useEpicCanvasStore.getState();
-      const tabId = store.openEpicTab("e1", "Task");
-      store.openTileInTab(tabId, agent);
-      const paneId = requirePaneId(tabId);
-      store.closeCanvasTab(tabId, paneId, agent.instanceId);
-
-      const session = seedLiveEpicSession("e1", [], {
-        snapshotLoaded: true,
-        chatRecordListAuthoritative: true,
-      });
-      session.store.setState({
-        tuiAgentRecordListAuthoritative: listAnswered,
-      });
-
-      const landing = nestedHref("e1", tabId, paneId, agent.instanceId);
-      const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
-      vi.spyOn(history, "go").mockImplementation(() => {});
-
-      goBack({ history });
-
-      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-      const pane =
-        canvas !== undefined && canvas.activePaneId !== null
-          ? findPaneById(canvas.root, canvas.activePaneId)
-          : null;
-      expect(pane?.previewTabId).toBe(restored ? agent.instanceId : null);
-    },
-  );
-
-  it("does not let a COLLABORATOR's row vouch for a record-less chat of the viewer's", () => {
+  it("does not let a collaborator's row on ANOTHER host vouch for a record-less chat", () => {
     const hostId = bindActiveHost();
     const chat = chatRef(hostId);
     const store = useEpicCanvasStore.getState();
@@ -1449,8 +1408,8 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
       snapshotLoaded: true,
       chatRecordListAuthoritative: true,
     });
-    // Same host-minted `chatId`, different owner - a genuinely different chat.
-    seedCloudChatList(hostId, [cloudRow(chat.id, false)]);
+    // Same `chatId`, minted by another host - a genuinely different chat.
+    seedCloudChatList(hostId, [cloudRow(chat.id, false, "host-elsewhere")]);
 
     const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
     const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
@@ -1464,6 +1423,32 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
         ? findPaneById(canvas.root, canvas.activePaneId)
         : null;
     expect(pane?.previewTabId).toBeNull();
+  });
+
+  // The host this tile is bound to minted the id, so a collaborator's row it
+  // owns is this tile's chat: one a landing opened live on the task's host.
+  it("restores a record-less chat whose collaborator row is owned by the tile's host", () => {
+    const hostId = bindActiveHost();
+    const chat = chatRef(hostId);
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("e1", "Task");
+    store.openTileInTab(tabId, chat);
+    const paneId = requirePaneId(tabId);
+    store.closeCanvasTab(tabId, paneId, chat.instanceId);
+
+    seedLiveEpicSession("e1", [], {
+      snapshotLoaded: true,
+      chatRecordListAuthoritative: true,
+    });
+    seedCloudChatList(hostId, [cloudRow(chat.id, false, hostId)]);
+
+    const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
+    const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+    vi.spyOn(history, "go").mockImplementation(() => {});
+
+    goBack({ history });
+
+    expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
   });
 
   it("restores rather than discards when the cloud list has never answered", () => {
@@ -1541,7 +1526,7 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
     // A cloud row under the artifact's own id, which must buy it nothing:
     // artifact records live in the SHARED epic doc, so their absence means
     // deleted no matter what the chat list holds.
-    seedCloudChatList(hostId, [cloudRow(SPEC_A.id, true)]);
+    seedCloudChatList(hostId, [cloudRow(SPEC_A.id, true, hostId)]);
 
     const landing = nestedHref("e1", tabId, paneId, SPEC_A.instanceId);
     const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);

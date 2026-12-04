@@ -157,7 +157,6 @@ function setup() {
         cols: 80,
         rows: 24,
         reattachMode: "live",
-        kind: "terminal",
         enabled: true,
         viewer: "presentation",
       }),

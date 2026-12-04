@@ -1,6 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { appLogger } from "@/lib/logger";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 
@@ -16,6 +19,7 @@ interface TileErrorBoundaryProps {
    * deterministic crash on every one of them.
    */
   readonly resetKey: unknown;
+  readonly onReload?: () => void;
   readonly children: ReactNode;
 }
 
@@ -77,6 +81,7 @@ export class TileErrorBoundary extends Component<
   }
 
   private readonly reload = (): void => {
+    this.props.onReload?.();
     this.setState(CLEARED);
   };
 
@@ -104,4 +109,27 @@ export class TileErrorBoundary extends Component<
       </div>
     );
   }
+}
+
+export function CanvasTileErrorBoundary({
+  node,
+  children,
+}: {
+  readonly node: EpicCanvasTileRef;
+  readonly children: ReactNode;
+}): ReactNode {
+  const handle = useMaybeOpenEpicHandle();
+  return (
+    <TileErrorBoundary
+      instanceId={node.instanceId}
+      resetKey={node.instanceId}
+      onReload={() => {
+        if (isMarkdownArtifactKind(node.type)) {
+          handle?.store.getState().retryArtifactBody(node.id);
+        }
+      }}
+    >
+      {children}
+    </TileErrorBoundary>
+  );
 }

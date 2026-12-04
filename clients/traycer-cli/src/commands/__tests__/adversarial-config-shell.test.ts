@@ -68,7 +68,7 @@ import { cliCredentialsPath } from "../../store/paths";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { PLAIN_DISPATCH } from "../../internal/host-rpc";
 import type { CommandContext, CommandResult } from "../../runner/runner";
-import { makeCtx } from "./hook-test-helpers";
+import { makeCtx } from "./command-test-helpers";
 
 const skipOnWindows = process.platform === "win32";
 

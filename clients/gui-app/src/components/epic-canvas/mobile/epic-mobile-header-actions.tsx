@@ -24,6 +24,16 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useEpicUpdateTitle } from "@/hooks/epic/use-epic-title-mutation";
+import { resolveTaskTabTitleRequester } from "@/lib/epic-title-requester";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
+import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  readRegisteredTaskTitleBusy,
+  runDirectTaskTitleWrite,
+  useRegisteredTaskTitleBusy,
+} from "@/hooks/epic/use-write-field-busy";
 import {
   getEpicSessionHandleHostClient,
   getOpenEpicRegistry,
@@ -111,9 +121,15 @@ export function MobileEpicHeaderTitle(props: {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
+  const titlePermission = useRegisteredEpicPermissionRole(epicId);
+  const titleBusy = useRegisteredTaskTitleBusy(epicId);
   const canEdit =
-    isEditableRole(useRegisteredEpicPermissionRole(epicId)) &&
-    (localHome || cloudAuthorized);
+    isEditableRole(titlePermission) && (localHome || cloudAuthorized);
+  const focusedTab = useHeaderTabForRef(useTabsStore(selectHostFocusedRef));
+  const tabHostId =
+    focusedTab?.kind === "epic" && focusedTab.epicId === epicId
+      ? focusedTab.hostId
+      : null;
   const updateTitle = useEpicUpdateTitle();
   const queryClient = useQueryClient();
   const handleCommit = useCallback(
@@ -135,39 +151,18 @@ export function MobileEpicHeaderTitle(props: {
       // because this renders outside the epic session tree, exactly as the
       // permission-role read above does.
       const handle = getOpenEpicRegistry().peek(epicId);
-      // HOST-SCOPED where a live session exists - but by CONSTRUCTION now,
-      // not by a comparison here.
-      //
-      // This used to compare the session's host against the app-wide client's
-      // and refuse the rename when they differed (the swap Codex reported: an
-      // app-wide ack marking a session-stamped overlay as landed for a rename
-      // its host never saw). That check is gone, and its absence is not an
-      // oversight - the crossing it guarded cannot occur any more.
-      //
-      // A registered session's write commands are sent by its OWN queue, whose
-      // `commandRequester` is `useHostClientForHostId(session.hostId)`, bound
-      // when `epic-session-provider` constructs the store. So a rename issued
-      // against a live handle reaches that session's host and can never reach
-      // the app-wide client. The app-wide mutation below is reachable only for
-      // `handle === null`, where there is no session to mismatch with and no
-      // overlay to strand.
-      //
-      // Restoring the comparison would add a test that can only ever answer
-      // one way. What replaces it is a positive property, pinned by test: a
-      // registered session's rename is dispatched on the session's requester
-      // and never on the app-wide one.
       if (handle !== null) {
         const sessionClient = getEpicSessionHandleHostClient(handle);
         const hostId = sessionClient?.getActiveHostId() ?? null;
         const userId = sessionClient?.getRequestContextUserId() ?? null;
         const state = handle.store.getState();
-        const commandId = await state.enqueueWriteCommand({
+        const submission = state.submitWriteCommand({
           kind: "update-epic-title",
           title: next,
           updatedAt: Date.now(),
         });
-        // A promise is truthy, so this guard only means anything against the
-        // awaited value - see the enqueue above.
+        if (submission === "busy") return;
+        const commandId = await submission;
         if (commandId === null) return;
         settleEpicTitleWrite(state.waitForWriteCommand(commandId), {
           onCommitted: () => {
@@ -186,24 +181,32 @@ export function MobileEpicHeaderTitle(props: {
             );
           },
           source: "Epic mobile header",
+          handle,
         });
         return;
       }
-      void updateTitle
-        .mutateAsync({
+      const requester = resolveTaskTabTitleRequester({
+        binding: getHostBindingSnapshot(),
+        queryClient,
+        epicId,
+        tabHostId,
+        localHome,
+      });
+      return runDirectTaskTitleWrite(epicId, () =>
+        updateTitle.mutateAsync({
+          requester,
           epicDelta: { id: epicId, title: next, updatedAt: Date.now() },
-        })
-        .then(
-          () => {},
-          () => {},
-        );
+        }),
+      ).catch(() => undefined);
     },
-    [epicId, localHome, queryClient, updateTitle],
+    [epicId, localHome, queryClient, tabHostId, updateTitle],
   );
   return (
     <InlineTitleField
       value={title}
       editable={canEdit}
+      disabled={titleBusy}
+      isBlocked={() => readRegisteredTaskTitleBusy(epicId)}
       // Wrapped: the prop is declared void-returning and the commit is a
       // round trip now. `void` states the fire-and-forget the caller already
       // assumed, instead of leaking a promise into a void slot.

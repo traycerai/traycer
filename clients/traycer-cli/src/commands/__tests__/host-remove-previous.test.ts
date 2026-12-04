@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hostRemovePreviousCommand } from "../host-remove-previous";
-import { makeCtx, restoreStdin, stubStdin } from "./hook-test-helpers";
+import { makeCtx } from "./command-test-helpers";
+
+const stdinTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn(),
@@ -34,13 +36,19 @@ const failureLine =
   "✗ Couldn't remove them. Try again: traycer host remove-previous";
 
 beforeEach(() => {
-  stubStdin({ isTTY: true, chunks: [] });
+  Object.defineProperty(process.stdin, "isTTY", {
+    configurable: true,
+    value: true,
+  });
   mocks.read.mockReset().mockResolvedValue(held);
   mocks.remove.mockReset().mockResolvedValue({ outcome: "removed" });
   mocks.question.mockReset().mockResolvedValue("yes");
   mocks.wait.mockReset().mockResolvedValue(true);
 });
-afterEach(restoreStdin);
+afterEach(() => {
+  if (stdinTty === undefined) Reflect.deleteProperty(process.stdin, "isTTY");
+  else Object.defineProperty(process.stdin, "isTTY", stdinTty);
+});
 
 describe("host remove-previous", () => {
   it("prints the Removed line after a successful removal and wait", async () => {

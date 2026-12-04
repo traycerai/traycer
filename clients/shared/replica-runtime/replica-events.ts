@@ -15,6 +15,7 @@
 import type { BarrierRef, LaneCursor } from "./lane-cursor";
 import type { SeedTrust } from "./freshness";
 import type { EpicCloudSyncDurability } from "@traycer-clients/shared/host-transport/epic-stream-client";
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 // ─── Records ──────────────────────────────────────────────────────────────
 
@@ -103,8 +104,7 @@ export interface RecordTransactionEvent<TRow> {
 }
 
 /**
- * A full-set answer from a POLL rather than a push - `epic.listChatRecords`,
- * `epic.listTuiAgents`.
+ * A full-set answer from a POLL rather than a push - `epic.listChatRecords`.
  *
  * It is not a snapshot: it carries no watermark it can claim, and it may be
  * older than pushes the client has already applied. `issuedAtFence` is what
@@ -113,8 +113,8 @@ export interface RecordTransactionEvent<TRow> {
  * poll by construction and survives it.
  *
  * Modelled here rather than left to each plane because it is currently
- * implemented three times: twice in `open-epic/store.ts` (chats, terminal
- * agents) and a third time in different vocabulary in the chat plane.
+ * implemented twice: once in `open-epic/store.ts` (chats) and a second time
+ * in different vocabulary in the chat plane.
  */
 export interface RecordPollAnswerEvent<TRow> {
   readonly kind: "record-poll-answer";
@@ -305,6 +305,7 @@ export type DocSeedMode =
 
 export interface DocSnapshotEvent {
   readonly kind: "doc-snapshot";
+  readonly readOnly?: true;
   /** The epic replica generation this body was served under. */
   readonly authorityEpoch: string;
   readonly docId: string;
@@ -318,6 +319,15 @@ export interface DocSnapshotEvent {
   readonly update: Uint8Array;
   /** The authority's state vector at snapshot time, for the reconcile diff. */
   readonly hostStateVectorBase64: string | null;
+  readonly seedCoverage?: ArtifactSeedCoverage;
+  /**
+   * The chain position the seeded copy derives from: it holds every revision
+   * at or below it. Absent when the server states none (an older server, a
+   * lane below `artifact.subscribe@1.5`).
+   */
+  readonly publishedSeq?: number;
+  /** The document stream's minor when it served this seed, when it is known. */
+  readonly servedMinor?: number;
   readonly seed: DocSeedMode;
 }
 
@@ -335,6 +345,11 @@ export interface DocUpdateEvent {
    */
   readonly docGuid: string;
   readonly update: Uint8Array;
+  /**
+   * The chain position the server's copy derives from after this update.
+   * Absent when the server states none.
+   */
+  readonly publishedSeq?: number;
 }
 
 /**
@@ -357,6 +372,11 @@ export interface DocCoverageAckEvent {
   readonly docId: string;
   readonly docGuid: string;
   readonly coverageStateVectorBase64: string;
+  /**
+   * The chain position of the revision the acknowledged updates landed in.
+   * Absent when the server states none.
+   */
+  readonly publishedSeq?: number;
 }
 
 /**

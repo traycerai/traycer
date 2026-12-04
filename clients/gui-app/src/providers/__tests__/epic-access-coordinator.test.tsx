@@ -82,8 +82,8 @@ const fakeFactory: EpicStreamClientFactory = () => ({
   close: () => {},
 });
 
-function registerSession(epicId: string): OpenedStoreForTest {
-  const handle = openStoreForTest({
+function openSession(epicId: string): OpenedStoreForTest {
+  return openStoreForTest({
     epicId: epicId,
     userId: null,
     // The factories go to the COMPOSITION now: the store stopped
@@ -95,8 +95,30 @@ function registerSession(epicId: string): OpenedStoreForTest {
     },
     writeCommand: null,
   });
+}
+
+function registerSession(epicId: string): OpenedStoreForTest {
+  const handle = openSession(epicId);
   __getOpenEpicRegistryForTests().acquire(epicId, () => handle);
   return handle;
+}
+
+/** Swaps the mounted handle in place, as a re-point of an open epic does. */
+function replaceSession(
+  epicId: string,
+  outgoing: OpenedStoreForTest,
+): OpenedStoreForTest {
+  const registry = __getOpenEpicRegistryForTests();
+  const successor = openSession(epicId);
+  act(() => {
+    registry.replaceMounted(epicId, outgoing, successor, {
+      hostStamp: TEST_HOST_ID,
+      ownerIdentityKey: "owner-1",
+      editsTransferredToReplacement: false,
+    });
+  });
+  expect(registry.peek(epicId)).toBe(successor);
+  return successor;
 }
 
 function seedTabs(
@@ -348,6 +370,64 @@ describe("EpicAccessCoordinator", () => {
     );
   });
 
+  it("closes the tab on a revoke published by the session that replaced the one it opened with", async () => {
+    const opened = registerSession("epic-1");
+    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+    );
+    const successor = replaceSession("epic-1", opened);
+
+    act(() => {
+      successor.store.setState({ accessLost: true });
+    });
+
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+    );
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("no longer have access"),
+      { id: "epic-access:epic-1", cancel: null },
+    );
+  });
+
+  it("keeps the tab open on a revoke published by a session that was replaced", async () => {
+    const opened = registerSession("epic-1");
+    const bystander = registerSession("epic-2");
+    seedTabs(
+      [
+        { tabId: "tab-1", epicId: "epic-1", name: "Epic One" },
+        { tabId: "tab-2", epicId: "epic-2", name: "Epic Two" },
+      ],
+      "tab-1",
+    );
+    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+    );
+    replaceSession("epic-1", opened);
+
+    // Deferred closes run in the order their signals asked for them, so once
+    // the later revoke has closed its tab, a close for the retired session's
+    // signal would have run too.
+    act(() => {
+      opened.store.setState({ accessLost: true });
+      bystander.store.setState({ accessLost: true });
+    });
+
+    await waitFor(() =>
+      expect(useEpicCanvasStore.getState().openTabOrder).not.toContain("tab-2"),
+    );
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual(["tab-1"]);
+    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+    expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("no longer have access"),
+      { id: "epic-access:epic-2", cancel: null },
+    );
+  });
+
   it("has the title lookups that named a task whose session lost access read it again, settling nothing", async () => {
     useAuthStore.getState().setSignedIn(
       {
@@ -548,11 +628,112 @@ describe("EpicAccessCoordinator", () => {
     expect(response?.facets?.ownershipScopes).toEqual([
       { value: "mine", count: 1 },
     ]);
+    // Another window of this account deleted it: the person who did is the
+    // signed-in profile, so the notice names them.
     expect(toastInfo).toHaveBeenCalledWith(
-      'Epic "Broadcast Title" was deleted',
+      'Epic "Broadcast Title" was deleted by Test User',
       { id: "epic-access:epic-1", cancel: null },
     );
   });
+
+  it.each([
+    { profile: "an empty name", userName: "", sequence: 601 },
+    { profile: "a blank name", userName: "   ", sequence: 602 },
+  ])(
+    "closes a task another window of the same account deleted without naming a deleter when the profile has $profile",
+    async ({ userName, sequence }) => {
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: "user-1",
+          userName,
+          email: "test@example.com",
+          avatarUrl: null,
+        },
+        { userId: "user-1", username: "test-user" },
+        [],
+      );
+      registerSession("epic-1");
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      );
+
+      dispatchDeletedEpicStorageEvent(
+        "user-1",
+        ["epic-1"],
+        { "epic-1": "Broadcast Title" },
+        sequence,
+      );
+
+      await waitFor(() =>
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+      );
+      expect(toastInfo).toHaveBeenCalledWith(
+        'Epic "Broadcast Title" was deleted',
+        { id: "epic-access:epic-1", cancel: null },
+      );
+    },
+  );
+
+  it.each([
+    {
+      profile: "the account's email",
+      userName: "dana.h@example.test",
+      sequence: 611,
+    },
+    {
+      profile: "an address that is not the account's email",
+      userName: "dana.old@example.test",
+      sequence: 612,
+    },
+    {
+      profile: "the account's id",
+      userName: "user-1",
+      sequence: 613,
+    },
+  ])(
+    "closes a task another window of the same account deleted without naming a deleter, or showing an email or an id, when the profile's name is $profile",
+    async ({ userName, sequence }) => {
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: "user-1",
+          userName,
+          email: "dana.h@example.test",
+          avatarUrl: null,
+        },
+        { userId: "user-1", username: "dana-h" },
+        [],
+      );
+      registerSession("epic-1");
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1"),
+      );
+
+      dispatchDeletedEpicStorageEvent(
+        "user-1",
+        ["epic-1"],
+        { "epic-1": "Broadcast Title" },
+        sequence,
+      );
+
+      await waitFor(() =>
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+      );
+      expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
+        'Epic "Broadcast Title" was deleted',
+        { id: "epic-access:epic-1", cancel: null },
+      );
+    },
+  );
 
   it("scopes a broadcast's host-scoped deletion to the host that deleted it: caches, settings, announcement, teardown and navigation", async () => {
     // A local-homed Task deleted on one host must stay open, announced as
@@ -1192,9 +1373,33 @@ describe("EpicAccessCoordinator", () => {
     async function openForbiddenEpic(workState: {
       isDirty: boolean;
       unsyncedQueueSize: number;
+      retainDirtyPredecessor?: boolean;
     }) {
-      const handle = registerSession("epic-1");
-      handle.store.setState(workState);
+      const registry = __getOpenEpicRegistryForTests();
+      const predecessor = registerSession("epic-1");
+      let handle = predecessor;
+      if (workState.retainDirtyPredecessor === true) {
+        predecessor.store.setState({ isDirty: true, unsyncedQueueSize: 1 });
+        const successor = openStoreForTest({
+          epicId: "epic-1",
+          userId: null,
+          factories: { streamClientFactory: fakeFactory, laneSelection: null },
+          writeCommand: null,
+        });
+        expect(
+          registry.replaceMounted("epic-1", predecessor, successor, {
+            hostStamp: TEST_HOST_ID,
+            ownerIdentityKey: "owner-1",
+            editsTransferredToReplacement: false,
+          }),
+        ).toBe(true);
+        handle = successor;
+      } else {
+        handle.store.setState({
+          isDirty: workState.isDirty,
+          unsyncedQueueSize: workState.unsyncedQueueSize,
+        });
+      }
       seedTabs(
         [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
         "tab-1",
@@ -1213,7 +1418,7 @@ describe("EpicAccessCoordinator", () => {
       await act(async () => {
         await Promise.resolve();
       });
-      return { queryClient, requestFreshSnapshotSpy };
+      return { queryClient, requestFreshSnapshotSpy, handle, registry };
     }
 
     it("re-opens the session once when the epic's chat-records read succeeds after failing", async () => {
@@ -1279,6 +1484,38 @@ describe("EpicAccessCoordinator", () => {
       });
 
       expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
+    });
+
+    it("re-opens a live-clean successor while keeping its retained dirty predecessor", async () => {
+      const { queryClient, requestFreshSnapshotSpy, handle, registry } =
+        await openForbiddenEpic({
+          isDirty: false,
+          unsyncedQueueSize: 0,
+          retainDirtyPredecessor: true,
+        });
+
+      expect(registry.retainedCountForTests("epic-1")).toBe(1);
+      expect(handle.store.getState()).toMatchObject({
+        isDirty: true,
+        retainedUnsyncedEdits: { liveIsDirty: false },
+      });
+      expect(registry.hasUnsyncedEdits("epic-1")).toBe(true);
+
+      await act(async () => {
+        await failChatRecordsRead(queryClient, "epic-1");
+      });
+      expect(requestFreshSnapshotSpy).not.toHaveBeenCalled();
+      await act(async () => {
+        await succeedChatRecordsRead(queryClient, "epic-1");
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(requestFreshSnapshotSpy).toHaveBeenCalledTimes(1);
+      expect(registry.retainedCountForTests("epic-1")).toBe(1);
+      expect(registry.hasUnsyncedEdits("epic-1")).toBe(true);
+      expect(registry.peek("epic-1")).toBe(handle);
     });
 
     it("does not re-open on another epic's chat-records recovery", async () => {

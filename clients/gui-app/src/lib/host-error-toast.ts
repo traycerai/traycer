@@ -3,12 +3,16 @@ import {
   HostRpcError,
   HostTransportFailureError,
   isTransientHostRpcFailure,
+  mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { NEEDS_PERMISSION_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import { toast } from "sonner";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
-import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
+import {
+  allowsHostUpdateGuidance,
+  HOST_UPDATE_SKEW_COPY,
+} from "@/lib/host/version-skew-copy";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   hostDirectoryEntryNeedsUpdate,
@@ -35,6 +39,9 @@ import {
   type EpicShareRefusal,
   type EpicSharePromotionPendingReason,
 } from "@traycer/protocol/host/epic/share-refusal";
+import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
+export { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host/host-write-outcome";
+export { toastHostUnknownOutcome } from "@/lib/host/host-write-notice";
 import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 
 /**
@@ -63,9 +70,6 @@ export function showPreSendTransportNotice(message: string): void {
  * the deduplication rather than by the wording. At most two lines per flap.
  */
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
-
-export const HOST_UNKNOWN_OUTCOME_NOTICE =
-  "No reply came back from the Traycer host, so this may or may not have gone through.";
 
 const HOST_UNKNOWN_OUTCOME_MAY_STILL_APPEAR_NOTICE =
   "No reply came back from the Traycer host, so this may or may not have gone through, and it may still appear.";
@@ -137,20 +141,15 @@ function isTransportClassFailure(error: HostRpcError): boolean {
  * vague sentence for silence. This is the seam they attach to.
  *
  * An abort is a caller-owned cancellation, not a network condition, so it is
- * never ambiguous. A `RetryableTransportError` is ambiguous exactly on its
- * keyed sent-and-dropped ground (`replaySafetyFromKey: true`): an attempt of
- * the same keyed request reached the wire, so the host may have run it. That
- * holds even with `fatalDetails` - a raw attestation is minted with the flag
- * false, so the pair is the retrying messenger restoring an earlier attempt's
- * ground, and the attestation proves only that the FINAL attempt did not
- * dispatch. Only the pre-send ground (flag false) means the request did not run.
+ * never ambiguous. Every other failure is ambiguous exactly when
+ * {@link mayHaveReachedHost} says the request may have reached the host, never
+ * by its class: a session its caller closed before the request left ends it in
+ * the class an unattested post-send drop has, and one that ends with a sent
+ * request pending ends it in the class a refusal has.
  */
 export function isUnknownOutcomeTransportFailure(error: HostRpcError): boolean {
   if (error instanceof HostRequestAbortedError) return false;
-  if (error instanceof RetryableTransportError) {
-    return error.replaySafetyFromKey;
-  }
-  return isTransportClassFailure(error);
+  return mayHaveReachedHost(error);
 }
 
 /**
@@ -186,18 +185,16 @@ function transportNoticeToast(error: HostRpcError, fallback: string): void {
   // The two arms are NOT stylistic variants of one message - they differ on
   // whether the operation may already have happened.
   //
-  // `RetryableTransportError` is the pre-send subclass, and its whole reason
-  // for existing is the guarantee that the host never dispatched the request:
-  // either the frame never made it onto the wire, or the host attested it
-  // did not dispatch the request. That guarantee is what makes `createRetryingMessenger`
-  // safe to retry a non-idempotent method, and it is equally what makes
-  // "didn't go through" a true statement.
+  // `mayHaveReachedHost` false is the transport's guarantee that the host never
+  // ran the request: the frame never made it onto the wire, or the host
+  // attested it did not dispatch the request. That is what makes "didn't go
+  // through" a true statement.
   //
-  // A plain `HostTransportFailureError` has no such guarantee. It is the
-  // ambiguous post-send drop: the request may have been dispatched, executed,
-  // and had only its RESPONSE lost. Telling that user it did not go through
-  // invites them to do it again - and at ~158 gesture call sites the set of
-  // things being repeated includes deletes, revokes and archives.
+  // Every other failure here has no such guarantee: the request may have been
+  // dispatched, executed, and had only its RESPONSE lost. Telling that user it
+  // did not go through invites them to do it again - and at ~158 gesture call
+  // sites the set of things being repeated includes deletes, revokes and
+  // archives.
   //
   // Neither arm narrates RECOVERY, and that is a correction rather than an
   // omission. "Reconnecting" was false for two of the errors that reach here:
@@ -211,17 +208,17 @@ function transportNoticeToast(error: HostRpcError, fallback: string): void {
   // telling a user to wait for a recovery that is not coming is the worse
   // error of the two. Narrating the connection is the session-level
   // affordance's job; this toast's job is the gesture's outcome.
-  // `replaySafetyFromKey` is the other ground for the same class: a keyed
-  // request that WAS sent and whose answer was lost, so the host may have run
-  // it. Only the pre-send ground earns "never received it".
-  if (error instanceof RetryableTransportError && !error.replaySafetyFromKey) {
+  if (!mayHaveReachedHost(error)) {
     if (localShutdownRefusalSource(error) !== null) {
       showPreSendTransportNotice(
         summarizeHostErrorDetail(error.message) || fallback,
       );
       return;
     }
-    if (hasEarlierLocalShutdownReceipt(error)) {
+    if (
+      error instanceof RetryableTransportError &&
+      hasEarlierLocalShutdownReceipt(error)
+    ) {
       showPreSendTransportNotice(fallback);
       return;
     }
@@ -466,10 +463,15 @@ export function classifySendRefusal(error: unknown): SendRefusal {
       ? { kind: "setting-up" }
       : { kind: "failed" };
   }
+  if (error.code === "FORBIDDEN") {
+    const message = teamPlanRequiredToastMessage(error.message);
+    return message === null
+      ? { kind: "failed" }
+      : { kind: "actionable", message };
+  }
   if (
     isTransportClassFailure(error) ||
     staleWriteOfHostError(error) !== null ||
-    error.code === "FORBIDDEN" ||
     (error.code === "UNAUTHORIZED" && hostRefusalOf(error)?.retryable === true)
   ) {
     return { kind: "failed" };
@@ -583,14 +585,6 @@ export function toastFromHostRefusalsInBatch(
       source: "Host",
     }),
   );
-}
-
-/**
- * Says a write's answer never came back, so it may or may not have applied,
- * under the caller's `toastId`: the same sentence a lost answer gets.
- */
-export function toastHostUnknownOutcome(toastId: string): void {
-  toast(HOST_UNKNOWN_OUTCOME_NOTICE, { id: toastId });
 }
 
 /** Whether `toastFromHostError` would narrate this as a transport failure. */
@@ -778,6 +772,12 @@ export const OWNER_ACCESS_DENIED_PHRASE = "does not have owner access";
  */
 export const TEAM_PLAN_REQUIRED_PHRASE = "requires a paid team plan";
 
+export function teamPlanRequiredToastMessage(message: string): string | null {
+  return message.includes(TEAM_PLAN_REQUIRED_PHRASE)
+    ? "This team needs the Sync plan before it can share tasks."
+    : null;
+}
+
 /**
  * What an `E_HOST_UNSUPPORTED` rejection says: the active host predates the
  * method. Exported so a surface that renders the verdict inline (the
@@ -806,10 +806,10 @@ function forbiddenToastMessage(message: string): string {
   if (message.includes(OWNER_ACCESS_DENIED_PHRASE)) {
     return "Only this task's owner can do that.";
   }
-  if (message.includes(TEAM_PLAN_REQUIRED_PHRASE)) {
-    return "This team needs the Sync plan before it can share tasks.";
-  }
-  return "You don't have permission to do that.";
+  return (
+    teamPlanRequiredToastMessage(message) ??
+    "You don't have permission to do that."
+  );
 }
 
 const AGENT_BUSY_BACKGROUND_MESSAGE =
@@ -856,7 +856,9 @@ function hostErrorToastMessage(error: HostRpcError, fallback: string) {
   // unsupported`). This is a version gap, not a failed operation, so the copy
   // points at the fix rather than restating the operation name.
   if (error.code === "E_HOST_UNSUPPORTED") {
-    return HOST_UNSUPPORTED_MESSAGE;
+    return allowsHostUpdateGuidance(hostOfFailedCall(error))
+      ? HOST_UNSUPPORTED_MESSAGE
+      : fallback;
   }
   // BEFORE the `FORBIDDEN` arm, and that ordering is the fix -
   // `s5-status-truthfulness` instance 5. An owner's refused share used to
@@ -1009,6 +1011,12 @@ function hostErrorToastMessageWithDetail(
 ) {
   const message = hostErrorToastMessage(error, fallback);
   if (message !== fallback) return message;
+  if (
+    error.code === "E_HOST_UNSUPPORTED" &&
+    !allowsHostUpdateGuidance(hostOfFailedCall(error))
+  ) {
+    return fallback;
+  }
   const detail = summarizeHostErrorDetail(error.message);
   if (detail.length === 0 || detail === fallback) return fallback;
   return `${fallback} ${detail}`;

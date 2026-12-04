@@ -63,7 +63,6 @@ function liveIdentity(
 type NonDurableTileType =
   | "browser-session"
   | "terminal"
-  | "terminal-agent"
   | "managed-command-output"
   | "blank"
   | "comm-graph"
@@ -150,7 +149,6 @@ function identityForTile(
   }
   switch (node.type) {
     case "terminal":
-    case "terminal-agent":
     case "managed-command-output":
       return liveIdentity(node, epicId);
     default:

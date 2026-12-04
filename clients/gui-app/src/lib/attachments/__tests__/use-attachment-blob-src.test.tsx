@@ -20,11 +20,11 @@ import {
 } from "@/lib/attachments/artifact-attachment-scope-context";
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import {
-  IMAGE_FETCH_MAX_ATTEMPTS,
   IMAGE_FETCH_RETRY_BASE_MS,
   IMAGE_UNAVAILABLE_GRACE_MS,
 } from "@/lib/attachments/use-image-blob-url";
 import { ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   DOWNLOADING_ANSWER,
   FOUND_ANSWER,
@@ -127,6 +127,7 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
 
   afterEach(() => {
     cleanup();
+    useAuthStore.getState().setSignedOut();
     imageBlobCache.clear();
     resetEpicImageFetcherArmAbort();
     vi.useRealTimers();
@@ -139,6 +140,46 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
       Reflect.deleteProperty(URL, "revokeObjectURL");
     } else {
       Object.defineProperty(URL, "revokeObjectURL", originalRevoke);
+    }
+  });
+
+  it("keeps progress for the same attachment scoped to the viewer who started the download", async () => {
+    const firstViewerPoll = Promise.withResolvers<typeof MISSING_ANSWER>();
+    const request = vi
+      .fn<ArtifactAttachmentReadClient["requestWithSignal"]>()
+      .mockResolvedValueOnce(DOWNLOADING_ANSWER)
+      .mockReturnValueOnce(firstViewerPoll.promise)
+      .mockResolvedValue(MISSING_ANSWER);
+    function signIn(userId: string): void {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId, userName: userId, email: `${userId}@example.test` },
+          { userId, username: userId },
+          [],
+        );
+    }
+
+    signIn("first-viewer");
+    const { result } = renderArtifactImage("b".repeat(64), request);
+    try {
+      await act(() =>
+        vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS + 1),
+      );
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(result.current).toEqual({ status: "loading", src: null });
+
+      act(() => signIn("second-viewer"));
+      await act(() =>
+        vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS + 1),
+      );
+      expect(request.mock.calls.length).toBeGreaterThan(2);
+      expect(result.current).toEqual({ status: "unavailable", src: null });
+    } finally {
+      await act(async () => {
+        firstViewerPoll.resolve(MISSING_ANSWER);
+        await firstViewerPoll.promise;
+      });
     }
   });
 
@@ -265,12 +306,13 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
     },
   );
 
-  it("spends one retry attempt on each download that ends without the bytes", async () => {
+  it("recovers in place after four downloads end without the bytes", async () => {
     let asked = 0;
     const requestWithSignal = vi.fn<
       ArtifactAttachmentReadClient["requestWithSignal"]
     >(() => {
       asked += 1;
+      if (asked === 9) return Promise.resolve(FOUND_ANSWER);
       // Odd requests start a download, even ones end it empty-handed.
       return Promise.resolve(
         asked % 2 === 1 ? DOWNLOADING_ANSWER : MISSING_ANSWER,
@@ -278,21 +320,20 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
     });
     const { result } = renderArtifactImage("d".repeat(64), requestWithSignal);
 
-    // Short of the grace window, so only the spent ladder can end the loading.
-    await act(() =>
-      vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS - 1),
-    );
-    expect(requestWithSignal).toHaveBeenCalledTimes(
-      IMAGE_FETCH_MAX_ATTEMPTS * 2,
-    );
-    expect(result.current).toEqual({ status: "unavailable", src: null });
+    const fifthAttemptMs =
+      4 * ARTIFACT_OBJECT_DOWNLOADING_POLL_LANE.initialDelayMs +
+      15 * IMAGE_FETCH_RETRY_BASE_MS;
+    await act(() => vi.advanceTimersByTimeAsync(fifthAttemptMs - 1));
+    expect(requestWithSignal).toHaveBeenCalledTimes(8);
+    expect(result.current).toEqual({ status: "loading", src: null });
 
-    await act(() =>
-      vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS * 5),
-    );
-    expect(requestWithSignal).toHaveBeenCalledTimes(
-      IMAGE_FETCH_MAX_ATTEMPTS * 2,
-    );
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(requestWithSignal).toHaveBeenCalledTimes(9);
+    expect(result.current).toEqual({
+      status: "ready",
+      src: "blob:artifact-image",
+      mediaType: "image/png",
+    });
   });
 
   it("adds exactly one request at each scheduled poll while the image renders the download", async () => {
@@ -341,7 +382,7 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
     expect(requestWithSignal).toHaveBeenCalledTimes(3);
   });
 
-  it("reads loading again when an upgraded host starts downloading an image the view had given up on", async () => {
+  it("reads loading again when an upgraded host starts downloading an unavailable image", async () => {
     const hash = "9".repeat(64);
     const oldHost = vi
       .fn<ArtifactAttachmentReadClient["requestWithSignal"]>()
@@ -358,11 +399,11 @@ describe("useAttachmentBlobSrc - an image the host is still downloading", () => 
         ),
       },
     );
-    // Short of the grace window, so it is the spent ladder that gives up.
     await act(() =>
       vi.advanceTimersByTimeAsync(IMAGE_UNAVAILABLE_GRACE_MS - 1),
     );
-    expect(oldHost).toHaveBeenCalledTimes(IMAGE_FETCH_MAX_ATTEMPTS);
+    expect(result.current).toEqual({ status: "loading", src: null });
+    await act(() => vi.advanceTimersByTimeAsync(1));
     expect(result.current).toEqual({ status: "unavailable", src: null });
 
     const bytesLandAt = Date.now() + 3_000;

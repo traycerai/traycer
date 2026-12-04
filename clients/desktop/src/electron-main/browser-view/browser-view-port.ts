@@ -40,9 +40,25 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
   readonly connectionId: string | null;
 }
 
+/**
+ * A release for a guest this stream holds no birth for: one a stream restart
+ * forgot, or one a restarted host cannot name. `registrationId` is the exact
+ * incarnation, or `null` for whichever guest holds the key, which spares a
+ * guest born or restored on `connectionId`.
+ */
+export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
+  readonly registrationId: string | null;
+  readonly connectionId: string | null;
+}
+
 export interface BrowserViewElectronTabCdpDispatch extends BrowserViewNativeTabCapability {
   readonly target: BrowserCdpTarget;
   readonly command: BrowserCdpCommand;
+  /**
+   * For an input command: why it may no longer be sent, or `null`. Read in
+   * the same step that sends it, after every wait before that.
+   */
+  readonly refusal: () => string | null;
 }
 
 /**
@@ -146,6 +162,19 @@ export interface BrowserViewCropRect {
   readonly height: number;
 }
 
+export interface BrowserViewWebSource {
+  readonly code: string;
+}
+
+export interface BrowserViewCaptureOptions {
+  /**
+   * Copies a hidden page without making it visible for the copy. A visible
+   * copy counts the page as captured until it completes, and keeps it awake
+   * for as long as a copy that never gets a frame is pending.
+   */
+  readonly stayHidden: boolean;
+}
+
 export interface BrowserViewCapturedImage {
   getSize(): { readonly width: number; readonly height: number };
   toJPEG(quality: number): Uint8Array;
@@ -209,9 +238,21 @@ export interface BrowserViewWebContents {
   /** Set only while this guest holds its window's keyboard focus. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
+  /** Whether a key the page leaves runs the window's menu items: Electron's. */
+  setIgnoreMenuShortcuts(ignore: boolean): void;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;
-  capturePage(): Promise<BrowserViewCapturedImage>;
+  /** Runs in a world of its own: page scripts cannot see or replace its globals. */
+  executeJavaScriptInIsolatedWorld(
+    worldId: number,
+    scripts: readonly BrowserViewWebSource[],
+    userGesture: boolean,
+  ): Promise<unknown>;
+  /** `undefined` copies the whole view. */
+  capturePage(
+    rect: BrowserViewCropRect | undefined,
+    options: BrowserViewCaptureOptions,
+  ): Promise<BrowserViewCapturedImage>;
   getURL(): string;
   getTitle(): string;
   isDestroyed(): boolean;

@@ -165,7 +165,7 @@ describe("useRefreshProviders", () => {
     coordinator.dispose();
   });
 
-  it("invalidates both harness catalogs alongside the direct providers.list write - a sign-in can now flip `available`", async () => {
+  it("invalidates the harness catalog alongside the direct providers.list write - a sign-in can now flip `available`", async () => {
     const queryClient = createAppQueryClient();
     let requestSeq = 0;
     const spine = new HostClient<HostRpcRegistry>({
@@ -200,12 +200,7 @@ describe("useRefreshProviders", () => {
       HostRpcRegistry,
       "agent.gui.listHarnesses"
     >(mockLocalHostEntry.hostId, "agent.gui.listHarnesses", {});
-    const tuiKey = hostQueryKeys.method<
-      HostRpcRegistry,
-      "agent.tui.listHarnesses"
-    >(mockLocalHostEntry.hostId, "agent.tui.listHarnesses", {});
     queryClient.setQueryData(guiKey, { harnesses: [] });
-    queryClient.setQueryData(tuiKey, { harnesses: [] });
 
     const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (
       <QueryClientProvider client={queryClient}>
@@ -224,16 +219,13 @@ describe("useRefreshProviders", () => {
       await result.current.active();
     });
     expect(queryClient.getQueryState(guiKey)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(tuiKey)?.isInvalidated).toBe(true);
 
     // Re-seed as fresh, then confirm the tab-scoped hook does the same.
     queryClient.setQueryData(guiKey, { harnesses: [] });
-    queryClient.setQueryData(tuiKey, { harnesses: [] });
     await act(async () => {
       await result.current.tab();
     });
     expect(queryClient.getQueryState(guiKey)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(tuiKey)?.isInvalidated).toBe(true);
   });
 
   it("commits the complete host answer through active and tab refresh", async () => {

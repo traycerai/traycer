@@ -7,6 +7,8 @@ const hoisted = vi.hoisted(() => ({
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () => hoisted.ownHostId,
 }));
+const cloudViewer = vi.hoisted(() => ({ current: "user-me" }));
+const signInReadSubscriptions: Array<() => void> = [];
 vi.mock("@/components/settings/details/use-details-recovery", () => ({
   useDetailsRecovery: () => ({ recover: hoisted.recover, pending: false }),
 }));
@@ -31,7 +33,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => cloudViewer.current,
 }));
 
 import {
@@ -59,11 +61,14 @@ import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-la
 import type { DetailsSubject } from "@/lib/settings-details-entry";
 import {
   mountTeamPage,
+  mountVerifiedTeamProvidersPage,
   poolSource,
   requireTeamHostClient,
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -90,9 +95,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (const unsubscribe of signInReadSubscriptions.splice(0)) unsubscribe();
   resetNegotiatedManifests();
   resetTeamPageHarness();
   useAuthStore.setState({ contextMetadata: null });
+  cloudViewer.current = "user-me";
   hoisted.recover.mockReset();
   hoisted.ownHostId = null;
 });
@@ -368,6 +375,78 @@ function cachedHostRow(
     applied: [],
   };
 }
+
+describe("the drawer after a sign-in move", () => {
+  it("loads the history again under the refreshed bearer", async () => {
+    let reads = 0;
+    const harness = mountVerifiedTeamProvidersPage(poolSource("editor"), {
+      "environment.list": () => ({ environments: [] }),
+      "environment.history": () => {
+        reads += 1;
+        if (reads === 1) throw new Error("The history read was refused.");
+        return history({
+          entries: [
+            {
+              at: AT,
+              actor: { label: "Me", tombstoned: false },
+              operation: "set",
+              outcome: "applied",
+            },
+          ],
+        });
+      },
+    });
+    await waitFor(() =>
+      expect(harness.auth.currentAuthEra().identity).toBe("team-test-user"),
+    );
+    const fixture = createAuthenticatedUserFixture(undefined);
+    const user = {
+      ...fixture,
+      user: { ...fixture.user, id: "team-test-user" },
+      userSubscription: {
+        ...fixture.userSubscription,
+        userID: "team-test-user",
+      },
+    };
+    const refreshBearer = (token: string): void =>
+      harness.auth.applyExternalSession({
+        status: "signed-in",
+        token,
+        profile: {
+          userId: "team-test-user",
+          userName: "Team Test User",
+          email: "team-test@example.invalid",
+          avatarUrl: null,
+        },
+        user,
+      });
+    refreshBearer("token-a");
+    cloudViewer.current = "team-test-user";
+    signInReadSubscriptions.push(
+      subscribeSignInReadsReask({
+        auth: harness.auth,
+        queryClient: harness.queryClient,
+      }),
+    );
+
+    openDrawer(harness, { kind: "variable", key: "RECOVERED" }, "Recovered");
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Couldn't load details.",
+    );
+    refreshBearer("token-a2");
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("tab", { name: "History" }));
+    expect(await screen.findByText(`Me · ${formatted(AT)}`)).toBeTruthy();
+    const historyRequests = harness.cloudRequests.filter((request) =>
+      new URL(request.url).pathname.endsWith("/history"),
+    );
+    expect(
+      historyRequests.map((request) => request.headers.authorization),
+    ).toEqual(["Bearer token-a", "Bearer token-a2"]);
+  });
+});
 
 describe("the all-secrets drawer", () => {
   it("counts and lists only sandboxes using the cached host kinds", async () => {

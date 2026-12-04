@@ -3,6 +3,7 @@ import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client
 import { getNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   HostRpcError,
+  ShutdownDispatchedRequestError,
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -485,7 +486,11 @@ export function createLocalMaintenanceFallbackClient(input: {
       // A cancelled call is not a refusal — the caller stopped wanting the
       // answer, so re-issuing it over the bridge would resurrect work the
       // query layer just abandoned.
-      if (signal?.aborted === true) throw error;
+      if (
+        signal?.aborted === true ||
+        error instanceof ShutdownDispatchedRequestError
+      )
+        throw error;
       if (!shouldServe(method)) throw error;
       return serveRespectingSignal<Method>(method, params, signal);
     }

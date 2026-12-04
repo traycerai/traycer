@@ -454,15 +454,23 @@ describe("a task that is not the caller's: stop, restart's stop half and quit ne
       expect(mocks.removeHostPidMetadata).toHaveBeenCalledTimes(1);
     });
 
-    it(`stopForRestart (quit) over a task that is ${c.name}: 0 /End, the sweep still ran`, async () => {
+    it(`stopForRestart over a task that is ${c.name} preserves the ownership gate`, async () => {
       registered = c.query;
       const { runner, calls } = recordingRunner([401]);
-      await createWindowsController(runner, noTimingDeps).stopForRestart(
-        label,
-        { force: true },
-      );
+      const stopping = createWindowsController(
+        runner,
+        noTimingDeps,
+      ).stopForRestart(label, { force: true });
+      if (c.query.kind === "failed") {
+        await expect(stopping).resolves.toMatchObject({ forcedRecycle: false });
+        expect(killCalls(calls)).toHaveLength(1);
+      } else {
+        await expect(stopping).rejects.toMatchObject({
+          code: "E_SERVICE_TASK_NOT_OWNED",
+        });
+        expect(killCalls(calls)).toHaveLength(0);
+      }
       expect(verbCalls(calls, "/End")).toHaveLength(0);
-      expect(killCalls(calls)).toHaveLength(1);
     });
   }
 });

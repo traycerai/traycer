@@ -117,7 +117,6 @@ function ChatAutoArchiveSettingsRowBody(): ReactNode {
       disabled={data === undefined}
       pending={setPolicy.isPending}
       includeLabel="Include chats I started"
-      includeHint="Terminal agent chats count as yours"
       save={save}
     />
   );
@@ -134,10 +133,12 @@ export function ChatAutoArchiveRowView(props: {
   readonly disabled: boolean;
   readonly pending: boolean;
   readonly includeLabel: string;
-  readonly includeHint: string;
   readonly save: AutoArchiveSave;
 }): ReactNode {
   const { current, bounds, disabled, save } = props;
+  const idleControlId = useId();
+  const idleHintId = useId();
+  const includeControlId = useId();
   return (
     <SettingsRow
       row={props.row}
@@ -173,11 +174,19 @@ export function ChatAutoArchiveRowView(props: {
             <div className="overflow-hidden rounded-lg border border-border/60 bg-foreground/3">
               <ChatAutoArchiveOptionLine
                 label="Archive after"
-                hint="Time since the chat's last activity"
-                renderControl={(controlId, hintId) => (
+                controlId={idleControlId}
+                hint={
+                  <p
+                    id={idleHintId}
+                    className="text-ui-xs text-muted-foreground"
+                  >
+                    Time since the chat's last activity
+                  </p>
+                }
+                control={
                   <IdleThresholdControl
-                    controlId={controlId}
-                    hintId={hintId}
+                    controlId={idleControlId}
+                    hintId={idleHintId}
                     idleSeconds={current.idleSeconds}
                     bounds={bounds}
                     disabled={disabled}
@@ -191,22 +200,22 @@ export function ChatAutoArchiveRowView(props: {
                       );
                     }}
                   />
-                )}
+                }
               />
               <ChatAutoArchiveOptionLine
                 label={props.includeLabel}
-                hint={props.includeHint}
-                renderControl={(controlId, hintId) => (
+                controlId={includeControlId}
+                hint={null}
+                control={
                   <Switch
-                    id={controlId}
+                    id={includeControlId}
                     checked={current.includeUserCreated}
                     disabled={disabled}
-                    aria-describedby={hintId}
                     onCheckedChange={(includeUserCreated) => {
                       save((base) => ({ ...base, includeUserCreated }), null);
                     }}
                   />
-                )}
+                }
               />
             </div>
             <p className="flex items-center gap-2 text-ui-xs text-muted-foreground">
@@ -223,25 +232,20 @@ export function ChatAutoArchiveRowView(props: {
   );
 }
 
-/** One option inside the group: label and hint on the left, control on the right. */
+/** One option inside the group: label and any hint on the left, control on the right. */
 function ChatAutoArchiveOptionLine(props: {
   readonly label: string;
-  readonly hint: string;
-  readonly renderControl: (controlId: string, hintId: string) => ReactNode;
+  readonly controlId: string;
+  readonly hint: ReactNode;
+  readonly control: ReactNode;
 }): ReactNode {
-  const controlId = useId();
-  const hintId = useId();
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-border/40 px-4 py-3 first:border-t-0">
       <div className="min-w-0 flex-1 space-y-0.5">
-        <Label htmlFor={controlId}>{props.label}</Label>
-        <p id={hintId} className="text-ui-xs text-muted-foreground">
-          {props.hint}
-        </p>
+        <Label htmlFor={props.controlId}>{props.label}</Label>
+        {props.hint}
       </div>
-      <div className="ml-auto max-w-full">
-        {props.renderControl(controlId, hintId)}
-      </div>
+      <div className="ml-auto max-w-full">{props.control}</div>
     </div>
   );
 }

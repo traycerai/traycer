@@ -212,7 +212,7 @@ function agentRow(
   title: string,
   activity: AgentRow["activity"],
 ): AgentRow {
-  return { id, title, surface: "gui", activity, hostId: HOST_ID };
+  return { id, title, activity, hostId: HOST_ID };
 }
 
 function fileChangeRow(

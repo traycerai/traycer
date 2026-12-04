@@ -12,7 +12,12 @@ import {
   readRegularFileBytesNoFollowSync,
   readRegularFileNoFollowProvingAbsence,
   readUpdateAttemptRecordAtPath,
+  readUpdateAttemptRecordProvingAbsence,
 } from "../host-update-attempt-fs";
+import {
+  readRecordProvingAbsence,
+  unreadableRecordVerdict,
+} from "../record-claim";
 
 const openGap = vi.hoisted(() => {
   // The shared worker may already have loaded host-update-attempt-fs with the
@@ -179,6 +184,47 @@ describe("record readers when the open sees ENOENT", () => {
       openGap.async = { path, step: () => rename(staged, path) };
 
       const read = await readRegularFileNoFollowProvingAbsence(path);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({
+        kind: "unreadable",
+        cause: "attempt-record-appeared-at-open",
+      });
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "classifies a record appearing in the async open gap as in motion",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "supervisor.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record text");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      const read = await readRecordProvingAbsence(path, async () => true);
+
+      expect(openGap.async).toBeNull();
+      expect(read).toEqual({
+        kind: "unreadable",
+        cause: "attempt-record-appeared-at-open",
+      });
+      if (read.kind === "unreadable") {
+        expect(unreadableRecordVerdict(read.cause)).toBe("in-motion");
+      }
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "reads an attempt record appearing in the async open gap as unreadable for absence decisions",
+    async () => {
+      const dir = await freshDir();
+      const path = join(dir, "update-attempt.json");
+      const staged = join(dir, "staged.json");
+      await writeFile(staged, "record text");
+      openGap.async = { path, step: () => rename(staged, path) };
+
+      const read = await readUpdateAttemptRecordProvingAbsence(dir);
 
       expect(openGap.async).toBeNull();
       expect(read).toEqual({

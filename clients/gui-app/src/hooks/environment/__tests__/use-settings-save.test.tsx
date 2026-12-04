@@ -1,3 +1,4 @@
+import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -693,6 +694,7 @@ function makeSaveHarness(overrides: {
     authorityRegistry: null,
     requestCoordinator: null,
     selectedHostId: () => state.localHostId,
+    servingDecision: () => NO_SERVING_PEER_DECISION,
     connectionRegistry: null,
     onHostTokenRenewal: () => undefined,
   });
@@ -2947,6 +2949,79 @@ describe("settings-save callers", () => {
       { expectedLiveRevision: 1 },
       { expectedLiveRevision: 3 },
     ]);
+  });
+
+  it("keeps its saved row when an older item-base read answers after the save", async () => {
+    const harness = makeSaveHarness({
+      rows: [row("macos", "original", 3)],
+      localHostId: HOST_ID,
+    });
+    const { result } = renderHook(() => useEnvOverrideEditor(), {
+      wrapper: harness.wrapper,
+    });
+    await waitForPreparedReads(harness, "env_override");
+    const baseQuery = harness.queryClient
+      .getQueryCache()
+      .findAll()
+      .find(
+        (query) =>
+          query.queryKey[1] === "settings-save" &&
+          query.queryKey[2] === "items" &&
+          query.queryKey[3] === ENVIRONMENT_ID &&
+          query.queryKey[4] === "env_override",
+      );
+    if (baseQuery === undefined) throw new Error("Item base was not cached");
+    const itemReadCount = (): number =>
+      harness.authnRequests.filter((request) =>
+        request.url.includes("/items?kind=env_override"),
+      ).length;
+    const readsBeforeRefetch = itemReadCount();
+    const oldSnapshot = deferred<EnvironmentTransportAnswer>();
+    harness.state.itemReadGates.push(oldSnapshot);
+    const pendingRead = harness.queryClient.refetchQueries({
+      queryKey: baseQuery.queryKey,
+      exact: true,
+    });
+    await waitFor(() => expect(itemReadCount()).toBe(readsBeforeRefetch + 1));
+
+    harness.state.proposals = proposalForEdit(
+      "00000000-0000-4000-8000-000000000091",
+    );
+    harness.state.reviewAnswer = reviewAnswerForEdit(
+      "held-own-write-over-old-read",
+      "saved-value",
+      3,
+      "original",
+    );
+    harness.state.revisionAfterApply = 4;
+    harness.state.valueAfterApply = "saved-value";
+    await act(async () => {
+      await result.current.mutateAsync(setTarget("saved-value"));
+    });
+    await waitFor(() =>
+      expect(
+        harness.queryClient.getQueryData<readonly AuthnItemRow[]>(
+          baseQuery.queryKey,
+        ),
+      ).toEqual([row("macos", "saved-value", 4)]),
+    );
+
+    const responsesBeforeOldRead = harness.state.itemReadResponsesReturned;
+    oldSnapshot.resolve({
+      status: 200,
+      text: JSON.stringify({ items: [row("macos", "original", 3)] }),
+    });
+    await pendingRead;
+    await waitFor(() =>
+      expect(harness.state.itemReadResponsesReturned).toBeGreaterThan(
+        responsesBeforeOldRead,
+      ),
+    );
+    expect(
+      harness.queryClient.getQueryData<readonly AuthnItemRow[]>(
+        baseQuery.queryKey,
+      ),
+    ).toEqual([row("macos", "saved-value", 4)]);
   });
 
   it("keeps an external change visible to a second edit in the same editor", async () => {

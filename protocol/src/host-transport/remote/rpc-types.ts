@@ -138,6 +138,17 @@ export function negotiatedVersionMeetsRequirement(
   );
 }
 
+/** Preserve the codes the compatibility probe classifies when a mux request
+ * is rejected before dispatch or from a cached session verdict. Other
+ * terminal codes are still transport failures on those paths. */
+export function remoteTerminalRpcErrorCode(
+  code: string | undefined,
+): RpcErrorCode {
+  return code === "INCOMPATIBLE" || code === "DOWNGRADE_UNSUPPORTED"
+    ? code
+    : "RPC_ERROR";
+}
+
 export class HostRpcError extends Error {
   readonly code: RpcErrorCode;
   readonly requestId: string;
@@ -445,6 +456,32 @@ export function markMayHaveReachedHost(error: HostRpcError): void {
   reachedHostFailures.add(error);
 }
 
+const REQUEST_NOT_SENT = Symbol("request-not-sent");
+
+/** Records a local decision made before this request could reach the wire. */
+export function markRequestNotSent<Failure extends HostRpcError>(
+  error: Failure,
+): Failure {
+  Object.defineProperty(error, REQUEST_NOT_SENT, { value: true });
+  return error;
+}
+
+/** A later unsent attempt cannot settle an earlier attempt that may have run. */
+export function wasRequestNotSent(error: HostRpcError): boolean {
+  return REQUEST_NOT_SENT in error && !reachedHostFailures.has(error);
+}
+
+/**
+ * Records that the attempt `error` ended wrote nothing. It speaks for that
+ * attempt alone: a layer that ends an episode whose earlier attempt was sent
+ * hands on an error without the mark. The same mark as
+ * {@link markRequestNotSent}, so {@link mayHaveReachedHost} and
+ * {@link wasRequestNotSent} cannot disagree about one failure.
+ */
+export function markNeverSent(error: HostRpcError): void {
+  markRequestNotSent(error);
+}
+
 /**
  * Whether the request this failure ended may have reached the host, so the
  * host may have run it: a caller reporting the outcome of a non-idempotent
@@ -452,19 +489,15 @@ export function markMayHaveReachedHost(error: HostRpcError): void {
  *
  * True for a failure marked by {@link markMayHaveReachedHost}, an abort after
  * dispatch, a keyed request dropped after it was sent, and a transport failure
- * the host did not attest (the ambiguous post-send drop, and every retry
- * episode whose earlier attempt was sent).
- *
- * It leans true wherever the transport cannot attest either way, and that
- * includes some requests that provably never left: a `sendUnary` on a session
- * already closed by its caller, or one closed while the call awaited
- * readiness, fails with a `HostTransportFailureError` without `fatalDetails`
- * before anything is enqueued, and reads true.
+ * nothing attested (the ambiguous post-send drop, and every retry episode
+ * whose earlier attempt was sent). It leans true wherever the transport cannot
+ * attest either way.
  *
  * False means one of two things, and the second is not "did not run": the
  * transport attests the request never reached the host (a pre-send abort, an
  * unkeyed retryable failure, a failure the host attested, a refusal from
- * {@link transportFailureBeforeSend}), or the host answered with its own
+ * {@link transportFailureBeforeSend}, a failure marked by
+ * {@link markNeverSent}), or the host answered with its own
  * error envelope. A host error can follow the method's run (a partial
  * failure, a result rejected after the resolver completed, a response too
  * large to send), and whether one did is the method's contract, judged by
@@ -474,6 +507,7 @@ export function markMayHaveReachedHost(error: HostRpcError): void {
 export function mayHaveReachedHost(error: unknown): boolean {
   if (!(error instanceof HostRpcError)) return false;
   if (reachedHostFailures.has(error)) return true;
+  if (wasRequestNotSent(error)) return false;
   if (error instanceof HostRequestAbortedError) return error.mayHaveDispatched;
   if (error instanceof RetryableTransportError) {
     return error.replaySafetyFromKey;
@@ -530,16 +564,18 @@ export function transportFailureBeforeSend(details: {
   readonly requestId: string;
   readonly method: string;
 }): HostTransportFailureError {
-  return new HostTransportFailureError({
-    code: "RPC_ERROR",
-    message: details.message,
-    requestId: details.requestId,
-    method: details.method,
-    fatalDetails: {
+  return markRequestNotSent(
+    new HostTransportFailureError({
       code: "RPC_ERROR",
-      reason: details.message,
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    },
-  });
+      message: details.message,
+      requestId: details.requestId,
+      method: details.method,
+      fatalDetails: {
+        code: "RPC_ERROR",
+        reason: details.message,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    }),
+  );
 }

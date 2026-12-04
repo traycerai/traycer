@@ -136,13 +136,19 @@ export function __setBeforeRecordOpenHookForTest(
 
 // ---- Descriptor open ------------------------------------------------------
 
+/** Why a read refused the pathname as not the regular file it may use. */
+export const NOT_REGULAR_CAUSES = [
+  "attempt-record-is-symlink",
+  "attempt-record-not-a-regular-file",
+  "attempt-record-swapped-at-open",
+  "attempt-record-appeared-at-open",
+] as const;
+
+export type NotRegularCause = (typeof NOT_REGULAR_CAUSES)[number];
+
 interface NotRegular {
   readonly kind: "not-regular";
-  readonly cause:
-    | "attempt-record-is-symlink"
-    | "attempt-record-not-a-regular-file"
-    | "attempt-record-swapped-at-open"
-    | "attempt-record-appeared-at-open";
+  readonly cause: NotRegularCause;
 }
 
 /**
@@ -561,7 +567,27 @@ export async function readUpdateAttemptRecord(
 export async function readUpdateAttemptRecordAtPath(
   recordPath: string,
 ): Promise<HostUpdateAttemptRead> {
-  const opened = await readRegularFileNoFollow(recordPath);
+  return decodeRecordRead(await readRegularFileNoFollow(recordPath));
+}
+
+/**
+ * {@link readUpdateAttemptRecord} for a decision that needs the record proven
+ * absent: a record that appears between the failed open and the look after it
+ * reads `unreadable`, never `absent`.
+ */
+export async function readUpdateAttemptRecordProvingAbsence(
+  hostHomeDir: string,
+): Promise<HostUpdateAttemptRead> {
+  return decodeRecordRead(
+    await readRegularFileNoFollowProvingAbsence(
+      updateAttemptRecordPath(resolve(hostHomeDir)),
+    ),
+  );
+}
+
+function decodeRecordRead(
+  opened: RegularFileNoFollowRead,
+): HostUpdateAttemptRead {
   if (opened.kind === "absent") {
     return decodeHostUpdateAttempt({ kind: "missing" });
   }

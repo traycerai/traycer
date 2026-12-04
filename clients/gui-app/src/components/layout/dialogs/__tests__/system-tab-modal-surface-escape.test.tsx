@@ -5,11 +5,14 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 
 // The Escape decision runs entirely in the frame, the overlay registry and the
 // search store — neither body plays a part in it, since Radix listens for
@@ -21,6 +24,12 @@ vi.mock("@/components/settings/settings-modal-content", () => ({
 }));
 vi.mock("@/components/epics/history-modal-content", () => ({
   HistoryModalContent: () => <div data-testid="history-body-probe" />,
+}));
+// Settings draws the music buttons in its title bar only where this build
+// ships a soundtrack.
+vi.mock("@/lib/soundtrack/manifest", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/soundtrack/manifest")>()),
+  soundtrackOffered: () => true,
 }));
 
 /** The modal as the host renders it: open until `onOpenChange(false)`. */
@@ -56,6 +65,37 @@ function pressEscapeOnDocument(): void {
 afterEach(() => {
   cleanup();
   useSettingsSearchStore.setState({ query: "", handoffPending: false });
+  useSettingsStore.setState(useSettingsStore.getInitialState(), true);
+});
+
+describe("<SystemTabModalSurface /> focus on open", () => {
+  // The title bar comes first in the frame, and Settings starts it with the
+  // music buttons. Opening must not land on one: its tooltip opens on focus,
+  // so Settings would open showing "Previous track" as if it had been pressed.
+  it("focuses the Settings frame, and the first Tab reaches the title bar", async () => {
+    useSettingsStore.setState({
+      soundtrackEnabled: true,
+      soundtrackPlaybackControls: true,
+    });
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <OpenModal kind="settings" />
+      </TooltipProvider>,
+    );
+    await waitForDismissableLayerListener();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("dialog", { name: "Settings" }),
+    );
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await user.tab();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Previous track" }),
+    );
+  });
 });
 
 describe("<SystemTabModalSurface /> Escape", () => {

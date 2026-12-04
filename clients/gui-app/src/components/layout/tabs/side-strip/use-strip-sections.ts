@@ -1,10 +1,12 @@
 import { useContext, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/shallow";
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/contracts";
 import { SAMPLE_NEEDS_YOU_ROW } from "@/components/sample-workspace/sample-workspace-scene";
 import { useNotificationIndicatorsSnapshot } from "@/components/notifications/notification-indicator-context";
 import { useAccountActivityCoverage } from "@/hooks/agent/use-account-activity-coverage";
 import { useEpicWaitingReasons } from "@/hooks/epic/use-epic-activity-status";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
 import { notificationEntityFromPayload } from "@/lib/notifications";
 import {
@@ -105,7 +107,14 @@ export function useStripSections(
       }),
     [headerItemIds, layoutItems, groups, customizations, tabs],
   );
-  const epicIds = useMemo(() => [...stripEpicIdsOf(stripItems)], [stripItems]);
+  // The waiting-reason subscriptions are keyed on the ids' identity, which
+  // holds until they or their order change, though any tab's change rebuilds
+  // the strip's items.
+  const derivedEpicIds = useMemo(
+    () => [...stripEpicIdsOf(stripItems)],
+    [stripItems],
+  );
+  const epicIds = useStableValue(derivedEpicIds, shallow);
   const activityByEpic = useAgentActivityStore(
     useShallow(
       () =>

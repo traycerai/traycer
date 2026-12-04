@@ -43,9 +43,13 @@ import {
   readCliManifest,
   type CliPendingUpgrade,
 } from "../manifest/cli-manifest";
+import { readCliBinaryVersion } from "../store/cli-binary-version";
 import type { Environment } from "../runner/environment";
 import { isErrnoException } from "../runner/errors";
-import { UNVERIFIED_WINDOWS_CLI_MESSAGE } from "./windows-cli-publication";
+import {
+  readAuthenticatedWindowsCliVersion,
+  UNVERIFIED_WINDOWS_CLI_MESSAGE,
+} from "./windows-cli-publication";
 import {
   cliLogPath,
   cliPostFinalizeMarkerPath,
@@ -2220,10 +2224,19 @@ async function reconcileFinalizeReceipt(
   }
 
   if (parsed.status === "swapped") {
-    // The helper completed the swap; promote the manifest's
-    // pendingUpgrade.version to the top-level fields and clear
-    // pendingUpgrade. Helper has already moved the staged binary
-    // onto the live path on disk, so binaryPath stays the same.
+    // A correlated marker proves the swap ran. The live path can have
+    // changed since then, so decline a contradictory version declaration.
+    const installedVersion =
+      process.platform === "win32"
+        ? await readAuthenticatedWindowsCliVersion(manifest.binaryPath)
+        : await readCliBinaryVersion(manifest.binaryPath);
+    if (installedVersion !== null && installedVersion !== pending.version) {
+      return {
+        status: "marker-invalid",
+        errorMessage:
+          "The installed CLI does not declare the version recorded for the completed swap.",
+      };
+    }
     const previousVersion = manifest.version;
     await clearPendingUpgrade(environment, {
       version: pending.version,

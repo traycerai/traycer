@@ -44,9 +44,14 @@ import {
   toastSendRefusal,
   toastFromHostErrorWithDetail,
   toastUnknownOutcomeAfterRefusedRetry,
+  isUnknownOutcomeTransportFailure,
   HOST_UNSUPPORTED_MESSAGE,
 } from "@/lib/host-error-toast";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { createAppQueryClient } from "@/lib/query-client";
 import {
   __resetAppLocalNotificationsStoreForTests,
   useAppLocalNotificationsStore,
@@ -58,6 +63,31 @@ import {
   RetryableTransportError,
   mayHaveReachedHost,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  createHostRpcTierPlan,
+  hostRpcRouteOf,
+  NO_SERVING_PEER_DECISION,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  poolEntry,
+  remoteEntry,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  hostOfFailedCall,
+  recordingRefusedHost,
+} from "@/lib/host/refused-host";
+import { unsupportedHostMethodError } from "@traycer/protocol/host-transport/remote/unavailable-method-degrade";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   fatalDoorRefusal,
   POOL_DOOR_HOST_ID,
@@ -449,6 +479,149 @@ describe("toastFromHostError", () => {
       },
     );
     expect(useAppLocalNotificationsStore.getState().orderedIds).toHaveLength(0);
+  });
+
+  it.each([
+    [POOL_HOST_ID, "Couldn't archive the agent.", 0],
+    [
+      "archive-computer",
+      "This needs a newer Traycer host. Update the host to continue.",
+      1,
+    ],
+  ] as const)(
+    "uses the operation fallback for a pool routing refusal and upgrade copy for a computer refusal (%s)",
+    async (hostId, expectedCopy, expectedDispatches) => {
+      const queryClient = createAppQueryClient();
+      let requestId = 0;
+      const method = "agent.archive";
+      const routingPlan = createHostRpcTierPlan(poolEntry);
+      expect(hostRpcRouteOf(method)).toBe("target-host");
+      const rawMessenger = new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => `archive-${String((requestId += 1))}`,
+        handlers: {
+          "agent.archive": () => {
+            throw unsupportedHostMethodError(method, "host-request");
+          },
+        },
+      });
+      const client = new HostClient<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        schedulingPolicy: hostRpcSchedulingPolicy,
+        invalidator: createHostQueryInvalidator(queryClient),
+        findHostById: (candidate): HostDirectoryEntry | null => {
+          if (candidate === POOL_HOST_ID) return poolEntry;
+          if (candidate === "archive-computer") {
+            return remoteEntry(candidate, null);
+          }
+          return null;
+        },
+        routing: {
+          plan: routingPlan,
+          selectedHostId: () => null,
+          serving: () => NO_SERVING_PEER_DECISION,
+        },
+        messenger: recordingRefusedHost(rawMessenger),
+      });
+      client.setRequestContext(
+        createRequestContextFixture({
+          origin: "renderer",
+          bearerToken: "guide-token",
+        }),
+      );
+
+      let refusal: HostRpcError | null = null;
+      try {
+        await client.createRequesterForHostId(hostId).request(method, {
+          epicId: "epic-a",
+          agentId: "agent-a",
+          senderAgentId: "sender-a",
+        });
+      } catch (cause) {
+        if (!(cause instanceof HostRpcError)) throw cause;
+        refusal = cause;
+      }
+
+      expect(refusal?.code).toBe("E_HOST_UNSUPPORTED");
+      expect(client.getRpcTierPlan()).toBe(routingPlan);
+      expect(rawMessenger.calls).toHaveLength(expectedDispatches);
+      if (expectedDispatches === 1) {
+        expect(rawMessenger.calls[0]?.method).toBe(method);
+        expect(rawMessenger.calls[0]?.authority.endpoint.hostId).toBe(hostId);
+      }
+
+      if (refusal === null) throw new Error("expected the archive refusal");
+      toastFromHostError(refusal, "Couldn't archive the agent.");
+      if (hostId === POOL_HOST_ID) {
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(expectedCopy);
+      } else {
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(expectedCopy, {
+          id: "host-error:E_HOST_UNSUPPORTED:E_HOST_UNSUPPORTED",
+          cancel: null,
+        });
+      }
+      expect(hostOfFailedCall(refusal)).toBe(hostId);
+
+      client.dispose();
+      queryClient.clear();
+    },
+  );
+
+  it("keeps a pool's unsupported method reason out of the detail toast", async () => {
+    const queryClient = createAppQueryClient();
+    let requestId = 0;
+    const method = "epic.resolveCloudChatHead";
+    const rawMessenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => `cloud-head-${String((requestId += 1))}`,
+      handlers: {
+        "epic.resolveCloudChatHead": () => {
+          throw unsupportedHostMethodError(method, "host-request");
+        },
+      },
+    });
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      schedulingPolicy: hostRpcSchedulingPolicy,
+      invalidator: createHostQueryInvalidator(queryClient),
+      findHostById: (candidate): HostDirectoryEntry | null =>
+        candidate === POOL_HOST_ID ? poolEntry : null,
+      messenger: recordingRefusedHost(rawMessenger),
+    });
+    client.setRequestContext(
+      createRequestContextFixture({
+        origin: "renderer",
+        bearerToken: "cloud-head-token",
+      }),
+    );
+
+    let refusal: HostRpcError | null = null;
+    try {
+      await client.createRequesterForHostId(POOL_HOST_ID).request(method, {
+        taskId: "task-1",
+        chatId: "chat-1",
+        ownerUserId: "user-1",
+      });
+    } catch (cause) {
+      if (!(cause instanceof HostRpcError)) throw cause;
+      refusal = cause;
+    }
+
+    expect(refusal).not.toBeNull();
+    expect(rawMessenger.calls).toHaveLength(1);
+    if (refusal === null) throw new Error("expected the pool method refusal");
+    expect(hostOfFailedCall(refusal)).toBe(POOL_HOST_ID);
+    toastFromHostErrorWithDetail(refusal, "Couldn't load the published chat.");
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't load the published chat.",
+      {
+        id: "host-error:E_HOST_UNSUPPORTED:E_HOST_UNSUPPORTED",
+        cancel: null,
+      },
+    );
+
+    client.dispose();
+    queryClient.clear();
   });
 
   it("uses fallback and records an E_HOST_UNSUPPORTED refusal carrying host_claimed", () => {
@@ -879,6 +1052,102 @@ describe("transport-class causes never reach a reportable toast", () => {
     });
   });
 
+  const NEVER_RECEIVED =
+    "That didn't go through — the Traycer host never received it.";
+  const NO_REPLY =
+    "No reply came back from the Traycer host, so this may or may not have gone through.";
+
+  function closedBeforeSend(): HostTransportFailureError {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-closed-before-send",
+      method: "epic.deleteChat",
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    return error;
+  }
+
+  it("says a session closed before the request left never received it", () => {
+    toastFromHostError(closedBeforeSend(), "Couldn't delete.");
+
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(NEVER_RECEIVED);
+    expect(vi.mocked(toast).mock.calls[0]?.[1]).toEqual({
+      id: "host-transport-notice",
+    });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps the no-reply line for an unmarked post-send drop", () => {
+    toastFromHostError(transportFailure("epic.deleteChat"), "Couldn't delete.");
+
+    expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(NO_REPLY);
+    expect(vi.mocked(toast).mock.calls[0]?.[1]).toEqual({
+      id: "host-transport-notice-unknown",
+      description: undefined,
+    });
+  });
+
+  it("keeps the verdict when a never-sent transport failure carries one", () => {
+    useAppLocalNotificationsStore.getState().activateIdentity("user-1");
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "req-closed-verdict",
+      method: "epic.list",
+      fatalDetails: {
+        code: "UNAUTHORIZED",
+        reason: "The protocol no longer matches",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    markNeverSent(error);
+
+    toastFromHostError(error, "Couldn't load epics.");
+
+    expect(toast).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+      "The protocol no longer matches",
+    );
+  });
+
+  it("isUnknownOutcomeTransportFailure reads a session closed before send as known", () => {
+    expect(isUnknownOutcomeTransportFailure(closedBeforeSend())).toBe(false);
+  });
+
+  it("isUnknownOutcomeTransportFailure reads an unmarked post-send drop as unknown", () => {
+    expect(
+      isUnknownOutcomeTransportFailure(transportFailure("epic.list")),
+    ).toBe(true);
+  });
+
+  it("isUnknownOutcomeTransportFailure reads a plain error marked sent as unknown", () => {
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "the session ended with the request pending",
+      requestId: "req-sent-plain",
+      method: "epic.deleteChat",
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    expect(isUnknownOutcomeTransportFailure(error)).toBe(true);
+  });
+
+  it("isUnknownOutcomeTransportFailure reads an abort after dispatch as known", () => {
+    expect(
+      isUnknownOutcomeTransportFailure(
+        new HostRequestAbortedError({
+          message: "aborted after send",
+          requestId: "req-abort-dispatched",
+          method: "epic.list",
+          mayHaveDispatched: true,
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it("stays completely silent for an aborted request", () => {
     // `HostRequestAbortedError extends HostTransportFailureError`, but it is
     // not a network condition at all - a caller-owned authority was replaced
@@ -1099,6 +1368,20 @@ describe("classifySendRefusal", () => {
   ])("gives way to the surface's line for FORBIDDEN: %s", (message) => {
     expect(classifySendRefusal(makeError("FORBIDDEN", message))).toEqual({
       kind: "failed",
+    });
+  });
+
+  it("gives the landing send path the existing plan remedy for a team attachment refusal", () => {
+    expect(
+      classifySendRefusal(
+        makeError(
+          "FORBIDDEN",
+          "Sharing with this team requires a paid team plan",
+        ),
+      ),
+    ).toEqual({
+      kind: "actionable",
+      message: "This team needs the Sync plan before it can share tasks.",
     });
   });
 

@@ -32,6 +32,7 @@ import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-recor
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({
   hostHomeDir: () => homeRef.current,
+  hostPidMetadataPath: () => join(homeRef.current, "pid.json"),
 }));
 
 // The `store/paths` mock above covers only paths built through that module
@@ -214,6 +215,7 @@ interface StoppedController {
     readonly listenUrl: null;
     readonly pid: null;
   }>;
+  readonly relaunchRegistration: () => Promise<{ readonly kind: "registered" }>;
   readonly install: () => Promise<void>;
   readonly start: () => Promise<void>;
   readonly hostStartAdoptionLabel: (label: { id: string }) => Promise<string>;
@@ -235,6 +237,7 @@ function stoppedController(): {
           pid: null,
         };
       },
+      relaunchRegistration: async () => ({ kind: "registered" as const }),
       install: async () => {
         calls.install += 1;
       },

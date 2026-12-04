@@ -68,6 +68,23 @@ export function composeRequestAbort(
 }
 
 /**
+ * Why a read under an abort signal stopped: its deadline (`TimeoutError`), its
+ * caller (`AbortError`), or `null` for anything else, such as a body that is
+ * not JSON. A body read that stops at the deadline throws from the same
+ * `response.json()` a malformed body does, so a caller that labels the failure
+ * has to ask this first. Read by name, so it holds only for signals that abort
+ * with those two: {@link composeRequestAbort} and `AbortSignal.timeout` do.
+ */
+export function abortCauseOf(error: unknown): "timeout" | "cancelled" | null {
+  if (typeof error !== "object" || error === null || !("name" in error)) {
+    return null;
+  }
+  if (error.name === "TimeoutError") return "timeout";
+  if (error.name === "AbortError") return "cancelled";
+  return null;
+}
+
+/**
  * `work`, or the signal's abort, whichever comes first: rejects with the
  * signal's reason the moment it aborts, whether or not `work` itself honours
  * the signal.

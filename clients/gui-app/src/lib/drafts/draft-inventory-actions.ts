@@ -192,6 +192,13 @@ export function openNewChatDraftRow(
   return true;
 }
 
+export function canDeleteLandingDraft(
+  foreign: boolean,
+  hostId: string | null,
+): boolean {
+  return !foreign || hostId !== null;
+}
+
 /**
  * Delete a start-page row. An own row goes through the host that HOLDS it
  * (the landing placement can point elsewhere), an unadopted row retires
@@ -215,10 +222,15 @@ export function deleteLandingDraftRow(
   // With no resolved host there is nowhere to route a delete or a retract, and
   // a local-only delete of a row with a cloud copy would leave that copy to be
   // ingested straight back. Only a row nobody else owns is safe.
+  if (
+    !canDeleteLandingDraft(
+      draft.ownerHostId !== null || draft.origin === "replica",
+      hostId,
+    )
+  ) {
+    return { deleted: false };
+  }
   if (hostId === null) {
-    if (draft.ownerHostId !== null || draft.origin === "replica") {
-      return { deleted: false };
-    }
     useLandingDraftStore.getState().deleteDraft(draftId);
     return { deleted: true, undo: restore };
   }
@@ -248,7 +260,6 @@ function restoreLandingDraft(draft: LandingDraftTab): void {
     selection: draft.selection,
     lastTouchedAt: draft.lastTouchedAt,
     settings: draft.settings,
-    composerMode: draft.composerMode,
     workspace: draft.workspace,
     closed: draft.closed,
     // Stored: it keeps the account it was returned under.
@@ -380,7 +391,6 @@ function restoreComposerDraft(
       content: after.content,
       selection: after.selection,
       runSettings: null,
-      composerMode: "chat",
       workspace: null,
       closed: false,
       supersedes: after.supersedes,
@@ -538,9 +548,6 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
-  if (patch.composerMode !== null) {
-    store.setComposerMode(epicId, patch.composerMode);
-  }
   if (patch.workspace !== null) {
     store.addResolvedFolders(epicId, patch.workspace, []);
   }
@@ -564,7 +571,6 @@ function restoreNewChatDraft(
       content: after.content,
       selection: after.selection,
       runSettings: after.settings,
-      composerMode: after.composerMode,
       workspace: after.workspace,
       closed: false,
       // New-chat drafts live on the epic's host and are never forked.

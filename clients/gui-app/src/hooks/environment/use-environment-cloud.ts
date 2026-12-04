@@ -43,6 +43,7 @@ import {
 } from "@/lib/host/binding-host-client";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
@@ -89,7 +90,10 @@ export function environmentCloudQuery<
       viewerId,
       ...cacheKeyIdentity,
     ],
-    meta: stampHostRpcMethod(undefined, method),
+    meta: {
+      ...stampHostRpcMethod(undefined, method),
+      ...signInReadMeta(viewerId, null),
+    },
   };
 }
 
@@ -295,7 +299,10 @@ export function useEnvironmentCloudOwnRead<
         params,
         viewerId,
       ],
-      meta: stampHostRpcMethod(undefined, method),
+      meta: {
+        ...stampHostRpcMethod(undefined, method),
+        ...signInReadMeta(viewerId, null),
+      },
       queryFn: () =>
         withHostQueryErrorBoundary(method, async () => {
           cloudVerdictPreflight(method)();

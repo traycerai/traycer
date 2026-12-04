@@ -18,6 +18,7 @@ import {
   type WorkspaceSubscribeFileListClientFrame,
   type WorkspaceSubscribeFileListServerFrame,
 } from "@traycer/protocol/host/workspace/subscribe";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { workspaceQueryKeys } from "@/lib/query-keys/workspace-query-keys";
 import { useWsStreamClient } from "@/lib/host/stream-runtime-context";
 import {
@@ -197,7 +198,20 @@ export function useWorkspaceFileListSubscription(args: {
     [watchKey],
   );
 
+  const hostUpdateRetries = useRetryOnHostUpdate(hostId, () => {
+    if (wsStreamClient === null || hostId === null || workspacePath === null) {
+      return false;
+    }
+    const shared = subscriptions.get(
+      subscriptionKeyFor(wsStreamClient, { hostId, workspacePath }),
+    );
+    return shared !== undefined && shared.session === null;
+  });
+
   useEffect(() => {
+    // Every reader of a stopped entry hears the same update and lets go of it,
+    // so the entry leaves the map and the first one back opens a fresh one.
+    void hostUpdateRetries;
     if (
       !enabled ||
       hostId === null ||
@@ -258,6 +272,7 @@ export function useWorkspaceFileListSubscription(args: {
     queryClient,
     workspacePath,
     wsStreamClient,
+    hostUpdateRetries,
   ]);
 
   useEffect(() => {
@@ -280,9 +295,9 @@ export function useWorkspaceFileListSubscription(args: {
     if (shared === undefined) return;
     shared.watchRequests.set(consumerId, new Set(requestedWatchPaths));
     syncCoverage(shared);
-    // `epicId` is not read here, but it IS a dependency: the lifecycle effect
-    // above re-runs on an epic change and its cleanup drops this consumer's
-    // watch request. `requestedWatchPaths` is memoized on the joined path key,
+    // `epicId` and `hostUpdateRetries` are not read here, but they ARE
+    // dependencies: the lifecycle effect above re-runs on either and its
+    // cleanup drops this consumer's watch request. `requestedWatchPaths` is memoized on the joined path key,
     // so two epics with the same expanded set keep one identity - without
     // `epicId` this effect would not re-run and the coverage would stay
     // dropped until the user toggled a directory.
@@ -291,6 +306,7 @@ export function useWorkspaceFileListSubscription(args: {
     enabled,
     epicId,
     hostId,
+    hostUpdateRetries,
     requestedWatchPaths,
     workspacePath,
     wsStreamClient,

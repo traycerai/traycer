@@ -1,7 +1,4 @@
-import {
-  hostRpcServingTierHostId,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useEffect, useRef } from "react";
 import { type Query, useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -119,11 +116,10 @@ function useRereadOnStopCleanup(
     seen.current = { hostId, owed };
     if (previous === null || previous.hostId !== hostId) return;
     if (previous.owed === owed) return;
-    const plan = readProcessHostRpcTierPlan();
     for (const method of STOP_CLEANUP_READS) {
       void queryClient.invalidateQueries({
         queryKey: hostQueryKeys.methodScope(
-          hostRpcServingTierHostId(method, hostId, plan, null),
+          readServingTierHostId(method, hostId, null, null),
           method,
         ),
       });
@@ -182,12 +178,7 @@ function useRereadOnRevision(
     if (previous.revision === revision) return;
     const scopes = DELTA_FED_READS.map((method) =>
       hostQueryKeys.methodScope(
-        hostRpcServingTierHostId(
-          method,
-          hostId,
-          readProcessHostRpcTierPlan(),
-          null,
-        ),
+        readServingTierHostId(method, hostId, null, null),
         method,
       ),
     );

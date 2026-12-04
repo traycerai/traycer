@@ -4,6 +4,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSettingsSteps } from "@traycer/protocol/host/sandbox-settings";
 import type { PendingStageRetryAction } from "@/lib/sandboxes/pending-sandbox-send-transition";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -14,7 +15,6 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
-import type { TerminalAgentLaunch } from "@/components/home/hooks/use-landing-composer-actions";
 import type {
   StageConfiguration,
   StageShape,
@@ -124,6 +124,12 @@ export type StagedSandboxFailure =
       readonly freshCreateKey: boolean;
     });
 
+export interface StagedChatLaunch {
+  readonly settings: ChatRunSettings;
+  readonly accountChosen: boolean;
+  readonly profileIdForHistory: string | null | undefined;
+}
+
 export interface StagedSandbox {
   /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
   readonly createAttempt?: {
@@ -163,11 +169,9 @@ export interface StagedSandbox {
   readonly stepAt: number | null;
   readonly failure: StagedSandboxFailure | null;
   /**
-   * A terminal agent's Start the stage took, launched on the new host in
-   * phase 2 in place of a send; `null` when it took a send. Kept with the
-   * stage, so a composer that remounts meanwhile still launches it.
+   * A Start Page send taken before a host could create its task.
    */
-  readonly terminalLaunch: TerminalAgentLaunch | null;
+  readonly chatLaunch?: StagedChatLaunch | null;
   /**
    * A folderless terminal was asked for on the sandbox (a row's Open
    * terminal, the landing panel's `+`): the landing panel opens it on the
@@ -175,7 +179,7 @@ export interface StagedSandbox {
    */
   readonly openTerminal: boolean;
   /**
-   * A send or a terminal agent's Start took the stage, so phase 2 resubmits
+   * A send took the stage, so phase 2 resubmits
    * the surface's draft. `false` while it is only staged, or when an explicit
    * terminal ask started it alone: that handoff opens the terminal and sends
    * nothing.
@@ -321,7 +325,7 @@ interface StagedSandboxStoreState {
         | "stepAt"
         | "failure"
         | "rateLimit"
-        | "terminalLaunch"
+        | "chatLaunch"
         | "openTerminal"
         | "sendTaken"
         | "handedOffSandboxId"
@@ -428,7 +432,6 @@ function freshStage(target: StagedSandboxTarget): StagedSandbox {
     step: "creating",
     stepAt: null,
     failure: null,
-    terminalLaunch: null,
     openTerminal: false,
     sendTaken: false,
     handedOffSandboxId: null,
@@ -546,6 +549,9 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (stage) => ({
             ...stage,
+            ...(patch.ownerId !== undefined && patch.ownerId !== stage.ownerId
+              ? { chatLaunch: null }
+              : {}),
             ...patch,
           })),
         })),
@@ -810,11 +816,13 @@ export function holdHandoffOwner(
     owner.stopWatching = null;
     const stage = readStagedSandbox(surfaceKey);
     if (stage !== null && stage.sendTaken && stage.ownerId === ownerId) {
-      if (stage.phase === "creating") {
-        useStagedSandboxStore
-          .getState()
-          .report(surfaceKey, { sendTaken: false, ownerId: null });
-      } else if (stage.phase === "handoff" && stage.failure === null) {
+      if (stage.phase === "creating" || stage.phase === "staged") {
+        useStagedSandboxStore.getState().report(surfaceKey, {
+          sendTaken: false,
+          ownerId: null,
+          chatLaunch: null,
+        });
+      } else if (stage.failure === null) {
         useStagedSandboxStore.getState().clear(surfaceKey);
       }
     }
@@ -839,17 +847,6 @@ export function holdHandoffOwner(
 /** The stage a surface holds, or `null`. */
 export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore((s) => s.bySurface[surfaceKey] ?? null);
-}
-
-/** The terminal agent's Start a surface's stage took, or `null`. */
-export function useStagedTerminalLaunch(
-  surfaceKey: string | null,
-): TerminalAgentLaunch | null {
-  return useStagedSandboxStore((s) =>
-    surfaceKey === null
-      ? null
-      : (s.bySurface[surfaceKey]?.terminalLaunch ?? null),
-  );
 }
 
 export function readStagedSandbox(surfaceKey: string): StagedSandbox | null {

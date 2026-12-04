@@ -10,6 +10,7 @@ import {
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { environmentQueryKeys } from "@/lib/query-keys";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -30,6 +31,10 @@ export function usePersonalForMoveQuery(
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<PersonalForMove | null>({
       queryKey: environmentQueryKeys.personalForMove(viewerId),
+      meta: signInReadMeta(
+        viewerId,
+        (answer: PersonalForMove | null) => answer === null,
+      ),
       queryFn: () => (cloud === null ? null : readPersonalForMove(cloud())),
       enabled: enabled && cloud !== null && viewerId.length > 0 && authorized,
       staleTime: (query) =>

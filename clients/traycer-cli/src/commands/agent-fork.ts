@@ -17,9 +17,8 @@ import { parseAgentCreateWorkspace } from "./agent-create";
 import type { CommandFn } from "../runner/runner";
 
 /**
- * `traycer agent fork --agent-id …` - clone an existing local agent (GUI chat
- * or Claude Code terminal session) into a NEW agent seeded from the source's
- * latest available checkpoint (`agent.fork`). Wraps the same
+ * `traycer agent fork --agent-id …` - clone an existing local agent into a
+ * NEW agent seeded from the source's latest available checkpoint (`agent.fork`). Wraps the same
  * `forkAgentFromRequest` core the `traycer_fork_agent` A2A tool calls.
  *
  * `--agent-id` accepts an unambiguous id PREFIX, resolved host-side
@@ -92,7 +91,7 @@ export function buildAgentForkCommand(opts: {
     const lines = [
       response.agentId,
       `Forked from: ${response.sourceAgentId}`,
-      `Forked from message: ${response.forkedFromMessageId ?? "(terminal fork - no message boundary)"}`,
+      `Forked from message: ${response.forkedFromMessageId ?? "(none)"}`,
       // `null` is the ambient provider login, NOT the absence of a profile -
       // see `forkAgentResponseSchema`. Printing "(none)" read as "no profile",
       // which is exactly wrong for a fork that inherited or selected ambient.

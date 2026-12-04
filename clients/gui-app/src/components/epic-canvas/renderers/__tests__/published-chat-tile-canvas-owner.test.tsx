@@ -1,0 +1,527 @@
+import {
+  cloudPartRequests,
+  cloudResolverRequests,
+  installPublishedChatTileHooks,
+  mountPublishedChatCanvas,
+  fixtureState,
+  LEGACY_TEAM_SANDBOX_HOST_ID,
+  mockUseHostReachability,
+  poolWindowSkeleton,
+  poolWindowSnapshot,
+  runtime,
+} from "./published-chat-tile-test-support";
+
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import {
+  chatSubscribeV17,
+  chatSubscribeV18,
+} from "@traycer/protocol/host/agent/gui/contracts";
+import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
+import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { isEpicParked } from "@/lib/epics/epic-parking";
+import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
+import { __setAgentActivityPlaneAnsweringForTests } from "@/stores/agent-activity-store";
+
+import { publishTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+
+installPublishedChatTileHooks();
+
+describe("TabGroupView with the live and published chat renderers", () => {
+  const canvas = mountPublishedChatCanvas();
+  const {
+    canvasChatNode,
+    canvasHandle,
+    createCanvasAuthority,
+    deliverWindow,
+    expectOnePoolFailureNotification,
+    FATAL_INDEX_UNAVAILABLE,
+    FATAL_OWNER_STORE_REFUSAL,
+    installRealPoolChatTransport,
+    installRealPoolTransportForFirstStream,
+    markCanvasOwnerDead,
+    mountPoolSession,
+    openCanvasChat,
+    OWNER_NODE,
+    poolAtRestWitness,
+    publishedCanvasChat,
+    renderCanvas,
+    renderCanvasWithCloudChatRow,
+    renegotiateCurrentPoolSession,
+    restoreCanvasOwner,
+    retirePoolSessionFixtures,
+    seedOwnerRecord,
+    TAB_ID,
+    TASK_ID,
+    waitForCanvasHandle,
+  } = canvas;
+
+  it("keeps the live pool stream when a real sidebar click sees negotiated chat.subscribe 1.8", async () => {
+    installRealPoolChatTransport();
+    createCanvasAuthority("dead");
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, TASK_ID, "Pool task");
+    renderCanvasWithCloudChatRow(true);
+    await advanceLegendListTime(0);
+
+    fireEvent.click(
+      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
+    );
+
+    await waitFor(() => {
+      expect(canvasChatNode(OWNER_NODE.id)).toMatchObject({
+        type: "chat",
+        id: OWNER_NODE.id,
+        hostId: OWNER_NODE.hostId,
+        ownerUserId: "u-1",
+      });
+    });
+    const clickedNode = canvasChatNode(OWNER_NODE.id);
+    if (clickedNode === null) {
+      throw new Error("expected the sidebar click to persist a live tile");
+    }
+    const livePool = await waitForCanvasHandle(clickedNode, "pool");
+    expect(livePool.servingHostId).toBe(POOL_ID);
+    expect(canvas.canvasStreamCallbacks).toHaveLength(1);
+    const poolFixture = canvas.poolSessionFixtures.at(0);
+    if (poolFixture === undefined) {
+      throw new Error("expected the ready V18 pool fixture");
+    }
+    await waitFor(() =>
+      expect(poolFixture.peer.subscribeFrames).toHaveLength(1),
+    );
+    const subscribe = poolFixture.peer.subscribeFrames.at(0);
+    if (subscribe === undefined) {
+      throw new Error("expected the live pool chat.subscribe frame");
+    }
+    const snapshot = poolWindowSnapshot(
+      "u-1",
+      "Live pool stream from row click",
+      OWNER_NODE.hostId,
+    );
+    poolFixture.sendStreamFrame(subscribe.streamId, { ...snapshot });
+    poolFixture.sendStreamFrame(subscribe.streamId, {
+      ...poolWindowSkeleton(snapshot),
+    });
+    expect(
+      await screen.findByText("Live pool stream from row click"),
+    ).not.toBeNull();
+    expect(cloudResolverRequests).toEqual([]);
+    expect(cloudPartRequests).toEqual([]);
+    expect(screen.queryByTestId("published-chat-notice")).toBeNull();
+  });
+
+  it("resumes from a capable re-handshake on the same RemoteSession after retaining the copy", async () => {
+    retirePoolSessionFixtures();
+    const entry = poolHostDirectoryEntry(
+      "wss://pool-rehandshake.test/v1/session",
+    );
+    if (entry === null) throw new Error("pool re-handshake entry must build");
+    act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
+    const pool = mountPoolSession(
+      entry,
+      chatSubscribeV17.schemaVersion,
+      "durable",
+      false,
+    );
+    installRealPoolChatTransport();
+    createCanvasAuthority("dead");
+    useAppLocalNotificationsStore.getState().activateIdentity("u-1");
+    const notificationIdsBefore = [
+      ...useAppLocalNotificationsStore.getState().orderedIds,
+    ];
+    await clearChatPartCache(undefined);
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, TASK_ID, "Pool task");
+    renderCanvasWithCloudChatRow(true);
+    await advanceLegendListTime(0);
+    fireEvent.click(
+      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
+    );
+
+    const node = await waitFor(() => {
+      const clickedNode = canvasChatNode(OWNER_NODE.id);
+      expect(clickedNode).not.toBeNull();
+      return clickedNode;
+    });
+    if (node === null) throw new Error("expected the clicked live chat tile");
+    const initialHandle = await waitForCanvasHandle(node, "pool");
+    await waitFor(() => expect(pool.peer.opens).toHaveLength(1));
+    expect(pool.currentHandshake()).toBeNull();
+    act(() => pool.acknowledgeOpen());
+    await waitFor(() => {
+      expect(initialHandle.store.getState().fatalClose?.code).toBe(
+        "INCOMPATIBLE",
+      );
+      expect(initialHandle.store.getState().poolCopyRefusal).not.toBeNull();
+    });
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    const refusalReason = initialHandle.store.getState().fatalClose?.reason;
+    expectOnePoolFailureNotification(notificationIdsBefore, refusalReason);
+    const notificationIdsAfterRefusal = [
+      ...useAppLocalNotificationsStore.getState().orderedIds,
+    ];
+    const session = pool.transport.session;
+    const refusedHandshake = pool.currentHandshake();
+    expect(refusedHandshake?.get("chat.subscribe")).toBeUndefined();
+    expect(pool.peer.subscribeFrames).toHaveLength(0);
+
+    pool.setChatSubscribeVersion(chatSubscribeV18.schemaVersion);
+    pool.dropLive();
+    await waitFor(() => expect(pool.peer.opens).toHaveLength(2));
+    act(() => pool.acknowledgeOpen());
+    await waitFor(() => {
+      expect(session.isReady()).toBe(true);
+      expect(pool.currentHandshake()).not.toBeNull();
+      expect(pool.currentHandshake()).not.toBe(refusedHandshake);
+      expect(pool.currentHandshake()?.get("chat.subscribe")).toEqual(
+        chatSubscribeV18.schemaVersion,
+      );
+    });
+    await waitFor(() => expect(pool.peer.subscribeFrames).toHaveLength(1));
+    const subscribe = pool.peer.subscribeFrames.at(0);
+    if (subscribe === undefined) {
+      throw new Error("expected the renewed pool stream subscribe");
+    }
+    const snapshot = poolWindowSnapshot(
+      "u-1",
+      "The same pool session is live after re-handshake",
+      OWNER_NODE.hostId,
+    );
+    pool.sendStreamFrame(subscribe.streamId, { ...snapshot });
+    pool.sendStreamFrame(subscribe.streamId, {
+      ...poolWindowSkeleton(snapshot),
+    });
+    expect(
+      await screen.findByText(
+        "The same pool session is live after re-handshake",
+      ),
+    ).not.toBeNull();
+    expect(pool.transport.session).toBe(session);
+    expect(pool.peer.subscribeFrames).toHaveLength(1);
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(
+      notificationIdsAfterRefusal,
+    );
+  });
+
+  it("restores an unscoped live tile through the pool copy using the owner from the projection", async () => {
+    await renegotiateCurrentPoolSession(chatSubscribeV17.schemaVersion);
+    installRealPoolTransportForFirstStream();
+    createCanvasAuthority("dead");
+    canvas.canvasServingWitness = poolAtRestWitness;
+    useAppLocalNotificationsStore.getState().activateIdentity("u-1");
+    const notificationIdsBefore = [
+      ...useAppLocalNotificationsStore.getState().orderedIds,
+    ];
+    await clearChatPartCache(undefined);
+    const savedLegacyNode: EpicCanvasTileRef = {
+      id: OWNER_NODE.id,
+      instanceId: "restored-unscoped-live-pool-chat",
+      type: "chat",
+      name: OWNER_NODE.name,
+      hostId: LEGACY_TEAM_SANDBOX_HOST_ID,
+    };
+    seedOwnerRecord("u-1", LEGACY_TEAM_SANDBOX_HOST_ID);
+    openCanvasChat(savedLegacyNode);
+    renderCanvas();
+
+    expect(canvasChatNode(savedLegacyNode.id)).toMatchObject({
+      type: "chat",
+      instanceId: savedLegacyNode.instanceId,
+    });
+    await waitFor(() => {
+      expect(cloudResolverRequests).toContainEqual({
+        taskId: TASK_ID,
+        chatId: OWNER_NODE.id,
+        ownerUserId: "u-1",
+      });
+    });
+    await waitFor(() => expect(cloudPartRequests.length).toBeGreaterThan(0));
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(canvas.canvasStreamCallbacks).toHaveLength(0);
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual(
+      notificationIdsBefore,
+    );
+  });
+
+  it.each([
+    { method: "epic.resolveCloudChatHead", reader: POOL_ID, kind: "pool" },
+    { method: "epic.readCloudChatPart", reader: POOL_ID, kind: "pool" },
+    { method: "epic.resolveCloudChatHead", reader: "host-1", kind: "computer" },
+  ] as const)(
+    "keeps the $kind unsupported $method read on its existing notice copy",
+    async ({ method, reader, kind }) => {
+      fixtureState.cloudReadUnsupportedMethod = method;
+      createCanvasAuthority("dead");
+      await clearChatPartCache(undefined);
+      const node = publishedCanvasChat(reader);
+      openCanvasChat(node);
+      renderCanvas();
+
+      const expectedTitle =
+        kind === "pool"
+          ? "Could not reach the cloud"
+          : "This device's Traycer is too old to read published chats";
+      expect(await screen.findByText(expectedTitle)).not.toBeNull();
+      const failedRead = runtime.messenger?.calls.find(
+        (call) => call.method === method,
+      );
+      expect(failedRead).toBeDefined();
+      expect(failedRead?.authority.endpoint.hostId).toBe(reader);
+      if (method === "epic.resolveCloudChatHead") {
+        expect(cloudResolverRequests).toContainEqual({
+          taskId: TASK_ID,
+          chatId: OWNER_NODE.id,
+          ownerUserId: "u-1",
+        });
+      } else {
+        expect(cloudPartRequests).not.toEqual([]);
+      }
+      if (kind === "pool") {
+        expect(
+          await screen.findByText(
+            "The published copy could not be fetched. Check your connection and reopen this agent.",
+          ),
+        ).not.toBeNull();
+        expect(
+          screen.queryByText(
+            "This device's Traycer is too old to read published chats",
+          ),
+        ).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    { outcome: "matching owner", resolverOwnerUserId: null },
+    { outcome: "different owner", resolverOwnerUserId: "different-owner" },
+  ])(
+    "replaces an already loaded pool window with the whole-copy result for a $outcome",
+    async ({ resolverOwnerUserId }) => {
+      createCanvasAuthority("dead");
+      const node = { ...OWNER_NODE, instanceId: "loaded-pool-instance" };
+      openCanvasChat(node);
+      renderCanvas();
+      await advanceLegendListTime(0);
+      const loadedPool = await waitForCanvasHandle(node, "pool");
+      expect(loadedPool.servingHostId).toBe(POOL_ID);
+      const loadedCallbacks = canvas.canvasStreamCallbacks[0];
+      deliverWindow(loadedCallbacks, "Loaded pool window before off-switch");
+      expect(loadedPool.store.getState()).toMatchObject({
+        connectionStatus: "open",
+        snapshotLoaded: true,
+        access: { ownerUserId: "u-1" },
+      });
+      await advanceLegendListTime(0);
+
+      expect(screen.getByTestId("chat-tile")).not.toBeNull();
+
+      await waitFor(() =>
+        expect(document.body.textContent).toContain(
+          "Loaded pool window before off-switch",
+        ),
+      );
+      seedOwnerRecord(
+        "projection-owner-after-loaded-window",
+        OWNER_NODE.hostId,
+      );
+      await advanceLegendListTime(0);
+      expect(document.body.textContent).toContain(
+        "Loaded pool window before off-switch",
+      );
+      fixtureState.cloudResolverOwnerUserId = resolverOwnerUserId;
+      act(() => {
+        loadedCallbacks.onConnectionStatus(
+          "closed",
+          FATAL_INDEX_UNAVAILABLE,
+          null,
+          null,
+        );
+      });
+      await waitFor(() =>
+        expect(cloudResolverRequests).toContainEqual({
+          taskId: TASK_ID,
+          chatId: OWNER_NODE.id,
+          ownerUserId: "u-1",
+        }),
+      );
+      if (resolverOwnerUserId === null) {
+        expect(await screen.findByText("here is the change")).not.toBeNull();
+        expect(
+          screen.queryByText("This chat could not be identified"),
+        ).toBeNull();
+      } else {
+        expect(
+          await screen.findByText("This chat could not be identified"),
+        ).not.toBeNull();
+        expect(screen.queryByText("here is the change")).toBeNull();
+      }
+      expect(
+        screen.queryByText("Loaded pool window before off-switch"),
+      ).toBeNull();
+    },
+  );
+
+  it("renders the whole copy after the ready owner refuses before any pool subscription", async () => {
+    createCanvasAuthority("ready");
+    const node = { ...OWNER_NODE, instanceId: "ready-owner-refusal" };
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    const ownerHandle = await waitForCanvasHandle(node, "owner");
+    expect(ownerHandle.servingHostId).toBe(OWNER_NODE.hostId);
+    expect(canvas.canvasStreamCallbacks).toHaveLength(1);
+    const ownerCallbacks = canvas.canvasStreamCallbacks[0];
+    act(() => {
+      ownerCallbacks.onConnectionStatus(
+        "closed",
+        FATAL_OWNER_STORE_REFUSAL,
+        null,
+        null,
+      );
+    });
+    expect(ownerHandle.store.getState().fatalClose).toMatchObject({
+      code: "HOST_OLDER_THAN_DATA",
+    });
+
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(canvas.canvasStreamCallbacks).toHaveLength(1);
+    expect(cloudResolverRequests).toContainEqual({
+      taskId: TASK_ID,
+      chatId: OWNER_NODE.id,
+      ownerUserId: "u-1",
+    });
+  });
+
+  it("switches from the held pool view to the refused ready owner copy", async () => {
+    const authority = createCanvasAuthority("dead");
+    const node = { ...OWNER_NODE, instanceId: "held-pool-owner-refusal" };
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    const poolHandle = await waitForCanvasHandle(node, "pool");
+    expect(poolHandle.servingHostId).toBe(POOL_ID);
+    const poolCallbacks = canvas.canvasStreamCallbacks[0];
+    act(() => {
+      poolCallbacks.onConnectionStatus("open", null, null, null);
+    });
+
+    act(() => restoreCanvasOwner(authority));
+    await waitFor(() => expect(canvas.canvasStreamCallbacks).toHaveLength(2));
+    const ownerHandle = await waitForCanvasHandle(node, "owner");
+    expect(ownerHandle.servingHostId).toBe(OWNER_NODE.hostId);
+    const ownerCallbacks = canvas.canvasStreamCallbacks[1];
+    act(() => {
+      ownerCallbacks.onConnectionStatus(
+        "closed",
+        FATAL_OWNER_STORE_REFUSAL,
+        null,
+        null,
+      );
+    });
+    expect(ownerHandle.store.getState().fatalClose).toMatchObject({
+      code: "HOST_OLDER_THAN_DATA",
+    });
+
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(canvas.canvasStreamCallbacks).toHaveLength(2);
+    expect(cloudResolverRequests).toContainEqual({
+      taskId: TASK_ID,
+      chatId: OWNER_NODE.id,
+      ownerUserId: "u-1",
+    });
+  });
+
+  it("keeps the fallback copy parked when its owner returns ready", async () => {
+    const authority = createCanvasAuthority("dead");
+    const node = { ...OWNER_NODE, instanceId: "parked-pool-copy" };
+    __setAgentActivityPlaneAnsweringForTests();
+    setEpicSurfaceVisibility(TASK_ID, TAB_ID, true);
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    const poolHandle = await waitForCanvasHandle(node, "pool");
+    expect(poolHandle.servingHostId).toBe(POOL_ID);
+    const poolCallbacks = canvas.canvasStreamCallbacks[0];
+    act(() => {
+      poolCallbacks.onConnectionStatus("open", null, null, null);
+      poolCallbacks.onConnectionStatus(
+        "closed",
+        FATAL_INDEX_UNAVAILABLE,
+        null,
+        null,
+      );
+    });
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+
+    setEpicSurfaceVisibility(TASK_ID, TAB_ID, false);
+    __syncEpicParkingOpenTabsForTests();
+    await advanceLegendListTime(PARK_HIDDEN_EPIC_AFTER_MS);
+    expect(isEpicParked(TASK_ID)).toBe(true);
+    const streamCountAtPark = canvas.canvasStreamCallbacks.length;
+
+    act(() => restoreCanvasOwner(authority));
+    await advanceLegendListTime(0);
+    expect(screen.getByText("here is the change")).not.toBeNull();
+    expect(canvas.canvasStreamCallbacks).toHaveLength(streamCountAtPark);
+    expect(canvasHandle(node, "pool")).toBeNull();
+  });
+
+  it("converts a ready owner's published copy with its clicked owner, then routes to the pool after damped death", async () => {
+    const authority = createCanvasAuthority("ready");
+    mockUseHostReachability.mockReturnValue({
+      status: "unreachable",
+      hostLabel: "Owner's computer",
+    });
+    const publishedNode = makePublishedChatTileRef({
+      taskId: TASK_ID,
+      chatId: OWNER_NODE.id,
+      ownerUserId: "u-1",
+      ownerHostId: OWNER_NODE.hostId,
+      name: OWNER_NODE.name,
+      hostId: POOL_ID,
+    });
+    openCanvasChat(publishedNode);
+    renderCanvas();
+    await advanceLegendListTime(0);
+
+    await waitFor(() => {
+      expect(canvasChatNode(OWNER_NODE.id)).toMatchObject({
+        type: "chat",
+        id: OWNER_NODE.id,
+        hostId: OWNER_NODE.hostId,
+        ownerUserId: "u-1",
+      });
+    });
+    const liveNode = canvasChatNode(OWNER_NODE.id);
+    if (liveNode?.type !== "chat") {
+      throw new Error("expected the published tile to convert to a live chat");
+    }
+    const ownerHandle = await waitForCanvasHandle(liveNode, "owner");
+    expect(ownerHandle.servingHostId).toBe(OWNER_NODE.hostId);
+
+    markCanvasOwnerDead(authority);
+    publishTestSelectionAuthority(authority.authority.engine);
+    await waitFor(() => expect(canvas.canvasStreamCallbacks).toHaveLength(2));
+    const poolHandle = await waitForCanvasHandle(liveNode, "pool");
+    expect(poolHandle.servingHostId).toBe(POOL_ID);
+    expect(canvasChatNode(OWNER_NODE.id)).toMatchObject({
+      type: "chat",
+      hostId: OWNER_NODE.hostId,
+      ownerUserId: "u-1",
+    });
+  });
+});

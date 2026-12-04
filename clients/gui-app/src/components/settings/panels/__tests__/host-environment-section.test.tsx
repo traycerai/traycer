@@ -33,9 +33,14 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
+import type {
+  AuthEra,
+  RequestContextProvider,
+} from "@traycer-clients/shared/auth/request-context-provider";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { TEAM_TRANSFER_DISCLOSURE } from "@traycer/protocol/host/environment/team-transfer-disclosure";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -58,6 +63,22 @@ import { GIVE_NEEDS_CONNECTION } from "@/lib/environment/computer-needs-connecti
 import type { EnvironmentMoveStageResponse } from "@traycer/protocol/host/environment/move-contracts";
 import type { EnvironmentMoveOutcomeAnswer } from "@traycer/protocol/host/environment/move-contracts";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+
+type CredentialSignals = Pick<
+  RequestContextProvider,
+  "onChange" | "onBearerRotated" | "onSessionVerified"
+>;
+
+const bearerRotationListeners = new Set<() => void>();
+const reaskSubscriptions: Array<() => void> = [];
+const credentialSignals: CredentialSignals = {
+  onChange: () => () => undefined,
+  onBearerRotated: (listener) => {
+    bearerRotationListeners.add(listener);
+    return () => bearerRotationListeners.delete(listener);
+  },
+  onSessionVerified: () => () => undefined,
+};
 import {
   mountTeamPage,
   poolSource,
@@ -102,6 +123,7 @@ const mocks = vi.hoisted(() => ({
   },
   auth: {
     currentAuthEra: vi.fn<() => AuthEra>(),
+    getRequestContextProvider: vi.fn<() => CredentialSignals>(),
     readHostOwnership:
       vi.fn<(hostId: string, era: AuthEra) => Promise<HostOwnershipResult>>(),
     releaseTeamComputer:
@@ -291,8 +313,17 @@ function mountSection(
     teamPage.auth.environmentCloud(),
   );
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    defaultOptions: {
+      queries: {
+        queryKeyHashFn: hashAppQueryKey,
+        retry: false,
+      },
+      mutations: { retry: false },
+    },
   });
+  reaskSubscriptions.push(
+    subscribeSignInReadsReask({ auth: mocks.auth, queryClient }),
+  );
   const client = makeClient(handlers);
   mocks.state.client = client;
   const shownFromRow = options.shownFromRow ?? false;
@@ -415,6 +446,8 @@ beforeEach(() => {
     identity: "user-me",
     credentialGeneration: 1,
   });
+  mocks.auth.getRequestContextProvider.mockReset();
+  mocks.auth.getRequestContextProvider.mockReturnValue(credentialSignals);
   mocks.auth.readHostOwnership.mockReset();
   mocks.auth.readHostOwnership.mockResolvedValue(ownershipResult(PERSON_OWNER));
   mocks.auth.releaseTeamComputer.mockReset();
@@ -451,9 +484,20 @@ beforeEach(() => {
   });
 });
 
+function rotateOwnershipBearer(credentialGeneration: number): void {
+  act(() => {
+    mocks.auth.currentAuthEra.mockReturnValue({
+      identity: "user-me",
+      credentialGeneration,
+    });
+    for (const listener of [...bearerRotationListeners]) listener();
+  });
+}
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  for (const unsubscribe of reaskSubscriptions.splice(0)) unsubscribe();
   resetTeamPageHarness();
   resetNegotiatedManifests();
   useAuthStore.setState({
@@ -758,6 +802,205 @@ describe("HostEnvironmentSection", () => {
       credentialGeneration: 1,
     });
     expect(screen.queryByText("Use this computer for the team")).toBeNull();
+  });
+
+  it("re-reads a refused ownership answer after the same person's bearer rotates", async () => {
+    const eras: AuthEra[] = [];
+    mocks.auth.readHostOwnership.mockImplementation((_hostId, era) => {
+      eras.push(era);
+      return Promise.resolve(
+        era.credentialGeneration === 1
+          ? { kind: "unauthorized" }
+          : ownershipResult(TEAM_OWNER),
+      );
+    });
+    const queryClient = renderSection("personal", {
+      ...NO_SECTION_OPTIONS,
+      isLocalMachine: true,
+    });
+    const queryKey = authQueryKeys.hostOwnership(
+      mocks.auth,
+      "user-me",
+      "host-a",
+    );
+
+    await waitFor(() => {
+      expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
+    });
+    expect(screen.queryByText("This computer belongs to Acme.")).toBeNull();
+
+    rotateOwnershipBearer(2);
+
+    expect(
+      await screen.findByText("This computer belongs to Acme."),
+    ).toBeTruthy();
+    expect(eras).toEqual([
+      { identity: "user-me", credentialGeneration: 1 },
+      { identity: "user-me", credentialGeneration: 2 },
+    ]);
+  });
+
+  it("re-reads an ownership refusal that arrives after a same-person bearer rotation", async () => {
+    const firstRead = Promise.withResolvers<void>();
+    const eras: AuthEra[] = [];
+    mocks.auth.readHostOwnership.mockImplementation((_hostId, era) => {
+      eras.push(era);
+      return era.credentialGeneration === 1
+        ? firstRead.promise.then(() => ({ kind: "unauthorized" }))
+        : Promise.resolve(ownershipResult(TEAM_OWNER));
+    });
+    renderSection("personal", {
+      ...NO_SECTION_OPTIONS,
+      isLocalMachine: true,
+    });
+    await waitFor(() => {
+      expect(mocks.auth.readHostOwnership).toHaveBeenCalledTimes(1);
+    });
+
+    rotateOwnershipBearer(2);
+    await act(async () => {
+      firstRead.resolve();
+      await firstRead.promise;
+    });
+
+    expect(
+      await screen.findByText("This computer belongs to Acme."),
+    ).toBeTruthy();
+    expect(eras).toEqual([
+      { identity: "user-me", credentialGeneration: 1 },
+      { identity: "user-me", credentialGeneration: 2 },
+    ]);
+  });
+
+  it("re-asks a held give readback when the same person's bearer rotates", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    const eras: AuthEra[] = [];
+    mocks.auth.readHostOwnership.mockImplementation((_hostId, era) => {
+      eras.push(era);
+      if (eras.length === 1)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
+      return Promise.resolve(
+        era.credentialGeneration === 1
+          ? { kind: "network-error" }
+          : ownershipResult(TEAM_OWNER),
+      );
+    });
+    const queryClient = await openGiveDialog(calls, events);
+    installGiveAcceptanceTransport(() => true, events);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryData(giveReadbackKey())).toBe("not_confirmed"),
+    );
+
+    rotateOwnershipBearer(2);
+
+    await waitFor(() =>
+      expect(queryClient.getQueryData(giveReadbackKey())).toBe("confirmed"),
+    );
+    expect(eras).toEqual([
+      { identity: "user-me", credentialGeneration: 1 },
+      { identity: "user-me", credentialGeneration: 1 },
+      { identity: "user-me", credentialGeneration: 2 },
+      { identity: "user-me", credentialGeneration: 2 },
+    ]);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Mac mini now belongs to Acme.",
+    );
+  });
+
+  it("re-asks a readback when rotation lands after its answer but before the hold effect", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    let readbackFetches = 0;
+    const readbackEras: AuthEra[] = [];
+    mocks.auth.readHostOwnership.mockImplementation((_hostId, era) => {
+      if (readbackFetches === 0)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
+      readbackEras.push(era);
+      return Promise.resolve(
+        readbackEras.length === 1
+          ? { kind: "network-error" }
+          : ownershipResult(TEAM_OWNER),
+      );
+    });
+    const queryClient = await openGiveDialog(calls, events);
+    installGiveAcceptanceTransport(() => true, events);
+    let moved = false;
+    const readbackHash = hashAppQueryKey(giveReadbackKey());
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.query.queryHash !== readbackHash)
+        return;
+      if (event.action.type === "fetch") readbackFetches += 1;
+      if (
+        event.action.type === "success" &&
+        event.query.state.data === "not_confirmed" &&
+        !moved
+      ) {
+        moved = true;
+        rotateOwnershipBearer(2);
+      }
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryData(giveReadbackKey())).toBe("confirmed"),
+    );
+    unsubscribe();
+
+    expect(moved).toBe(true);
+    expect(readbackFetches).toBe(2);
+    expect(readbackEras.slice(0, 2)).toEqual([
+      { identity: "user-me", credentialGeneration: 1 },
+      { identity: "user-me", credentialGeneration: 2 },
+    ]);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Mac mini now belongs to Acme.",
+    );
+  });
+
+  it("repeats an in-flight give readback refusal under the rotated bearer", async () => {
+    const calls = giveCalls();
+    const events: string[] = [];
+    const firstReadback = Promise.withResolvers<HostOwnershipResult>();
+    const readbackStarted = Promise.withResolvers<void>();
+    const eras: AuthEra[] = [];
+    mocks.auth.readHostOwnership.mockImplementation((_hostId, era) => {
+      eras.push(era);
+      if (eras.length === 1)
+        return Promise.resolve(ownershipResult(PERSON_OWNER));
+      readbackStarted.resolve();
+      return era.credentialGeneration === 1
+        ? firstReadback.promise
+        : Promise.resolve(ownershipResult(TEAM_OWNER));
+    });
+    await openGiveDialog(calls, events);
+    installGiveAcceptanceTransport(() => true, events);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm at this computer" }),
+    );
+    await readbackStarted.promise;
+    rotateOwnershipBearer(2);
+    await act(async () => {
+      firstReadback.resolve({ kind: "network-error" });
+      await firstReadback.promise;
+    });
+
+    expect((await screen.findByRole("status")).textContent).toContain(
+      "Mac mini now belongs to Acme.",
+    );
+    expect(eras).toEqual([
+      { identity: "user-me", credentialGeneration: 1 },
+      { identity: "user-me", credentialGeneration: 1 },
+      { identity: "user-me", credentialGeneration: 2 },
+      { identity: "user-me", credentialGeneration: 2 },
+    ]);
   });
 
   it("does not offer team transfer when the host only negotiates bind 1.1", async () => {

@@ -39,28 +39,25 @@ import {
   epicSubscribeV16,
 } from "@traycer/protocol/host/epic/subscribe";
 import {
-  ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR,
-  ARTIFACT_SUBSCRIBE_BODY_SYNC_MINOR,
+  ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR,
+  ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
   artifactSubscribeClientFrameSchemaV10,
   artifactSubscribeOpenRequestSchemaV10,
   artifactSubscribeSeedOfferSchema,
   artifactSubscribeServerFrameSchemaV10,
   artifactSubscribeServerFrameSchemaV11,
   artifactSubscribeServerFrameSchemaV12,
+  artifactSubscribeServerFrameSchemaV13,
   artifactSubscribeUnavailableCodeSchema,
   artifactSubscribeUnavailableCodeSchemaV12,
   artifactSubscribeV12,
+  artifactSubscribeV13,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   epicGetWorkspaceContextV10,
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
 import { earlyMetaEpicSchema } from "@traycer/protocol/host/epic/snapshot-meta";
-import {
-  chatRecordSummaryV11Schema,
-  listChatRecordsRequestV11Schema,
-} from "@traycer/protocol/host/epic/chat-records";
-import { epicListChatRecordsUpgradeV10ToV11 } from "@traycer/protocol/host/epic/contracts";
 import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
@@ -69,7 +66,7 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 
 /**
  * `epic.state.subscribe@1.0` / `epic.status.subscribe@1.0` /
- * `artifact.subscribe@1.0` / the two lane unaries / `epic.listChatRecords@1.1`.
+ * `artifact.subscribe@1.0` / the two lane unaries.
  *
  * These five methods retire the monolithic `epic.subscribe` by splitting it
  * into one lane per data CLASS - see the retirement note at the foot of
@@ -92,12 +89,13 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `@1.5` through `@1.7` (point anchors, markdown heads and the cancelled
     // status),
     // `epic.status.subscribe` grew `@1.1` and `@1.2` after `@1.0` shipped, and
-    // `artifact.subscribe` grew `@1.1` for the `bodySync` frame and `@1.2` for
-    // the `bodyMoved` code. All three keep `@1.0` installed for released peers.
+    // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
+    // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
+    // `@1.5` for the optional chain position and `@1.6` for a client position request.
     for (const [method, latestMinor] of [
       ["epic.state.subscribe", 7],
       ["epic.status.subscribe", 2],
-      ["artifact.subscribe", 2],
+      ["artifact.subscribe", 6],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
       expect(majorLine.latestMinor).toBe(latestMinor);
@@ -116,8 +114,102 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       EPIC_STATUS_ARTIFACT_SYNC_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
-      ARTIFACT_SUBSCRIBE_BODY_MOVED_MINOR,
+      ARTIFACT_SUBSCRIBE_MIN_PUBLISHED_SEQ_MINOR,
     );
+  });
+
+  it("adds the optional readOnly mark in artifact.subscribe@1.3", () => {
+    const unmarkedDocFrame = {
+      kind: "doc",
+      authorityEpoch: "epoch-1",
+      artifactId: "artifact-1",
+      docGuid: "doc-1",
+      stateVectorBase64: "",
+      hasBinaryPayload: true,
+    };
+    const markedDocFrame = { ...unmarkedDocFrame, readOnly: true };
+
+    const earlierMinorFrames = [
+      artifactSubscribeServerFrameSchemaV10.parse(markedDocFrame),
+      artifactSubscribeServerFrameSchemaV11.parse(markedDocFrame),
+      artifactSubscribeServerFrameSchemaV12.parse(markedDocFrame),
+    ];
+    const current = artifactSubscribeServerFrameSchemaV13.parse(markedDocFrame);
+    const unmarked =
+      artifactSubscribeServerFrameSchemaV13.parse(unmarkedDocFrame);
+    const otherKinds = [
+      {
+        kind: "docUpdate",
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        docGuid: "doc-1",
+        hasBinaryPayload: true,
+        readOnly: true,
+      },
+      {
+        kind: "docAck",
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        docGuid: "doc-1",
+        coverageStateVectorBase64: "",
+        hasBinaryPayload: false,
+        readOnly: true,
+      },
+      {
+        kind: "awareness",
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        hasBinaryPayload: true,
+        readOnly: true,
+      },
+      {
+        kind: "unavailable",
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        code: "bodyUnavailable",
+        reason: "unavailable",
+        terminal: false,
+        hasBinaryPayload: false,
+        readOnly: true,
+      },
+      {
+        kind: "pong",
+        hasBinaryPayload: false,
+        readOnly: true,
+      },
+      {
+        kind: "bodySync",
+        authorityEpoch: "epoch-1",
+        artifactId: "artifact-1",
+        state: "syncing",
+        hasBinaryPayload: false,
+        readOnly: true,
+      },
+    ].map((frame) => artifactSubscribeServerFrameSchemaV13.parse(frame));
+
+    expect(
+      earlierMinorFrames.every((frame) => !Object.hasOwn(frame, "readOnly")),
+    ).toBe(true);
+    expect(current).toMatchObject({ kind: "doc", readOnly: true });
+    expect(Object.hasOwn(unmarked, "readOnly")).toBe(false);
+    expect(otherKinds.every((frame) => !Object.hasOwn(frame, "readOnly"))).toBe(
+      true,
+    );
+    expect(() =>
+      artifactSubscribeServerFrameSchemaV13.parse({
+        ...unmarkedDocFrame,
+        readOnly: false,
+      }),
+    ).toThrow();
+    expect(
+      hostStreamRpcRegistry["artifact.subscribe"][1].versions[
+        ARTIFACT_SUBSCRIBE_READ_ONLY_BODY_MINOR
+      ]?.contract,
+    ).toBe(artifactSubscribeV13);
+    expect(
+      hostStreamRpcRegistry["artifact.subscribe"][1].versions[2]?.contract,
+    ).not.toBe(artifactSubscribeV13);
+    expect(artifactSubscribeV13.schemaVersion).toEqual({ major: 1, minor: 3 });
   });
 
   it("keeps epic.subscribe pinned to exactly major 1, with @2.0 gone and @1 intact at latestMinor 6", () => {
@@ -153,51 +245,18 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords with @1.0-@1.6 minors, latestMinor 6", () => {
+  it("installs epic.listChatRecords at the pending-row minor only", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(6);
-    expect(majorLine.versions[0].contract.schemaVersion).toEqual({
+    expect(majorLine.latestMinor).toBe(7);
+    expect(Object.keys(majorLine.versions)).toEqual(["7"]);
+    expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,
-      minor: 0,
-    });
-    expect(majorLine.versions[1].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 1,
-    });
-    // @1.2 adds the cloud publication head to each row. The lane's own
-    // `hasDocReplica` request is unchanged, so this minor stacks on @1.1
-    // rather than forking it.
-    expect(majorLine.versions[2].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 2,
-    });
-    // @1.3 gates the answer on the list revision the caller sends back, so a
-    // poll with nothing to report stops re-encoding the whole registry. The
-    // request grows by `knownRevision`; the response becomes the
-    // snapshot/unchanged union.
-    expect(majorLine.versions[3].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 3,
-    });
-    // @1.4 says on each row whether the host dropped the chat's records.
-    expect(majorLine.versions[4].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 4,
-    });
-    // @1.5 says on each row who started the chat.
-    expect(majorLine.versions[5].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 5,
-    });
-    // @1.6 carries the publication redirect revision on either answer arm.
-    expect(majorLine.versions[6].contract.schemaVersion).toEqual({
-      major: 1,
-      minor: 6,
+      minor: 7,
     });
   });
 });
 
-describe("the released epic.subscribe@1 line and epic.listChatRecords@1.0 did not move", () => {
+describe("the released epic.subscribe@1 line did not move", () => {
   const fixturePath = join(
     import.meta.dirname,
     "../../__tests__/__fixtures__/released-baseline-surface.json",
@@ -237,30 +296,6 @@ describe("the released epic.subscribe@1 line and epic.listChatRecords@1.0 did no
       "1.5",
       "1.6",
     ]);
-  });
-
-  it("optionalUnary['epic.listChatRecords'].schemas['1.0'] is unchanged; only 1.1 was added", () => {
-    const baseline: unknown = JSON.parse(readFileSync(fixturePath, "utf8"));
-    const mine = buildProtocolSurface({
-      unary: {
-        "epic.listChatRecords": hostRpcRegistry["epic.listChatRecords"],
-      },
-      unaryFloorMethodNames: RELEASED_FLOOR_METHOD_NAMES,
-      stream: {},
-    });
-
-    const baselineSchemas = (
-      baseline as {
-        optionalUnary: Record<string, { schemas: Record<string, unknown> }>;
-      }
-    ).optionalUnary["epic.listChatRecords"].schemas;
-
-    expect(mine.optionalUnary["epic.listChatRecords"].schemas["1.0"]).toEqual(
-      baselineSchemas["1.0"],
-    );
-    expect(
-      mine.optionalUnary["epic.listChatRecords"].schemas["1.1"],
-    ).toBeDefined();
   });
 });
 
@@ -1447,86 +1482,6 @@ describe("artifact.subscribe@1.0", () => {
       (option) => option.shape.kind.value,
     );
     expect(kinds).toEqual(["applyUpdate", "awareness", "ping"]);
-  });
-});
-
-describe("epic.listChatRecords@1.1", () => {
-  it("requires hasDocReplica on the @1.1 request - omitting it is rejected", () => {
-    const withField = listChatRecordsRequestV11Schema.safeParse({
-      epicId: "epic-1",
-      hasDocReplica: false,
-    });
-    expect(withField.success).toBe(true);
-
-    const withoutField = listChatRecordsRequestV11Schema.safeParse({
-      epicId: "epic-1",
-    });
-    expect(withoutField.success).toBe(false);
-  });
-
-  it("chatRecordSummaryV11Schema adds docResident and keeps every @1.0 key", () => {
-    const row = {
-      chatId: "chat-1",
-      ownerUserId: "user-1",
-      originHostId: "host-1",
-      title: "A chat",
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 1,
-      updatedAt: 1,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 1,
-      visibility: "private" as const,
-      origin: "own" as const,
-      docResident: true,
-    };
-
-    const parsed = chatRecordSummaryV11Schema.parse(row);
-    expect(parsed).toEqual(row);
-  });
-
-  it("the upgrade path fills hasDocReplica: true and docResident: false as FACTS about a @1.0 peer", () => {
-    const chatRow = {
-      chatId: "chat-1",
-      ownerUserId: "user-1",
-      originHostId: "host-1",
-      title: "A chat",
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 1,
-      updatedAt: 1,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 1,
-      visibility: "private" as const,
-      origin: "own" as const,
-    };
-
-    const upgradedRequest = epicListChatRecordsUpgradeV10ToV11.upgradeRequest({
-      epicId: "epic-1",
-    });
-    expect(upgradedRequest).toEqual({
-      epicId: "epic-1",
-      hasDocReplica: true,
-    });
-    expect(
-      listChatRecordsRequestV11Schema.safeParse(upgradedRequest).success,
-    ).toBe(true);
-
-    const upgradedResponse = epicListChatRecordsUpgradeV10ToV11.upgradeResponse(
-      { chats: [chatRow] },
-    );
-    expect(upgradedResponse.chats.map((row) => row.docResident)).toEqual([
-      false,
-    ]);
-    expect(
-      upgradedResponse.chats.every(
-        (row) => chatRecordSummaryV11Schema.safeParse(row).success,
-      ),
-    ).toBe(true);
   });
 });
 

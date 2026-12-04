@@ -18,7 +18,13 @@ import type {
   BrowserViewDetachSurface,
   BrowserViewGuestDrawHoldApplied,
   BrowserViewGuestDrawHoldReleased,
+  BrowserViewGuestFrameRehideRequested,
+  BrowserViewGuestFrameRehideResult,
   BrowserViewGuestDrawHoldRequested,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewGuestInputHeld,
+  BrowserViewPagePromptAnswer,
+  BrowserViewPagePromptChange,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
@@ -56,6 +62,18 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   readonly sendSessionsFrameCalls: BrowserSessionsStreamSend[] = [];
   readonly guestViewportResultCalls: BrowserViewGuestViewportResult[] = [];
   readonly guestDrawHoldAppliedCalls: BrowserViewGuestDrawHoldApplied[] = [];
+  readonly guestFrameRehideCalls: BrowserViewGuestFrameRehideResult[] = [];
+  private readonly guestFrameRehideHandlers = new Set<
+    (request: BrowserViewGuestFrameRehideRequested) => void
+  >();
+  readonly pagePromptAnswers: BrowserViewPagePromptAnswer[] = [];
+  private readonly pagePromptHandlers = new Set<
+    (change: BrowserViewPagePromptChange) => void
+  >();
+  readonly guestHeldInputReports: BrowserViewGuestHeldInputReport[] = [];
+  private readonly guestInputHeldHandlers = new Set<
+    (change: BrowserViewGuestInputHeld) => void
+  >();
   private readonly guestDrawHoldRequestedHandlers = new Set<
     (request: BrowserViewGuestDrawHoldRequested) => void
   >();
@@ -293,6 +311,12 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     return { dispose: () => undefined };
   }
 
+  onTileInteracted(_handler: (tile: BrowserViewTileKey) => void): {
+    dispose: () => void;
+  } {
+    return { dispose: () => undefined };
+  }
+
   onSnapshotInvalidated(
     handler: (change: BrowserViewSnapshotInvalidatedChange) => void,
   ): {
@@ -422,11 +446,69 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     };
   }
 
+  onGuestFrameRehideRequested(
+    handler: (request: BrowserViewGuestFrameRehideRequested) => void,
+  ): { dispose: () => void } {
+    this.guestFrameRehideHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.guestFrameRehideHandlers.delete(handler);
+      },
+    };
+  }
+
+  reportGuestFrameRehide(
+    input: BrowserViewGuestFrameRehideResult,
+  ): Promise<void> {
+    this.guestFrameRehideCalls.push(input);
+    return Promise.resolve();
+  }
+
   reportGuestDrawHoldApplied(
     input: BrowserViewGuestDrawHoldApplied,
   ): Promise<void> {
     this.guestDrawHoldAppliedCalls.push(input);
     return Promise.resolve();
+  }
+
+  onPagePromptChange(handler: (change: BrowserViewPagePromptChange) => void): {
+    dispose: () => void;
+  } {
+    this.pagePromptHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.pagePromptHandlers.delete(handler);
+      },
+    };
+  }
+
+  answerPagePrompt(input: BrowserViewPagePromptAnswer): Promise<void> {
+    this.pagePromptAnswers.push(input);
+    return Promise.resolve();
+  }
+
+  emitPagePromptChange(change: BrowserViewPagePromptChange): void {
+    for (const handler of this.pagePromptHandlers) handler(change);
+  }
+
+  onGuestInputHeld(handler: (change: BrowserViewGuestInputHeld) => void): {
+    dispose: () => void;
+  } {
+    this.guestInputHeldHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.guestInputHeldHandlers.delete(handler);
+      },
+    };
+  }
+
+  reportGuestHeldInput(input: BrowserViewGuestHeldInputReport): Promise<void> {
+    this.guestHeldInputReports.push(input);
+    return Promise.resolve();
+  }
+
+  emitGuestInputHeld(change: BrowserViewGuestInputHeld): void {
+    for (const handler of this.guestInputHeldHandlers) handler(change);
   }
 
   onAgentFocusSignal(handler: (signal: BrowserViewAgentFocusSignal) => void): {
@@ -451,6 +533,12 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
 
   emitGuestDrawHoldRequested(request: BrowserViewGuestDrawHoldRequested): void {
     for (const handler of this.guestDrawHoldRequestedHandlers) handler(request);
+  }
+
+  emitGuestFrameRehideRequested(
+    request: BrowserViewGuestFrameRehideRequested,
+  ): void {
+    for (const handler of this.guestFrameRehideHandlers) handler(request);
   }
 
   emitGuestDrawHoldReleased(request: BrowserViewGuestDrawHoldReleased): void {

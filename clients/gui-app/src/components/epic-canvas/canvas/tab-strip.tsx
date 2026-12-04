@@ -1,3 +1,8 @@
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  readWriteFieldBusy,
+  useWriteFieldBusy,
+} from "@/hooks/epic/use-write-field-busy";
 import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
@@ -279,10 +284,6 @@ export function TabStrip(props: TabStripProps) {
   // Displacement is an explicit per-tile x offset resolved by the drag model,
   // not a provisional CSS `order`. Empty map => every tile sits at x 0.
   const tileOffsets = useTileStripOffsets(groupId);
-  // Terminal-agent tabs are chat-scoped notification entities too: a TUI
-  // agent's `agent.stopped` row is keyed by its agent id, and the tab icon
-  // already reads `chats[tab.id]`.
-  //
   // Grouped by the tab's OWN bound host, not asked of the app-wide active one.
   // A strip can hold a retained cross-host tab beside a local one, and
   // `indicatorState` only ever answers about the rows its own host holds: the
@@ -292,15 +293,12 @@ export function TabStrip(props: TabStripProps) {
     () =>
       chatIndicatorHostScopes(
         tabs.flatMap((tab) =>
-          tab.type === "chat" || tab.type === "terminal-agent"
-            ? [{ hostId: tab.hostId, chatId: tab.id }]
-            : [],
+          tab.type === "chat" ? [{ hostId: tab.hostId, chatId: tab.id }] : [],
         ),
       ),
     [tabs],
   );
-  // Every chat and terminal-agent tab on this strip belongs to the strip's
-  // epic; naming the owner lets each host layer ask for its exact
+  // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host layer ask for its exact
   // `home: local` partition in mixed mode instead of the pendingFork-only
   // import a whole-origin answer permits.
   const chatEpicIds = useMemo<Readonly<Record<string, string>>>(
@@ -581,6 +579,17 @@ function TerminalTabItem(
   );
 }
 
+function useTabRenameAvailability(tab: EpicCanvasTileRef) {
+  const handle = useMaybeOpenEpicHandle();
+  const artifactId =
+    isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null;
+  const titleBusy = useWriteFieldBusy(handle, "rename", artifactId);
+  return {
+    renameBlocked: titleBusy,
+    isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
+  };
+}
+
 function useTabRenameControl(args: {
   readonly tab: EpicCanvasTileRef;
   readonly epicId: string;
@@ -627,6 +636,7 @@ function useTabRenameControl(args: {
       ? terminalControl.displayTitle
       : fallbackDisplayTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
+  const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
   const handleRename = (next: string) => {
@@ -645,10 +655,17 @@ function useTabRenameControl(args: {
   };
   const rename = useInlineRename({
     value: displayTitle,
-    canEdit: canRename,
+    canEdit: canRename && !renameBlocked,
+    isBlocked: isBusyNow,
     onCommit: handleRename,
   });
-  return { displayTitle, browserPresentation, canRename, rename };
+  return {
+    displayTitle,
+    browserPresentation,
+    canRename,
+    rename,
+    onEditTitle: renameBlocked ? null : rename.startEditing,
+  };
 }
 
 /**
@@ -782,7 +799,7 @@ function TabItemBody(
   });
   const { onRename } = menuProps;
   const fileTreeShown = useRegionValue("railFileTree", "shown") === "shown";
-  const { displayTitle, browserPresentation, canRename, rename } =
+  const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
     useTabRenameControl({
       tab,
       epicId,
@@ -825,9 +842,7 @@ function TabItemBody(
     onSelect(groupId, tab.instanceId);
     if (
       consumeNotificationEntity !== null &&
-      (tab.type === "chat" ||
-        tab.type === "terminal" ||
-        tab.type === "terminal-agent")
+      (tab.type === "chat" || tab.type === "terminal")
     ) {
       consumeNotificationEntity({
         originHostId: tab.hostId,
@@ -970,7 +985,7 @@ function TabItemBody(
           tab.type !== WORKSPACE_FILE_TAB_KIND || fileTreeShown
         }
         onCopyFilePath={absoluteFilePath === null ? null : handleCopyFilePath}
-        onEditTitle={rename.startEditing}
+        onEditTitle={onEditTitle}
         onOpenUsage={onOpenUsage}
         chatRouting={
           tab.type === "chat"

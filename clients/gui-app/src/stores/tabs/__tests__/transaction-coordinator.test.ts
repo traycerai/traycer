@@ -1786,7 +1786,6 @@ describe("tab command coordinator transactions", () => {
         selection: null,
         lastTouchedAt: Date.now() + 60_000,
         settings: null,
-        composerMode: "chat",
         workspace: emptyLandingDraftWorkspaceSnapshot(),
         closed: false,
         returnedSandbox: null,

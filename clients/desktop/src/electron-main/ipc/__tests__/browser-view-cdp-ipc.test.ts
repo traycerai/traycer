@@ -97,6 +97,7 @@ vi.mock("electron", () => {
         setDevicePermissionHandler: () => undefined,
         setUSBProtectedClassesHandler: () => undefined,
         setBluetoothPairingHandler: () => undefined,
+        registerPreloadScript: () => "preload",
         setDisplayMediaRequestHandler: () => undefined,
         on: () => undefined,
       }),
@@ -441,6 +442,7 @@ describe("native browser tab IPC", () => {
         parentFrameId: "root-frame",
       },
       command: { kind: "cdpInsertText", text: "hello" },
+      refusal: () => null,
     };
 
     await manager.dispatchElectronTabCdp(input);
@@ -496,6 +498,7 @@ describe("native browser tab IPC", () => {
         tabId: "tab-1",
         registrationId: "registration-1",
         action: { kind: "navigate", url: "https://example.com/next" },
+        origin: "tileChrome",
       },
     );
 
@@ -508,6 +511,7 @@ describe("native browser tab IPC", () => {
           tabId: "tab-1",
           registrationId: "registration-1",
           action: { kind: "navigate", url: "https://example.com/next" },
+          origin: "tileChrome",
         },
       },
     ]);

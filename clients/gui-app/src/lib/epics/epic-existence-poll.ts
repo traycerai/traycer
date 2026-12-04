@@ -49,9 +49,9 @@ export type EpicExistenceVerdict = "exists" | "absent" | "unknown";
  * its own comments there are what this list is derived from - it is a reading of
  * the three-way taxonomy, not a guess:
  *
- *  - `E_IDEMPOTENCY_OUTCOME_UNKNOWN` - the original execution passed the host's
- *    in-flight replay ceiling, so the host "can no longer promise a committed or
- *    rejected answer". Genuinely ambiguous, which is precisely this poll's case.
+ *  - `E_IDEMPOTENCY_OUTCOME_UNKNOWN` - the peer cannot confirm the result of a
+ *    write that may have dispatched. Exceeding the keyed in-flight replay
+ *    ceiling is one way to get this answer.
  *  - `E_IDEMPOTENCY_REPLAY_TOO_LARGE` - the original "SETTLED", and only its
  *    response was too large to retain. So the create almost certainly LANDED and
  *    the poll will find it; narrating this one as a failure is the worst answer
@@ -74,8 +74,8 @@ const DECIDABLE_IDEMPOTENCY_CODES: ReadonlySet<RpcErrorCode> = new Set([
  * Whether a failed keyed `epic.create` is worth asking the host about.
  *
  * THREE conditions qualify, and all three are "the host may already have done
- * this": the ambiguous post-send drop (the frame went out, the reply did not
- * come back), the two typed idempotency codes above, and the `keyReuseConflict`,
+ * this": the ambiguous post-send failure (the frame went out, no reply was
+ * read), the two typed idempotency codes above, and the `keyReuseConflict`,
  * which is the host saying it has seen this key before. Everything else - a
  * pre-send refusal carrying the host's no-dispatch guarantee, a caller abort, a
  * version-floor refusal, an ordinary typed host error - already knows its own

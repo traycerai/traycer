@@ -1,8 +1,8 @@
-import type { ChatRecordSummaryV14 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 
 /**
  * Which chats the epic's serving host has dropped the records of (cold
- * eviction), as its last `epic.listChatRecords@1.4` snapshot said.
+ * eviction), as its last `epic.listChatRecords` snapshot said.
  *
  * ## A plane of its own, like the publication head
  *
@@ -24,7 +24,7 @@ import type { ChatRecordSummaryV14 } from "@traycer/protocol/host/epic/chat-reco
 
 /** One snapshot row's say about the chat's records. */
 export type ChatRecordEvictionRow = Pick<
-  ChatRecordSummaryV14,
+  ChatRecordSummaryV17,
   "chatId" | "evicted"
 >;
 

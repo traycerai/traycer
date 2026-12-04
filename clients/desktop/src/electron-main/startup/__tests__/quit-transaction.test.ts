@@ -1,4 +1,8 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
 import type { DesktopPresenceOnExit } from "@traycer/protocol/config/desktop-presence";
 import type { HostLifecycleMode } from "@traycer/protocol/config/host-lifecycle-policy";
 import type {
@@ -32,6 +36,14 @@ vi.mock("../../app/logger", () => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
   describeLogError: (cause: unknown) => String(cause),
 }));
+
+import { log } from "../../app/logger";
+import { HostLifecyclePolicyStore } from "../../host/host-lifecycle-policy";
+import {
+  HostLifecycleService,
+  type HostLifecycleRecordWatch,
+  type HostLifecycleTransitionsController,
+} from "../../host/host-lifecycle-transitions";
 
 // The quit transaction (host-lifecycle-modes), driven through fakes for
 // every dependency. Every claim is asserted over the ORDERED event log the
@@ -207,6 +219,15 @@ interface Rig {
 }
 
 function buildRig(scenario: Scenario): Rig {
+  return buildRigWithForegroundReader(scenario, () =>
+    Promise.resolve(scenario.foregroundRun),
+  );
+}
+
+function buildRigWithForegroundReader(
+  scenario: Scenario,
+  readForegroundHostRun: () => Promise<boolean>,
+): Rig {
   const events: string[] = [];
   const stopRequests: StopHostRequest[] = [];
   const prompts: HostQuitPrompt[] = [];
@@ -335,7 +356,7 @@ function buildRig(scenario: Scenario): Rig {
     txs: new QuitTransactions({
       isRelaunchIntended: () => state.installing,
       isLocalHostRunning: () => Promise.resolve(scenario.isLocalHostRunning),
-      isForegroundHostRun: () => Promise.resolve(scenario.foregroundRun),
+      isForegroundHostRun: readForegroundHostRun,
       probeHostActivity: (): Promise<HostActivityProbe> => {
         probeCallCount += 1;
         if (scenario.probe === "reject") {
@@ -517,11 +538,15 @@ function buildRig(scenario: Scenario): Rig {
             : `state:${event.phase}:${String(event.requestId)}`,
         );
       },
-      unsyncedEditsGate: () => {
-        counts.gate += 1;
-        events.push("gate");
-        return Promise.resolve(scenario.gate);
-      },
+      createUnsyncedEditsGate: () => ({
+        check: () => {
+          counts.gate += 1;
+          events.push("gate");
+          return Promise.resolve(scenario.gate === "proceed");
+        },
+        seal: async () => () => undefined,
+        restorePresentation: () => undefined,
+      }),
       runUpdateInstallSequence: (received) => {
         hooks = received;
         events.push("updateSeq");
@@ -529,10 +554,12 @@ function buildRig(scenario: Scenario): Rig {
           updateSequenceWaiters.push(resolve);
         });
       },
-      authorizeQuitAfterFlush: () => {
+      authorizeQuitAfterFlush: async (commit) => {
+        if (!commit()) return false;
         counts.authorize += 1;
         indicatorAtAuthorize.push([...indicator]);
         events.push("authorize");
+        return true;
       },
       authorizeQuitNow: () => {
         counts.authorizeNow += 1;
@@ -583,6 +610,121 @@ const QUITTING_TAIL = ["quiesce", "holdRelease"];
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+function makeRealRunReader(homeDir: string): {
+  readonly service: HostLifecycleService;
+  readonly store: HostLifecyclePolicyStore;
+} {
+  const store = new HostLifecyclePolicyStore({
+    hostHomeDir: homeDir,
+    pidMetadataFile: join(homeDir, "pid.json"),
+    ownPid: process.pid,
+    readOwnStartIdentity: () => Promise.resolve(null),
+    now: () => new Date("2026-12-03T00:00:00.000Z"),
+  });
+  const controller: HostLifecycleTransitionsController = {
+    convergeReady: async () => ({
+      kind: "ok",
+      value: { running: true, version: "1.0.0" },
+    }),
+    applyStaged: async () => ({
+      kind: "ok",
+      value: { appliedVersion: "1.0.0", runningActivated: true, applied: true },
+    }),
+    stopHost: async () => ({ kind: "stopped", forced: false }),
+    refreshServiceDefinition: async () => ({
+      kind: "ok",
+      value: { result: "current", appliesAt: null },
+    }),
+    quiesce: () => undefined,
+    holdAutomaticIntents: () => ({ release: () => undefined }),
+    deferMutationsUntil: () => undefined,
+  };
+  const records: HostLifecycleRecordWatch = {
+    watchLifecycleRecords: () => Promise.resolve(),
+    onLifecycleRecordsChanged: () => () => undefined,
+  };
+  return {
+    service: new HostLifecycleService({
+      store,
+      controller,
+      records,
+      localHostCapability: "managed",
+      pollIntervalMs: 3_600_000,
+    }),
+    store,
+  };
+}
+
+describe("quit uses the lifecycle service's fresh terminal-run read", () => {
+  it("keeps the host over an in-motion supervisor record", async () => {
+    const root = await mkdtemp(join(tmpdir(), "quit-terminal-record-"));
+    const homeDir = join(root, "host-home");
+    await mkdir(homeDir, { recursive: true });
+    const { service, store } = makeRealRunReader(homeDir);
+    const claimPath = recordClaimPath(store.supervisorPath, "release", {
+      pid: process.pid,
+      fingerprint: null,
+    });
+    await writeFile(claimPath, "writer has the record", "utf8");
+    vi.mocked(log.info).mockClear();
+
+    try {
+      const rig = buildRigWithForegroundReader(scenario({ mode: "ask" }), () =>
+        service.readRunIsTerminal(),
+      );
+      await quit(rig);
+      await vi.waitFor(() => expect(rig.counts.authorize).toBe(1));
+
+      expect(rig.prompts).toEqual([]);
+      expect(rig.stopRequests).toEqual([]);
+      expect(rig.events).toContain("verdict:keep");
+      expect(rig.events.at(-1)).toBe("authorize");
+      expect(log.info).toHaveBeenCalledWith("[host-quit] quit", {
+        mode: "ask",
+        reason: "foreground-run",
+      });
+    } finally {
+      service.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("takes the ordinary quit path over a lasting unreadable record", async () => {
+    const root = await mkdtemp(join(tmpdir(), "quit-terminal-record-"));
+    const homeDir = join(root, "host-home");
+    await mkdir(homeDir, { recursive: true });
+    const { service, store } = makeRealRunReader(homeDir);
+    await symlink("missing-target", store.supervisorPath);
+    vi.mocked(log.info).mockClear();
+
+    try {
+      const rig = buildRigWithForegroundReader(
+        scenario({
+          mode: "ask",
+          prompts: [
+            { via: "renderer", decision: { kind: "keep", remember: false } },
+          ],
+        }),
+        () => service.readRunIsTerminal(),
+      );
+      await quit(rig);
+      await vi.waitFor(() => expect(rig.counts.authorize).toBe(1));
+
+      expect(rig.prompts).toEqual([{ mode: "ask", round: "initial" }]);
+      expect(rig.stopRequests).toEqual([]);
+      expect(rig.events).toContain("verdict:keep");
+      expect(rig.events.at(-1)).toBe("authorize");
+      expect(log.info).not.toHaveBeenCalledWith("[host-quit] quit", {
+        mode: "ask",
+        reason: "foreground-run",
+      });
+    } finally {
+      service.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("user quit: background / none", () => {
@@ -721,8 +863,8 @@ describe("user quit: ask", () => {
       ...USER_START,
       ASK_PROMPT,
       "verdict:keep",
-      "quiesce",
       "setMode:background:null",
+      "quiesce",
       "holdRelease",
       "state:quitting:req-1",
       "authorize",
@@ -754,9 +896,9 @@ describe("user quit: ask", () => {
       "verdict:stop",
       "state:stopping:req-1:idleOnly=false",
       "stop:force:detached",
-      "quiesce",
       "setMode:linked:null",
       "refresh:detached",
+      "quiesce",
       "holdRelease",
       "state:quitting:req-1",
       "authorize",
@@ -833,10 +975,6 @@ describe("user quit: ask", () => {
     expect(rig.events).toEqual([
       ...USER_START,
       ASK_PROMPT,
-      // The FIRST round is idle-only (force:false) - it writes `keep`,
-      // never `stop`, since it may not end anything. Only the busy-retry
-      // round's forced stop commits `stop`.
-      "verdict:keep",
       "state:stopping:req-1:idleOnly=true",
       "stop:if-idle:detached",
       "state:prompting:req-1",
@@ -850,7 +988,7 @@ describe("user quit: ask", () => {
     ]);
   });
 
-  it("stop then busy then Keep on the retry: verdicts keep then keep, one if-idle stop only", async () => {
+  it("stop then busy then Keep on the retry: writes keep only for the committed choice", async () => {
     const rig = buildRig(
       scenario({
         mode: "ask",
@@ -866,9 +1004,7 @@ describe("user quit: ask", () => {
     );
     await quit(rig);
     const verdicts = rig.events.filter((event) => event.startsWith("verdict:"));
-    // The idle-only Stop round writes `keep`, not `stop` - it never
-    // finished anything before the busy-retry round Cancel/Keep took over.
-    expect(verdicts).toEqual(["verdict:keep", "verdict:keep"]);
+    expect(verdicts).toEqual(["verdict:keep"]);
     expect(rig.stopRequests.map((r) => r.mode)).toEqual(["if-idle"]);
     expect(rig.counts.authorize).toBe(1);
     expect(rig.counts.stayOpen).toBe(0);
@@ -992,7 +1128,6 @@ describe("user quit: stop-if-idle", () => {
   const unknown: ReadonlyArray<readonly [string, StopHostOutcome]> = [
     ["lock-busy", { kind: "lock-busy", message: "cli lock held" }],
     ["update-active", { kind: "update-active", message: "updating" }],
-    ["failed", { kind: "failed", message: "boom" }],
   ];
   for (const [label, outcome] of unknown) {
     it(`auto ${label}: prompts round initial (idleness unknown)`, async () => {
@@ -1010,6 +1145,21 @@ describe("user quit: stop-if-idle", () => {
       expect(rig.counts.authorize).toBe(1);
     });
   }
+
+  it("auto stop failure: finishes the authorized quit with a keep verdict", async () => {
+    const rig = buildRig(
+      scenario({
+        mode: "stop-if-idle",
+        stops: [{ kind: "failed", message: "boom" }],
+      }),
+    );
+    await quit(rig);
+    expect(rig.prompts).toEqual([]);
+    expect(rig.events.filter((event) => event.startsWith("verdict:"))).toEqual([
+      "verdict:keep",
+    ]);
+    expect(rig.counts.authorize).toBe(1);
+  });
 
   it("auto stop outliving the deadline: withdrawn, verdict keep, authorize, no prompt", async () => {
     const rig = buildRig(
@@ -1673,7 +1823,7 @@ describe("an idle-only Stop never leaves presence stop", () => {
   // tree that outlives the stop can be adopted by a later indeterminate
   // start under a stale `keep`.
   describe("a genuinely successful stop still writes verdict:stop, after it settles", () => {
-    it("ask, stop{force:false}, idle stop stopped: verdict:keep then verdict:stop, straddling the stop; verdict:stop is last before authorize", async () => {
+    it("ask, stop{force:false}: records the stop verdict after the stop succeeds", async () => {
       const rig = buildRig(
         scenario({
           mode: "ask",
@@ -1687,13 +1837,11 @@ describe("an idle-only Stop never leaves presence stop", () => {
         }),
       );
       await quit(rig);
-      const keepIndex = rig.events.indexOf("verdict:keep");
       const stopRequestIndex = rig.events.indexOf("stop:if-idle:detached");
       const stopVerdictIndex = rig.events.indexOf("verdict:stop");
-      expect(keepIndex).toBeGreaterThan(-1);
+      expect(rig.events).not.toContain("verdict:keep");
       expect(stopRequestIndex).toBeGreaterThan(-1);
       expect(stopVerdictIndex).toBeGreaterThan(-1);
-      expect(keepIndex).toBeLessThan(stopRequestIndex);
       expect(stopRequestIndex).toBeLessThan(stopVerdictIndex);
       expect(lastVerdictBeforeAuthorize(rig.events)).toBe("verdict:stop");
     });
@@ -1712,7 +1860,7 @@ describe("an idle-only Stop never leaves presence stop", () => {
       expect(lastVerdictBeforeAuthorize(rig.events)).toBe("verdict:stop");
     });
 
-    it("named case: stop-if-idle initial round after update-active, answered stop{force:false}, second stop stopped: verdict:keep precedes the second stop, verdict:stop is last before authorize", async () => {
+    it("stop-if-idle after update-active: writes stop only after the second stop succeeds", async () => {
       const rig = buildRig(
         scenario({
           mode: "stop-if-idle",
@@ -1727,17 +1875,18 @@ describe("an idle-only Stop never leaves presence stop", () => {
       );
       await quit(rig);
       expect(rig.prompts).toEqual([{ mode: "stop-if-idle", round: "initial" }]);
-      const keepIndex = rig.events.indexOf("verdict:keep");
+      const stopRequestIndex = rig.events.lastIndexOf("stop:if-idle:detached");
       const stopVerdictIndex = rig.events.indexOf("verdict:stop");
-      expect(keepIndex).toBeGreaterThan(-1);
+      expect(rig.events).not.toContain("verdict:keep");
+      expect(stopRequestIndex).toBeGreaterThan(-1);
       expect(stopVerdictIndex).toBeGreaterThan(-1);
-      expect(keepIndex).toBeLessThan(stopVerdictIndex);
+      expect(stopRequestIndex).toBeLessThan(stopVerdictIndex);
       expect(lastVerdictBeforeAuthorize(rig.events)).toBe("verdict:stop");
     });
   });
 
   describe("crash window: a pending busy-retry prompt must not be preceded by verdict:stop", () => {
-    it("stop{force:false} then BUSY: the latest verdict:* before prompt:ask:busy-retry is verdict:keep, and no verdict:stop exists", async () => {
+    it("stop{force:false} then BUSY: no quit verdict before the busy-retry answer", async () => {
       const rig = buildRig(
         scenario({
           mode: "ask",
@@ -1756,11 +1905,10 @@ describe("an idle-only Stop never leaves presence stop", () => {
       expect(rig.events).toContain("prompt:ask:busy-retry");
       const retryIndex = rig.events.indexOf("prompt:ask:busy-retry");
       const before = rig.events.slice(0, retryIndex);
-      expect(before).not.toContain("verdict:stop");
       const verdictsBefore = before.filter((event) =>
         event.startsWith("verdict:"),
       );
-      expect(verdictsBefore.at(-1)).toBe("verdict:keep");
+      expect(verdictsBefore).toEqual([]);
     });
   });
 
@@ -2707,7 +2855,7 @@ describe("stop-if-idle with terminals in use", () => {
       expect(rig.events).toEqual([...USER_START, TERMINALS_PROMPT_EVENT]);
     });
 
-    it("Stop (force:false): an if-idle stop, never a force; keep before it, stop once it stopped", async () => {
+    it("Stop (force:false): records stop after the idle-only stop succeeds", async () => {
       const rig = buildRig(
         scenario({
           mode: "stop-if-idle",
@@ -2722,7 +2870,6 @@ describe("stop-if-idle with terminals in use", () => {
       expect(rig.events).toEqual([
         ...USER_START,
         TERMINALS_PROMPT_EVENT,
-        "verdict:keep",
         "state:stopping:req-1:idleOnly=true",
         "stop:if-idle:detached",
         "verdict:stop",
@@ -2735,7 +2882,7 @@ describe("stop-if-idle with terminals in use", () => {
       expect(rig.counts.stayOpen).toBe(0);
     });
 
-    it("Stop, but the if-idle stop is refused host-busy: asks busy-retry, and the verdict stays keep until then", async () => {
+    it("Stop refused as busy: asks again before writing a verdict", async () => {
       const rig = buildRig(
         scenario({
           mode: "stop-if-idle",
@@ -2753,13 +2900,11 @@ describe("stop-if-idle with terminals in use", () => {
       expect(rig.stopRequests.map((r) => r.mode)).toEqual(["if-idle"]);
       const retryIndex = rig.events.indexOf("prompt:stop-if-idle:busy-retry");
       expect(retryIndex).toBeGreaterThan(-1);
-      expect(rig.events.slice(0, retryIndex)).not.toContain("verdict:stop");
       expect(
         rig.events
           .slice(0, retryIndex)
-          .filter((event) => event.startsWith("verdict:"))
-          .at(-1),
-      ).toBe("verdict:keep");
+          .filter((event) => event.startsWith("verdict:")),
+      ).toEqual([]);
       expect(rig.counts.authorize).toBe(0);
     });
 

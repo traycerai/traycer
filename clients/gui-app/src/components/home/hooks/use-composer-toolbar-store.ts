@@ -62,7 +62,7 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
 
 /**
  * The catalog a composer's toolbar store resolves selections against: WHICH
- * host's harnesses/models, and whether only TUI-capable harnesses count.
+ * host's harnesses/models.
  */
 export interface ComposerToolbarCatalogScope {
   /**
@@ -85,8 +85,6 @@ export interface ComposerToolbarCatalogScope {
    * misattributed.
    */
   readonly hostId: string | null;
-  /** Restrict the catalog to TUI-capable harnesses (terminal launchers). */
-  readonly tuiOnly: boolean;
   /**
    * Whether the chat this composer sends on can carry `permissionMode:
    * "auto"` on its negotiated `chat.subscribe` line, or `null` with no chat
@@ -104,8 +102,8 @@ export interface ComposerToolbarCatalogScope {
   /**
    * The pin key a sandbox may be staged under for this composer, or `null` on
    * a surface that stages none. While one is staged the send runs on that
-   * sandbox with the person's own pick (`pickedRunSettings`), so the toolbar
-   * shows that pick rather than swapping it for one this host can run.
+   * sandbox, so the toolbar presents the staged agent even if this host
+   * cannot run it.
    */
   readonly stagedSurfaceKey: string | null;
   /**
@@ -174,7 +172,6 @@ export function useComposerToolbarStore(
   const {
     hostClient,
     hostId,
-    tuiOnly,
     chatLineCarriesAutoMode,
     ultracodeCarried,
     stagedSurfaceKey,
@@ -235,10 +232,10 @@ export function useComposerToolbarStore(
       // The recording wrapper is installed via the effect below - never the raw
       // caller callback - so it is the single, always-present write site.
       onSettingsChange: null,
-      tuiOnly,
       hostId,
       chatLineCarriesAutoMode,
       ultracodeCarried,
+      defaultsSignedOutAccount,
     }),
   );
   // The store's `onSettingsChange` is ALWAYS this recording wrapper, even when
@@ -356,7 +353,6 @@ export function useComposerToolbarStore(
       models,
       modelsLoaded,
       modelsFailed,
-      tuiOnly,
       chatLineCarriesAutoMode,
       ultracodeCarried,
       keepsUnavailablePick,
@@ -371,7 +367,6 @@ export function useComposerToolbarStore(
     modelsFailed,
     harnessId,
     profileId,
-    tuiOnly,
     chatLineCarriesAutoMode,
     ultracodeCarried,
     keepsUnavailablePick,

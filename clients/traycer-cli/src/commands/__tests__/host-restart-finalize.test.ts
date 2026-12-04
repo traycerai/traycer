@@ -125,6 +125,14 @@ vi.mock("../../store/paths", async (importOriginal) => {
     },
   };
 });
+vi.mock("../../store/cli-binary-version", () => ({
+  readCliBinaryVersion: async (binaryPath: string) => {
+    if (!existsSync(binaryPath)) return null;
+    const contents = readFileSync(binaryPath, "utf8");
+    return /^staged-(?:new-)?bytes-(1\.5\.[01])$/.exec(contents)?.[1] ?? null;
+  },
+}));
+
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return {
@@ -179,6 +187,7 @@ vi.mock("../../service", async (importOriginal) => {
         hostStartAdoptionLabel: async (label) => label.id,
         stopForRestart: async () => ({ forcedRecycle: false }),
         relaunchAfterRestart: async () => undefined,
+        relaunchRegistration: async () => ({ kind: "registered" as const }),
         takeoverDesktopRegistration: async () => {
           throw new Error("Unexpected desktop registration takeover");
         },
@@ -1421,19 +1430,7 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
       windowsHandoff.lastSampleRemainingMs = remainingMs;
       windowsHandoff.identityCheckMs = identityCheckMs;
       let requests = 0;
-      const answer = (): void => {
-        const clock = windowsHandoff.sampleClockMs;
-        if (clock === null) throw new Error("Missing readiness clock");
-        windowsHandoff.sampleClockMs = clock + 1;
-        requests += 1;
-      };
-      await useReadinessServer(
-        createServer((_request, response) => {
-          answer();
-          response.writeHead(200, { "content-type": "application/json" });
-          response.end('{"busy":false}');
-        }),
-      );
+      windowsHandoff.readinessPort = 45_619;
       const frame = Buffer.from(
         JSON.stringify({ supervisor: null, runtime: null }),
       ).toString("base64url");
@@ -1447,18 +1444,19 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           `restart start-only ${admitUntil} ${now} ${frame} ${intent.requestedAt} ${intent.requestedByPid}\n`,
         ]),
       });
-      // Return a 200 within the one millisecond left for HTTP without
-      // depending on the real scheduler to serve a loopback request that fast.
-      const fetchSpy =
-        remainingMs === 1
-          ? vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-              expect(String(url)).toBe(
-                `http://127.0.0.1:${windowsHandoff.readinessPort}/activity`,
-              );
-              answer();
-              return new Response('{"busy":false}', { status: 200 });
-            })
-          : null;
+      // The sample's time advances at the response, independently of the
+      // runner's ability to serve a loopback request within the probe timeout.
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async (url, init) => {
+          expect(String(url)).toBe("http://127.0.0.1:45619/activity");
+          init?.signal?.throwIfAborted();
+          const clock = windowsHandoff.sampleClockMs;
+          if (clock === null) throw new Error("Missing readiness clock");
+          windowsHandoff.sampleClockMs = clock + 1;
+          requests += 1;
+          return new Response('{"busy":false}', { status: 200 });
+        });
       try {
         const outcome = await buildCliFinalizeUpgradeCommand({
           expectedStagedPath: join(osHome.current, "pending.exe"),
@@ -1494,11 +1492,11 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           const receipt = await exerciseWindowsRecoveryReceipt({
             home: osHome.current,
             powerShell: windowsReceiptTestPowerShell,
-            waitForExitMargin: true,
+            progressBeforeResult: false,
             expectedExitMarginMs: sampleBudgetMs + DRAIN_WATCHDOG_MS,
-            elapsedAfterReadinessMs,
-            workerCode: `setTimeout(() => console.log(${JSON.stringify(line)}),
-              Math.max(0, Number(process.env.PROOF_START_UNTIL) - Date.now() + ${elapsedAfterReadinessMs} + 50));`,
+            elapsedAfterReadinessMs: elapsedAfterReadinessMs + 50,
+            hangAfterProgress: false,
+            workerCode: `afterReadiness(() => console.log(${JSON.stringify(line)}));`,
           });
           expect(receipt).toMatchObject({
             status: "start-only",
@@ -1506,11 +1504,11 @@ describe("restartWithPendingCliUpgradeFinalize", () => {
           });
         }
       } finally {
-        fetchSpy?.mockRestore();
+        fetchSpy.mockRestore();
         Object.defineProperty(process, "stdin", stdin);
       }
     },
-    20_000,
+    0,
   );
 
   it.each(["swapped", "swap-failed"] as const)(

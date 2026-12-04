@@ -12,8 +12,7 @@ import {
   vi,
 } from "vitest";
 import { withUpdateContender } from "@traycer-clients/shared/host-update";
-import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
-import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-record";
+import { writeSupervisorRecordsFixture } from "./fixtures/parked-attempt-and-supervisor";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it: this
 // file's own `store/paths` mock below only replaces `hostHomeDir` - it is
@@ -67,10 +66,8 @@ vi.mock("../../store/paths", () => ({
 }));
 
 import { readProcessStartIdentity } from "../../store/process-identity";
-import {
-  writeSupervisorRecords,
-  type SupervisorRunState,
-} from "../lifecycle-files";
+import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
+import type { SupervisorRunState } from "../lifecycle-files";
 import { startHostServiceWithAttempt } from "../update-mutation";
 import type { ServiceController, ServiceLabel } from "../../service";
 
@@ -91,35 +88,6 @@ afterEach(async () => {
   );
 });
 
-function sampleSupervisorRecord(pid: number): SupervisorRecord {
-  return {
-    v: 1,
-    pid,
-    cliVersion: "1.0.0",
-    capabilities: [],
-    startedAt: new Date().toISOString(),
-    startIdentity: null,
-    admittedAs: null,
-  };
-}
-
-function sampleRunState(
-  pid: number,
-  admission: SupervisorRunState["admission"],
-  identity: ProcessStartIdentity | null,
-): SupervisorRunState {
-  return {
-    v: 1,
-    supervisorPid: pid,
-    supervisorStartIdentity: identity,
-    admission,
-    origin: null,
-    adopted: false,
-    lastPresence: null,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
 async function writePairedRecords(
   hostHomeDir: string,
   pid: number,
@@ -127,10 +95,7 @@ async function writePairedRecords(
   identity: ProcessStartIdentity | null,
 ): Promise<void> {
   homeRef.current = hostHomeDir;
-  await writeSupervisorRecords("production", {
-    record: sampleSupervisorRecord(pid),
-    runState: sampleRunState(pid, admission, identity),
-  });
+  await writeSupervisorRecordsFixture("production", pid, admission, identity);
 }
 
 const label: ServiceLabel = {
@@ -156,7 +121,7 @@ interface FakeControllerCalls {
 function fakeController(): {
   readonly controller: Pick<
     ServiceController,
-    "start" | "status" | "hostStartAdoptionLabel"
+    "start" | "relaunchRegistration" | "hostStartAdoptionLabel"
   >;
   readonly calls: FakeControllerCalls;
 } {
@@ -178,8 +143,8 @@ function fakeController(): {
       },
       // Read only after a start whose proof no supervisor acknowledged, and
       // no start here reaches the spawn edge that would publish one.
-      status: async () => {
-        throw new Error("status is not read by these rows");
+      relaunchRegistration: async () => {
+        throw new Error("relaunchRegistration is not read by these rows");
       },
       hostStartAdoptionLabel: async () => {
         calls.hostStartAdoptionLabel += 1;
@@ -194,7 +159,7 @@ async function runFacade(
   hostHomeDir: string,
   controller: Pick<
     ServiceController,
-    "start" | "status" | "hostStartAdoptionLabel"
+    "start" | "relaunchRegistration" | "hostStartAdoptionLabel"
   >,
 ) {
   return withUpdateContender(

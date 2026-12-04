@@ -1,3 +1,4 @@
+import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The vocabulary the epic adapters decode INTO and the epic replicas apply.
  *
@@ -117,10 +118,19 @@ export type EpicRoomEvent =
    */
   | {
       readonly kind: "room-snapshot";
+      readonly readOnly?: true;
       readonly artifactRoomId: string;
       readonly update: Uint8Array;
       readonly hostStateVectorBase64: string | null;
       readonly seed: DocSeedMode;
+      readonly seedCoverage?: ArtifactSeedCoverage;
+      /**
+       * The chain position the seeded copy derives from. Absent on an arm or
+       * a server that states none; never invented.
+       */
+      readonly publishedSeq?: number;
+      /** The document stream's minor when it served this seed, when known. */
+      readonly servedMinor?: number;
       readonly docGuid: string | null;
     }
   | {
@@ -158,6 +168,11 @@ export type EpicRoomEvent =
        * be found to have changed.
        */
       readonly docGuid: string | null;
+      /**
+       * The chain position the server's copy derives from after this update.
+       * Absent on an arm or a server that states none.
+       */
+      readonly publishedSeq?: number;
     }
   /**
    * How much of what THIS client pushed the authority now holds.
@@ -182,6 +197,11 @@ export type EpicRoomEvent =
        * accounting while existing nowhere but this tab.
        */
       readonly docGuid: string | null;
+      /**
+       * The chain position of the revision the acknowledged updates landed
+       * in. Absent on an arm or a server that states none.
+       */
+      readonly publishedSeq?: number;
     }
   | {
       readonly kind: "room-awareness";
@@ -205,6 +225,7 @@ export type EpicRoomEvent =
       readonly kind: "room-availability";
       readonly artifactRoomId: string;
       readonly availability: EpicArtifactRoomAvailability;
+      readonly retryingNamedBody?: true;
     }
   /**
    * Where a READY body stands against the host's cloud (`artifact.subscribe@1.1`
@@ -221,6 +242,15 @@ export type EpicRoomEvent =
       readonly kind: "room-body-sync";
       readonly artifactRoomId: string;
       readonly state: "syncing" | "synced";
+    }
+  | {
+      readonly kind: "room-body-attachment";
+      readonly artifactRoomId: string;
+      readonly state: "pending" | "reset" | "live" | "released";
+    }
+  | {
+      readonly kind: "room-reconnected";
+      readonly artifactRoomId: string;
     };
 
 // ─── Control plane ────────────────────────────────────────────────────────
