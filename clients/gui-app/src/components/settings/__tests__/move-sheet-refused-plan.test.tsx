@@ -358,7 +358,7 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
     credentialGeneration: 1,
   };
   const changes = new Set<RequestContextListener>();
-  const bearerRotations = new Set<() => void>();
+  const bearerRotations = new Set<(bearerChanged: boolean) => void>();
   const sessionVerifications = new Set<(nextEra: AuthEra) => void>();
   const requestContextProvider: Pick<
     RequestContextProvider,
@@ -432,7 +432,7 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
         ...authEra,
         credentialGeneration: authEra.credentialGeneration + 1,
       };
-      for (const listener of [...bearerRotations]) listener();
+      for (const listener of [...bearerRotations]) listener(true);
     },
     planReads: () =>
       messenger.calls.filter((call) => call.method === "environment.move.plan")

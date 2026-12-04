@@ -12,6 +12,10 @@ import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/ho
 import { mintTeamComputerInstallTokenViaHttp } from "@traycer-clients/shared/host-client/team-computer-install";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
+import {
   runEnvironmentMove,
   type EnvironmentMoveHost,
 } from "@traycer-clients/shared/environment/environment-move-flow";
@@ -46,6 +50,7 @@ import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
 import { runDeviceAuthFlow } from "../auth/login-flow";
 import {
   provisionInstalledHostCredential,
+  type ClaimedHostHandoff,
   type HostCredentialProvisionOutcome,
 } from "./credential-provisioning";
 import {
@@ -54,6 +59,10 @@ import {
   readHostPidMetadata,
 } from "./pid-metadata";
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
+import {
+  forgetCliTeamHostToken,
+  openCliHostSession,
+} from "../internal/cli-host-tokens";
 import { readRunningChatCount, runningChatsLine } from "./running-chat-count";
 import {
   adviceForRefusedSend,
@@ -273,6 +282,8 @@ export async function runSignInPreflight(
 // ceiling only binds when the host never comes up - where the command has a
 // bigger problem than its credential.
 const CREDENTIAL_PROVISION_DEADLINE_MS = 30_000;
+// The claim's last discard follows that budget, so it waits only briefly.
+const DISCARD_LOCK_WAIT_MS = 2_000;
 
 export async function maybeProvisionCredential(
   ctx: CommandContext,
@@ -312,6 +323,7 @@ export async function maybeProvisionCredential(
   const outcome = await provisionWithStoredAuth(
     ctx,
     "authorizing the installed host (waiting for it to come up)...",
+    undefined,
   );
   if (outcome === "signed-out") {
     // Still nothing to mint with. What that MEANS depends on what the
@@ -357,6 +369,7 @@ export async function provisionRunningHostCredential(
   const outcome = await provisionWithStoredAuth(
     ctx,
     "authorizing the running host...",
+    undefined,
   );
   // The login that just returned stored this sign-in, so losing it here is a
   // concurrent sign-out or an unreadable file - either way the host was not
@@ -364,12 +377,53 @@ export async function provisionRunningHostCredential(
   return outcome === "signed-out" ? { kind: "unauthorized" } : outcome;
 }
 
+export async function confirmClaimedHostCredential(
+  ctx: CommandContext,
+  handoff: ClaimedHostHandoff,
+): Promise<HostCredentialProvisionOutcome> {
+  // The computer refuses the token saved while the team owned it, whether or
+  // not the confirmation succeeds. A busy token file delays neither.
+  const discarding = discardTeamHostToken(ctx, handoff);
+  const outcome = await provisionWithStoredAuth(
+    ctx,
+    "authorizing the running host...",
+    handoff,
+  );
+  await discarding;
+  // A purchase another process sent before the release can be saved after the
+  // discard above.
+  await discardTeamHostToken(ctx, handoff);
+  return outcome === "signed-out" ? { kind: "unauthorized" } : outcome;
+}
+
+async function discardTeamHostToken(
+  ctx: CommandContext,
+  handoff: ClaimedHostHandoff,
+): Promise<void> {
+  try {
+    await forgetCliTeamHostToken(
+      handoff.claimantUserId,
+      handoff.endpoint.hostId,
+      handoff.endedGeneration,
+      DISCARD_LOCK_WAIT_MS,
+    );
+  } catch (error) {
+    ctx.runtime.logger.debug("Claim could not discard the saved host token", {
+      errorName: errorFromUnknown(error).name,
+    });
+  }
+}
+
 async function provisionWithStoredAuth(
   ctx: CommandContext,
   progressMessage: string,
+  afterClaim: ClaimedHostHandoff | undefined,
 ): Promise<HostCredentialProvisionOutcome | "signed-out"> {
   const auth = await resolveHostAuthOrNull(ctx, "provision");
-  if (auth === null) {
+  if (
+    auth === null ||
+    (afterClaim !== undefined && auth.userId !== afterClaim.claimantUserId)
+  ) {
     return "signed-out";
   }
   const progress = (message: string): void => {
@@ -383,6 +437,7 @@ async function provisionWithStoredAuth(
     });
   };
   progress(progressMessage);
+  const deadlineAt = Date.now() + CREDENTIAL_PROVISION_DEADLINE_MS;
   // Belt and braces on the advisory contract. The probe maps its own failures
   // to an outcome and should never throw - but it runs AFTER the command's
   // own work is done (bytes swapped and the service started, or the sign-in
@@ -396,6 +451,7 @@ async function provisionWithStoredAuth(
       deadlineMs: CREDENTIAL_PROVISION_DEADLINE_MS,
       progress,
       logger: ctx.runtime.logger,
+      ...(afterClaim === undefined ? {} : { afterClaim }),
     });
   } catch (err) {
     const error = errorFromUnknown(err);
@@ -411,11 +467,55 @@ async function provisionWithStoredAuth(
     );
     outcome = { kind: "error", message: error.message };
   }
+  if (afterClaim !== undefined && outcome.kind === "active") {
+    // The probe observed the replacement process. A mint started on its
+    // predecessor can lose the right to write the shared token file.
+    await cacheClaimHostGrant(
+      ctx,
+      auth,
+      afterClaim.endpoint.hostId,
+      deadlineAt,
+    );
+  }
   ctx.runtime.logger.info("Host credential provisioning settled", {
     environment: ctx.runtime.environment,
     outcome: outcome.kind,
   });
   return outcome;
+}
+
+async function cacheClaimHostGrant(
+  ctx: CommandContext,
+  auth: HostAuth,
+  hostId: string,
+  deadlineAt: number,
+): Promise<void> {
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) return;
+  const budget = composeRequestAbort(null, remainingMs);
+  try {
+    const storing = openCliHostSession(auth, hostId, true, budget.signal).then(
+      (grant) => {
+        if (grant.kind === "ok") {
+          grant.session.dispose();
+        } else {
+          ctx.runtime.logger.debug(
+            "Claim host-only grant could not be cached",
+            {
+              failure: grant.failure.kind,
+            },
+          );
+        }
+      },
+    );
+    await untilAborted(storing, budget.signal);
+  } catch (error) {
+    ctx.runtime.logger.debug("Claim host-only grant could not be cached", {
+      errorName: errorFromUnknown(error).name,
+    });
+  } finally {
+    budget.clear();
+  }
 }
 
 interface HostCredentialProvisionSummary {

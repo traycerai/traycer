@@ -60,14 +60,36 @@ export function useDesktopMenu() {
     mutationFn: async ({
       revision,
       itemId,
+      modality,
     }: {
       readonly revision: number;
       readonly itemId: string;
+      readonly modality: "mouse" | "keyboard";
     }) => {
-      await menu?.executeItem(revision, itemId);
+      await menu?.executeItem(revision, itemId, modality);
     },
     onError: (error: Error) =>
       toastFromRunnerError(error, "Couldn't run the application menu action"),
   });
-  return { snapshot, execute };
+  const report =
+    menu === null ? undefined : Reflect.get(menu, "reportMenuSession");
+  return {
+    snapshot,
+    execute,
+    reportMenuSession:
+      typeof report === "function" ? menu?.reportMenuSession : undefined,
+    executeMouseReload:
+      typeof report === "function" && menu !== null
+        ? (revision: number, itemId: string): void => {
+            void menu
+              .executeItem(revision, itemId, "mouse")
+              .catch((error: Error) =>
+                toastFromRunnerError(
+                  error,
+                  "Couldn't run the application menu action",
+                ),
+              );
+          }
+        : undefined,
+  };
 }

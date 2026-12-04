@@ -28,7 +28,7 @@ import type {
   BrowserViewBridge,
 } from "@traycer-clients/shared/platform/browser-view";
 
-interface UseElectronTabChromeArgs {
+export interface UseElectronTabChromeArgs {
   readonly profile: BrowserSessionProfileKind;
   readonly control: (
     action: BrowserViewElectronTabControlAction,
@@ -47,10 +47,10 @@ interface UseElectronTabChromeArgs {
   readonly zoomPercent: number;
   readonly onAttemptedUrl: (url: string) => void;
   /**
-   * Hand the keyboard from `from`, the address, to the page once the page is
-   * on screen, if `from` keeps it until then.
+   * Hand the keyboard from `from` once navigation is accepted and the page
+   * is on screen, if `from` keeps it until then.
    */
-  readonly focusPage: (from: Element) => void;
+  readonly focusPage: (from: Element, acceptance: Promise<boolean>) => void;
 }
 
 interface ElectronTabChrome {
@@ -217,22 +217,8 @@ export function useElectronTabChrome(
     // address keeps the caret, and so does a person who has clicked
     // elsewhere since Enter.
     const handedFrom = document.activeElement;
-    let keptFocus = true;
-    const onBlur = (): void => {
-      if (document.activeElement !== handedFrom) keptFocus = false;
-    };
-    handedFrom?.addEventListener("blur", onBlur);
-    void navigateToUrl(url).then((accepted) => {
-      handedFrom?.removeEventListener("blur", onBlur);
-      if (
-        accepted &&
-        keptFocus &&
-        handedFrom !== null &&
-        document.activeElement === handedFrom
-      ) {
-        focusPage(handedFrom);
-      }
-    });
+    const acceptance = navigateToUrl(url);
+    if (handedFrom !== null) focusPage(handedFrom, acceptance);
   };
 
   const stop = (): void => {

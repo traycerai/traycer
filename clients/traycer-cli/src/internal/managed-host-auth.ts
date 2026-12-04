@@ -84,6 +84,14 @@ interface StoredHostAuth {
   readonly identity: ManagedCliIdentity;
 }
 
+function readStoredHostAuth(
+  hostId: null,
+  mode: "online" | "stored-identity",
+): Promise<StoredHostAuth | null>;
+function readStoredHostAuth(
+  hostId: string,
+  mode: "online" | "stored-identity",
+): Promise<StoredHostAuth | "wrong-host" | null>;
 async function readStoredHostAuth(
   hostId: string | null,
   mode: "online" | "stored-identity",
@@ -124,6 +132,22 @@ async function readStoredHostAuth(
     }
   }
   return expired ?? (wrongHost ? "wrong-host" : null);
+}
+
+/**
+ * The host's own unexpired token, from this CLI's host data directory, for
+ * authn's staging release grant. `null` when there is none to send.
+ */
+export async function readManagedHostToken(): Promise<string | null> {
+  try {
+    const stored = await readStoredHostAuth(null, "online");
+    return stored !== null && stored.expiresAtMs > Date.now()
+      ? stored.token
+      : null;
+  } catch {
+    // An invalid run slot has no host data directory to read.
+    return null;
+  }
 }
 
 function managedAuthUrl(endpoint: HostTransportEndpoint): URL | null {
@@ -228,7 +252,7 @@ type ManagedAccount =
 async function readManagedAccount(local: boolean): Promise<ManagedAccount> {
   if (local) {
     const stored = await readStoredHostAuth(null, "stored-identity");
-    if (stored !== null && stored !== "wrong-host")
+    if (stored !== null)
       return { status: "stored-managed", identity: stored.identity };
   }
   const metadata = await readHostPidMetadata(config.environment);
