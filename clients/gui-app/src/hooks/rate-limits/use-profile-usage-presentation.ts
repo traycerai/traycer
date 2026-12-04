@@ -4,6 +4,7 @@ import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store"
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { profileCommitId } from "@/components/providers/provider-profile-model";
 import { useMemo, useState } from "react";
+import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
 import type {
   ProviderId,
   ProviderProfile,
@@ -53,6 +54,20 @@ export function useProfileUsagePresentation({
     providerId,
     profiles,
   });
+  const ambient = comparison.entries.get(null);
+  const needsAmbientSignIn =
+    providerId === "antigravity" &&
+    comparison.hostId !== null &&
+    ambient?.detail.kind === "unavailable" &&
+    ambient.detail.usage.reason === "not_signed_in";
+  const hostBindings = useHostEnvironmentBindings(
+    needsAmbientSignIn ? [comparison.hostId] : [],
+    needsAmbientSignIn,
+  );
+  const ambientCanSignIn =
+    comparison.hostId !== null &&
+    (hostBindings.ownSettingsHostIds.includes(comparison.hostId) ||
+      hostBindings.byHostId.get(comparison.hostId)?.explicit === false);
   const { openSettings } = useSystemTabModalActions();
   const now = useSampledNow();
   const [pendingRefreshKeys, setPendingRefreshKeys] = useState<
@@ -100,6 +115,7 @@ export function useProfileUsagePresentation({
         const canSignIn =
           hostId !== null &&
           profile !== undefined &&
+          (profile.kind !== "ambient" || ambientCanSignIn) &&
           profile.readability?.kind !== "unreadable" &&
           profile.presence?.kind !== "revoking";
         projected.set(profileId, {
@@ -137,6 +153,7 @@ export function useProfileUsagePresentation({
   }, [
     comparison.entries,
     comparison.hostId,
+    ambientCanSignIn,
     now,
     openSettings,
     pendingRefreshKeys,

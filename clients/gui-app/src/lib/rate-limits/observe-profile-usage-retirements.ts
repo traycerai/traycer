@@ -8,6 +8,7 @@ import { spendScopeKeysEqual } from "@traycer/protocol/host/provider-profile-inh
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
 import {
   profileComparisonObservations,
+  profileRecordObservations,
   profileObservations,
 } from "@/lib/rate-limits/profile-observation-store";
 import {
@@ -104,6 +105,7 @@ export function observeProfileUsageRetirements(
 ): () => void {
   const latest = profileObservations(queryClient);
   const previous = profileComparisonObservations(queryClient);
+  const recordRows = profileRecordObservations(queryClient);
   function observe(hostId: string, next: ProvidersListResponse): void {
     const old = previous.get(hostId);
     if (old === undefined) {
@@ -116,6 +118,15 @@ export function observeProfileUsageRetirements(
         retainOmittedRows(queryClient, hostId, old, current),
       );
     }
+    const priorRecords = recordRows.get(hostId);
+    recordRows.set(
+      hostId,
+      priorRecords !== undefined &&
+        priorRecords.profileRecordsEnvironmentId ===
+          next.profileRecordsEnvironmentId
+        ? retainOmittedRows(queryClient, hostId, priorRecords, next)
+        : next,
+    );
     latest.set(hostId, next);
   }
   for (const query of queryClient.getQueryCache().getAll()) {

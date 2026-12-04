@@ -1,6 +1,6 @@
 import "./team-provider-profiles-test-support";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamProviders } from "@/components/settings/environment/team-providers";
@@ -198,6 +198,9 @@ describe("team Providers usage sign-in", () => {
     const line = await screen.findByRole("button", { name: SIGN_IN_LINE });
     expect(line.hasAttribute("disabled")).toBe(true);
     await userEvent.click(line);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_001);
+    });
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toEqual([]);
@@ -249,6 +252,9 @@ describe("team Providers usage sign-in", () => {
 
     // The page settles on the host it can view, and nothing asks for a login.
     await screen.findByRole("button", { name: SIGN_IN_LINE });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_001);
+    });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toEqual([]);
     expect(loginHostIds).toEqual([]);

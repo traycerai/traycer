@@ -1614,6 +1614,7 @@ function ProviderDetail({
   // Bundled once here (rather than threaded as eight separate props) since
   // only the "usage" ("Profiles & Limits") tab body needs the profile-
   // management surface - the other tabs never see it.
+  const openAddProfile = (): void => setAddProfileOpen(true);
   const profileTab: ProviderProfileTabProps = {
     profileRecordsEnvironmentId,
     hostId,
@@ -1622,7 +1623,8 @@ function ProviderDetail({
     credentialRefusal,
     startInReauth: shouldStartInReauth,
     failedAttempt: failedProfileAttempt,
-    onAddProfile: () => setAddProfileOpen(true),
+    onAddProfile: openAddProfile,
+    onUsageSignIn: canAddProfile ? openAddProfile : null,
     onDismissFailedAttempt: () => setFailedProfileAttempt(null),
     selectedProfileId,
     onSelectedProfileIdChange: setSelectedProfileId,
@@ -1850,6 +1852,7 @@ interface ProviderProfileTabProps {
   readonly hostId: string | null;
   readonly isSelectedHostLocal: boolean;
   readonly canAddProfile: boolean;
+  readonly onUsageSignIn: (() => void) | null;
   /** `useHostCredentialRefusal` for the scoped host; see `canAddProfile`. */
   readonly credentialRefusal: string | null;
   readonly startInReauth: boolean;
@@ -2045,7 +2048,7 @@ function ProviderTabBody({
             {state.profiles.length === 0 ? (
               <ProviderRateLimitForProvider
                 providerId={state.providerId}
-                onSignIn={profileTab.onAddProfile}
+                onSignIn={profileTab.onUsageSignIn}
                 profileId={null}
                 usageUpdatedAt={null}
                 fetchEligible={resolveRateLimitFetchEligibility(state).ambient}

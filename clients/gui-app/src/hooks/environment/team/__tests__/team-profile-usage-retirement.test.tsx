@@ -51,6 +51,13 @@ it.each(["signOut", "remove"] as const)(
       client.setQueryData(usage(host, "other"), "other");
     }
     const stopObserving = observeProfileUsageRetirements(client);
+    // A successful partial list omits the matching row without a tombstone.
+    client.setQueryData(providersListQueryKey("one"), {
+      ...team,
+      providers: [
+        { providerId: "codex", profiles: [team.providers[0].profiles[1]] },
+      ],
+    });
     client.removeQueries({
       queryKey: providersListQueryKey("two"),
       exact: true,

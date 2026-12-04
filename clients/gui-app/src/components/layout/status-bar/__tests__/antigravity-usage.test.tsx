@@ -10,7 +10,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
   within,
 } from "@testing-library/react";
 import { focusManager, type QueryClient } from "@tanstack/react-query";
@@ -61,6 +60,19 @@ let harnessClient: HostRequester<
 > | null = null;
 let providerStates: ProvidersListResponse["providers"] = [];
 const openSettings = vi.hoisted(() => vi.fn());
+const environmentBinding = vi.hoisted(() => ({
+  current: "local" as "local" | "team" | "unresolved",
+}));
+vi.mock("@/hooks/bots/use-host-environment-bindings-query", () => ({
+  useHostEnvironmentBindings: () => ({
+    ownSettingsHostIds:
+      environmentBinding.current === "local" ? ["host-a"] : [],
+    byHostId:
+      environmentBinding.current === "team"
+        ? new Map([["host-a", { explicit: true }]])
+        : new Map(),
+  }),
+}));
 
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
@@ -348,6 +360,7 @@ describe("Antigravity GUI usage capability", () => {
   beforeEach(() => {
     resetNegotiatedManifests();
     openSettings.mockReset();
+    environmentBinding.current = "local";
     useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
     useSettingsHostScopeStore.setState(
       useSettingsHostScopeStore.getInitialState(),
@@ -535,7 +548,38 @@ describe("Antigravity GUI usage capability", () => {
     },
   );
 
+  it.each([
+    ["local", false],
+    ["team", true],
+    ["unresolved", true],
+  ] as const)(
+    "only enables an ambient sign-in when %s can receive it",
+    async (binding, disabled) => {
+      environmentBinding.current = binding;
+      negotiateUsageVersion(1);
+      const harness = createUsageHarness({
+        provider: "antigravity",
+        available: false,
+        reason: "not_signed_in",
+      });
+      providerStates = [
+        managedAntigravityProvider({
+          ...WORK_ACCOUNT,
+          profileId: "ambient",
+          kind: "ambient",
+        }),
+      ];
+      renderUsage(harness, <UsagePopover onClose={() => undefined} />);
+      const button = await screen.findByRole("button", {
+        name: "Sign in to see usage",
+      });
+      expect(button.hasAttribute("disabled")).toBe(disabled);
+    },
+  );
+
   it("never reads Antigravity usage from a host older than 6.1", async () => {
+    vi.useFakeTimers();
+    focusManager.setFocused(true);
     negotiateUsageVersion(0);
     const harness = createUsageHarness(fourBucketReading(Date.now()));
     providerStates = [
@@ -552,8 +596,14 @@ describe("Antigravity GUI usage capability", () => {
       </>,
     );
 
-    await waitFor(() => {
-      expect(harness.calledProviderIds).toContain("codex");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(harness.calledProviderIds).toContain("codex");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(
+        HOST_METHOD_POLL_TABLE["host.getRateLimitUsage"].poll.intervalMs + 1,
+      );
     });
     expect(harness.calledProviderIds).not.toContain("antigravity");
     expect(

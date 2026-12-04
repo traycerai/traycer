@@ -1,7 +1,10 @@
 import { hashKey, type QueryClient } from "@tanstack/react-query";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-ids";
-import { profileObservations } from "@/lib/rate-limits/profile-observation-store";
+import {
+  profileObservations,
+  profileRecordObservations,
+} from "@/lib/rate-limits/profile-observation-store";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
 
 const generations = new WeakMap<QueryClient, Map<string, number>>();
@@ -102,28 +105,40 @@ export function retireProfileUsageForRecord(
   const list = queryClient.getQueryData<ProvidersListResponse>(
     providersListQueryKey(hostId),
   );
-  retireMatchingRecord(queryClient, hostId, { providerId, recordId }, list);
+  const retained = profileRecordObservations(queryClient).get(hostId);
+  const latest = list ?? profileObservations(queryClient).get(hostId);
+  const matches = matchingRecordIds(providerId, recordId, [
+    latest,
+    retained?.profileRecordsEnvironmentId ===
+    latest?.profileRecordsEnvironmentId
+      ? retained
+      : undefined,
+  ]);
+  matches.add(recordId);
+  for (const profileId of matches)
+    retireProfileUsage(queryClient, hostId, providerId, profileId);
 }
 
-function retireMatchingRecord(
-  queryClient: QueryClient,
-  hostId: string,
-  target: { readonly providerId: ProviderId; readonly recordId: string },
-  list: ProvidersListResponse | undefined,
-): void {
-  const { providerId, recordId } = target;
-  const provider = list?.providers.find(
-    (item) => item.providerId === providerId,
-  );
-  for (const profile of provider?.profiles ?? []) {
-    if (
-      profile.profileId === recordId ||
-      profile.environmentProfileId === recordId ||
-      profile.aliases?.includes(recordId)
-    ) {
-      retireProfileUsage(queryClient, hostId, providerId, profile.profileId);
+function matchingRecordIds(
+  providerId: ProviderId,
+  recordId: string,
+  lists: ReadonlyArray<ProvidersListResponse | undefined>,
+): Set<string> {
+  const matches = new Set<string>();
+  for (const list of lists) {
+    const provider = list?.providers.find(
+      (item) => item.providerId === providerId,
+    );
+    for (const profile of provider?.profiles ?? []) {
+      if (
+        profile.profileId === recordId ||
+        profile.environmentProfileId === recordId ||
+        profile.aliases?.includes(recordId)
+      )
+        matches.add(profile.profileId);
     }
   }
+  return matches;
 }
 
 /** A team record can have a different local row on each host. */
@@ -150,6 +165,14 @@ export function retireTeamProfileUsage(
   }
   for (const [hostId, list] of lists) {
     if (list.profileRecordsEnvironmentId !== environmentId) continue;
-    retireMatchingRecord(queryClient, hostId, { providerId, recordId }, list);
+    const retained = profileRecordObservations(queryClient).get(hostId);
+    const matches = matchingRecordIds(providerId, recordId, [
+      list,
+      retained?.profileRecordsEnvironmentId === environmentId
+        ? retained
+        : undefined,
+    ]);
+    for (const profileId of matches)
+      retireProfileUsage(queryClient, hostId, providerId, profileId);
   }
 }

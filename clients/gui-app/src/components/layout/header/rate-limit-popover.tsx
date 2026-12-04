@@ -1,7 +1,9 @@
 import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -117,6 +119,7 @@ import {
   type PopoverProviderRateLimitState,
 } from "@/lib/provider-rate-limit-content";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
+import { useHostEnvironmentBindings } from "@/hooks/bots/use-host-environment-bindings-query";
 import { useProviderProfileEnablementPending } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useProvidersRefreshProfileStatusForClient } from "@/hooks/providers/use-providers-refresh-profile-status-mutation";
 import { mergeOrder } from "@/lib/order-merge";
@@ -784,6 +787,8 @@ function RateLimitPopoverResizeSurface({
   );
 }
 
+const UsageDisplayedHostContext = createContext<string | null>(null);
+
 function RateLimitPopoverBody({
   onClose,
   profileSelection,
@@ -841,21 +846,25 @@ function RateLimitPopoverBody({
 
   if (scope.vanishedSelection !== null && displayedHost !== null) {
     return (
-      <RateLimitPopoverFallbackBody
-        onClose={onClose}
-        header={header}
-        hostId={displayedHost.hostId}
-      />
+      <UsageDisplayedHostContext.Provider value={displayedHost.hostId}>
+        <RateLimitPopoverFallbackBody
+          onClose={onClose}
+          header={header}
+          hostId={displayedHost.hostId}
+        />
+      </UsageDisplayedHostContext.Provider>
     );
   }
 
   return (
-    <RateLimitPopoverScopedBody
-      onClose={onClose}
-      profileSelection={profileSelection}
-      header={header}
-      displayedHostId={displayedHost?.hostId ?? null}
-    />
+    <UsageDisplayedHostContext.Provider value={displayedHost?.hostId ?? null}>
+      <RateLimitPopoverScopedBody
+        onClose={onClose}
+        profileSelection={profileSelection}
+        header={header}
+        displayedHostId={displayedHost?.hostId ?? null}
+      />
+    </UsageDisplayedHostContext.Provider>
   );
 }
 
@@ -2182,6 +2191,7 @@ function SingleProfileRateLimitProviderBlock({
         </div>
       </div>
       <RateLimitProviderProfileUsageMessage
+        profile={null}
         isFetching={query.isFetching}
         disabledWithoutUsage={false}
         signedOutWithoutUsage={signedOutWithoutUsage}
@@ -2530,7 +2540,32 @@ function ProfileInventoryUsage(props: {
   );
 }
 
+function useProfileUsageSignInAvailability(
+  profile: ProviderProfile | null,
+  state: PopoverProviderRateLimitState,
+): boolean {
+  const hostId = useContext(UsageDisplayedHostContext);
+  const isAmbient = profile === null || profile.kind === "ambient";
+  const checkAmbient =
+    hostId !== null &&
+    isAmbient &&
+    state.kind === "unavailable" &&
+    state.provider === "antigravity" &&
+    state.reason === "not_signed_in";
+  const bindings = useHostEnvironmentBindings(
+    checkAmbient ? [hostId] : [],
+    checkAmbient,
+  );
+  return (
+    !isAmbient ||
+    (hostId !== null &&
+      (bindings.ownSettingsHostIds.includes(hostId) ||
+        bindings.byHostId.get(hostId)?.explicit === false))
+  );
+}
+
 function RateLimitProviderProfileUsageMessage({
+  profile,
   isFetching,
   disabledWithoutUsage,
   signedOutWithoutUsage,
@@ -2540,6 +2575,7 @@ function RateLimitProviderProfileUsageMessage({
   openOpenCodeModelProviders,
   onSignIn,
 }: {
+  readonly profile: ProviderProfile | null;
   readonly isFetching: boolean;
   readonly disabledWithoutUsage: boolean;
   readonly signedOutWithoutUsage: boolean;
@@ -2549,6 +2585,7 @@ function RateLimitProviderProfileUsageMessage({
   readonly openOpenCodeModelProviders: () => void;
   readonly onSignIn: () => void;
 }): ReactNode {
+  const canSignIn = useProfileUsageSignInAvailability(profile, state);
   if (
     state.kind === "unavailable" &&
     state.provider === "antigravity" &&
@@ -2559,6 +2596,7 @@ function RateLimitProviderProfileUsageMessage({
         type="button"
         className="text-left text-ui-xs text-muted-foreground underline"
         onClick={onSignIn}
+        disabled={!canSignIn}
       >
         Sign in to see usage
       </button>

@@ -32,3 +32,20 @@ export function profileComparisonObservations(
   }
   return entries;
 }
+
+const recordMappings = new WeakMap<
+  QueryClient,
+  Map<string, ProvidersListResponse>
+>();
+
+/** Rows retained within one uninterrupted environment witness. */
+export function profileRecordObservations(
+  queryClient: QueryClient,
+): Map<string, ProvidersListResponse> {
+  let entries = recordMappings.get(queryClient);
+  if (entries === undefined) {
+    entries = new Map();
+    recordMappings.set(queryClient, entries);
+  }
+  return entries;
+}

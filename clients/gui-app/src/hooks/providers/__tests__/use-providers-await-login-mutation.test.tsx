@@ -525,6 +525,46 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     expect(queryClient.getQueryData(key)).toBe("previous usage");
   });
 
+  it("retires a confirmed profile login even without a cached provider list", async () => {
+    const { queryClient, wrapper } = makeWrapper();
+    const key = hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+      HOST_ID,
+      "host.getRateLimitUsage",
+      {
+        accountContext: { type: "PERSONAL" },
+        providerId: "codex",
+        profileId: "work",
+      },
+    );
+    const other = hostQueryKeys.method<
+      HostRpcRegistry,
+      "host.getRateLimitUsage"
+    >(HOST_ID, "host.getRateLimitUsage", {
+      accountContext: { type: "PERSONAL" },
+      providerId: "codex",
+      profileId: "other",
+    });
+    queryClient.setQueryData(key, "old");
+    queryClient.setQueryData(other, "other");
+    mocks.requestWithOptions.mockResolvedValueOnce({
+      state: null,
+      existingProfileId: null,
+      codeRejected: false,
+      refusal: null,
+      profileOutcome: { kind: "signed-in", profileId: "work" },
+    });
+    const { result } = renderHook(() => useProvidersAwaitLogin(), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        request: { providerId: "codex", profileId: "work" },
+        signal: new AbortController().signal,
+        readsProfileOutcome: true,
+      });
+    });
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+    expect(queryClient.getQueryData(other)).toBe("other");
+  });
+
   it("keeps usage when the ambient reconnect is cancelled before its answer", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "host.getRateLimitUsage": { major: 6, minor: 1 },
