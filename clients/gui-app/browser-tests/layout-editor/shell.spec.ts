@@ -107,7 +107,10 @@ import { nextFrames } from "../support/fixtures.ts";
 //            over the seam onto the pane they meet, the fill stays inside the
 //            joined shape past its corners, the bridge holds over the resize
 //            handle, is level with its row after a real reorder, and gives way
-//            while its row is scrolled part out.
+//            while its row is scrolled part out. While a joined row or split
+//            pair is held in a real drag, its overlay holds the join in the
+//            task's ground and the bridge rides it, until the overlay is over
+//            another row's middle, where nothing holds it.
 //   status.  A working task's mark shows whole at the list's scrolled edge;
 //            on the rail a tile going into waiting pulses, and the ring
 //            reaches 8px past the tile and is painted past the last one.
@@ -914,6 +917,127 @@ async function assertJoinPaint(
   await eventually(`join ${state}`, () =>
     joinPaintProblems(page, edge, meets, state),
   );
+}
+
+/** The seeded split pair's row in the task list. */
+const SPLIT_ROW =
+  '[data-testid="side-tab-strip"] [data-testid="split-tab-group-fixture-split"]';
+const DRAG_OVERLAY = '[data-testid="header-tab-drag-overlay"]';
+
+/** Who holds the join while a row of the strip is held in a drag. */
+interface DragJoinRead {
+  readonly overlay: boolean;
+  /** The overlay's `data-merge-targeted`, `null` with no overlay. */
+  readonly mergeTargeted: string | null;
+  /** Whether a row draws the pair a drop on it would make. */
+  readonly preview: boolean;
+  readonly joined: ReadonlyArray<{
+    readonly inOverlay: boolean;
+    /** Inside the dragged row's own place in the list. */
+    readonly inSource: boolean;
+    readonly pane: string | null;
+    readonly rect: Box;
+  }>;
+  readonly bridge: Box | null;
+}
+
+/** `sourceId` is the dragged task row's id, or `null` for the split pair. */
+function readDragJoin(
+  page: Page,
+  sourceId: string | null,
+): Promise<DragJoinRead> {
+  const source =
+    sourceId === null
+      ? SPLIT_ROW
+      : `[data-testid="side-tab-strip"] [data-task-list-row="${sourceId}"]`;
+  return page.evaluate<DragJoinRead>(`(() => {
+    const box = (node) => {
+      const r = node.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
+    };
+    const overlay = document.querySelector(${JSON.stringify(DRAG_OVERLAY)});
+    const source = document.querySelector(${JSON.stringify(source)});
+    const bridge = document.querySelector("[data-sheet-join-bridge][data-join-active]");
+    return {
+      overlay: overlay !== null,
+      mergeTargeted: overlay === null ? null : overlay.getAttribute("data-merge-targeted"),
+      preview: document.querySelector('[data-testid="side-tab-pair-preview"]') !== null,
+      joined: [...document.querySelectorAll("[data-sheet-joined]")].map((node) => ({
+        inOverlay: overlay !== null && overlay.contains(node),
+        inSource: source !== null && source.contains(node),
+        pane: node.getAttribute("data-join-pane"),
+        rect: box(node),
+      })),
+      bridge: bridge === null || getComputedStyle(bridge).display === "none" ? null : box(bridge),
+    };
+  })()`);
+}
+
+/**
+ * While a joined row is held in a drag, the overlay under the pointer holds
+ * the join: the row left behind in the list gives it up, the overlay's row is
+ * the one joined element, in the task's ground, and the bridge rides it.
+ */
+async function dragJoinProblems(
+  page: Page,
+  sourceId: string | null,
+  state: string,
+): Promise<string[]> {
+  const read = await readDragJoin(page, sourceId);
+  if (!read.overlay) return [`${state}: no drag overlay is drawn`];
+  const problems: string[] = [];
+  if (read.mergeTargeted !== "false") {
+    problems.push(
+      `${state}: the overlay is merge-targeted (${String(read.mergeTargeted)}) off any row's middle`,
+    );
+  }
+  if (read.joined.some((joined) => joined.inSource)) {
+    problems.push(`${state}: the row left in the list still holds the join`);
+  }
+  const held = read.joined.filter((joined) => joined.inOverlay);
+  if (held.length !== 1 || read.joined.length !== 1) {
+    problems.push(
+      `${state}: ${String(read.joined.length)} joined elements, ${String(held.length)} of them in the overlay; expected the overlay's row alone`,
+    );
+    return problems;
+  }
+  const [joined] = held;
+  if (joined.pane !== "task") {
+    problems.push(
+      `${state}: the overlay joins in the ${String(joined.pane)} pane's fill, expected the task's ground`,
+    );
+  }
+  if (read.bridge === null) {
+    problems.push(`${state}: the bridge is not painting`);
+  } else if (
+    Math.abs(read.bridge.y - joined.rect.y) > 0.5 ||
+    Math.abs(read.bridge.height - joined.rect.height) > 0.5
+  ) {
+    problems.push(
+      `${state}: the bridge ${boxText(read.bridge)} does not ride the overlay's row ${boxText(joined.rect)}`,
+    );
+  }
+  return problems;
+}
+
+/** The overlay's joined row and its bridge paint the task's ground up to the panel. */
+async function overlayJoinPaintProblems(
+  page: Page,
+  state: string,
+): Promise<string[]> {
+  const read = await readJoin(page);
+  const pane = paneBox(read, "panel");
+  if (read.joined === null || read.strip === null || pane === null) {
+    return [`${state}: no joined overlay row, strip or panel to sample`];
+  }
+  return joinSpotProblems(page, {
+    edge: "left",
+    row: read.joined.rect,
+    strip: read.strip,
+    pane,
+    fill: await resolveRgb(page, TASK_JOIN_FILL),
+    state,
+  });
 }
 
 // --- the strip's top block --------------------------------------------------
@@ -2473,6 +2597,75 @@ test.describe("the shell with the panel loaded on the left", () => {
           ]
         : [];
     });
+  });
+
+  test("a held drag of the joined row hands its join to the overlay, which gives it up over another row's middle and takes it back off it", async () => {
+    const page = getPage();
+    await settleShell(page);
+    const epsilon = await rowRect(page, "epic:fixture-epsilon");
+    const delta = await rowRect(page, "epic:fixture-delta");
+    await pressAt(page, epsilon.cx, epsilon.cy);
+    // Held over its own place in the list, so no row moves aside.
+    const ownSlot = { x: epsilon.cx, y: epsilon.cy - 8 };
+    await moveInSteps(page, ownSlot);
+    await eventually("the dragged row's overlay holds the join", () =>
+      dragJoinProblems(page, "fixture-epsilon", "the dragged lone row"),
+    );
+    await eventually("the dragged lone row's overlay paint", () =>
+      overlayJoinPaintProblems(page, "the dragged lone row"),
+    );
+    // Over Delta's middle, the row above it, the preview names the pair: the
+    // overlay fades and nothing holds the join, so no bridge runs from a
+    // faded row.
+    const between = epsilon.y - (delta.y + delta.height);
+    expect(between, "Delta sits above Epsilon").toBeGreaterThanOrEqual(0);
+    expect(between, "no row between Delta and Epsilon").toBeLessThan(
+      delta.height / 2,
+    );
+    await moveInSteps(page, { x: epsilon.cx, y: delta.cy });
+    await expect
+      .poll(() => readDragJoin(page, "fixture-epsilon"), {
+        message: "the join is held while the split preview shows",
+      })
+      .toMatchObject({
+        preview: true,
+        mergeTargeted: "true",
+        joined: [],
+        bridge: null,
+      });
+    await moveInSteps(page, ownSlot);
+    await eventually("the overlay holds the join again off the middle", () =>
+      dragJoinProblems(page, "fixture-epsilon", "back off the middle"),
+    );
+    // Released over its own place, so the drop reorders nothing.
+    await releasePointer(page);
+    await eventually("the row holds its join again once dropped", async () => {
+      const read = await readDragJoin(page, "fixture-epsilon");
+      return read.overlay === false &&
+        read.joined.length === 1 &&
+        read.joined[0]?.inSource === true &&
+        read.bridge !== null
+        ? []
+        : [`after the drop: ${JSON.stringify(read)}`];
+    });
+  });
+
+  test("a held drag of the joined split pair hands its join to the pair's overlay", async () => {
+    const page = getPage();
+    await probe(page, "activateStripItem('fixture-split')");
+    await settleShell(page);
+    const pair = await requireRect(page, SPLIT_ROW);
+    await pressAt(page, pair.cx, pair.cy);
+    // Half a row up, toward the row above it: a move, never a pair.
+    await moveInSteps(page, { x: pair.cx, y: pair.cy - pair.height / 2 });
+    await eventually("the dragged pair's overlay holds the join", () =>
+      dragJoinProblems(page, null, "the dragged split pair"),
+    );
+    await eventually("the dragged split pair's overlay paint", () =>
+      overlayJoinPaintProblems(page, "the dragged split pair"),
+    );
+    await moveInSteps(page, { x: pair.cx, y: pair.cy });
+    await releasePointer(page);
   });
 
   test("a working task's mark shows whole at the list's scrolled edge, and on the rail a task going into waiting pulses past the last tile", async () => {
