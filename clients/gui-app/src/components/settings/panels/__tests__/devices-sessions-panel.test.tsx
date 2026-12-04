@@ -16,6 +16,8 @@ import type { StepUpCredential } from "@/lib/auth/step-up-flow";
 import { StepUpRequiredError } from "@/lib/auth/step-up-flow";
 import type { StepUpPromptRequest } from "@/lib/auth/step-up-prompt";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 
@@ -28,13 +30,21 @@ const dialogState = vi.hoisted<{
   onCancel: (() => void) | null;
   onVerified: ((credential: StepUpCredential) => void) | null;
   onPrompt: (() => void) | null;
+  useRealDialog: boolean;
 }>(() => ({
   request: null,
   onCancel: null,
   onVerified: null,
   onPrompt: null,
+  useRealDialog: false,
 }));
 
+const openLink = vi.hoisted(() =>
+  vi.fn<(url: string, kind: string, event: null) => Promise<void>>(() =>
+    Promise.resolve(),
+  ),
+);
+const requestStepUpChallenge = vi.hoisted(() => vi.fn());
 const revokeMutateAsync = vi.hoisted(() =>
   vi.fn(
     (_input: {
@@ -88,6 +98,10 @@ vi.mock("@/hooks/auth/use-revoke-all-sessions-mutation", () => ({
   }),
 }));
 
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => openLink,
+}));
+
 vi.mock("@/lib/host", () => ({
   useAuthService: () => ({
     signOutAfterRevocation: signOutMock,
@@ -96,23 +110,30 @@ vi.mock("@/lib/host", () => ({
     },
   }),
   useHostBinding: () => ({
-    auth: { signOutAfterRevocation: signOutMock },
+    auth: { signOutAfterRevocation: signOutMock, requestStepUpChallenge },
   }),
 }));
 
-vi.mock("@/components/auth/step-up-challenge-dialog", () => ({
-  StepUpChallengeDialog: (props: {
-    readonly request: StepUpPromptRequest | null;
-    readonly onVerified: (credential: StepUpCredential) => void;
-    readonly onCancel: () => void;
-  }): ReactNode => {
-    dialogState.request = props.request;
-    if (props.request !== null) dialogState.onPrompt?.();
-    dialogState.onCancel = props.onCancel;
-    dialogState.onVerified = props.onVerified;
-    return null;
-  },
-}));
+vi.mock("@/components/auth/step-up-challenge-dialog", async (original) => {
+  const actual =
+    await original<
+      typeof import("@/components/auth/step-up-challenge-dialog")
+    >();
+  return {
+    StepUpChallengeDialog: (
+      props: Parameters<typeof actual.StepUpChallengeDialog>[0],
+    ): ReactNode => {
+      if (dialogState.useRealDialog) {
+        return <actual.StepUpChallengeDialog {...props} />;
+      }
+      dialogState.request = props.request;
+      if (props.request !== null) dialogState.onPrompt?.();
+      dialogState.onCancel = props.onCancel;
+      dialogState.onVerified = props.onVerified;
+      return null;
+    },
+  };
+});
 
 import { DevicesSessionsPanel } from "../devices-sessions-panel";
 
@@ -147,26 +168,41 @@ function sessionSignOutButton(): HTMLElement {
   return screen.getByRole("button", { name: /^Sign out$/ });
 }
 
-function render(children: ReactNode) {
+/** The shell's sign-in URL; the platform origin is taken from it. */
+const SIGN_IN_URL = "https://platform.traycer.invalid/sign-in";
+
+function withProviders(children: ReactNode): ReactNode {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return renderUi(
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+  const runnerHost = new MockRunnerHost({
+    signInUrl: SIGN_IN_URL,
+    authnBaseUrl: "https://authn.traycer.invalid",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  return (
+    <RunnerHostProvider runnerHost={runnerHost}>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </RunnerHostProvider>
   );
 }
 
+function render(children: ReactNode) {
+  return renderUi(withProviders(children));
+}
+
 function renderWithSignOutDialog(): void {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
   renderUi(
-    <QueryClientProvider client={queryClient}>
+    withProviders(
       <>
         <DevicesSessionsPanel />
         <SignOutConfirmDialog />
-      </>
-    </QueryClientProvider>,
+      </>,
+    ),
   );
 }
 
@@ -211,6 +247,9 @@ describe("<DevicesSessionsPanel />", () => {
     dialogState.onCancel = null;
     dialogState.onVerified = null;
     dialogState.onPrompt = null;
+    dialogState.useRealDialog = false;
+    openLink.mockClear();
+    requestStepUpChallenge.mockReset();
     revokeMutateAsync.mockReset();
     revokeMutateAsync.mockRejectedValue(new StepUpRequiredError());
     revokeAllMutateAsync.mockReset();
@@ -589,4 +628,73 @@ describe("<DevicesSessionsPanel />", () => {
       );
     },
   );
+
+  it("asks a saved-address account for the emailed code, not a browser sign-in", async () => {
+    dialogState.useRealDialog = true;
+    requestStepUpChallenge.mockResolvedValue({
+      kind: "ok",
+      response: { ok: true, expires_in: 600 },
+    });
+    render(<DevicesSessionsPanel />);
+
+    fireEvent.click(sessionSignOutButton());
+
+    expect(
+      await screen.findByText("Check your email for the verification code."),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Email code")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
+    expect(openLink).not.toHaveBeenCalled();
+  });
+
+  describe("with no saved address", () => {
+    const WEB_SESSIONS = "https://platform.traycer.invalid/_/sessions";
+
+    beforeEach(() => {
+      dialogState.useRealDialog = true;
+      useAuthStore.setState({
+        profile: { userId: "user-1", userName: "Ada", email: "" },
+      });
+    });
+
+    it.each([
+      {
+        control: "per-session sign-out",
+        title: "Verify session sign-out",
+        click: () => fireEvent.click(sessionSignOutButton()),
+      },
+      {
+        control: "Sign out everywhere",
+        title: "Verify sign out everywhere",
+        click: () =>
+          fireEvent.click(
+            screen.getByRole("button", { name: "Sign out everywhere" }),
+          ),
+      },
+    ])(
+      "$control sends the person to the web Sessions page to sign in again, with no code and no banner",
+      async ({ title, click }) => {
+        render(<DevicesSessionsPanel />);
+        click();
+        expect(await screen.findByText(title)).toBeTruthy();
+        const revokesBefore = revokeMutateAsync.mock.calls.length;
+
+        fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+
+        expect(openLink).toHaveBeenCalledExactlyOnceWith(
+          WEB_SESSIONS,
+          "account",
+          null,
+        );
+        await waitFor(() => {
+          expect(screen.queryByText(title)).toBeNull();
+        });
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(requestStepUpChallenge).not.toHaveBeenCalled();
+        expect(revokeMutateAsync).toHaveBeenCalledTimes(revokesBefore);
+        expect(revokeAllMutateAsync).not.toHaveBeenCalled();
+        expect(signOutMock).not.toHaveBeenCalled();
+      },
+    );
+  });
 });
