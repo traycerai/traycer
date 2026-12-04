@@ -261,7 +261,9 @@ test.describe("the phone strip's open tabs", () => {
 
   /** The row's title text, the box its clip and fade apply to. */
   const titleText = (page: Page, id: string): Locator =>
-    row(page, id).getByTestId("side-tab-title").locator(".header-tab-title-text");
+    row(page, id)
+      .getByTestId("side-tab-title")
+      .locator(".header-tab-title-text");
 
   test("draws Needs you and To review rows 52px tall and Working and Idle rows 32px tall", async ({
     page,
@@ -333,7 +335,9 @@ test.describe("the phone strip's open tabs", () => {
       staging.getByTestId("tab-close-epic-fixture-staging"),
     );
     // The time steps aside for the close, which sits on the title's line.
-    expect(closeBox.x).toBeGreaterThanOrEqual(timeHovered.x + timeHovered.width);
+    expect(closeBox.x).toBeGreaterThanOrEqual(
+      timeHovered.x + timeHovered.width,
+    );
     expect(timeAtRest.x - timeHovered.x).toBeCloseTo(20, 0);
     const titleBox = await boxOf(titleText(page, "staging"));
     expect(closeBox.y + closeBox.height / 2).toBeCloseTo(
@@ -447,7 +451,9 @@ test.describe("the phone strip's open tabs", () => {
       await detailText.evaluate((node) => node.scrollWidth > node.clientWidth),
       "the second line is wider than its box",
     ).toBe(true);
-    expect(await faded(detailText)).toEqual(await faded(titleText(page, "staging")));
+    expect(await faded(detailText)).toEqual(
+      await faded(titleText(page, "staging")),
+    );
     expect((await faded(detailText)).mask).toContain("linear-gradient");
     expect((await faded(detailText)).overflow).toBe("clip");
   });

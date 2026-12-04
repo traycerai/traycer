@@ -203,9 +203,7 @@ async function locateSamplePoints(page: Page): Promise<SamplePoints> {
   const located = await page.evaluate(
     ({ joinedRow, bridge, swatchId }) => {
       const row = document.querySelector(joinedRow)?.getBoundingClientRect();
-      const bridgeBox = document
-        .querySelector(bridge)
-        ?.getBoundingClientRect();
+      const bridgeBox = document.querySelector(bridge)?.getBoundingClientRect();
       const swatchNode = document.getElementById(swatchId);
       const band = document
         .querySelector('[data-testid="app-title-band"]')
