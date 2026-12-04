@@ -109,19 +109,19 @@ export function observeProfileUsageRetirements(
     if (!Array.isArray(queryKey)) return;
     const hostId = listHostId(queryKey);
     if (hostId === null) return;
-    if (event.type === "removed") {
-      previous.delete(hostId);
-      return;
-    }
+    if (event.type === "removed") return;
     if (event.action.type !== "success") return;
     const next = queryClient.getQueryData<ProvidersListResponse>(
       providersListQueryKey(hostId),
     );
     const old = previous.get(hostId);
-    if (next === undefined) previous.delete(hostId);
-    else previous.set(hostId, next);
-    if (old === undefined || next === undefined) return;
-    retireChangedProfiles(queryClient, hostId, old, next);
+    if (next === undefined) return;
+    if (old !== undefined)
+      retireChangedProfiles(queryClient, hostId, old, next);
+    previous.set(
+      hostId,
+      old === undefined ? next : retainKnownObservations(old, next),
+    );
   });
 }
 
@@ -162,4 +162,57 @@ function retireChangedProfiles(
       }
     }
   }
+}
+
+function retainKnownObservations(
+  old: ProvidersListResponse,
+  next: ProvidersListResponse,
+): ProvidersListResponse {
+  const providers = new Map(
+    old.providers.map((provider) => [provider.providerId, provider]),
+  );
+  return {
+    ...next,
+    providers: next.providers.map((provider) => {
+      const prior = providers.get(provider.providerId);
+      const profiles = new Map(
+        prior?.profiles.map((profile) => [profile.profileId, profile]) ?? [],
+      );
+      return {
+        ...provider,
+        profiles: provider.profiles.map((profile) => {
+          const before = profiles.get(profile.profileId);
+          if (before === undefined) return profile;
+          const home = profile.credentialHome;
+          const oldHome = before.credentialHome;
+          return {
+            ...profile,
+            credentialIdentity:
+              profile.credentialIdentity ?? before.credentialIdentity,
+            credentialHome: retainKnownHome(oldHome, home),
+            presence: profile.presence ?? before.presence,
+          };
+        }),
+      };
+    }),
+  };
+}
+
+function retainKnownHome(
+  oldHome: ProviderProfile["credentialHome"],
+  home: ProviderProfile["credentialHome"],
+): ProviderProfile["credentialHome"] {
+  if (home === undefined) return oldHome;
+  if (oldHome === undefined) return home;
+  return {
+    ...home,
+    bindingVersion:
+      home.bindingVersion === "unknown"
+        ? oldHome.bindingVersion
+        : home.bindingVersion,
+    materialRevision:
+      home.materialRevision === "unknown"
+        ? oldHome.materialRevision
+        : home.materialRevision,
+  };
 }

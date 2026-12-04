@@ -1,5 +1,16 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, renderHook } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+  queryOptions,
+} from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -9,6 +20,12 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
+import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
+import {
+  buildProviderRateLimitEnvelopeFromSnapshot,
+  type ProviderRateLimitEnvelope,
+  type AvailableProviderRateLimits,
+} from "@/lib/rate-limits/rate-limit-envelope";
 import { ProfileUsageRetirementsMount } from "@/providers/providers-changed-stream-mount";
 import { useSignOutProviderProfileForClient } from "@/hooks/providers/use-sign-out-provider-profile-mutation";
 
@@ -113,6 +130,73 @@ describe("profile usage retirement", () => {
     );
     expect(client.getQueryData(usage("remote", "other"))).toBe("other");
     expect(client.getQueryData(usage("local", "work"))).toBe("local");
+  });
+
+  it("clears a mounted reader before a timeout for the next account", async () => {
+    const client = new QueryClient();
+    const key = usage("host-a", "work");
+    const good: AvailableProviderRateLimits = {
+      provider: "codex",
+      available: true,
+      planType: "plus",
+      limitId: null,
+      limitName: null,
+      primary: null,
+      secondary: null,
+      extraWindows: [],
+      credits: null,
+      individualLimit: null,
+      resetCredits: null,
+      rateLimitReachedType: null,
+    };
+    client.setQueryData(
+      key,
+      buildProviderRateLimitEnvelopeFromSnapshot(undefined, good, 1),
+    );
+    const hook = renderHook(
+      () =>
+        useQuery(
+          queryOptions({
+            queryKey: key,
+            queryFn: (): Promise<ProviderRateLimitEnvelope> =>
+              Promise.reject(new Error("unused")),
+            enabled: false,
+          }),
+        ),
+      { wrapper: wrap(client) },
+    );
+    expect(hook.result.current.data?.lastGood).toEqual(good);
+    act(() => retireProfileUsage(client, "host-a", "codex", "work"));
+    await waitFor(() => expect(hook.result.current.data).toBeUndefined());
+    act(() => {
+      client.setQueryData<ProviderRateLimitEnvelope>(key, (previous) =>
+        buildProviderRateLimitEnvelopeFromSnapshot(
+          previous,
+          { provider: "codex", available: false, reason: "timeout" },
+          2,
+        ),
+      );
+    });
+    await waitFor(() => expect(hook.result.current.data?.lastGood).toBeNull());
+  });
+
+  it("compares after list eviction and an unknown observation", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    client.setQueryData(key, list(profile(7, unidentified, null)));
+    client.setQueryData(usage("remote", "work"), "old");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    act(() => {
+      client.removeQueries({ queryKey: key, exact: true });
+    });
+    act(() => {
+      client.setQueryData(key, list(profile("unknown", unidentified, null)));
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBe("old");
+    act(() => {
+      client.setQueryData(key, list(profile(8, unidentified, null)));
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
   });
 
   it("clears only the signed-out profile after the host confirms sign-out", async () => {

@@ -32,10 +32,7 @@ import {
   isHostTransportFailure,
   toastFromHostError,
 } from "@/lib/host-error-toast";
-import {
-  retireProfileUsage,
-  retireProfileUsageForRecord,
-} from "@/lib/rate-limits/retire-profile-usage";
+import { retireProfileUsageForRecord } from "@/lib/rate-limits/retire-profile-usage";
 import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
 import {
   selectMutationContext,
@@ -424,25 +421,15 @@ export function useProvidersDestinationAwaitLoginForClient(
       onMutate: () => ({ hostId: args.getCacheHostId() }),
       onSuccess: async (data: AwaitLoginAnswer, variables, context) => {
         if (context.hostId === null) return;
-        if (!targeted && data.state !== null && !data.codeRejected) {
-          retireProfileUsage(
+        if (data.profileOutcome?.kind === "signed-in") {
+          retireProfileUsageForRecord(
             queryClient,
             context.hostId,
             variables.request.providerId,
-            variables.request.profileId ?? "ambient",
+            data.profileOutcome.profileId,
           );
         }
-        if (targeted || data.state === null) {
-          if (data.profileOutcome?.kind === "signed-in") {
-            retireProfileUsageForRecord(
-              queryClient,
-              context.hostId,
-              variables.request.providerId,
-              data.profileOutcome.profileId,
-            );
-          }
-          if (targeted) return;
-        }
+        if (targeted) return;
         const next = data.state;
         if (next === null) {
           // This re-read is the one the caller's lookup uses, and it finishes before the caller's handler.

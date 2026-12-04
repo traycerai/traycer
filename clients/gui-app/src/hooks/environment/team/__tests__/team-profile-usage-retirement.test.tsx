@@ -1,0 +1,73 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
+import type { HostRpcRegistry } from "@/lib/host";
+import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
+import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
+
+vi.mock("@/lib/host", () => ({
+  useAuthService: () => ({
+    signOutProfileRecord: () => Promise.resolve({ kind: "ok" }),
+    removeProfileRecord: () => Promise.resolve({ kind: "ok" }),
+  }),
+}));
+function usage(host: string, profileId: string) {
+  return hostQueryKeys.method<HostRpcRegistry, "host.getRateLimitUsage">(
+    host,
+    "host.getRateLimitUsage",
+    { accountContext: DEFAULT_ACCOUNT_CONTEXT, providerId: "codex", profileId },
+  );
+}
+afterEach(cleanup);
+it.each(["signOut", "remove"] as const)(
+  "%s clears the matching team record on each host",
+  async (action) => {
+    const client = new QueryClient();
+    const team = {
+      profileRecordsEnvironmentId: "team-a",
+      providers: [
+        {
+          providerId: "codex",
+          profiles: [
+            {
+              profileId: "local-row",
+              environmentProfileId: "team-row",
+              aliases: ["alias-row"],
+            },
+            { profileId: "other", environmentProfileId: "other" },
+          ],
+        },
+      ],
+    };
+    for (const host of ["one", "two", "unrelated"]) {
+      client.setQueryData(providersListQueryKey(host), {
+        ...team,
+        profileRecordsEnvironmentId: host === "unrelated" ? "team-b" : "team-a",
+      });
+      client.setQueryData(usage(host, "local-row"), "old");
+      client.setQueryData(usage(host, "other"), "other");
+    }
+    const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+      <QueryClientProvider client={client}>
+        {props.children}
+      </QueryClientProvider>
+    );
+    const hook = renderHook(
+      () => useTeamProfileActions(() => Promise.resolve()),
+      { wrapper },
+    );
+    await act(async () => {
+      await hook.result.current[action].mutateAsync({
+        environmentId: "team-a",
+        providerId: "codex",
+        profileId: "team-row",
+      });
+    });
+    expect(client.getQueryData(usage("one", "local-row"))).toBeUndefined();
+    expect(client.getQueryData(usage("two", "local-row"))).toBeUndefined();
+    expect(client.getQueryData(usage("unrelated", "local-row"))).toBe("old");
+    expect(client.getQueryData(usage("one", "other"))).toBe("other");
+  },
+);

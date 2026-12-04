@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient } from "@tanstack/react-query";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
@@ -51,7 +51,8 @@ export function retireProfileUsage(
     ],
   };
   void queryClient.cancelQueries(filters);
-  queryClient.removeQueries(filters);
+  for (const query of queryClient.getQueryCache().findAll(filters))
+    query.reset();
 }
 
 /** An environment record can name a different row ID on this host. */
@@ -75,5 +76,29 @@ export function retireProfileUsageForRecord(
     ) {
       retireProfileUsage(queryClient, hostId, providerId, profile.profileId);
     }
+  }
+}
+
+/** A team record can have a different local row on each host. */
+export function retireTeamProfileUsage(
+  queryClient: QueryClient,
+  environmentId: string,
+  providerId: ProviderId,
+  recordId: string,
+): void {
+  const entries = queryClient.getQueriesData<ProvidersListResponse>({
+    queryKey: hostQueryKeys.base(),
+  });
+  for (const [key, list] of entries) {
+    const hostId = key[1];
+    if (
+      typeof hostId !== "string" ||
+      key[2] !== "providers.list" ||
+      key.length !== 4 ||
+      hashKey(key) !== hashKey(providersListQueryKey(hostId))
+    )
+      continue;
+    if (list?.profileRecordsEnvironmentId !== environmentId) continue;
+    retireProfileUsageForRecord(queryClient, hostId, providerId, recordId);
   }
 }
