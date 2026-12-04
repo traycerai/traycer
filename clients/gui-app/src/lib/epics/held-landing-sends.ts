@@ -12,8 +12,9 @@
  * At the stamp's `sentAt` + {@link HELD_LANDING_SEND_DEADLINE_MS}, or at
  * load for an older stamp, the create still in flight is cancelled and one
  * window settles the send under the draft's Web Lock. A bounded startup wait
- * lets the sending account and its named host become available. An overdue
- * launch can retry inconclusive lookups within that window. A confirmed landing
+ * lets the sending account and its named host become available. A landing
+ * lookup keeps its place until it answers or reaches the window's cutoff.
+ * Inconclusive replies can be retried within the window. A confirmed landing
  * deletes the draft. A confirmed absence or an exhausted window gives the send
  * up for good. The stamp goes and the text is an ordinary draft again. Nothing
  * sends the create a second time.
@@ -85,7 +86,7 @@ const DEADLINE_LOOKUP_MS = 1_000;
 const RUNNING_DEADLINE_READINESS_MS = 2_000 - DEADLINE_LOOKUP_MS;
 /** Leave a full lookup inside the ten seconds available on an overdue launch. */
 const OVERDUE_STARTUP_READINESS_MS = 10_000 - DEADLINE_LOOKUP_MS;
-const STARTUP_LOOKUP_RETRY_MS = 250;
+const LANDING_LOOKUP_RETRY_MS = 250;
 
 /** Starting delay between tries when a read, save or delete needs retrying. */
 const SETTLE_RETRY_MS = 5_000;
@@ -102,6 +103,7 @@ const landingsSettled = new Set<() => void>();
 /** What settling a send needs of its host: a look at the epic. */
 export interface HeldLandingSendClient {
   readonly request: HostRequester<HostRpcRegistry>["request"];
+  readonly requestWithSignal: HostRequester<HostRpcRegistry>["requestWithSignal"];
 }
 
 export interface HeldLandingSendsDeps {
@@ -484,7 +486,6 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
       waiting.set(draftId, { stamp, controller });
       void settleAtDeadline(draftId, stamp, deps, {
         readinessDeadline: () => readinessDeadline(draftId, stamp),
-        overdueAtLaunch: deadlineOf(stamp) <= startedAt,
         resumedBeforeDeadline:
           stamp.sentAt < startedAt && deadlineOf(stamp) > startedAt,
         waiting: controller.signal,
@@ -706,16 +707,13 @@ async function settleAtDeadline(
   deps: HeldLandingSendsDeps,
   options: {
     readonly readinessDeadline: () => number;
-    readonly overdueAtLaunch: boolean;
     readonly resumedBeforeDeadline: boolean;
     readonly waiting: AbortSignal;
     readonly driver: AbortSignal;
   },
 ): Promise<void> {
   const { readinessDeadline, waiting: signal, driver } = options;
-  const target: DeadlineTarget = options.overdueAtLaunch
-    ? { ...stamp, lookupBudget: "startup" }
-    : stamp;
+  const target: DeadlineTarget = { ...stamp, lookupBudget: "landing" };
   // Preserve the time a recovered stamp became actionable, including when
   // its first complete view reached this document before the driver mounted.
   let readyBy = readinessDeadline();
@@ -826,7 +824,7 @@ type DeadlineTarget = Pick<
   "accountId" | "hostId" | "epicId"
 > & {
   readonly chatId?: string;
-  readonly lookupBudget?: "transport" | "startup";
+  readonly lookupBudget?: "transport" | "landing";
 };
 
 /** An imported handoff can be a new chat inside an already existing epic. */
@@ -866,25 +864,37 @@ export async function decideAtDeadline(
     return Date.now() < readyBy ? "awaiting-readiness" : "deadline-given-up";
   const timer = new AbortController();
   try {
+    const landing = stamp.lookupBudget === "landing";
+    const lookupMs = landing
+      ? Math.max(DEADLINE_LOOKUP_MS, readyBy - Date.now())
+      : DEADLINE_LOOKUP_MS;
+    const epicClient = landing
+      ? {
+          request: ((method, params) =>
+            client.requestWithSignal(
+              method,
+              params,
+              timer.signal,
+            )) satisfies HeldLandingSendClient["request"],
+        }
+      : client;
     const probe =
       stamp.chatId === undefined
-        ? probeEpicExistence(client, stamp.epicId)
+        ? probeEpicExistence(epicClient, stamp.epicId)
         : readNamedChatExistence(client, stamp);
     const reading =
       stamp.lookupBudget === "transport"
         ? await probe
         : await Promise.race([
             probe,
-            waitFor(DEADLINE_LOOKUP_MS, timer.signal).then(
-              () => "unknown" as const,
-            ),
+            waitFor(lookupMs, timer.signal).then(() => "unknown" as const),
           ]);
     const after = sendingAccount(stamp);
-    if (after === "signed-in" && reading === "exists") return "landed";
-    if (after === "signed-in" && reading === "absent") return "deadline-absent";
-    return stamp.lookupBudget === "startup" &&
-      after !== "elsewhere" &&
-      Date.now() < readyBy
+    if (after === "signed-in") {
+      if (reading === "exists") return "landed";
+      if (reading === "absent") return "deadline-absent";
+    }
+    return landing && after !== "elsewhere" && Date.now() < readyBy
       ? "awaiting-readiness"
       : "deadline-given-up";
   } finally {
@@ -899,15 +909,15 @@ export function waitForDeadlineReadiness(
   readyBy: number,
   signal: AbortSignal,
 ): Promise<void> {
-  // A dialable endpoint can still refuse during startup. Pace the next ask
+  // A dialable endpoint can still refuse a lookup. Pace the next ask
   // when waiting for a client or account change would return immediately.
   if (
-    target.lookupBudget === "startup" &&
+    target.lookupBudget === "landing" &&
     sendingAccount(target) === "signed-in" &&
     deps.clientFor(target.hostId) !== null
   )
     return waitFor(
-      Math.min(STARTUP_LOOKUP_RETRY_MS, Math.max(0, readyBy - Date.now())),
+      Math.min(LANDING_LOOKUP_RETRY_MS, Math.max(0, readyBy - Date.now())),
       signal,
     );
   return new Promise((resolve) => {

@@ -140,6 +140,7 @@ interface MirrorHostModules {
 class FakeHost {
   reachable = true;
   refuseLookups = false;
+  lookupReplyMs = 0;
   /** While set, the host answers only once it settles. */
   beforeReply: Promise<void> | null = null;
   readonly epics = new Set<string>();
@@ -149,6 +150,7 @@ class FakeHost {
   >();
   /** The epics it was asked about, in order. */
   readonly asked: string[] = [];
+  readonly lookupSignals: AbortSignal[] = [];
   readonly rows = new Map<string, DraftDocument>();
   readonly upsertAttempts = new Set<string>();
   beforeUpsert: Promise<void> | null = null;
@@ -257,7 +259,12 @@ class FakeHost {
             fatalDetails: null,
           }),
         );
-      return reply.then(() => ({
+      const delay = this.lookupReplyMs;
+      const ready =
+        delay > 0
+          ? new Promise<void>((resolve) => setTimeout(resolve, delay))
+          : reply;
+      return ready.then(() => ({
         tasks: Object.fromEntries(
           params.taskIds.map((id) => [
             id,
@@ -268,7 +275,14 @@ class FakeHost {
         ),
       }));
     }) as HostRequester<HostRpcRegistry>["request"];
-    return { request };
+    return {
+      request,
+      requestWithSignal: (method, params, signal) => {
+        if (method === "epic.getTaskContexts" && signal !== undefined)
+          this.lookupSignals.push(signal);
+        return request(method, params);
+      },
+    };
   }
 }
 
@@ -1106,6 +1120,7 @@ describe("a landing Send on the desktop", () => {
           getActiveHostId: () => HOST,
           getActiveHost: () => row,
           request: rpc,
+          requestWithSignal: rpc,
         }),
       },
       directory: {
@@ -1582,7 +1597,7 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
-  it.each(["refused then found", "unanswered"] as const)(
+  it.each(["refused then found", "slow positive", "past the window"] as const)(
     "uses the overdue launch window for a saved send (%s)",
     async (answer) => {
       const host = new FakeHost();
@@ -1626,54 +1641,81 @@ describe("a landing Send on the desktop", () => {
         }),
       ).toBe(true);
       const recordKey = `traycer-gui-app:initial-chat-handoffs:records:${encodeURIComponent(initialChatHandoffKey(scope))}`;
-      const reply = Promise.withResolvers<void>();
       host.refuseLookups = answer === "refused then found";
-      host.beforeReply = answer === "unanswered" ? reply.promise : null;
+      if (answer === "slow positive") host.lookupReplyMs = 1_200;
+      if (answer === "past the window") host.lookupReplyMs = 8_000;
 
-      try {
-        window.drive();
-        await elapse(2_000);
-        expect(host.asked).toEqual([]);
-        client.open();
-        await elapse(1_100);
-        expect(host.asked.length).toBeGreaterThan(0);
+      window.drive();
+      await elapse(2_000);
+      expect(host.asked).toEqual([]);
+      client.open();
+      await elapse(1_100);
+      expect(host.asked.length).toBeGreaterThan(0);
+      expect(stampShown(window, DRAFT)).toBe(true);
+      expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
+        status: "pending",
+      });
+
+      if (answer === "refused then found") {
+        host.refuseLookups = false;
+        signIn(window.auth, ALICE);
+        await elapse(1_000);
+        expect(host.asked.length).toBeGreaterThan(1);
+      } else {
+        expect(host.asked).toEqual([stamp.epicId]);
+      }
+      if (answer === "past the window") {
+        await elapse(launchedAt + 8_999 - Date.now());
         expect(stampShown(window, DRAFT)).toBe(true);
+        await elapse(1);
+        expect(host.lookupSignals.map(({ aborted }) => aborted)).toEqual([
+          true,
+        ]);
+        expect(main.draftIds("w1")).toEqual([DRAFT]);
+        expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
+          status: "failed",
+          failureReason: "Couldn't create the epic.",
+        });
+        await elapse(1_001);
+        expect(main.draftIds("w1")).toEqual([DRAFT]);
+        expect(host.asked).toEqual([stamp.epicId]);
+        expect(toasts.error).toHaveBeenCalledTimes(1);
+      } else {
+        if (answer === "slow positive") {
+          await elapse(100);
+          expect(host.asked).toEqual([stamp.epicId]);
+        }
+        expect(main.store.retiredState(DRAFT)).toBe("retired");
+        expect(shownDrafts(window)).toEqual([]);
+        expect(toasts.error).not.toHaveBeenCalled();
         expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
           status: "pending",
         });
-
-        if (answer === "refused then found") {
-          host.refuseLookups = false;
-          signIn(window.auth, ALICE);
-          await elapse(1_000);
-          expect(main.store.retiredState(DRAFT)).toBe("retired");
-          expect(shownDrafts(window)).toEqual([]);
-          expect(toasts.error).not.toHaveBeenCalled();
-          expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
-            status: "pending",
-          });
-        } else {
-          await elapse(launchedAt + 8_999 - Date.now());
-          expect(stampShown(window, DRAFT)).toBe(true);
-          expect(host.asked.length).toBeGreaterThan(1);
-          await elapse(launchedAt + 10_000 - Date.now());
-          expect(main.draftIds("w1")).toEqual([DRAFT]);
-          expect(toasts.error).toHaveBeenCalledTimes(1);
-          expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
-            status: "failed",
-            failureReason: "Couldn't create the epic.",
-          });
-          reply.resolve();
-          await elapse(1_000);
-          expect(main.draftIds("w1")).toEqual([DRAFT]);
-          expect(toasts.error).toHaveBeenCalledTimes(1);
-        }
-        expect(main.stamps()).toEqual({});
-      } finally {
-        reply.resolve();
       }
+      expect(main.stamps()).toEqual({});
     },
   );
+
+  it("retries a refused lookup within the running send's readiness window", async () => {
+    const host = new FakeHost();
+    const main = await startMain(null);
+    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
+    await writeDraft(window, DRAFT, "ship it");
+    await pressSend(window, "epic-a", ALICE, DRAFT);
+    host.epics.add("epic-a");
+    host.refuseLookups = true;
+    window.drive();
+
+    await elapse(DEADLINE_MS);
+    expect(host.asked).toEqual(["epic-a"]);
+    expect(stampShown(window, DRAFT)).toBe(true);
+    host.refuseLookups = false;
+    await elapse(250);
+
+    expect(host.asked).toEqual(["epic-a", "epic-a"]);
+    expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(toasts.error).not.toHaveBeenCalled();
+  });
 
   it.each(["running", "kill and relaunch", "Clear"] as const)(
     "gives up a send even when the deadline lookup never answers (%s)",
@@ -1732,7 +1774,7 @@ describe("a landing Send on the desktop", () => {
     },
   );
 
-  it("gives up at 90 s, cancels the create, says so, and nothing delivers it after, whenever the host comes back", async () => {
+  it("cancels the create at 90 s and gives up when the running lookup window ends", async () => {
     const host = new FakeHost();
     host.reachable = false;
     const main = await startMain(null);
@@ -1746,6 +1788,9 @@ describe("a landing Send on the desktop", () => {
 
     await elapse(1);
     expect(create?.aborted).toBe(true);
+    expect(stampShown(window, DRAFT)).toBe(true);
+
+    await elapse(1_000);
     expect(main.stamps()).toEqual({});
     expect(toasts.error).toHaveBeenCalledTimes(1);
     expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
@@ -2797,7 +2842,7 @@ describe("a landing Send on the desktop", () => {
     expect(host.deleteAttempts).toEqual([]);
   });
 
-  it("unlocks an account draft at the deadline even when its host cannot confirm absence", async () => {
+  it("unlocks an account draft at the end of the lookup window when the host cannot confirm absence", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
@@ -2815,7 +2860,7 @@ describe("a landing Send on the desktop", () => {
     await applyIncoming(w, offer);
     host.reachable = false;
     w.drive();
-    await elapse(DEADLINE_MS);
+    await elapse(DEADLINE_MS + 1_000);
     expect(restarted.view().clearedStamps).toEqual({});
 
     host.reachable = true;
@@ -3590,7 +3635,7 @@ describe("a landing Send on the desktop", () => {
           "send",
         );
         window.drive();
-        await elapse(DEADLINE_MS);
+        await elapse(DEADLINE_MS + 1_000);
         expect(main.stamps()).toEqual({});
         expect(await readFile(stagedFile, "utf8")).toContain(
           "/staged-workspace",

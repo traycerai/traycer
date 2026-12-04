@@ -4729,7 +4729,10 @@ describe("useLandingComposerActions", () => {
         return deadlineAnswer.promise;
       }) as HostRequester<HostRpcRegistry>["request"];
       const stop = startHeldLandingSends({
-        clientFor: () => ({ request: deadlineLook }),
+        clientFor: () => ({
+          request: deadlineLook,
+          requestWithSignal: deadlineLook,
+        }),
       });
       openDraftTab("draft-late-look");
       const createGate = deferred<unknown>();
