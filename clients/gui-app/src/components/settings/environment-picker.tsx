@@ -153,9 +153,9 @@ function useEnvironmentPickerModel(scope: HostScope): {
  * moved. Waits until that list has answered, so whether the computer's status
  * or the list answers first cannot change the result. A computer the list
  * does not name (hidden from this app) is not carried: Personal's own choice
- * stands, as it does for a computer that left the account. A named entry,
- * pending or requested since this began (`startFollow`), is the person's act
- * and keeps the computer it names.
+ * stands, as it does for a computer that left the account. A named entry still
+ * pending is the person's act and keeps the computer it names; one that has
+ * landed has changed the pick, and this is no longer mounted.
  *
  * Mounted by the dropdown and by the upkeep alike; the first to write wins
  * and the other then finds no Local pick to turn.
@@ -163,9 +163,6 @@ function useEnvironmentPickerModel(scope: HostScope): {
 function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
   const { hostId, hostName } = props.pick;
   const running = useHostsRunningPersonal(true);
-  const [startedAct] = useState(
-    () => useSettingsEnvironmentPickStore.getState().acts,
-  );
   const answered = running.state !== "loading";
   const named = running.hosts.some((host) => host.hostId === hostId);
   useEffect(() => {
@@ -177,11 +174,7 @@ function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
       picks.defaultPick.kind === "local" &&
       picks.defaultPick.hostId === hostId;
     if (!onPick && !onDefault) return;
-    if (
-      named &&
-      picks.acts === startedAct &&
-      useSettingsHostScopeStore.getState().pendingHostId === null
-    ) {
+    if (named && useSettingsHostScopeStore.getState().pendingHostId === null) {
       useSettingsHostScopeStore.setState((state) => ({
         hostByEnvironment: {
           ...state.hostByEnvironment,
@@ -191,7 +184,7 @@ function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
     }
     if (onPick) picks.setPickUnprompted(PERSONAL_PICK);
     else picks.setDefaultPick(PERSONAL_PICK, picks.defaultHostId);
-  }, [answered, named, hostId, hostName, startedAct]);
+  }, [answered, named, hostId, hostName]);
   return null;
 }
 

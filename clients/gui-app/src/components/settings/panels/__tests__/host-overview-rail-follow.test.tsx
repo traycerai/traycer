@@ -24,16 +24,24 @@ import {
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 const reads = vi.hoisted(() => ({
   statuses: new Map<string, EnvironmentStatusResponseV13 | null>(),
+  runningHostIds: [] as string[],
 }));
 
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   () => ({
     useHostsRunningPersonal: () => ({
-      hosts: [],
+      hosts: reads.runningHostIds.map((hostId) => ({
+        hostId,
+        hostName: hostId,
+        name: hostId,
+        kind: "personal" as const,
+        isThisComputer: false,
+      })),
       state: "ready" as const,
       thisComputerUnread: false,
       readFailed: false,
@@ -96,6 +104,15 @@ const BINDING: EnvironmentHostBinding = {
 };
 
 function mount(status: EnvironmentStatusResponseV13): void {
+  mountRail(status, "picker-first");
+}
+
+// The Overview's follow and the dropdown's carry both run in the effects of
+// one commit, so which is mounted first decides which runs first.
+function mountRail(
+  status: EnvironmentStatusResponseV13,
+  order: "picker-first" | "overview-first",
+): void {
   reads.statuses.set("old", status);
   recordNegotiatedHostManifest("old", {
     "environment.status": { major: 1, minor: 1 },
@@ -106,26 +123,32 @@ function mount(status: EnvironmentStatusResponseV13): void {
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const railFollowRef: RefObject<RailFollowOwner | null> = { current: null };
+  const picker = (
+    <EnvironmentPicker
+      scope={hostScopeFixture({
+        hosts: [host],
+        host,
+        activeHostId: "old",
+      })}
+    />
+  );
+  const overview = (
+    <HostOverviewSettingsCard
+      client={client}
+      hostId="old"
+      hostName="Old laptop"
+      status={status}
+      binding={BINDING}
+      owner={null}
+      isLocalMachine={false}
+      receipt={NO_RECEIPT}
+      railFollowRef={railFollowRef}
+    />
+  );
   render(
     <QueryClientProvider client={queryClient}>
-      <EnvironmentPicker
-        scope={hostScopeFixture({
-          hosts: [host],
-          host,
-          activeHostId: "old",
-        })}
-      />
-      <HostOverviewSettingsCard
-        client={client}
-        hostId="old"
-        hostName="Old laptop"
-        status={status}
-        binding={BINDING}
-        owner={null}
-        isLocalMachine={false}
-        receipt={NO_RECEIPT}
-        railFollowRef={railFollowRef}
-      />
+      {order === "picker-first" ? picker : overview}
+      {order === "picker-first" ? overview : picker}
     </QueryClientProvider>,
   );
 }
@@ -138,6 +161,8 @@ async function flushEffects(): Promise<void> {
 
 beforeEach(() => {
   reads.statuses.clear();
+  reads.runningHostIds = [];
+  useSettingsHostScopeStore.getState().reset();
   useSettingsEnvironmentPickStore.setState({
     pick: null,
     defaultPick: PERSONAL_PICK,
@@ -278,6 +303,30 @@ describe("the Overview row and the Environment dropdown during a move", () => {
       ),
     ).toBeTruthy();
   });
+
+  it.each(["picker-first", "overview-first"] as const)(
+    "turns its own Local pick into Personal with the computer carried, not by the Overview's own write (%s)",
+    async (order) => {
+      useSettingsEnvironmentPickStore.getState().setPick({
+        kind: "local",
+        hostId: "old",
+        hostName: "Old laptop",
+      });
+      useSettingsHostScopeStore.setState({
+        hostByEnvironment: { personal: { hostId: "other", name: "Other" } },
+      });
+      reads.runningHostIds = ["old"];
+      mountRail(environmentStatusFixture(moving), order);
+      await flushEffects();
+
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+      expect(
+        useSettingsHostScopeStore.getState().hostByEnvironment["personal"],
+      ).toEqual({ hostId: "old", name: "Old laptop" });
+    },
+  );
 });
 
 describe("the Overview row when the rail already shows the host source", () => {
