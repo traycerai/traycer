@@ -272,6 +272,65 @@ async function askAcrossHostAway(
   }
 }
 
+interface PendingAmbientAwait {
+  readonly hostId: string;
+  timer: number | null;
+  controller: AbortController | null;
+}
+const pendingAmbientAwaits = new WeakMap<AbortSignal, PendingAmbientAwait>();
+const detachedAmbientAwaits = new Map<string, Set<AbortController>>();
+
+/** Keep an already-dispatched banner wait alive for at most one response budget. */
+export function retainPendingAmbientAwait(
+  controller: AbortController,
+): boolean {
+  const pending = pendingAmbientAwaits.get(controller.signal);
+  if (pending === undefined || controller.signal.aborted) return false;
+  if (pending.timer === null) {
+    pending.controller = controller;
+    const detached = detachedAmbientAwaits.get(pending.hostId) ?? new Set();
+    detached.add(controller);
+    detachedAmbientAwaits.set(pending.hostId, detached);
+    pending.timer = window.setTimeout(
+      () => controller.abort(),
+      PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+    );
+  }
+  return true;
+}
+
+function removeDetachedAmbientAwait(
+  hostId: string,
+  controller: AbortController,
+): void {
+  const detached = detachedAmbientAwaits.get(hostId);
+  if (detached === undefined) return;
+  detached.delete(controller);
+  if (detached.size === 0) detachedAmbientAwaits.delete(hostId);
+}
+
+function discardAmbientRetention(signal: AbortSignal): boolean {
+  const pending = pendingAmbientAwaits.get(signal);
+  if (pending === undefined) return false;
+  pendingAmbientAwaits.delete(signal);
+  if (pending.timer !== null) window.clearTimeout(pending.timer);
+  if (pending.controller === null) return false;
+  removeDetachedAmbientAwait(pending.hostId, pending.controller);
+  pending.controller.abort();
+  return true;
+}
+
+function updateAmbientRetention(
+  signal: AbortSignal,
+  hostId: string | null,
+): void {
+  if (hostId === null) {
+    discardAmbientRetention(signal);
+  } else if (!pendingAmbientAwaits.has(signal)) {
+    pendingAmbientAwaits.set(signal, { hostId, timer: null, controller: null });
+  }
+}
+
 // Only a response from a dispatch that enforced the 6.1 host capability can
 // prove the Antigravity ambient await used the fixed completion contract.
 const guardedAmbientAnswers = new WeakSet<AwaitLoginAnswer>();
@@ -295,6 +354,7 @@ async function awaitWithRecording(
         supportsAntigravityUsage(
           readNegotiatedMethodVersion(hostId, "host.getRateLimitUsage"),
         );
+      updateAmbientRetention(variables.signal, guarded ? hostId : null);
       function requirement(
         requireCapability: boolean,
       ): RequiredHostMethodVersion | null {
@@ -321,6 +381,7 @@ async function awaitWithRecording(
         if (!guarded || !(error instanceof HostMethodVersionUnsatisfiedError))
           throw error;
         guardedAnswer = false;
+        if (discardAmbientRetention(variables.signal)) throw error;
         return send(false);
       }
     });
@@ -485,6 +546,20 @@ function useProvidersAwaitLoginCore(
             hostClientUnavailableError("providers.awaitLogin"),
           );
         }
+        const retainable =
+          ambientReconnect &&
+          variables.request.providerId === "antigravity" &&
+          variables.request.profileId === null;
+        if (retainable) {
+          const hostId = client.getActiveHostId();
+          if (hostId !== null) {
+            const detached = detachedAmbientAwaits.get(hostId);
+            detachedAmbientAwaits.delete(hostId);
+            if (detached !== undefined) {
+              for (const controller of detached) controller.abort();
+            }
+          }
+        }
         return awaitWithRecording(client, variables, recordSignInRequest, {
           targeted,
           ambientReconnect,
@@ -600,6 +675,15 @@ function useProvidersAwaitLoginCore(
         await queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(context.hostId, "providers.list"),
         });
+      },
+      onSettled: (_data, _error, variables) => {
+        const pending = pendingAmbientAwaits.get(variables.signal);
+        if (pending?.timer !== null && pending?.timer !== undefined)
+          window.clearTimeout(pending.timer);
+        pendingAmbientAwaits.delete(variables.signal);
+        if (pending?.controller !== null && pending?.controller !== undefined) {
+          removeDetachedAmbientAwait(pending.hostId, pending.controller);
+        }
       },
       onError: (error, variables) => {
         // A wait the caller itself dropped is not a failure to confirm

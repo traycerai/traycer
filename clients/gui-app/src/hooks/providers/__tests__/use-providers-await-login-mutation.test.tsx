@@ -6,7 +6,10 @@ import type {
   ProviderLoginProfileOutcome,
   ProviderMutationCliStateV21,
 } from "@traycer/protocol/host/provider-schemas";
-import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-schemas";
+import {
+  DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
+  PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+} from "@traycer/protocol/host/provider-schemas";
 import {
   HostRequestAbortedError,
   HostMethodVersionUnsatisfiedError,
@@ -125,6 +128,7 @@ vi.mock("@/lib/host-error-toast", async (importOriginal) => {
 });
 
 import {
+  retainPendingAmbientAwait,
   useProvidersAwaitLogin,
   useProvidersAwaitLoginForClient,
   type AwaitLoginAnswer,
@@ -558,6 +562,7 @@ describe("useProvidersAwaitLogin overlay merge", () => {
     await waitFor(() =>
       expect(mocks.requestWithOptions).toHaveBeenCalledTimes(1),
     );
+    expect(retainPendingAmbientAwait(controller)).toBe(true);
     await act(async () => {
       controller.abort();
       resolveAnswer({
@@ -569,6 +574,60 @@ describe("useProvidersAwaitLogin overlay merge", () => {
       await completion;
     });
     expect(queryClient.getQueryData(key)).toBe("previous usage");
+    expect(retainPendingAmbientAwait(controller)).toBe(false);
+  });
+
+  it("bounds a retained ambient reconnect wait", async () => {
+    vi.useFakeTimers();
+    try {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "host.getRateLimitUsage": { major: 6, minor: 1 },
+      });
+      const { wrapper } = makeWrapper();
+      let resolveAnswer: (answer: AwaitLoginResponse) => void = () => {
+        throw new Error("request not started");
+      };
+      mocks.requestWithOptions.mockImplementationOnce(
+        () =>
+          new Promise<AwaitLoginResponse>((resolve) => {
+            resolveAnswer = resolve;
+          }),
+      );
+      const { result } = renderHook(() => useProvidersAwaitLogin(), {
+        wrapper,
+      });
+      const controller = new AbortController();
+      let completion: Promise<AwaitLoginAnswer> | undefined;
+      act(() => {
+        completion = result.current.mutateAsync({
+          request: { providerId: "antigravity", profileId: null },
+          signal: controller.signal,
+          readsProfileOutcome: false,
+        });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(mocks.requestWithOptions).toHaveBeenCalledTimes(1);
+      expect(retainPendingAmbientAwait(controller)).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS - 1,
+        );
+      });
+      expect(controller.signal.aborted).toBe(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(controller.signal.aborted).toBe(true);
+      await act(async () => {
+        resolveAnswer(ordinaryAwaitAnswer());
+        await completion;
+      });
+      expect(retainPendingAmbientAwait(controller)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("leaves another provider's authenticated reconnect unchanged", async () => {

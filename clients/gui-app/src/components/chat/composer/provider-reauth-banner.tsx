@@ -765,6 +765,7 @@ function OAuthReauthForm({
     // No profile picker yet - re-auth always targets the ambient login, not
     // a Traycer-managed profile.
     existingProfileId: null,
+    retainAwaitOnUnmount: providerId === "antigravity",
     loginCapability,
     startLogin,
     awaitLogin,
