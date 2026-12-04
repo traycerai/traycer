@@ -23,6 +23,7 @@ import { giveNotFinishedLine } from "@/components/settings/panels/team-give-copy
 import type { GiveAnswer } from "@/components/settings/panels/team-give-dialog";
 import {
   useGiveAttempt,
+  type GiveAttemptRecord,
   type FollowedGive,
 } from "@/components/settings/panels/use-give-attempt";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -123,15 +124,19 @@ function useOwnershipReceipt(
     }),
   );
   const { attemptId, reread } = attempt;
+  const endGive = (give: HeldGive, end: GiveEnding): void => {
+    if (end === "given") setShown({ holder, line: give.line });
+    setLast({
+      give: { ...give, attemptId },
+      ending: end,
+      say: !met.end(end) && give.send?.watched === false,
+    });
+  };
   const ending = giveEnding(startedGive, attempt, ownership);
   if (startedGive !== null && ending !== null) {
-    if (ending === "given") setShown({ holder, line: startedGive.line });
     setStarted(null);
-    setLast({
-      give: { ...startedGive, attemptId },
-      ending,
-      say: !met.end(ending) && startedGive.send?.watched === false,
-    });
+    // A lost start that never began is over here too, and says nothing.
+    if (ending !== "not_begun") endGive(startedGive, ending);
   }
   const heldGive = (
     give: StartedGive,
@@ -216,11 +221,12 @@ function useOwnershipReceipt(
 /** How the followed give ended, once it has. */
 function giveEnding(
   give: HeldGive | null,
-  attempt: { readonly confirmed: boolean; readonly ended: boolean },
+  attempt: Pick<GiveAttemptRecord, "confirmed" | "ended" | "notBegun">,
   ownership: OwnerRead,
-): GiveEnding | null {
+): GiveEnding | "not_begun" | null {
   if (give === null) return null;
   if (attempt.confirmed || ownerReadNamesTeam(ownership, give)) return "given";
+  if (attempt.notBegun) return "not_begun";
   return attempt.ended ? "not_finished" : null;
 }
 

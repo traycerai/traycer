@@ -9,6 +9,7 @@ import {
   isEnvironmentComputer,
   isStaleLocalPick,
   LOCAL_BADGE_TOOLTIP,
+  movedLocalPickHostId,
   personalSubtitle,
   teamOwnsHost,
   type EnvironmentPickerModel,
@@ -68,7 +69,10 @@ import {
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import {
+  useSettingsHostScopeStore,
+  type SettingsHostSelection,
+} from "@/stores/settings/settings-host-scope-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
@@ -77,6 +81,8 @@ import {
   useMoveSheetStore,
   type MoveSheetTarget,
 } from "@/stores/settings/move-sheet-store";
+
+type LocalPick = Extract<EnvironmentPick, { readonly kind: "local" }>;
 
 /**
  * The model the Environment dropdown draws, from each computer's
@@ -87,13 +93,24 @@ import {
  * computer's state. Personal, not the window's default, because the default
  * can be another computer's Local row: a pick never changes to a different
  * computer by itself.
+ *
+ * The Local pick on screen (the person's, or the window's default when they
+ * have none) whose computer moved to Personal (`movedLocalPickHostId`) is
+ * returned as `moved` and left for {@link MovedPickCarry}, which turns it
+ * into Personal with that computer still shown.
  */
 function useEnvironmentPickerModel(scope: HostScope): {
   readonly picker: EnvironmentPickerModel;
   readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
+  readonly moved: LocalPick | null;
 } {
   const model = useEnvironmentStatusModel(scope);
   const pick = useSettingsEnvironmentPickStore((state) => state.pick);
+  const shownDefault = useSettingsEnvironmentPickStore((state) =>
+    state.pick === null && state.defaultHostId === scope.activeHostId
+      ? state.defaultPick
+      : null,
+  );
   const setPickUnprompted = useSettingsEnvironmentPickStore(
     (state) => state.setPickUnprompted,
   );
@@ -101,16 +118,26 @@ function useEnvironmentPickerModel(scope: HostScope): {
     (state) => state.setDefaultPick,
   );
   const statuses = model.statuses;
+  const shown = pick ?? shownDefault;
+  const moved =
+    shown?.kind === "local" &&
+    movedLocalPickHostId(shown, model.picker, statuses) !== null
+      ? shown
+      : null;
   const staleHostId =
-    pick?.kind === "local" && isStaleLocalPick(pick, model.picker, statuses)
+    pick?.kind === "local" &&
+    moved === null &&
+    isStaleLocalPick(pick, model.picker, statuses)
       ? pick.hostId
       : null;
   const { defaultPick } = model.picker;
+  const defaultMoved = pick === null && moved !== null;
   // Syncs host-reported state into the window's pick: the store is read by
   // pages that do not mount this hook.
   useEffect(() => {
+    if (defaultMoved) return;
     setDefaultPick(defaultPick, scope.activeHostId);
-  }, [defaultPick, setDefaultPick, scope.activeHostId]);
+  }, [defaultMoved, defaultPick, setDefaultPick, scope.activeHostId]);
   // Only the pick this render found stale: a newer pick is left alone.
   useEffect(() => {
     if (staleHostId === null) return;
@@ -119,7 +146,112 @@ function useEnvironmentPickerModel(scope: HostScope): {
       setPickUnprompted(PERSONAL_PICK);
     }
   }, [staleHostId, setPickUnprompted]);
-  return model;
+  return { ...model, moved };
+}
+
+/** Personal's host list as the carry reads it. */
+interface MovedPickList {
+  /** The list has answered, or failed: anything but `loading`. */
+  readonly answered: boolean;
+  /** The list names the computer that moved. */
+  readonly named: boolean;
+}
+
+/**
+ * What the carry writes for a Local pick whose computer moved to Personal, or
+ * `null` for nothing yet. A pure function of what is live when it is asked:
+ *
+ *  - A pending named entry wins while it is pending: nothing is written. One
+ *    that lands has written its own pick, so the moved pick is no longer
+ *    stored and nothing is written; one that is abandoned leaves it, and the
+ *    carry applies.
+ *  - Until Personal's list has answered, nothing is written, so whether the
+ *    computer's status or the list answers first cannot change the result.
+ *  - A pick the person has since changed, or a default no longer on this
+ *    computer, is not the moved pick: nothing is written.
+ *  - Otherwise the stored pick (or the window's default) becomes Personal,
+ *    with the computer shown under Personal when the list names it. A
+ *    computer the list does not name (hidden from this app) is not shown:
+ *    Personal's own choice stands, as for a computer that left the account.
+ */
+function movedPickCarry(input: {
+  readonly pendingHostId: string | null;
+  readonly pick: EnvironmentPick | null;
+  readonly defaultPick: EnvironmentPick;
+  readonly moved: LocalPick;
+  readonly list: MovedPickList;
+}): {
+  readonly onPick: boolean;
+  readonly shown: SettingsHostSelection | null;
+} | null {
+  const { pendingHostId, pick, defaultPick, moved, list } = input;
+  if (pendingHostId !== null || !list.answered) return null;
+  const onPick = pick?.kind === "local" && pick.hostId === moved.hostId;
+  const onDefault =
+    pick === null &&
+    defaultPick.kind === "local" &&
+    defaultPick.hostId === moved.hostId;
+  if (!onPick && !onDefault) return null;
+  return {
+    onPick,
+    shown: list.named ? { hostId: moved.hostId, name: moved.hostName } : null,
+  };
+}
+
+/**
+ * The one site that writes the carry ({@link movedPickCarry}), reading the
+ * pending entry and the pick from the stores at the moment it runs: the same
+ * answer whatever woke it.
+ */
+function settleMovedPick(moved: LocalPick, list: MovedPickList): void {
+  const picks = useSettingsEnvironmentPickStore.getState();
+  const carry = movedPickCarry({
+    pendingHostId: useSettingsHostScopeStore.getState().pendingHostId,
+    pick: picks.pick,
+    defaultPick: picks.defaultPick,
+    moved,
+    list,
+  });
+  if (carry === null) return;
+  const { shown } = carry;
+  if (shown !== null) {
+    useSettingsHostScopeStore.setState((state) => ({
+      hostByEnvironment: {
+        ...state.hostByEnvironment,
+        [environmentPickValue(PERSONAL_PICK)]: shown,
+      },
+    }));
+  }
+  if (carry.onPick) picks.setPickUnprompted(PERSONAL_PICK);
+  else picks.setDefaultPick(PERSONAL_PICK, picks.defaultHostId);
+}
+
+/**
+ * Turns the Local pick on screen whose computer moved to Personal into
+ * Personal with that computer still shown (`settleMovedPick`). The decision
+ * runs only in this effect, after a commit, and every wake is a render: the
+ * status or Personal's list answering, and the pending entry changing
+ * (requested, replaced, landed or abandoned). Never from inside a store's
+ * notification, so a store passing through "no entry" while one entry
+ * replaces another is never seen. A pick the person makes changes `pick`,
+ * which remounts or unmounts this.
+ *
+ * Mounted by the dropdown and by the upkeep alike; the first to write wins
+ * and the other then finds no moved pick to turn.
+ */
+function MovedPickCarry(props: { readonly pick: LocalPick }): ReactNode {
+  const { hostId, hostName } = props.pick;
+  const running = useHostsRunningPersonal(true);
+  const answered = running.state !== "loading";
+  const named = running.hosts.some((host) => host.hostId === hostId);
+  // Wakes the decision only; the decision reads the pending entry live.
+  const pendingHostId = useSettingsHostScopeStore(
+    (state) => state.pendingHostId,
+  );
+  useEffect(() => {
+    settleMovedPick({ kind: "local", hostId, hostName }, { answered, named });
+  }, [answered, named, hostId, hostName, pendingHostId]);
+  return null;
 }
 
 /**
@@ -165,6 +297,8 @@ function awayPickerRows(input: {
  * moved, or turned out to be a team's, would keep its page offering the move.
  * Mounted with every Settings page (`SettingsPanelForSection`); with the
  * dropdown on screen too, both write the same answer. A Local pick whose
+ * computer moved to Personal is Personal with that computer still shown
+ * ({@link MovedPickCarry}). A Local pick whose
  * computer the account's host lists, both read, no longer name is Personal on
  * the same page, and a computer chosen inside a configuration that they no
  * longer name is dropped, so the configuration opens with none chosen. This
@@ -174,7 +308,9 @@ function awayPickerRows(input: {
  * offline computer, or a list that failed, keeps both.
  */
 export function EnvironmentPickUpkeep(): ReactNode {
-  useEnvironmentPickerModel(useHostScopeFor(WINDOW_HOST_SELECTION));
+  const { moved } = useEnvironmentPickerModel(
+    useHostScopeFor(WINDOW_HOST_SELECTION),
+  );
   const removedHostId = usePersonalHostScope().vanishedHostId;
   useEffect(() => {
     if (removedHostId === null) return;
@@ -213,16 +349,23 @@ export function EnvironmentPickUpkeep(): ReactNode {
     });
   }, [hosts, listsResolved, listsFailed, chosen, userId]);
   const configuration = configurationOf(pick);
-  return configuration !== null &&
-    leavesWithConfiguration(configuration) &&
-    pickHostId !== null ? (
-    <LeftConfigurationUpkeep
-      key={JSON.stringify([pickEnvironment, pickHostId])}
-      configuration={configuration}
-      environment={pickEnvironment}
-      hostId={pickHostId}
-    />
-  ) : null;
+  return (
+    <>
+      {moved === null ? null : (
+        <MovedPickCarry key={moved.hostId} pick={moved} />
+      )}
+      {configuration !== null &&
+      leavesWithConfiguration(configuration) &&
+      pickHostId !== null ? (
+        <LeftConfigurationUpkeep
+          key={JSON.stringify([pickEnvironment, pickHostId])}
+          configuration={configuration}
+          environment={pickEnvironment}
+          hostId={pickHostId}
+        />
+      ) : null}
+    </>
+  );
 }
 
 /**
@@ -318,8 +461,11 @@ export function EnvironmentPicker(props: {
     ],
   };
   const openAddHost = useAddHostDialogStore((state) => state.openDialog);
+  // A default held on its moved computer (`moved`) is what the pages show
+  // until the carry turns it, so the trigger names it too.
+  const heldDefault = status.moved;
   const pick = useSettingsEnvironmentPickStore(
-    (state) => state.pick ?? model.defaultPick,
+    (state) => state.pick ?? heldDefault ?? model.defaultPick,
   );
   const setPick = useSettingsEnvironmentPickStore((state) => state.setPick);
   const openMoveSheet = useMoveSheetStore((state) => state.openSheet);
@@ -421,6 +567,9 @@ export function EnvironmentPicker(props: {
         onClose={() => setReviewing(null)}
         onAccepted={() => setReviewing(null)}
       />
+      {status.moved === null ? null : (
+        <MovedPickCarry key={status.moved.hostId} pick={status.moved} />
+      )}
     </>
   );
 }
@@ -431,7 +580,10 @@ export function EnvironmentPicker(props: {
  */
 function personalRowSubtitle(running: HostsRunningConfiguration): string {
   if (running.state !== "ready") return "your settings";
-  return personalSubtitle(running.hosts.map((host) => host.name));
+  return personalSubtitle(
+    running.hosts.map((host) => host.name),
+    running.hiddenRunning,
+  );
 }
 
 /**

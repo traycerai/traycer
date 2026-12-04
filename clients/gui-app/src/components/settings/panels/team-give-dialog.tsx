@@ -51,6 +51,7 @@ import {
   givesToTeam,
   useGiveAttempt,
   type FollowedGive,
+  type GiveAttemptRecord,
 } from "@/components/settings/panels/use-give-attempt";
 import {
   HOST_UNKNOWN_OUTCOME_NOTICE,
@@ -101,6 +102,8 @@ export function TeamGiveDialog(props: {
   });
   const start = useEnvironmentMoveStartMutation(props.client, null);
   const [attempt, setAttempt] = useState<GiveAttempt | null>(null);
+  // From a press on, this dialog's give is its own, whichever answer comes first.
+  const [pressed, setPressed] = useState(false);
   const [notFinished, setNotFinished] = useState(props.openedUnfinished);
   // The computer said no move waits, yet its status shows none running: the
   // refusal is all there is to show, with its Retry.
@@ -110,7 +113,9 @@ export function TeamGiveDialog(props: {
     props.hostId,
     team.environmentId,
   );
-  const followed = useGiveAttempt(props.client, followedGive(originAttempt));
+  const followed = useOwnGiveFollowed(props.client, originAttempt, () =>
+    setAttempt(null),
+  );
   const { given, ended, reread } = followed;
   const startUnknown = startOutcomeUnknown(originAttempt, followed);
   const ownership = useGiveOwnership(attempt, originAttempt, given);
@@ -159,6 +164,7 @@ export function TeamGiveDialog(props: {
       team,
       onGiven: props.onGiven,
     };
+    setPressed(true);
     setAttempt(null);
     setNotFinished(false);
     const answer = start
@@ -182,8 +188,8 @@ export function TeamGiveDialog(props: {
   const elsewhere = !nothingRunning && underWayElsewhere(plan, startSent);
   const { giveUnderWay, onGiveMet } = props;
   useEffect(() => {
-    if (!startSent && giveUnderWay !== null) onGiveMet(giveUnderWay);
-  }, [startSent, giveUnderWay, onGiveMet]);
+    if (!pressed && giveUnderWay !== null) onGiveMet(giveUnderWay);
+  }, [pressed, giveUnderWay, onGiveMet]);
   const giving =
     start.isPending ||
     elsewhere ||
@@ -339,6 +345,20 @@ function MoveUnderWayWatch(props: {
   return null;
 }
 
+/**
+ * This opening's give as the computer's records follow it. A lost start that
+ * never began is forgotten: the dialog is as before it, and says nothing.
+ */
+function useOwnGiveFollowed(
+  client: HostClient<HostRpcRegistry>,
+  attempt: GiveAttempt | null,
+  forget: () => void,
+): GiveAttemptRecord {
+  const followed = useGiveAttempt(client, followedGive(attempt));
+  if (followed.notBegun) forget();
+  return followed;
+}
+
 /** The give this opening started, as the computer's records follow it. */
 function followedGive(attempt: GiveAttempt | null): FollowedGive | null {
   if (attempt === null) return null;
@@ -383,10 +403,15 @@ function startRefusal(error: Error | null, unknown: boolean): string | null {
   return unknown ? HOST_UNKNOWN_OUTCOME_NOTICE : null;
 }
 
-/** The computer may have started the give; one it attests it never ran is a failure. */
+/**
+ * Only the start's own lost answer leaves the give possibly begun: a lost
+ * answer to the stage or the acceptance means the start was never sent.
+ */
 function startAnswerLost(error: unknown): boolean {
   return (
-    error instanceof HostRpcError && isUnknownOutcomeTransportFailure(error)
+    error instanceof HostRpcError &&
+    error.method === "environment.move.start" &&
+    isUnknownOutcomeTransportFailure(error)
   );
 }
 

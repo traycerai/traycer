@@ -72,8 +72,7 @@ async function readGiveOwner(
       result.host.owner.id === team.teamId
     )
       return "team";
-    // A give that may never have begun, or not yet, has not ended.
-    return give.attemptId === null ? "unread" : "other";
+    return "other";
   } catch {
     return "unread";
   }
@@ -194,6 +193,36 @@ function useOwnerAfterAttempt(
   return decidedHere ? decided.owner : named;
 }
 
+/** What the computer's records and the owner read say of a followed give. */
+export interface GiveAttemptRecord {
+  readonly given: boolean;
+  /** An owner read begun after the attempt's record was gone named the team. */
+  readonly confirmed: boolean;
+  readonly ended: boolean;
+  /** The start's answer was lost, no status has shown its attempt, and an owner read names someone else. */
+  readonly notBegun: boolean;
+  /** The start's answer was lost, and a status asked since shows no attempt of it. */
+  readonly unseen: boolean;
+  /** The give's attempt: the start's answer, or the one a status has shown. */
+  readonly attemptId: string | null;
+  /** Reads the status again, dropping a read sent before; returns the answers it had taken before. */
+  reread: () => number;
+}
+
+/** The ending the status's record of the attempt and the owner read give it. */
+function giveEnding(
+  own: StatusMove,
+  named: "team" | "other" | null,
+  seen: boolean,
+): Pick<GiveAttemptRecord, "given" | "confirmed" | "ended" | "notBegun"> {
+  return {
+    given: own?.state === "done" || named === "team",
+    confirmed: named === "team",
+    ended: own?.state === "needs_person" || (seen && named === "other"),
+    notBegun: !seen && named === "other",
+  };
+}
+
 /**
  * The give's attempt as the computer's own records say, for the give dialog,
  * the Overview's receipt and the app-wide watcher alike. Only a recorded
@@ -205,7 +234,7 @@ function useOwnerAfterAttempt(
  *   says the attempt is over, not how: an owner read begun after that answer
  *   decides. It names the team: given; anyone else: not finished, unless the
  *   start's answer was lost and no status has shown its attempt, when the
- *   give may never have begun and only "given" can be concluded.
+ *   give never began (`notBegun`).
  *
  * An unreadable status, a computer no longer listed, and an owner read that
  * does not answer conclude nothing; the next status answer asks again.
@@ -217,18 +246,7 @@ function useOwnerAfterAttempt(
 export function useGiveAttempt(
   client: HostClient<HostRpcRegistry> | null,
   give: FollowedGive | null,
-): {
-  readonly given: boolean;
-  /** An owner read begun after the attempt's record was gone named the team. */
-  readonly confirmed: boolean;
-  readonly ended: boolean;
-  /** The start's answer was lost, and a status asked since shows no attempt of it. */
-  readonly unseen: boolean;
-  /** The give's attempt: the start's answer, or the one a status has shown. */
-  readonly attemptId: string | null;
-  /** Reads the status again, dropping a read sent before; returns the answers it had taken before. */
-  reread: () => number;
-} {
+): GiveAttemptRecord {
   const entry = statusEntry(client);
   const status = useHostQuery<HostRpcRegistry, "environment.status">({
     ...entry,
@@ -250,11 +268,10 @@ export function useGiveAttempt(
       ? status.dataUpdatedAt
       : null;
   const named = useOwnerAfterAttempt(followed, overAt);
+  const seen = followed?.attemptId !== null;
   return {
-    given: own?.state === "done" || named === "team",
-    confirmed: named === "team",
-    ended: own?.state === "needs_person" || named === "other",
-    unseen: followed?.attemptId === null && overAt !== null,
+    ...giveEnding(own, named, seen),
+    unseen: !seen && overAt !== null,
     attemptId: followed?.attemptId ?? null,
     reread: () => {
       const before = answerCount(queryClient, hash);
