@@ -283,6 +283,7 @@ import {
   useChatEvictionServing,
   useChatServing,
   useChatServingHostId,
+  useTakeServingHandoff,
 } from "@/lib/chats/chat-serving-witness";
 import {
   useEvictedChatSend,
@@ -754,6 +755,9 @@ function LiveChatTile(props: ChatTileProps) {
   // serves never reads as an offline tile.
   const servingKey = { hostId: tabHostId, epicId, chatId: node.id };
   const servingHostId = useChatServingHostId(servingKey);
+  // After the read above has its own retain: a click that placed this tile
+  // parked the serving state its open was decided on until now.
+  useTakeServingHandoff(node.instanceId);
   const eviction = useChatEvictionServing(servingKey);
   const evictedSend = useEvictedChatSend({
     epicId,

@@ -820,6 +820,7 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { parkServingRetainForTile } from "@/lib/chats/chat-serving-witness";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
@@ -2505,6 +2506,25 @@ describe("<ChatTile />", () => {
       profile: null,
       contextMetadata: null,
     });
+  });
+
+  it("takes the serving state a click parked for its own instance once it has read, and no other tile's", async () => {
+    const released = vi.fn();
+    const releasedForOther = vi.fn();
+    parkServingRetainForTile(CHAT_ARTIFACT.instanceId, released);
+    const cancelOther = parkServingRetainForTile(
+      "inst-elsewhere",
+      releasedForOther,
+    );
+
+    renderChatTile();
+
+    await waitFor(() => {
+      expect(released).toHaveBeenCalledTimes(1);
+    });
+    expect(releasedForOther).not.toHaveBeenCalled();
+    cancelOther();
+    expect(releasedForOther).toHaveBeenCalledTimes(1);
   });
 
   it("does not open chat.subscribe until the chat record is in the projection", async () => {

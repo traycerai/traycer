@@ -123,46 +123,41 @@ function chatServingWitnessArmOf(input: {
 }
 
 /**
- * Retains an open decision took on a chat's serving state, kept past the
- * decision until a reader of that chat (the tile it opened) has taken its own:
- * the tile's first read then sees the state the decision stood on, not a
- * fresh "unknown". Keyed as the witness keys a chat.
+ * A retain a click took on a chat's serving state, parked for the one tile
+ * instance the click placed until that tile has taken its own retain
+ * ({@link useTakeServingHandoff}). Keyed by the instance, so no other reader
+ * of the chat (a focus request, a tile in another group) takes it.
  */
-const servingHandoffs = new Map<string, Set<() => void>>();
-
-function handoffKey(chat: ChatServingKey): string {
-  return `${chat.epicId}\u0000${chat.chatId}`;
-}
+const servingHandoffs = new Map<string, () => void>();
 
 /**
- * Parks `release` until the next reader of `chat` mounts and retains it. The
- * returned function releases it at once instead, for a tile that closes or a
- * click that aborts before then; it does nothing once a reader took it.
+ * Parks `release` for the tile `instanceId`. The returned function releases
+ * it at once instead (the tile left before taking it); it does nothing once
+ * the tile took it.
  */
-export function handServingRetainToReader(
-  chat: ChatServingKey,
+export function parkServingRetainForTile(
+  instanceId: string,
   release: () => void,
 ): () => void {
-  const key = handoffKey(chat);
-  const parked = servingHandoffs.get(key) ?? new Set<() => void>();
-  servingHandoffs.set(key, parked);
-  parked.add(release);
+  servingHandoffs.set(instanceId, release);
   return () => {
-    if (!parked.delete(release)) return;
-    if (parked.size === 0 && servingHandoffs.get(key) === parked) {
-      servingHandoffs.delete(key);
-    }
+    if (servingHandoffs.get(instanceId) !== release) return;
+    servingHandoffs.delete(instanceId);
     release();
   };
 }
 
-function takeServingHandoffs(chat: ChatServingKey): void {
-  const key = handoffKey(chat);
-  const parked = servingHandoffs.get(key);
-  if (parked === undefined) return;
-  servingHandoffs.delete(key);
-  for (const release of parked) release();
-  parked.clear();
+/**
+ * Takes the retain parked for this tile instance, if any. Called by the tile
+ * after its own serving read, whose retain is then what keeps the state.
+ */
+export function useTakeServingHandoff(instanceId: string): void {
+  useEffect(() => {
+    const release = servingHandoffs.get(instanceId);
+    if (release === undefined) return;
+    servingHandoffs.delete(instanceId);
+    release();
+  }, [instanceId]);
 }
 
 interface ApplicableWitness {
@@ -183,13 +178,10 @@ function useApplicableWitness(chat: ChatServingKey): ApplicableWitness | null {
       : null;
   const watched = applicable !== null && arm !== null ? applicable : null;
   const { hostId, epicId, chatId } = chat;
-  useEffect(() => {
-    const release = watched?.retain({ hostId, epicId, chatId });
-    // Retained (or not asked) from here on: a decision's retain parked for
-    // this reader is no longer what keeps the state.
-    takeServingHandoffs({ hostId, epicId, chatId });
-    return release;
-  }, [watched, hostId, epicId, chatId]);
+  useEffect(
+    () => watched?.retain({ hostId, epicId, chatId }),
+    [watched, hostId, epicId, chatId],
+  );
   // A team host's chat is environment-owned, so its publication is the row
   // appearing in the environment arm. Until then the pool ends the witness's
   // stream `CHAT_NOT_VISIBLE`; the row's arrival reopens it, leaving a

@@ -28,7 +28,15 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
@@ -79,12 +87,14 @@ import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __resetChatOpenExpectationsForTests,
+  hasOpenChatTileAt,
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
 import {
   ChatServingWitnessContext,
   useChatServingHostId,
+  useTakeServingHandoff,
 } from "@/lib/chats/chat-serving-witness";
 import { handleHostIds } from "@/lib/registries/epic-session-registry";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
@@ -410,17 +420,84 @@ const SERVED_CHAT = {
   chatId: CHAT_A_ID,
 } as const;
 
+/** The tile instance the `call`th open placed on the canvas. */
+function placedInstanceOf(call: number): string {
+  const intent = mocks.openTile.mock.calls[call]?.[0];
+  if (
+    typeof intent === "object" &&
+    intent !== null &&
+    "node" in intent &&
+    typeof intent.node === "object" &&
+    intent.node !== null &&
+    "instanceId" in intent.node &&
+    typeof intent.node.instanceId === "string"
+  ) {
+    return intent.node.instanceId;
+  }
+  throw new Error("the open placed no tile");
+}
+
 /**
- * The first reads a tile of the opened chat makes of its serving state: the
- * hosts it would dial, in order, through the same hook the tile uses.
+ * What the tile navigation does with an open: places the opened chat as a
+ * tile on the canvas, unless `dedupe` and that chat's tile is already open
+ * (the navigation focuses that one instead). Without `dedupe` the tile goes
+ * to a tab of its own.
  */
-function mountServingReader(): {
+function placeOpenedTile(intent: unknown, dedupe: boolean): void {
+  if (
+    typeof intent !== "object" ||
+    intent === null ||
+    !("node" in intent) ||
+    typeof intent.node !== "object" ||
+    intent.node === null ||
+    !("id" in intent.node) ||
+    typeof intent.node.id !== "string" ||
+    !("instanceId" in intent.node) ||
+    typeof intent.node.instanceId !== "string" ||
+    !("hostId" in intent.node) ||
+    typeof intent.node.hostId !== "string"
+  ) {
+    return;
+  }
+  const { id, instanceId, hostId } = intent.node;
+  const canvas = useEpicCanvasStore.getState();
+  if (
+    dedupe &&
+    hasOpenChatTileAt(canvas, { epicId: OPEN_TASK_ID, chatId: id, hostId })
+  ) {
+    return;
+  }
+  // A tile of a chat already open in a tab is focused by the canvas, never
+  // added again: an open to the side goes to another tab.
+  const tabId = dedupe ? "tab-open" : `tab-${instanceId}`;
+  if (canvas.canvasByTabId[tabId] === undefined) {
+    canvas.openEpicTabWithId(tabId, OPEN_TASK_ID, "Task");
+  }
+  useEpicCanvasStore.getState().openTileInTab(
+    tabId,
+    makeOpenableNodeRef({
+      id,
+      instanceId,
+      type: "chat",
+      name: "Fix the build",
+      hostId,
+    }),
+  );
+}
+
+/**
+ * The first reads a tile instance of the opened chat makes of its serving
+ * state, as the chat tile makes them: the hosts it would dial, in order, then
+ * the take of the state a click parked for that instance.
+ */
+function mountServingReader(instanceId: string): {
   readonly hosts: ReadonlyArray<string>;
   readonly unmount: () => void;
 } {
   const hosts: string[] = [];
   function Reader(): ReactNode {
     const hostId = useChatServingHostId(SERVED_CHAT);
+    useTakeServingHandoff(instanceId);
     useEffect(() => {
       hosts.push(hostId);
     });
@@ -451,6 +528,9 @@ beforeEach(() => {
   recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
   answerReference("none", {});
   toastError.mockClear();
+  mocks.openTile.mockImplementation((intent) => {
+    placeOpenedTile(intent, true);
+  });
   __resetChatOpenExpectationsForTests();
   useAuthStore
     .getState()
@@ -1893,19 +1973,20 @@ describe("a chat the host is still converting from a terminal agent", () => {
     expect(resolveCalls(mocks.request)).toBe(0);
   });
 
-  it("opens a chip drawn from a row with no owner directly at the click, with the text typed in another letter case than the chat's storage id", async () => {
+  it("draws no chip for a storage id typed in another letter case than the chat's", async () => {
     const ownerless = { ...CHAT_A, userId: null };
     const handle = openEpicListing({ chats: [ownerless] });
+
     renderMarkdown(handle, `Ask ${CHAT_A_ID.toUpperCase()} now.`);
-    const chip = await chipOfChatA();
 
-    fireEvent.click(chip);
-
+    // The list draws no chip for it; the host is asked and finds nothing.
     await waitFor(() => {
-      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      expect(resolveCalls(mocks.request)).toBeGreaterThan(0);
     });
-    expect(toastError).not.toHaveBeenCalled();
-    expect(resolveCalls(mocks.request)).toBe(0);
+    expect(
+      await screen.findByText(`Ask ${CHAT_A_ID.toUpperCase()} now.`),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Fix the build" })).toBeNull();
   });
 
   it("opens nothing, for a chip drawn from a row with no owner, when its chat turns converting before the click", async () => {
@@ -2259,81 +2340,291 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
     // The tile this open creates has not read yet: the state is kept for it.
     expect(client.sessions[0]?.closed).toBe(false);
-    mountServingReader().unmount();
+    mountServingReader(placedInstanceOf(0)).unmount();
     await waitFor(() => {
       expect(client.sessions[0]?.closed).toBe(true);
     });
   });
 
-  /** A cross-host chat's chip, decided on the pool below the line, whose open has not been read by its tile yet. */
-  async function openedUnpinnedOnThePool(): Promise<FakeStreamClient> {
+  /**
+   * How many times each retain the witness handed out was released: a retain
+   * taken and never released reads 0, one released twice reads 2.
+   */
+  function trackWitnessReleases(): number[] {
+    const witness = serving.witness;
+    if (witness === null) throw new Error("no witness is served");
+    const releases: number[] = [];
+    const retain = witness.retain.bind(witness);
+    const spy = vi.spyOn(witness, "retain").mockImplementation((chat) => {
+      const index = releases.push(0) - 1;
+      const release = retain(chat);
+      return () => {
+        releases[index] = (releases[index] ?? 0) + 1;
+        release();
+      };
+    });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    return releases;
+  }
+
+  /** How many canvas subscriptions the click took, and how many it dropped. */
+  interface CanvasSubscriptions {
+    readonly subscribed: () => number;
+    readonly unsubscribed: () => number;
+  }
+
+  function trackCanvasSubscriptions(): CanvasSubscriptions {
+    const subscribe = useEpicCanvasStore.subscribe;
+    let subscribed = 0;
+    let unsubscribed = 0;
+    const spy = vi
+      .spyOn(useEpicCanvasStore, "subscribe")
+      .mockImplementation((listener) => {
+        subscribed += 1;
+        const off = subscribe(listener);
+        return () => {
+          unsubscribed += 1;
+          off();
+        };
+      });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    return {
+      subscribed: () => subscribed,
+      unsubscribed: () => unsubscribed,
+    };
+  }
+
+  function expectEachRetainReleasedOnce(releases: ReadonlyArray<number>): void {
+    expect(releases.length).toBeGreaterThan(0);
+    expect(releases).toEqual(releases.map(() => 1));
+  }
+
+  function everySessionClosed(client: FakeStreamClient): boolean {
+    return client.sessions.every((session) => session.closed);
+  }
+
+  function everySessionOpen(client: FakeStreamClient): boolean {
+    return client.sessions.every((session) => !session.closed);
+  }
+
+  /**
+   * A chat of another machine than the task's list, whose serving state
+   * another surface already reads and the server has said is at rest. That
+   * surface lets go of the chat through `releaseOther`.
+   */
+  async function crossHostChatAtRest(): Promise<{
+    readonly client: FakeStreamClient;
+    readonly handle: OpenEpicStoreHandle;
+    readonly releaseOther: () => void;
+    readonly releases: ReadonlyArray<number>;
+    readonly canvas: CanvasSubscriptions;
+  }> {
     const client = serveChat(AT_THE_LINE - 1);
-    // The chat lives on another machine than the task's list does: a
-    // cross-host chat, whose serving state the pool witness answers.
     serving.entry = remoteEntry(HOST_ID, null);
     const handle = listedReady();
     handleHostIds.set(handle, "host-list");
-    const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE);
-    await answered(client, held);
+    const witness = serving.witness;
+    if (witness === null) throw new Error("no witness is served");
+    const releases = trackWitnessReleases();
+    const canvas = trackCanvasSubscriptions();
+    const releaseOther = witness.retain(SERVED_CHAT);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
     state(client, "at-rest");
+    return { client, handle, releaseOther, releases, canvas };
+  }
+
+  /** A click on that chat: it decides on the pool, below the line. */
+  async function clickedOnThePool() {
+    const chat = await crossHostChatAtRest();
+    const held = await clickAndHold(chat.handle, CHAT_A_ID, AT_THE_LINE);
+    await answered(chat.client, held);
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);
     });
-    return client;
+    return chat;
   }
 
-  it("keeps the serving state an open was decided on for the tile it opens: the tile's first read names the pool the click decided on, not the owner at the line", async () => {
-    const client = await openedUnpinnedOnThePool();
-    // The tile has not read yet: the state is still kept for it.
-    expect(client.sessions[0]?.closed).toBe(false);
+  /**
+   * The same click, with no expectation filed (the chip is the old lookup's
+   * winner), and the other surface gone: only the state parked for the tile
+   * it placed keeps the chat's state.
+   */
+  async function openedUnpinnedOnThePool() {
+    const clicked = await clickedOnThePool();
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    clicked.releaseOther();
+    return clicked;
+  }
 
-    const tile = mountServingReader();
+  it("keeps the serving state an open was decided on for the tile it places: the tile's first read names the pool the click decided on, not the owner at the line", async () => {
+    const { client, releases } = await openedUnpinnedOnThePool();
+    expect(everySessionOpen(client)).toBe(true);
+
+    const tile = mountServingReader(placedInstanceOf(0));
 
     expect(tile.hosts[0]).toBe(POOL_HOST_ID);
     tile.unmount();
     await waitFor(() => {
-      expect(client.sessions[0]?.closed).toBe(true);
+      expect(everySessionClosed(client)).toBe(true);
     });
+    expectEachRetainReleasedOnce(releases);
   });
 
-  it("lets the chat's state go when the tile the click opened closes before it reads", async () => {
-    const client = await openedUnpinnedOnThePool();
-    expect(client.sessions[0]?.closed).toBe(false);
+  it("keeps the state for the tile when the chip that clicked is unmounted before the tile mounts", async () => {
+    const { client, releases } = await openedUnpinnedOnThePool();
 
-    act(() => {
-      useEpicCanvasStore
-        .getState()
-        .openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
-      useEpicCanvasStore.getState().openTileInTab(
-        "tab-open",
-        makeOpenableNodeRef({
-          id: CHAT_A_ID,
-          instanceId: "inst-opened",
-          type: "chat",
-          name: "Fix the build",
-          hostId: HOST_ID,
-        }),
-      );
+    cleanup();
+
+    expect(everySessionOpen(client)).toBe(true);
+    const tile = mountServingReader(placedInstanceOf(0));
+    expect(tile.hosts[0]).toBe(POOL_HOST_ID);
+    tile.unmount();
+    await waitFor(() => {
+      expect(everySessionClosed(client)).toBe(true);
     });
-    expect(client.sessions[0]?.closed).toBe(false);
+    expectEachRetainReleasedOnce(releases);
+  });
+
+  it("keeps the state for the tile through another reader of the chat that mounts and unmounts before it", async () => {
+    const { client, releases } = await openedUnpinnedOnThePool();
+
+    // A reader standing in for a tile of the same chat in another group.
+    mountServingReader("instance-in-another-group").unmount();
+
+    expect(everySessionOpen(client)).toBe(true);
+    const tile = mountServingReader(placedInstanceOf(0));
+    expect(tile.hosts[0]).toBe(POOL_HOST_ID);
+    tile.unmount();
+    await waitFor(() => {
+      expect(everySessionClosed(client)).toBe(true);
+    });
+    expectEachRetainReleasedOnce(releases);
+  });
+
+  it.each([
+    [
+      "the chat's tile is already open, and the navigation focuses it",
+      () => {
+        placeOpenedTile(
+          {
+            node: {
+              id: CHAT_A_ID,
+              instanceId: "instance-already-open",
+              hostId: HOST_ID,
+            },
+          },
+          false,
+        );
+      },
+    ],
+    [
+      "the open goes elsewhere and places nothing",
+      () => {
+        mocks.openTile.mockImplementation(() => undefined);
+      },
+    ],
+  ])(
+    "lets the chat's state go at once, once, when %s",
+    async (_case, beforeClick) => {
+      beforeClick();
+
+      const { client, releaseOther, releases } = await clickedOnThePool();
+      releaseOther();
+
+      await waitFor(() => {
+        expect(everySessionClosed(client)).toBe(true);
+      });
+      expectEachRetainReleasedOnce(releases);
+    },
+  );
+
+  it("lets the chat's state go once, and drops its canvas subscription, when the placed tile leaves the canvas before it reads", async () => {
+    const { client, releases, canvas } = await openedUnpinnedOnThePool();
+    expect(everySessionOpen(client)).toBe(true);
+    expect(canvas.subscribed()).toBe(1);
+    expect(canvas.unsubscribed()).toBe(0);
+
     act(() => {
       useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
 
     await waitFor(() => {
-      expect(client.sessions[0]?.closed).toBe(true);
+      expect(everySessionClosed(client)).toBe(true);
     });
+    expect(canvas.unsubscribed()).toBe(1);
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId("tab-later", OPEN_TASK_ID, "Task");
+    });
+    expect(canvas.unsubscribed()).toBe(1);
+    expectEachRetainReleasedOnce(releases);
   });
 
-  it("lets the chat's state go when the chip is unmounted after the click opened a tile that has not read yet", async () => {
-    const client = await openedUnpinnedOnThePool();
-    expect(client.sessions[0]?.closed).toBe(false);
+  it("drops the canvas subscription once the tile has taken the state: its later removal releases nothing more", async () => {
+    const { client, releases, canvas } = await openedUnpinnedOnThePool();
 
-    cleanup();
+    const tile = mountServingReader(placedInstanceOf(0));
 
-    await waitFor(() => {
-      expect(client.sessions[0]?.closed).toBe(true);
+    expect(canvas.unsubscribed()).toBe(1);
+    const releasedByTake = [...releases];
+    act(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     });
+    expect(releases).toEqual(releasedByTake);
+    expect(canvas.unsubscribed()).toBe(1);
+    tile.unmount();
+    await waitFor(() => {
+      expect(everySessionClosed(client)).toBe(true);
+    });
+    expectEachRetainReleasedOnce(releases);
+  });
+
+  it("keeps each placed tile's state for that tile alone when two chips of the chat are clicked together and the second decides while the first's is parked", async () => {
+    const { client, handle, releaseOther, releases } =
+      await crossHostChatAtRest();
+    // The navigation places a tile for each open here, as an open to the side
+    // does.
+    mocks.openTile.mockImplementation((intent) => {
+      placeOpenedTile(intent, false);
+    });
+    servingChatSubscribe(AT_THE_LINE, HOST_ID);
+    answerWithPublicId();
+    const held = holdReCheck();
+    renderMarkdown(handle, `Ask ${CHAT_A_ID} and ${PUBLIC_A} now.`);
+    const chips = await screen.findAllByRole("button", {
+      name: "Fix the build",
+    });
+    expect(chips).toHaveLength(2);
+    for (const chip of chips) fireEvent.click(chip);
+    await waitFor(() => {
+      expect(resolveCalls(mocks.request)).toBe(2);
+    });
+    await held.releaseAndSettle();
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(2);
+    });
+    releaseOther();
+    expect(everySessionOpen(client)).toBe(true);
+
+    const first = mountServingReader(placedInstanceOf(0));
+    expect(first.hosts[0]).toBe(POOL_HOST_ID);
+    first.unmount();
+
+    expect(everySessionOpen(client)).toBe(true);
+    const second = mountServingReader(placedInstanceOf(1));
+    expect(second.hosts[0]).toBe(POOL_HOST_ID);
+    second.unmount();
+    await waitFor(() => {
+      expect(everySessionClosed(client)).toBe(true);
+    });
+    expectEachRetainReleasedOnce(releases);
   });
 
   it("opens nothing, says nothing, and lets the chat's state go when the chip is unmounted while the click waits for the peer", async () => {
@@ -2716,7 +3007,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       });
       // The tile this open creates has not read yet: the state is kept for it.
       expect(client.sessions[0]?.closed).toBe(false);
-      mountServingReader().unmount();
+      mountServingReader(placedInstanceOf(0)).unmount();
       await waitFor(() => {
         expect(client.sessions[0]?.closed).toBe(true);
       });
@@ -2983,7 +3274,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).not.toBeNull();
     // The tile this open creates has not read yet: the state is kept for it.
     expect(client.sessions[0]?.closed).toBe(false);
-    mountServingReader().unmount();
+    mountServingReader(placedInstanceOf(0)).unmount();
     await waitFor(() => {
       expect(client.sessions[0]?.closed).toBe(true);
     });
@@ -3022,7 +3313,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
     // The tile this open creates has not read yet: the state is kept for it.
     expect(client.sessions[0]?.closed).toBe(false);
-    mountServingReader().unmount();
+    mountServingReader(placedInstanceOf(0)).unmount();
     await waitFor(() => {
       expect(client.sessions[0]?.closed).toBe(true);
     });

@@ -90,30 +90,19 @@ describe("resolveAgentReference: the GUI order", () => {
     });
   });
 
-  it.each([
-    ["the stored spelling", "DeadBeef-0001"],
-    ["lower case", "deadbeef-0001"],
-    ["upper case", "DEADBEEF-0001"],
-  ])("matches a whole storage id in %s", (_case, text) => {
+  it("matches a whole storage id as stored, and in no other letter case", () => {
     const chat = chatRow("DeadBeef-0001", null, "owner-1");
 
-    expect(resolveGui(text, [chat])).toMatchObject({
+    expect(resolveGui("DeadBeef-0001", [chat])).toMatchObject({
       kind: "listed-chat",
       chat: { record: { id: "DeadBeef-0001" } },
     });
+    for (const text of ["deadbeef-0001", "DEADBEEF-0001"]) {
+      expect(resolveGui(text, [chat])).toEqual({ kind: "none" });
+    }
   });
 
-  it("prefers a whole storage id typed in another letter case over the longer storage id it begins", () => {
-    const whole = chatRow("DeadBeef-0001", null, "owner-1");
-    const longer = chatRow("DeadBeef-00012", null, "owner-1");
-
-    expect(resolveGui("DEADBEEF-0001", [whole, longer])).toMatchObject({
-      kind: "listed-chat",
-      chat: { record: { id: "DeadBeef-0001" } },
-    });
-  });
-
-  it("matches a public-id prefix in mixed case, and a storage-id prefix in any case", () => {
+  it("matches a public-id prefix in any letter case, and a storage-id prefix only as stored", () => {
     const byPublicId = chatRow("storage-1", "9f3a1c20-aaaa", "owner-1");
     const byStorageId = chatRow("DeadBeef-0001", null, "owner-1");
 
@@ -121,13 +110,26 @@ describe("resolveAgentReference: the GUI order", () => {
       kind: "listed-chat",
       chat: { record: { id: "storage-1" } },
     });
-    for (const prefix of ["DeadBeef", "deadbeef", "DEADBEEF", "dEaDbEeF"]) {
-      expect(resolveGui(prefix, [byStorageId])).toMatchObject({
-        kind: "listed-chat",
-        chat: { record: { id: "DeadBeef-0001" } },
-      });
+    expect(resolveGui("DeadBeef", [byStorageId])).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "DeadBeef-0001" } },
+    });
+    for (const prefix of ["deadbeef", "DEADBEEF", "dEaDbEeF"]) {
+      expect(resolveGui(prefix, [byStorageId])).toEqual({ kind: "none" });
     }
-    expect(resolveGui("deadbeef-9", [byStorageId])).toEqual({ kind: "none" });
+  });
+
+  it("resolves a prefix typed in capitals to the chat whose public id it begins, not to a tie with a storage id that begins with it in lower case", () => {
+    const byStorageId = chatRow("abcdef12-0001", null, "owner-1");
+    const byPublicId = chatRow("other-storage", "abcdef12-ffff", "owner-1");
+
+    expect(resolveGui("ABCDEF12", [byStorageId, byPublicId])).toMatchObject({
+      kind: "listed-chat",
+      chat: { record: { id: "other-storage" } },
+    });
+    expect(resolveGui("abcdef12", [byStorageId, byPublicId])).toEqual({
+      kind: "tie",
+    });
   });
 
   it("ties a prefix unique among storage ids that also begins another chat's public id", () => {

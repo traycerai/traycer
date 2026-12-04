@@ -23,13 +23,12 @@ import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import {
   hasOpenChatTileAt,
   setChatOpenExpectation,
-  type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
   readChatServingForOpen,
   readChatServingNow,
-  handServingRetainToReader,
+  parkServingRetainForTile,
   type ChatServingFacts,
   type ChatServingForOpen,
 } from "@/lib/chats/chat-serving-witness";
@@ -44,6 +43,8 @@ import { fromTracyTranscript } from "@/lib/tab-navigation/intents";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { isTileInstanceLive } from "@/stores/epics/canvas/canvas-state";
+import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import {
   AGENT_NOT_CHECKED_NOTICE,
   AGENT_NOT_IDENTIFIED_NOTICE,
@@ -58,39 +59,32 @@ import {
 const METHOD = "agent.resolveReference";
 
 /**
- * Releases the serving state a click decided on. When the click opened a
- * tile, the state is kept until that tile takes its own retain, so the tile's
- * first read is that state and not a fresh "unknown" that would route it
- * elsewhere; released earlier when the tile closes before reading, or when
- * the click aborts (its chip unmounted). Returns whether the state is kept,
- * in which case `onReleased` runs once it goes.
+ * Releases the serving state a click decided on. When the click placed a
+ * tile, the state is parked for that tile instance until it takes its own
+ * retain, so its first read is that state and not a fresh "unknown" that
+ * would route it elsewhere. From placement on, the chip no longer owns it:
+ * only the tile's take, or the tile leaving the canvas first, releases it,
+ * exactly once.
  */
 function releaseServingAfterDecision(
-  tile: ChatOpenAddress | null,
+  placedInstanceId: string | null,
   decided: AbortController,
-  click: AbortSignal,
-  onReleased: () => void,
-): boolean {
-  if (tile === null) {
+): void {
+  if (placedInstanceId === null) {
     decided.abort();
-    return false;
+    return;
   }
   let offCanvas: () => void = () => undefined;
+  // Runs once: the parked entry is removed before either the take or the
+  // cancel calls it.
   const release = (): void => {
     offCanvas();
-    click.removeEventListener("abort", cancel);
     decided.abort();
-    onReleased();
   };
-  const cancel = handServingRetainToReader(tile, release);
-  let wasOpen = hasOpenChatTileAt(useEpicCanvasStore.getState(), tile);
+  const cancel = parkServingRetainForTile(placedInstanceId, release);
   offCanvas = useEpicCanvasStore.subscribe((state) => {
-    if (hasOpenChatTileAt(state, tile)) wasOpen = true;
-    else if (wasOpen) cancel();
+    if (!isTileInstanceLive(state.canvasByTabId, placedInstanceId)) cancel();
   });
-  if (click.aborted) cancel();
-  else click.addEventListener("abort", cancel, { once: true });
-  return true;
 }
 
 /**
@@ -189,12 +183,9 @@ export function useAgentAddressOpen(args: {
       if (asking.current) return;
       const modifiers = modifiersFromMouseEvent(event);
       const click = new AbortController();
-      // The tile this click opened, when it was not open before: the serving
-      // state the open was decided on is kept until that tile reads it.
-      const opened: { tile: ChatOpenAddress | null; kept: boolean } = {
-        tile: null,
-        kept: false,
-      };
+      // The tile instance this click placed: the serving state the open was
+      // decided on is parked for it until it reads.
+      const placed: { instanceId: string | null } = { instanceId: null };
       const act = (verdict: AgentOpenVerdict): void => {
         if (click.signal.aborted) return;
         switch (verdict.kind) {
@@ -206,14 +197,6 @@ export function useAgentAddressOpen(args: {
             return;
           case "open-here": {
             const { identity, ownerHostId } = verdict.agent;
-            const tile = {
-              epicId: identity.taskId,
-              chatId: identity.chatId,
-              hostId: ownerHostId,
-            };
-            if (!hasOpenChatTileAt(useEpicCanvasStore.getState(), tile)) {
-              opened.tile = tile;
-            }
             if (verdict.expected !== null) {
               setChatOpenExpectation(
                 {
@@ -225,11 +208,12 @@ export function useAgentAddressOpen(args: {
                 askedText,
               );
             }
+            const instanceId = uuidv4();
             openTile(
               {
                 node: {
                   id: identity.chatId,
-                  instanceId: uuidv4(),
+                  instanceId,
                   type: "chat",
                   name: label,
                   hostId: ownerHostId,
@@ -245,6 +229,12 @@ export function useAgentAddressOpen(args: {
               },
               "user",
             );
+            // Placed only when the minted instance is on the canvas now: a
+            // tile already open (focused instead) or an open that went
+            // elsewhere places nothing.
+            if (isEpicCanvasTileInstanceLive(instanceId)) {
+              placed.instanceId = instanceId;
+            }
             return;
           }
           case "open-elsewhere":
@@ -435,18 +425,11 @@ export function useAgentAddressOpen(args: {
                 : (decide(line) ?? { kind: "not-checked" }),
             );
           } finally {
-            // A kept state keeps its click pending, so the chip unmounting
-            // still aborts it and releases the state.
-            opened.kept = releaseServingAfterDecision(
-              opened.tile,
-              decided,
-              click.signal,
-              () => pendingClicks.current.delete(click),
-            );
+            releaseServingAfterDecision(placed.instanceId, decided);
           }
         })
         .finally(() => {
-          if (!opened.kept) pendingClicks.current.delete(click);
+          pendingClicks.current.delete(click);
           asking.current = false;
         });
     },

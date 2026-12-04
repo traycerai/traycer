@@ -407,6 +407,19 @@ describe("listedChatAtClick", () => {
       });
     });
 
+    it("is gone when the text names its storage id in another letter case", () => {
+      const handle = store({ rows: [], chats: [ownerless()] });
+
+      expect(click(handle, drawn(null, undefined), CHAT.toUpperCase())).toEqual(
+        {
+          kind: "gone",
+        },
+      );
+      expect(
+        click(handle, drawn(null, undefined), CHAT.slice(0, 8).toUpperCase()),
+      ).toEqual({ kind: "gone" });
+    });
+
     it("is gone when its storage id does not start with the text", () => {
       const handle = store({ rows: [], chats: [ownerless()] });
 
