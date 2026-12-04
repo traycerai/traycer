@@ -70,6 +70,8 @@ import {
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
+import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useRetrospectiveSheetStore } from "@/stores/settings/retrospective-sheet-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -188,6 +190,7 @@ vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
   saveBlobToDisk: saveMock.saveBlobToDisk,
 }));
 let authnFixture: FakeEnvironmentCloud;
+let giveOwnerRead: (hostId: string) => Promise<HostOwnershipResult>;
 let directoryAnswer: EnvironmentDirectoryResult;
 let directoryQueue: EnvironmentDirectoryResult[];
 let directoryReadCount: number;
@@ -502,6 +505,17 @@ function renderCardOnThisComputer(
 }
 
 beforeEach(() => {
+  useHandedGivesStore.setState({ gives: [] });
+  giveOwnerRead = (hostId) =>
+    Promise.resolve({
+      kind: "ok",
+      host: {
+        hostId,
+        owner: { kind: "team", id: GIVE_TEAM_ID, name: "Admin team" },
+        kind: "personal",
+        remoteAccess: false,
+      },
+    });
   detailsMock.subject = BOUND_SUBJECT;
   poolMock.readsPool = false;
   saveMock.saveBlobToDisk.mockReset();
@@ -538,16 +552,7 @@ beforeEach(() => {
         identity: "user-a",
         credentialGeneration: 1,
       }),
-      readHostOwnership: (hostId: string) =>
-        Promise.resolve({
-          kind: "ok",
-          host: {
-            hostId,
-            owner: { kind: "team", id: GIVE_TEAM_ID, name: "Admin team" },
-            kind: "personal",
-            remoteAccess: false,
-          },
-        }),
+      readHostOwnership: (hostId: string) => giveOwnerRead(hostId),
       environmentCloud: () => authnFixture.cloud,
       listEnvironments: () => {
         directoryReadCount += 1;
@@ -848,40 +853,68 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(calls.outcomes).toEqual([]);
   });
 
-  it("shows the unfinished give line once a status read after the start has no attempt, in the start's own millisecond too", async () => {
-    const calls = giveCalls();
-    const queryClient = await openAdminGiveDialog(
-      giveHandlers(calls, () => environmentStatusFixture({ move: null }), 0),
-      true,
-    );
-    const statusHash = hashKey(
-      hostQueryKeys.method(GIVE_HOST_ID, "environment.status", {}),
-    );
-    const answeredAfterStart = new Promise<void>((resolve) => {
-      const stop = queryClient.getQueryCache().subscribe((event) => {
-        if (
-          event.type === "updated" &&
-          event.action.type === "success" &&
-          event.query.queryHash === statusHash &&
-          calls.starts.length > 0
-        ) {
-          stop();
-          resolve();
-        }
+  it.each(["other owner", "failed read"] as const)(
+    "decides a status with no attempt after the start using the %s",
+    async (answer) => {
+      const owner = Promise.withResolvers<HostOwnershipResult>();
+      const readStarted = Promise.withResolvers<void>();
+      giveOwnerRead = () => {
+        readStarted.resolve();
+        return owner.promise;
+      };
+      const calls = giveCalls();
+      const queryClient = await openAdminGiveDialog(
+        giveHandlers(calls, () => environmentStatusFixture({ move: null }), 0),
+        true,
+      );
+      const statusHash = hashKey(
+        hostQueryKeys.method(GIVE_HOST_ID, "environment.status", {}),
+      );
+      const answeredAfterStart = new Promise<void>((resolve) => {
+        const stop = queryClient.getQueryCache().subscribe((event) => {
+          if (
+            event.type === "updated" &&
+            event.action.type === "success" &&
+            event.query.queryHash === statusHash &&
+            calls.starts.length > 0
+          ) {
+            stop();
+            resolve();
+          }
+        });
       });
-    });
-    vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 1));
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm at this computer" }),
-    );
-    await act(() => answeredAfterStart);
-
-    expect(screen.getByTestId("team-give-not-finished").textContent).toBe(
-      "Giving this computer to Admin team was not finished.",
-    );
-    expect(calls.outcomes).toEqual([]);
-  });
+      vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 1));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm at this computer" }),
+      );
+      await act(() => answeredAfterStart);
+      await readStarted.promise;
+      await act(async () => {
+        if (answer === "other owner") {
+          owner.resolve({
+            kind: "ok",
+            host: {
+              hostId: GIVE_HOST_ID,
+              owner: CURRENT_USER,
+              kind: "personal",
+              remoteAccess: false,
+            },
+          });
+        } else {
+          owner.reject(new Error("unavailable"));
+        }
+        await owner.promise.catch(() => undefined);
+      });
+      if (answer === "other owner") {
+        expect(
+          (await screen.findByTestId("team-give-not-finished")).textContent,
+        ).toBe("Giving this computer to Admin team was not finished.");
+      } else {
+        expect(screen.queryByTestId("team-give-not-finished")).toBeNull();
+      }
+      expect(calls.outcomes).toEqual([]);
+    },
+  );
 
   it("ignores a cached status naming an older attempt until a fresh status arrives", async () => {
     const calls = giveCalls();

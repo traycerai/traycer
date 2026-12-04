@@ -575,6 +575,32 @@ afterEach(() => {
 });
 
 describe("<MoveSheet /> after a refused plan read", () => {
+  it("shows the refusal when status cannot be read", async () => {
+    const harness = mountComputer(
+      {
+        plan: STALE_PLAN,
+        planFailure: NOT_AWAITING,
+        status: awaitingConsentStatus(),
+        servesRetry: true,
+      },
+      shortLivedQueryClient(),
+    );
+    harness.failNextStatusReads(2);
+    render(
+      <QueryClientProvider client={harness.queryClient}>
+        <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+          <MoveSheet />
+          <MoveProgressDialog />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    openMoveSheet();
+    await settle();
+    expect(screen.getByText(NOT_AWAITING.message)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/has no move waiting to start/)).toBeNull();
+  });
+
   it("shows nothing moved for an ended attempt", async () => {
     const harness = mountSheet({
       plan: STALE_PLAN,

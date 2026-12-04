@@ -2,9 +2,10 @@ import type { ProvidersListResponse } from "@traycer/protocol/host/provider-sche
 import { toast } from "sonner";
 import type {
   EnvironmentMovePersonalProfile,
-  EnvironmentMoveStopResponseV11,
   EnvironmentMoveStopPreviewResponseV13,
 } from "@traycer/protocol/host/environment/move-contracts";
+import type { EnvironmentMoveProfileResult } from "@traycer/protocol/host/environment-schemas";
+import { useStopNotesStore } from "@/stores/settings/stop-notes-store";
 import { PersonalLeaveAccounts } from "./personal-leave-accounts";
 import { PersonalLeaveSignIn } from "./personal-leave-sign-in";
 import {
@@ -26,7 +27,6 @@ import {
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { useMemo, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { computerNeedsConnection } from "@/lib/environment/computer-needs-connection";
 import {
   stopManagedFromPreview,
@@ -40,10 +40,20 @@ import {
   StopSharingSheet,
   type StopPreviewStatus,
 } from "@/components/settings/move/stop-sharing-sheet";
-import { useEnvironmentMoveStopMutation } from "@/hooks/environment/use-environment-move-stop-mutation";
+import {
+  STOP_SHARING_FAILED,
+  useEnvironmentMoveStopMutation,
+} from "@/hooks/environment/use-environment-move-stop-mutation";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  isUnknownOutcomeTransportFailure,
+  toastFromHostError,
+} from "@/lib/host-error-toast";
+import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 
 interface StopSharingSessionProps {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -90,6 +100,7 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
     },
   );
   const stop = useEnvironmentMoveStopMutation(props.client);
+  const queryClient = useQueryClient();
   const personalProfiles = offersLeave
     ? (preview.data?.personalProfiles ?? null)
     : null;
@@ -163,15 +174,37 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
         },
       },
     );
+    const lines = (results: readonly EnvironmentMoveProfileResult[]) =>
+      unkeptSignInLines(results, rows, states);
     // Said from the stop's own answer, which outlives the sheet: a stop
     // answered after the sheet closed still tells each sign-in it could not
-    // keep, once.
+    // keep, once. Only a lost answer is said from the status instead.
     announceUnkeptSignIns(
       stopped.then(
-        (data) => unkeptSignInLines(data, rows, states),
+        (data) =>
+          data.outcome === "choices_missing"
+            ? []
+            : lines(data.profileResults ?? []),
         () => [],
       ),
     );
+    const { client, hostId } = props;
+    void stopped.catch((error: unknown) => {
+      if (
+        !(error instanceof HostRpcError) ||
+        !isUnknownOutcomeTransportFailure(error)
+      )
+        return;
+      void showsStopped(queryClient, client, hostId).then((stoppedNow) => {
+        if (hostId === null || !stoppedNow) {
+          toastFromHostError(error, STOP_SHARING_FAILED);
+          return;
+        }
+        accounts.committed();
+        onOpenChange(false);
+        useStopNotesStore.getState().add({ hostId, lines });
+      });
+    });
   };
 
   return (
@@ -241,6 +274,33 @@ function PersonalLeaveGuidance(props: {
   ) : null;
 }
 
+/**
+ * After a stop whose answer was lost, whether the computer's status, read now,
+ * shows it stopped sharing: stopping is offered only while it shares, so a
+ * `stoppedAt` is this stop's. A status that does not answer shows nothing,
+ * and the lost answer is then said as it is: it may have gone through.
+ */
+async function showsStopped(
+  queryClient: QueryClient,
+  client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
+): Promise<boolean> {
+  if (client === null || hostId === null) return false;
+  const read = environmentStatusQueryOptions(
+    { hostClient: client },
+    hostId,
+    true,
+  );
+  try {
+    // A read already out may have been answered before the stop.
+    await queryClient.cancelQueries({ queryKey: read.queryKey, exact: true });
+    const status = await queryClient.fetchQuery({ ...read, staleTime: 0 });
+    return status.stoppedAt !== null;
+  } catch {
+    return false;
+  }
+}
+
 function announceUnkeptSignIns(unkept: Promise<readonly string[]>): void {
   void unkept.then((lines) => {
     for (const line of lines) toast(line);
@@ -249,16 +309,15 @@ function announceUnkeptSignIns(unkept: Promise<readonly string[]>): void {
 
 /** The sign-ins a stop that went through could not keep, in the app's words. */
 function unkeptSignInLines(
-  data: EnvironmentMoveStopResponseV11,
+  results: readonly EnvironmentMoveProfileResult[],
   rows: readonly EnvironmentMovePersonalProfile[],
   states: PersonalLeaveAccountStates,
 ): readonly string[] {
-  if (data.outcome === "choices_missing") return [];
   const byAddress = new Map(
     rows.map((row) => [personalLeaveAddress(row), row]),
   );
   const lines: string[] = [];
-  for (const result of data.profileResults ?? []) {
+  for (const result of results) {
     if (
       result.signIn !== "sign-in-unavailable" &&
       result.signIn !== "installation-failed"

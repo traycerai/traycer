@@ -24,6 +24,7 @@ import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import {
   environmentItemKindSchema,
   environmentMoveAttemptOutcomeSchema,
+  environmentMoveProfileResultSchema,
   environmentOsSchema,
 } from "@traycer/protocol/host/environment-schemas";
 import { RETIRED_SAME_NAME_IN_PERSONAL_ROWS } from "@traycer/protocol/host/released-wire-rows";
@@ -841,24 +842,6 @@ export const environmentMoveStopRequestSchemaV12 = lazySchema(() =>
 );
 export type EnvironmentMoveStopRequestV12 = z.infer<
   typeof environmentMoveStopRequestSchemaV12
->;
-
-export const environmentMoveProfileResultSchema = lazySchema(() =>
-  z.object({
-    providerId: providerIdSchema,
-    profileId: z.string().min(1),
-    signIn: z.enum([
-      "not-needed",
-      "skipped",
-      "installed",
-      "installation-pending",
-      "sign-in-unavailable",
-      "installation-failed",
-    ]),
-  }),
-);
-export type EnvironmentMoveProfileResult = z.infer<
-  typeof environmentMoveProfileResultSchema
 >;
 
 /** Absent/null promises no per-folder result; only an active stop returns an array. */

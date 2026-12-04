@@ -229,12 +229,16 @@ describe("dormant move call contracts", () => {
     );
   });
 
-  it("upgrades a parsed status@1.2 answer without changing it except for move", () => {
+  it("upgrades a parsed status@1.2 answer without changing it except for move and stopResults", () => {
     const oldAnswer =
       environmentStatusV12.responseSchema.parse(statusV12Answer);
     const upgraded =
       environmentStatusUpgradeV12ToV13.upgradeResponse(oldAnswer);
-    expect(upgraded).toEqual({ ...oldAnswer, move: null });
+    expect(upgraded).toEqual({
+      ...oldAnswer,
+      move: null,
+      stopResults: null,
+    });
     expect(environmentStatusV13.responseSchema.parse(upgraded)).toEqual(
       upgraded,
     );
