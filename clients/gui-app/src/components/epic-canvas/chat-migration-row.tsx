@@ -66,9 +66,13 @@ export function ChatMigrationRowView(props: {
       role="status"
       data-testid="chat-migration-row"
       data-state={props.state.kind}
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/40 bg-warning/10 px-4 py-2 text-ui-sm text-warning-foreground"
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/40 bg-warning/10 px-4 py-2 text-ui-sm"
     >
-      <span className="min-w-0 flex-1">{copy.text}</span>
+      {/* The warning colour is the sentence's alone: Try again keeps a
+          button's own foreground, so it reads as enabled in every theme. */}
+      <span className="min-w-0 flex-1 text-warning-foreground">
+        {copy.text}
+      </span>
       {copy.offersRetry && retry.available ? (
         <Button
           type="button"

@@ -150,6 +150,24 @@ test("on a phone each state wraps inside the screen, with its buttons on it", as
   }
 });
 
+test("Try again while one is out reads as disabled beside its enabled self", async ({
+  page,
+}, testInfo) => {
+  await open(page);
+  await show(page, "could-not-finish");
+  const tryAgain = row(page).getByRole("button", { name: "Try again" });
+  await expect(tryAgain).toBeEnabled();
+  const { x, y } = await centreOf(tryAgain);
+
+  await page.mouse.click(x, y);
+
+  await expect(tryAgain).toBeDisabled();
+  await nextFrames(page, 2);
+  await picture(page, testInfo, "desktop-could-not-finish-pending-light");
+  await setTheme(page, "dark");
+  await picture(page, testInfo, "desktop-could-not-finish-pending-dark");
+});
+
 test("a click on the canvas while the row shows lands on the canvas", async ({
   page,
 }) => {
