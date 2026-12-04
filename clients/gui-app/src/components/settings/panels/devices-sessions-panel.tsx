@@ -233,11 +233,13 @@ export function DevicesSessionsPanel() {
     }
     stepUpPrompt.reject(new StepUpSignInAgainError());
     setStepUpPrompt(null);
-    void openLink(
-      `${resolvePlatformBaseUrl(runnerHost.signInUrl)}/_/sessions`,
-      "account",
-      null,
-    );
+    const sessionsUrl = `${resolvePlatformBaseUrl(runnerHost.signInUrl)}/_/sessions`;
+    // The browser didn't open: the address still gets the person there.
+    openLink(sessionsUrl, "account", null).catch(() => {
+      setActionError(
+        `Open ${sessionsUrl} in your browser to finish signing out.`,
+      );
+    });
   }, [openLink, runnerHost.signInUrl, stepUpPrompt]);
 
   const handleRevokeSession = useCallback(

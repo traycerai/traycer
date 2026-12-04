@@ -280,18 +280,23 @@ function StepUpChallengeDialogActive(props: {
                 }}
               />
             </div>
-            {challenge === "sending" ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant="orbit"
-              />
-            ) : null}
-            {challengeSent && error === null ? (
-              <p className="text-ui-xs text-muted-foreground">
-                Check your email for the verification code.
-              </p>
-            ) : null}
+            {/* One status element from sending to sent, so the change is
+                announced. Empty only beside an error, which speaks for itself. */}
+            <div
+              role="status"
+              className="flex items-center gap-2 text-ui-xs text-muted-foreground empty:hidden"
+            >
+              {challenge === "sending" ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId={undefined}
+                  variant="orbit"
+                />
+              ) : null}
+              {challengeSent && error === null
+                ? "Check your email for the verification code."
+                : null}
+            </div>
             {error === null ? null : (
               <p className="text-ui-xs text-destructive" role="alert">
                 {error}

@@ -210,9 +210,9 @@ describe("<StepUpChallengeDialog /> code copy", () => {
 
     expect(await screen.findByText("Sending code")).toBeTruthy();
     expect(screen.queryByText(/Enter the code sent to your email/)).toBeNull();
-    expect(
-      screen.queryByText("Check your email for the verification code."),
-    ).toBeNull();
+    // One live region spans sending and sent, so the change is announced.
+    const status = screen.getByRole("status");
+    expect(status.textContent).not.toContain("Check your email");
 
     challenge.resolve(SENT);
 
@@ -222,6 +222,10 @@ describe("<StepUpChallengeDialog /> code copy", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText("Sending code")).toBeNull();
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe(
+      "Check your email for the verification code.",
+    );
   });
 
   it("words a sent code for signing out every session", async () => {

@@ -67,7 +67,10 @@ export function registerSupportIpc(bridge: RunnerIpcBridge): void {
       if (typeof url !== "string") {
         throw new Error("openExternalLink requires a string URL");
       }
-      await safelyOpenExternal(url);
+      // Rejecting is how the renderer's opener learns the handoff failed.
+      if (!(await safelyOpenExternal(url))) {
+        throw new Error("The link didn't open in your browser.");
+      }
     },
   );
 

@@ -39,10 +39,9 @@ const dialogState = vi.hoisted<{
   useRealDialog: false,
 }));
 
-const openLink = vi.hoisted(() =>
-  vi.fn<(url: string, kind: string, event: null) => Promise<void>>(() =>
-    Promise.resolve(),
-  ),
+/** The OS hand-off at the runner host boundary. */
+const openExternalLink = vi.hoisted(() =>
+  vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
 );
 const requestStepUpChallenge = vi.hoisted(() => vi.fn());
 const revokeMutateAsync = vi.hoisted(() =>
@@ -96,10 +95,6 @@ vi.mock("@/hooks/auth/use-revoke-all-sessions-mutation", () => ({
     isPending: false,
     mutateAsync: revokeAllMutateAsync,
   }),
-}));
-
-vi.mock("@/lib/links/open-link", () => ({
-  useOpenLink: () => openLink,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -184,6 +179,7 @@ function withProviders(children: ReactNode): ReactNode {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+  runnerHost.openExternalLink = openExternalLink;
   return (
     <RunnerHostProvider runnerHost={runnerHost}>
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -248,7 +244,8 @@ describe("<DevicesSessionsPanel />", () => {
     dialogState.onVerified = null;
     dialogState.onPrompt = null;
     dialogState.useRealDialog = false;
-    openLink.mockClear();
+    openExternalLink.mockReset();
+    openExternalLink.mockResolvedValue(undefined);
     requestStepUpChallenge.mockReset();
     revokeMutateAsync.mockReset();
     revokeMutateAsync.mockRejectedValue(new StepUpRequiredError());
@@ -644,7 +641,7 @@ describe("<DevicesSessionsPanel />", () => {
     ).toBeTruthy();
     expect(screen.getByLabelText("Email code")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
-    expect(openLink).not.toHaveBeenCalled();
+    expect(openExternalLink).not.toHaveBeenCalled();
   });
 
   describe("with no saved address", () => {
@@ -656,6 +653,13 @@ describe("<DevicesSessionsPanel />", () => {
         profile: { userId: "user-1", userName: "Ada", email: "" },
       });
     });
+
+    async function chooseSignInAgain(): Promise<void> {
+      render(<DevicesSessionsPanel />);
+      fireEvent.click(sessionSignOutButton());
+      expect(await screen.findByText("Verify session sign-out")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    }
 
     it.each([
       {
@@ -674,6 +678,8 @@ describe("<DevicesSessionsPanel />", () => {
     ])(
       "$control sends the person to the web Sessions page to sign in again, with no code and no banner",
       async ({ title, click }) => {
+        const opened = Promise.withResolvers<void>();
+        openExternalLink.mockReturnValue(opened.promise);
         render(<DevicesSessionsPanel />);
         click();
         expect(await screen.findByText(title)).toBeTruthy();
@@ -681,14 +687,16 @@ describe("<DevicesSessionsPanel />", () => {
 
         fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
 
-        expect(openLink).toHaveBeenCalledExactlyOnceWith(
-          WEB_SESSIONS,
-          "account",
-          null,
-        );
         await waitFor(() => {
-          expect(screen.queryByText(title)).toBeNull();
+          expect(openExternalLink).toHaveBeenCalledExactlyOnceWith(
+            WEB_SESSIONS,
+          );
         });
+        await act(async () => {
+          opened.resolve();
+          await opened.promise;
+        });
+        expect(screen.queryByText(title)).toBeNull();
         expect(screen.queryByRole("alert")).toBeNull();
         expect(requestStepUpChallenge).not.toHaveBeenCalled();
         expect(revokeMutateAsync).toHaveBeenCalledTimes(revokesBefore);
@@ -696,5 +704,15 @@ describe("<DevicesSessionsPanel />", () => {
         expect(signOutMock).not.toHaveBeenCalled();
       },
     );
+
+    it("gives the address to open by hand when the browser could not be opened", async () => {
+      openExternalLink.mockRejectedValue(new Error("no browser"));
+
+      await chooseSignInAgain();
+
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        `Open ${WEB_SESSIONS} in your browser to finish signing out.`,
+      );
+    });
   });
 });
