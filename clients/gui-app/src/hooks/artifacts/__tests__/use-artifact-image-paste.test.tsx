@@ -626,6 +626,98 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
+  it("does not restore a failed image when redone while preserving unrelated history", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const editor = makeEditor();
+    const duplicateImage = {
+      type: "image",
+      attrs: {
+        src: "images/hash-1.png",
+        alt: "shot.png",
+        attachmentHash: "hash-1",
+        mediaType: "image/png",
+      },
+    };
+    editor.commands.setContent({
+      type: "doc",
+      content: [duplicateImage, { type: "paragraph" }],
+    });
+    const fragment = editorFragment(editor);
+    const unrelatedImage = fragmentImageElements(fragment).at(0);
+    if (unrelatedImage === undefined) {
+      throw new Error("Expected the pre-existing collaborative image");
+    }
+    const undoState = yUndoPluginKey.getState(editor.state) as
+      | { undoManager: Y.UndoManager }
+      | undefined;
+    if (undoState === undefined) throw new Error("Expected collaborative undo");
+    const undoManager = undoState.undoManager;
+    undoManager.stopCapturing();
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editor.commands.insertContent("unrelated edit");
+    undoManager.stopCapturing();
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+
+    act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
+    await waitFor(() => {
+      expect(countImages(editor)).toBe(2);
+      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    act(() => {
+      expect(editor.commands.undo()).toBe(true);
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(editor.getText()).toContain("unrelated edit");
+
+    act(() => rejectFinish(new Error("synthetic failure")));
+    await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
+    expect(countImages(editor)).toBe(1);
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    expect(unrelatedImage.getAttributes()).toEqual(duplicateImage.attrs);
+
+    act(() => {
+      editor.commands.redo();
+    });
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    expect(editor.getText()).toContain("unrelated edit");
+
+    act(() => {
+      expect(editor.commands.undo()).toBe(true);
+    });
+    // The insertion also split a paragraph; undo that surviving structural
+    // change before undoing the earlier, independent text edit.
+    if (editor.getText().includes("unrelated edit")) {
+      act(() => {
+        expect(editor.commands.undo()).toBe(true);
+      });
+    }
+    await waitFor(() =>
+      expect(editor.getText()).not.toContain("unrelated edit"),
+    );
+    expect(countImages(editor)).toBe(1);
+    act(() => {
+      expect(editor.commands.redo()).toBe(true);
+    });
+    await waitFor(() => expect(editor.getText()).toContain("unrelated edit"));
+    expect(countImages(editor)).toBe(1);
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    editor.destroy();
+  });
+
   it("restores a text caret when undo removes a pasted image", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>

@@ -4,6 +4,7 @@ import type { Transaction } from "@tiptap/pm/state";
 import { Mapping } from "@tiptap/pm/transform";
 import { MAX_ARTIFACT_IMAGE_BYTES } from "@traycer/protocol/host/epic/unary-schemas";
 import * as Y from "yjs";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -53,7 +54,11 @@ function requireImageAdmission(ready: boolean): void {
 
 const insertedArtifactImages = new WeakMap<
   PreparedArtifactImage,
-  { readonly position: Y.RelativePosition; readonly doc: Y.Doc }
+  {
+    readonly position: Y.RelativePosition;
+    readonly doc: Y.Doc;
+    readonly undo: Y.UndoManager | null;
+  }
 >();
 const pendingImageSettlements = new WeakMap<
   PreparedArtifactImage,
@@ -108,6 +113,33 @@ function removeYImage(image: Y.XmlElement): boolean {
   return true;
 }
 
+// A failed insert which is currently undone must not be restored later. Remove
+// only its Yjs item from redo deletion ranges; other edits in those same
+// history entries remain redoable.
+function forgetImageRedo(
+  undo: Y.UndoManager | null,
+  image: Y.XmlElement,
+): void {
+  const id = image._item?.id;
+  if (undo === null || id === undefined) return;
+  for (const entry of undo.redoStack) {
+    const ranges = entry.deletions.clients.get(id.client);
+    if (ranges === undefined) continue;
+    const remaining = ranges.flatMap((range) => {
+      const end = range.clock + range.len;
+      if (id.clock < range.clock || id.clock >= end) return [range];
+      const parts = [];
+      if (range.clock < id.clock)
+        parts.push({ clock: range.clock, len: id.clock - range.clock });
+      if (id.clock + 1 < end)
+        parts.push({ clock: id.clock + 1, len: end - id.clock - 1 });
+      return parts;
+    });
+    if (remaining.length === 0) entry.deletions.clients.delete(id.client);
+    else entry.deletions.clients.set(id.client, remaining);
+  }
+}
+
 function removeArtifactImage(
   editor: Editor | null,
   image: PreparedArtifactImage,
@@ -121,7 +153,10 @@ function removeArtifactImage(
       inserted.position,
       inserted.doc,
     )?.type;
-    if (current instanceof Y.XmlElement) removeYImage(current as Y.XmlElement);
+    if (current instanceof Y.XmlElement) {
+      const node = current as Y.XmlElement;
+      if (!removeYImage(node)) forgetImageRedo(inserted.undo, node);
+    }
     return;
   }
   if (editor === null || editor.isDestroyed) return;
@@ -407,6 +442,12 @@ export function useArtifactImagePaste(
               insertedArtifactImages.set(prepared, {
                 doc: image.doc,
                 position: Y.createRelativePositionFromTypeIndex(image, 0),
+                undo:
+                  (
+                    yUndoPluginKey.getState(editor.state) as
+                      | { undoManager: Y.UndoManager }
+                      | undefined
+                  )?.undoManager ?? null,
               });
           });
       }
