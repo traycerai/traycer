@@ -29,6 +29,7 @@ function chat(fields: {
     // Neutral scaffolding: this suite exercises target resolution, not doc
     // residency.
     docResident: false,
+    pendingMove: false,
     archivedAt: fields.archivedAt,
     settings: null,
   };

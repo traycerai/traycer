@@ -43,6 +43,14 @@ const ALLOWED_CLI_LOCK_FACADE_IMPORT_SITES = new Set([
 ]);
 const ALLOWED_CLI_ACQUIRE_SITES = new Set(["src/store/cli-lock.ts"]);
 const ALLOWED_DESKTOP_ACQUIRE_SITES = new Set<string>();
+const ALLOWED_CLI_LOCK_PROTOCOL_IMPORT_SITES = [
+  // Takes `supervisor.lock`, its own file in the host home, which says who
+  // supervises that home. It changes neither an install nor a service, and it
+  // cannot be the contender's lock: a supervisor holds it for its whole life,
+  // and updates and restarts run meanwhile.
+  "src/host/supervisor-lock.ts",
+  "src/store/cli-lock.ts",
+];
 const SHARED_LOCK_MODULE =
   "@traycer-clients/shared/host-lock/cross-process-lock";
 const SOURCE_EXTENSIONS = new Set([".ts", ".js", ".cjs", ".mjs"]);
@@ -110,6 +118,10 @@ const PLATFORM_READ_ONLY_EXPORTS = new Set([
   "linux/linuxServiceIsStartable",
   // launchctl print and print-disabled read registration and enabled state.
   "macos/macosServiceIsStartable",
+  // Read the live publication and build options, or construct a deferred error.
+  // The separate requireCooperativeShutdown export still performs the stop.
+  "required-cooperative-stop/releasedHostUpdateShutdown",
+  "required-cooperative-stop/updateShutdownDeferred",
   // windows-task-gate.ts: a pure `error instanceof CliError && error.code ===
   // ...` predicate - no task query, no spawn.
   "windows-task-gate/isServiceTaskNotOwnedError",
@@ -1927,6 +1939,82 @@ function facadeInternalVerifierViolations(
         }
         return false;
       })();
+      // The home binding (`withHomeBoundRegistration` / `withHomeBoundStop`)
+      // adds a refusal and otherwise hands each method, unchanged, to the
+      // controller it wraps, whose own edges verify authority. Accepted only
+      // as `return controller.<m>(...)` in the property `<m>` of the object the
+      // decorator returns, in one of two bodies: a first statement
+      // `if (!runsThisHome()) throw|return ...;` followed by the delegation, or
+      // a first statement `if (runsThisHome()) return controller.<m>(...);`.
+      const homeBindingWrapper = (() => {
+        if (relativePath !== "src/service/index.ts") return false;
+        const call = actuator.node;
+        if (
+          !ts.isPropertyAccessExpression(call.expression) ||
+          !ts.isIdentifier(call.expression.expression) ||
+          call.expression.expression.text !== "controller"
+        )
+          return false;
+        const delegation = call.parent;
+        if (!ts.isReturnStatement(delegation)) return false;
+        const isGuardCall = (node: ts.Expression): boolean =>
+          ts.isCallExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === "runsThisHome" &&
+          node.arguments.length === 0;
+        const onlyStatement = (node: ts.Statement): ts.Statement =>
+          ts.isBlock(node) && node.statements.length === 1
+            ? node.statements[0]
+            : node;
+        const guardedArm =
+          ts.isIfStatement(delegation.parent) &&
+          delegation.parent.elseStatement === undefined &&
+          onlyStatement(delegation.parent.thenStatement) === delegation &&
+          isGuardCall(delegation.parent.expression)
+            ? delegation.parent
+            : ts.isBlock(delegation.parent) &&
+                delegation.parent.statements.length === 1 &&
+                ts.isIfStatement(delegation.parent.parent) &&
+                delegation.parent.parent.elseStatement === undefined &&
+                isGuardCall(delegation.parent.parent.expression)
+              ? delegation.parent.parent
+              : undefined;
+        const body =
+          guardedArm !== undefined ? guardedArm.parent : delegation.parent;
+        if (!ts.isBlock(body)) return false;
+        const first = body.statements[0];
+        const shaped =
+          guardedArm !== undefined
+            ? first === guardedArm
+            : body.statements.length === 2 &&
+              body.statements[1] === delegation &&
+              ts.isIfStatement(first) &&
+              first.elseStatement === undefined &&
+              ts.isPrefixUnaryExpression(first.expression) &&
+              first.expression.operator === ts.SyntaxKind.ExclamationToken &&
+              isGuardCall(first.expression.operand) &&
+              (ts.isThrowStatement(onlyStatement(first.thenStatement)) ||
+                ts.isReturnStatement(onlyStatement(first.thenStatement)));
+        if (!shaped) return false;
+        const arrow = body.parent;
+        const property = arrow.parent;
+        const returned = property.parent;
+        const returnStatement = returned.parent;
+        const decorator = returnStatement.parent.parent;
+        return (
+          ts.isArrowFunction(arrow) &&
+          ts.isPropertyAssignment(property) &&
+          property.initializer === arrow &&
+          ts.isIdentifier(property.name) &&
+          property.name.text === call.expression.name.text &&
+          ts.isObjectLiteralExpression(returned) &&
+          ts.isReturnStatement(returnStatement) &&
+          ts.isBlock(returnStatement.parent) &&
+          ts.isFunctionDeclaration(decorator) &&
+          (decorator.name?.text === "withHomeBoundRegistration" ||
+            decorator.name?.text === "withHomeBoundStop")
+        );
+      })();
       return !(
         verifier ||
         (actuator.registration && callbackHasLiveVerifier(actuator.node)) ||
@@ -1934,6 +2022,7 @@ function facadeInternalVerifierViolations(
         legacyCoreOwner ||
         legacyStopIntentWrapper ||
         legacyCliInvocationWrapper ||
+        homeBindingWrapper ||
         legacyCoreFacade
       );
     })
@@ -2075,7 +2164,7 @@ describe("host update contender architecture boundary", () => {
     expect(new Set(desktopUsers)).toEqual(ALLOWED_DESKTOP_LOCK_SITES);
   });
 
-  it("allows direct shared lock-protocol imports only in the two facade implementations", async () => {
+  it("allows direct shared lock-protocol imports only in the two facade implementations and the supervisor lock", async () => {
     const [cliUsers, desktopUsers] = await Promise.all([
       lockFacadeImporters(
         join(SHARED_ROOT, "..", "traycer-cli"),
@@ -2088,7 +2177,7 @@ describe("host update contender architecture boundary", () => {
         ["withLock", "acquireLock"],
       ),
     ]);
-    expect(cliUsers).toEqual(["src/store/cli-lock.ts"]);
+    expect(cliUsers).toEqual(ALLOWED_CLI_LOCK_PROTOCOL_IMPORT_SITES);
     expect(desktopUsers).toEqual([
       "src/electron-main/host/desktop-cli-lock.ts",
     ]);
@@ -2509,6 +2598,52 @@ describe("host update contender architecture boundary", () => {
       .filter(([, fixture]) => structuralFixtureViolations(fixture).length > 0)
       .map(([name]) => name);
     expect(findings).toEqual(fixtures.map(([name]) => name));
+  });
+
+  it("accepts the home binding's delegation only in its two guarded shapes", () => {
+    const decorator = (property: string): string =>
+      `function withHomeBoundRegistration(controller, runsThisHome) { return { ...controller, ${property} }; }`;
+    const accepted = [
+      decorator(
+        "start: async (label) => { if (!runsThisHome()) throw refusal(label); return controller.start(label); }",
+      ),
+      decorator(
+        "retireCompetingRegistration: async (label) => { if (!runsThisHome()) { return { kind: 'not-applicable' }; } return controller.retireCompetingRegistration(label); }",
+      ),
+      decorator(
+        "uninstall: async (options) => { if (runsThisHome()) return controller.uninstall(options); }",
+      ),
+    ];
+    for (const fixture of accepted) {
+      expect(
+        facadeInternalVerifierViolations(fixture, true, "src/service/index.ts"),
+      ).toEqual([]);
+    }
+    const rejected = [
+      // The guard's result is ignored.
+      decorator(
+        "start: async (label) => { runsThisHome(); return controller.start(label); }",
+      ),
+      // The guard comes after the delegation.
+      decorator(
+        "start: async (label) => { const started = controller.start(label); if (!runsThisHome()) throw refusal(label); return started; }",
+      ),
+      // The guard sits in a closure nothing calls.
+      decorator(
+        "start: async (label) => { const unused = () => runsThisHome(); return controller.start(label); }",
+      ),
+      // Another method is reached from this property.
+      decorator(
+        "status: async (label) => { if (!runsThisHome()) throw refusal(label); return controller.start(label); }",
+      ),
+      // The object is not the one the decorator returns.
+      "function withHomeBoundRegistration(controller, runsThisHome) { const other = { start: async (label) => { if (!runsThisHome()) throw refusal(label); return controller.start(label); } }; return controller; }",
+    ];
+    for (const fixture of rejected) {
+      expect(
+        facadeInternalVerifierViolations(fixture, true, "src/service/index.ts"),
+      ).not.toEqual([]);
+    }
   });
 
   it("keeps direct service-controller actuators inside the named facades", async () => {

@@ -23,6 +23,7 @@ export function SignOutConfirmDialog(): ReactNode {
   const setOpen = useSignOutConfirmStore((state) => state.setOpen);
   const queryClient = useQueryClient();
   const status = useSignOutConfirmStore((state) => state.status);
+  const operation = useSignOutConfirmStore((state) => state.operation);
   const signOut = useSignOutConfirmStore((state) => state.signOut);
 
   return (
@@ -39,7 +40,7 @@ export function SignOutConfirmDialog(): ReactNode {
         Analytics.getInstance().track(AnalyticsEvent.SignOutRequested, {
           source: "direct_ui",
         });
-        void signOut(queryClient, auth);
+        void signOut(queryClient, operation ?? auth.prepareSignOut());
       }}
     >
       {status === "failed" ? (

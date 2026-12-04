@@ -68,7 +68,7 @@ const localSnapshot: LocalHostSnapshot = {
   hostId: LOCAL_HOST_ID,
   availability: "available",
   websocketUrl: "ws://127.0.0.1:4917/rpc",
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 4242,
   systemHostName: "hardiks-macbook",
   displayName: "hardiks-macbook",

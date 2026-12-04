@@ -1,8 +1,17 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { rmSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   afterAll,
   afterEach,
@@ -13,6 +22,8 @@ import {
   vi,
 } from "vitest";
 import { hostHomeDir } from "../../store/paths";
+import { readLockHolder } from "@traycer-clients/shared/host-lock/cross-process-lock";
+import { createJsonlLineFramer } from "../../util/jsonl-line-framer";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
@@ -229,6 +240,7 @@ async function buildRig(input: {
     // A desktop-started service run: the kind a desktop can own and stop.
     admission: "granted",
     initial: { adopted: input.initialAdopted, lastPresence: null },
+    republishOwnRecords: async () => undefined,
     publishRunState: async (facts) => {
       adopted.value = facts.adopted;
     },
@@ -366,6 +378,581 @@ describeUnlessWindows(
       expect(rig.adopted.value).toBe(false);
       expect(rig.seen.cooperative).toBe(0);
       expect(rig.seen.completes).toBe(0);
+    });
+  },
+);
+
+interface SupervisorWorker {
+  readonly pid: number;
+  readonly paths: {
+    readonly runState: string;
+    readonly record: string;
+    readonly lock: string;
+    readonly claim: string;
+    readonly guarded: boolean;
+  };
+  readonly command: (value: string) => Promise<string>;
+  readonly exited: Promise<void>;
+  readonly stop: () => Promise<void>;
+  readonly kill: () => Promise<void>;
+}
+
+const WORKER_LINE_LIMIT = 64 * 1024;
+
+async function* readWorkerReplies(output: AsyncIterable<unknown>) {
+  const framer = createJsonlLineFramer({ maxLineBytes: WORKER_LINE_LIMIT });
+  try {
+    for await (const chunk of output) {
+      if (!(chunk instanceof Uint8Array)) {
+        throw new TypeError("supervisor worker stdout must yield bytes");
+      }
+      yield* framer.push(chunk);
+    }
+  } finally {
+    framer.discard();
+  }
+}
+
+async function startSupervisorWorker(
+  home: string,
+  admission: "unattended" | "foreground",
+  /** `null` for a supervisor that takes no lock, as 1.5.4 does not. */
+  lock: {
+    readonly servedStopIntent: {
+      readonly requestedAt: string;
+      readonly requestedByPid: number;
+    } | null;
+  } | null,
+): Promise<SupervisorWorker> {
+  const lifecyclePath = fileURLToPath(
+    new URL("../lifecycle-files.ts", import.meta.url),
+  );
+  const liveRunPath = fileURLToPath(
+    new URL("../live-supervisor-run.ts", import.meta.url),
+  );
+  const pathsModule = fileURLToPath(
+    new URL("../../store/paths.ts", import.meta.url),
+  );
+  const supervisorLockModule = fileURLToPath(
+    new URL("../supervisor-lock.ts", import.meta.url),
+  );
+  const requestsModule = fileURLToPath(
+    new URL("../../util/jsonl-request-stream.ts", import.meta.url),
+  );
+  const source = `
+    const { readJsonlRequestLines } = await import(${JSON.stringify(requestsModule)});
+    const { hostHomeDir } = await import(${JSON.stringify(pathsModule)});
+    const lifecycle = await import(${JSON.stringify(lifecyclePath)});
+    const supervisorLocks = await import(${JSON.stringify(supervisorLockModule)});
+    const { readLiveSupervisorRun } = await import(${JSON.stringify(liveRunPath)});
+    const { readProcessStartIdentity } = await import(${JSON.stringify(fileURLToPath(new URL("../../store/process-identity.ts", import.meta.url)))});
+    const root = hostHomeDir("production");
+    if (!root.startsWith(${JSON.stringify(home)})) throw new Error(JSON.stringify({ escapedHostHome: root, privateHome: ${JSON.stringify(home)} }));
+    let writes = 0;
+    const lock = ${JSON.stringify(lock)};
+    // Written before the claim, so a test can tell that this start is in it.
+    if (lock !== null) (await import("node:fs")).writeFileSync(${JSON.stringify(home)} + "/claiming." + process.pid, "");
+    const lockClaim = lock === null
+      ? null
+      : await supervisorLocks.claimSupervisorHome("production", lock.servedStopIntent);
+    await readJsonlRequestLines(process.stdin, ${WORKER_LINE_LIMIT}, async (line) => {
+      if (line === "paths") {
+        console.log(JSON.stringify({ runState: lifecycle.supervisorRunStatePath("production"), record: root + "/supervisor.json", lock: supervisorLocks.supervisorLockPath(root), claim: lockClaim === null ? "none" : lockClaim.kind, guarded: lockClaim?.kind === "ours" && lockClaim.lock.guarded() }));
+      } else if (line === "write") {
+        if (lockClaim?.kind === "taken") { console.log("taken"); return "continue"; }
+        writes += 1;
+        const identity = await readProcessStartIdentity(process.pid);
+        if (identity === null) throw new Error("worker identity unavailable");
+        const at = "2026-12-03T00:00:" + String(writes).padStart(2, "0") + ".000Z";
+        await lifecycle.writeSupervisorRecords("production", {
+          record: { v: 1, pid: process.pid, cliVersion: "0.0.0-test", capabilities: ["lifecycle-policy-v1"], startedAt: at },
+          runState: { v: 1, supervisorPid: process.pid, supervisorStartIdentity: identity, admission: ${JSON.stringify(admission)}, origin: null, adopted: writes > 1, lastPresence: writes > 1 ? { pid: process.pid, onExit: "keep", liveness: "alive", observedAt: at } : null, updatedAt: at },
+        });
+        console.log("ok");
+      } else if (line === "tick") {
+        if (lockClaim?.kind === "ours") await lockClaim.lock.ensure();
+        await lifecycle.republishSupervisorRecords("production");
+        console.log(JSON.stringify({ kind: "ok", guarded: lockClaim?.kind === "ours" && lockClaim.lock.guarded() }));
+      } else if (line === "read") {
+        console.log(JSON.stringify(await readLiveSupervisorRun("production")));
+      } else if (line === "exit") {
+        if (lockClaim?.kind !== "taken") await lifecycle.removeSupervisorRecords("production", process.pid, "all");
+        if (lockClaim?.kind === "ours") await lockClaim.lock.release();
+        process.stdout.write("ok\\n", () => process.exit(0));
+      } else if (line === "mark-owed") {
+        await lifecycle.markSupervisorRunOwed("production", process.pid);
+        console.log("ok");
+      } else if (line === "remove-owed") {
+        await lifecycle.removeSupervisorRecords("production", process.pid, "keep-run-state");
+        console.log("ok");
+      } else if (line === "exit-owed") {
+        if (lockClaim?.kind !== "taken") {
+          await lifecycle.markSupervisorRunOwed("production", process.pid);
+          await lifecycle.removeSupervisorRecords("production", process.pid, "keep-run-state");
+        }
+        process.stdout.write("ok\\n", () => process.exit(0));
+      } else if (line === "inherit") {
+        console.log(JSON.stringify(await lifecycle.readInheritableRunOwnership("production")));
+      } else {
+        throw new Error("unknown worker command");
+      }
+      return "continue";
+    });
+  `;
+  const child = spawn("bun", ["-e", source], {
+    cwd: process.cwd(),
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines = readWorkerReplies(child.stdout);
+  const exited = new Promise<void>((resolve) =>
+    child.once("exit", () => resolve()),
+  );
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => resolve());
+    child.once("error", reject);
+  });
+  if (child.pid === undefined) throw new Error("supervisor worker has no pid");
+  const kill = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGKILL");
+    await exited;
+  };
+  cleanups.push(kill);
+  // A write to a worker that exited: its closed stdout fails the command.
+  child.stdin.on("error", () => undefined);
+  const command = async (value: string): Promise<string> => {
+    child.stdin.write(`${value}\n`);
+    const next = await lines.next();
+    if (next.done) throw new Error(`supervisor worker exited during ${value}`);
+    return next.value;
+  };
+  const paths = JSON.parse(await command("paths")) as {
+    readonly runState: string;
+    readonly record: string;
+    readonly lock: string;
+    readonly claim: string;
+    readonly guarded: boolean;
+  };
+  const stop = async (): Promise<void> => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    await command("exit");
+    await exited;
+  };
+  return { pid: child.pid, paths, command, exited, stop, kill };
+}
+
+async function expectLiveWorker(
+  worker: SupervisorWorker,
+  admission: "unattended" | "foreground",
+): Promise<void> {
+  expect(JSON.parse(await worker.command("read"))).toEqual({
+    supervisorPid: worker.pid,
+    admission,
+  });
+}
+
+async function readWorkerRecords(
+  worker: SupervisorWorker,
+): Promise<[string, string]> {
+  return Promise.all([
+    readFile(worker.paths.runState, "utf8"),
+    readFile(worker.paths.record, "utf8"),
+  ]);
+}
+
+async function expectWorkerRecordsAbsent(
+  worker: SupervisorWorker,
+): Promise<void> {
+  await expect(access(worker.paths.runState)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  await expect(access(worker.paths.record)).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+}
+
+const realProcessScenarios =
+  process.platform === "win32" ? describe.skip : describe;
+realProcessScenarios(
+  "supervisor record republishing between live processes",
+  () => {
+    async function testHome(): Promise<string> {
+      const home = await mkdtemp(
+        join(tmpdir(), "traycer-two\u2028supervisors\u2029-"),
+      );
+      cleanups.push(async () => rm(home, { recursive: true, force: true }));
+      return home;
+    }
+
+    it.each([
+      ["service survivor after terminal loses", "unattended", "foreground"],
+      ["service survivor after service loses", "unattended", "unattended"],
+      ["terminal survivor after service loses", "foreground", "unattended"],
+    ] as const)(
+      "restores the first supervisor after the second exits: %s",
+      async (_label, firstAdmission, secondAdmission) => {
+        const home = await testHome();
+        const first = await startSupervisorWorker(home, firstAdmission, null);
+        const second = await startSupervisorWorker(home, secondAdmission, null);
+        try {
+          await first.command("write");
+          await second.command("write");
+          await second.stop();
+          await first.command("tick");
+          await expectLiveWorker(first, firstAdmission);
+        } finally {
+          await first.stop();
+          await second.kill();
+        }
+      },
+    );
+
+    it("leaves the second supervisor's records untouched when the first exits without rewriting", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", null);
+      const second = await startSupervisorWorker(home, "foreground", null);
+      try {
+        await first.command("write");
+        await second.command("write");
+        const before = await readWorkerRecords(second);
+        await first.stop();
+        await second.command("tick");
+        expect(await readWorkerRecords(second)).toEqual(before);
+        await expectLiveWorker(second, "foreground");
+      } finally {
+        await first.kill();
+        await second.stop();
+      }
+    });
+
+    it("restores the second after the first rewrites on a presence change and exits", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", null);
+      const second = await startSupervisorWorker(home, "foreground", null);
+      try {
+        await first.command("write");
+        await second.command("write");
+        await first.command("write");
+        await expectLiveWorker(first, "unattended");
+        await first.stop();
+        await second.command("tick");
+        await expectLiveWorker(second, "foreground");
+      } finally {
+        await first.kill();
+        await second.stop();
+      }
+    });
+
+    it("restores the first after the second is killed with its records at the names", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", null);
+      const second = await startSupervisorWorker(home, "foreground", null);
+      try {
+        await first.command("write");
+        await second.command("write");
+        await second.kill();
+        await first.command("tick");
+        await expectLiveWorker(first, "unattended");
+      } finally {
+        await first.stop();
+        await second.kill();
+      }
+    });
+
+    it("does not replace another live supervisor's records on a tick", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", null);
+      const second = await startSupervisorWorker(home, "foreground", null);
+      try {
+        await first.command("write");
+        await second.command("write");
+        const before = await readWorkerRecords(second);
+        await first.command("tick");
+        expect(await readWorkerRecords(second)).toEqual(before);
+        await expectLiveWorker(second, "foreground");
+      } finally {
+        await first.stop();
+        await second.stop();
+      }
+    });
+
+    it("brings back a supervisor a Windows stop left behind once its replacement exits, and its own exit leaves both names vacant", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", null);
+      const replacement = await startSupervisorWorker(home, "unattended", null);
+      try {
+        await first.command("write");
+        await replacement.command("write");
+        await replacement.stop();
+        await first.command("tick");
+        await expectLiveWorker(first, "unattended");
+        await first.stop();
+        await expectWorkerRecordsAbsent(first);
+      } finally {
+        await first.kill();
+        await replacement.kill();
+      }
+    });
+
+    it("never replaces a run state another supervisor's exit marked for its successor, which still inherits it", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", null);
+      const second = await startSupervisorWorker(home, "unattended", null);
+      const successor = await startSupervisorWorker(home, "unattended", null);
+      try {
+        await first.command("write");
+        await second.command("write");
+        // A later write of the fixture's is desktop-owned, which is what a
+        // successor can inherit.
+        await second.command("write");
+        await second.command("exit-owed");
+        await second.exited;
+        const marked = await readFile(first.paths.runState, "utf8");
+
+        await first.command("tick");
+
+        expect(await readFile(first.paths.runState, "utf8")).toBe(marked);
+        await expect(access(first.paths.record)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        expect(JSON.parse(await successor.command("inherit"))).toMatchObject({
+          adopted: true,
+        });
+      } finally {
+        await first.kill();
+        await second.kill();
+        await successor.kill();
+      }
+    });
+
+    it("converges after an unguarded second start publishes while the guarded first is still leaving", async () => {
+      const home = await testHome();
+      const firstServedIntent = {
+        requestedAt: new Date().toISOString(),
+        requestedByPid: 48123,
+      };
+      const hostHome = join(home, ".traycer", "host");
+      await mkdir(hostHome, { recursive: true });
+      await writeFile(
+        join(hostHome, "stop-intent.json"),
+        JSON.stringify({ v: 1, ...firstServedIntent, reason: "stop" }),
+      );
+      const first = await startSupervisorWorker(home, "unattended", {
+        servedStopIntent: firstServedIntent,
+      });
+      try {
+        await first.command("write");
+        await writeFile(
+          join(hostHome, "stop-intent.json"),
+          JSON.stringify({
+            v: 1,
+            requestedAt: new Date().toISOString(),
+            requestedByPid: 48124,
+            reason: "restart",
+          }),
+        );
+        const second = await startSupervisorWorker(home, "foreground", {
+          servedStopIntent: null,
+        });
+        try {
+          expect(second.paths.claim).toBe("ours");
+          expect(second.paths.guarded).toBe(false);
+          await second.command("write");
+          await first.stop();
+          expect((await readLockHolder(second.paths.lock)).kind).toBe("absent");
+          expect(JSON.parse(await second.command("tick"))).toEqual({
+            kind: "ok",
+            guarded: true,
+          });
+          const [runState, record] = await readWorkerRecords(second);
+          expect(JSON.parse(runState).supervisorPid).toBe(second.pid);
+          expect(JSON.parse(record).pid).toBe(second.pid);
+          const lock = await readLockHolder(second.paths.lock);
+          expect(lock.kind).toBe("held");
+          if (lock.kind === "held") expect(lock.holder.pid).toBe(second.pid);
+        } finally {
+          await second.stop();
+        }
+      } finally {
+        await first.kill();
+      }
+    }, 20_000);
+
+    it("gives the lock to one of two that ran without it, and its records are back once the other exits", async () => {
+      const home = await testHome();
+      const hostHome = join(home, ".traycer", "host");
+      // A directory at the lock's name: it can be neither created nor read.
+      const obstruction = join(hostHome, "supervisor.lock");
+      await mkdir(obstruction, { recursive: true });
+      const [first, second] = await Promise.all([
+        startSupervisorWorker(home, "unattended", { servedStopIntent: null }),
+        startSupervisorWorker(home, "foreground", { servedStopIntent: null }),
+      ]);
+      try {
+        for (const worker of [first, second]) {
+          expect(worker.paths.claim).toBe("ours");
+          expect(worker.paths.guarded).toBe(false);
+        }
+        await first.command("write");
+        await second.command("write");
+        await rm(obstruction, { recursive: true });
+
+        expect(JSON.parse(await first.command("tick")).guarded).toBe(true);
+        expect(JSON.parse(await second.command("tick")).guarded).toBe(false);
+        await expectLiveWorker(second, "foreground");
+
+        await second.stop();
+        expect(JSON.parse(await first.command("tick")).guarded).toBe(true);
+        await expectLiveWorker(first, "unattended");
+        const lock = await readLockHolder(first.paths.lock);
+        expect(lock.kind === "held" ? lock.holder.pid : null).toBe(first.pid);
+      } finally {
+        await first.kill();
+        await second.kill();
+      }
+    }, 30_000);
+
+    it("turns away the second start so an owed exit leaves no survivor and its successor inherits", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", {
+        servedStopIntent: null,
+      });
+      const second = await startSupervisorWorker(home, "unattended", {
+        servedStopIntent: null,
+      });
+      try {
+        await first.command("write");
+        await first.command("write");
+        const before = await readWorkerRecords(first);
+        expect(second.paths.claim).toBe("taken");
+        expect(await second.command("write")).toBe("taken");
+        expect(await readWorkerRecords(first)).toEqual(before);
+        await second.stop();
+        await first.command("exit-owed");
+        await first.exited;
+        await expect(access(first.paths.record)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        expect(
+          JSON.parse(await readFile(first.paths.runState, "utf8")),
+        ).toMatchObject({
+          supervisorPid: first.pid,
+          adopted: true,
+          owesSuccessor: true,
+        });
+        const successor = await startSupervisorWorker(home, "unattended", {
+          servedStopIntent: null,
+        });
+        try {
+          expect(JSON.parse(await successor.command("inherit"))).toMatchObject({
+            adopted: true,
+          });
+        } finally {
+          await successor.stop();
+        }
+      } finally {
+        await first.kill();
+        await second.kill();
+      }
+    });
+
+    it("a successor that waits for an owed exit gets the home once the process is gone, and inherits its run", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", {
+        servedStopIntent: null,
+      });
+      try {
+        await first.command("write");
+        await first.command("write");
+        await first.command("mark-owed");
+        await first.command("remove-owed");
+        await writeFile(
+          join(dirname(first.paths.lock), "stop-intent.json"),
+          JSON.stringify({
+            v: 1,
+            requestedAt: new Date().toISOString(),
+            requestedByPid: 48125,
+            reason: "restart",
+          }),
+        );
+        let claimed = false;
+        const waiting = startSupervisorWorker(home, "unattended", {
+          servedStopIntent: null,
+        }).then((worker) => {
+          claimed = true;
+          return worker;
+        });
+        // Its records are gone and it is still alive, as while it reports a
+        // last crash. A start that got in now could not inherit. The second
+        // one is past its own marker and inside the claim, which polls every
+        // 100 ms; two seconds there is twenty looks at the lock.
+        await vi.waitFor(
+          async () =>
+            expect(
+              (await readdir(home)).some(
+                (entry) =>
+                  entry.startsWith("claiming.") &&
+                  entry !== `claiming.${first.pid}`,
+              ),
+            ).toBe(true),
+          { timeout: 15_000 },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        expect(claimed).toBe(false);
+
+        await first.command("exit-owed");
+        const successor = await waiting;
+        expect(successor.paths.claim).toBe("ours");
+        expect(successor.paths.guarded).toBe(true);
+        expect(JSON.parse(await successor.command("inherit"))).toMatchObject({
+          adopted: true,
+        });
+        await successor.stop();
+      } finally {
+        await first.kill();
+      }
+    }, 20_000);
+
+    it("turns away a start that finds the owed mark and its supervisor still leaving", async () => {
+      const home = await testHome();
+      const first = await startSupervisorWorker(home, "unattended", {
+        servedStopIntent: null,
+      });
+      try {
+        await first.command("write");
+        await first.command("write");
+        await first.command("mark-owed");
+        await first.command("remove-owed");
+        const marked = await readFile(first.paths.runState, "utf8");
+        expect(JSON.parse(marked).owesSuccessor).toBe(true);
+        // Only the lock says the first is still there.
+        await expect(access(first.paths.record)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        const held = await readLockHolder(first.paths.lock);
+        expect(held.kind === "held" ? held.holder.pid : null).toBe(first.pid);
+
+        const beside = await startSupervisorWorker(home, "unattended", {
+          servedStopIntent: null,
+        });
+        expect(beside.paths.claim).toBe("taken");
+        await beside.stop();
+        expect(await readFile(first.paths.runState, "utf8")).toBe(marked);
+
+        await first.command("exit-owed");
+        await first.exited;
+        const successor = await startSupervisorWorker(home, "unattended", {
+          servedStopIntent: null,
+        });
+        expect(successor.paths.claim).toBe("ours");
+        expect(JSON.parse(await successor.command("inherit"))).toMatchObject({
+          adopted: true,
+        });
+        await successor.stop();
+      } finally {
+        await first.kill();
+      }
     });
   },
 );

@@ -7,6 +7,7 @@ import {
   type HostTokenMintOutcome,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
+import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
 import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import {
   hostRpcRegistry,
@@ -30,7 +31,14 @@ import {
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
+  RunnerHostSync,
 } from "../../../ipc-contracts/ipc-channels";
+import { startHostTokenRenewals } from "@traycer-clients/shared/auth/host-token-renewals";
+import {
+  DEFAULT_REFRESH_LEAD_MS,
+  DEFAULT_REFRESH_MIN_DELAY_MS,
+} from "@traycer-clients/shared/auth/token-refresh-scheduler";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import { registerAuthIpc } from "../auth-ipc";
 import {
   RunnerIpcBridge,
@@ -64,6 +72,13 @@ type InvokeHandler = (
 ) => unknown | Promise<unknown>;
 
 const handlers = vi.hoisted(() => new Map<string, InvokeHandler>());
+const syncListeners = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      (event: { returnValue: unknown }, ...args: unknown[]) => void
+    >(),
+);
 
 vi.mock("electron", () => ({
   app: { getVersion: (): string => "1.0.0", getPath: (): string => "/tmp" },
@@ -71,7 +86,12 @@ vi.mock("electron", () => ({
     handle: (channel: string, handler: InvokeHandler): void => {
       handlers.set(channel, handler);
     },
-    on: vi.fn(),
+    on: (
+      channel: string,
+      listener: (event: { returnValue: unknown }, ...args: unknown[]) => void,
+    ): void => {
+      syncListeners.set(channel, listener);
+    },
     removeHandler: vi.fn(),
     removeListener: vi.fn(),
   },
@@ -112,6 +132,13 @@ const RENDERER = { sender: { id: 0 }, senderFrame: { parent: null } };
 const TOKEN_B1 = { token: "token-of-b", expiresAtMs: 9_000_000_000 };
 const TOKEN_A1 = { token: "token-a-host-1", expiresAtMs: 9_000_000_000 };
 const TOKEN_A2 = { token: "token-a-host-2", expiresAtMs: 9_000_000_000 };
+
+function bearerForFamily(familyId: string): string {
+  const payload = Buffer.from(JSON.stringify({ familyId })).toString(
+    "base64url",
+  );
+  return `header.${payload}.signature`;
+}
 
 async function heldTokens(): Promise<HostTokenSource> {
   const tokens = createHostTokenSource({
@@ -195,70 +222,132 @@ function snapshot(): unknown {
 
 beforeEach(() => {
   handlers.clear();
+  syncListeners.clear();
 });
 
 afterEach(() => {
   handlers.clear();
+  syncListeners.clear();
   processReleasedHosts.forgetAll();
 });
 
 describe("the hostTokensSnapshot handler", () => {
-  it("keeps the returning account's token when a stale renderer also reports its departure", async () => {
+  it("retires the captured old family and keeps the returned family's pass after a late sign-out", async () => {
     const userId = "user-a";
     const hostId = "host-1";
+    const oldFamilyId = "family-before-return";
+    const returnedFamilyId = "family-after-return";
+    let activeBearer = bearerForFamily(oldFamilyId);
     const memory = createMemoryHostTokenPersistence();
-    const startupSweep = Promise.withResolvers<void>();
+    const mintedTokens = [
+      { token: "old-family-pass", expiresAtMs: 9_000_000_000 },
+      { token: "returned-family-pass", expiresAtMs: 9_000_000_000 },
+    ];
     const tokens = createHostTokenSource({
       persistence: {
-        ...memory,
-        updateForCurrentUser: (change) => {
-          const updated = memory.update((table) => change(table, userId));
-          void updated.then(() => startupSweep.resolve());
-          return updated;
-        },
+        load: () => memory.load(),
+        update: (change) => memory.update(change),
+        writeSession: async (_userId, _familyId, change) => ({
+          table: await memory.update(change),
+          current: true,
+        }),
       },
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
+      mint: async () => {
+        const token = mintedTokens.shift();
+        if (token === undefined) throw new Error("unexpected host-token mint");
+        return { kind: "ok", token };
+      },
+      signIn: () => activeBearer,
       now: () => 0,
     });
-    await tokens.adopt(
-      userId,
-      hostId,
-      TOKEN_A1,
-      tokens.era(userId),
-      () => true,
+    await expect(
+      tokens.obtain(userId, hostId, false, { signal: null, owner: null }),
+    ).resolves.toEqual({
+      kind: "ok",
+      token: { token: "old-family-pass", expiresAtMs: 9_000_000_000 },
+    });
+    const oldPartition = hostTokenSessionKey(userId, oldFamilyId);
+    expect((await memory.load()).get(oldPartition)?.get(hostId)?.token).toBe(
+      "old-family-pass",
     );
-    const authTokenStore = new FakeAuthTokenStore(async () =>
-      buildStoredCredentials(userId, "new-sign-in"),
+
+    let activeCredentials = buildStoredCredentials(userId, activeBearer);
+    const authTokenStore = new FakeAuthTokenStore(
+      async () => activeCredentials,
     );
     const bridge = registerWithStore(tokens, authTokenStore, window);
     try {
-      await startupSweep.promise;
-      const fresh = { ...TOKEN_A1, token: "fresh-token" };
-      await memory.update(
-        () => new Map([[userId, new Map([[hostId, fresh]])]]),
-      );
-      const watcherSettled = new Promise<void>((resolve) => {
-        const stop = tokens.subscribe((change) => {
-          if (change.hostId === hostId) {
-            stop();
-            resolve();
-          }
-        });
+      await vi.waitFor(() => expect(authTokenStore.readSettledCount).toBe(1));
+
+      activeBearer = bearerForFamily(returnedFamilyId);
+      activeCredentials = buildStoredCredentials(userId, activeBearer);
+      await expect(
+        tokens.obtain(userId, hostId, false, { signal: null, owner: null }),
+      ).resolves.toEqual({
+        kind: "ok",
+        token: { token: "returned-family-pass", expiresAtMs: 9_000_000_000 },
       });
-      authTokenStore.emit({ present: false, userId: null, revision: 1 });
-      await watcherSettled;
-      const afterWatcher = await snapshot();
-      expect(afterWatcher).toEqual({
+      expect(tokens.current(userId, hostId)?.token).toBe(
+        "returned-family-pass",
+      );
+
+      const forgetSession = tokens.forgetSession;
+      if (forgetSession === undefined)
+        throw new Error("session-scoped source must expose forgetSession");
+      let cleanup: Promise<void> | undefined;
+      const forgetSpy = vi
+        .spyOn(tokens, "forgetSession")
+        .mockImplementation((departingUserId, familyId) => {
+          cleanup = forgetSession(departingUserId, familyId);
+          return cleanup;
+        });
+      authTokenStore.emit({ present: true, userId, revision: 1 });
+      await vi.waitFor(() =>
+        expect(forgetSpy).toHaveBeenCalledWith(userId, oldFamilyId),
+      );
+      const awaitedCleanup = cleanup;
+      if (awaitedCleanup === undefined)
+        throw new Error("the family watcher did not start cleanup");
+      await awaitedCleanup;
+
+      expect((await memory.load()).has(oldPartition)).toBe(false);
+      expect(tokens.current(userId, hostId)?.token).toBe(
+        "returned-family-pass",
+      );
+      await expect(snapshot()).resolves.toEqual({
         userId,
-        era: 1,
-        tokens: [{ hostId, token: fresh }],
+        era: tokens.era(userId),
+        tokens: [
+          {
+            hostId,
+            token: {
+              token: "returned-family-pass",
+              expiresAtMs: 9_000_000_000,
+            },
+          },
+        ],
+      });
+
+      const readsBeforeLateSignOut = authTokenStore.readSettledCount;
+      authTokenStore.emit({ present: false, userId: null, revision: 2 });
+      await vi.waitFor(() =>
+        expect(authTokenStore.readSettledCount).toBe(
+          readsBeforeLateSignOut + 1,
+        ),
+      );
+      expect(forgetSpy).toHaveBeenCalledTimes(1);
+      await expect(snapshot()).resolves.toMatchObject({
+        userId,
+        tokens: [{ hostId, token: { token: "returned-family-pass" } }],
       });
 
       await expect(
         invokeHandler(RunnerHostInvoke.hostTokensForgetUser)(RENDERER, userId),
-      ).resolves.toEqual({ era: 1 });
-      await expect(snapshot()).resolves.toEqual(afterWatcher);
+      ).resolves.toEqual({ era: tokens.era(userId) });
+      await expect(snapshot()).resolves.toMatchObject({
+        userId,
+        tokens: [{ hostId, token: { token: "returned-family-pass" } }],
+      });
     } finally {
       bridge.dispose();
     }
@@ -401,6 +490,7 @@ describe("the hostTokensAdopt handler", () => {
     const bridge: HostTokensBridgeSurface = {
       era: (userId) => main.era(userId),
       signIn: (userId) => main.signInKey(userId),
+      signInEndsAt: (userId) => main.signInEndsAt(userId),
       obtain: async () => ({
         outcome: { kind: "no-sign-in" },
         era: 0,
@@ -511,6 +601,18 @@ describe("the hostTokensAdopt handler", () => {
   });
 });
 
+/** What main's registered sync handler answers the trusted window. */
+function readSync(channel: string, ...args: unknown[]): unknown {
+  const listener = syncListeners.get(channel);
+  if (listener === undefined) throw new Error(`${channel} not registered`);
+  const event: typeof RENDERER & { returnValue: unknown } = {
+    ...RENDERER,
+    returnValue: null,
+  };
+  listener(event, ...args);
+  return event.returnValue;
+}
+
 function invokeHandler(channel: string): InvokeHandler {
   const handler = handlers.get(channel);
   if (handler === undefined) throw new Error(`${channel} not registered`);
@@ -536,6 +638,10 @@ function windowOverMain(main: HostTokenSource): HostTokenSource {
   const bridge: HostTokensBridgeSurface = {
     era: (userId) => main.era(userId),
     signIn: (userId) => main.signInKey(userId),
+    signInEndsAt: (userId) => {
+      const endsAt = readSync(RunnerHostSync.hostTokensSignInEndsAt, userId);
+      return typeof endsAt === "number" ? endsAt : null;
+    },
     obtain: async (userId, hostId, fresh, expectedEra, owner) => {
       const reply: unknown = await invokeHandler(
         RunnerHostInvoke.hostTokensObtain,
@@ -585,6 +691,76 @@ function issuedAt(label: string, issuedAtSeconds: number): HostToken {
   ).toString("base64url");
   return { token: `header.${payload}.signature`, expiresAtMs: 9_000_000_000 };
 }
+
+describe("a window's renewal of a held token, over main's sign-in", () => {
+  it("mints nothing while the sign-in main holds ends with the token, and mints once with the sign-in that replaces it", async () => {
+    const hostId = "host-window-renewal";
+    // Authn capped the held token at the sign-in's end: both fall due now.
+    const endSeconds = Math.floor(
+      (Date.now() + DEFAULT_REFRESH_LEAD_MS) / 1000,
+    );
+    const outgoing = unsignedJwt({ exp: endSeconds });
+    const incoming = unsignedJwt({ exp: endSeconds + 4 * 3_600 });
+    let signIn = outgoing;
+    const sentWith: string[] = [];
+    const main = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (_hostId, signInToken) => {
+        sentWith.push(signInToken);
+        return Promise.resolve({
+          kind: "ok",
+          token: {
+            token: unsignedJwt({ iat: endSeconds, exp: endSeconds + 3_600 }),
+            expiresAtMs: Date.now() + 3_600_000,
+          },
+        });
+      },
+      signIn: (userId) => (userId === "user-a" ? signIn : null),
+      now: () => Date.now(),
+    });
+    registerFor(main, "user-a");
+    const window = windowOverMain(main);
+    await window.whenLoaded();
+    await main.adopt(
+      "user-a",
+      hostId,
+      {
+        token: unsignedJwt({ iat: endSeconds - 3_000, exp: endSeconds }),
+        expiresAtMs: endSeconds * 1000,
+      },
+      main.era("user-a"),
+      () => true,
+    );
+    expect(window.current("user-a", hostId)).not.toBeNull();
+    const authListeners = new Set<() => void>();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const stop = startHostTokenRenewals({
+      tokens: window,
+      userId: () => "user-a",
+      localHostId: () => hostId,
+      onAuthChanged: (listener) => {
+        authListeners.add(listener);
+        return () => authListeners.delete(listener);
+      },
+      onLocalHostChanged: () => () => undefined,
+      onSystemResumed: () => () => undefined,
+    });
+
+    try {
+      // A refresh that has not landed, however long it fails.
+      await vi.advanceTimersByTimeAsync(5 * DEFAULT_REFRESH_MIN_DELAY_MS);
+      expect(sentWith).toEqual([]);
+
+      signIn = incoming;
+      for (const listener of authListeners) listener();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sentWith).toEqual([incoming]);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("a window's copy of what main wrote", () => {
   const OLDER = issuedAt("older", 1_000);
@@ -743,7 +919,7 @@ describe("a window's copy of what main wrote", () => {
   });
 });
 
-/** An unsigned token with the issue second authn's `iat` carries, the one the tokens are ordered by. */
+/** An unsigned token with the issue second authn's `iat` carries. */
 function tokenIssuedAt(label: string, iatSeconds: number): HostToken {
   const encode = (value: object): string =>
     Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -795,6 +971,7 @@ describe("main's broadcast of a kept host-token write", () => {
       createDesktopHostTokenSource({
         era: (userId) => main.era(userId),
         signIn: (userId) => main.signInKey(userId),
+        signInEndsAt: (userId) => main.signInEndsAt(userId),
         obtain: async (userId, hostId, fresh, expectedEra, owner) => {
           const reply: unknown = await invokeHandler(
             RunnerHostInvoke.hostTokensObtain,
@@ -907,6 +1084,7 @@ describe("a window's one announce for a token main wrote and handed it back", ()
     const tokens = createDesktopHostTokenSource({
       era: (userId) => main.era(userId),
       signIn: (userId) => main.signInKey(userId),
+      signInEndsAt: (userId) => main.signInEndsAt(userId),
       obtain: async (userId, hostId, fresh, expectedEra, owner) => {
         const reply: unknown = await invokeHandler(
           RunnerHostInvoke.hostTokensObtain,

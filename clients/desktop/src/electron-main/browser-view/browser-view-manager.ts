@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import type { BrowserWindowConstructorOptions } from "electron";
 import type {
+  BrowserCdpCommand,
   BrowserCdpResult,
   BrowserStorageState,
   BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
+import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
+import type { NativeCaptureSource } from "./capture/native-capture-source";
+import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import type {
   BrowserViewAttachSurface,
@@ -14,6 +18,9 @@ import type {
   BrowserViewNativeTabStatusChange,
   BrowserViewStatus,
   BrowserViewElectronTabControl,
+  BrowserViewElectronTabControlOrigin,
+  BrowserViewGuestHeldInputReport,
+  BrowserViewPagePromptAnswer,
   BrowserViewElectronViewport,
   BrowserViewNativeTabCapability,
   BrowserViewTileKey,
@@ -21,6 +28,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
+import { noteHeldGuestFocus } from "../app/held-guest-focus";
 import { describeLogError, log } from "../app/logger";
 import {
   isAllowedGuestNavigationUrl,
@@ -34,6 +42,7 @@ import type {
   BrowserSessionProfileRequest,
 } from "./browser-session";
 import type {
+  BrowserViewCapturedImage,
   BrowserViewElectronTabCdpDispatch,
   BrowserViewEnsureTab,
   BrowserViewGuestAttachRequest,
@@ -41,6 +50,7 @@ import type {
   BrowserViewDevToolsWindow,
   BrowserViewNativeTabTransfer,
   BrowserViewNavigationHistory,
+  BrowserViewOrphanTabRelease,
   BrowserViewPopupCreateWindowOptions,
   BrowserViewPopupWebContents,
   BrowserViewPopupWindow,
@@ -50,6 +60,7 @@ import type {
 import {
   BrowserViewAgentFocus,
   isBrowserCdpInputCommand,
+  type BrowserCdpInputCommand,
   type BrowserViewFocusWindow,
 } from "./manager/browser-view-agent-focus";
 import { BrowserViewAnnotationHost } from "./manager/browser-view-annotation-host";
@@ -69,6 +80,10 @@ import {
   steppedEntryZoom,
 } from "./manager/browser-view-entry-factory";
 import {
+  BrowserViewUserActivation,
+  cdpCommandDrivesGuest,
+} from "./manager/browser-view-user-activation";
+import {
   BrowserViewEntryRegistry,
   browserViewSurfaceKey as entryKeyId,
   nativeBrowserSessionKey as nativeSessionKey,
@@ -78,6 +93,18 @@ import {
 import { BrowserViewFind } from "./manager/browser-view-find";
 import { BrowserViewDrawHolds } from "./manager/browser-view-draw-holds";
 import { BrowserViewPipCapture } from "./manager/browser-view-pip-capture";
+import { BrowserViewGuestThrottling } from "./manager/browser-view-guest-throttling";
+import { BrowserViewGuestDrawingHolds } from "./manager/browser-view-guest-drawing";
+import {
+  BrowserViewGuestRest,
+  type BrowserViewGuestReset,
+} from "./manager/browser-view-guest-rest";
+import { BrowserViewPagePrompts } from "./manager/browser-view-page-prompts";
+import {
+  BrowserViewNativeCapture,
+  type BrowserViewNativeDialogEvent,
+  type BrowserViewNativeTakeover,
+} from "./manager/browser-view-native-capture";
 import { BrowserViewPopups } from "./manager/browser-view-popups";
 import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
@@ -85,6 +112,54 @@ import { BrowserViewDebugSessions } from "./manager/debug-session-for";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
 
 const DEVTOOLS_TITLE = "Traycer Browser DevTools";
+/** What `Page.captureScreenshot` encodes a JPEG at when no quality is given. */
+const CDP_DEFAULT_JPEG_QUALITY = 80;
+
+const GUEST_INPUT_EXPIRED_MESSAGE =
+  "The input was not sent: the tab did not draw in time.";
+
+/**
+ * Chromium queues a pointer move or wheel for the guest's next frame and
+ * answers the command only once that frame handles it; a press, a release, a
+ * key and text are dispatched at once.
+ */
+function waitsForGuestFrame(command: BrowserCdpInputCommand): boolean {
+  return (
+    (command.kind === "cdpDispatchMouseEvent" ||
+      command.kind === "cdpDispatchPointerEvent") &&
+    (command.type === "mouseMoved" || command.type === "mouseWheel")
+  );
+}
+
+type CaptureScreenshotCommand = Extract<
+  BrowserCdpCommand,
+  { kind: "cdpCaptureScreenshot" }
+>;
+
+function screenshotFailure(
+  command: CaptureScreenshotCommand,
+  message: string,
+): BrowserCdpResult {
+  return {
+    kind: command.kind,
+    ok: false,
+    error: { kind: "cdp_error", message, code: null },
+  };
+}
+
+function electronTabNotFound(
+  input: BrowserViewElectronTabCdpDispatch,
+): BrowserCdpResult {
+  return {
+    kind: input.command.kind,
+    ok: false,
+    error: {
+      kind: "tab_not_found",
+      message: `Electron browser tab ${input.tabId} incarnation is not available.`,
+      code: null,
+    },
+  };
+}
 
 interface BrowserViewManagerOptions {
   readonly attachRendererGuest: (
@@ -98,6 +173,8 @@ interface BrowserViewManagerOptions {
   readonly getWindow: (windowId: string) => BrowserViewWindow | null;
   /** The same window, as the agent focus guard reads and drives it. */
   readonly getFocusWindow: (windowId: string) => BrowserViewFocusWindow | null;
+  /** `isRemoteDebuggingOn` in `app/remote-debugging-port.ts`. */
+  readonly isRemoteDebuggingOn: () => boolean;
   /**
    * Whether a host window is actually in front of a person: open, not hidden
    * to the tray and not minimized. A tile in a window that is not shown keeps
@@ -107,11 +184,28 @@ interface BrowserViewManagerOptions {
   /** Fires on every edge `isWindowShown` can change on. */
   readonly onWindowShownChange: (listener: () => void) => () => void;
   /**
-   * Whether the screen is locked. A locked screen draws no frames, so a guest
-   * cannot lay out a new viewport until it is unlocked. Unlike a hidden or
-   * minimized window (which this app keeps drawing), this is a reading.
+   * Whether the screen is locked. A locked screen stops a window drawing, so
+   * its guests cannot lay out a new viewport until it is unlocked, unless the
+   * window is held drawing ({@link isWindowHeldDrawing}), which every viewport
+   * change asks for.
    */
   readonly isScreenLocked: () => boolean;
+  /** Whether something keeps the window drawing while unseen or locked. */
+  readonly isWindowHeldDrawing: (windowId: string) => boolean;
+  /** Keeps the window drawing while unseen or locked, until released. */
+  readonly holdWindowDrawing: (windowId: string) => { release(): void };
+  /** How a guest in this window is put back to sleep after a read. */
+  readonly guestReset: (windowId: string) => BrowserViewGuestReset;
+  /** Whether the machine can draw a captured guest at all right now. */
+  readonly nativeCaptureDrawSignal: NativeCaptureDrawSignal;
+  /** The desktop's own box for an alert or confirm, over the guest's window. */
+  readonly presentNativeDialog: (
+    windowId: string,
+    dialog: RelayedDialog,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  /** Device pixels per CSS pixel of the display the window is on. */
+  readonly displayScaleFactor: (windowId: string) => number;
   readonly createPopupWindowOptions: () => BrowserWindowConstructorOptions;
   readonly createPopupWindow: (input: {
     readonly windowOptions: BrowserWindowConstructorOptions;
@@ -222,6 +316,7 @@ export class BrowserViewManager {
   private readonly popups: BrowserViewPopups;
   private readonly debugSessions: BrowserViewDebugSessions;
   private readonly entryFactory: BrowserViewEntryFactory;
+  private readonly userActivation: BrowserViewUserActivation;
   private readonly provisioning: BrowserViewProvisioning;
   // Collaborators are part of the manager's public surface: the IPC layer
   // calls them directly (`manager.find.find(...)`) rather than through
@@ -234,8 +329,16 @@ export class BrowserViewManager {
   readonly viewport: BrowserViewViewport;
   readonly drawHolds: BrowserViewDrawHolds;
   readonly agentFocus: BrowserViewAgentFocus;
+  private readonly guestThrottling = new BrowserViewGuestThrottling();
+  private readonly guestDrawing: BrowserViewGuestDrawingHolds;
+  private readonly pagePrompts: BrowserViewPagePrompts;
+  private readonly nativeCapture: BrowserViewNativeCapture;
 
   constructor(options: BrowserViewManagerOptions) {
+    this.userActivation = new BrowserViewUserActivation(
+      () => performance.now(),
+      options.isRemoteDebuggingOn,
+    );
     this.createDevToolsWindow = options.createDevToolsWindow;
     this.send = options.send;
     this.releaseRendererGuest = options.releaseRendererGuest;
@@ -249,10 +352,58 @@ export class BrowserViewManager {
       isOnScreen: (entry) => this.isEntryOnScreen(entry),
     });
     this.drawHolds = new BrowserViewDrawHolds(options.send);
+    // The window the <webview> is mounted in, which a surface move leaves in
+    // place; its compositor is the one that has to keep drawing.
+    const holdWindowDrawing = (entry: BrowserViewEntry): { release(): void } =>
+      options.holdWindowDrawing(entry.identity.lifecycleWindowId);
+    const guestRest = new BrowserViewGuestRest({
+      drawHolds: this.drawHolds,
+      throttling: this.guestThrottling,
+      holdWindowDrawing,
+      pickReset: (entry) =>
+        options.guestReset(entry.identity.lifecycleWindowId),
+    });
+    this.guestDrawing = new BrowserViewGuestDrawingHolds({
+      drawHolds: this.drawHolds,
+      throttling: this.guestThrottling,
+      holdWindowDrawing,
+      now: () => performance.now(),
+      rest: guestRest,
+    });
+    this.pagePrompts = new BrowserViewPagePrompts(options.send);
+    this.nativeCapture = new BrowserViewNativeCapture({
+      debugSessions: this.debugSessions,
+      drawing: this.guestDrawing,
+      drawSignal: options.nativeCaptureDrawSignal,
+      dialogInputHeldChanged: (entry, held) => {
+        this.send(
+          entry.identity.lifecycleWindowId,
+          RunnerHostEvent.browserViewGuestInputHeld,
+          { registrationId: entry.identity.registrationId, held },
+        );
+      },
+      presentDialog: async (entry, dialog, signal) =>
+        dialog.type === "prompt"
+          ? this.pagePrompts.present(entry, dialog, signal)
+          : {
+              accepted: await options.presentNativeDialog(
+                entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+                dialog,
+                signal,
+              ),
+              userInput: "",
+            },
+      devicePixelRatio: (entry) =>
+        options.displayScaleFactor(
+          entry.surface?.windowId ?? entry.identity.lifecycleWindowId,
+        ) * entry.webContents.getZoomFactor(),
+      now: Date.now,
+    });
     this.agentFocus = new BrowserViewAgentFocus({
       entries: this.entries,
       debugSessions: this.debugSessions,
       getWindow: options.getFocusWindow,
+      isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       send: options.send,
     });
     this.annotations = new BrowserViewAnnotationHost({
@@ -266,6 +417,8 @@ export class BrowserViewManager {
       this.annotations,
       options.send,
       options.isScreenLocked,
+      options.isWindowHeldDrawing,
+      options.holdWindowDrawing,
     );
     this.find = new BrowserViewFind({
       entries: this.entries,
@@ -288,7 +441,19 @@ export class BrowserViewManager {
         void this.closeEntry(entry);
       },
     });
-    this.pip = new BrowserViewPipCapture(this.drawHolds);
+    this.pip = new BrowserViewPipCapture(
+      this.drawHolds,
+      this.guestThrottling,
+      guestRest,
+    );
+    this.nativeCapture.onInteraction((entry) => {
+      if (entry.surface === null) return;
+      this.send(
+        entry.surface.windowId,
+        RunnerHostEvent.browserViewTileInteracted,
+        toTileKey(entry.surface),
+      );
+    });
     this.popups = new BrowserViewPopups({
       createPopupWindowOptions: options.createPopupWindowOptions,
       createPopupWindow: options.createPopupWindow,
@@ -343,6 +508,17 @@ export class BrowserViewManager {
       closeEntry: (entry) => {
         void this.closeEntry(entry);
       },
+      observeDesktopInput: (entry, trigger) => {
+        this.nativeCapture.observeDesktopInput(entry, trigger);
+      },
+      observeGuestScroll: (entry, phase) => {
+        this.nativeCapture.observeGuestScroll(entry, phase);
+      },
+      isRemoteDebuggingOn: options.isRemoteDebuggingOn,
+      observeNavigation: (entry, event) => {
+        this.nativeCapture.observeNavigation(entry, event);
+      },
+      userActivation: this.userActivation,
     });
     this.provisioning = new BrowserViewProvisioning({
       entries: this.entries,
@@ -357,12 +533,14 @@ export class BrowserViewManager {
         // A new guest of a released isolated session starts that session's
         // partition over, so its own last close must release it again.
         this.releasedIsolatedSessionKeys.delete(nativeSessionKey(identity.key));
-        return this.entryFactory.createFromWebContents(
+        const entry = this.entryFactory.createFromWebContents(
           requestedUrl,
           identity,
           profile,
           webContents,
         );
+        this.nativeCapture.adopt(entry);
+        return entry;
       },
       attachRendererGuest: options.attachRendererGuest,
       releaseRendererGuest: options.releaseRendererGuest,
@@ -487,6 +665,59 @@ export class BrowserViewManager {
     return true;
   }
 
+  /**
+   * Closes the guest a stream holds no birth for, and answers its
+   * registration, or `null` when it closed nothing. Only a guest in `windowId`
+   * goes. A key-scoped release (no registration) also spares a guest born or
+   * restored on `input.connectionId`, and every guest while an ensure for the
+   * key is in flight, so a create racing it keeps its fresh guest.
+   *
+   * The close starts before this returns: an ensure for the key that follows
+   * waits for it and births fresh instead of restoring the closing guest.
+   */
+  releaseOrphanTab(
+    windowId: string,
+    input: BrowserViewOrphanTabRelease,
+  ): Promise<string | null> {
+    const entry = this.entries.getGuest(nativeGuestKey(input));
+    if (
+      entry === undefined ||
+      entry.closePromise !== null ||
+      entry.identity.lifecycleWindowId !== windowId
+    ) {
+      return Promise.resolve(null);
+    }
+    if (input.registrationId === null) {
+      if (
+        (input.connectionId !== null &&
+          entry.identity.ensuredOnConnectionId === input.connectionId) ||
+        this.provisioning.hasEnsureInFlight(input)
+      ) {
+        return Promise.resolve(null);
+      }
+    } else if (entry.identity.registrationId !== input.registrationId) {
+      return Promise.resolve(null);
+    }
+    const registrationId = entry.identity.registrationId;
+    return this.closeEntry(entry).then(() => registrationId);
+  }
+
+  /**
+   * A control that navigates `entry`'s guest. Only the tile's own address bar
+   * and buttons are the person's; any other control drives the guest, as a
+   * relayed command does.
+   */
+  private controlNavigates(
+    entry: BrowserViewEntry,
+    origin: BrowserViewElectronTabControlOrigin,
+  ): void {
+    if (origin === "tileChrome") {
+      this.userActivation.activated(entry);
+    } else {
+      this.userActivation.driven(entry);
+    }
+  }
+
   async controlElectronTab(
     windowId: string,
     input: BrowserViewElectronTabControl,
@@ -501,18 +732,22 @@ export class BrowserViewManager {
         // report: a reply with no page, a download or a failure is not a
         // refusal of the address.
         this.assertNavigable(entry, action.url);
+        this.controlNavigates(entry, input.origin);
         this.navigate(entry, action.url).catch(() => undefined);
         return true;
       case "reload":
+        this.controlNavigates(entry, input.origin);
         this.reloadEntry(entry);
         return true;
       case "stop":
         this.stopEntry(entry);
         return true;
       case "goBack":
+        this.controlNavigates(entry, input.origin);
         this.moveEntryInHistory(entry, "back");
         return true;
       case "goForward":
+        this.controlNavigates(entry, input.origin);
         this.moveEntryInHistory(entry, "forward");
         return true;
       case "zoomIn":
@@ -527,9 +762,6 @@ export class BrowserViewManager {
       case "openDevTools":
         this.openEntryDevTools(entry, windowId);
         return true;
-      case "personFocusesPage":
-        this.agentFocus.personHandsFocus(entry);
-        return true;
     }
   }
 
@@ -539,10 +771,12 @@ export class BrowserViewManager {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
-    return this.viewport.apply(entry, input).then((applied) => {
-      this.emitStatus(entry);
-      return applied;
-    });
+    return this.userActivation.whileDriven(entry, () =>
+      this.viewport.apply(entry, input).then((applied) => {
+        this.emitStatus(entry);
+        return applied;
+      }),
+    );
   }
 
   canTrustCertificateError(
@@ -581,6 +815,95 @@ export class BrowserViewManager {
     return this.pip.start(entry, input, onFrame);
   }
 
+  /**
+   * A capture source for the exact incarnation, or `null` when it is gone.
+   * The source holds the guest drawn and unthrottled while it runs.
+   */
+  createNativeCaptureSource(
+    input: BrowserViewNativeTabCapability,
+  ): NativeCaptureSource | null {
+    const entry = this.findExactNativeEntry(input);
+    if (entry === null || entry.webContents.isDestroyed()) return null;
+    return this.nativeCapture.createSource(entry);
+  }
+
+  onNativeTabDialog(
+    listener: (event: BrowserViewNativeDialogEvent) => void,
+  ): () => void {
+    return this.nativeCapture.onDialog(listener);
+  }
+
+  onNativeTabTakeover(
+    listener: (takeover: BrowserViewNativeTakeover) => void,
+  ): () => void {
+    return this.nativeCapture.onTakeover(listener);
+  }
+
+  setNativeTabDialogOwner(
+    input: BrowserViewNativeTabCapability,
+    dialogId: string,
+    owner: "desktop" | "remote",
+  ): void {
+    const entry = this.findExactNativeEntry(input);
+    if (entry !== null)
+      this.nativeCapture.setDialogOwner(entry, dialogId, owner);
+  }
+
+  answerNativeTabDialog(
+    input: BrowserViewNativeTabCapability,
+    dialogId: string,
+    accept: boolean,
+    promptText: string | null,
+  ): boolean {
+    const entry = this.findExactNativeEntry(input);
+    if (entry === null) return false;
+    this.userActivation.driven(entry);
+    return this.nativeCapture.answerDialog(entry, dialogId, accept, promptText);
+  }
+
+  answerPagePrompt(
+    windowId: string,
+    answer: BrowserViewPagePromptAnswer,
+  ): void {
+    this.pagePrompts.answer(windowId, answer);
+  }
+
+  /** The app page's report on input it took for a guest that gets none. */
+  reportHeldGuestInput(
+    windowId: string,
+    report: BrowserViewGuestHeldInputReport,
+  ): void {
+    for (const entry of this.entries.guestValues()) {
+      if (
+        entry.identity.lifecycleWindowId !== windowId ||
+        entry.identity.registrationId !== report.registrationId
+      ) {
+        continue;
+      }
+      switch (report.kind) {
+        case "key":
+          this.entryFactory.handleHeldKey(entry, report.input);
+          return;
+        case "focused":
+        case "blurred":
+          noteHeldGuestFocus(entry.webContents, report.kind === "focused");
+          return;
+        case "pointer":
+        case "wheel":
+          this.entryFactory.observeUnmarkedInput(entry, report.kind);
+          return;
+      }
+    }
+  }
+
+  /**
+   * The host gave up on an input command to this tab: whatever of it
+   * Chromium still holds must never land after the next viewer's input.
+   */
+  resetNativeTabInput(input: BrowserViewNativeTabCapability): void {
+    this.findExactNativeEntry(input)?.debugSession?.renewAttachment();
+  }
+
   async capturePage(
     windowId: string,
     input: BrowserViewTileKey,
@@ -594,7 +917,7 @@ export class BrowserViewManager {
       throw new Error("Browser view tile is not available for capture");
     }
     const image = await this.drawHolds.withHold(entry, () =>
-      entry.webContents.capturePage(),
+      entry.webContents.capturePage(undefined, { stayHidden: false }),
     );
     if (image.isEmpty()) {
       throw new Error("Browser view tile is not available for capture");
@@ -634,17 +957,30 @@ export class BrowserViewManager {
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult> {
     const entry = this.findExactNativeEntry(input);
-    if (entry === null) {
-      return {
-        kind: input.command.kind,
-        ok: false,
-        error: {
-          kind: "tab_not_found",
-          message: `Electron browser tab ${input.tabId} incarnation is not available.`,
-          code: null,
-        },
-      };
+    if (entry === null) return electronTabNotFound(input);
+    const command = input.command;
+    if (command.kind === "cdpCaptureScreenshot") {
+      if (input.target.kind === "frame") {
+        return screenshotFailure(
+          command,
+          "Capturing a single frame is not supported. Capture the whole tab instead.",
+        );
+      }
+      // A whole-tab screenshot needs no debugger.
+      return this.captureElectronTabScreenshot(entry, command);
     }
+    if (!cdpCommandDrivesGuest(command)) {
+      return this.dispatchCdpToEntry(entry, input);
+    }
+    return this.userActivation.whileDriven(entry, () =>
+      this.dispatchCdpToEntry(entry, input),
+    );
+  }
+
+  private async dispatchCdpToEntry(
+    entry: BrowserViewEntry,
+    input: BrowserViewElectronTabCdpDispatch,
+  ): Promise<BrowserCdpResult> {
     // The fourth navigation door, and the quietest: `cdpNavigate` reaches
     // `Page.navigate` directly, so it bypasses both `navigate()` and
     // `will-navigate`. The same predicate answers it - a curated command is
@@ -665,29 +1001,86 @@ export class BrowserViewManager {
         },
       };
     }
+    const command = input.command;
     const debugSession = this.debugSessions.ensure(entry);
+    // Read before the first wait: an input still waiting when the host resets
+    // the tab's input is not sent after the reset.
+    const issuedAt = debugSession.inputResetCount();
     // The first agent command attaches this tab's debugger for the rest of its
     // incarnation. There is no "agent is done with the tab" signal on the wire,
     // and a detach between two commands of one sequence would invalidate the
     // frame routes that sequence resolved.
     entry.agentCdpLease ??= debugSession.acquire();
     await entry.agentCdpLease.ready().catch(() => undefined);
-    if (isBrowserCdpInputCommand(input.command)) {
-      return this.agentFocus.dispatchInput(
-        entry,
-        debugSession,
-        input.target,
-        input.command,
+    // The tab may have closed during that wait; nothing may be held on it now.
+    if (this.findExactNativeEntry(input) !== entry) {
+      return electronTabNotFound(input);
+    }
+    if (isBrowserCdpInputCommand(command)) {
+      const dispatch = (
+        refusal: () => string | null,
+      ): Promise<BrowserCdpResult> =>
+        this.agentFocus.dispatchInput(
+          entry,
+          debugSession,
+          input.target,
+          command,
+          issuedAt,
+          refusal,
+        );
+      if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
+      // Input still unsent when its drawing ends would land on a parked guest
+      // that may never draw the frame it waits on.
+      return this.guestDrawing.drawWhile(entry, (drawing) =>
+        dispatch(
+          () =>
+            input.refusal() ??
+            (drawing.isHeld() ? null : GUEST_INPUT_EXPIRED_MESSAGE),
+        ),
       );
     }
-    // A screenshot completes only on a drawn frame, and an unshown guest is
-    // parked undrawn: hold it drawn for this command (#2375).
-    if (input.command.kind === "cdpCaptureScreenshot") {
-      return this.drawHolds.withHold(entry, () =>
-        debugSession.dispatch(input.target, input.command),
+    return debugSession.dispatch(input.target, command);
+  }
+
+  /**
+   * Answered here, not with `Page.captureScreenshot`: that command answers
+   * only once the tab's frame reaches the screen, which never happens for a
+   * tab no tile shows, one under the app's own UI, or one in a covered,
+   * minimised or locked window. The guest's own surface is copied instead,
+   * with the guest held drawing for the read.
+   */
+  private async captureElectronTabScreenshot(
+    entry: BrowserViewEntry,
+    command: CaptureScreenshotCommand,
+  ): Promise<BrowserCdpResult> {
+    let image: BrowserViewCapturedImage | null;
+    try {
+      image = await this.guestDrawing.readFrame(entry);
+    } catch (error) {
+      return screenshotFailure(
+        command,
+        `The tab could not be captured: ${error instanceof Error ? error.message : "unknown error"}`,
       );
     }
-    return debugSession.dispatch(input.target, input.command);
+    if (image === null)
+      return screenshotFailure(command, "The tab produced no frame.");
+    if (image.isEmpty())
+      return screenshotFailure(command, "The tab produced an empty frame.");
+    const bytes =
+      command.format === "png"
+        ? image.toPNG()
+        : image.toJPEG(command.quality ?? CDP_DEFAULT_JPEG_QUALITY);
+    // Electron's encoders answer an empty buffer when they fail.
+    if (bytes.length === 0)
+      return screenshotFailure(
+        command,
+        "The tab's frame could not be encoded.",
+      );
+    return {
+      kind: command.kind,
+      ok: true,
+      dataBase64: Buffer.from(bytes).toString("base64"),
+    };
   }
 
   dispose(): void {
@@ -1147,6 +1540,7 @@ export class BrowserViewManager {
       zoomPercent: readings.zoomPercent,
       navigationAttempt: entry.navigationAttempt,
       viewed: isEntryViewed(entry),
+      userActivated: this.userActivation.isReportingActivatedCommit(entry),
     };
     this.send(
       entry.identity.lifecycleWindowId,
@@ -1279,6 +1673,8 @@ export class BrowserViewManager {
     entry.annotationSession = null;
     step("pip", () => this.pip.forget(entry));
     step("draw-holds", () => this.drawHolds.forget(entry));
+    step("native-capture", () => this.nativeCapture.forget(entry));
+    step("guest-throttling", () => this.guestThrottling.forget(entry));
     step("agent-focus", () => this.agentFocus.forget(entry));
     // Disposing the session ends every lease this guest handed out; the fields
     // go with it so nothing can release into the next incarnation's session.

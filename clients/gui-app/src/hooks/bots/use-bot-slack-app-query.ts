@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import type { SlackAppView } from "@traycer/protocol/host/slack-app";
 import type { AuthService } from "@/lib/auth/auth-service";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { botSlackQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -42,6 +43,7 @@ function slackAppQueryOptions(input: {
   }
   return queryOptions<SlackAppView | null>({
     queryKey: botSlackQueryKeys.app(auth, userId, botId),
+    meta: signInReadMeta(userId, null),
     queryFn: async () => {
       const result = await auth.readSlackApp(botId);
       if (result.kind === "ok") return result.app;
@@ -124,6 +126,7 @@ export function useBotSlackManifestQuery(
         }
       : {
           queryKey: botSlackQueryKeys.manifest(auth, userId, botId),
+          meta: signInReadMeta(userId, null),
           queryFn: async () => {
             const result = await auth.getSlackAppManifest(botId);
             if (result.kind === "ok") return result.manifest;

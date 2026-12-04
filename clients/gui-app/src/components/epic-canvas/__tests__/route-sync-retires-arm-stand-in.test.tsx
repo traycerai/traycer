@@ -145,7 +145,10 @@ vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/environment/use-environment-arms")
   >()),
-  useEnvironmentArmChats: () => harness.armChats,
+  useEnvironmentArmChatState: () => ({
+    chats: harness.armChats,
+    settled: true,
+  }),
 }));
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -279,7 +282,6 @@ function mountRouteSync(handle: OpenedStoreForTest) {
         epicId: EPIC_ID,
         nodeId: CHAT_ID,
         name: "Created chat",
-        type: "chat",
       });
     },
     { initialProps: INTENT, wrapper },

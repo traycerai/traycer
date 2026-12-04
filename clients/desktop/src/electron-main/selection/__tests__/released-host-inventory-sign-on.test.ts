@@ -25,7 +25,7 @@ const SIGN_IN_TOKEN = "main-sign-in-token";
 const SIGN_IN_B = "main-sign-in-token-b";
 const HOST_TOKEN = "main-host-token";
 const HOST_TOKEN_B = "main-host-token-b";
-const RELEASED_HOST = { ...mockLocalHostEntry, version: "1.5.4" };
+const LOCAL_HOST = { ...mockLocalHostEntry, version: "2.0.0" };
 const CURRENT_HOST_FOR_USER_SWITCH = "current-host-user-switch";
 const CURRENT_HOST_WHILE_AUTHN_OFFLINE = "current-host-authn-offline";
 const CURRENT_HOST_FOR_INITIAL_INVITE = "current-host-initial-invite";
@@ -47,18 +47,6 @@ function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") return input;
   if (input instanceof URL) return input.toString();
   return input.url;
-}
-
-function releasedRefusal(): string {
-  return JSON.stringify({
-    kind: "fatalError",
-    details: {
-      code: "UNAUTHORIZED",
-      reason: "released-host-token-refusal",
-      incompatibleMethods: null,
-      upgradeGuidance: null,
-    },
-  });
 }
 
 function expiredTokenRefusal(): string {
@@ -112,7 +100,7 @@ async function openInventory(
   readonly close: () => void;
 }> {
   installSilentAuthn();
-  const selectedHostId = hostId ?? RELEASED_HOST.hostId;
+  const selectedHostId = hostId ?? LOCAL_HOST.hostId;
   const provider = newProvider();
   signIn(provider, USER_A, SIGN_IN_TOKEN);
   let mintCalls = 0;
@@ -125,7 +113,7 @@ async function openInventory(
     signIn: (userId) => (userId === USER_A ? SIGN_IN_TOKEN : null),
     now: () => Date.now(),
   });
-  const websocketUrl = RELEASED_HOST.websocketUrl;
+  const websocketUrl = LOCAL_HOST.websocketUrl;
   if (websocketUrl === null) {
     throw new Error("the mock local host has no websocket URL");
   }
@@ -140,7 +128,7 @@ async function openInventory(
   const endpoint = {
     hostId: selectedHostId,
     websocketUrl,
-    version: RELEASED_HOST.version,
+    version: LOCAL_HOST.version,
   };
   const inventoryClient = createLocalHostInventoryStreamClient({
     hostTokens,
@@ -173,21 +161,7 @@ async function openInventory(
   };
 }
 
-async function refusedOpen(): Promise<FakeNativeWebSocket> {
-  await vi.waitFor(() => expect(FakeNativeWebSocket.instances).toHaveLength(1));
-  const socket = FakeNativeWebSocket.instances[0];
-  if (socket === undefined) throw new Error("inventory socket missing");
-  socket.fireOpen();
-  await vi.waitFor(() =>
-    expect(sentFramesOfKind(socket, "open")).toHaveLength(1),
-  );
-  expect(sentFramesOfKind(socket, "open")[0]?.token).toBe(HOST_TOKEN);
-  socket.fireMessage(releasedRefusal());
-  await settle();
-  return socket;
-}
-
-describe("desktop inventory push against a released local host", () => {
+describe("desktop inventory push sign-on", () => {
   beforeEach(() => {
     activeClosers = [];
     vi.useFakeTimers();
@@ -216,12 +190,12 @@ describe("desktop inventory push against a released local host", () => {
       signIn: (userId) => (userId === USER_A ? SIGN_IN_TOKEN : null),
       now: () => Date.now(),
     });
-    const websocketUrl = RELEASED_HOST.websocketUrl;
+    const websocketUrl = LOCAL_HOST.websocketUrl;
     if (websocketUrl === null) throw new Error("the mock host has no URL");
     const otherHostId = "other-local-host";
     await hostTokens.whenLoaded();
     for (const [hostId, token] of [
-      [RELEASED_HOST.hostId, HOST_TOKEN],
+      [LOCAL_HOST.hostId, HOST_TOKEN],
       [otherHostId, HOST_TOKEN_B],
     ] as const) {
       await hostTokens.adopt(
@@ -233,9 +207,9 @@ describe("desktop inventory push against a released local host", () => {
       );
     }
     const first = {
-      hostId: RELEASED_HOST.hostId,
+      hostId: LOCAL_HOST.hostId,
       websocketUrl,
-      version: RELEASED_HOST.version,
+      version: LOCAL_HOST.version,
     };
     // The client is built for the first host; the local host then reads as another.
     let current = first;
@@ -309,50 +283,33 @@ describe("desktop inventory push against a released local host", () => {
     opened.close();
   });
 
-  it("opens the sign-in at once after the host-only token is refused, on every dial sequence, while authn answers nothing", async () => {
-    const opened = await openInventory(undefined, undefined);
-    await refusedOpen();
-    await vi.waitFor(() =>
-      expect(FakeNativeWebSocket.instances).toHaveLength(2),
+  it("declines inventory for a 1.x local host without opening a socket or requesting a token", () => {
+    const provider = newProvider();
+    signIn(provider, USER_A, SIGN_IN_TOKEN);
+    const mint = vi.fn(() =>
+      Promise.resolve({ kind: "unavailable" as const, detail: "offline" }),
     );
-    const signInSocket = FakeNativeWebSocket.instances[1];
-    if (signInSocket === undefined) throw new Error("sign-in socket missing");
-    signInSocket.fireOpen();
-    await vi.waitFor(() =>
-      expect(sentFramesOfKind(signInSocket, "open")).toHaveLength(1),
-    );
-    signInSocket.fireMessage(openAckFrame([], null));
-    await vi.waitFor(() => expect(opened.statuses).toContain("open"));
+    const hostTokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint,
+      signIn: () => SIGN_IN_TOKEN,
+      now: () => Date.now(),
+    });
+    const endpoint = {
+      hostId: LOCAL_HOST.hostId,
+      websocketUrl: "ws://127.0.0.1:9/rpc",
+      version: "1.5.4",
+    };
+    const build = createLocalHostInventoryStreamClient({
+      hostTokens,
+      localHost: () => endpoint,
+      bearer: liveBearer(provider),
+      appVersion: "2.0.0",
+    });
 
-    signInSocket.fireClose(1006, "drop");
-    await vi.advanceTimersToNextTimerAsync();
-    await vi.waitFor(() =>
-      expect(FakeNativeWebSocket.instances).toHaveLength(3),
-    );
-    const again = FakeNativeWebSocket.instances[2];
-    if (again === undefined) throw new Error("redial missing");
-    again.fireOpen();
-    await vi.waitFor(() =>
-      expect(sentFramesOfKind(again, "open")).toHaveLength(1),
-    );
-    again.fireMessage(releasedRefusal());
-    await vi.waitFor(() =>
-      expect(FakeNativeWebSocket.instances).toHaveLength(4),
-    );
-    const secondSignIn = FakeNativeWebSocket.instances[3];
-    if (secondSignIn === undefined) throw new Error("second sign-in missing");
-    secondSignIn.fireOpen();
-    await vi.waitFor(() =>
-      expect(sentFramesOfKind(secondSignIn, "open")).toHaveLength(1),
-    );
-    expect(sentTokens()).toEqual([
-      HOST_TOKEN,
-      SIGN_IN_TOKEN,
-      HOST_TOKEN,
-      SIGN_IN_TOKEN,
-    ]);
-    expect(authnRequests).toEqual([]);
-    opened.close();
+    expect(build(endpoint, USER_A)).toBeNull();
+    expect(FakeNativeWebSocket.instances).toHaveLength(0);
+    expect(mint).not.toHaveBeenCalled();
   });
 
   it("never sends the sign-in when the host names its reason for the host-only token", async () => {
@@ -430,11 +387,22 @@ describe("desktop inventory push against a released local host", () => {
     const first = await openInventoryFor({
       userId: USER_A,
       signInToken: SIGN_IN_TOKEN,
-      hostToken: HOST_TOKEN,
+      hostToken: null,
     });
-    await refusedOpen();
+    const probe = await vi.waitFor(() => {
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+      return FakeNativeWebSocket.instances[0];
+    });
+    if (probe === undefined) throw new Error("inventory probe missing");
+    probe.fireOpen();
     await vi.waitFor(() =>
-      expect(FakeNativeWebSocket.instances.length).toBeGreaterThanOrEqual(2),
+      expect(sentFramesOfKind(probe, "open")[0]?.token).toBe(
+        NO_HOST_TOKEN_PROBE,
+      ),
+    );
+    probe.fireMessage(ownerSignInRefusal());
+    await vi.waitFor(() =>
+      expect(FakeNativeWebSocket.instances).toHaveLength(2),
     );
     const admitted = FakeNativeWebSocket.instances[1];
     if (admitted === undefined) throw new Error("sign-in socket missing");
@@ -562,12 +530,6 @@ describe("desktop inventory push against a released local host", () => {
   describe("with authn taking the mint and never answering it", () => {
     it.each([
       {
-        host: "a released computer",
-        hostId: "silent-released-host",
-        refusal: releasedRefusal(),
-        sendsSignIn: true,
-      },
-      {
         host: "a current personal computer",
         hostId: "silent-personal-host",
         refusal: ownerSignInRefusal(),
@@ -633,7 +595,7 @@ async function openInventoryFor(input: {
   readonly mintCalls: () => number;
   readonly close: () => void;
 }> {
-  const hostId = input.hostId ?? RELEASED_HOST.hostId;
+  const hostId = input.hostId ?? LOCAL_HOST.hostId;
   installSilentAuthn();
   const provider = newProvider();
   signIn(provider, input.userId, input.signInToken);
@@ -648,7 +610,7 @@ async function openInventoryFor(input: {
     signIn: (userId) => (userId === input.userId ? input.signInToken : null),
     now: () => Date.now(),
   });
-  const websocketUrl = RELEASED_HOST.websocketUrl;
+  const websocketUrl = LOCAL_HOST.websocketUrl;
   if (websocketUrl === null) {
     throw new Error("the mock local host has no websocket URL");
   }
@@ -665,7 +627,7 @@ async function openInventoryFor(input: {
   const endpoint = {
     hostId,
     websocketUrl,
-    version: RELEASED_HOST.version,
+    version: LOCAL_HOST.version,
   };
   const inventoryClient = createLocalHostInventoryStreamClient({
     hostTokens,

@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 
 /**
  * The ref-counted session-sharing machinery behind the `pr.*` subscription
@@ -146,6 +147,8 @@ export function useSharedStreamSubscription<TFrame>(args: {
    * sibling's live session, it just does not open one of its own.
    */
   readonly sessionKey: string | null;
+  /** The host the session reads, or `null` while unknown. */
+  readonly hostId: string | null;
   readonly enabled: boolean;
   /** Symbol description for this hook's consumer id, for debugging. */
   readonly consumerLabel: string;
@@ -164,7 +167,7 @@ export function useSharedStreamSubscription<TFrame>(args: {
   const { registry, sessionKey, enabled, createSession, onConsumerJoined } =
     args;
 
-  const { consumerLabel } = args;
+  const { consumerLabel, hostId } = args;
   const [consumerId] = useState(() => Symbol(consumerLabel));
   // Bumped by `retry()` to force this consumer's subscribe effect to re-run so
   // a TERMINAL shared session is torn down and replaced with a fresh one.
@@ -172,10 +175,15 @@ export function useSharedStreamSubscription<TFrame>(args: {
     (count: number): number => count + 1,
     0,
   );
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    hostId,
+    () => sessionKey !== null && registry.get(sessionKey)?.isTerminal === true,
+  );
 
   useEffect(() => {
     if (!enabled || sessionKey === null) return;
     void retryNonce;
+    void hostUpdateRetries;
 
     let shared = registry.get(sessionKey);
 
@@ -244,6 +252,7 @@ export function useSharedStreamSubscription<TFrame>(args: {
     onConsumerJoined,
     consumerId,
     retryNonce,
+    hostUpdateRetries,
   ]);
 
   // Memoized on its inputs because `useSyncExternalStore` compares the

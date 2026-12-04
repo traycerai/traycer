@@ -30,6 +30,7 @@
  * fires exactly ONCE per batch (a per-item loop fires N times) with a target
  * that is a genuine survivor / the unchanged current focus.
  */
+import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
   cleanup,
   fireEvent,
@@ -43,7 +44,6 @@ import type { Mock } from "vitest";
 import type {
   DeleteArtifactResponse,
   DeleteChatResponse,
-  DeleteTuiAgentResponse,
 } from "@traycer/protocol/host";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { closeTab } from "@/stores/epics/canvas/actions";
@@ -53,13 +53,7 @@ interface TestTreeNode {
   readonly id: string;
   readonly parentId: string | null;
   readonly title: string;
-  readonly type:
-    | "spec"
-    | "ticket"
-    | "story"
-    | "review"
-    | "chat"
-    | "terminal-agent";
+  readonly type: "spec" | "ticket" | "story" | "review" | "chat";
   readonly status: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -91,7 +85,6 @@ interface TestState {
   readonly deleteArtifactMutate: Mock;
   readonly deleteArtifactMutateAsync: Mock;
   readonly deleteChatMutateAsync: Mock;
-  readonly deleteTuiAgentMutateAsync: Mock;
   readonly localDeleteArtifact: Mock;
   readonly markArtifactSelfDeleted: Mock;
   readonly unmarkArtifactSelfDeleted: Mock;
@@ -138,7 +131,6 @@ const testState = vi.hoisted<TestState>(() => ({
   deleteArtifactMutate: vi.fn(),
   deleteArtifactMutateAsync: vi.fn(),
   deleteChatMutateAsync: vi.fn(),
-  deleteTuiAgentMutateAsync: vi.fn(),
   localDeleteArtifact: vi.fn(),
   markArtifactSelfDeleted: vi.fn(),
   unmarkArtifactSelfDeleted: vi.fn(),
@@ -255,16 +247,6 @@ vi.mock("@/components/epic-canvas/git-diff/git-diff-panel-actions", () => ({
   GitDiffPanelActions: () => null,
 }));
 
-vi.mock(
-  "@/components/epic-canvas/hooks/use-terminal-agent-worktree-gate",
-  () => ({
-    useTerminalAgentWorktreeGate: () => ({
-      isPending: false,
-      requestCreate: vi.fn(),
-    }),
-  }),
-);
-
 vi.mock("@/components/chat/chat-progress-icon", () => ({
   ChatProgressIcon: () => <span data-testid="chat-sidebar-spinner" />,
 }));
@@ -361,14 +343,8 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicRenameChat: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: vi.fn(() => Promise.resolve(null)),
-    isPending: false,
-  }),
-}));
-
 vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => null,
   useHostClient: () => ({ getActiveHostId: () => "host-1" }),
   // The SPINE, a separate export.
   useHostRuntimeClient: () => ({ getActiveHostId: () => "host-1" }),
@@ -385,8 +361,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 // The Mobile simulators panel's presence rule, asked for on every render of the
 // panel host. Left out for the same two reasons the search query above is: its
 // real hook issues a `simulator.status` host query, and it reads the host
-// binding through the `@/lib/host` barrel, whose `useHostBinding` this suite's
-// `@/lib/host/runtime` stub does not carry.
+// binding through the `@/lib/host` barrel. This fixture has no runtime binding.
 vi.mock(
   "@/components/epic-canvas/sidebar/use-simulator-panel-availability",
   () => ({
@@ -447,20 +422,6 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({
   useEpicRenameArtifact: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicDeleteTuiAgent: () => ({
-    mutate: vi.fn(),
-    mutateAsync: testState.deleteTuiAgentMutateAsync,
-    isPending: false,
-  }),
-  useEpicDeleteTuiAgentInBatch: () => ({
-    mutate: vi.fn(),
-    mutateAsync: testState.deleteTuiAgentMutateAsync,
-    isPending: false,
-  }),
-  useEpicRenameTuiAgent: () => ({ mutate: vi.fn(), isPending: false }),
-}));
-
 vi.mock("@/providers/use-open-epic-handle", () => ({
   // The chat write-routing gate reads the session through the
   // NON-throwing accessor. `null` here is the honest double: this suite
@@ -470,6 +431,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
     epicId: "epic-1",
     store: {
       getState: () => ({
+        ...idleWriteAdmission,
         deleteArtifact: testState.localDeleteArtifact,
         // The unread marker computes its variant from BOTH stores, reading
         // the tree non-reactively through this handle so a body-write stamp
@@ -478,7 +440,6 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
         tree: testState.tree,
         renameArtifact: vi.fn(),
         chats: { byId: {} },
-        tuiAgents: { byId: {} },
         artifacts: {
           byId: {
             [testState.createdArtifactId]: {
@@ -641,12 +602,10 @@ vi.mock("@/lib/epic-selectors", () => ({
         "host-1",
     ),
   useEpicNodeOwnerKind: () => "chat",
-  useEpicNodeWorkspaceFolders: () => [],
   useEpicPermissionRole: () => testState.permissionRole,
   useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
   useEpicTreeIndex: () => testState.tree,
   useEpicTreeNode: (nodeId: string) => testState.tree.nodeById[nodeId] ?? null,
-  useMaybeEpicTuiAgentHarnessId: () => null,
   useRootIds: () => testState.tree.rootIds,
 }));
 
@@ -654,17 +613,12 @@ function fakeEpicStoreState() {
   const chatRecords = testState.records.filter(
     (record) => record.type === "chat",
   );
-  const tuiAgentRecords = testState.records.filter(
-    (record) => record.type === "terminal-agent",
-  );
   return {
-    // Whether each agent record list has answered, which decides how the
+    // Whether the chat record list has answered, which decides how the
     // delete dialog words nested agents. Settled here: this suite is about
-    // where focus lands after a delete, both wordings route focus identically,
-    // and the disclosure's own readings are covered in
-    // `epic-sidebar-selection-mode.test.tsx`.
+    // where focus lands after a delete, and the disclosure's own readings
+    // are covered in `epic-sidebar-selection-mode.test.tsx`.
     chatRecordListAuthoritative: true,
-    tuiAgentRecordListAuthoritative: true,
     snapshotLoaded: true,
     // The tree index, because the row-level tree reads subscribe HERE now
     // rather than through `useEpicTreeIndex`. A row that used to take the
@@ -676,7 +630,6 @@ function fakeEpicStoreState() {
     artifacts: {
       allIds: testState.records
         .filter((record) => record.type !== "chat")
-        .filter((record) => record.type !== "terminal-agent")
         .map((record) => record.id),
       byId: Object.fromEntries(
         testState.records.map((record) => [
@@ -686,6 +639,8 @@ function fakeEpicStoreState() {
             kind: record.type,
             status: record.status,
             title: record.name,
+            createdAt: 1,
+            parentId: record.parentId,
             updatedAt: 1,
           },
         ]),
@@ -697,12 +652,6 @@ function fakeEpicStoreState() {
       allIds: chatRecords.map((record) => record.id),
       byId: Object.fromEntries(
         chatRecords.map((record) => [record.id, { hostId: record.hostId }]),
-      ),
-    },
-    tuiAgents: {
-      allIds: tuiAgentRecords.map((record) => record.id),
-      byId: Object.fromEntries(
-        tuiAgentRecords.map((record) => [record.id, { hostId: record.hostId }]),
       ),
     },
   };
@@ -762,7 +711,6 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
       spec: undefined,
       story: undefined,
       ticket: undefined,
-      "terminal-agent": undefined,
     },
     tilePlacement: actual.DEFAULT_TILE_PLACEMENT_SETTINGS,
   };
@@ -794,10 +742,6 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       publicationChatId: null,
       outcome: "applied",
     } satisfies DeleteChatResponse);
-    testState.deleteTuiAgentMutateAsync.mockResolvedValue({
-      deleted: true,
-      outcome: "applied",
-    } satisfies DeleteTuiAgentResponse);
     testState.prepareCloseCanvasTabFocusTarget.mockReset();
     testState.prepareCloseCanvasTabFocusTarget.mockReturnValue({
       paneId: "fallback-pane",
@@ -872,10 +816,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-root",
-      });
+      expect(testState.deleteArtifactMutate).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-root"),
+      );
     });
     expect(testState.navigateNested).toHaveBeenCalledWith(
       EPIC_ID,
@@ -912,10 +855,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-c",
-      });
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-c"),
+      );
     });
 
     // Exactly ONE route write for the whole batch - a per-item loop through
@@ -965,10 +907,9 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
-        epicId: EPIC_ID,
-        artifactId: "spec-c",
-      });
+      expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith(
+        confirmedRootSpecDelete("spec-c"),
+      );
     });
 
     expect(testState.navigateNested).toHaveBeenCalledTimes(1);
@@ -990,6 +931,20 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
     ).toBe("tab-d");
   });
 });
+
+function confirmedRootSpecDelete(artifactId: string) {
+  return {
+    epicId: EPIC_ID,
+    artifactId,
+    confirmedWitness: {
+      kind: "delete-artifact",
+      taskId: EPIC_ID,
+      artifact: { id: artifactId, kind: "spec", createdAt: 1 },
+      parentId: null,
+      descendants: [],
+    },
+  };
+}
 
 function seedSingleArtifact(): void {
   const specRoot = treeNode("spec-root", null, "Root spec", "spec");

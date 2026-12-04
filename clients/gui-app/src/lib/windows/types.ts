@@ -81,7 +81,6 @@ export interface DesktopPerWindowLandingDraft {
   /** Last content/selection edit time; drives LRU eviction on the renderer. */
   readonly lastTouchedAt: number;
   readonly settings: DesktopJsonValue | null;
-  readonly composerMode: string | null;
   readonly workspace: DesktopJsonValue | null;
   /**
    * Tab-strip membership. Older snapshots omit it (`null` = open).
@@ -557,7 +556,15 @@ export interface DesktopMenuSnapshot {
 export interface DesktopMenuPopupBridge {
   onChange(handler: () => void): { dispose(): void };
   getSnapshot(): Promise<DesktopMenuSnapshot>;
-  executeItem(revision: number, itemId: string): Promise<void>;
+  executeItem(
+    revision: number,
+    itemId: string,
+    modality: "mouse" | "keyboard",
+  ): Promise<void>;
+  reportMenuSession?: (
+    phase: "open" | "close",
+    modality: "mouse" | "keyboard",
+  ) => void;
 
   openTopLevel(
     menuId: DesktopTopLevelMenuId,

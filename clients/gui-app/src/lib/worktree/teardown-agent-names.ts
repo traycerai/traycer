@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import {
   decodeStringMapSnapshot,
   encodeStringMapSnapshot,
@@ -9,8 +10,8 @@ import {
 const EMPTY_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
- * Resolves holder `ownerRef`s to the live chat / terminal-agent titles the
- * GUI already shows in the tab strip. Open epic sessions are the source;
+ * Resolves holder `ownerRef`s to the live chat titles the GUI
+ * already shows in the tab strip. Open epic sessions are the source;
  * unnamed owners stay absent so the formatter falls back to "This agent"
  * instead of a hold-kind label.
  *
@@ -35,23 +36,11 @@ function subscribeTeardownAgentNames(
   holders: readonly WorktreeBusyHolder[],
   listener: () => void,
 ): () => void {
-  const registry = getOpenEpicRegistry();
-  const unsubs: Array<() => void> = [registry.subscribe(listener)];
-  const seen = new Set<string>();
-  for (const holder of holders) {
-    const epicId = holder.ownerRef.epicId;
-    if (seen.has(epicId)) continue;
-    seen.add(epicId);
-    const handle = registry.peek(epicId);
-    if (handle === null) continue;
-    const subscribe = handle.store.subscribe;
-    if (typeof subscribe === "function") {
-      unsubs.push(subscribe.call(handle.store, listener));
-    }
-  }
-  return () => {
-    for (const unsub of unsubs) unsub();
-  };
+  return subscribeToRegisteredEpics(
+    getOpenEpicRegistry(),
+    holders.map((holder) => holder.ownerRef.epicId),
+    listener,
+  );
 }
 
 function teardownAgentNamesSnapshot(
@@ -80,13 +69,6 @@ export function collectTeardownAgentNames(
         : undefined;
       if (chat === undefined || chat.title.length === 0) continue;
       names.set(`chat:${chat.id}`, chat.title);
-    }
-    for (const agentId of state.tuiAgents.allIds) {
-      const agent = Object.hasOwn(state.tuiAgents.byId, agentId)
-        ? state.tuiAgents.byId[agentId]
-        : undefined;
-      if (agent === undefined || agent.title.length === 0) continue;
-      names.set(`terminal-agent:${agent.id}`, agent.title);
     }
   }
   return names.size === 0 ? EMPTY_NAMES : names;

@@ -108,7 +108,11 @@ import {
   type HostTokenSnapshotReply,
   type HostTokensBridgeSurface,
 } from "../ipc-contracts/host-token-types";
-import { readSyncNullableStringFor, readSyncNumberFor } from "./sync-bootstrap";
+import {
+  readSyncNullableNumberFor,
+  readSyncNullableStringFor,
+  readSyncNumberFor,
+} from "./sync-bootstrap";
 
 /**
  * Eagerly subscribe at module load so a cold-start browser-return deep link
@@ -773,7 +777,7 @@ export interface AuthTokenStoreBridgeSurface {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult>;
-  delete(): Promise<void>;
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void>;
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept">;
   subscribe(handler: Listener<TokenStoreChange>): Disposable;
   migrateLegacyCredentials(
@@ -807,10 +811,11 @@ export function buildAuthTokenStoreBridge(): AuthTokenStoreBridgeSurface {
         RunnerHostInvoke.authTokenStoreRotate,
         expected,
       ) as Promise<TokenRotateResult>,
-    delete: () =>
+    delete: (expectedToken) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authTokenStoreDelete,
-      ) as Promise<void>,
+        expectedToken,
+      ) as Promise<"kept" | void>,
     deleteIfToken: (expectedToken) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.authTokenStoreDeleteIfToken,
@@ -839,7 +844,9 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
       ),
     signIn: (userId) =>
       readSyncNullableStringFor(RunnerHostSync.hostTokensSignIn, userId),
-    obtain: (userId, hostId, fresh, expectedEra, owner) =>
+    signInEndsAt: (userId) =>
+      readSyncNullableNumberFor(RunnerHostSync.hostTokensSignInEndsAt, userId),
+    obtain: (userId, hostId, fresh, expectedEra, owner, replaces) =>
       ipcRenderer.invoke(
         RunnerHostInvoke.hostTokensObtain,
         userId,
@@ -847,6 +854,7 @@ export function buildHostTokensBridge(): HostTokensBridgeSurface {
         fresh,
         expectedEra,
         owner,
+        replaces,
       ) as Promise<HostTokenObtainReply>,
     renew: (userId, hostIds, expectedEra) =>
       ipcRenderer.invoke(

@@ -1,7 +1,7 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type {
@@ -287,6 +287,7 @@ describe("usePrDetailSubscription - non-default-host subscription", () => {
   });
 
   afterEach(() => {
+    cleanup();
     __resetPrDetailSubscriptionsForTesting();
     queryClient.clear();
     wsStreamClientRef.value = null;

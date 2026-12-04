@@ -10,9 +10,17 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   CommentThreadWire,
   EditCommentRequest,
@@ -22,14 +30,18 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { HOST_UNKNOWN_OUTCOME_NOTICE } from "@/lib/host-error-toast";
 import { createAppQueryClient } from "@/lib/query-client";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { useEpicCommentThreadsForClient } from "@/hooks/comments/use-epic-comment-threads";
 import {
   CanvasCommentDraftContext,
   canvasCommentDraftStore,
 } from "@/components/comments/canvas-comment-drafts";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
+import { toast } from "sonner";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   type EpicStreamClientFactory,
   type OpenEpicStoreHandle,
@@ -54,6 +66,8 @@ const EPIC_ID = "epic-1";
 const ARTIFACT_ID = "spec-1";
 const THREAD_ID = "thread-1";
 const COMMENT_ID = "comment-1";
+const poolEntry = poolHostDirectoryEntry("wss://pool.test/rpc");
+if (poolEntry === null) throw new Error("pool fixture must build");
 
 interface RecordedCall<Request, Response> {
   readonly request: Request;
@@ -72,11 +86,43 @@ const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
 let queryClient: QueryClient;
 let epicHandle: OpenEpicStoreHandle;
 let hostClient: HostClient<HostRpcRegistry>;
+let poolHostClient: HostClient<HostRpcRegistry>;
+let messenger: MockHostMessenger<HostRpcRegistry>;
 let replies: Array<
   RecordedCall<ReplyToCommentThreadRequest, ReplyToCommentThreadResponse>
 >;
 let edits: Array<RecordedCall<EditCommentRequest, EditCommentResponse>>;
 let createCount: number;
+let threadListReads: number;
+let threadListResponse: CommentThreadWire;
+let unknownMethod: string | null;
+let writeNotStartedMethod: string | null;
+
+function unknownWireAnswer(method: string): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    {
+      code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+      message: "The authoritative write outcome could not be confirmed.",
+    },
+    "pool-comment-unknown-request",
+    method,
+  );
+  markTargetAnswer(error);
+  return error;
+}
+
+function writeNotStartedWireAnswer(method: string): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    {
+      code: "E_WRITE_NOT_STARTED",
+      message: "The authoritative write did not start.",
+    },
+    "pool-comment-refused-request",
+    method,
+  );
+  markTargetAnswer(error);
+  return error;
+}
 
 const thread: CommentThreadWire = {
   threadId: THREAD_ID,
@@ -106,6 +152,10 @@ beforeEach(() => {
   replies = [];
   edits = [];
   createCount = 0;
+  threadListReads = 0;
+  threadListResponse = thread;
+  unknownMethod = null;
+  writeNotStartedMethod = null;
   useAuthStore
     .getState()
     .setSignedIn(
@@ -115,41 +165,110 @@ beforeEach(() => {
     );
   queryClient = createAppQueryClient();
   let requestCount = 0;
+  messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `req-${String((requestCount += 1))}`,
+    handlers: {
+      "epic.replyToCommentThread": (request) => {
+        if (unknownMethod === "epic.replyToCommentThread") {
+          throw unknownWireAnswer("epic.replyToCommentThread");
+        }
+        if (writeNotStartedMethod === "epic.replyToCommentThread") {
+          throw writeNotStartedWireAnswer("epic.replyToCommentThread");
+        }
+        const answer = createDeferred<ReplyToCommentThreadResponse>();
+        replies.push({ request, answer });
+        return answer.promise;
+      },
+      "epic.editComment": (request) => {
+        if (unknownMethod === "epic.editComment") {
+          throw unknownWireAnswer("epic.editComment");
+        }
+        if (writeNotStartedMethod === "epic.editComment") {
+          throw writeNotStartedWireAnswer("epic.editComment");
+        }
+        const answer = createDeferred<EditCommentResponse>();
+        edits.push({ request, answer });
+        return answer.promise;
+      },
+      "epic.createCommentThread": () => {
+        createCount += 1;
+        if (unknownMethod === "epic.createCommentThread") {
+          throw unknownWireAnswer("epic.createCommentThread");
+        }
+        if (writeNotStartedMethod === "epic.createCommentThread") {
+          throw writeNotStartedWireAnswer("epic.createCommentThread");
+        }
+        return { threadId: "unexpected-thread" };
+      },
+      "epic.listCommentThreads": () => {
+        threadListReads += 1;
+        return { threads: [threadListResponse] };
+      },
+      "epic.deleteComment": () => {
+        if (unknownMethod === "epic.deleteComment") {
+          throw unknownWireAnswer("epic.deleteComment");
+        }
+        if (writeNotStartedMethod === "epic.deleteComment") {
+          throw writeNotStartedWireAnswer("epic.deleteComment");
+        }
+        return { ok: true as const };
+      },
+      "epic.setCommentThreadResolved": () => {
+        if (unknownMethod === "epic.setCommentThreadResolved") {
+          throw unknownWireAnswer("epic.setCommentThreadResolved");
+        }
+        if (writeNotStartedMethod === "epic.setCommentThreadResolved") {
+          throw writeNotStartedWireAnswer("epic.setCommentThreadResolved");
+        }
+        return { ok: true as const };
+      },
+      "epic.deleteCommentThread": () => {
+        if (unknownMethod === "epic.deleteCommentThread") {
+          throw unknownWireAnswer("epic.deleteCommentThread");
+        }
+        if (writeNotStartedMethod === "epic.deleteCommentThread") {
+          throw writeNotStartedWireAnswer("epic.deleteCommentThread");
+        }
+        return { ok: true as const };
+      },
+      "epic.listCollaborators": () => ({
+        collaborators: [],
+        collaboratorsAvailable: true,
+      }),
+    },
+  });
+  const appServingHost = {
+    ...mockRemoteHostEntry,
+    hostId: "app-serving-computer",
+  };
+  const directory = [mockLocalHostEntry, appServingHost, poolEntry];
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `req-${String((requestCount += 1))}`,
-      handlers: {
-        "epic.replyToCommentThread": (request) => {
-          const answer = createDeferred<ReplyToCommentThreadResponse>();
-          replies.push({ request, answer });
-          return answer.promise;
-        },
-        "epic.editComment": (request) => {
-          const answer = createDeferred<EditCommentResponse>();
-          edits.push({ request, answer });
-          return answer.promise;
-        },
-        "epic.createCommentThread": () => {
-          createCount += 1;
-          return { threadId: "unexpected-thread" };
-        },
-        "epic.listCommentThreads": () => ({ threads: [thread] }),
-        "epic.listCollaborators": () => ({
-          collaborators: [],
-          collaboratorsAvailable: true,
-        }),
-      },
-    }),
+      directory.find((entry) => entry.hostId === hostId) ?? null,
+    messenger,
+    routing: {
+      plan: createHostRpcTierPlan(poolEntry),
+      selectedHostId: () => appServingHost.hostId,
+      serving: () => ({
+        servingPeer: appServingHost,
+        servingPeerMethods: new Set(["epic.replyToCommentThread"]),
+        servingPeerEnvironmentId: null,
+      }),
+    },
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
   hostClient = spine.createRequester(mockLocalHostEntry);
+  poolHostClient = spine.createRequesterForHostId(POOL_HOST_ID);
+  useSelectionAuthorityStore.setState({
+    attached: true,
+    effectiveHostId: appServingHost.hostId,
+    servingPeer: { kind: "computer", hostId: appServingHost.hostId },
+  });
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: "user-1",
@@ -167,12 +286,20 @@ afterEach(() => {
   epicHandle.dispose();
   queryClient.clear();
   useAuthStore.getState().setSignedOut();
+  useSelectionAuthorityStore.getState().reset();
 });
 
-function cardElement(threadToRender: CommentThreadWire, isExpanded: boolean) {
+function cardElement(
+  threadToRender: CommentThreadWire,
+  isExpanded: boolean,
+  observeThreadRead: boolean,
+) {
   return (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={epicHandle}>
+        {observeThreadRead ? (
+          <CommentThreadReadProbe client={hostClient} />
+        ) : null}
         <CommentThreadCard
           epicId={EPIC_ID}
           hostClient={hostClient}
@@ -191,19 +318,48 @@ function cardElement(threadToRender: CommentThreadWire, isExpanded: boolean) {
   );
 }
 
-async function renderCard(threadToRender: CommentThreadWire) {
-  const view = render(cardElement(threadToRender, true));
+function CommentThreadReadProbe({
+  client,
+}: {
+  readonly client: HostClient<HostRpcRegistry>;
+}) {
+  const query = useEpicCommentThreadsForClient({
+    client,
+    epicId: EPIC_ID,
+    artifactType: "spec",
+    artifactId: ARTIFACT_ID,
+    options: { enabled: true, laneDroppedAt: null },
+  });
+  const resolved = query.data?.threads[0]?.resolved;
+  let resolutionLabel = "loading";
+  if (resolved === true) resolutionLabel = "resolved";
+  else if (resolved === false) resolutionLabel = "open";
+  return (
+    <output data-testid="comment-thread-authority-read">
+      {resolutionLabel}
+    </output>
+  );
+}
+
+async function renderCard(
+  threadToRender: CommentThreadWire,
+  observeThreadRead: boolean,
+) {
+  const view = render(cardElement(threadToRender, true, observeThreadRead));
   await screen.findByRole("button", { name: /^Reply/ });
   return {
     async setExpanded(isExpanded: boolean) {
-      view.rerender(cardElement(threadToRender, isExpanded));
+      view.rerender(cardElement(threadToRender, isExpanded, false));
       if (isExpanded) await screen.findByRole("button", { name: /^Reply/ });
     },
   };
 }
 
-async function renderExpandedCard(): Promise<void> {
-  await renderCard(thread);
+async function renderExpandedCard(
+  threadToRender: CommentThreadWire,
+  observeThreadRead: boolean,
+): Promise<void> {
+  await renderCard(threadToRender, observeThreadRead);
 }
 
 function replyButton(): HTMLElement {
@@ -242,9 +398,56 @@ function editAt(
   return recorded;
 }
 
+async function waitForCommentMutationError(
+  variables: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  await waitFor(() => {
+    const settled = queryClient
+      .getMutationCache()
+      .getAll()
+      .some((mutation) => {
+        const mutationVariables = mutation.state.variables;
+        return (
+          mutation.state.status === "error" &&
+          typeof mutationVariables === "object" &&
+          mutationVariables !== null &&
+          Object.entries(variables).every(
+            ([key, value]) =>
+              Object.hasOwn(mutationVariables, key) &&
+              Reflect.get(mutationVariables, key) === value,
+          )
+        );
+      });
+    expect(settled).toBe(true);
+  });
+}
+
 describe("<CommentThreadCard /> reply submit", () => {
+  it("sends a task comment action to the session peer while another computer serves the app", async () => {
+    await renderExpandedCard(thread, false);
+    typeIntoEditor(composerEditorAt(0), "original task reply");
+    fireEvent.click(replyButton());
+
+    await waitFor(() => expect(replies).toHaveLength(1));
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      "app-serving-computer",
+    );
+    expect(
+      messenger.calls.map((call) => [
+        call.method,
+        call.authority.endpoint.hostId,
+      ]),
+    ).toEqual([
+      ["epic.listCollaborators", mockLocalHostEntry.hostId],
+      ["epic.replyToCommentThread", mockLocalHostEntry.hostId],
+    ]);
+
+    replyAt(0).answer.resolve({ ok: true });
+    await settle();
+  });
+
   it("sends one reply for repeated submits, then accepts the next reply after the ack resets the composer", async () => {
-    await renderExpandedCard();
+    await renderExpandedCard(thread, false);
     const replyEditor = composerEditorAt(0);
     typeIntoEditor(replyEditor, "first reply");
 
@@ -281,11 +484,37 @@ describe("<CommentThreadCard /> reply submit", () => {
     replyAt(1).answer.resolve({ ok: true });
     await settle();
   });
+
+  it("keeps an unconfirmed reply draft after the exact pool wire answer", async () => {
+    hostClient = poolHostClient;
+    unknownMethod = "epic.replyToCommentThread";
+    await renderExpandedCard(thread, false);
+    const editor = composerEditorAt(0);
+    typeIntoEditor(editor, "pool reply draft");
+
+    fireEvent.click(replyButton());
+
+    await waitFor(() => {
+      expect(
+        messenger.calls.some(
+          (call) => call.method === "epic.replyToCommentThread",
+        ),
+      ).toBe(true);
+    });
+    expect(
+      messenger.calls.find(
+        (call) => call.method === "epic.replyToCommentThread",
+      )?.authority.endpoint.hostId,
+    ).toBe(POOL_HOST_ID);
+    expect(editor.getText()).toBe("pool reply draft");
+    expect(replies).toHaveLength(0);
+    expect(createCount).toBe(0);
+  });
 });
 
 describe("<CommentThreadCard /> reply submit across a remount", () => {
   it("keeps text typed in a reopened reply composer when the earlier reply is acknowledged", async () => {
-    const view = await renderCard(thread);
+    const view = await renderCard(thread, false);
     typeIntoEditor(composerEditorAt(0), "old reply");
     fireEvent.click(replyButton());
     await waitFor(() => {
@@ -310,7 +539,7 @@ describe("<CommentThreadCard /> reply submit across a remount", () => {
 
 describe("<CommentThreadCard /> edit submit", () => {
   it("saves an edit through editComment once and never creates a thread", async () => {
-    await renderExpandedCard();
+    await renderExpandedCard(thread, false);
     const user = userEvent.setup();
 
     // Radix opens the menu on pointerdown, which `userEvent` synthesizes.
@@ -348,10 +577,13 @@ describe("<CommentThreadCard /> edit submit", () => {
       ...thread.comments[0],
       commentId: "comment-2",
     };
-    await renderCard({
-      ...thread,
-      comments: [...thread.comments, secondComment],
-    });
+    await renderCard(
+      {
+        ...thread,
+        comments: [...thread.comments, secondComment],
+      },
+      false,
+    );
     const user = userEvent.setup();
 
     await user.click(commentActionsButton(0));
@@ -381,7 +613,7 @@ describe("<CommentThreadCard /> edit submit", () => {
   });
 
   it("keeps text typed in a reopened edit composer when the earlier save is acknowledged", async () => {
-    const view = await renderCard(thread);
+    const view = await renderCard(thread, false);
     const user = userEvent.setup();
 
     await user.click(commentActionsButton(0));
@@ -409,6 +641,248 @@ describe("<CommentThreadCard /> edit submit", () => {
     expect(composerEditors()).toHaveLength(2);
     expect(reopenedEditor.getText()).toContain("fresh");
   });
+
+  it("keeps an unconfirmed edit open after the exact pool wire answer", async () => {
+    hostClient = poolHostClient;
+    unknownMethod = "epic.editComment";
+    await renderExpandedCard(thread, false);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Comment actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    const editor = composerEditorAt(0);
+    typeIntoEditor(editor, " (pool edit draft)");
+    fireEvent.click(await screen.findByRole("button", { name: /^Save/ }));
+
+    await waitFor(() => {
+      expect(
+        messenger.calls.some((call) => call.method === "epic.editComment"),
+      ).toBe(true);
+    });
+    expect(
+      messenger.calls.find((call) => call.method === "epic.editComment")
+        ?.authority.endpoint.hostId,
+    ).toBe(POOL_HOST_ID);
+    expect(editor.getText()).toContain("original comment");
+    expect(editor.getText()).toContain("pool edit draft");
+    expect(edits).toHaveLength(0);
+    expect(createCount).toBe(0);
+  });
+});
+
+describe("<CommentThreadCard /> other comment verbs", () => {
+  it.each([
+    "epic.replyToCommentThread",
+    "epic.editComment",
+    "epic.deleteComment",
+    "epic.deleteCommentThread",
+    "epic.setCommentThreadResolved",
+  ] as const)(
+    "keeps the %s surface unchanged after the exact pool E_WRITE_NOT_STARTED answer",
+    async (method) => {
+      hostClient = poolHostClient;
+      writeNotStartedMethod = method;
+      await renderExpandedCard(thread, false);
+
+      if (method === "epic.replyToCommentThread") {
+        const editor = composerEditorAt(0);
+        typeIntoEditor(editor, "refused reply draft");
+        fireEvent.click(replyButton());
+        await waitFor(() =>
+          expect(messenger.calls.some((call) => call.method === method)).toBe(
+            true,
+          ),
+        );
+        expect(editor.getText()).toBe("refused reply draft");
+      } else if (method === "epic.editComment") {
+        const user = userEvent.setup();
+        await user.click(
+          screen.getByRole("button", { name: "Comment actions" }),
+        );
+        await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+        const editor = composerEditorAt(0);
+        typeIntoEditor(editor, " (refused edit draft)");
+        fireEvent.click(await screen.findByRole("button", { name: /^Save/ }));
+        await waitFor(() =>
+          expect(messenger.calls.some((call) => call.method === method)).toBe(
+            true,
+          ),
+        );
+        expect(editor.getText()).toContain("refused edit draft");
+      } else if (method === "epic.deleteComment") {
+        const user = userEvent.setup();
+        await user.click(
+          screen.getByRole("button", { name: "Comment actions" }),
+        );
+        await user.click(
+          await screen.findByRole("menuitem", { name: "Delete" }),
+        );
+        await waitFor(() =>
+          expect(messenger.calls.some((call) => call.method === method)).toBe(
+            true,
+          ),
+        );
+        expect(screen.getByText("original comment")).toBeDefined();
+      } else if (method === "epic.deleteCommentThread") {
+        fireEvent.click(screen.getByRole("button", { name: "Delete thread" }));
+        await waitFor(() =>
+          expect(messenger.calls.some((call) => call.method === method)).toBe(
+            true,
+          ),
+        );
+        expect(screen.getByRole("article").getAttribute("data-slot")).toBe(
+          "comment-thread-card",
+        );
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+        await waitFor(() =>
+          expect(messenger.calls.some((call) => call.method === method)).toBe(
+            true,
+          ),
+        );
+        expect(screen.getByRole("button", { name: "Resolve" })).toBeDefined();
+      }
+
+      const request = messenger.calls.find((call) => call.method === method);
+      expect(request).toMatchObject({
+        method,
+        authority: { endpoint: { hostId: POOL_HOST_ID } },
+      });
+      expect(
+        messenger.calls.filter((call) => call.method === method),
+      ).toHaveLength(1);
+      expect(createCount).toBe(0);
+      expect(replies).toHaveLength(0);
+      expect(edits).toHaveLength(0);
+    },
+  );
+
+  it("keeps the comment after an exact pool delete-comment unknown answer", async () => {
+    hostClient = poolHostClient;
+    unknownMethod = "epic.deleteComment";
+    await renderExpandedCard(thread, false);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Comment actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    await waitFor(() => {
+      expect(
+        messenger.calls.some((call) => call.method === "epic.deleteComment"),
+      ).toBe(true);
+    });
+    await waitForCommentMutationError({
+      epicId: EPIC_ID,
+      artifactType: "spec",
+      artifactId: ARTIFACT_ID,
+      threadId: THREAD_ID,
+      commentId: COMMENT_ID,
+    });
+    expect(
+      messenger.calls.find((call) => call.method === "epic.deleteComment")
+        ?.authority.endpoint.hostId,
+    ).toBe(POOL_HOST_ID);
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.deleteComment"),
+    ).toHaveLength(1);
+    expect(screen.getByText("original comment")).toBeDefined();
+    expect(createCount).toBe(0);
+  });
+
+  it("keeps the thread after an exact pool delete-thread unknown answer", async () => {
+    hostClient = poolHostClient;
+    unknownMethod = "epic.deleteCommentThread";
+    await renderExpandedCard(thread, false);
+    fireEvent.click(screen.getByRole("button", { name: "Delete thread" }));
+
+    await waitFor(() => {
+      expect(
+        messenger.calls.some(
+          (call) => call.method === "epic.deleteCommentThread",
+        ),
+      ).toBe(true);
+    });
+    await waitForCommentMutationError({
+      epicId: EPIC_ID,
+      artifactType: "spec",
+      artifactId: ARTIFACT_ID,
+      threadId: THREAD_ID,
+    });
+    expect(
+      messenger.calls.find((call) => call.method === "epic.deleteCommentThread")
+        ?.authority.endpoint.hostId,
+    ).toBe(POOL_HOST_ID);
+    expect(
+      messenger.calls.filter(
+        (call) => call.method === "epic.deleteCommentThread",
+      ),
+    ).toHaveLength(1);
+    expect(screen.getByRole("article").getAttribute("data-slot")).toBe(
+      "comment-thread-card",
+    );
+    expect(createCount).toBe(0);
+  });
+
+  it.each([
+    { verb: "Resolve", initialResolved: false, requestedResolved: true },
+    { verb: "Reopen", initialResolved: true, requestedResolved: false },
+  ] as const)(
+    "leaves resolution to authority after an exact pool resolution unknown answer for $verb",
+    async ({ verb, initialResolved, requestedResolved }) => {
+      hostClient = poolHostClient;
+      unknownMethod = "epic.setCommentThreadResolved";
+      threadListResponse = { ...thread, resolved: initialResolved };
+      const noticesBefore = toast.getToasts().length;
+      await renderExpandedCard(threadListResponse, true);
+      await waitFor(() => expect(threadListReads).toBe(1));
+      fireEvent.click(screen.getByRole("button", { name: verb }));
+
+      await waitFor(() => {
+        expect(
+          messenger.calls.some(
+            (call) => call.method === "epic.setCommentThreadResolved",
+          ),
+        ).toBe(true);
+      });
+      await waitForCommentMutationError({
+        epicId: EPIC_ID,
+        artifactType: "spec",
+        artifactId: ARTIFACT_ID,
+        threadId: THREAD_ID,
+        resolved: requestedResolved,
+      });
+      expect(
+        messenger.calls.find(
+          (call) => call.method === "epic.setCommentThreadResolved",
+        )?.authority.endpoint.hostId,
+      ).toBe(POOL_HOST_ID);
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "epic.setCommentThreadResolved",
+        ),
+      ).toHaveLength(1);
+      const newNotices = toast.getToasts().slice(noticesBefore);
+      expect(
+        newNotices.filter(
+          (notice) =>
+            "title" in notice && notice.title === "Couldn't update thread.",
+        ),
+      ).toHaveLength(0);
+      expect(
+        newNotices.filter(
+          (notice) =>
+            "title" in notice && notice.title === HOST_UNKNOWN_OUTCOME_NOTICE,
+        ),
+      ).toHaveLength(1);
+      await waitFor(() => {
+        expect(threadListReads).toBe(2);
+        expect(
+          screen.getByTestId("comment-thread-authority-read").textContent,
+        ).toBe(initialResolved ? "resolved" : "open");
+      });
+      expect(screen.getByRole("button", { name: verb })).toBeDefined();
+      expect(screen.queryByText("Resolved") !== null).toBe(initialResolved);
+      expect(createCount).toBe(0);
+    },
+  );
 });
 
 describe("<CommentThreadCard /> sharing a draft across two mounted instances", () => {

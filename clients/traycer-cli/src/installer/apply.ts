@@ -26,6 +26,7 @@ import {
 } from "../host/store-format-floor";
 import type { ServiceState, UpdateShutdownOptions } from "../service";
 import { createServiceInstallLifecycle } from "../service/install-lifecycle";
+import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import { reconcileHostStageWithAttempt } from "./stage-reconcile";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
@@ -51,6 +52,8 @@ import { readExtractedStoreFormats } from "./version-sidecar";
 
 export interface ApplyHostOptions {
   readonly environment: Environment;
+  /** The command a home the service does not run is refused as. */
+  readonly command: "host apply" | "host update";
   // Desktop receives this from its off-lane registry eligibility pass. The
   // value is checked after reconcile, while the caller holds cli-lock.
   // Null means "no fingerprint pin" - callers state that explicitly.
@@ -417,17 +420,23 @@ export async function applyHost(
   // already-registered install (guaranteed by the `HOST_NOT_INSTALLED`
   // check above), never a first registration; mirrors `host update`'s
   // existing lifecycle construction.
+  const shutdown =
+    opts.shutdown ??
+    (opts.noService || opts.force
+      ? undefined
+      : await releasedHostUpdateShutdown(opts.environment));
   const lifecycleHandle = opts.noService
     ? null
     : createServiceInstallLifecycle({
         environment: opts.environment,
+        command: opts.command,
         bootstrap: null,
         // Threaded through to the pre-swap stop, not just the busy
         // pre-check above: without it, a busy Desktop-managed host still
         // denied the cooperative shutdown claim and `--force` aborted
         // anyway.
         force: opts.force,
-        ...(opts.shutdown === undefined ? {} : { shutdown: opts.shutdown }),
+        ...(shutdown === undefined ? {} : { shutdown }),
         ...(opts.reportPostSwapDeferralInResult === true
           ? { reportPostSwapDeferralInResult: true }
           : {}),

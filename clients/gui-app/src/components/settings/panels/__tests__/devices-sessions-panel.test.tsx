@@ -89,9 +89,22 @@ vi.mock("@/hooks/auth/use-revoke-all-sessions-mutation", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
-  useAuthService: () => ({ signOut: signOutMock }),
+  useAuthService: () => ({
+    prepareSessionRevocation: () => ({
+      isCurrent: () => true,
+      finishSignOut: signOutMock,
+    }),
+    prepareSignOut: () => () => {
+      throw new Error("Already revoked sessions must not self sign out");
+    },
+  }),
   useHostBinding: () => ({
-    auth: { signOut: signOutMock },
+    auth: {
+      prepareSessionRevocation: () => ({
+        isCurrent: () => true,
+        finishSignOut: signOutMock,
+      }),
+    },
   }),
 }));
 

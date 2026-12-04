@@ -1,3 +1,6 @@
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import { config } from "../config";
 import {
   isManagedSignIn,
   managedSignInRefusal,
@@ -20,7 +23,7 @@ import { forgetCliHostTokens } from "../internal/cli-host-tokens";
 //
 // Sign-out runs through the locked mutation store (§7): `signOut` deletes the
 // credentials file under the lock AND advances the tombstone, so a concurrent or
-// subsequent automatic `rotate` (a background monitor, the desktop app) can
+// subsequent automatic `rotate` (a running CLI command, the desktop app) can
 // never resurrect the signed-out session by re-spending a refresh token. A
 // pre-read reports whether a session actually existed so scripts can still
 // branch on `data.loggedOut`; a failed delete surfaces honestly (§5) instead of
@@ -28,18 +31,25 @@ import { forgetCliHostTokens } from "../internal/cli-host-tokens";
 // still on disk.
 export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
   if (isManagedSignIn()) throw managedSignInRefusal();
-  const { hadSession, signedOutUserId, signOut } = await runWithCliStore(
-    async (store) => {
+  const { hadSession, signedOutUserId, signedOutFamily, signOut } =
+    await runWithCliStore(async (store) => {
       const before = await store.read();
-      const outcome = await withCommitRetry(() => store.signOut(null), null);
+      if (before !== null) {
+        await signOutSessionViaHttp(config.authnBaseUrl, before.refreshToken);
+      }
+      const outcome = await withCommitRetry(
+        () => store.signOut(null, before?.token ?? null),
+        null,
+      );
       return {
         hadSession: before !== null,
         signedOutUserId: before?.user.id ?? null,
+        signedOutFamily:
+          before === null ? null : readAccessTokenFamilyId(before.token),
         signOut: outcome,
       };
-    },
-  );
-  if (signOut.outcome !== "deleted") {
+    });
+  if (signOut.outcome !== "deleted" && signOut.outcome !== "superseded") {
     // `lock-busy` (another traycer process holds the credentials lock) or
     // `commit-failed`. Neither can claim signed-out - but neither can claim
     // still-signed-in either: `commitMutation` DELETES the credentials file at
@@ -56,11 +66,12 @@ export const logoutCommand: CommandFn = async (ctx): Promise<CommandResult> => {
       exitCode: 1,
     });
   }
-  // The person's host-only tokens leave with their sign-in. A failure leaves
-  // tokens no host-bound command can use without that sign-in, and the next
-  // sign-in of another account removes them; it does not undo the sign-out.
+  // The remote revocation and cleanup both belong to the captured sign-in,
+  // including when a replacement won the local comparison.
   if (signedOutUserId !== null)
-    await forgetCliHostTokens(signedOutUserId).catch(() => undefined);
+    await forgetCliHostTokens(signedOutUserId, signedOutFamily).catch(
+      () => undefined,
+    );
   // Published chat bytes do not survive leaving the account.
   //
   // The store is shared across environments and signed-in users on purpose - an

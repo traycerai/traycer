@@ -1,8 +1,32 @@
+import type { ArtifactSeedRequirement } from "./runtime/artifact-seed-coverage";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
+  PendingChatCreationsRead,
+  PoolReplacementWriteSettlements,
 } from "@/stores/epics/open-epic/store";
+import type { PoolReplacementWriteEvidence } from "./runtime/epic-runtime-projection";
 import {
+  createArtifactBodyConvergence,
+  type ArtifactBodyConvergence,
+  type BodyProgressDestination,
+  type BodyProgressHeldContext,
+  type BodyProgressStatus,
+} from "./artifact-body-convergence";
+import type { BodyTarget } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  RendererBodyCutEvent,
+  RendererBodyCutRef,
+} from "./runtime/worker/renderer-body-cut";
+import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type {
+  AdoptedCommand,
+  CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
+import type { EpicWriteCommandIntent } from "./runtime/epic-write-command";
+import {
+  commandOwesWork,
   createSessionRegistry,
   type SessionRegistry,
   type SessionDisposeCause,
@@ -15,6 +39,7 @@ import {
   type RendererRuntimeEnvironment,
 } from "@/stores/epics/open-epic/runtime/runtime-environment";
 import { appLogger } from "@/lib/logger";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
 import { useSyncExternalStore } from "react";
@@ -171,12 +196,30 @@ export function trackEpicSessionTransportCloseAttribution(
   handleTransportCloseAttribution.set(handle, attribute);
 }
 
+/**
+ * The first trigger attributed to each handle, the one its transport closes
+ * with, kept readable for the controller's release log.
+ */
+const handleFirstCloseTrigger = new WeakMap<
+  OpenEpicStoreHandle,
+  EpicSessionTransportCloseTrigger
+>();
+
 /** Records the next close trigger without widening the store-handle API. */
 export function attributeEpicSessionTransportClose(
   handle: OpenEpicStoreHandle,
   trigger: EpicSessionTransportCloseTrigger,
 ): void {
+  if (!handleFirstCloseTrigger.has(handle)) {
+    handleFirstCloseTrigger.set(handle, trigger);
+  }
   handleTransportCloseAttribution.get(handle)?.(trigger);
+}
+
+export function readEpicSessionTransportCloseTrigger(
+  handle: OpenEpicStoreHandle,
+): EpicSessionTransportCloseTrigger | null {
+  return handleFirstCloseTrigger.get(handle) ?? null;
 }
 
 function transportCloseTriggerForCause(
@@ -226,6 +269,62 @@ export function isEpicSessionHandleDead(handle: OpenEpicStoreHandle): boolean {
  */
 const EPIC_SESSION_SCOPE = "epic";
 
+interface PoolReplacementWrite {
+  readonly command: AdoptedCommand<EpicWriteCommandIntent>;
+  readonly dispatch: PoolReplacementWriteEvidence["dispatch"];
+  readonly baseline: PoolReplacementWriteEvidence["baseline"];
+}
+
+/**
+ * Called inside the winning swap, before disposing the old handle. Return a
+ * terminal promise for each fenced command whose outcome the disposition owns.
+ * A local failure can reject that promise without becoming a wire refusal.
+ */
+export type PoolReplacementWriteDisposition = (replacement: {
+  readonly outgoing: OpenEpicStoreHandle;
+  readonly successor: OpenEpicStoreHandle;
+  readonly ownsSuccessor: () => boolean;
+  readonly writes: readonly PoolReplacementWrite[];
+}) => PoolReplacementWriteSettlements;
+
+function collectPoolReplacementWrites(
+  state: OpenEpicState,
+  evidence: readonly PoolReplacementWriteEvidence[],
+): PoolReplacementWrite[] {
+  const commands = new Map(
+    state.writeCommands.map((command) => [command.commandId, command]),
+  );
+  const preparing = new Map(
+    state
+      .pendingPoolReplacementAdoptions()
+      .map((entry) => [entry.command.commandId, entry]),
+  );
+  const writes: PoolReplacementWrite[] = [];
+  for (const { commandId, dispatch, baseline } of evidence) {
+    const projected = commands.get(commandId);
+    const command = projected ?? preparing.get(commandId)?.command;
+    preparing.delete(commandId);
+    if (
+      command !== undefined &&
+      (projected === undefined || projected.state === "pending")
+    ) {
+      writes.push({ command, dispatch, baseline });
+    }
+  }
+  for (const { command, activationPosted } of preparing.values()) {
+    const projected = commands.get(command.commandId);
+    if (projected !== undefined && projected.state !== "pending") continue;
+    // Without positive worker evidence this entry can settle its original
+    // waiter but cannot move. An activation message may already have run.
+    writes.push({
+      command,
+      dispatch: activationPosted ? "sent-or-possibly-sent" : "not-sent",
+      baseline: null,
+    });
+  }
+  return writes;
+}
+
 export interface OpenEpicSessionRegistryOptions {
   /**
    * The resident cap. A function is resolved on every cap walk, which is how
@@ -233,6 +332,7 @@ export interface OpenEpicSessionRegistryOptions {
    * having to be constructed after the shell selected it.
    */
   readonly maxLive: number | (() => number);
+  readonly onPoolReplacementWrites?: PoolReplacementWriteDisposition;
 }
 
 /**
@@ -276,6 +376,7 @@ interface EpicRegistrySession {
    * it, so it can never be read by a later, unrelated teardown.
    */
   pendingRetention: RetainedHandleIdentity | null;
+  poolRecoverySuccessor: OpenEpicStoreHandle | null;
   /**
    * Whether the teardown about to happen is a PARK - the epic went unwatched
    * for the park window and is releasing its subscriptions with its tabs still
@@ -291,6 +392,11 @@ interface EpicRegistrySession {
    * it on show: the provider claims once per mount, and parking is not one.
    */
   pendingPark: boolean;
+}
+
+function countPendingWriteCommands(state: OpenEpicState): number {
+  return state.writeCommands.filter((command) => command.state === "pending")
+    .length;
 }
 
 function eligibilityKeyFor(
@@ -311,7 +417,7 @@ function eligibilityKeyFor(
   // session that just became evictable would wait for an unrelated write.
   // The separate unknown-episode timestamp detects changes in fleet reach
   // and stale turn evidence even when the terms below stay unchanged.
-  return `${holdsNothingToLose(state) ? 1 : 0}:${agentActivityPlaneAnswers() ? 1 : 0}:${agentActivityPlaneCoversHost(handle.hostId) ? 1 : 0}:${agentActivityPlaneReportsEpicTurn(epicId) ? 1 : 0}:${state.isDirty ? 1 : 0}:${state.unsyncedQueueSize}:${state.writeCommands.length}:${metaTitle}:${liveTitle}`;
+  return `${holdsNothingToLose(state) ? 1 : 0}:${agentActivityPlaneAnswers() ? 1 : 0}:${agentActivityPlaneCoversHost(handle.hostId) ? 1 : 0}:${agentActivityPlaneReportsEpicTurn(epicId) ? 1 : 0}:${state.isDirty ? 1 : 0}:${state.unsyncedQueueSize}:${state.writeCommands.length}:${liveWorkRevision(state)}:${metaTitle}:${liveTitle}`;
 }
 
 /**
@@ -319,8 +425,10 @@ function eligibilityKeyFor(
  * disposing it. `isDirty` is latched on every local doc update before the
  * transport branch runs and clears only when the host's state vector covers
  * the local watermark, so it covers edits queued while offline AND edits sent
- * but never acknowledged; `writeCommands` are the pending / unacknowledged
- * write commands; `unsyncedQueueSize` is redundant with `isDirty` but is the
+ * but never acknowledged; of `writeCommands` it counts only those that still
+ * owe something (`commandOwesWork`: pending, rejected or superseded), since a
+ * committed or abandoned command stays listed until the person dismisses it
+ * and loses nothing; `unsyncedQueueSize` is redundant with `isDirty` but is the
  * field the access coordinator's `holdsUnsyncedWork` reads, and the two
  * "holds unsynced work" readers must agree.
  *
@@ -340,10 +448,28 @@ function eligibilityKeyFor(
  */
 export function holdsNothingToLose(state: OpenEpicState): boolean {
   return (
-    !state.isDirty &&
-    state.writeCommands.length === 0 &&
+    !liveHandleHasUnsyncedEdits(state) &&
+    !state.writeCommands.some(commandOwesWork) &&
     state.unsyncedQueueSize === 0
   );
+}
+
+/** Whether resetting this handle would discard edits held by its own replica. */
+export function liveHandleHasUnsyncedEdits(state: OpenEpicState): boolean {
+  return state.retainedUnsyncedEdits?.liveIsDirty ?? state.isDirty;
+}
+
+function setRetainedUnsyncedEdits(
+  handle: OpenEpicStoreHandle,
+  hasRetained: boolean,
+): void {
+  const state = handle.store.getState();
+  if (Boolean(state.retainedUnsyncedEdits) === hasRetained) return;
+  const liveIsDirty = liveHandleHasUnsyncedEdits(state);
+  handle.store.setState({
+    isDirty: liveIsDirty || hasRetained,
+    retainedUnsyncedEdits: hasRetained ? { liveIsDirty } : null,
+  });
 }
 
 /**
@@ -485,8 +611,8 @@ function epicCapExemptionReason(
     // present data-loss guard instead of inventing a reported turn.
   }
   const state = session.handle.store.getState();
-  if (state.isDirty) return "unsynced-edits";
-  if (state.writeCommands.length > 0) return "unflushed-writes";
+  if (liveHandleHasUnsyncedEdits(state)) return "unsynced-edits";
+  if (state.writeCommands.some(commandOwesWork)) return "unflushed-writes";
   if (state.unsyncedQueueSize > 0) return "unsynced-queue";
   return blocker === "active-work" ? "eligible-after-walk" : "not-evictable";
 }
@@ -501,7 +627,7 @@ function epicCapExemptionReason(
  * load last round. The downstream module registers the probe instead.
  *
  * Absent probe answers "no chat state", which is the correct reading anywhere
- * the chat plane is not wired up at all (tests, the TUI shell).
+ * the chat plane is not wired up at all (tests).
  */
 export interface EpicChatWorkProbe {
   (epicId: string): {
@@ -533,6 +659,12 @@ export interface UnsyncedEditsEntry {
    * live `Y.Doc` with no socket and no local persistence, and its store is
    * frozen at retention time. A dirty LIVE session is not unsyncable - it
    * still holds a transport and drains when its host returns.
+   *
+   * Also true while a body held across a host change is unreadable: its seed,
+   * its outgoing body or its edits hold content this app version's contract
+   * does not declare, so no attempt from this window places them. That lasts
+   * until a seed without the content arrives, which only the computer can
+   * send.
    *
    * ON THE WIRE DELIBERATELY, and this is the moment the note that used to sit
    * on `UnsyncedRow` reserved for it: "if a main-side consumer ever genuinely
@@ -566,7 +698,25 @@ export interface UnsyncedEditsEntry {
  * wire does not need, and because a name for "the row before it is narrowed"
  * is what keeps `toWireEntry` an explicit projection rather than a spread.
  */
-type UnsyncedRow = UnsyncedEditsEntry;
+export interface UnsyncedExitRow extends UnsyncedEditsEntry {
+  readonly workRevision: string;
+}
+
+type UnsyncedRow = UnsyncedExitRow;
+
+const rendererWorkIdentity = globalThis.crypto.randomUUID();
+
+function liveWorkRevision(state: OpenEpicState): string {
+  return JSON.stringify([
+    rendererWorkIdentity,
+    state.ingestFenceIdentity,
+    state.localRootEditRevision,
+    state.localBodyEditRevision,
+    state.writeCommands.flatMap((command) =>
+      command.state === "pending" ? [command.commandId] : [],
+    ),
+  ]);
+}
 
 function toWireEntry(row: UnsyncedRow): UnsyncedEditsEntry {
   return {
@@ -609,6 +759,7 @@ interface RetainedUnsyncedBuffer {
   /** Monotonic, so two retentions for one epic can never collide in storage. */
   readonly seq: number;
   readonly handle: OpenEpicStoreHandle;
+  readonly keepsBodyCarrySource: boolean;
   /** Summed on merge; frozen otherwise. */
   queueSize: number;
 }
@@ -624,6 +775,8 @@ interface RetainedUnsyncedBuffer {
 export interface RetainedHandleIdentity {
   readonly hostStamp: string | null;
   readonly ownerIdentityKey: string | null;
+  /** Body carry must keep the original replica until successor coverage. */
+  readonly keepsBodyCarrySource?: true;
 }
 
 /**
@@ -649,8 +802,48 @@ export interface RetainedHandleIdentity {
  * `roomId` at all, where nothing was transferred and destroying the handle
  * would destroy the only copy.
  */
+export interface HeldArtifactBody {
+  readonly artifactId: string;
+  readonly source: OpenEpicStoreHandle;
+  readonly ownsBinding: () => boolean;
+  readonly readRequirement: (
+    isCurrent: () => boolean,
+  ) => Promise<ArtifactSeedRequirement | null>;
+  readonly release: () => void;
+}
+
 export interface ReplacedHandleDisposition extends RetainedHandleIdentity {
   readonly editsTransferredToReplacement: boolean;
+  readonly heldBodies?: readonly HeldArtifactBody[];
+  readonly poolRecovery?: true;
+  /** The outgoing session's pending chat creations, read before the swap. */
+  readonly pendingChatCreations?: PendingChatCreationsRead;
+}
+
+/**
+ * What a successor shows from the session it replaces until its own reads
+ * answer.
+ *
+ * A created chat whose record has not arrived is held only by the outgoing
+ * session's chat table. The successor starts with none, so the row would
+ * vanish until the successor's own record stream serves it. Carried only from
+ * a read no later input has overtaken, so a removal the outgoing session took
+ * after the read cannot be undone by the carry.
+ *
+ * The rows the outgoing session shows are carried as they are on screen now,
+ * so the agents list is not empty until the successor's first list answer.
+ */
+function carryIntoSuccessor(
+  read: PendingChatCreationsRead | undefined,
+  previous: OpenEpicStoreHandle,
+  successor: OpenEpicStoreHandle,
+): void {
+  const successorState = successor.store.getState();
+  if (read !== undefined && read.isCurrent() && read.creations.length > 0) {
+    successorState.carryPendingChatCreations(read.creations);
+  }
+  const shown = previous.store.getState();
+  successorState.carryProvisionalRecords(shown.chats, shown.recordStandIns);
 }
 
 /**
@@ -678,6 +871,7 @@ function findMergeTarget(
   return (
     bucket.find(
       (buffer) =>
+        !buffer.keepsBodyCarrySource &&
         buffer.hostStamp === identity.hostStamp &&
         buffer.ownerIdentityKey === identity.ownerIdentityKey,
     ) ?? null
@@ -696,6 +890,53 @@ function findMergeTarget(
  *     used clean/inactive entries until size <= maxLive, skipping dirty or
  *     active entries.
  */
+type RegistryBodyDestination = BodyProgressDestination<
+  RendererBodyCutRef,
+  BodyTarget,
+  OpenEpicStoreHandle
+>;
+
+interface RegistryBodyProgress {
+  readonly userId: string;
+  readonly carrySources: Set<OpenEpicStoreHandle>;
+  heldBody: HeldArtifactBody | null;
+  /**
+   * What this body holds that this app version cannot read, while that holds
+   * (the driver's `unreadable` verdict). The owed edits and their sources stay
+   * held. A new seed or later host frame for the body, a change of demand or
+   * a repoint reads the body again; a capture, an admission or coverage does
+   * not. The epic's row reports the work as unsyncable meanwhile, because no
+   * attempt from this window can save it.
+   */
+  unreadable: string | null;
+  /**
+   * The live handle whose named room refused an install for unreadable
+   * content while it owed body work (a same-host move carrying the
+   * acknowledged archive, for one). That work stays in the handle; this
+   * record owns it until an install succeeds, the binding is fenced or the
+   * handle stops being live.
+   */
+  refusedInstall: OpenEpicStoreHandle | null;
+  readonly driver: ArtifactBodyConvergence<
+    RendererBodyCutRef,
+    BodyTarget,
+    OpenEpicStoreHandle
+  >;
+  destination: {
+    readonly handle: OpenEpicStoreHandle;
+    readonly port: RegistryBodyDestination | null;
+  } | null;
+}
+
+/** What `from` knew to be on the revision chain is as true for `to`. */
+function handOnBodiesOnChain(
+  from: OpenEpicStoreHandle,
+  to: OpenEpicStoreHandle,
+): void {
+  const onChain = from.bodiesOnChain?.();
+  if (onChain !== undefined) to.inheritBodiesOnChain?.(onChain);
+}
+
 export class OpenEpicSessionRegistry {
   private readonly environment: RendererRuntimeEnvironment =
     createRendererRuntimeEnvironment();
@@ -731,6 +972,34 @@ export class OpenEpicSessionRegistry {
    * confirmation), `drainUnsyncedEdits` (the user discarded), and
    * `disposeAll` (sign-out).
    */
+  private readonly bodyProgress = new Map<
+    string,
+    Map<string, RegistryBodyProgress>
+  >();
+  private readonly bodyCutObservers = new Map<
+    OpenEpicStoreHandle,
+    { unsubscribe: (() => void) | null }
+  >();
+  private readonly bodyCutOrigins = new WeakMap<
+    RendererBodyCutRef,
+    OpenEpicStoreHandle
+  >();
+  /**
+   * How many owed cuts each Epic has ever added. The revision of work only a
+   * cut still holds: it moves with new words and never as they are covered, so
+   * an exit answer does not go stale while the work drains.
+   */
+  private readonly bodyCutRevisions = new Map<string, number>();
+  private readonly bodyProgressFences = new Set<string>();
+  private readonly bodyCarryScans = new Map<
+    OpenEpicStoreHandle,
+    { readonly abort: AbortController; requested: boolean }
+  >();
+  private readonly bodyProgressObservers = new Map<
+    string,
+    Set<(artifactId: string, owned: boolean) => void>
+  >();
+  private disposingBodyProgress = false;
   private readonly retained = new Map<string, RetainedUnsyncedBuffer[]>();
   private retainedCount: number = 0;
   private retainedSoftCapLogged: boolean = false;
@@ -796,9 +1065,12 @@ export class OpenEpicSessionRegistry {
           this.epicCapActivityBlocker(session) ?? "none",
         // Never evict a session holding unsynced edits or unflushed writes.
         // The transport is NOT consulted - see `holdsNothingToLose`.
+        // An idle whole-session eviction ends its takeover scope.
         isEvictable: (session) =>
+          !this.bodyProgress.has(session.epicId) &&
           holdsNothingToLose(session.handle.store.getState()),
         onBeforeDispose: (session, cause) => {
+          this.repointBodyProgress(session.epicId, null);
           if (cause !== "replaced") {
             this.capExemptionEpisodes.delete(session.epicId);
             this.capExemptionSeenReasons.delete(session.epicId);
@@ -843,6 +1115,19 @@ export class OpenEpicSessionRegistry {
           if (cause !== "replaced" && !parking) {
             this.releaseListener?.(session.epicId);
           }
+          const successor = session.poolRecoverySuccessor;
+          session.poolRecoverySuccessor = null;
+          if (
+            cause === "replaced" &&
+            successor !== null &&
+            this.peek(session.epicId) === successor
+          ) {
+            this.followPoolReplacementWrites(
+              session.handle,
+              successor,
+              options.onPoolReplacementWrites,
+            );
+          }
           const retention = session.pendingRetention;
           session.pendingRetention = null;
           if (retention === null) return "dispose";
@@ -850,7 +1135,7 @@ export class OpenEpicSessionRegistry {
           return "retain";
         },
         dispose: (session) => {
-          session.handle.dispose();
+          this.disposeHandle(session.handle);
         },
         onParked: () => {},
         onRevived: () => {},
@@ -860,6 +1145,410 @@ export class OpenEpicSessionRegistry {
 
   size(): number {
     return this.sessions.size();
+  }
+
+  private publishBodyProgress(epicId: string): void {
+    const live = this.peek(epicId);
+    if (live !== null) {
+      setRetainedUnsyncedEdits(
+        live,
+        this.retained.has(epicId) || this.bodyProgress.has(epicId),
+      );
+    }
+    this.sessions.notify();
+  }
+
+  private repointBodyProgress(
+    epicId: string,
+    handle: OpenEpicStoreHandle | null,
+  ): void {
+    const rooms = this.bodyProgress.get(epicId);
+    if (rooms === undefined) return;
+    for (const [artifactId, room] of rooms) {
+      // A refusal belongs to the handle whose room made it. Once that handle
+      // is no longer live, the successor's own rooms and the carry from the
+      // outgoing handle own the work instead.
+      if (room.refusedInstall !== null && room.refusedInstall !== handle)
+        this.endRefusedInstall(epicId, artifactId, room, room.refusedInstall);
+      room.driver.repoint(
+        this.bodyProgressDestination(epicId, artifactId, room, handle),
+      );
+    }
+  }
+
+  private holdsUnreadableBody(epicId: string): boolean {
+    for (const room of this.bodyProgress.get(epicId)?.values() ?? []) {
+      if (room.unreadable !== null) return true;
+    }
+    return false;
+  }
+
+  hasBodyProgress(epicId: string, artifactId: string): boolean {
+    return this.bodyProgress.get(epicId)?.has(artifactId) === true;
+  }
+
+  bodyProgressForTests(
+    epicId: string,
+    artifactId: string,
+  ): BodyProgressStatus | null {
+    return (
+      this.bodyProgress
+        .get(epicId)
+        ?.get(artifactId)
+        ?.driver.progressForTests() ?? null
+    );
+  }
+
+  observeBodyProgressOwnership(
+    epicId: string,
+    listener: (artifactId: string, owned: boolean) => void,
+  ): () => void {
+    const observers = this.bodyProgressObservers.get(epicId) ?? new Set();
+    observers.add(listener);
+    this.bodyProgressObservers.set(epicId, observers);
+    return () => {
+      observers.delete(listener);
+      if (
+        observers.size === 0 &&
+        this.bodyProgressObservers.get(epicId) === observers
+      )
+        this.bodyProgressObservers.delete(epicId);
+    };
+  }
+
+  private publishBodyProgressOwnership(
+    epicId: string,
+    artifactId: string,
+    owned: boolean,
+  ): void {
+    if (this.isBodyProgressFenced(epicId)) return;
+    for (const listener of this.bodyProgressObservers.get(epicId) ?? []) {
+      if (this.hasBodyProgress(epicId, artifactId) !== owned) break;
+      listener(artifactId, owned);
+    }
+  }
+
+  private isBodyProgressFenced(epicId: string): boolean {
+    return this.disposingBodyProgress || this.bodyProgressFences.has(epicId);
+  }
+
+  private bodyProgressDestination(
+    epicId: string,
+    artifactId: string,
+    room: RegistryBodyProgress,
+    handle: OpenEpicStoreHandle | null,
+  ): RegistryBodyDestination | null {
+    if (
+      handle?.userId !== room.userId ||
+      !this.bodyCutObservers.has(handle) ||
+      this.isBodyProgressFenced(epicId)
+    ) {
+      room.destination = null;
+      return null;
+    }
+    if (room.destination?.handle === handle) return room.destination.port;
+    const port =
+      handle.bodyProgressDestination?.(artifactId, {
+        getHeldBody: () => room.heldBody,
+        adoptHeldBody: (held, publish) =>
+          this.releaseHeldArtifactBody(held, handle, publish),
+        readCarrySources: () =>
+          this.peek(epicId) === handle && !this.isBodyProgressFenced(epicId)
+            ? [...room.carrySources].filter(
+                (source) =>
+                  source.epicId === epicId && source.userId === room.userId,
+              )
+            : [],
+        retireCoveredSource: (source) => {
+          if (
+            !this.isBodyProgressFenced(epicId) &&
+            source.epicId === epicId &&
+            source.userId === room.userId
+          ) {
+            this.scanBodyCarrySource(source);
+          }
+        },
+      } satisfies BodyProgressHeldContext) ?? null;
+    room.destination = { handle, port };
+    return port;
+  }
+
+  private ensureBodyProgress(
+    epicId: string,
+    artifactId: string,
+    userId: string,
+  ): RegistryBodyProgress | null {
+    const rooms =
+      this.bodyProgress.get(epicId) ?? new Map<string, RegistryBodyProgress>();
+    const room = rooms.get(artifactId);
+    if (room !== undefined) return room.userId === userId ? room : null;
+    let ownershipAnnounced = false;
+    const driver = createArtifactBodyConvergence<
+      RendererBodyCutRef,
+      BodyTarget,
+      OpenEpicStoreHandle
+    >({
+      getOrigin: (owing) => this.bodyCutOrigins.get(owing),
+      onDemandAcquired: () => {
+        if (ownershipAnnounced) return;
+        ownershipAnnounced = true;
+        this.publishBodyProgressOwnership(epicId, artifactId, true);
+      },
+      retireCut: (covered) => {
+        this.bodyCutOrigins.delete(covered);
+        covered.retire();
+        this.updateBodyProgress(epicId, artifactId, created);
+      },
+      reportFailure: (cause) => {
+        appLogger.error(
+          "[open-epic-session-registry] body progress failed",
+          { epicId, artifactId },
+          cause,
+        );
+      },
+      onUnreadableChanged: (content) => {
+        created.unreadable = content;
+        if (content === null) {
+          appLogger.info(
+            "[open-epic-session-registry] body is readable again",
+            { epicId, artifactId },
+          );
+        } else {
+          appLogger.warn(
+            "[open-epic-session-registry] body holds content this app cannot read; its edits stay held until a seed without it arrives",
+            { epicId, artifactId, content },
+          );
+        }
+        if (this.bodyProgress.get(epicId)?.get(artifactId) === created)
+          this.publishBodyProgress(epicId);
+      },
+    });
+    const created: RegistryBodyProgress = {
+      userId,
+      driver,
+      heldBody: null,
+      unreadable: null,
+      refusedInstall: null,
+      carrySources: new Set(),
+      destination: null,
+    };
+    rooms.set(artifactId, created);
+    this.bodyProgress.set(epicId, rooms);
+    return created;
+  }
+
+  private updateBodyProgress(
+    epicId: string,
+    artifactId: string,
+    room: RegistryBodyProgress,
+  ): void {
+    const rooms = this.bodyProgress.get(epicId);
+    if (rooms?.get(artifactId) !== room) return;
+    const pending =
+      room.heldBody !== null ||
+      room.carrySources.size > 0 ||
+      room.refusedInstall !== null;
+    room.driver.setTakeoverPending(pending);
+    if (!pending && room.driver.cuts().length === 0) {
+      rooms.delete(artifactId);
+      if (rooms.size === 0) this.bodyProgress.delete(epicId);
+      this.publishBodyProgressOwnership(epicId, artifactId, false);
+    }
+    this.publishBodyProgress(epicId);
+  }
+
+  private addBodyCut(
+    handle: OpenEpicStoreHandle,
+    cut: RendererBodyCutRef,
+  ): void {
+    const { epicId, userId } = handle;
+    const { artifactId } = cut;
+    if (userId === null || this.isBodyProgressFenced(epicId) || !cut.isOwed())
+      return;
+    const live = this.peek(epicId);
+    if (live !== null && live.userId !== userId) return;
+    const room = this.ensureBodyProgress(epicId, artifactId, userId);
+    if (room === null) return;
+    this.bodyCutRevisions.set(
+      epicId,
+      (this.bodyCutRevisions.get(epicId) ?? 0) + 1,
+    );
+    this.bodyCutOrigins.set(cut, handle);
+    room.driver.add(cut);
+    this.updateBodyProgress(epicId, artifactId, room);
+    room.driver.repoint(
+      this.bodyProgressDestination(epicId, artifactId, room, live),
+    );
+  }
+
+  private applyBodyCutEvent(
+    handle: OpenEpicStoreHandle,
+    event: RendererBodyCutEvent,
+  ): void {
+    if (this.isBodyProgressFenced(handle.epicId)) return;
+    const rooms = this.bodyProgress.get(handle.epicId);
+    switch (event.kind) {
+      case "owed":
+        this.addBodyCut(handle, event.cut);
+        return;
+      case "covered":
+        if (this.bodyCutOrigins.get(event.cut) === handle) {
+          rooms?.get(event.cut.artifactId)?.driver.retire([event.cut]);
+        }
+        return;
+      case "capture-ready":
+        this.wakeBodyCapture(handle, event);
+        return;
+      case "unreadable":
+        this.applyUnreadableInstall(handle, event);
+        return;
+      case "fenced":
+        for (const [artifactId, room] of rooms ?? []) {
+          const { driver } = room;
+          driver.retire(
+            driver
+              .cuts()
+              .filter(
+                (cut) =>
+                  cut.binding === event.binding &&
+                  this.bodyCutOrigins.get(cut) === handle,
+              ),
+          );
+          this.endRefusedInstall(handle.epicId, artifactId, room, handle);
+        }
+    }
+  }
+
+  /**
+   * A live handle's room refused an install for content this app cannot
+   * read while it owed body work, or a later install succeeded. The body's
+   * record owns that work while the refusal holds. Its destination is the
+   * same handle, whose refusal names the verdict and whose next seed wakes it.
+   */
+  private applyUnreadableInstall(
+    handle: OpenEpicStoreHandle,
+    event: Extract<RendererBodyCutEvent, { kind: "unreadable" }>,
+  ): void {
+    const { epicId, userId } = handle;
+    const { artifactId } = event;
+    const existing = this.bodyProgress.get(epicId)?.get(artifactId);
+    if (event.content === null) {
+      if (existing !== undefined)
+        this.endRefusedInstall(epicId, artifactId, existing, handle);
+      return;
+    }
+    if (
+      userId === null ||
+      this.peek(epicId) !== handle ||
+      handle.getBodyWriteBinding?.() !== event.binding ||
+      this.isBodyProgressFenced(epicId)
+    )
+      return;
+    const room = this.ensureBodyProgress(epicId, artifactId, userId);
+    if (room === null) return;
+    room.refusedInstall = handle;
+    this.updateBodyProgress(epicId, artifactId, room);
+    room.driver.repoint(
+      this.bodyProgressDestination(epicId, artifactId, room, handle),
+    );
+  }
+
+  private endRefusedInstall(
+    epicId: string,
+    artifactId: string,
+    room: RegistryBodyProgress,
+    handle: OpenEpicStoreHandle,
+  ): void {
+    if (room.refusedInstall !== handle) return;
+    room.refusedInstall = null;
+    this.updateBodyProgress(epicId, artifactId, room);
+  }
+
+  private wakeBodyCapture(
+    handle: OpenEpicStoreHandle,
+    event: Extract<RendererBodyCutEvent, { kind: "capture-ready" }>,
+  ): void {
+    const room = this.bodyProgress.get(handle.epicId)?.get(event.artifactId);
+    if (room !== undefined) {
+      const ownsCut = room.driver
+        .cuts()
+        .some(
+          (cut) =>
+            cut.binding === event.binding &&
+            this.bodyCutOrigins.get(cut) === handle,
+        );
+      const ownsSource =
+        room.carrySources.has(handle) &&
+        handle.getBodyWriteBinding?.() === event.binding;
+      if (ownsCut || ownsSource) room.driver.notify("capture");
+    }
+    if (this.bodyCarrySources(handle.epicId).includes(handle))
+      this.scanBodyCarrySource(handle);
+  }
+
+  private observeBodyProgress(handle: OpenEpicStoreHandle): void {
+    if (
+      this.bodyCutObservers.has(handle) ||
+      handle.observeBodyCuts === undefined
+    )
+      return;
+    const observer: { unsubscribe: (() => void) | null } = {
+      unsubscribe: null,
+    };
+    this.bodyCutObservers.set(handle, observer);
+    const unsubscribe = handle.observeBodyCuts((event) => {
+      if (this.bodyCutObservers.get(handle) !== observer) return;
+      this.sessions.transact(() => this.applyBodyCutEvent(handle, event));
+    });
+    if (this.bodyCutObservers.get(handle) !== observer) {
+      unsubscribe();
+      return;
+    }
+    observer.unsubscribe = unsubscribe;
+    for (const cut of handle.readOwedBodyCuts?.(undefined) ?? []) {
+      if (this.bodyCutObservers.get(handle) !== observer) break;
+      this.addBodyCut(handle, cut);
+    }
+    if (this.peek(handle.epicId) === handle) {
+      this.repointBodyProgress(handle.epicId, handle);
+    }
+  }
+
+  private discardBodyProgress(epicId: string): void {
+    for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
+      room.driver.repoint(null);
+      const held = room.heldBody;
+      room.heldBody = null;
+      room.refusedInstall = null;
+      room.carrySources.clear();
+      room.driver.retire(room.driver.cuts());
+      this.updateBodyProgress(epicId, artifactId, room);
+      held?.release();
+    }
+  }
+
+  private discardEpicBodyProgress(
+    epicId: string,
+    fenceHandles: () => void,
+  ): void {
+    if (this.isBodyProgressFenced(epicId)) return;
+    this.bodyProgressFences.add(epicId);
+    try {
+      this.repointBodyProgress(epicId, null);
+      fenceHandles();
+      this.discardBodyProgress(epicId);
+    } finally {
+      this.bodyProgressFences.delete(epicId);
+    }
+  }
+
+  private disposeHandle(handle: OpenEpicStoreHandle): void {
+    this.bodyCarryScans.get(handle)?.abort.abort();
+    this.bodyCarryScans.delete(handle);
+    const observer = this.bodyCutObservers.get(handle);
+    this.bodyCutObservers.delete(handle);
+    observer?.unsubscribe?.();
+    handle.dispose();
   }
 
   private epicCapActivityBlocker(
@@ -878,6 +1567,7 @@ export class OpenEpicSessionRegistry {
     return (
       entry !== null &&
       entry.demand === 0 &&
+      !this.bodyProgress.has(epicId) &&
       this.epicCapActivityBlocker(entry.session) === null &&
       holdsNothingToLose(entry.session.handle.store.getState())
     );
@@ -897,6 +1587,7 @@ export class OpenEpicSessionRegistry {
     let nextDeadlineMs: number | null = null;
     for (const entry of this.sessions.entries()) {
       if (entry.demand > 0) continue;
+      if (this.bodyProgress.has(entry.key)) continue;
       if (!holdsNothingToLose(entry.session.handle.store.getState())) continue;
       const sinceMs = entry.session.unknownActivitySinceMs;
       if (sinceMs === null) continue;
@@ -1091,8 +1782,9 @@ export class OpenEpicSessionRegistry {
   ): OpenEpicStoreHandle {
     return this.sessions.transact(() => {
       const handle = this.sessions.materialize(epicId, EPIC_SESSION_SCOPE, () =>
-        this.createSession(epicId, factory(epicId)),
+        this.createSession(epicId, factory(epicId), false),
       ).handle;
+      this.observeBodyProgress(handle);
       this.sessions.pruneWarm();
       this.sessions.notify();
       return handle;
@@ -1113,8 +1805,9 @@ export class OpenEpicSessionRegistry {
       // path over, which is exactly what a fix on ONE path to a state costs.
       this.retireIfDead(epicId);
       const handle = this.sessions.acquire(epicId, EPIC_SESSION_SCOPE, () =>
-        this.createSession(epicId, factory(epicId)),
+        this.createSession(epicId, factory(epicId), false),
       ).handle;
+      this.observeBodyProgress(handle);
       this.sessions.pruneWarm();
       this.sessions.notify();
       return handle;
@@ -1211,6 +1904,7 @@ export class OpenEpicSessionRegistry {
     // for a draft re-attempts the moment the draft is submitted or cleared,
     // rather than waiting for a fresh hide edge that may never come.
     if (epicHoldsUnsavedDraft(epicId)) return false;
+    if (this.bodyProgress.has(epicId)) return false;
     const entry = this.sessions.peekEntry(epicId);
     const chat = chatWorkProbe?.(epicId) ?? {
       unsettled: false,
@@ -1290,6 +1984,18 @@ export class OpenEpicSessionRegistry {
     });
   }
 
+  private needsReplacementRetention(
+    handle: OpenEpicStoreHandle,
+    disposition: ReplacedHandleDisposition,
+  ): boolean {
+    return (
+      disposition.keepsBodyCarrySource === true ||
+      (disposition.heldBodies?.length ?? 0) > 0 ||
+      (!disposition.editsTransferredToReplacement &&
+        liveHandleHasUnsyncedEdits(handle.store.getState()))
+    );
+  }
+
   /**
    * Atomically replaces the mounted handle for an Epic after a safe re-point.
    *
@@ -1313,25 +2019,29 @@ export class OpenEpicSessionRegistry {
       // The one disposal path that used to ignore the rule `prune()` already
       // follows: never destroy a session holding unsynced edits. Below `@1.2`
       // the cross-host merge is unreachable, so this dispose WAS the data loss
-      // (F10). Gated on `isDirty` rather than `isClean()` deliberately -
-      // `isClean()` also requires an open transport, which a re-point has by
-      // definition taken away, so it would retain every failover including
-      // fully-synced ones and nothing would ever retire them. The cap's own
-      // predicate (`holdsNothingToLose`) stopped reading the transport for
-      // the mirror-image reason: it could never EVICT a failover.
+      // (F10). Only edits held by the outgoing handle require retaining it.
+      // A previous retention already has its own holder, and the transport
+      // being down says nothing about whether there are edits to keep.
       //
       // `editsTransferredToReplacement` is the second half of that rule and has
-      // to be checked FIRST: a transferred handle is still `isDirty` (its own
+      // to be checked as well: a transferred handle is still dirty (its own
       // store never saw an acknowledgement and never will), so the dirty test
       // alone cannot tell "the only copy" apart from "a duplicate of what the
       // replacement now holds" - and retaining the duplicate is what pins the
       // epic as permanently unsyncable. See `ReplacedHandleDisposition`.
-      entry.session.pendingRetention =
-        previousHandle.store.getState().isDirty &&
-        !previousDisposition.editsTransferredToReplacement
-          ? previousDisposition
-          : null;
-      const replacementSession = this.createSession(epicId, nextHandle);
+      const heldBodies = previousDisposition.heldBodies ?? [];
+      entry.session.pendingRetention = this.needsReplacementRetention(
+        previousHandle,
+        previousDisposition,
+      )
+        ? previousDisposition
+        : null;
+      handOnBodiesOnChain(previousHandle, nextHandle);
+      const replacementSession = this.createSession(
+        epicId,
+        nextHandle,
+        entry.session.pendingRetention !== null,
+      );
       if (
         entry.session.unknownActivitySinceMs !== null &&
         replacementSession.unknownActivitySinceMs !== null
@@ -1342,6 +2052,8 @@ export class OpenEpicSessionRegistry {
         replacementSession.unknownActivitySinceMs =
           entry.session.unknownActivitySinceMs;
       }
+      entry.session.poolRecoverySuccessor =
+        previousDisposition.poolRecovery === true ? nextHandle : null;
       const replaced = this.sessions.replace(
         epicId,
         entry.session,
@@ -1349,12 +2061,87 @@ export class OpenEpicSessionRegistry {
       );
       if (!replaced) {
         entry.session.pendingRetention = null;
+        entry.session.poolRecoverySuccessor = null;
         return false;
       }
+      carryIntoSuccessor(
+        previousDisposition.pendingChatCreations,
+        previousHandle,
+        nextHandle,
+      );
+      if (heldBodies.length > 0) {
+        for (const body of heldBodies) {
+          const userId = body.source.userId;
+          const room =
+            userId === null
+              ? null
+              : this.ensureBodyProgress(epicId, body.artifactId, userId);
+          if (room === null || room.heldBody !== null) {
+            body.release();
+            continue;
+          }
+          room.heldBody = body;
+          room.carrySources.add(body.source);
+          room.driver.setTakeoverPending(true);
+        }
+      }
+      this.observeBodyProgress(nextHandle);
+      this.startBodyCarryDiscovery(nextHandle);
       this.sessions.pruneWarm();
       this.sessions.notify();
       return true;
     });
+  }
+
+  private followPoolReplacementWrites(
+    outgoing: OpenEpicStoreHandle,
+    successor: OpenEpicStoreHandle,
+    disposition: PoolReplacementWriteDisposition | undefined,
+  ): void {
+    if (
+      disposition === undefined ||
+      outgoing.hostId !== POOL_HOST_ID ||
+      successor.hostId !== POOL_HOST_ID ||
+      outgoing.epicId !== successor.epicId ||
+      outgoing.userId === null ||
+      outgoing.userId !== successor.userId ||
+      outgoing.userId !== useAuthStore.getState().profile?.userId
+    ) {
+      return;
+    }
+    const state = outgoing.store.getState();
+    const evidence = state.poolReplacementWriteEvidence;
+    if (
+      state.poolTaskStatus !== "replace" ||
+      evidence === null ||
+      state.writeSessionEnded ||
+      state.accessLost ||
+      state.epicDeleted !== null
+    ) {
+      return;
+    }
+    const writes = collectPoolReplacementWrites(state, evidence);
+    // The successor now owns the registry entry, but subscribers have not
+    // seen the swap and disposal has not rejected the outgoing waiters.
+    const ownsSuccessor = () =>
+      this.peek(successor.epicId) === successor &&
+      !successor.store.getState().writeSessionEnded &&
+      successor.userId === useAuthStore.getState().profile?.userId;
+    const settlements = disposition({
+      outgoing,
+      successor,
+      writes,
+      ownsSuccessor,
+    });
+    const claimed = new Map<
+      string,
+      Promise<CommandRecord<EpicWriteCommandIntent>>
+    >();
+    for (const { command } of writes) {
+      const settlement = settlements.get(command.commandId);
+      if (settlement !== undefined) claimed.set(command.commandId, settlement);
+    }
+    state.followReplacementWrites(claimed);
   }
 
   /**
@@ -1441,7 +2228,7 @@ export class OpenEpicSessionRegistry {
         // for the same reason, and a discard is the user having said so. The
         // target keeps its optimistic credit rather than having it reverted —
         // the credit is bookkeeping for a `target` that no longer exists.
-        source.handle.dispose();
+        this.disposeHandle(source.handle);
         return;
       }
       // The credit named a transfer that did not happen.
@@ -1456,7 +2243,7 @@ export class OpenEpicSessionRegistry {
           keepSourceAsItsOwnBuffer();
           return;
         }
-        source.handle.dispose();
+        this.disposeHandle(source.handle);
       })
       .catch(() => {
         // "I could not ask." The edits are still only here.
@@ -1480,7 +2267,11 @@ export class OpenEpicSessionRegistry {
 
     const queueSize = session.handle.store.getState().unsyncedQueueSize;
     const bucket = this.retained.get(session.epicId) ?? [];
-    const mergeTarget = findMergeTarget(bucket, identity);
+    // The legacy merge moves root bytes only. A carry source keeps its body
+    // replica and is retired separately after the successor covers it.
+    const mergeTarget = identity.keepsBodyCarrySource
+      ? null
+      : findMergeTarget(bucket, identity);
     if (mergeTarget !== null) {
       // Same epic, same host, same proven owner identity - so the same room,
       // which is what makes this legal with no `roomId` and therefore legal
@@ -1522,11 +2313,218 @@ export class OpenEpicSessionRegistry {
       ownerIdentityKey: identity.ownerIdentityKey,
       seq: this.nextRetentionSeq,
       handle: session.handle,
+      keepsBodyCarrySource: identity.keepsBodyCarrySource === true,
       queueSize,
     });
     this.retained.set(session.epicId, bucket);
     this.retainedCount += 1;
+    const live = this.peek(session.epicId);
+    if (live !== null) setRetainedUnsyncedEdits(live, true);
     this.warnOnceIfRetentionGrowthLooksWrong();
+  }
+
+  heldArtifactBody(
+    epicId: string,
+    artifactId: string,
+  ): HeldArtifactBody | null {
+    return this.bodyProgress.get(epicId)?.get(artifactId)?.heldBody ?? null;
+  }
+
+  heldArtifactBodies(epicId: string): readonly HeldArtifactBody[] {
+    return Array.from(this.bodyProgress.get(epicId)?.values() ?? []).flatMap(
+      ({ heldBody }) => (heldBody === null ? [] : [heldBody]),
+    );
+  }
+
+  releaseHeldArtifactBody(
+    body: HeldArtifactBody,
+    successor: OpenEpicStoreHandle,
+    publish: () => void,
+  ): boolean {
+    const epicId = body.source.epicId;
+    return this.sessions.transact(() => {
+      const room = this.bodyProgress.get(epicId)?.get(body.artifactId);
+      if (
+        this.peek(epicId) !== successor ||
+        room?.heldBody !== body ||
+        !body.ownsBinding() ||
+        this.isBodyProgressFenced(epicId)
+      ) {
+        return false;
+      }
+      room.heldBody = null;
+      // Publish after removing the exact hold. Synchronous document observers
+      // can replace the session, and then see the authorized successor.
+      try {
+        publish();
+      } finally {
+        body.release();
+        this.updateBodyProgress(epicId, body.artifactId, room);
+      }
+      return true;
+    });
+  }
+
+  bodyCarrySources(epicId: string): readonly OpenEpicStoreHandle[] {
+    return (this.retained.get(epicId) ?? [])
+      .filter((buffer) => buffer.keepsBodyCarrySource)
+      .map((buffer) => buffer.handle);
+  }
+
+  startBodyCarryDiscovery(successor: OpenEpicStoreHandle): void {
+    for (const source of this.bodyCarrySources(successor.epicId)) {
+      if (source.userId !== successor.userId) continue;
+      handOnBodiesOnChain(source, successor);
+      this.scanBodyCarrySource(source);
+    }
+  }
+
+  private scanBodyCarrySource(source: OpenEpicStoreHandle): void {
+    const { epicId, userId } = source;
+    if (
+      userId === null ||
+      this.isBodyProgressFenced(epicId) ||
+      !this.bodyCarrySources(epicId).includes(source)
+    )
+      return;
+    const active = this.bodyCarryScans.get(source);
+    if (active !== undefined) {
+      active.requested = true;
+      return;
+    }
+    const abort = new AbortController();
+    const scan = { abort, requested: false };
+    const exclude = new Set(
+      this.heldArtifactBodies(epicId)
+        .filter((body) => body.source === source)
+        .map((body) => body.artifactId),
+    );
+    const pin = source.pinBodyCarry?.(
+      abort.signal,
+      exclude.size === 0 ? undefined : { exclude },
+    );
+    if (pin === undefined) return;
+    this.bodyCarryScans.set(source, scan);
+    void pin.manifest
+      .then((manifest) => {
+        this.sessions.transact(() => {
+          const successor = this.peek(epicId);
+          if (
+            abort.signal.aborted ||
+            this.isBodyProgressFenced(epicId) ||
+            successor?.userId !== userId ||
+            !pin.isCurrent() ||
+            !this.bodyCarrySources(epicId).includes(source)
+          )
+            return;
+          const outstanding = new Set(
+            manifest.bodies
+              .filter((cut) => isUncoveredBodyCarry(source, pin.binding, cut))
+              .map((cut) => cut.artifactId),
+          );
+          this.registerScannedBodyCarry(source, userId, outstanding);
+          if (manifest.bodyComplete !== true) return;
+          this.releaseCoveredBodyCustody(source, outstanding, exclude);
+          if (manifest.complete && outstanding.size === 0 && exclude.size === 0)
+            this.retireCoveredBodyCarrySource(source, successor);
+        });
+      })
+      .catch((cause: unknown) => {
+        if (!abort.signal.aborted)
+          appLogger.error(
+            "[open-epic-session-registry] could not discover carried bodies",
+            { epicId },
+            cause,
+          );
+      })
+      .finally(() => {
+        if (this.bodyCarryScans.get(source) !== scan) return;
+        this.bodyCarryScans.delete(source);
+        if (scan.requested) this.scanBodyCarrySource(source);
+      });
+  }
+
+  private registerScannedBodyCarry(
+    source: OpenEpicStoreHandle,
+    userId: string,
+    outstanding: ReadonlySet<string>,
+  ): void {
+    const { epicId } = source;
+    for (const artifactId of outstanding) {
+      const successor = this.peek(epicId);
+      if (
+        successor?.userId !== userId ||
+        this.isBodyProgressFenced(epicId) ||
+        !this.retained
+          .get(epicId)
+          ?.some((item) => item.handle === source && item.keepsBodyCarrySource)
+      )
+        return;
+      const room = this.ensureBodyProgress(epicId, artifactId, userId);
+      if (room === null) continue;
+      room.carrySources.add(source);
+      room.driver.repoint(
+        this.bodyProgressDestination(epicId, artifactId, room, successor),
+      );
+      this.updateBodyProgress(epicId, artifactId, room);
+      room.driver.notify("capture");
+    }
+  }
+
+  private releaseCoveredBodyCustody(
+    source: OpenEpicStoreHandle,
+    outstanding: ReadonlySet<string>,
+    excluded: ReadonlySet<string>,
+  ): void {
+    const { epicId } = source;
+    for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
+      if (
+        !outstanding.has(artifactId) &&
+        room.heldBody?.source !== source &&
+        !excluded.has(artifactId) &&
+        room.carrySources.delete(source)
+      )
+        this.updateBodyProgress(epicId, artifactId, room);
+    }
+  }
+
+  /**
+   * Release one outgoing replica after the current successor has covered its
+   * carry. The caller checks the individual body generations immediately
+   * before calling. Another swap or explicit discard invalidates this release.
+   */
+  retireCoveredBodyCarrySource(
+    source: OpenEpicStoreHandle,
+    successor: OpenEpicStoreHandle,
+  ): boolean {
+    const epicId = source.epicId;
+    return this.sessions.transact(() => {
+      if (
+        this.peek(epicId) !== successor ||
+        Array.from(this.bodyProgress.get(epicId)?.values() ?? []).some(
+          (room) =>
+            room.heldBody?.source === source || room.carrySources.has(source),
+        )
+      ) {
+        return false;
+      }
+      const bucket = this.retained.get(epicId);
+      if (bucket === undefined) return false;
+      const index = bucket.findIndex(
+        (buffer) => buffer.handle === source && buffer.keepsBodyCarrySource,
+      );
+      if (index === -1) return false;
+
+      bucket.splice(index, 1);
+      this.retainedCount -= 1;
+      if (bucket.length === 0) {
+        this.retained.delete(epicId);
+        setRetainedUnsyncedEdits(successor, this.bodyProgress.has(epicId));
+      }
+      this.disposeHandle(source);
+      this.sessions.notify();
+      return true;
+    });
   }
 
   private warnOnceIfRetentionGrowthLooksWrong(): void {
@@ -1555,19 +2553,38 @@ export class OpenEpicSessionRegistry {
       epicId,
       (this.epicDisposalGeneration.get(epicId) ?? 0) + 1,
     );
+    for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
+      const held = room.heldBody;
+      room.heldBody = null;
+      room.carrySources.clear();
+      this.updateBodyProgress(epicId, artifactId, room);
+      held?.release();
+    }
     const bucket = this.retained.get(epicId);
     if (bucket === undefined) return;
     this.retained.delete(epicId);
     this.retainedCount -= bucket.length;
+    const live = this.peek(epicId);
+    if (live !== null)
+      setRetainedUnsyncedEdits(live, this.bodyProgress.has(epicId));
     for (const buffer of bucket) {
-      buffer.handle.dispose();
+      this.disposeHandle(buffer.handle);
     }
   }
 
   private createSession(
     epicId: string,
     handle: OpenEpicStoreHandle,
+    retainsOutgoingHandle: boolean,
   ): EpicRegistrySession {
+    // Publish the verdict before a replacement becomes discoverable. The
+    // outgoing handle is detached inside the same registry transaction.
+    setRetainedUnsyncedEdits(
+      handle,
+      retainsOutgoingHandle ||
+        this.retained.has(epicId) ||
+        this.bodyProgress.has(epicId),
+    );
     const session: EpicRegistrySession = {
       epicId,
       handle,
@@ -1579,6 +2596,7 @@ export class OpenEpicSessionRegistry {
       unsubscribeActivity: null,
       lastEligibilityKey: eligibilityKeyFor(epicId, handle),
       pendingRetention: null,
+      poolRecoverySuccessor: null,
       pendingPark: false,
     };
     const handleEligibilityChange = (): void => {
@@ -1727,7 +2745,7 @@ export class OpenEpicSessionRegistry {
     dirtyLiveHandle: RetainedHandleIdentity | null,
     trigger: EpicSessionTransportCloseTrigger,
   ): void {
-    this.sessions.transact(() => {
+    const releaseSession = () => {
       if (retainedBuffers === "discard") {
         // Ordered before the early return: a retention must not outlive the tab
         // that could have acted on it, even if the live entry is already gone.
@@ -1735,7 +2753,6 @@ export class OpenEpicSessionRegistry {
       }
       const entry = this.sessions.peekEntry(epicId);
       if (entry === null) {
-        this.sessions.notify();
         return;
       }
       // Must precede `discard`: `onBeforeDispose` sees only the shared
@@ -1745,11 +2762,18 @@ export class OpenEpicSessionRegistry {
       const retainsLiveEdits =
         retainedBuffers === "keep" &&
         dirtyLiveHandle !== null &&
-        entry.session.handle.store.getState().isDirty;
+        liveHandleHasUnsyncedEdits(entry.session.handle.store.getState());
       entry.session.pendingRetention = retainsLiveEdits
         ? dirtyLiveHandle
         : null;
       this.sessions.discard(epicId, "released");
+    };
+    this.sessions.transact(() => {
+      if (retainedBuffers === "discard") {
+        this.discardEpicBodyProgress(epicId, releaseSession);
+      } else {
+        releaseSession();
+      }
       this.sessions.notify();
     });
   }
@@ -1769,11 +2793,13 @@ export class OpenEpicSessionRegistry {
    */
   drainUnsyncedEdits(epicId: string): void {
     this.sessions.transact(() => {
-      const session = this.sessions.peek(epicId);
-      if (session !== null) {
-        session.handle.store.getState().discardUnsyncedEdits();
-      }
-      this.disposeRetainedForEpic(epicId);
+      this.discardEpicBodyProgress(epicId, () => {
+        this.sessions
+          .peek(epicId)
+          ?.handle.store.getState()
+          .discardUnsyncedEdits();
+        this.disposeRetainedForEpic(epicId);
+      });
       this.sessions.notify();
     });
   }
@@ -1788,34 +2814,50 @@ export class OpenEpicSessionRegistry {
   }
 
   disposeAll(): void {
+    if (this.disposingBodyProgress) return;
     this.scheduleCapGraceRecheck(null);
     this.sessions.transact(() => {
-      this.sessions.disposeAll();
-      this.capExemptionEpisodes.clear();
-      this.capExemptionSeenReasons.clear();
-      Object.assign(this.capExemptionOccurrences, emptyCapExemptionCounts());
-      // Retentions go too. This is the auth lifecycle's hook - sign-out,
-      // user-switch, token expiry - and its whole contract is that no prior
-      // identity's Y.Doc survives into the next session. A retention that
-      // outlived it would be that leak with an unsynced buffer attached, and
-      // disposing the live entries alone would not touch it. The edits are
-      // lost, which is the same policy already applied to a dirty live session
-      // here.
-      for (const bucket of this.retained.values()) {
-        for (const buffer of bucket) {
-          buffer.handle.dispose();
+      this.disposingBodyProgress = true;
+      try {
+        for (const epicId of this.bodyProgress.keys()) {
+          this.repointBodyProgress(epicId, null);
         }
+        this.disposeAllSessions();
+      } finally {
+        this.disposingBodyProgress = false;
       }
-      this.retained.clear();
-      this.retainedCount = 0;
-      this.retainedSoftCapLogged = false;
-      // Fences every merge currently in flight. Those sources are in neither
-      // collection above, so the two loops cannot reach them; without this a
-      // late refusal or rejection re-appends a PREVIOUS identity's handle into
-      // the registry this method just emptied.
-      this.disposalGeneration += 1;
-      this.sessions.notify();
     });
+  }
+
+  private disposeAllSessions(): void {
+    this.sessions.disposeAll();
+    this.capExemptionEpisodes.clear();
+    this.capExemptionSeenReasons.clear();
+    Object.assign(this.capExemptionOccurrences, emptyCapExemptionCounts());
+    // Retentions go too. This is the auth lifecycle's hook - sign-out,
+    // user-switch, token expiry - and its whole contract is that no prior
+    // identity's Y.Doc survives into the next session. A retention that
+    // outlived it would be that leak with an unsynced buffer attached, and
+    // disposing the live entries alone would not touch it. The edits are
+    // lost, which is the same policy already applied to a dirty live session
+    // here.
+    for (const bucket of this.retained.values()) {
+      for (const buffer of bucket) {
+        this.disposeHandle(buffer.handle);
+      }
+    }
+    for (const epicId of this.bodyProgress.keys()) {
+      this.discardBodyProgress(epicId);
+    }
+    this.retained.clear();
+    this.retainedCount = 0;
+    this.retainedSoftCapLogged = false;
+    // Fences every merge currently in flight. Those sources are in neither
+    // collection above, so the two loops cannot reach them; without this a
+    // late refusal or rejection re-appends a PREVIOUS identity's handle into
+    // the registry this method just emptied.
+    this.disposalGeneration += 1;
+    this.sessions.notify();
   }
 
   /**
@@ -1838,8 +2880,11 @@ export class OpenEpicSessionRegistry {
     const seen = new Set<string>();
     for (const session of this.sessions.list()) {
       const state = session.handle.store.getState();
+      const liveIsDirty = liveHandleHasUnsyncedEdits(state);
       const retainedBucket = this.retained.get(session.epicId) ?? [];
       const retainedQueueSize = sumRetainedQueueSize(retainedBucket);
+      const bodyIsDirty = this.bodyProgress.has(session.epicId);
+      const pendingWriteCount = countPendingWriteCommands(state);
       seen.add(session.epicId);
       // The row's EXISTENCE condition, not just its content: a clean live
       // session beside a dirty retained buffer must still produce a row.
@@ -1847,7 +2892,14 @@ export class OpenEpicSessionRegistry {
       // leaves behind - new session established and clean, retained buffer
       // holding everything unsynced - so the first moment this matters is the
       // first moment F10 does.
-      if (!state.isDirty && retainedBucket.length === 0) continue;
+      if (
+        !bodyIsDirty &&
+        !liveIsDirty &&
+        pendingWriteCount === 0 &&
+        retainedBucket.length === 0
+      ) {
+        continue;
+      }
       out.push({
         epicId: session.epicId,
         title: resolveUnsyncedTitle(
@@ -1856,13 +2908,23 @@ export class OpenEpicSessionRegistry {
           ),
           session.epicId,
         ),
-        queueSize: state.unsyncedQueueSize + retainedQueueSize,
-        isDirty: state.isDirty || retainedBucket.length > 0,
-        // Keyed on the RETENTION alone, never on the live session's state: the
-        // live half's dirtiness is a different question and must not enter.
-        // An epic can hold both at once, and the retained half is destroyed
-        // just the same while the live half drains.
-        unsyncable: retainedBucket.length > 0,
+        queueSize:
+          state.unsyncedQueueSize + retainedQueueSize + pendingWriteCount,
+        isDirty: true,
+        workRevision: JSON.stringify([
+          liveWorkRevision(state),
+          ...retainedBucket.map((buffer) =>
+            liveWorkRevision(buffer.handle.store.getState()),
+          ),
+        ]),
+        // Keyed on the RETENTION and on a held body this app cannot read,
+        // never on the live session's state: the live half's dirtiness is a
+        // different question and must not enter. An epic can hold both at
+        // once, and the retained half is destroyed just the same while the
+        // live half drains. An unreadable body is held across the same host
+        // change and no attempt from this window saves it.
+        unsyncable:
+          retainedBucket.length > 0 || this.holdsUnreadableBody(session.epicId),
       });
     }
     // Retentions whose live session is gone. Reachable while a tab is open on
@@ -1870,13 +2932,33 @@ export class OpenEpicSessionRegistry {
     for (const [epicId, bucket] of this.retained) {
       if (seen.has(epicId)) continue;
       if (bucket.length === 0) continue;
+      seen.add(epicId);
       out.push({
         epicId,
         title: resolveUnsyncedTitle(retainedTitleCandidates(bucket), epicId),
         queueSize: sumRetainedQueueSize(bucket),
         isDirty: true,
+        workRevision: JSON.stringify(
+          bucket.map((buffer) =>
+            liveWorkRevision(buffer.handle.store.getState()),
+          ),
+        ),
         // This loop IS the retained-only arm, so every row it emits is
         // unsyncable by construction.
+        unsyncable: true,
+      });
+    }
+    for (const epicId of this.bodyProgress.keys()) {
+      if (seen.has(epicId)) continue;
+      out.push({
+        epicId,
+        title: resolveUnsyncedTitle([], epicId),
+        queueSize: 0,
+        isDirty: true,
+        workRevision: JSON.stringify([
+          rendererWorkIdentity,
+          this.bodyCutRevisions.get(epicId) ?? 0,
+        ]),
         unsyncable: true,
       });
     }
@@ -1913,6 +2995,10 @@ export class OpenEpicSessionRegistry {
    * title, falling back to snapshot-meta epicLight). Empty array means
    * every tab is either fully synced or has no unresolved local dirty state.
    */
+  getUnsyncedExitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
+    return this.collectUnsyncedRows();
+  }
+
   getUnsyncedEdits(): ReadonlyArray<UnsyncedEditsEntry> {
     // Mapped rather than returned as-is: `UnsyncedRow` is structurally
     // assignable to `UnsyncedEditsEntry`, so handing the walk's rows straight
@@ -1950,7 +3036,8 @@ export class OpenEpicSessionRegistry {
    * This asks something the reader never has to: can this work still be saved
    * at all, and may we therefore destroy it without asking?
    *
-   * It answers off the RETENTION alone. A dirty live session on a dead host
+   * It answers off the RETENTION, and off a held body this app version cannot
+   * read (see `UnsyncedEditsEntry.unsyncable`). A dirty live session on a dead host
    * still holds a transport and resumes when the host returns; a retained
    * buffer had `detachTransport()` called on it and there is no local
    * persistence anywhere for an epic `Y.Doc`, so the transport was its only

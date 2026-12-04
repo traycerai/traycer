@@ -1,4 +1,5 @@
 import type { Editor } from "@tiptap/core";
+import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 
 /**
  * Notion-style title line: seed a fresh hand-created artifact's body with an
@@ -18,9 +19,16 @@ import type { Editor } from "@tiptap/core";
  */
 export function seedArtifactTitleHeading(editor: Editor): boolean {
   if (!editor.isEmpty) return false;
-  editor.commands.setContent({
-    type: "doc",
-    content: [{ type: "heading", attrs: { level: 1 } }, { type: "paragraph" }],
-  });
+  editor
+    .chain()
+    .setContent({
+      type: "doc",
+      content: [
+        { type: "heading", attrs: { level: 1 } },
+        { type: "paragraph" },
+      ],
+    })
+    .setMeta(AUTOMATIC_BODY_EDIT_META, true)
+    .run();
   return true;
 }

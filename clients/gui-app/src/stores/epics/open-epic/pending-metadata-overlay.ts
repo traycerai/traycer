@@ -7,10 +7,9 @@
  * The obvious reading is "a stand-in for the optimistic doc write that
  * `epic.subscribe@2` deletes". That is half of it, and the smaller half.
  *
- * `renameArtifactAction` resolves an id through the doc's `artifacts`, `chats`
- * and `tuiAgents` maps and returns `false` when all three miss - which is
- * exactly what a REGISTRY-BACKED row is. Post chats-off-YJS and the terminal
- * agent doc eviction, that is most agent-family rows. So the desktop optimistic
+ * `renameArtifactAction` resolves an id through the doc's `artifacts` and
+ * `chats` maps and returns `false` when both miss - which is exactly what a
+ * REGISTRY-BACKED row is. Post chats-off-YJS, that is most agent-family rows. So the desktop optimistic
  * path silently stopped working for the majority of rows it appears to cover,
  * and nothing reports it: the rename still lands, one round trip later, which
  * reads as ordinary latency. The narrow viewport (`use-switcher-rename.ts`)
@@ -50,13 +49,12 @@
 import type {
   ArtifactsSlice,
   ChatsSlice,
+  DeletedArtifactsSlice,
   EpicHeader,
-  TerminalAgentsSlice,
 } from "./types";
 
 /**
- * A rename in flight. `nodeId` may name an artifact, a chat or a terminal
- * agent - the overlay does not care which plane the row lives on, which is the
+ * A rename in flight. `nodeId` may name an artifact or a chat - the overlay does not care which plane the row lives on, which is the
  * point.
  */
 export interface PendingRename {
@@ -166,7 +164,9 @@ export const EMPTY_PENDING_OVERLAY: PendingMetadataOverlay = new Map<
 >();
 
 /** The node a mutation patches, or `null` for the epic header. */
-function mutationNodeId(mutation: PendingMetadataMutation): string | null {
+export function mutationNodeId(
+  mutation: PendingMetadataMutation,
+): string | null {
   return mutation.kind === "epic-title" ? null : mutation.nodeId;
 }
 
@@ -174,7 +174,7 @@ function mutationNodeId(mutation: PendingMetadataMutation): string | null {
  * The value a mutation is asking for, in the shape the row carries it. Renames
  * and the epic title patch a `string`; a reparent patches `string | null`.
  */
-function mutationTarget(
+export function mutationTarget(
   mutation: PendingMetadataMutation,
 ): PendingMetadataValue {
   switch (mutation.kind) {
@@ -363,9 +363,9 @@ interface OverlayPatchableSlice<Row extends OverlayPatchableRow> {
 }
 
 /**
- * One applier for all three slices - artifacts, chats and terminal agents
- * patch the same two fields under the same chain rules, and three
- * hand-copied bodies is how the rules drift apart.
+ * One applier for both slices - artifacts and chats patch the same two fields
+ * under the same chain rules, and hand-copied bodies are how the rules drift
+ * apart.
  *
  * Returns the input BY REFERENCE when nothing is pending, or when every
  * pending mutation has been superseded by the authoritative row - so an epic
@@ -508,14 +508,6 @@ export function applyPendingOverlayToChats(
   return applyPendingOverlayToSlice(chats, overlay);
 }
 
-/** `tuiAgents` with pending renames and reparents applied. */
-export function applyPendingOverlayToTuiAgents(
-  tuiAgents: TerminalAgentsSlice,
-  overlay: PendingMetadataOverlay,
-): TerminalAgentsSlice {
-  return applyPendingOverlayToSlice(tuiAgents, overlay);
-}
-
 /** The epic header with a pending title change applied. */
 export function applyPendingOverlayToEpicHeader(
   epic: EpicHeader,
@@ -549,15 +541,16 @@ export function pendingMutationCount(overlay: PendingMetadataOverlay): number {
 export interface PendingOverlayAuthoritativeState {
   readonly artifacts: ArtifactsSlice;
   readonly chats: ChatsSlice;
-  readonly tuiAgents: TerminalAgentsSlice;
   readonly epicTitle: string | null;
+  readonly deletedArtifacts?: DeletedArtifactsSlice;
 }
 
 /** The row field a chain patches, read from whichever slice holds the node. */
-function authoritativeValueFor(
+export function authoritativeValueFor(
   state: PendingOverlayAuthoritativeState,
   kind: PendingMetadataMutation["kind"],
   nodeId: string | null,
+  population: "artifacts" | "union",
 ): { readonly found: boolean; readonly value: PendingMetadataValue } {
   if (kind === "epic-title") return { found: true, value: state.epicTitle };
   if (nodeId === null) return { found: false, value: null };
@@ -573,11 +566,11 @@ function authoritativeValueFor(
     }
     return { found: true, value: state.artifacts.byId[nodeId].status };
   }
-  for (const byId of [
-    state.artifacts.byId,
-    state.chats.byId,
-    state.tuiAgents.byId,
-  ]) {
+  const slices =
+    population === "artifacts"
+      ? [state.artifacts.byId]
+      : [state.artifacts.byId, state.chats.byId];
+  for (const byId of slices) {
     if (!Object.hasOwn(byId, nodeId)) continue;
     const row = byId[nodeId];
     return {
@@ -614,7 +607,7 @@ export interface DeadPendingMutation {
  * doc-backed node vanishing at once). The CALLER owns that judgment, per
  * PLANE - the store's `onDeadMutations` ignores the report for doc-authority
  * chains while the open cycle has no root snapshot, but honors it for
- * registry-backed chats and terminal agents, whose record tables a root
+ * registry-backed chats, whose record table a root
  * reconnect never touches - so acting on this return value requires knowing
  * which slices actually carry authority.
  */
@@ -641,7 +634,12 @@ export function collectDeadPendingMutationOutcomes(
     if (seen.has(chainKey)) continue;
     seen.add(chainKey);
     const chain = chainFor(overlay, mutation.kind, nodeId);
-    const authoritative = authoritativeValueFor(state, mutation.kind, nodeId);
+    const authoritative = authoritativeValueFor(
+      state,
+      mutation.kind,
+      nodeId,
+      "union",
+    );
     const resolved = authoritative.found
       ? resolvePendingChain(authoritative.value, chain)
       : null;

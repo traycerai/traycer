@@ -29,6 +29,8 @@ import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-flo
 import { CredentialLeaseReleasedError } from "@traycer/protocol/auth/request-context";
 import {
   markMayHaveReachedHost,
+  markRequestNotSent,
+  markTargetAnswer,
   markUpdateRestartRefusedBeforeEntry,
   mayHaveReachedHost,
   transportFailureBeforeSend,
@@ -68,6 +70,7 @@ import {
   negotiatedVersionMeetsRequirement,
   selectUnaryPeerVersion,
   RetryableTransportError,
+  ShutdownDispatchedRequestError,
   type HostRequestAuthority,
   type HostRequestOptions,
   type HostTransportEndpoint,
@@ -101,6 +104,7 @@ import {
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+  UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
   type ClientHandshakeIdentity,
   type FirstPartyClientIdentity,
   type ClientFrame,
@@ -195,6 +199,7 @@ const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   UNARY_CAPABILITY_PERSISTENT_SESSION,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+  UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
 ];
 
 /**
@@ -206,6 +211,7 @@ const LOCAL_UNARY_OPEN_CAPABILITIES: readonly string[] = [
 const LOCAL_UNARY_ONE_SHOT_CAPABILITIES: readonly string[] = [
   CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1,
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
+  UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
 ];
 
 /**
@@ -280,6 +286,8 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
    * it is a construction dependency rather than something resolved per call.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /** An update call to a released peer can advertise its frozen floor on a one-shot open. */
+  readonly oneShotOpenManifest?: ConnectionManifest;
   readonly localOpenAuth?: LocalOpenAuth;
   readonly doorFor?: (hostId: string) => HostDoorObserver;
   /**
@@ -347,7 +355,30 @@ export interface WsRpcClientOptions<Registry extends VersionedRpcRegistry> {
   ) => boolean;
   /** No owner's sign-in follows that refusal: see `TrackedHostTokens.forgetHeldRefused`. */
   readonly forgetHeldRefusalFor?: (authority: HostRequestAuthority) => void;
+  /** What {@link WsRpcClient.renewSessionCredentials} sends. Without it, nothing. */
+  readonly credentialRenewalProbe?: CredentialRenewalProbe<Registry>;
+  /**
+   * The host-only token held now for `hostId`, or `null` when none is usable;
+   * read from what is stored alone, never starting a mint. Without it, no
+   * renewal probe is sent.
+   */
+  readonly heldHostBearerFor?: (
+    hostId: string,
+    signIn: OpenFrameBearerSource,
+  ) => OpenFrameBearerSource | null;
 }
+
+/**
+ * Sends one cheap request through `send`. A persistent session takes the
+ * bearer a request carries in place of the one it holds when it supersedes
+ * it, so one request moves an idle session onto a renewed host-only token.
+ */
+export type CredentialRenewalProbe<Registry extends VersionedRpcRegistry> = (
+  send: <Method extends keyof Registry & string>(
+    method: Method,
+    params: RequestOfMethod<Registry, Method>,
+  ) => Promise<unknown>,
+) => Promise<unknown>;
 
 /** The released way's sign-in: the host instance whose refusal planned it, and its recovery while unspent. */
 interface ReleasedSignIn {
@@ -484,6 +515,7 @@ export class WsRpcClient<
    * per-request sockets would allocate an identical object per RPC.
    */
   private readonly clientIdentity: ClientHandshakeIdentity;
+  private readonly oneShotOpenManifest: ConnectionManifest | undefined;
   private readonly sessions = new LocalUnarySessionDirectory<Registry>();
   private readonly localOpenAuth: LocalOpenAuth | undefined;
   /** The only door this client answers to: an answer from a host instance that is no longer current reaches none. */
@@ -540,6 +572,10 @@ export class WsRpcClient<
   private readonly localRevisionByHost = new Map<string, number>();
   /** Counts `releaseIdleLocalSessions`, so a call can tell one ran since its previous claim. */
   private localReleases = 0;
+  private readonly credentialRenewalProbe:
+    | CredentialRenewalProbe<Registry>
+    | undefined;
+  private readonly heldHostBearerFor: WsRpcClientOptions<Registry>["heldHostBearerFor"];
 
   constructor(options: WsRpcClientOptions<Registry>) {
     this.localOpenAuth = options.localOpenAuth;
@@ -562,6 +598,8 @@ export class WsRpcClient<
     this.surfacesNotProvisioned = options.surfacesNotProvisioned === true;
     this.heldTokenRefusedFor = options.heldTokenRefusedFor;
     this.forgetHeldRefusalFor = options.forgetHeldRefusalFor;
+    this.credentialRenewalProbe = options.credentialRenewalProbe;
+    this.heldHostBearerFor = options.heldHostBearerFor;
     this.registry = options.registry;
     this.requestIdProvider = options.requestId;
     this.webSocketFactory = options.webSocketFactory;
@@ -571,6 +609,7 @@ export class WsRpcClient<
     this.evidence = options.evidence;
     this.liveness = new LocalHostLiveness(options.evidence);
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
+    this.oneShotOpenManifest = options.oneShotOpenManifest;
   }
 
   /**
@@ -583,6 +622,60 @@ export class WsRpcClient<
   releaseIdleLocalSessions(): void {
     this.localReleases += 1;
     this.sessions.releaseIdle();
+  }
+
+  /**
+   * Moves every open session to `hostId` for the person signed in now onto
+   * the host-only token held now, ahead of the old one's end: one probe
+   * written on each, exactly that session. The token is the one already held,
+   * read without starting a mint; with none usable, nothing is sent. A session
+   * answered by a host process no longer current is skipped. Nothing is
+   * claimed, dialed, retried or recovered: a host with no open session opens
+   * its next call with the token held then.
+   */
+  async renewSessionCredentials(
+    hostId: string,
+    signIn: () => OpenFrameBearerSource | null,
+  ): Promise<void> {
+    const probe = this.credentialRenewalProbe;
+    const heldBearerFor = this.heldHostBearerFor;
+    const lease = signIn();
+    if (probe === undefined || heldBearerFor === undefined || lease === null)
+      return;
+    const bearer = heldBearerFor(hostId, lease);
+    if (bearer === null) return;
+    const options: HostRequestOptions = {
+      idempotencyKey: null,
+      authority: {
+        endpoint: { hostId, websocketUrl: null },
+        bearer,
+        abortSignal: new AbortController().signal,
+        // It reads the host's own status and spends no cloud capability.
+        cloudAuthorized: () => false,
+      },
+      replayMustBeKeyed: false,
+      requiredHostMethodVersion: null,
+    };
+    const current = this.sessions
+      .readySessions(hostId, lease.identity.userId)
+      .filter((session) => {
+        const owner = this.sessionOwners.get(session);
+        return owner !== undefined && this.releasedHosts.isCurrent(owner);
+      });
+    await Promise.all(
+      current.map((session) =>
+        probe((method, params) =>
+          session.call({
+            requestId: this.requestIdProvider(),
+            method,
+            params,
+            responseTimeoutMs: this.frameTimeoutMs,
+            options,
+            boundToDialRelease: false,
+          }),
+        ).catch(() => undefined),
+      ),
+    );
   }
 
   /** Require the capability on a fresh authenticated open, without sending a request. */
@@ -1342,10 +1435,14 @@ export class WsRpcClient<
         options.authority.bearer.identity.userId,
         websocketUrl,
       ) + (this.localOpenAuth === undefined ? "" : `\u0000${revision}`);
-    // The probe is answered at open, so it dials its own socket: a session
+    // A frozen manifest must never be shared with ordinary calls. The probe
+    // is answered at open, so it also dials its own socket: a session
     // another call opened would dispatch it, and the probe catch would take
     // that dispatched call's error for the host's answer to the probe.
-    if (this.probeAuthorities.has(options.authority))
+    if (
+      this.oneShotOpenManifest !== undefined ||
+      this.probeAuthorities.has(options.authority)
+    )
       return this.requestOnFreshSocket(
         { kind: "request", method, params },
         responseTimeoutMs,
@@ -1541,6 +1638,7 @@ export class WsRpcClient<
 
     try {
       const clientManifest = this.buildManifest();
+      const openManifest = this.oneShotOpenManifest ?? clientManifest.manifest;
       const probe = this.probeAuthorities.has(authority);
       const usesSessionGrant =
         !(
@@ -1659,7 +1757,7 @@ export class WsRpcClient<
         // or expire meanwhile. `prepareDiscoveryOpen` still reads it first,
         // so a call with no bearer fails before it dials.
         token,
-        manifest: clientManifest.manifest,
+        manifest: openManifest,
         optionalManifest: clientManifest.optionalManifest,
         capabilities:
           publish === null
@@ -1874,7 +1972,7 @@ export class WsRpcClient<
       ) {
         const sessionCompat = checkCompatibility(
           this.registry,
-          clientManifest.manifest,
+          openManifest,
           ackFrame.manifest,
           "client",
         );
@@ -2011,9 +2109,8 @@ export class WsRpcClient<
       // committed.
       //
       // Non-retryable, and this attempt sent nothing, so it reads as not
-      // reached. `classifyEpicWriteCommandFailure` still routes the class to
-      // `unknown-outcome`. An earlier attempt's uncertainty is the retry
-      // messenger's wrapper, which engages because these details are non-null.
+      // reached. An earlier attempt's uncertainty is the retry messenger's
+      // wrapper, which engages because these details are non-null.
       if (options.replayMustBeKeyed && wireIdempotencyKey === null) {
         throw transportFailureBeforeSend({
           message: `Host '${selected.hostId}' cannot honour the idempotency key a replay of '${method}' requires`,
@@ -2024,7 +2121,7 @@ export class WsRpcClient<
 
       const compat = checkCompatibility(
         this.registry,
-        clientManifest.manifest,
+        openManifest,
         ackFrame.manifest,
         "client",
       );
@@ -2214,16 +2311,22 @@ async function executeAvailableMethodRequest<Payload, Response>(
     throw markedAfterSend(cause);
   }
   if (responseFrame.error !== null) {
-    const shutdown = localShutdownResponseRefusal(responseFrame, method);
+    const shutdown = localShutdownResponseRefusal(
+      responseFrame,
+      requestId,
+      method,
+    );
     if (shutdown !== null) throw shutdown;
     const answer = HostRpcError.fromWireEnvelope(
       responseFrame.error,
       requestId,
       method,
     );
-    throw responseFrame.error.retryable === true
-      ? answer
-      : asHostAnswer(answer, responseFrame.error.code);
+    if (responseFrame.error.retryable === true) {
+      markTargetAnswer(answer);
+      throw answer;
+    }
+    throw asHostAnswer(answer, responseFrame.error.code);
   }
 
   try {
@@ -2627,7 +2730,7 @@ export function hostFatalError(
     (phase === "beforeRequest" && details.retryable === true) ||
     isRpcRequestTimeout(details)
   ) {
-    return new RetryableTransportError({
+    const error = new RetryableTransportError({
       code: "RPC_ERROR",
       // BOTH arms above are no-dispatch, which is why this is `false` and not
       // a judgement call: one is `phase === "beforeRequest"`, the other is the
@@ -2639,14 +2742,16 @@ export function hostFatalError(
       method,
       fatalDetails: details,
     });
+    return phase === "beforeRequest" ? markRequestNotSent(error) : error;
   }
-  return new HostRpcError({
+  const error = new HostRpcError({
     code: isRpcErrorCode(details.code) ? details.code : "RPC_ERROR",
     message: details.reason,
     requestId,
     method,
     fatalDetails: details,
   });
+  return phase === "beforeRequest" ? markRequestNotSent(error) : error;
 }
 
 function openingFatalError(
@@ -2782,7 +2887,7 @@ class LocalHostLiveness {
     // client instance that ever reports into this renderer's kernel.
     const sessionId = `local-ws:s${localRpcSessionSeq}`;
     this.announcedByHost.set(hostId, sessionId);
-    this.evidence.sessionEstablished(hostId, sessionId, "local-ws");
+    this.evidence.sessionEstablished(hostId, sessionId, "local-ws", undefined);
   }
 
   socketClosed(hostId: string): void {
@@ -2909,7 +3014,7 @@ function openSession(options: SessionOptions): Session {
     dialOutcomeReported = true;
     if (!isCurrent(owner)) return;
     if (outcome === "success") {
-      evidence.reportDialSuccess(hostId, requestId, "local-ws");
+      evidence.reportDialSuccess(hostId, requestId, "local-ws", undefined);
       return;
     }
     if (outcome === "timeout") {
@@ -2942,6 +3047,8 @@ function openSession(options: SessionOptions): Session {
   // is what the attestation grace below waits for.
   let requestSent = false;
   let requestReplaySafe = false;
+  let gracefulShutdownNegotiated = false;
+  let shutdownNoticeReceived = false;
   let failure: HostRpcError | null = null;
   // Non-null only for the duration of the attestation grace: the ambiguous
   // post-send response timeout that will be raised unless, within the
@@ -2956,27 +3063,30 @@ function openSession(options: SessionOptions): Session {
    * only while the request frame has not yet been sent; a malformed frame or a
    * host-originated error never routes through here.
    */
-  const transientFailure = (message: string): HostRpcError =>
-    requestSent && !requestReplaySafe
-      ? new HostTransportFailureError({
-          code: "RPC_ERROR",
-          message,
-          requestId,
-          method,
-          fatalDetails: null,
-        })
-      : new RetryableTransportError({
-          code: "RPC_ERROR",
-          message,
-          requestId,
-          method,
-          fatalDetails: null,
-          // The ground for the retry, read straight off the branch that
-          // granted it: reaching here with `requestSent` means the key is the
-          // only thing making a replay safe, so the next attempt has to carry
-          // one. Pre-send needs no key - the host never saw the call.
-          replaySafetyFromKey: requestSent,
-        });
+  const transientFailure = (message: string): HostRpcError => {
+    if (requestSent && !requestReplaySafe) {
+      return new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message,
+        requestId,
+        method,
+        fatalDetails: null,
+      });
+    }
+    const error = new RetryableTransportError({
+      code: "RPC_ERROR",
+      message,
+      requestId,
+      method,
+      fatalDetails: null,
+      // The ground for the retry, read straight off the branch that
+      // granted it: reaching here with `requestSent` means the key is the
+      // only thing making a replay safe, so the next attempt has to carry
+      // one. Pre-send needs no key - the host never saw the call.
+      replaySafetyFromKey: requestSent,
+    });
+    return requestSent ? error : markRequestNotSent(error);
+  };
 
   /**
    * The grace granted at the moment a frame wait times out, or `null` when
@@ -3057,12 +3167,14 @@ function openSession(options: SessionOptions): Session {
    * frame, a frame that answers nothing of this request's, and grace expiry are
    * all downstream of a fate already decided, so none of them may substitute
    * its own error and make the reported failure race-dependent. An authority
-   * abort is the one caller-owned cancellation that still overrides.
+   * abort or the host listing this call as accepted for dispatch overrides.
    */
   const failAll = (error: HostRpcError): void => {
     const ambiguous = ambiguousResponseTimeout;
     const settled =
-      ambiguous !== null && !(error instanceof HostRequestAbortedError)
+      ambiguous !== null &&
+      !(error instanceof HostRequestAbortedError) &&
+      !(error instanceof ShutdownDispatchedRequestError)
         ? ambiguous
         : error;
     ambiguousResponseTimeout = null;
@@ -3226,7 +3338,10 @@ function openSession(options: SessionOptions): Session {
       return;
     }
     const frameParse = hostFrameSchema.safeParse(parsed);
-    if (!frameParse.success) {
+    if (
+      !frameParse.success ||
+      (frameParse.data.kind === "shutdownNotice" && !gracefulShutdownNegotiated)
+    ) {
       const malformed = new HostRpcError({
         code: "RPC_ERROR",
         message: `Malformed host frame: ${truncate(event.data)}`,
@@ -3243,6 +3358,27 @@ function openSession(options: SessionOptions): Session {
       return;
     }
     const frame = frameParse.data;
+    if (frame.kind === "openAck") {
+      gracefulShutdownNegotiated =
+        frame.capabilities?.includes(UNARY_CAPABILITY_GRACEFUL_SHUTDOWN) ===
+        true;
+    }
+    if (frame.kind === "shutdownNotice") {
+      if (shutdownNoticeReceived) return;
+      shutdownNoticeReceived = true;
+      if (multiplex !== null) {
+        multiplex.onShutdownNotice(frame.unresolvedRequestIds);
+      } else if (!requestSent) {
+        failAll(
+          transientFailure(
+            "WebSocket closed before next frame (code=1000, reason='ok')",
+          ),
+        );
+      } else if (frame.unresolvedRequestIds.includes(requestId)) {
+        failAll(new ShutdownDispatchedRequestError(requestId, method));
+      }
+      return;
+    }
     // The one entry for every frame of this socket. A frame from a host
     // process that is no longer the host's is never handed on as an answer:
     // nothing that host refused, admitted or advertised reaches any caller.
@@ -3435,6 +3571,14 @@ function openSession(options: SessionOptions): Session {
       // this exact connection negotiated a non-null idempotency key. A key an
       // older host stripped or never advertised never reaches this branch.
       if (frame.kind === "request") {
+        if (shutdownNoticeReceived) {
+          throw (
+            failure ??
+            transientFailure(
+              "WebSocket closed before next frame (code=1000, reason='ok')",
+            )
+          );
+        }
         requestSent = true;
         requestReplaySafe = typeof frame.idempotencyKey === "string";
       }

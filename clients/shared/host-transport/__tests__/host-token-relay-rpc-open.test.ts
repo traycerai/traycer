@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Buffer } from "node:buffer";
+import { rm } from "node:fs/promises";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
+import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import type {
   HostListItem,
   HostOwnerPrincipal,
@@ -15,10 +19,17 @@ import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-clien
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
+  type HostTokenPersistence,
   type HostTokenMintOutcome,
 } from "@traycer-clients/shared/auth/host-token-source";
+import {
+  createHostTokenFilePersistence,
+  hostTokensPath,
+} from "@traycer-clients/shared/auth/host-token-file";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { unsignedJwt } from "../../test-fixtures/unsigned-jwt";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { NoiseChannel } from "../remote/noise-channel";
 import { createRemoteHostTransport } from "../remote/create-remote-transport";
 import { retireAllRemoteSessions } from "../remote/active-remote-sessions";
 import { RemoteMuxTestPeer } from "./remote-mux-test-peer";
@@ -40,6 +51,29 @@ const TEAM_MEMBERSHIP_FATAL: FatalErrorDetails = {
   incompatibleMethods: null,
   upgradeGuidance: null,
 };
+
+function familyBearer(tag: string, familyId: string): string {
+  const part = (value: unknown): string =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  const nowSec = Math.floor(Date.now() / 1000);
+  return `${part({ alg: "none" })}.${part({
+    exp: nowSec + 3_600,
+    iat: nowSec,
+    jti: tag,
+    familyId,
+  })}.`;
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolvePromise: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return { promise, resolve: (value) => resolvePromise(value) };
+}
 
 interface RelayHostCase {
   readonly name: string;
@@ -229,6 +263,7 @@ function signInRelayHarness(
     peer,
   );
   const lease = new MutableBearerLease(SIGN_IN_TOKEN, USER_ID);
+  let currentLease = lease;
   const sentSignIns: Array<string | null> = [];
   vi.stubGlobal(
     "fetch",
@@ -253,7 +288,7 @@ function signInRelayHarness(
     relayAttachUrl: entry.websocketUrl ?? "",
     authnBaseUrl: "https://authn.test",
     hostPublicKey: entry.publicKey,
-    bearer: () => lease,
+    bearer: () => currentLease,
     hostTokens,
     door: null,
     showsNobodySignedIn: false,
@@ -282,6 +317,10 @@ function signInRelayHarness(
   return {
     entry,
     peer,
+    hostTokens,
+    switchAccount: () => {
+      currentLease = new MutableBearerLease("other-sign-in", "other-user");
+    },
     sentSignIns,
     states,
     transport,
@@ -685,6 +724,540 @@ describe("remote RPC relay OPEN host-token frame", () => {
         transport.session.close();
         retireAllRemoteSessions();
       }
+    },
+  );
+
+  it("rejects a stale family-bound attach before the returned family opens", async () => {
+    const peer = new RemoteMuxTestPeer();
+    const entry = directoryEntryFor(
+      {
+        name: "personal computer",
+        hostId: "relay-family-boundary-host",
+        kind: "personal",
+        owner: { kind: "user", id: USER_ID },
+      },
+      peer,
+    );
+    const formerBearer = familyBearer("former-sign-in", "family-former");
+    const returnedBearer = familyBearer("returned-sign-in", "family-returned");
+    const lease = new MutableBearerLease(formerBearer, USER_ID);
+    const hostTokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: (userId) => (userId === USER_ID ? lease.getBearerToken() : null),
+      now: () => Date.now(),
+    });
+    const firstMintStarted = deferred<void>();
+    const firstMintResponse = deferred<Response>();
+    const authorizations: string[] = [];
+    let returnedTransportStarted = false;
+    const attachResponse = (
+      relayGrant: string,
+      sessionGrant: string,
+    ): Response =>
+      new Response(
+        JSON.stringify({
+          grant: relayGrant,
+          role: "client",
+          expires_in: 300,
+          session_grant: sessionGrant,
+          session_grant_expires_in: 300,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      authorizations.push(
+        new Headers(init?.headers).get("Authorization") ?? "",
+      );
+      if (authorizations.length === 1) {
+        firstMintStarted.resolve(undefined);
+        return firstMintResponse.promise;
+      }
+      if (authorizations.length === 2 && returnedTransportStarted)
+        return attachResponse(
+          "returned-family-relay-grant",
+          "returned-family-session-grant",
+        );
+      throw new Error("unexpected extra attach-grant mint");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const socketStarted = deferred<void>();
+    const attachedGrants: string[] = [];
+    const webSocketFactory: IStreamWebSocketFactory = {
+      create: (url, priority) => {
+        attachedGrants.push(new URL(url).searchParams.get("grant") ?? "");
+        socketStarted.resolve(undefined);
+        return peer.factory.create(url, priority);
+      },
+    };
+    const states: Array<{ readonly hostId: string; readonly kind: string }> =
+      [];
+    const createTransport = (requestId: string) =>
+      createRemoteHostTransport({
+        opensReleasedWay: () => false,
+        confirmRowBeforeSignIn: null,
+        hostId: entry.hostId,
+        userId: USER_ID,
+        relayAttachUrl: entry.websocketUrl ?? "",
+        authnBaseUrl: "https://authn.test",
+        hostPublicKey: entry.publicKey,
+        bearer: () => lease,
+        hostTokens,
+        door: null,
+        showsNobodySignedIn: false,
+        onState: (hostId, kind) => states.push({ hostId, kind }),
+        cloudAuthorized: () => true,
+        auth: null,
+        clock: null,
+        rpcRegistry: hostRpcRegistry,
+        streamRegistry: hostStreamRpcRegistry,
+        webSocketFactory,
+        requestId: () => requestId,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        proactiveWakeEligible: false,
+      });
+    const oldTransport = createTransport("request-relay-former-family");
+    if (oldTransport === null)
+      throw new Error("former-family transport did not build");
+
+    try {
+      oldTransport.session.start();
+      const oldRequest = oldTransport.messenger
+        .request(
+          "host.status",
+          {},
+          {
+            idempotencyKey: null,
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+            authority: {
+              endpoint: {
+                hostId: entry.hostId,
+                websocketUrl: entry.websocketUrl,
+              },
+              bearer: lease,
+              abortSignal: new AbortController().signal,
+            },
+          },
+        )
+        .then(
+          () => ({ kind: "resolved" as const }),
+          (cause: unknown) => ({ kind: "rejected" as const, cause }),
+        );
+      const entered = await Promise.race([
+        firstMintStarted.promise.then(() => "mint"),
+        oldRequest.then(({ kind }) => kind),
+      ]);
+      expect(entered).toBe("mint");
+      expect(authorizations).toEqual([`Bearer ${formerBearer}`]);
+
+      lease.rotate(returnedBearer);
+      firstMintResponse.resolve(
+        attachResponse(
+          "former-family-relay-grant",
+          "former-family-session-grant",
+        ),
+      );
+
+      // The real parked request settles when the old attach finishes without
+      // a grant. If its stale grant escaped, socket creation wins the race.
+      const disposition = await Promise.race([
+        oldRequest,
+        socketStarted.promise.then(() => ({
+          kind: "socket" as const,
+          grant: attachedGrants.at(-1) ?? "missing-grant",
+        })),
+      ]);
+      if (disposition.kind !== "rejected")
+        throw new Error("the former-family attach escaped to a relay socket");
+      expect(disposition.cause).toBeInstanceOf(Error);
+      expect(disposition.cause).toMatchObject({
+        message: "Remote session is not ready",
+      });
+      expect(authorizations).toEqual([`Bearer ${formerBearer}`]);
+      expect(attachedGrants).toEqual([]);
+      expect(peer.opens).toEqual([]);
+      expect(states).toEqual([]);
+      expect(hostTokens.current(USER_ID, entry.hostId)).toBeNull();
+
+      oldTransport.session.close();
+      retireAllRemoteSessions();
+
+      returnedTransportStarted = true;
+      const returnedTransport = createTransport(
+        "request-relay-returned-family",
+      );
+      if (returnedTransport === null)
+        throw new Error("returned-family transport did not build");
+      try {
+        returnedTransport.session.start();
+        await vi.waitFor(() => expect(peer.opens).toHaveLength(1), WAIT);
+        await vi.waitFor(
+          () => expect(returnedTransport.session.isReady()).toBe(true),
+          WAIT,
+        );
+
+        expect(authorizations).toEqual([
+          `Bearer ${formerBearer}`,
+          `Bearer ${returnedBearer}`,
+        ]);
+        expect(attachedGrants).toEqual(["returned-family-relay-grant"]);
+        expect(peer.opens[0]?.bearer).toBe("");
+        expect(peer.opens[0]?.authz).toEqual({
+          v: OPEN_AUTHZ_SESSION_GRANT_VERSION,
+          grant: "returned-family-session-grant",
+        });
+        expect(returnedTransport.session.terminalFatal()).toBeNull();
+        expect(peer.errors).toEqual([]);
+      } finally {
+        returnedTransport.session.close();
+      }
+    } finally {
+      firstMintResponse.resolve(
+        attachResponse(
+          "former-family-relay-grant",
+          "former-family-session-grant",
+        ),
+      );
+      oldTransport.session.close();
+      retireAllRemoteSessions();
+    }
+  });
+
+  it("keeps each relay OPEN on its own pass when a later pass cannot be adopted", async () => {
+    const environment = "relay-open-failed-pass-adopt";
+    const credentialsPath = cliCredentialsPath(environment);
+    onTestFinished(async () => {
+      await rm(hostTokensPath(environment), { force: true });
+      await rm(credentialsPath, { force: true });
+      await rm(`${credentialsPath}.meta.json`, { force: true });
+    });
+    await rm(hostTokensPath(environment), { force: true });
+    await rm(credentialsPath, { force: true });
+    await rm(`${credentialsPath}.meta.json`, { force: true });
+    const family = "relay-open-family";
+    const signIn = familyBearer("relay-open-sign-in", family);
+    const file = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    });
+    const fileWriteSession = file.writeSession;
+    if (fileWriteSession === undefined)
+      throw new Error("file persistence has no session writer");
+    let sessionWrites = 0;
+    const persistence: HostTokenPersistence = {
+      load: () => file.load(),
+      update: (change) => file.update(change),
+      writeSession: async (userId, familyId, change) => {
+        sessionWrites += 1;
+        if (sessionWrites === 2)
+          throw new Error("simulated second pass save failure");
+        return fileWriteSession(userId, familyId, change);
+      },
+    };
+    await writeCredentialsFile(
+      credentialsPath,
+      {
+        token: signIn,
+        refreshToken: "refresh-fixture",
+        savedAt: new Date().toISOString(),
+        user: { id: USER_ID, email: "relay@example.test", name: "Relay" },
+      },
+      0,
+    );
+
+    const peer = new RemoteMuxTestPeer();
+    const firstSocketCreated = deferred<void>();
+    const releaseFirstSocket = deferred<void>();
+    let responseNumber = 0;
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      responseNumber += 1;
+      const suffix = responseNumber === 1 ? "first" : "second";
+      return new Response(
+        JSON.stringify({
+          grant: `relay-${suffix}`,
+          role: "client",
+          expires_in: 300,
+          session_grant: `pass-${suffix}`,
+          session_grant_expires_in: 300,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const hostTokens = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: (userId) => (userId === USER_ID ? signIn : null),
+      now: () => Date.now(),
+    });
+    await hostTokens.whenLoaded();
+
+    const gatedFirstSocket: IStreamWebSocketFactory = {
+      create: (url, priority) => {
+        const socket = peer.factory.create(url, priority);
+        let onopen: StreamWebSocketLike["onopen"] = null;
+        let onmessage: StreamWebSocketLike["onmessage"] = null;
+        let onerror: StreamWebSocketLike["onerror"] = null;
+        let onclose: StreamWebSocketLike["onclose"] = null;
+        let released = false;
+        const queued: Array<() => void> = [];
+        const dispatch = (deliver: () => void): void => {
+          if (released) deliver();
+          else queued.push(deliver);
+        };
+        socket.onopen = (event) => dispatch(() => onopen?.(event));
+        socket.onmessage = (event) => dispatch(() => onmessage?.(event));
+        socket.onerror = (event) => dispatch(() => onerror?.(event));
+        socket.onclose = (event) => dispatch(() => onclose?.(event));
+        void releaseFirstSocket.promise.then(() => {
+          released = true;
+          for (const deliver of queued.splice(0)) deliver();
+        });
+        firstSocketCreated.resolve();
+        return {
+          get onopen() {
+            return onopen;
+          },
+          set onopen(listener) {
+            onopen = listener;
+          },
+          get onmessage() {
+            return onmessage;
+          },
+          set onmessage(listener) {
+            onmessage = listener;
+          },
+          get onerror() {
+            return onerror;
+          },
+          set onerror(listener) {
+            onerror = listener;
+          },
+          get onclose() {
+            return onclose;
+          },
+          set onclose(listener) {
+            onclose = listener;
+          },
+          send: (data) => socket.send(data),
+          close: (code, reason) => socket.close(code, reason),
+        } satisfies StreamWebSocketLike;
+      },
+    };
+    const makeTransport = (
+      lease: MutableBearerLease,
+      webSocketFactory: IStreamWebSocketFactory,
+      requestId: string,
+    ) =>
+      createRemoteHostTransport({
+        opensReleasedWay: () => false,
+        confirmRowBeforeSignIn: null,
+        hostId: "relay-open-save-failure-host",
+        userId: USER_ID,
+        relayAttachUrl: RELAY_URL,
+        authnBaseUrl: "https://authn.test",
+        hostPublicKey: peer.hostPublicKey,
+        bearer: () => lease,
+        hostTokens,
+        door: null,
+        showsNobodySignedIn: false,
+        onState: () => undefined,
+        cloudAuthorized: () => true,
+        auth: null,
+        clock: null,
+        rpcRegistry: hostRpcRegistry,
+        streamRegistry: hostStreamRpcRegistry,
+        webSocketFactory,
+        requestId: () => requestId,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        proactiveWakeEligible: false,
+      });
+    const firstTransport = makeTransport(
+      new MutableBearerLease(signIn, USER_ID),
+      gatedFirstSocket,
+      "request-relay-first-pass",
+    );
+    const secondTransport = makeTransport(
+      new MutableBearerLease(signIn, USER_ID),
+      peer.factory,
+      "request-relay-second-pass",
+    );
+    if (firstTransport === null || secondTransport === null)
+      throw new Error("relay transport did not build");
+    try {
+      firstTransport.session.start();
+      await firstSocketCreated.promise;
+      expect(
+        hostTokens.current(USER_ID, "relay-open-save-failure-host"),
+      ).toEqual(expect.objectContaining({ token: "pass-first" }));
+
+      secondTransport.session.start();
+      await vi.waitFor(() => expect(peer.opens).toHaveLength(1), WAIT);
+
+      expect(peer.opens[0]?.authz).toEqual({
+        v: OPEN_AUTHZ_SESSION_GRANT_VERSION,
+        grant: "pass-second",
+      });
+      expect(
+        hostTokens.current(USER_ID, "relay-open-save-failure-host"),
+      ).toEqual(expect.objectContaining({ token: "pass-first" }));
+      expect(sessionWrites).toBe(2);
+
+      releaseFirstSocket.resolve();
+      await vi.waitFor(() => expect(peer.opens).toHaveLength(2), WAIT);
+
+      expect(peer.opens[1]?.authz).toEqual({
+        v: OPEN_AUTHZ_SESSION_GRANT_VERSION,
+        grant: "pass-first",
+      });
+      expect(peer.errors).toEqual([]);
+    } finally {
+      releaseFirstSocket.resolve();
+      firstTransport.session.close();
+      secondTransport.session.close();
+      retireAllRemoteSessions();
+    }
+  });
+
+  it.each(["a second window", "a reconnect"])(
+    "uses the sandbox grant minted for %s when both grants were issued in the same second",
+    async (nextOpen) => {
+      const peer = new RemoteMuxTestPeer();
+      peer.refuseSpentGrants = true;
+      const hostId = "relay-sandbox-single-use";
+      const issuedAt = Math.floor(Date.now() / 1000);
+      const grants = [300, 600].map((lifetime) =>
+        unsignedJwt({
+          iat: issuedAt,
+          exp: issuedAt + lifetime,
+          jti: String(lifetime),
+        }),
+      );
+      const mints: Array<string | null> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (_url, init) => {
+          const grant = grants[mints.length];
+          mints.push(new Headers(init?.headers).get("Authorization"));
+          if (grant === undefined) throw new Error("unexpected attach mint");
+          return new Response(
+            JSON.stringify({
+              grant: `relay-pass-${mints.length}`,
+              role: "client",
+              expires_in: 300,
+              session_grant: grant,
+              session_grant_expires_in: 600,
+            }),
+            { headers: { "Content-Type": "application/json" } },
+          );
+        }),
+      );
+      const hostTokens = createHostTokenSource({
+        persistence: createMemoryHostTokenPersistence(),
+        mint: () => Promise.resolve({ kind: "no-sign-in" }),
+        signIn: null,
+        now: Date.now,
+      });
+      const lease = new MutableBearerLease(SIGN_IN_TOKEN, USER_ID);
+      const sockets: StreamWebSocketLike[] = [];
+      const openWindow = () => {
+        const remote = createRemoteHostTransport({
+          opensReleasedWay: () => false,
+          confirmRowBeforeSignIn: null,
+          hostId,
+          userId: USER_ID,
+          relayAttachUrl: RELAY_URL,
+          authnBaseUrl: "https://authn.test",
+          hostPublicKey: peer.hostPublicKey,
+          bearer: () => lease,
+          hostTokens,
+          door: null,
+          showsNobodySignedIn: false,
+          onState: () => undefined,
+          cloudAuthorized: () => true,
+          auth: null,
+          clock: null,
+          rpcRegistry: hostRpcRegistry,
+          streamRegistry: hostStreamRpcRegistry,
+          webSocketFactory: {
+            create: (url, priority) => {
+              const socket = peer.factory.create(url, priority);
+              sockets.push(socket);
+              return socket;
+            },
+          },
+          requestId: () => "request-relay-open",
+          evidence: NO_TRANSPORT_EVIDENCE,
+          clientIdentity: TEST_CLIENT_IDENTITY,
+          proactiveWakeEligible: false,
+        });
+        if (remote === null) throw new Error("remote transport did not build");
+        remote.session.start();
+        return remote.session;
+      };
+
+      const first = openWindow();
+      await vi.waitFor(() => expect(first.isReady()).toBe(true), WAIT);
+      lease.rotate("rotated-sign-in");
+      let second = first;
+      if (nextOpen === "a second window") {
+        first.close();
+        retireAllRemoteSessions();
+        second = openWindow();
+      } else {
+        sockets[0]?.onclose?.({ code: 1006, reason: "", wasClean: false });
+      }
+
+      await vi.waitFor(() => expect(peer.openCount).toBe(2), WAIT);
+      expect(peer.opens.map((open) => open.authz)).toEqual(
+        grants.map((grant) => ({ v: OPEN_AUTHZ_SESSION_GRANT_VERSION, grant })),
+      );
+      await vi.waitFor(() => expect(second.isReady()).toBe(true), WAIT);
+      expect(mints).toEqual([
+        `Bearer ${SIGN_IN_TOKEN}`,
+        "Bearer rotated-sign-in",
+      ]);
+      expect(hostTokens.current(USER_ID, hostId)?.token).toBe(grants[0]);
+      expect(peer.errors).toEqual([]);
+      second.close();
+    },
+  );
+
+  it.each(["retired token era", "changed account"])(
+    "drops a host-token OPEN sealed before a %s",
+    async (transition) => {
+      const test = signInRelayHarness(
+        (call) =>
+          call === 1
+            ? new Response(RELAY_GRANT_BODY, {
+                headers: { "Content-Type": "application/json" },
+              })
+            : new Response("", { status: 503 }),
+        false,
+        () => false,
+      );
+      const encrypt = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+        async function (this: NoiseChannel, frame) {
+          const sealed = await encrypt.call(this, frame);
+          if (transition === "retired token era")
+            await test.hostTokens.forgetUser(USER_ID);
+          else test.switchAccount();
+          return sealed;
+        },
+      );
+      test.transport.session.start();
+      await vi.waitFor(() => {
+        if (test.peer.openCount === 0)
+          expect(test.peer.closeReasons).not.toHaveLength(0);
+      }, WAIT);
+      expect(test.peer.openCount).toBe(0);
+      expect(test.peer.errors).toEqual([]);
+      test.transport.session.close();
     },
   );
 

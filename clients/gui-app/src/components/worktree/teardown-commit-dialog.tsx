@@ -11,17 +11,10 @@ import {
 import { TeardownDisclosure } from "@/components/worktree/teardown-disclosure";
 import { useTeardownAgentNames } from "@/lib/worktree/teardown-agent-names";
 
-export type TeardownCommitChoice =
-  | "commit"
-  | "submit"
-  | "save"
-  | "blocked"
-  | "remove";
+export type TeardownCommitChoice = "submit" | "save" | "remove";
 
 /**
  * Gesture-time confirm for a worktree commit that would tear holders down.
- * `immediate` is "stop and switch now"; `defer` is "apply on next message";
- * `blocked` is the legacy-host WORKTREE_REBIND_BLOCKED pivot (defer only).
  * `save` is `submit` for a queued message's edit: confirming saves the edit,
  * and the switch comes when the message is sent from the queue.
  */
@@ -33,20 +26,10 @@ export function TeardownCommitDialog(props: {
   readonly immediateDisabled?: boolean;
   readonly immediatePending?: boolean;
   readonly refusalReason?: string;
-  readonly deferContext?: "message" | "update";
   readonly onImmediate: () => void;
-  readonly onDefer: () => void;
   readonly onDismiss: () => void;
 }) {
-  const blocked = props.choice === "blocked";
-  const submit = props.choice === "submit" || props.choice === "save";
-  const removeOnly = props.choice === "remove";
   const pending = props.immediatePending === true;
-  const deferContext = props.deferContext ?? "message";
-  const title = dialogTitle(props.choice);
-  const description = dialogDescription(props.choice, deferContext);
-  const deferLabel = deferButtonLabel(props.choice, deferContext);
-  const immediateLabel = immediateButtonLabel(props.choice);
   const agentNames = useTeardownAgentNames(props.holders);
   return (
     <Dialog
@@ -63,8 +46,10 @@ export function TeardownCommitDialog(props: {
         data-testid="teardown-commit-dialog"
       >
         <DialogHeader className="space-y-1">
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
+          <DialogTitle>{dialogTitle(props.choice)}</DialogTitle>
+          <DialogDescription>
+            {dialogDescription(props.choice)}
+          </DialogDescription>
           {props.refusalReason === undefined ||
           props.refusalReason.length === 0 ? null : (
             <p
@@ -92,54 +77,20 @@ export function TeardownCommitDialog(props: {
           >
             Cancel
           </Button>
-          {submit || blocked || removeOnly ? null : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={pending}
-              onClick={props.onDefer}
-              data-testid="teardown-commit-defer"
-            >
-              {deferLabel}
-            </Button>
-          )}
-          {blocked ? (
-            <Button
-              type="button"
-              variant="default"
-              size="sm"
-              onClick={props.onDefer}
-              data-testid="teardown-commit-defer"
-            >
-              {deferLabel}
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="default"
-              size="sm"
-              disabled={props.immediateDisabled === true || pending}
-              onClick={props.onImmediate}
-              data-testid="teardown-commit-immediate"
-            >
-              {immediateLabel}
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={props.immediateDisabled === true || pending}
+            onClick={props.onImmediate}
+            data-testid="teardown-commit-immediate"
+          >
+            {immediateButtonLabel(props.choice)}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
   );
-}
-
-function deferButtonLabel(
-  choice: TeardownCommitChoice | null,
-  deferContext: "message" | "update",
-): string {
-  if (deferContext === "update" || choice === "commit") {
-    return "Apply on next Update";
-  }
-  return "Apply on next message";
 }
 
 function immediateButtonLabel(choice: TeardownCommitChoice | null): string {
@@ -150,9 +101,6 @@ function immediateButtonLabel(choice: TeardownCommitChoice | null): string {
 }
 
 function dialogTitle(choice: TeardownCommitChoice | null): string {
-  if (choice === "blocked") {
-    return "Apply this folder change on the next message?";
-  }
   if (choice === "submit" || choice === "save") {
     return "Send in the new folder?";
   }
@@ -160,15 +108,7 @@ function dialogTitle(choice: TeardownCommitChoice | null): string {
   return "Switch folder?";
 }
 
-function dialogDescription(
-  choice: TeardownCommitChoice | null,
-  deferContext: "message" | "update",
-): string {
-  if (choice === "blocked") {
-    return deferContext === "update"
-      ? "This host will not switch folders while the agent is running. The draft stays local until you click Update."
-      : "This host will not switch folders while the agent is running. The draft stays local until the next message.";
-  }
+function dialogDescription(choice: TeardownCommitChoice | null): string {
   if (choice === "submit" || choice === "save") {
     return "Sending this message will switch folders and stop the processes below.";
   }

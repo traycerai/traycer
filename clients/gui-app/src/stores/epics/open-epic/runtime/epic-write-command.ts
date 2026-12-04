@@ -1,4 +1,7 @@
-import type { CommandSendFailure } from "@traycer-clients/shared/replica-runtime";
+import type {
+  CommandResolution,
+  CommandSendFailure,
+} from "@traycer-clients/shared/replica-runtime";
 
 /**
  * First re-drive delay for a host that refused a write because its idempotency
@@ -30,6 +33,7 @@ const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
 import {
   HostRpcError,
   HostTransportFailureError,
+  mayHaveReachedHost,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { StaleHostBindingAuthorityError } from "@traycer-clients/shared/host-client/host-binding-authority-error";
@@ -37,6 +41,21 @@ import {
   updateArtifactStatusRequestSchema,
   type UpdateArtifactStatusRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  readEpicWriteAdoptionBaseline,
+  type DeleteAdoptionWitness,
+} from "./epic-write-adoption-baseline";
+
+export const UNCONFIRMED_WRITE_EXPIRY = "unconfirmed-write-expiry";
+
+export function isUnconfirmedWriteExpiry(
+  resolution: CommandResolution | null,
+): boolean {
+  return (
+    resolution?.kind === "superseded" &&
+    resolution.via === UNCONFIRMED_WRITE_EXPIRY
+  );
+}
 
 /** The statuses the command's own request takes, never a copy of them. */
 const requestStatusSchema = updateArtifactStatusRequestSchema.shape.status;
@@ -50,6 +69,7 @@ export type EpicWriteCommandIntent =
   | {
       readonly kind: "delete-artifact";
       readonly artifactId: string;
+      readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
   | {
       readonly kind: "reparent-artifact";
@@ -67,6 +87,20 @@ export type EpicWriteCommandIntent =
       readonly title: string;
       readonly updatedAt: number;
     };
+
+function readDeleteWriteIntent(
+  value: object,
+  artifactId: string,
+): EpicWriteCommandIntent | null {
+  const kind = "delete-artifact";
+  const supplied: unknown = Reflect.get(value, "confirmedWitness");
+  if (supplied === undefined) return { kind, artifactId };
+  if (supplied === null) return { kind, artifactId, confirmedWitness: null };
+  const witness = readEpicWriteAdoptionBaseline(supplied);
+  return witness?.kind === kind && witness.artifact.id === artifactId
+    ? { kind, artifactId, confirmedWitness: witness }
+    : null;
+}
 
 /**
  * The ARTIFACT-shaped intents: every one keyed by an `artifactId`.
@@ -89,7 +123,7 @@ function readArtifactIntent(
         ? { kind: "rename-artifact", artifactId, title }
         : null;
     case "delete-artifact":
-      return { kind: "delete-artifact", artifactId };
+      return readDeleteWriteIntent(value, artifactId);
     case "reparent-artifact": {
       const parentId: unknown = Reflect.get(value, "parentId");
       if (parentId !== null && typeof parentId !== "string") return null;
@@ -148,12 +182,17 @@ export function readWriteCommandIntent(
   return readArtifactIntent(value, kind);
 }
 
+export interface EpicWriteCommandSendReceipt {
+  readonly hostId: string;
+  readonly deleted?: boolean;
+}
+
 export interface EpicWriteCommandSender {
   currentHostId(): string | null;
   send(
     commandId: string,
     intent: EpicWriteCommandIntent,
-  ): Promise<{ readonly hostId: string }>;
+  ): Promise<EpicWriteCommandSendReceipt>;
 }
 
 export class EpicWriteCommandTransportUnavailableError extends Error {
@@ -194,14 +233,22 @@ export function classifyEpicWriteCommandFailure(
   // function on the other thread. Re-classifying it would reduce a precise
   // `rejected` with its host code to the catch-all `RPC_ERROR` below.
   if (error instanceof RelayedWriteCommandFailureError) return error.failure;
+  // Read off the helper, not the class: a session closed before the request
+  // left ends it in the class an unattested post-send drop has. The retry
+  // messenger wraps a later attempt's failure when an earlier attempt of the
+  // same send went out, so a bare one speaks for the whole send; an earlier
+  // send of this command keeps the bounded deadline it armed.
+  const neverSent =
+    error instanceof HostTransportFailureError && !mayHaveReachedHost(error);
   if (
+    neverSent ||
     error instanceof RetryableTransportError ||
     error instanceof StaleHostBindingAuthorityError ||
     error instanceof EpicWriteCommandTransportUnavailableError
   ) {
     // Whether the DIAL is what ran out, which is the only member of this
     // branch that is owed no wake-up. See `retryAfterMs` below.
-    const dialExhausted = error instanceof RetryableTransportError;
+    const dialExhausted = neverSent || error instanceof RetryableTransportError;
     return {
       kind: "queued",
       reason: error instanceof Error ? error.message : String(error),
@@ -220,7 +267,7 @@ export function classifyEpicWriteCommandFailure(
       // state an open lane transport should not be in; it is not the case the
       // `null` is chosen for, and a timer would be no worse there.)
       //
-      // A `RetryableTransportError` is the opposite, and that same gate is the
+      // A transport failure is the opposite, and that same gate is the
       // proof rather than an assumption: it can only be raised AFTER the gate
       // passed, so the lane transport is open and its snapshot is fresh -
       // nothing about the lane moved, and neither drain is owed. Unaries dial
@@ -240,10 +287,13 @@ export function classifyEpicWriteCommandFailure(
       retryAfterMs: dialExhausted ? COMMAND_DIAL_RETRY_BASE_MS : null,
     };
   }
-  if (error instanceof HostTransportFailureError) {
-    return { kind: "unknown-outcome", reason: error.message };
-  }
   if (error instanceof HostRpcError) {
+    // Sent, with no answer read: not only a transport-class failure, since a
+    // session that ends with the request pending rejects it with the class a
+    // refusal has.
+    if (mayHaveReachedHost(error)) {
+      return { kind: "unknown-outcome", reason: error.message };
+    }
     if (error.code === "E_IDEMPOTENCY_CACHE_SATURATED") {
       // The host emitted this only before resolver dispatch. Keep the command
       // queued with its stable key: a retry is safe and may succeed once

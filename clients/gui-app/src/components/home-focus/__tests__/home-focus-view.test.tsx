@@ -1666,18 +1666,13 @@ describe("<HomeFocusView /> row spacing", () => {
 });
 
 describe("<HomeFocusView /> row vocabulary", () => {
-  it("gives a chat, a terminal agent, a command and a background item their own glyphs", () => {
+  it("gives a chat, a command and a background item their own glyphs", () => {
     modelMock.value = model({
       tasks: [
         taskRow({
           epicId: "epic-1",
           agents: [
             agentRow({ agentId: "chat-1", title: "chat", surface: "chat" }),
-            agentRow({
-              agentId: "chat-2",
-              title: "tui",
-              surface: "terminal-agent",
-            }),
           ],
         }),
       ],
@@ -1705,7 +1700,7 @@ describe("<HomeFocusView /> row vocabulary", () => {
       screen
         .getAllByTestId("home-focus-agent-glyph")
         .map((element) => element.getAttribute("data-surface")),
-    ).toEqual(["chat", "terminal-agent"]);
+    ).toEqual(["chat"]);
     expect(
       screen
         .getAllByTestId("home-focus-background-glyph")
@@ -1744,7 +1739,6 @@ describe("<HomeFocusView /> row vocabulary", () => {
       artifactIconColors: {
         ...DEFAULT_EPIC_NODE_ICON_COLORS,
         chat: "#ff0000",
-        "terminal-agent": "#00ff00",
       },
     });
     modelMock.value = model({
@@ -1753,11 +1747,6 @@ describe("<HomeFocusView /> row vocabulary", () => {
           epicId: "epic-1",
           agents: [
             agentRow({ agentId: "chat-1", title: "chat", surface: "chat" }),
-            agentRow({
-              agentId: "chat-2",
-              title: "tui",
-              surface: "terminal-agent",
-            }),
             agentRow({ agentId: "chat-3", title: "new", surface: null }),
           ],
         }),
@@ -1766,15 +1755,12 @@ describe("<HomeFocusView /> row vocabulary", () => {
     render(<HomeFocusView />, { wrapper: HostRuntime });
     openEveryTask();
 
-    const [chat, tui, unknown] = screen.getAllByTestId(
-      "home-focus-agent-glyph",
-    );
+    const [chat, unknown] = screen.getAllByTestId("home-focus-agent-glyph");
     // `--swatch`, not `color`: the tint travels as a custom property that the
     // `text-[var(--swatch)]` class reads, so an inline colour literal still
     // trips `no-inline-styles`.
     expect(chat.style.getPropertyValue("--swatch")).toBe("#ff0000");
     expect(chat.classList.contains("text-muted-foreground")).toBe(false);
-    expect(tui.style.getPropertyValue("--swatch")).toBe("#00ff00");
     expect(unknown.style.getPropertyValue("--swatch")).toBe("");
     expect(unknown.classList.contains("text-muted-foreground")).toBe(true);
   });
@@ -1787,11 +1773,6 @@ describe("<HomeFocusView /> row vocabulary", () => {
           epicId: "epic-1",
           agents: [
             agentRow({ agentId: "chat-1", title: "chat", surface: "chat" }),
-            agentRow({
-              agentId: "chat-2",
-              title: "tui",
-              surface: "terminal-agent",
-            }),
           ],
         }),
       ],

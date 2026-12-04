@@ -14,33 +14,22 @@
  * described when it actually took every row that answer carried. This counter is
  * the inverse of that claim.
  *
- * Driven against `createChatRecordTable` / `createTuiAgentRecordTable` directly
- * - no store, no React - because the fence, the guard and the counter all live
- * in the table layer. The wire half (that the poll really does return to
+ * Driven against `createChatRecordTable` directly - no store, no React -
+ * because the fence, the guard and the counter all live in the table layer. The wire half (that the poll really does return to
  * `knownRevision: null`) is pinned in
  * `hooks/chats/__tests__/record-list-revision-gating.test.tsx`.
  */
 import { describe, expect, it } from "vitest";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
-import type { ChatRecordSummaryStreamV13 } from "@traycer/protocol/host/epic/chat-records";
-import type {
-  AgentSessionState,
-  AgentSessionLastExit,
-} from "@traycer/protocol/host/agent-session-state";
-import type {
-  TuiAgentRecordSummaryV11,
-  TuiAgentRecordSummaryV12,
-  TuiAgentRecordSummaryV13,
-} from "@traycer/protocol/host/epic/tui-agent-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryStreamV16 } from "@traycer/protocol/host/epic/chat-records";
 import { createChatRecordTable } from "../runtime/chat-record-table";
-import { createTuiAgentRecordTable } from "../runtime/tui-agent-record-table";
 
 const EPIC_ID = "epic-incomplete";
 const OWNER_A = "user-a";
 
 function chatRow(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: OWNER_A,
@@ -57,14 +46,16 @@ function chatRow(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
 
 /** The STREAM row a `host.chatRecords.subscribe` upsert carries: no home. */
 function chatStreamRow(
-  overrides: Partial<ChatRecordSummaryStreamV13>,
-): ChatRecordSummaryStreamV13 {
+  overrides: Partial<ChatRecordSummaryStreamV16>,
+): ChatRecordSummaryStreamV16 {
   const { docResident: _ignored, ...base } = chatRow({});
   return { ...base, ...overrides };
 }
@@ -74,65 +65,6 @@ function freshChatTable() {
     getCurrentUserId: () => OWNER_A,
     onBeforePublish: () => undefined,
     now: () => 0,
-  });
-}
-
-type TuiRowOverrides = Partial<
-  TuiAgentRecordSummaryV11 & {
-    readonly sessionState: AgentSessionState | null;
-    readonly lastExit: AgentSessionLastExit | null;
-  }
->;
-
-function tuiRow(
-  overrides: TuiRowOverrides,
-): Extract<TuiAgentRecordSummaryV13, { origin: "registry" | "doc" }> {
-  const base: TuiAgentRecordSummaryV11 = {
-    tuiAgentId: "tui-1",
-    ownerUserId: OWNER_A,
-    hostId: "host-A",
-    harnessId: "claude",
-    harnessSessionId: null,
-    parentId: null,
-    title: "An agent",
-    isTitleEditedByUser: false,
-    createdAt: 1,
-    updatedAt: 2,
-    archived: false,
-    archivedAt: null,
-    workspaceFolders: [],
-    workspaceMode: null,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
-    profileId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    revision: 1,
-    docResident: false,
-    ...overrides,
-  };
-  const wire = {
-    ...base,
-    sessionState: overrides.sessionState ?? null,
-    lastExit: overrides.lastExit ?? null,
-  };
-  return base.docResident
-    ? { ...wire, origin: "doc" as const }
-    : { ...wire, origin: "registry" as const };
-}
-
-/** The `@1.2` STREAM row a `tuiUpsert` carries: no session facet. */
-function tuiStreamRow(overrides: TuiRowOverrides): TuiAgentRecordSummaryV12 {
-  const { sessionState: _state, lastExit: _exit, ...row } = tuiRow(overrides);
-  return row;
-}
-
-function freshTuiTable() {
-  return createTuiAgentRecordTable({
-    getCurrentUserId: () => OWNER_A,
-    onBeforePublish: () => undefined,
   });
 }
 
@@ -181,65 +113,6 @@ describe("a carried row the fence skipped marks the apply incomplete (I1)", () =
     // Self-healing ONCE: a complete apply leaves the counter alone, so the
     // stamp this answer carries is held and the gating engages again.
     expect(table.snapshotIncompleteSeq()).toBe(1);
-  });
-});
-
-describe("the terminal twin: a racing tuiUpsert marks the apply incomplete (I2)", () => {
-  it("declines the stamp, so the snapshot that states the session facet is not suppressed", () => {
-    const table = freshTuiTable();
-    const issuedAtSeq = table.ingestSeq();
-
-    // A `tuiUpsert` for an agent this table has never held. The `@1.3` stream
-    // row cannot state the facet and there is no held row to carry one from, so
-    // the facet is `null` - which per `tui-agent-records.ts` means "this host
-    // cannot know", i.e. a reaped agent reads as ABSENT rather than as
-    // asleep-and-resumable.
-    table.applyDelta({
-      kind: "tuiUpsert",
-      epicId: EPIC_ID,
-      record: tuiStreamRow({ tuiAgentId: "a1", revision: 5 }),
-      // NOT STATED - a pre-`@1.4` frame, which is what makes this the racing
-      // case. A `@1.4` frame states the facet and there is nothing to repair.
-      sessionFacet: null,
-    });
-
-    // The answer that would have stated the facet, at the same revision.
-    table.applyRecords(
-      [tuiRow({ tuiAgentId: "a1", revision: 5, sessionState: "sleeping" })],
-      issuedAtSeq,
-    );
-
-    // `TerminalAgentsSlice` now carries the facet, so the symptom itself is
-    // assertable and not merely the causal step: the fence skipped the answer,
-    // so the agent still reads `null` - "this host cannot know", i.e. ABSENT
-    // rather than asleep-and-resumable.
-    expect(table.snapshotIncompleteSeq()).toBe(1);
-    expect(table.current().allIds).toContain("a1");
-    expect(table.current().byId.a1.sessionState).toBeNull();
-
-    // AND THE REPAIR LANDS, at the SAME revision the delta seeded.
-    //
-    // Which takes both halves. This clause forces the snapshot; the facet
-    // waiver in `tuiAgentRowSupersedes` is what stops rule 2 rejecting it
-    // when it arrives. The two reads are of one registry row, so the answer
-    // carries revision 5 exactly as the delta did, and `5 > 5` is false -
-    // without the waiver this snapshot is requested and then thrown away,
-    // and since the agent is ASLEEP nothing will ever write it to a higher
-    // revision to carry the repair later. See
-    // `record-table-incomplete-delta.test.ts`'s D3.
-    table.applyRecords(
-      [
-        tuiRow({
-          tuiAgentId: "a1",
-          revision: 5,
-          sessionState: "sleeping",
-          lastExit: "reaped",
-        }),
-      ],
-      table.ingestSeq(),
-    );
-    expect(table.current().byId.a1.sessionState).toBe("sleeping");
-    expect(table.current().byId.a1.lastExit).toBe("reaped");
   });
 });
 

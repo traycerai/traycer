@@ -8,7 +8,6 @@ import {
   callHostRpc,
   callHostRpcAtEndpoint,
   callHostRpcAtResolvedEndpoint,
-  callHostRpcFastFail,
   callHostRpcWithDispatch,
   canonicalResponseSchemaFor,
   parseCanonicalHostResponse,
@@ -16,12 +15,6 @@ import {
   toAgentCliError,
 } from "../host-rpc";
 import { buildAgentSendCommand } from "../../commands/agent-send";
-import { buildAgentTitleFromHookCommand } from "../../commands/agent-title-from-hook";
-import {
-  makeCtx,
-  restoreStdin,
-  stubStdin,
-} from "../../commands/__tests__/hook-test-helpers";
 import { resolveHostAuth } from "../host-auth";
 import { nextCasePerson, type CasePerson } from "./case-person-test-support";
 import { hostTokenFailureCliError } from "../host-door-words";
@@ -32,7 +25,15 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "../../../../shared/host-transport/host-messenger";
-import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
+import {
+  createRetryingMessenger,
+  RetryEpisodeOutcomeUnknownError,
+} from "../../../../shared/host-transport/retrying-messenger";
+import {
+  markMayHaveReachedHost,
+  markNeverSent,
+  transportFailureBeforeSend,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import type {
   CredentialsMutationStore,
@@ -49,7 +50,11 @@ import {
   createHostTokenFilePersistence,
   hostTokensPath,
 } from "@traycer-clients/shared/auth/host-token-file";
-import type { HostRequestOptions } from "../../../../shared/host-transport/host-messenger";
+import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
+import type {
+  HostRequestOptions,
+  IHostMessenger,
+} from "../../../../shared/host-transport/host-messenger";
 import type { WsRpcClientOptions } from "../../../../shared/host-transport/ws-rpc-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { createOutput } from "../../runner/output";
@@ -81,6 +86,7 @@ import {
   simulatorSessionsServerFrameSchemaV11,
   simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
+import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -336,14 +342,49 @@ const rotateMock = vi.fn();
 // read after a landed save installs them in the lease.
 let landed: StoredCredentials | null = null;
 // The person this case signs in as; a new one per case (see `nextCasePerson`).
-let person: CasePerson = nextCasePerson();
-function signedIn(): StoredCredentials {
+function familyIdFor(userId: string): string {
+  return `family-${userId}`;
+}
+
+function bearerForFamily(tag: string, familyId: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      familyId,
+      iat: 1_800_000_000,
+      exp: 1_900_000_000,
+      jti: tag,
+    }),
+  ).toString("base64url");
+  return `header.${payload}.signature`;
+}
+
+function personWithFamily(): CasePerson {
+  const person = nextCasePerson();
   return {
-    token: person.signIn,
-    refreshToken: `${person.signIn}-refresh`,
+    ...person,
+    signIn: bearerForFamily(
+      `sign-in-${person.userId}`,
+      familyIdFor(person.userId),
+    ),
+  };
+}
+
+let person: CasePerson = personWithFamily();
+function personFamilyId(): string {
+  return familyIdFor(person.userId);
+}
+
+function credentialsFor(token: string): StoredCredentials {
+  return {
+    token,
+    refreshToken: `${person.userId}-refresh`,
     savedAt: "2026-01-01T00:00:00.000Z",
     user: { id: person.userId, email: "a@b.c", name: "A" },
   };
+}
+
+function signedIn(): StoredCredentials {
+  return credentialsFor(person.signIn);
 }
 // When set, the first store read after the call asked the gate is held until `release` settles.
 const readHold: {
@@ -365,6 +406,12 @@ const fakeStore: CredentialsMutationStore = {
   rotate: vi.fn(async (...args: unknown[]): Promise<MutationResult> => {
     const result: MutationResult = await rotateMock(...args);
     landed = result.credentials;
+    if (landed !== null)
+      await writeCredentialsFile(
+        cliCredentialsPath(config.environment),
+        landed,
+        0,
+      );
     return result;
   }),
   signIn: vi.fn(),
@@ -384,19 +431,27 @@ const METHOD = "agent.list";
  * A host token already run out is held: a call is sent with it at once while
  * the mint for a new one runs beside it.
  */
-async function holdRanOutHostToken(): Promise<void> {
+async function holdHostToken(
+  hostId: string,
+  token: string,
+  expiresAtMs: number,
+): Promise<void> {
   await createHostTokenFilePersistence({
     environment: config.environment,
     lockWaitMs: 1_000,
     lockPollIntervalMs: 10,
   }).update((table) => {
-    const users = new Map(table);
-    users.set(
-      person.userId,
-      new Map([["d1", { token: "ran-out", expiresAtMs: Date.now() - 1_000 }]]),
-    );
-    return users;
+    const sessions = new Map(table);
+    const partition = hostTokenSessionKey(person.userId, personFamilyId());
+    const hosts = new Map(sessions.get(partition) ?? []);
+    hosts.set(hostId, { token, expiresAtMs });
+    sessions.set(partition, hosts);
+    return sessions;
   });
+}
+
+async function holdRanOutHostToken(): Promise<void> {
+  await holdHostToken("d1", "ran-out", Date.now() - 1_000);
 }
 
 function agentSendCommand(): Promise<unknown> {
@@ -419,19 +474,6 @@ function agentSendCommand(): Promise<unknown> {
     responseId: null,
     workspace: null,
   })(context);
-}
-
-function agentTitleHookCommand(): Promise<unknown> {
-  stubStdin({
-    isTTY: false,
-    chunks: [JSON.stringify({ prompt: "prompt from a provider hook" })],
-  });
-  return buildAgentTitleFromHookCommand({
-    provider: "claude",
-    epicId: "epic-1",
-    agentId: "agent-1",
-    harnessSessionId: null,
-  })(makeCtx());
 }
 
 function fatalDoorError(args: {
@@ -470,7 +512,7 @@ beforeEach(async () => {
   }
   gateHooks.refusalEnding.afterAnswer = null;
   gateHooks.listeners.length = 0;
-  person = nextCasePerson();
+  person = personWithFamily();
   presentedHostTokens.length = 0;
   openedHostSessions.length = 0;
   agentEnvironment.capability = undefined;
@@ -519,7 +561,6 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
-  restoreStdin();
   const home = testHome.path;
   testHome.path = null;
   if (home !== null) await rm(home, { recursive: true, force: true });
@@ -550,37 +591,7 @@ describe("agent command capability", () => {
     expect(JSON.stringify(loggerCalls)).not.toContain(capability);
   });
 
-  it("presents the supplied capability from a provider hook", async () => {
-    const capability = "00000000-0000-4000-8000-000000000013";
-    agentEnvironment.capability = capability;
-    requestMock.mockResolvedValue({ accepted: true });
-
-    const result = await agentTitleHookCommand();
-
-    expect(result).toMatchObject({
-      data: { accepted: true, reason: null },
-      exitCode: 0,
-    });
-    expect(requestMock).toHaveBeenCalledWith(
-      "agent.tui.generateTitle",
-      expect.objectContaining({
-        epicId: "epic-1",
-        tuiAgentId: "agent-1",
-        harnessId: "claude",
-        promptText: "prompt from a provider hook",
-      }),
-      expect.anything(),
-    );
-    expect(presentedHostTokens).toEqual([capability]);
-    expect(agentEnvironment.names).toEqual([
-      "TRAYCER_AGENT_SESSION_CAPABILITY",
-    ]);
-    expect(resolveAuthMock).not.toHaveBeenCalled();
-    expect(requireCliHostSessionMock).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("refuses a capabilityless agent before resolving the host or minting credentials", async () => {
+  it("refuses a capabilityless agent with no known old host before dialing or minting credentials", async () => {
     agentEnvironment.agentId = "agent-from-fake-environment";
 
     const error = await agentSendCommand().catch((caught: unknown) => caught);
@@ -594,7 +605,7 @@ describe("agent command capability", () => {
       "TRAYCER_AGENT_ID",
     ]);
     expect(resolveAuthMock).not.toHaveBeenCalled();
-    expect(pidMock).not.toHaveBeenCalled();
+    expect(pidMock).toHaveBeenCalledOnce();
     expect(rpcClientConstructorMock).not.toHaveBeenCalled();
     expect(requestMock).not.toHaveBeenCalled();
     expect(requireCliHostSessionMock).not.toHaveBeenCalled();
@@ -681,6 +692,7 @@ describe("callHostRpc", () => {
           endpoint: {
             hostId: "d1",
             websocketUrl: "ws://127.0.0.1:9/rpc",
+            hostVersion: "2.0.0",
           },
           bearer: expect.objectContaining({
             identity: { userId: person.userId },
@@ -697,24 +709,7 @@ describe("callHostRpc", () => {
   });
 
   it("opens with the stored host-only token without asking authn", async () => {
-    const persistence = createHostTokenFilePersistence({
-      environment: config.environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 10,
-    });
-    await persistence.update((table) => {
-      const users = new Map(table);
-      users.set(
-        person.userId,
-        new Map([
-          [
-            "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
-          ],
-        ]),
-      );
-      return users;
-    });
+    await holdHostToken("d1", "held-host-token", Date.now() + 10 * 60_000);
     requestMock.mockResolvedValue({ agents: [] });
 
     await callHostRpcAtEndpoint(
@@ -742,8 +737,12 @@ describe("callHostRpc", () => {
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     const saved = await readFile(path, "utf8");
     expect(JSON.parse(saved)).toMatchObject({
-      version: 1,
-      users: { [person.userId]: { d1: { token: "host-token-1" } } },
+      version: 2,
+      sessions: {
+        [hostTokenSessionKey(person.userId, personFamilyId())]: {
+          d1: { token: "host-token-1" },
+        },
+      },
     });
     expect(saved).not.toContain(person.signIn);
   });
@@ -771,18 +770,18 @@ describe("callHostRpc", () => {
     });
   });
 
-  it("fast-fail dials with a zero attestation window so a miss fails at the 15s response deadline", async () => {
+  it("a fail-fast dispatch dials with a zero attestation window so a miss fails at the 15s response deadline", async () => {
     requestMock.mockResolvedValue({ agents: [] });
 
-    await callHostRpcFastFail(METHOD, {
-      epicId: "e",
-      senderAgentId: "agent-1",
-      scope: "user",
-    });
+    await callHostRpcWithDispatch(
+      METHOD,
+      { epicId: "e", senderAgentId: "agent-1", scope: "user" },
+      { ...PLAIN_DISPATCH, failFast: true },
+    );
 
-    // Latency-bound IDE hooks never redial, so waiting for an attestation they
-    // cannot act on would only inflate time-to-failure. The policy therefore
-    // opts out of the window entirely while keeping the same 15s frame budget.
+    // A fail-fast call never redials, so waiting for an attestation it cannot
+    // act on would only inflate time-to-failure. The policy therefore opts out
+    // of the window entirely while keeping the same 15s frame budget.
     expect(rpcClientConstructorMock).toHaveBeenCalledTimes(1);
     const options: unknown = rpcClientConstructorMock.mock.calls[0]?.[0];
     expect(options).toMatchObject({
@@ -903,10 +902,10 @@ describe("callHostRpc", () => {
     rotateMock.mockResolvedValue({
       outcome: "applied",
       credentials: {
-        token: "tok-2",
+        ...credentialsFor(
+          bearerForFamily("refreshed-sign-in", personFamilyId()),
+        ),
         refreshToken: "tok-2-refresh",
-        savedAt: "2026-01-01T00:00:00.000Z",
-        user: { id: person.userId, email: "a@b.c", name: "A" },
       },
       rejection: null,
       diskPressure: "clear",
@@ -1005,11 +1004,14 @@ describe("callHostRpc", () => {
     try {
       await gateRead;
       landed = {
-        token: "sibling-sign-in",
+        ...credentialsFor(bearerForFamily("sibling-sign-in", personFamilyId())),
         refreshToken: "sibling-sign-in-refresh",
-        savedAt: "2026-01-01T00:00:01.000Z",
-        user: { id: person.userId, email: "a@b.c", name: "A" },
       };
+      await writeCredentialsFile(
+        cliCredentialsPath(config.environment),
+        landed,
+        0,
+      );
       release();
 
       expect(await settled).toMatchObject({
@@ -1095,11 +1097,16 @@ describe("callHostRpc", () => {
           await gateRead;
           // The sibling's save lands in the held read.
           landed = {
-            token: "sibling-sign-in",
+            ...credentialsFor(
+              bearerForFamily("sibling-sign-in", personFamilyId()),
+            ),
             refreshToken: "sibling-sign-in-refresh",
-            savedAt: "2026-01-01T00:00:01.000Z",
-            user: { id: person.userId, email: "a@b.c", name: "A" },
           };
+          await writeCredentialsFile(
+            cliCredentialsPath(config.environment),
+            landed,
+            0,
+          );
           storedWhenReleased = (await fakeStore.read())?.token;
           release();
         }
@@ -1113,7 +1120,9 @@ describe("callHostRpc", () => {
     it("maps the refusal the call failed with, not a rejected sign-in, when a sibling saves a sign-in during the gate's read", async () => {
       const { error, storedWhenReleased } = await failedByDoorRefusal(true);
 
-      expect(storedWhenReleased).toBe("sibling-sign-in");
+      expect(storedWhenReleased).toBe(
+        bearerForFamily("sibling-sign-in", personFamilyId()),
+      );
       expect(error).toMatchObject({
         code: CLI_ERROR_CODES.AUTH_REJECTED,
         message: "host refused the token",
@@ -1136,24 +1145,7 @@ describe("callHostRpc", () => {
   });
 
   it("reports a rejected stored credential when an expired host token's mint and sign-in refresh are refused", async () => {
-    const persistence = createHostTokenFilePersistence({
-      environment: config.environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 10,
-    });
-    await persistence.update((table) => {
-      const users = new Map(table);
-      users.set(
-        person.userId,
-        new Map([
-          [
-            "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
-          ],
-        ]),
-      );
-      return users;
-    });
+    await holdHostToken("d1", "held-host-token", Date.now() + 10 * 60_000);
     requestMock.mockRejectedValue(
       new HostRpcError({
         code: "UNAUTHORIZED",
@@ -1681,12 +1673,33 @@ describe("callHostRpc", () => {
     });
   });
 
-  // RetryableTransportError is a subclass of HostTransportFailureError, and it
-  // is the transport's own statement that sending again is safe - either
-  // nothing was dispatched or the host is deduplicating a negotiated key. That
-  // is precisely what HOST_UNREACHABLE means, so it stays there and must not
-  // follow its parent class to the unknown-outcome code.
-  it("keeps a RetryableTransportError on HOST_UNREACHABLE, where a retry is safe", async () => {
+  // `replaySafetyFromKey: false` is the transport's statement that nothing was
+  // dispatched, which is what HOST_UNREACHABLE means. `true` is a keyed request
+  // that was already sent: a rerun of the command mints a new key, so the host
+  // deduplicates nothing and the outcome stays unknown.
+  it("keeps an unkeyed RetryableTransportError on HOST_UNREACHABLE", async () => {
+    await expect(
+      toAgentCliError(
+        Promise.reject(
+          new RetryableTransportError({
+            code: "RPC_ERROR",
+            message: "WebSocket frame timed out after 15000ms",
+            requestId: "r1",
+            method: METHOD,
+            fatalDetails: null,
+            replaySafetyFromKey: false,
+          }),
+        ),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+      message: "WebSocket frame timed out after 15000ms",
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  it("maps a keyed RetryableTransportError to HOST_REQUEST_OUTCOME_UNKNOWN, because a rerun mints a new key", async () => {
     await expect(
       toAgentCliError(
         Promise.reject(
@@ -1701,10 +1714,74 @@ describe("callHostRpc", () => {
         ),
       ),
     ).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.HOST_UNREACHABLE,
-      message: "WebSocket frame timed out after 15000ms",
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message:
+        "traycer: WebSocket frame timed out after 15000ms - the request was sent and the host may have carried it out; check before sending it again.",
       details: null,
       exitCode: 1,
+    });
+  });
+
+  it("maps a session closed before the request left to HOST_UNREACHABLE", async () => {
+    const error = new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "Remote session is closed",
+      requestId: "r1",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    markNeverSent(error);
+    await expect(toAgentCliError(Promise.reject(error))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNREACHABLE,
+      message: "Remote session is closed",
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  it("maps a plain error marked as sent to HOST_REQUEST_OUTCOME_UNKNOWN", async () => {
+    const error = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "the session ended with the request pending",
+      requestId: "r1",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    await expect(toAgentCliError(Promise.reject(error))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message:
+        "traycer: the session ended with the request pending - the request was sent and the host may have carried it out; check before sending it again.",
+      details: null,
+      exitCode: 1,
+    });
+  });
+
+  it("keeps a sent request's outcome unknown when a below-floor host reports incompatibility", async () => {
+    const metadata = await pidMock(config.environment);
+    if (metadata === null) throw new Error("expected a running host");
+    pidMock.mockResolvedValue({ ...metadata, version: "1.5.4" });
+    const error = new HostRpcError({
+      code: "INCOMPATIBLE",
+      message: "the session ended with the request pending",
+      requestId: "r1",
+      method: METHOD,
+      fatalDetails: null,
+    });
+    markMayHaveReachedHost(error);
+    requestMock.mockRejectedValue(error);
+
+    await expect(
+      toAgentCliError(
+        callHostRpc(METHOD, {
+          epicId: "e",
+          senderAgentId: "agent-1",
+          scope: "user",
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message: expect.stringContaining("check before sending it again"),
     });
   });
 
@@ -1849,6 +1926,81 @@ describe("callHostRpc", () => {
       details: null,
     });
   });
+
+  // A later attempt refused before its frame was written still ends the
+  // episode. `HOST_UNREACHABLE` would say the host never ran the request;
+  // the earlier keyed send may have.
+  it("maps a before-send transport refusal that ended a retry episode to HOST_REQUEST_OUTCOME_UNKNOWN", async () => {
+    const refusalMessage = "the session was not ready";
+    const refusal = transportFailureBeforeSend({
+      message: refusalMessage,
+      requestId: "r-before-send",
+      method: METHOD,
+    });
+    const keyedDrop = new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "connection dropped after dispatch",
+      requestId: "r-drop",
+      method: METHOD,
+      fatalDetails: null,
+      replaySafetyFromKey: true,
+    });
+    const replayMustBeKeyed: boolean[] = [];
+    const request = vi
+      .fn()
+      .mockImplementation(
+        (
+          _method: string,
+          _params: { epicId: string; senderAgentId: string; scope: "user" },
+          options: HostRequestOptions,
+        ) => {
+          replayMustBeKeyed.push(options.replayMustBeKeyed);
+          return Promise.reject(
+            replayMustBeKeyed.length === 1 ? keyedDrop : refusal,
+          );
+        },
+      );
+    const inner: IHostMessenger<HostRpcRegistry> = {
+      request,
+      requestWithResponseTimeout: request,
+    };
+    await expect(
+      toAgentCliError(
+        createRetryingMessenger(inner, {
+          maxRetries: 1,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+          sleep: () => Promise.resolve(),
+          random: () => 0,
+        }).request(
+          METHOD,
+          { epicId: "e", senderAgentId: "agent-1", scope: "user" },
+          {
+            idempotencyKey: "create-1",
+            authority: {
+              endpoint: {
+                hostId: "d1",
+                websocketUrl: "ws://127.0.0.1:9/rpc",
+              },
+              bearer: {
+                identity: { userId: "u1" },
+                getBearerToken: () => "token",
+              },
+              abortSignal: new AbortController().signal,
+            },
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+          },
+        ),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message: `${refusalMessage} An earlier attempt may have gone through. Check before repeating it.`,
+      details: null,
+      exitCode: 1,
+    });
+    expect(replayMustBeKeyed).toEqual([false, true]);
+  });
 });
 
 const COMMANDS_DIR = join(__dirname, "..", "..", "commands");
@@ -1987,10 +2139,10 @@ describe("the pre-work gate's budget", () => {
     rotateMock.mockResolvedValue({
       outcome: "applied",
       credentials: {
-        token: "tok-2",
+        ...credentialsFor(
+          bearerForFamily("refreshed-sign-in", personFamilyId()),
+        ),
         refreshToken: "tok-2-refresh",
-        savedAt: "2026-01-01T00:00:00.000Z",
-        user: { id: person.userId, email: "a@b.c", name: "A" },
       },
       rejection: null,
       diskPressure: "clear",
@@ -2110,23 +2262,7 @@ describe("a caller that has given up", () => {
   }
 
   async function holdValidHostToken(): Promise<void> {
-    await createHostTokenFilePersistence({
-      environment: config.environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 10,
-    }).update((table) => {
-      const users = new Map(table);
-      users.set(
-        person.userId,
-        new Map([
-          [
-            "d1",
-            { token: "held-host-token", expiresAtMs: Date.now() + 10 * 60_000 },
-          ],
-        ]),
-      );
-      return users;
-    });
+    await holdHostToken("d1", "held-host-token", Date.now() + 10 * 60_000);
   }
 
   /** The mint is refused and so is the sign-in's refresh: the gate would end the call. */
@@ -2534,34 +2670,6 @@ describe("parseCanonicalHostResponse", () => {
   });
 });
 
-describe("parseHostResponse creep guard", () => {
-  // Empty, as intended: #1508 carved out `workspace-list.ts` and
-  // `worktree-create.ts` while PR #1505 held them, and #1505 converted both to
-  // `parseCanonicalHostResponse` on landing. Do not add to it without
-  // justification - use `parseCanonicalHostResponse` instead. A call site that
-  // genuinely means a specific historical version (monitor.ts's frame decode)
-  // lives outside this directory.
-  const ALLOWLIST = new Set<string>([]);
-
-  it("no command calls the un-canonical parseHostResponse", () => {
-    const offenders: string[] = [];
-    for (const file of readdirSync(COMMANDS_DIR)) {
-      if (!file.endsWith(".ts") || ALLOWLIST.has(file)) continue;
-      const source = readFileSync(join(COMMANDS_DIR, file), "utf8");
-      if (/\bparseHostResponse\(/.test(source)) offenders.push(file);
-    }
-    expect(
-      offenders,
-      `${offenders.join(", ")} call parseHostResponse() directly. Use ` +
-        "parseCanonicalHostResponse(method, schema, value) instead - naming " +
-        "the method lets the compiler and the runtime identity check both " +
-        "prove the schema is canonical. If this call site genuinely needs a " +
-        "specific historical version (like monitor.ts's frame decode), " +
-        "justify it in this test's allowlist instead of failing silently.",
-    ).toEqual([]);
-  });
-});
-
 describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
   it("worktreeDeleteByPathServerFrameSchemaV13 is the canonical serverFrameSchema for worktree.deleteByPath", () => {
     expect(
@@ -2580,12 +2688,9 @@ describe("canonical stream frame pairing (worktree.deleteByPath)", () => {
   // `hostStreamRpcRegistry`) is the only thing that would have caught this
   // specific skew.
   it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage outside the negotiated-dispatch allowlist", () => {
-    // `monitor.ts` parses agentInboxSubscribeServerFrameSchemaV10/V11/V12 (plus
-    // the base envelope) ON PURPOSE - that is per-connection negotiated-version
-    // dispatch (try newest, fall back), not a stale call site. `worktree-delete.ts`
-    // names `worktreeDeleteByPathServerFrameSchemaV13` explicitly, verified
-    // canonical by the assertion above.
-    const ALLOWLIST = new Set(["monitor.ts", "worktree-delete.ts"]);
+    // `worktree-delete.ts` names `worktreeDeleteByPathServerFrameSchemaV13`
+    // explicitly, verified canonical by the assertion above.
+    const ALLOWLIST = new Set(["worktree-delete.ts"]);
     const versionedFrameSchemaPattern = /[A-Za-z]+ServerFrameSchemaV\d+/;
     const offenders: string[] = [];
     for (const file of readdirSync(COMMANDS_DIR)) {
@@ -2621,6 +2726,16 @@ describe("canonical stream frame pairing (simulator streams)", () => {
     expect(
       latestStreamServerFrameSchema(hostStreamRpcRegistry["simulator.stream"]),
     ).toBe(simulatorStreamServerFrameSchemaV10);
+  });
+});
+
+describe("canonical stream frame pairing (artifact stream)", () => {
+  it("artifactSubscribeServerFrameSchemaV15 is the canonical serverFrameSchema for artifact.subscribe", () => {
+    expect(
+      latestStreamServerFrameSchema(
+        hostStreamRpcRegistry["artifact.subscribe"],
+      ),
+    ).toBe(artifactSubscribeServerFrameSchemaV15);
   });
 });
 

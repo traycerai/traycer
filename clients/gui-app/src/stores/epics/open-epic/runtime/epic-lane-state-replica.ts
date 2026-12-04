@@ -70,6 +70,7 @@ import type {
   EpicStateLaneEvent,
   EpicStateRow,
 } from "@traycer-clients/shared/epic-lanes";
+import { artifactRowId } from "@traycer-clients/shared/epic-lanes";
 import type {
   LaneCursor,
   RecordChange,
@@ -91,10 +92,13 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_COMMENT_THREADS_SLICE,
   EMPTY_PROJECTED_SLICES,
-  EMPTY_TERMINAL_AGENTS_SLICE,
 } from "../types";
 import type { EpicRawProjectionSources } from "../projection-helpers";
-import { artifactProjectionsEq, arrayShallowEq } from "../projection-helpers";
+import {
+  artifactProjectionsEq,
+  arrayShallowEq,
+  deletedArtifactProjectionsEq,
+} from "../projection-helpers";
 import { createRecordTable, type RecordTable } from "./record-table";
 import type { RetainedValueSize } from "@/stores/replica-memory/retained-value-size";
 
@@ -189,6 +193,7 @@ export interface EpicLaneStateReplica {
   apply(event: EpicStateLaneEvent): ReplicaApplyOutcome;
   /** The populations, as last recomputed. */
   slices(): EpicLaneStateSlices;
+  artifactRevision(artifactId: string): number | null;
   /**
    * The furthest point on this lane this replica has fully APPLIED, or `null`
    * when it holds nothing.
@@ -274,17 +279,9 @@ function deletedArtifactsSliceEq(
 ): boolean {
   if (a === b) return true;
   if (!arrayShallowEq(a.allIds, b.allIds)) return false;
-  return a.allIds.every((id) => {
-    const left = a.byId[id];
-    const right = b.byId[id];
-    return (
-      left.id === right.id &&
-      left.kind === right.kind &&
-      left.title === right.title &&
-      left.deletedAt === right.deletedAt &&
-      left.status === right.status
-    );
-  });
+  return a.allIds.every((id) =>
+    deletedArtifactProjectionsEq(a.byId[id], b.byId[id]),
+  );
 }
 
 function laneSlicesEq(a: EpicLaneStateSlices, b: EpicLaneStateSlices): boolean {
@@ -319,6 +316,10 @@ function projectTombstone(
     kind: record.kind,
     title: record.title,
     deletedAt: record.deletedAt,
+    ...(typeof record.createdAt === "number"
+      ? { createdAt: record.createdAt }
+      : {}),
+    ...(record.parentId === undefined ? {} : { parentId: record.parentId }),
     status:
       record.kind === "ticket" || record.kind === "story"
         ? (record.status ?? null)
@@ -453,10 +454,10 @@ function buildLaneSlices(
 /**
  * This head's populations, in the shape the shared composition consumes.
  *
- * The doc arms are EMPTY here and that is structural rather than a stub: a lane
- * connection has no root `Y.Doc`, so there is no doc-side chat or terminal-agent
- * entry to union in, and the record plane covers both populations on any host
- * that serves the lanes at all. Production and the equivalence test go through
+ * The doc arm is EMPTY here and that is structural rather than a stub: a lane
+ * connection has no root `Y.Doc`, so there is no doc-side chat entry to union
+ * in, and the record plane covers chats on any host that serves the lanes at
+ * all. Production and the equivalence test go through
  * this one function so the test cannot prove a mapping the runtime does not use.
  */
 export function laneRawProjectionSources(
@@ -466,7 +467,6 @@ export function laneRawProjectionSources(
     artifacts: slices.artifacts,
     deletedArtifacts: slices.deletedArtifacts,
     docChats: EMPTY_CHATS_SLICE,
-    docTuiAgents: EMPTY_TERMINAL_AGENTS_SLICE,
     epicHeader: slices.epicHeader,
     roleClaims: slices.roleClaims,
   };
@@ -492,8 +492,7 @@ export function createEpicLaneStateReplica(
          * Every row on this lane is visible to whoever can see the epic. Artifacts,
          * tombstones and comment threads have no owner at all, and the role-claim
          * SET is filtered per viewer downstream, inside the shared composition,
-         * where the chats and terminal agents it is filtered against are also in
-         * hand. Filtering here would need a claim set this table cannot see the
+         * where the chats it is filtered against are also in hand. Filtering here would need a claim set this table cannot see the
          * inputs for.
          */
         isVisibleToUser: () => true,
@@ -694,6 +693,8 @@ export function createEpicLaneStateReplica(
     },
 
     slices: () => table.current(),
+    artifactRevision: (artifactId) =>
+      table.retainedRow(artifactRowId(artifactId))?.revision ?? null,
     appliedCursor: () => cursor,
     authorityEpoch: () => epoch,
     trust: () => seedTrust,

@@ -49,7 +49,6 @@ import {
   type ArtifactReadFilter,
   type ArtifactStatusFilter,
   type ChatArchiveVisibility,
-  type ChatOriginFilter,
   type ChatOwnershipFilter,
 } from "@/stores/epics/left-panel-store";
 import { STATUS_DOT_CLASSES, STATUS_LABELS } from "./epic-sidebar-tree-shared";
@@ -58,7 +57,6 @@ import {
   ARTIFACT_READ_OPTIONS,
   ARTIFACT_STATUS_OPTIONS,
   CHAT_ARCHIVE_VISIBILITY_OPTIONS,
-  CHAT_ORIGIN_OPTIONS,
   CHAT_OWNERSHIP_OPTIONS,
   type ArtifactViewDetail,
   type ChatViewDetail,
@@ -202,34 +200,6 @@ export function ChatShowDetail(props: {
   );
 }
 
-/** Interface facet: all agents, GUI chats only, or terminal agents only. */
-export function ChatInterfaceDetail(props: {
-  readonly filterOrigin: ChatOriginFilter;
-  readonly setChatOrigin: (origin: ChatOriginFilter) => void;
-}) {
-  return (
-    <DropdownMenuRadioGroup
-      value={props.filterOrigin}
-      onValueChange={(next) => {
-        const match = CHAT_ORIGIN_OPTIONS.find(
-          (option) => option.value === next,
-        );
-        if (match !== undefined) props.setChatOrigin(match.value);
-      }}
-    >
-      {CHAT_ORIGIN_OPTIONS.map((option) => (
-        <DropdownMenuRadioItem
-          key={option.value}
-          value={option.value}
-          onSelect={(event) => event.preventDefault()}
-        >
-          {option.label}
-        </DropdownMenuRadioItem>
-      ))}
-    </DropdownMenuRadioGroup>
-  );
-}
-
 /** Ownership facet: everyone's agents, the viewer's own, or other people's. */
 export function ChatOwnershipDetail(props: {
   readonly filterOwnership: ChatOwnershipFilter;
@@ -266,11 +236,9 @@ export function ChatOwnershipDetail(props: {
  */
 export function ChatDetailContent(props: {
   readonly detail: ChatViewDetail;
-  readonly filterOrigin: ChatOriginFilter;
   readonly filterOwnership: ChatOwnershipFilter;
   readonly sort: SortMode;
   readonly archiveVisibility: ChatArchiveVisibility;
-  readonly setChatOrigin: (origin: ChatOriginFilter) => void;
   readonly setChatOwnership: (ownership: ChatOwnershipFilter) => void;
   readonly setArchiveVisibility: (visibility: ChatArchiveVisibility) => void;
   readonly setSortField: (field: SortField) => void;
@@ -291,13 +259,6 @@ export function ChatDetailContent(props: {
         <ChatShowDetail
           archiveVisibility={props.archiveVisibility}
           setArchiveVisibility={props.setArchiveVisibility}
-        />
-      );
-    case "interface":
-      return (
-        <ChatInterfaceDetail
-          filterOrigin={props.filterOrigin}
-          setChatOrigin={props.setChatOrigin}
         />
       );
     case "ownership":

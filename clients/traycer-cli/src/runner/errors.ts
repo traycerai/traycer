@@ -75,6 +75,7 @@ export const CLI_ERROR_CODES = {
   // Settings -> Providers (HTTP 403, typed `PROVIDER_DISABLED`). Their own
   // setting stops the request and the message names the remedy.
   PROVIDER_DISABLED: "E_PROVIDER_DISABLED",
+  PROVIDER_CREDENTIAL_REQUIRED: "E_PROVIDER_CREDENTIAL_REQUIRED",
 
   // --- Auth ---
   AUTH_NO_CREDENTIALS: "E_AUTH_NO_CREDENTIALS",
@@ -158,6 +159,11 @@ export const CLI_ERROR_CODES = {
   // the two ways that do end it (Ctrl-C there, or `--force`). Expected: it
   // describes where the host came from, not a broken machine.
   HOST_NOT_SERVICE_RUN: "E_HOST_NOT_SERVICE_RUN",
+  // A command that refuses over a terminal run found a host running while a
+  // supervisor record was in a writer's hand, so whether that host is a
+  // terminal run could not be told. Nothing was touched; a moment later the
+  // record is readable again.
+  HOST_RUN_UNCONFIRMED: "E_HOST_RUN_UNCONFIRMED",
   // `host uninstall --all` asked the host to stop and it is still running (a
   // host whose event loop is wedged ignores the request). The install is kept,
   // because deleting it would leave that host running from removed bytes and
@@ -258,6 +264,9 @@ export const CLI_ERROR_CODES = {
   SERVICE_INSTALL_FAILED: "E_SERVICE_INSTALL_FAILED",
   SERVICE_UNINSTALL_FAILED: "E_SERVICE_UNINSTALL_FAILED",
   SERVICE_CONTROL_FAILED: "E_SERVICE_CONTROL_FAILED",
+  // The service under this environment's label runs another home's host, so
+  // a CLI acting for this home refuses to register, start or restart it.
+  SERVICE_RUNS_ANOTHER_HOME: "E_SERVICE_RUNS_ANOTHER_HOME",
   SERVICE_CLI_PATH_UNRESOLVED: "E_SERVICE_CLI_PATH_UNRESOLVED",
   // The registered definition could not be brought to the current launcher
   // form (`host service refresh`, or the lifecycle mode change that runs it).
@@ -333,7 +342,11 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.CLOUD_UNREACHABLE,
     CLI_ERROR_CODES.HOST_BUSY,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+    // A second home on one machine: a state the person chose, refused with
+    // its own sentence, not a broken service.
+    CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
     CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+    CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
     CLI_ERROR_CODES.HOST_HOME_UNUSABLE,
     CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
     CLI_ERROR_CODES.HOST_RESTART_TARGET_CHANGED,
@@ -396,6 +409,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_IS_SANDBOX,
     CLI_ERROR_CODES.HOST_IN_ANOTHER_TEAM,
     CLI_ERROR_CODES.PROVIDER_DISABLED,
+    CLI_ERROR_CODES.PROVIDER_CREDENTIAL_REQUIRED,
     CLI_ERROR_CODES.CONFIG_INVALID,
     CLI_ERROR_CODES.CONFIG_INVALID_VALUE,
     CLI_ERROR_CODES.CONFIG_MISSING_KEY,

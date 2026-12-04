@@ -41,7 +41,6 @@ function baseDraft(
     selection: null,
     lastTouchedAt: 0,
     settings: null,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     adoption: { state: "unadopted" },
     hostRevision: 0,

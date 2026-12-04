@@ -1,3 +1,5 @@
+import { signOutSessionViaHttp } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import type {
   CredentialsMigrationOutcome,
   ITokenStore,
@@ -9,6 +11,16 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { AUTH_ERROR_DISK_FULL } from "@traycer-clients/shared/auth/sign-in-storage";
+
+export function sameSignInSession(
+  expected: string | null,
+  actual: string | null,
+): boolean {
+  if (expected === actual) return true;
+  if (expected === null || actual === null) return false;
+  const familyId = readAccessTokenFamilyId(expected);
+  return familyId !== null && familyId === readAccessTokenFamilyId(actual);
+}
 
 /**
  * Renderer-side handle onto the shell's credentials-file token store.
@@ -78,9 +90,25 @@ export class AuthTokenStore {
     return this.enqueue(() => this.tokenStore.rotate(expected));
   }
 
-  /** Sign-out delete — the only file-destroying path from the app. */
-  delete(): Promise<void> {
-    return this.enqueue(() => this.tokenStore.delete());
+  /** Sign-out owns the captured pair across server revocation and local deletion. */
+  delete(
+    authnBaseUrl: string | null,
+    expectedToken: string | null | undefined,
+  ): Promise<"kept" | void> {
+    return this.enqueue(async () => {
+      if (authnBaseUrl === null && expectedToken !== undefined)
+        return this.tokenStore.delete(expectedToken);
+      const stored = await this.tokenStore.get();
+      const token = stored?.token ?? null;
+      if (
+        expectedToken !== undefined &&
+        !sameSignInSession(expectedToken, token)
+      )
+        return "kept";
+      if (authnBaseUrl !== null && stored !== null)
+        await signOutSessionViaHttp(authnBaseUrl, stored.refreshToken);
+      return this.tokenStore.delete(token);
+    });
   }
 
   /**

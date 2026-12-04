@@ -100,6 +100,7 @@ function stubStdin(value: { isTTY: boolean; chunks: string[] }): void {
 beforeEach(() => {
   vi.clearAllMocks();
   identityMock.mockResolvedValue({ kind: "valid", user: signedInUser });
+  fakeStore.read.mockResolvedValue(null);
   signInMock.mockResolvedValue({
     outcome: "applied",
     credentials: null,

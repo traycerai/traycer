@@ -18,7 +18,7 @@ export interface AutoOpenRecord {
 /**
  * Last-activity clock per node id, for the rows that have one.
  *
- * Only agent rows (chats, terminal-agents) carry activity; artifact rows
+ * Only agent rows (chats) carry activity; artifact rows
  * (spec / ticket / story / review) are ABSENT from this map rather than mapped
  * to `0`, because "never had an activity clock" and "last active at the epoch"
  * must not rank alike. An empty map is the legal "no recency available for this
@@ -37,9 +37,7 @@ interface AutoOpenTarget {
  * Kinds a LANDING may choose for itself.
  *
  * Plain terminals are renderer-only and never live in the cloud-backed records
- * auto-open consumes, so they stay excluded. Terminal-agents (TUI agents) ARE
- * record-backed and openable, so focusing one - e.g. from the resource monitor -
- * must resolve to that agent rather than falling back to an arbitrary chat.
+ * auto-open consumes, so they stay excluded.
  *
  * Deliberately NARROWER than the set an explicit request may name: an object
  * artifact (html / canvas / file) is something a person asks for by name, not
@@ -48,7 +46,7 @@ interface AutoOpenTarget {
  */
 type AutoOpenLandingKind = Extract<
   RecordBackedEpicNodeKind,
-  "chat" | "terminal-agent" | "spec" | "ticket" | "story" | "review"
+  "chat" | "spec" | "ticket" | "story" | "review"
 >;
 
 function isAutoOpenLandingKind(
@@ -56,7 +54,6 @@ function isAutoOpenLandingKind(
 ): type is AutoOpenLandingKind {
   return (
     type === "chat" ||
-    type === "terminal-agent" ||
     type === "spec" ||
     type === "ticket" ||
     type === "story" ||
@@ -65,46 +62,83 @@ function isAutoOpenLandingKind(
 }
 
 /**
+ * The chats a landing chooses among, complete: every agent row's recency, and
+ * the caller's pick among the chats only the cloud lists.
+ */
+export interface AutoOpenLandingChats<CloudChat> {
+  readonly recencyByNodeId: AutoOpenRecencyByNodeId;
+  readonly cloudChat: CloudChat | null;
+}
+
+/**
+ * What a task lands on: a record of this device's projection, or a chat the
+ * cloud lists that this device holds no record of.
+ */
+export type AutoOpenLanding<CloudChat> =
+  | { readonly kind: "record"; readonly record: AutoOpenTarget }
+  | { readonly kind: "cloud-chat"; readonly chat: CloudChat };
+
+/**
  * Which node an epic lands on.
  *
  * The order is explicit focus, then this device's remembered focus, then the
- * epic's most recently active agent row, then the first openable node in tree
- * order. The third step is what a device with nothing persisted for this epic
- * hits - a task created on one machine and opened for the first time on
- * another - and tree order there is CREATION order, so without it the landing
- * is the oldest node in the task rather than the one being worked in.
+ * epic's most recently active agent row, then `cloudChat`, then the first
+ * openable node in tree order. The third step is what a device with nothing
+ * persisted for this epic hits - a task created on one machine and opened for
+ * the first time on another - and tree order there is CREATION order, so
+ * without it the landing is the oldest node in the task rather than the one
+ * being worked in.
  *
- * `recencyByNodeId` is data, not a source: this resolver never reads a store,
- * so an epic with no agent rows is expressed by passing an empty map.
+ * `cloudChat` is the caller's pick among the chats only the cloud lists, a
+ * collaborator's above all: those never become records here, so a task whose
+ * chats are all someone else's has no agent row to land on. It ranks below
+ * every agent row, so the viewer's own chats always win, and above the tree
+ * fallback, which without it lands a shared task on an artifact or on nothing.
  *
- * It is `null` while the agent rows are incomplete. Artifacts sync with the
- * task while agent rows come from record lists answered later, so until then
- * only the remembered focus may be chosen: anything else could
- * be an artifact, or an older chat, standing in for the latest one.
+ * `chats` is data, not a source: this resolver never reads a store, so an epic
+ * with no agent rows is expressed by passing an empty recency map.
  *
- * The first step answers a REQUEST and the other three pick a LANDING, so they
+ * It is `null` while those chats are incomplete. Artifacts sync with the task
+ * while agent rows and the cloud list are answered later, so until then only
+ * the remembered focus may be chosen: anything else could be an artifact, or
+ * an older chat, standing in for the latest one.
+ *
+ * The first step answers a REQUEST and the others pick a LANDING, so they
  * admit different kinds - see `isAutoOpenLandingKind` and
  * `findRequestedRecord`.
  */
-export function resolveAutoOpenTarget(
+export function resolveAutoOpenTarget<CloudChat>(
   records: ReadonlyArray<AutoOpenRecord>,
   focusArtifactId: string | null,
   persistedFocus: string | null,
-  recencyByNodeId: AutoOpenRecencyByNodeId | null,
-): AutoOpenTarget | null {
+  chats: AutoOpenLandingChats<CloudChat> | null,
+): AutoOpenLanding<CloudChat> | null {
   if (focusArtifactId !== null) {
-    return findRequestedRecord(records, focusArtifactId);
+    return recordLanding(findRequestedRecord(records, focusArtifactId));
   }
 
   const persistedMatch = findLandingRecord(records, persistedFocus);
-  if (persistedMatch !== null) return persistedMatch;
+  if (persistedMatch !== null) return recordLanding(persistedMatch);
 
-  if (recencyByNodeId === null) return null;
+  if (chats === null) return null;
 
-  const mostRecent = findMostRecentlyActiveInTree(records, recencyByNodeId);
-  if (mostRecent !== null) return mostRecent;
+  const mostRecent = findMostRecentlyActiveInTree(
+    records,
+    chats.recencyByNodeId,
+  );
+  if (mostRecent !== null) return recordLanding(mostRecent);
 
-  return findFirstOpenableInTree(records);
+  if (chats.cloudChat !== null) {
+    return { kind: "cloud-chat", chat: chats.cloudChat };
+  }
+
+  return recordLanding(findFirstOpenableInTree(records));
+}
+
+function recordLanding(
+  record: AutoOpenTarget | null,
+): { readonly kind: "record"; readonly record: AutoOpenTarget } | null {
+  return record === null ? null : { kind: "record", record };
 }
 
 /**
@@ -167,7 +201,7 @@ function findFirstOpenableInTree(
  * TREE order that carries it - so nodes sharing the newest stamp resolve to
  * the same node the tree-first fallback would have chosen. The alternative, a
  * single pass over `records`, would break ties by the record array's own
- * grouping (chats, then terminal-agents, then artifacts), which is not an
+ * grouping (chats, then artifacts), which is not an
  * order any surface shows.
  */
 function findMostRecentlyActiveInTree(

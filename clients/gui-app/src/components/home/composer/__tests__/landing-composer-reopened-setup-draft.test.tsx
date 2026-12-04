@@ -226,7 +226,6 @@ function installSetupDraft(input: {
     selection: null,
     lastTouchedAt: 1,
     settings: null,
-    composerMode: "chat",
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     closed: input.closed,
     returnedSandbox: null,

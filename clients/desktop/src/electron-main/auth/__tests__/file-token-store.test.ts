@@ -28,6 +28,7 @@ import {
   type StoredCredentials,
 } from "@traycer/protocol/config/credentials";
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
+import { quarantinePath } from "@traycer/protocol/config/credentials-mutation";
 import type { TokenStoreChange } from "@traycer-clients/shared/platform/runner-host";
 
 const AUTHN_BASE_URL = "http://authn.file-token-store.test";
@@ -688,14 +689,18 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     expect(existsSync(credentialsPath())).toBe(true);
   });
 
-  it("delete removes the file", async () => {
+  it("delete removes only the matching credentials without quarantining a bearer", async () => {
     const store = makeStore();
     await store.signIn({ token: "tok-1", refreshToken: "rt-1" }, IDENTITY);
-    expect(existsSync(credentialsPath())).toBe(true);
 
-    await store.delete();
+    await expect(store.delete("tok-departed")).resolves.toBe("kept");
+    expect(await store.get()).toMatchObject({ token: "tok-1" });
+    expect(existsSync(quarantinePath(credentialsPath()))).toBe(false);
+
+    await store.delete("tok-1");
     expect(await store.get()).toBeNull();
     expect(existsSync(credentialsPath())).toBe(false);
+    expect(existsSync(quarantinePath(credentialsPath()))).toBe(false);
   });
 
   it("delete rejects when the file cannot be removed", async () => {
@@ -719,7 +724,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       // contract is "delete rejects" (so AuthService stays signed in) — the
       // failure may surface as a typed non-deleted outcome or as an EACCES
       // throw from the lock/WAL path; either way the file must remain.
-      await expect(store.delete()).rejects.toThrow();
+      await expect(store.delete(undefined)).rejects.toThrow();
       expect(existsSync(credentialsPath())).toBe(true);
     } finally {
       chmodSync(parent, 0o700);
@@ -808,7 +813,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         probeChanges.push(change);
       });
 
-      await store.delete();
+      await store.delete(undefined);
       await vi.waitFor(
         () => {
           expect(probeChanges.some((c) => c.present === false)).toBe(true);
@@ -830,7 +835,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   it("signIn on a second instance supersedes a prior sign-out tombstone", async () => {
     const a = makeStore();
     await a.signIn({ token: "tok-1", refreshToken: "rt-1" }, IDENTITY);
-    await a.delete();
+    await a.delete("tok-1");
     expect(await a.get()).toBeNull();
 
     const b = makeStore();

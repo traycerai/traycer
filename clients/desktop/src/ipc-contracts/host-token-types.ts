@@ -82,9 +82,13 @@ export interface HostTokensBridgeSurface {
    * main holds none; never the token.
    */
   signIn(userId: string): string | null;
+  /** When the sign-in main holds for the person ends (wall-clock ms), or null. */
+  signInEndsAt(userId: string): number | null;
   /**
    * `owner` is the host process the window asks for, as the window observes it
    * (`null`: none): main never joins asks for two different observed processes.
+   * `replaces` is the token the window held as it asked (`null`: none): a
+   * fresh ask with no owner for a token main has since replaced mints nothing.
    */
   obtain(
     userId: string,
@@ -92,6 +96,7 @@ export interface HostTokensBridgeSurface {
     fresh: boolean,
     expectedEra: number,
     owner: HostTokenObtainOwner | null,
+    replaces: string | null,
   ): Promise<HostTokenObtainReply>;
   renew(
     userId: string,

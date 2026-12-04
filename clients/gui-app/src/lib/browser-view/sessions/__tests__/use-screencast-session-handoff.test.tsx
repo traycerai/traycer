@@ -115,6 +115,8 @@ function Harness(props: {
     onRequestNewTab: null,
     onRequestCloseTab: null,
     captureDormantSnapshot: () => {},
+    onStreamStarted: () => {},
+    onStreamStopped: () => {},
   });
   const {
     tileRef,

@@ -310,6 +310,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             ? null
             : createServiceInstallLifecycle({
                 environment: ctx.runtime.environment,
+                command: "host install",
                 bootstrap: {
                   enableLinger: args.enableLinger,
                   allowSelfInvocation: args.allowSelfInvocation,
@@ -335,6 +336,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
               : createBytesOnlyInstallLifecycle(
                   createServiceController(),
                   serviceLabelFor(ctx.runtime.environment),
+                  args.force,
                   NO_INSTALL_PHASE_HOOKS,
                 );
         ctx.runtime.logger.debug("Host install command lifecycle created", {
@@ -418,6 +420,9 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                           ? lifecycle
                           : {
                               ...lifecycle,
+                              get swapLockRecovery() {
+                                return lifecycle.swapLockRecovery;
+                              },
                               // A busy stop must leave the first ask parked.
                               // A failed withdrawal must leave its bytes in place.
                               confirmSwap: () => parkReplacement.retire(),

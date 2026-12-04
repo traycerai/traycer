@@ -1,18 +1,37 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { spawn } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
-import type { DesktopPresenceOnExit } from "@traycer/protocol/config/desktop-presence";
 import {
   serializeHostLifecyclePolicy,
   type HostLifecycleMode,
 } from "@traycer/protocol/config/host-lifecycle-policy";
 import {
   formatDarwinProcessStartIdentity,
+  formatLinuxProcessStartIdentity,
   type ProcessStartIdentity,
 } from "@traycer/protocol/host/lifecycle/process-start-identity";
 import { SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1 } from "@traycer/protocol/config/supervisor-record";
+import {
+  serializeDesktopPresence,
+  type DesktopPresence,
+  type DesktopPresenceOnExit,
+} from "@traycer/protocol/config/desktop-presence";
+import { recordClaimPath } from "@traycer/protocol/config/record-claim";
+import { ownPidStartFingerprintAsync } from "@traycer/protocol/config/credentials-lock";
 import {
   __setAsyncProcessLivenessReaderForTest,
   __setAsyncProcessStartIdentityReaderForTest,
@@ -61,6 +80,9 @@ function requireIdentity(
 
 const OWN_IDENTITY = requireIdentity(
   formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026"),
+);
+const OTHER_IDENTITY = requireIdentity(
+  formatLinuxProcessStartIdentity("boot-id-1", 9999),
 );
 
 interface ConvergeCall {
@@ -783,6 +805,112 @@ describe("CLI observation", () => {
   });
 });
 
+describe("presence republish during observation", () => {
+  const OTHER_PID = 4343;
+
+  async function observedPresence(
+    harness: Harness,
+  ): Promise<{ readonly text: string }> {
+    await vi.waitFor(async () => {
+      await expect(access(harness.store.presencePath)).resolves.toBeUndefined();
+    });
+    return { text: await readFile(harness.store.presencePath, "utf8") };
+  }
+
+  beforeEach(() => {
+    __setAsyncProcessLivenessReaderForTest((pid) =>
+      Promise.resolve(pid === OTHER_PID ? "alive" : "dead"),
+    );
+    __setAsyncProcessStartIdentityReaderForTest((pid) =>
+      Promise.resolve(pid === OTHER_PID ? OTHER_IDENTITY : null),
+    );
+  });
+
+  afterEach(() => {
+    __setAsyncProcessLivenessReaderForTest(null);
+    __setAsyncProcessStartIdentityReaderForTest(null);
+  });
+
+  async function startOtherDesktop(): Promise<HostLifecyclePolicyStore> {
+    const other = new HostLifecyclePolicyStore({
+      hostHomeDir: hostHome,
+      pidMetadataFile: pidFile,
+      ownPid: OTHER_PID,
+      readOwnStartIdentity: () => Promise.resolve(OTHER_IDENTITY),
+      now: () => new Date("2026-09-24T10:00:05.000Z"),
+    });
+    await mkdir(hostHome, { recursive: true });
+    return other;
+  }
+
+  /** Change the record, then one observation, awaited to its end. */
+  async function observeAfter(
+    harness: Harness,
+    change: () => Promise<void>,
+  ): Promise<void> {
+    const republish = vi.spyOn(harness.store, "republishOwnPresence");
+    await change();
+    republish.mockClear();
+    harness.records.fire();
+    await vi.waitFor(() => {
+      expect(republish).toHaveBeenCalled();
+    });
+    // With no quit verdict held this does nothing, after the observation it
+    // is queued behind.
+    await harness.service.releaseQuitVerdict();
+  }
+
+  it.each(["removed its presence", "was killed with it at the name"] as const)(
+    "brings this desktop's presence back in one observation after a desktop that overwrote it %s",
+    async (ending) => {
+      const harness = makeHarness("managed", POLL_MS);
+      harness.service.startObserving();
+      const own = await observedPresence(harness);
+      const other = await startOtherDesktop();
+
+      await observeAfter(harness, async () => {
+        await other.writePresence("stop", 0);
+        if (ending === "removed its presence") {
+          await other.removeOwnPresence();
+        } else {
+          __setAsyncProcessLivenessReaderForTest(() => Promise.resolve("dead"));
+        }
+      });
+
+      expect(await readFile(harness.store.presencePath, "utf8")).toBe(own.text);
+    },
+  );
+
+  it("leaves another running desktop's presence byte for byte", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    harness.service.startObserving();
+    await observedPresence(harness);
+    const other = await startOtherDesktop();
+    let replacement = "";
+
+    await observeAfter(harness, async () => {
+      await other.writePresence("stop", 0);
+      replacement = await readFile(harness.store.presencePath, "utf8");
+    });
+
+    expect(await readFile(harness.store.presencePath, "utf8")).toBe(
+      replacement,
+    );
+  });
+
+  it("does not republish after this desktop removes its presence", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    harness.service.startObserving();
+    await observedPresence(harness);
+
+    await observeAfter(harness, () => harness.store.removeOwnPresence());
+
+    await expect(access(harness.store.presencePath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+});
+
 describe("quit verdicts", () => {
   it("handoff is published and survives a later CLI change until released", async () => {
     const harness = makeHarness("managed", POLL_MS);
@@ -791,6 +919,9 @@ describe("quit verdicts", () => {
     expect(await presenceVerdict(harness.store)).toBe("handoff");
 
     harness.service.startObserving();
+    await vi.waitFor(() => {
+      expect(harness.views.at(-1)?.desired.rev).toBe(0);
+    });
     await writeCliPolicy(harness.store, 1, "linked");
     harness.records.fire();
     await vi.waitFor(() => {
@@ -1144,7 +1275,7 @@ describe("presence retry", () => {
     };
   }
 
-  /** Wait for one more observation tick to complete, via a fired watcher edge. */
+  /** Start another observation and wait for its presence write to be called. */
   async function fireOneTick(
     harness: Harness,
     writeSpy: MockInstance<HostLifecyclePolicyStore["writePresence"]>,
@@ -1172,14 +1303,14 @@ describe("presence retry", () => {
     const infoCallsBefore = vi.mocked(log.info).mock.calls.length;
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 2);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("keep");
-    expect(presence?.policyRev).toBe(2);
-    const infoCalls = vi.mocked(log.info).mock.calls.slice(infoCallsBefore);
-    expect(infoCalls).toContainEqual([
-      "[host-lifecycle] presence written after retry",
-      { onExit: "keep", rev: 2, attempts: 2 },
-    ]);
+    await waitForPresence(harness.store, "keep", 2);
+    await vi.waitFor(() => {
+      const infoCalls = vi.mocked(log.info).mock.calls.slice(infoCallsBefore);
+      expect(infoCalls).toContainEqual([
+        "[host-lifecycle] presence written after retry",
+        { onExit: "keep", rev: 2, attempts: 2 },
+      ]);
+    });
 
     // The write already landed: a further tick does not call it again.
     harness.records.fire();
@@ -1203,24 +1334,26 @@ describe("presence retry", () => {
     await fireOneTick(harness, writeSpy, 2);
     await fireOneTick(harness, writeSpy, 3);
 
-    const warnCalls = vi
-      .mocked(log.warn)
-      .mock.calls.slice(warnCallsBefore)
-      .filter(
-        ([message]) => message === "[host-lifecycle] presence not written",
-      );
-    const debugCalls = vi
-      .mocked(log.debug)
-      .mock.calls.slice(debugCallsBefore)
-      .filter(
-        ([message]) => message === "[host-lifecycle] presence not written",
-      );
-    expect(warnCalls.length).toBe(1);
-    expect(warnCalls[0]?.[1]).toMatchObject({ attempt: 1 });
-    expect(debugCalls.length).toBe(2);
-    expect(
-      debugCalls.map(([, fields]) => (fields as { attempt: number }).attempt),
-    ).toEqual([2, 3]);
+    await vi.waitFor(() => {
+      const warnCalls = vi
+        .mocked(log.warn)
+        .mock.calls.slice(warnCallsBefore)
+        .filter(
+          ([message]) => message === "[host-lifecycle] presence not written",
+        );
+      const debugCalls = vi
+        .mocked(log.debug)
+        .mock.calls.slice(debugCallsBefore)
+        .filter(
+          ([message]) => message === "[host-lifecycle] presence not written",
+        );
+      expect(warnCalls.length).toBe(1);
+      expect(warnCalls[0]?.[1]).toMatchObject({ attempt: 1 });
+      expect(debugCalls.length).toBe(2);
+      expect(
+        debugCalls.map(([, fields]) => (fields as { attempt: number }).attempt),
+      ).toEqual([2, 3]);
+    });
   });
 
   it("a quit verdict held through a failed identity probe is what the retry publishes, not the mode's verdict", async () => {
@@ -1241,8 +1374,7 @@ describe("presence retry", () => {
     const writeSpy = vi.spyOn(harness.store, "writePresence");
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 1);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
+    await waitForPresence(harness.store, "stop", 1);
   });
 
   it("booted with the none capability, observation ticks never call writePresence", async () => {
@@ -1298,9 +1430,7 @@ describe("presence retry", () => {
     writeSpy.mockImplementation(realWritePresence);
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 2);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("keep");
-    expect(presence?.policyRev).toBe(3);
+    await waitForPresence(harness.store, "keep", 3);
   });
 });
 
@@ -1321,19 +1451,13 @@ describe("change detection keys on (rev, mode), not rev", () => {
     expect(await presenceVerdict(harness.store)).toBe("keep");
     expect((await harness.store.readPresence())?.policyRev).toBe(5);
 
-    const writeSpy = vi.spyOn(harness.store, "writePresence");
     // Equal rev, different mode: the CLI and this desktop's own write raced
     // onto the same rev number.
     await writeCliPolicy(harness.store, 5, "linked");
     harness.service.startObserving();
     harness.records.fire();
 
-    await vi.waitFor(() => {
-      expect(writeSpy).toHaveBeenCalledWith("stop", 5);
-    });
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
-    expect(presence?.policyRev).toBe(5);
+    await waitForPresence(harness.store, "stop", 5);
   });
 
   it("GREEN control: an unequal-rev CLI write (rev 6, linked) also republishes stop", async () => {
@@ -1350,9 +1474,7 @@ describe("change detection keys on (rev, mode), not rev", () => {
     await vi.waitFor(() => {
       expect(harness.views.at(-1)?.desired.rev).toBe(6);
     });
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
-    expect(presence?.policyRev).toBe(6);
+    await waitForPresence(harness.store, "stop", 6);
   });
 });
 
@@ -1773,12 +1895,36 @@ describe("getView surfaces admittedAs, and a foreground run pends a restart unde
     expect(view.pending).toBe("none");
   });
 
-  it("readRunAdmission() freshly reads the live foreground record", async () => {
+  it("readRunIsTerminal() freshly reads the live foreground record", async () => {
     const harness = makeHarness("managed", POLL_MS);
     await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
     stubLiveIdentityMatch();
 
-    expect(await harness.service.readRunAdmission()).toBe("foreground");
+    expect(await harness.service.readRunIsTerminal()).toBe(true);
+  });
+
+  it("readRunIsTerminal() keeps the host for an in-motion supervisor record", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
+    await writeFile(
+      recordClaimPath(harness.store.supervisorPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "terminal record",
+      "utf8",
+    );
+    await rm(harness.store.supervisorPath);
+
+    expect(await harness.service.readRunIsTerminal()).toBe(true);
+  });
+
+  it("readRunIsTerminal() treats a lasting unreadable record as no terminal run", async () => {
+    const harness = makeHarness("managed", POLL_MS);
+    await mkdir(hostHome, { recursive: true });
+    await symlink("missing-target", harness.store.supervisorPath);
+
+    expect(await harness.service.readRunIsTerminal()).toBe(false);
   });
 
   it("currentRunAdmission() is null before any view is derived, and reflects the last derived view after", async () => {
@@ -1862,7 +2008,7 @@ describe("→ none commits on a not-service-run stop (the review's ruling)", () 
 // that was waiting behind the foreground run lands as soon as it ends.
 // ---------------------------------------------------------------------------
 describe("a terminal run ending applies a ready launch stage", () => {
-  const RECORDED_PID = 777_003;
+  const RECORDED_PID = process.pid;
   const RECORDED_IDENTITY = requireIdentity(
     formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026"),
   );
@@ -1923,7 +2069,7 @@ describe("a terminal run ending applies a ready launch stage", () => {
     );
   });
 
-  it("case 2: a foreground record observed twice with no edge does not call applyStaged", async () => {
+  it("does not apply a launch stage while the followed terminal record is in motion", async () => {
     const harness = makeHarness("managed", POLL_MS);
     await writeCliPolicy(harness.store, 4, "background");
     await writeRawSupervisorRun(harness.store, RECORDED_PID, "foreground");
@@ -1934,10 +2080,70 @@ describe("a terminal run ending applies a ready launch stage", () => {
       expect(harness.views.length).toBeGreaterThan(0);
     });
 
+    await writeFile(
+      recordClaimPath(harness.store.supervisorPath, "release", {
+        pid: process.pid,
+        fingerprint: await ownPidStartFingerprintAsync(),
+      }),
+      "terminal record",
+      "utf8",
+    );
+    await rm(harness.store.supervisorPath);
     harness.records.fire();
     await settle();
 
     expect(harness.controller.applyStaged).not.toHaveBeenCalled();
+  });
+
+  it("keeps following a lasting unreadable record while its pid lives and applies once it exits", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("spawn", resolve);
+    });
+    if (child.pid === undefined)
+      throw new Error("test fixture: child had no pid");
+
+    const harness = makeHarness("managed", POLL_MS);
+    try {
+      await writeRawSupervisorRun(harness.store, child.pid, "foreground");
+      stubLiveIdentityMatch();
+      harness.service.startObserving();
+      await vi.waitFor(() => {
+        expect(harness.views.length).toBeGreaterThan(0);
+      });
+
+      await rm(harness.store.supervisorPath);
+      await symlink("missing-target", harness.store.supervisorPath);
+      const observedBeforeUnreadable = harness.views.length;
+      harness.records.fire();
+      await vi.waitFor(() => {
+        expect(harness.views.length).toBeGreaterThan(observedBeforeUnreadable);
+      });
+      expect(harness.controller.applyStaged).not.toHaveBeenCalled();
+
+      const exited = new Promise<void>((resolve) => {
+        child.once("exit", () => resolve());
+      });
+      child.kill("SIGTERM");
+      await exited;
+      harness.records.fire();
+      await vi.waitFor(() => {
+        expect(harness.controller.applyStaged).toHaveBeenCalledTimes(1);
+      });
+      expect(harness.controller.applyStaged).toHaveBeenCalledWith(
+        "launch",
+        false,
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((resolve) => {
+          child.once("exit", () => resolve());
+        });
+        child.kill("SIGTERM");
+        await exited;
+      }
+    }
   });
 
   it("case 3: a service run ending does not call applyStaged (only a foreground run ending does)", async () => {

@@ -1,10 +1,11 @@
 import { useCallback } from "react";
-import { v4 as uuidv4 } from "uuid";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useOwnerSandboxOpensLive } from "@/hooks/chats/use-owner-sandbox-opens-live";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import {
   useEpicNodeHostId,
   useEpicNodeOwnerUserId,
@@ -19,7 +20,6 @@ interface EpicAgentOpenInput {
   readonly epicId: string;
   readonly nodeId: string;
   readonly name: string;
-  readonly type: "chat" | "terminal-agent";
 }
 
 /**
@@ -32,7 +32,7 @@ interface EpicAgentOpenInput {
 export function useEpicAgentOpenRef(
   input: EpicAgentOpenInput,
 ): () => EpicArtifactRef | PublishedChatTileRef {
-  const { epicId, nodeId, name, type } = input;
+  const { epicId, nodeId, name } = input;
   const projectedOwnerHostId = useEpicNodeHostId(nodeId);
   const ownerUserId = useEpicNodeOwnerUserId(nodeId);
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
@@ -50,34 +50,31 @@ export function useEpicAgentOpenRef(
   const ownerSandboxOpensLive = useOwnerSandboxOpensLive(projectedOwnerHostId);
   const ownerIsUnreachable =
     ownerReachability.status === "unreachable" && !ownerSandboxOpensLive;
+  const recordHead = useEpicChatRecordHead(epicId, ownerUserId, nodeId);
+  const ownerPoolState = useChatOwnerPoolState(
+    ownerUserId !== null && recordHead !== null ? projectedOwnerHostId : null,
+  );
 
   return useCallback(
     () =>
-      type === "chat"
-        ? makeChatOpenTileRef({
-            taskId: epicId,
-            chatId: nodeId,
-            name,
-            ownerHostId: projectedOwnerHostId,
-            ownerUserId,
-            ownerIsUnreachable,
-            ownerRefusesStore,
-            sessionHostId,
-          })
-        : {
-            id: nodeId,
-            instanceId: uuidv4(),
-            type,
-            name,
-            hostId: projectedOwnerHostId ?? sessionHostId,
-          },
+      makeChatOpenTileRef({
+        taskId: epicId,
+        chatId: nodeId,
+        name,
+        ownerHostId: projectedOwnerHostId,
+        ownerUserId,
+        ownerIsUnreachable,
+        ownerRefusesStore,
+        ownerPoolState,
+        sessionHostId,
+      }),
     [
       epicId,
       nodeId,
       name,
-      type,
       ownerIsUnreachable,
       ownerRefusesStore,
+      ownerPoolState,
       ownerUserId,
       projectedOwnerHostId,
       sessionHostId,

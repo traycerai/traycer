@@ -1,4 +1,5 @@
 import {
+  Bot,
   Files,
   Folder,
   FolderGit2,
@@ -15,14 +16,9 @@ import {
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { browserTabFaviconUrl } from "@/lib/browser-view/browser-tab-display";
-import {
-  EPIC_NODE_ICONS,
-  TUI_AGENT_HARNESS_LABELS,
-} from "@/lib/artifacts/node-display";
+import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import type {
-  AgentMentionInterface,
   BrowserTabMentionEntry,
-  EpicAgentMentionEntry,
   MentionPreview,
   MentionSuggestionEntry,
   WorkspaceEntry,
@@ -42,73 +38,14 @@ import { TracyGlyph } from "@/components/bots/tracy-glyph";
 export const MENU_ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
 const NODE_ROW_ICON_CLASS = "size-4 shrink-0";
 
-/**
- * Interface label for an Agent row. The product axis is
- * **Interface: Chat / Terminal** - both arms are Agents, so this reads as a
- * qualifier on one entity, not as two entity types.
- */
-const AGENT_INTERFACE_LABELS: Readonly<Record<AgentMentionInterface, string>> =
-  {
-    chat: "Chat",
-    terminal: "Terminal",
-  };
-
-/**
- * Shown when an Agent's runtime has no agent-to-agent inbox at all (Codex /
- * OpenCode Terminal Agents today). The row stays selectable - this only stops
- * the picker from implying the Agent is messageable. Its ABSENCE is not a
- * promise of delivery: see `runtimeSupportsMessageDelivery`, which is the
- * runtime arm of the host's send gate, not full routability.
- */
-const REFERENCE_ONLY_LABEL = "Reference only";
-
-/**
- * Secondary context that disambiguates two Agents sharing a title: which
- * interface it uses, which coding agent backs it (Terminal only - a chat's
- * harness label is not statically known in the renderer), and whether its
- * runtime can receive agent-to-agent messages at all.
- */
-export function agentEntrySecondaryContext(
-  entry: EpicAgentMentionEntry,
-): string {
-  const parts = [AGENT_INTERFACE_LABELS[entry.agentInterface]];
-  if (entry.kind === "epic-terminal-agent") {
-    parts.push(TUI_AGENT_HARNESS_LABELS[entry.harnessId]);
-  }
-  if (!entry.runtimeSupportsMessageDelivery) parts.push(REFERENCE_ONLY_LABEL);
-  return parts.join(" · ");
-}
-
-/**
- * The menu ROW's trailing text for an Agent, as opposed to the preview
- * panel's `agentEntrySecondaryContext`: no interface label ("Chat",
- * "Terminal") - the row's trailing slot shows the Agent's last-activity
- * time, which is what helps pick between same-named rows - while the
- * harness name and the reference-only marker disambiguate.
- */
-function agentEntryRowDetail(entry: EpicAgentMentionEntry): string {
-  const parts: string[] = [];
-  if (entry.kind === "epic-terminal-agent") {
-    parts.push(TUI_AGENT_HARNESS_LABELS[entry.harnessId]);
-  }
-  if (!entry.runtimeSupportsMessageDelivery) parts.push(REFERENCE_ONLY_LABEL);
-  return parts.join(" · ");
-}
-
-function isAgentEntry(
-  entry: MentionSuggestionEntry,
-): entry is EpicAgentMentionEntry {
-  return entry.kind === "epic-chat" || entry.kind === "epic-terminal-agent";
-}
-
 export function detailForSuggestion(entry: MentionSuggestionEntry): string {
   if (entry.kind === "file" || entry.kind === "folder") {
     return dirnameOfPath(entry.relPath);
   }
   // Agent rows are always current-Task, so the epic title the artifact rows use
-  // here carries no signal; harness + capability disambiguate, and the row
-  // renders its last-activity time as a separate trailing element.
-  if (isAgentEntry(entry)) return agentEntryRowDetail(entry);
+  // here carries no signal; the row renders its last-activity time as a
+  // separate trailing element instead.
+  if (entry.kind === "epic-chat") return "";
   // Two shells started in the same Task routinely share a title; the working
   // directory is what tells them apart.
   if (entry.kind === "epic-terminal") return entry.cwd;
@@ -124,7 +61,7 @@ export function descriptionForSuggestion(
   if (entry.kind === "epic-artifact" && entry.description === entry.epicTitle) {
     return "";
   }
-  if (isAgentEntry(entry) && entry.description === entry.epicTitle) {
+  if (entry.kind === "epic-chat" && entry.description === entry.epicTitle) {
     return "";
   }
   // A browser tab carries no separate `description` field - the row's detail
@@ -176,11 +113,10 @@ export function previewForSuggestion(
         mono: false,
       };
     case "epic-chat":
-    case "epic-terminal-agent":
       return {
         kind: "text",
         primary: entry.label,
-        secondary: agentEntrySecondaryContext(entry),
+        secondary: null,
         mono: false,
       };
     case "epic-terminal":
@@ -267,13 +203,6 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
       );
     case "epic-chat":
       return <StaticEpicNodeIcon type="chat" className={NODE_ROW_ICON_CLASS} />;
-    case "epic-terminal-agent":
-      return (
-        <StaticEpicNodeIcon
-          type="terminal-agent"
-          className={NODE_ROW_ICON_CLASS}
-        />
-      );
     case "epic-terminal":
       return (
         <StaticEpicNodeIcon type="terminal" className={NODE_ROW_ICON_CLASS} />
@@ -302,18 +231,15 @@ function browserTabRowIcon(entry: BrowserTabMentionEntry): ReactElement {
   );
 }
 
-/**
- * Icon for the unified **Agents** mention category. Uses the terminal-agent
- * glyph (a bot) rather than the chat bubble: the category spans both
- * interfaces, so the conversational icon would under-describe it.
- */
+/** Icon for the **Agents** mention category. */
 export function agentCategoryIcon(): ReactElement {
-  return categoryNodeIcon("terminal-agent");
+  return <Bot className={MENU_ICON_CLASS} aria-hidden />;
 }
 
 /** Icon for the **Terminals** mention category and its rows. */
 export function terminalCategoryIcon(): ReactElement {
-  return categoryNodeIcon("terminal");
+  const Icon: LucideIcon = EPIC_NODE_ICONS.terminal;
+  return <Icon className={MENU_ICON_CLASS} aria-hidden />;
 }
 
 /** Icon for the **Tracy** mention category: Tracy as a kind, no one bot's. */
@@ -344,9 +270,4 @@ export function epicIcon(): ReactElement {
 
 export function artifactsIcon(): ReactElement {
   return <Files className={MENU_ICON_CLASS} aria-hidden />;
-}
-
-function categoryNodeIcon(kind: "terminal-agent" | "terminal"): ReactElement {
-  const Icon: LucideIcon = EPIC_NODE_ICONS[kind];
-  return <Icon className={MENU_ICON_CLASS} aria-hidden />;
 }

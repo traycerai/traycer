@@ -344,7 +344,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
             serviceTier: "",
           },
           onSettingsChange: null,
-          tuiOnly: false,
           chatLineCarriesAutoMode: null,
           ultracodeCarried: false,
           hostId: "host-1",
@@ -1030,7 +1029,6 @@ describe("<BotChannelSettingsPanel /> Max Mode label", () => {
           models: [],
           modelsLoaded: false,
           modelsFailed: false,
-          tuiOnly: false,
         });
       });
     // The first write may settle derived state; a second write with fresh

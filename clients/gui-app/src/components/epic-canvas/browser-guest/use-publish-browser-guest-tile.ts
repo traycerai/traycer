@@ -1,11 +1,14 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
+import type { HostedTileViewTabKind } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import {
   browserGuestCssAnchorName,
   browserGuestCssClipAnchorName,
   browserGuestCssClipSizeAnchorName,
   clearBrowserGuestTilePlacement,
+  markBrowserGuestTile,
   setBrowserGuestTilePlacement,
+  unmarkBrowserGuestTile,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import {
   notifyTileRects,
@@ -25,6 +28,7 @@ export function usePublishBrowserGuestTile(input: {
   } | null;
   readonly instanceId: string;
   readonly viewTabId: string;
+  readonly viewTabKind: HostedTileViewTabKind;
   readonly paneId: string;
   readonly presented: boolean;
   readonly tileKey: BrowserViewTileKey | null;
@@ -37,6 +41,7 @@ export function usePublishBrowserGuestTile(input: {
     surfaceRef,
     stageRef,
     viewTabId,
+    viewTabKind,
     paneId,
     tileKey,
     viewport,
@@ -70,11 +75,13 @@ export function usePublishBrowserGuestTile(input: {
     const surface = surfaceRef.current;
     if (surface !== null) {
       surface.style.setProperty("anchor-name", anchorName);
+      markBrowserGuestTile(surface, registrationId);
     }
     setBrowserGuestTilePlacement(owner, {
       registrationId,
       instanceId,
       viewTabId,
+      viewTabKind,
       paneId,
       presented,
       viewport:
@@ -91,6 +98,7 @@ export function usePublishBrowserGuestTile(input: {
     registrationId,
     surfaceRef,
     viewTabId,
+    viewTabKind,
     width,
     height,
     scale,
@@ -105,6 +113,7 @@ export function usePublishBrowserGuestTile(input: {
     return () => {
       if (surface?.style.getPropertyValue("anchor-name") === anchorName)
         surface.style.removeProperty("anchor-name");
+      if (surface !== null) unmarkBrowserGuestTile(surface, registrationId);
       clearBrowserGuestTilePlacement(owner, registrationId);
     };
   }, [anchorName, owner, registrationId, surfaceRef]);

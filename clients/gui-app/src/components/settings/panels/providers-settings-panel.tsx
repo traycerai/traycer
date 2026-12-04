@@ -125,9 +125,9 @@ import {
   filterProviderRail,
   type ProviderRailView,
 } from "./provider-rail-filter";
-import { TerminalAgentArgsSection } from "./terminal-agent-args-section";
 import { ProviderNativeMemoryGroup } from "./provider-native-memory-group";
 import { ClaudeAgentLaunchGroup } from "./claude-agent-launch-group";
+import { ClaudeArtifactsGroup } from "./claude-artifacts-group";
 import { ProviderNativeSubagentsGroup } from "./provider-native-subagents-group";
 import { ClaudeSessionNameGroup } from "./claude-session-name-group";
 import { ProviderAutoJudgeSection } from "./provider-auto-judge-section";
@@ -1982,16 +1982,13 @@ function ProviderTabBody({
             providers={providers}
             hostId={hostId}
           />
-          <TerminalAgentArgsSection
-            key={state.terminalAgentArgs}
-            state={state}
-          />
           {/* Keyed by provider: the group holds a local echo of the user's
               flip while the host's read-back is in flight, and that echo
               belongs to one provider. */}
           <ProviderNativeSubagentsGroup key={state.providerId} state={state} />
           {/* Keyed by provider for the same reason. */}
           <ProviderNativeMemoryGroup key={state.providerId} state={state} />
+          <ClaudeArtifactsGroup providerId={state.providerId} hostId={hostId} />
           {state.providerId === "claude-code" && hostId !== null ? (
             <ClaudeAgentLaunchGroup key={hostId} hostId={hostId} />
           ) : null}

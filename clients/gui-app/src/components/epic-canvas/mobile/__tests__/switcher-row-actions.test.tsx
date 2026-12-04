@@ -1,10 +1,7 @@
 /**
- * `SwitcherRowActions`'s terminal-agent delete must target the row's OWNING
- * host, not whichever host the session/window happens to be on - a
- * host-minted id is unique per host, not globally. Tile-close and
- * closed-payload cleanup for the delete are owned by the mutation hook
- * itself (`useEpicDeleteTuiAgent`, mocked here) and covered by that hook's
- * own regression suite, not this component-level one.
+ * `SwitcherRowActions`'s chat delete must target the row's OWNING host, not
+ * whichever host the session/window happens to be on - a host-minted id is
+ * unique per host, not globally.
  *
  * Network mutation hooks are mocked; the open-epic store feeding
  * `useEpicNodeHostId` is real, since the owner-host derivation this suite
@@ -13,11 +10,13 @@
 import { type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -26,38 +25,43 @@ import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import {
   EpicSessionContext,
+  handleHostIds,
   __getOpenEpicRegistryForTests,
 } from "@/lib/registries/epic-session-registry";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
+  type OpenStoreForTestOptions,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
+import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
 import type {
   ArtifactProjection,
   ChatProjection,
-  TuiAgentProjection,
 } from "@/stores/epics/open-epic/types";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
 
 const {
-  deleteTuiAgentMutate,
   deleteChatMutate,
   deleteArtifactMutate,
   exportMutate,
+  renameArtifactMutate,
   useEpicExportArtifacts,
 } = vi.hoisted(() => {
   const exportMutate = vi.fn();
   return {
-    deleteTuiAgentMutate: vi.fn(),
     deleteChatMutate: vi.fn(),
     deleteArtifactMutate: vi.fn(),
     exportMutate,
+    renameArtifactMutate: vi.fn(),
     // A hook the row's menu body calls on mount, so its call count says
     // whether the body is mounted.
     useEpicExportArtifacts: vi.fn(() => ({
@@ -79,24 +83,27 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-vi.mock("@/hooks/epic/use-epic-tui-agent-mutations", () => ({
-  useEpicDeleteTuiAgent: () => ({
-    mutate: deleteTuiAgentMutate,
-    isPending: false,
-  }),
-  useEpicRenameTuiAgent: () => ({
-    mutateAsync: vi.fn(() => new Promise(() => undefined)),
-    isPending: false,
-  }),
-}));
+const realArtifactDelete = vi.hoisted(() => ({ active: false }));
 
-vi.mock("@/hooks/epic/use-epic-node-mutations", () => ({
-  useEpicDeleteArtifact: () => ({
-    mutate: deleteArtifactMutate,
-    isPending: false,
-  }),
-  useEpicRenameArtifact: () => ({ mutate: vi.fn(), isPending: false }),
-}));
+vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-node-mutations")
+    >();
+  return {
+    ...actual,
+    useEpicDeleteArtifact: (artifactId: string | null) => {
+      const mutation = actual.useEpicDeleteArtifact(artifactId);
+      return realArtifactDelete.active
+        ? mutation
+        : { mutate: deleteArtifactMutate, isPending: false };
+    },
+    useEpicRenameArtifact: () => ({
+      mutate: renameArtifactMutate,
+      isPending: false,
+    }),
+  };
+});
 
 vi.mock("@/hooks/terminal/use-terminal-kill-for-mutation", () => ({
   useTerminalKillFor: () => ({ mutate: vi.fn(), isPending: false }),
@@ -152,7 +159,9 @@ function makeMeta(): SnapshotMetaEpic {
   };
 }
 
-function newSession(): OpenedStoreForTest {
+function newSession(
+  writeCommand: OpenStoreForTestOptions["writeCommand"],
+): OpenedStoreForTest {
   const captured: { value: EpicStreamCallbacks | null } = { value: null };
   const factory: EpicStreamClientFactory = (_id, callbacks) => {
     captured.value = callbacks;
@@ -169,40 +178,47 @@ function newSession(): OpenedStoreForTest {
     epicId: EPIC_ID,
     userId: VIEWER_ID,
     factories: { streamClientFactory: factory, laneSelection: null },
-    writeCommand: null,
+    writeCommand,
   });
   if (captured.value === null) throw new Error("stream factory not invoked");
   const seed = new Y.Doc();
   seed.getMap("epic").set("chats", new Y.Map<unknown>());
+  if (writeCommand !== null)
+    captured.value.onConnectionStatus("open", null, false, null);
   captured.value.onSnapshot(makeMeta(), Y.encodeStateAsUpdate(seed));
   return handle;
 }
 
-function tuiAgentProjection(hostId: string): TuiAgentProjection {
+function seedArtifactRecord(id: string): void {
+  const entry = new Y.Map<unknown>();
+  entry.set("id", id);
+  entry.set("kind", "spec");
+  entry.set("title", "Artifact One");
+  entry.set("parentId", null);
+  entry.set("createdAt", 1);
+  entry.set("updatedAt", 2);
+  const artifacts = new Y.Map<unknown>();
+  artifacts.set(id, entry);
+  handle.doc.transact(() => {
+    handle.doc.getMap("epic").set("artifacts", artifacts);
+  });
+}
+
+function ownedChat(hostId: string): ChatProjection {
   return {
     id: NODE_ID,
-    docResident: false,
-    origin: "registry",
-    harnessId: null,
-    title: "Shared terminal agent",
+    title: "Shared agent",
     parentId: null,
     createdAt: 1,
     updatedAt: 2,
     userId: VIEWER_ID,
+    ownedByViewer: true,
     hostId,
-    workspaceFolders: [],
-    workspaceMode: undefined,
-    model: null,
-    reasoningEffort: null,
-    agentMode: "regular",
+    isTitleEditedByUser: false,
+    docResident: false,
+    pendingMove: false,
+    settings: null,
     archivedAt: null,
-    profileId: null,
-    harnessSessionId: null,
-    terminalAgentArgs: null,
-    terminalShellCommand: null,
-    terminalShellArgs: null,
-    sessionState: null,
-    lastExit: null,
   };
 }
 
@@ -216,13 +232,13 @@ beforeEach(() => {
   });
   const registry = __getOpenEpicRegistryForTests();
   registry.disposeAll();
-  handle = newSession();
+  handle = newSession(null);
   registry.acquireMounted(EPIC_ID, () => handle);
   // The row's owning host - `agent-shared` is bound to host-B in the record
   // plane, which is what `useEpicNodeHostId` (real, under test) resolves.
   handle.store.setState({
-    tuiAgents: {
-      byId: { [NODE_ID]: tuiAgentProjection(HOST_B) },
+    chats: {
+      byId: { [NODE_ID]: ownedChat(HOST_B) },
       allIds: [NODE_ID],
     },
   });
@@ -236,6 +252,7 @@ afterEach(() => {
   handle.store.getState().dispose();
   vi.clearAllMocks();
   deletedArtifacts.available = false;
+  realArtifactDelete.active = false;
 });
 
 function Wrapper(props: { readonly children: ReactNode }): ReactNode {
@@ -248,15 +265,15 @@ function Wrapper(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-describe("SwitcherRowActions terminal-agent delete", () => {
+describe("SwitcherRowActions chat delete", () => {
   it("sends the delete to the row's OWNING host, derived from the real projection", () => {
     render(
       <SwitcherRowActions
         epicId={EPIC_ID}
         tabId={tabId}
-        kind="terminal-agent"
+        kind="chat"
         nodeId={NODE_ID}
-        name="Shared terminal agent"
+        name="Shared agent"
       />,
       { wrapper: Wrapper },
     );
@@ -268,9 +285,9 @@ describe("SwitcherRowActions terminal-agent delete", () => {
     fireEvent.click(screen.getByTestId(`switcher-delete-${NODE_ID}`));
     fireEvent.click(screen.getByTestId("confirm-action"));
 
-    expect(deleteTuiAgentMutate).toHaveBeenCalledExactlyOnceWith({
+    expect(deleteChatMutate).toHaveBeenCalledExactlyOnceWith({
       epicId: EPIC_ID,
-      tuiAgentId: NODE_ID,
+      chatId: NODE_ID,
       hostId: HOST_B,
     });
   });
@@ -378,7 +395,7 @@ describe("artifact export", () => {
     const empty = { byId: {}, allIds: [] };
     handle.store.setState({
       artifacts: artifactSlice,
-      tree: projectTreeSlice(artifactSlice, empty, empty),
+      tree: projectTreeSlice(artifactSlice, empty),
     });
     render(
       <SwitcherRowActions
@@ -458,14 +475,14 @@ describe("artifact export", () => {
     expect(document.activeElement).toBe(items[0]);
   });
 
-  it("has no export items on a terminal-agent row", () => {
+  it("has no export items on a chat row", () => {
     render(
       <SwitcherRowActions
         epicId={EPIC_ID}
         tabId={tabId}
-        kind="terminal-agent"
+        kind="chat"
         nodeId={NODE_ID}
-        name="Shared terminal agent"
+        name="Shared agent"
       />,
       { wrapper: Wrapper },
     );
@@ -542,6 +559,97 @@ describe("artifact export", () => {
   );
 });
 
+describe("artifact rename while the field becomes busy", () => {
+  beforeEach(async () => {
+    __getOpenEpicRegistryForTests().disposeAll();
+    handle.dispose();
+    handle = newSession(() => Promise.resolve({ hostId: "test-host" }));
+    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+    seedArtifactRecord(ARTIFACT_NODE_ID);
+    await handle.flush();
+  });
+
+  it("keeps the mobile dialog draft while a real rename is occupied, then admits its save after the echo", async () => {
+    render(
+      <SwitcherRowActions
+        epicId={EPIC_ID}
+        tabId={tabId}
+        kind="artifact"
+        nodeId={ARTIFACT_NODE_ID}
+        name="Artifact One"
+      />,
+      { wrapper: Wrapper },
+    );
+
+    fireEvent.pointerDown(
+      screen.getByTestId(`switcher-more-${ARTIFACT_NODE_ID}`),
+      { button: 0 },
+    );
+    fireEvent.click(screen.getByTestId(`switcher-rename-${ARTIFACT_NODE_ID}`));
+
+    const input = screen.getByTestId(
+      `switcher-rename-input-${ARTIFACT_NODE_ID}`,
+    );
+    fireEvent.change(input, { target: { value: "Draft title" } });
+    const busyKey = writeFieldKey("rename", ARTIFACT_NODE_ID);
+    const submission = handle.store.getState().submitWriteCommand({
+      kind: "rename-artifact",
+      artifactId: ARTIFACT_NODE_ID,
+      title: "Busy title",
+    });
+    if (submission === "busy")
+      throw new Error("the switcher fixture's first rename was refused");
+    const commandId = await submission;
+    if (commandId === null)
+      throw new Error("expected artifact rename admission");
+    await act(async () => {
+      await handle.flush();
+    });
+    const terminal = await handle.store
+      .getState()
+      .waitForWriteCommand(commandId);
+    expect(terminal.state).toBe("committed");
+    expect(handle.store.getState().occupiedWriteFields[busyKey]).toBe(true);
+
+    expect(input).toHaveProperty("value", "Draft title");
+    expect(
+      screen.getByTestId(`switcher-rename-save-${ARTIFACT_NODE_ID}`),
+    ).toHaveProperty("disabled", true);
+    expect(renameArtifactMutate).not.toHaveBeenCalled();
+
+    const rawArtifacts: unknown = handle.doc.getMap("epic").get("artifacts");
+    if (!(rawArtifacts instanceof Y.Map))
+      throw new Error("expected artifact map");
+    const rawEntry: unknown = rawArtifacts.get(ARTIFACT_NODE_ID);
+    if (!(rawEntry instanceof Y.Map)) throw new Error("expected artifact row");
+    await act(async () => {
+      handle.doc.transact(() => {
+        rawEntry.set("title", "Busy title");
+        rawEntry.set("updatedAt", 4);
+      });
+      await handle.flush();
+    });
+    await waitFor(() =>
+      expect(handle.store.getState().occupiedWriteFields[busyKey]).not.toBe(
+        true,
+      ),
+    );
+
+    expect(screen.getByTestId("switcher-rename-dialog")).toBeTruthy();
+    expect(input).toHaveProperty("value", "Draft title");
+    const save = screen.getByTestId(`switcher-rename-save-${ARTIFACT_NODE_ID}`);
+    expect(save).toHaveProperty("disabled", false);
+    fireEvent.click(save);
+
+    expect(renameArtifactMutate).toHaveBeenCalledExactlyOnceWith({
+      epicId: EPIC_ID,
+      artifactId: ARTIFACT_NODE_ID,
+      title: "Draft title",
+    });
+    expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull();
+  });
+});
+
 /**
  * The switcher reads the disclosure the sidebar reads, so these expect the
  * sidebar's own sentences (`epic-sidebar-selection-mode.test.tsx`) for the same
@@ -554,16 +662,11 @@ describe("delete disclosure", () => {
 
   function seedTree(
     artifacts: readonly ArtifactProjection[],
-    tuiAgents: readonly TuiAgentProjection[],
     chats: readonly ChatProjection[],
   ): void {
     const artifactSlice = {
       byId: Object.fromEntries(artifacts.map((entry) => [entry.id, entry])),
       allIds: artifacts.map((entry) => entry.id),
-    };
-    const tuiSlice = {
-      byId: Object.fromEntries(tuiAgents.map((entry) => [entry.id, entry])),
-      allIds: tuiAgents.map((entry) => entry.id),
     };
     const chatSlice = {
       byId: Object.fromEntries(chats.map((entry) => [entry.id, entry])),
@@ -571,9 +674,8 @@ describe("delete disclosure", () => {
     };
     handle.store.setState({
       artifacts: artifactSlice,
-      tuiAgents: tuiSlice,
       chats: chatSlice,
-      tree: projectTreeSlice(artifactSlice, chatSlice, tuiSlice),
+      tree: projectTreeSlice(artifactSlice, chatSlice),
     });
   }
 
@@ -589,13 +691,14 @@ describe("delete disclosure", () => {
       hostId: HOST_B,
       isTitleEditedByUser: false,
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     };
   }
 
   function openDeleteDialog(
-    kind: "artifact" | "terminal-agent",
+    kind: "artifact" | "chat",
     nodeId: string,
   ): HTMLElement {
     render(
@@ -615,9 +718,8 @@ describe("delete disclosure", () => {
     return screen.getByTestId("confirm-destructive-dialog");
   }
 
-  function markBothListsAnswered(): void {
+  function markChatListAnswered(): void {
     handle.store.getState().markChatRecordListAuthoritative();
-    handle.store.getState().markTuiAgentRecordListAuthoritative();
   }
 
   it("counts an artifact's subtree in the sidebar's sentence, whatever the agent lists have answered", () => {
@@ -630,7 +732,6 @@ describe("delete disclosure", () => {
           parentId: ARTIFACT_NODE_ID,
         }),
       ],
-      [],
       [],
     );
 
@@ -653,7 +754,6 @@ describe("delete disclosure", () => {
           parentId: ARTIFACT_NODE_ID,
         }),
       ],
-      [],
       [],
     );
 
@@ -678,7 +778,6 @@ describe("delete disclosure", () => {
   it("promises no delete of an agent whose parent corruptly names the artifact", () => {
     seedTree(
       [artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" })],
-      [],
       [chatProjection(ARTIFACT_NODE_ID)],
     );
 
@@ -703,7 +802,6 @@ describe("delete disclosure", () => {
           parentId: CHAT_ID,
         }),
       ],
-      [],
       [chatProjection(ARTIFACT_NODE_ID)],
     );
 
@@ -712,11 +810,21 @@ describe("delete disclosure", () => {
     expect(within(dialog).queryByTestId("confirm-cascade-meta")).toBeNull();
   });
 
-  it("states no agent count while only the terminal-agent list is unanswered", () => {
-    seedTree([], [tuiAgentProjection(HOST_B)], []);
-    handle.store.getState().markChatRecordListAuthoritative();
+  it("states no agent count while the chat list is unanswered", () => {
+    seedTree(
+      [],
+      [
+        ownedChat(HOST_B),
+        {
+          ...ownedChat(HOST_B),
+          id: CHILD_AGENT_ID,
+          title: "Nested agent",
+          parentId: NODE_ID,
+        },
+      ],
+    );
 
-    const dialog = openDeleteDialog("terminal-agent", NODE_ID);
+    const dialog = openDeleteDialog("chat", NODE_ID);
 
     expect(
       within(dialog).getByText(
@@ -725,22 +833,22 @@ describe("delete disclosure", () => {
     ).toBeTruthy();
   });
 
-  it("states the count once both agent lists have answered", () => {
+  it("states the count once the chat list has answered", () => {
     seedTree(
       [],
       [
-        tuiAgentProjection(HOST_B),
+        ownedChat(HOST_B),
         {
-          ...tuiAgentProjection(HOST_B),
+          ...ownedChat(HOST_B),
           id: CHILD_AGENT_ID,
+          title: "Nested agent",
           parentId: NODE_ID,
         },
       ],
-      [],
     );
-    markBothListsAnswered();
+    markChatListAnswered();
 
-    const dialog = openDeleteDialog("terminal-agent", NODE_ID);
+    const dialog = openDeleteDialog("chat", NODE_ID);
 
     expect(
       within(dialog).getByText(
@@ -748,4 +856,127 @@ describe("delete disclosure", () => {
       ),
     ).toBeTruthy();
   });
+});
+
+it("submits the switcher delete witness for a pool parent with a moved child", async () => {
+  const predecessorReply = Promise.withResolvers<{
+    readonly hostId: string;
+  }>();
+  const predecessorStarted = Promise.withResolvers<void>();
+  const fixture = openPoolWriteAdoptionFixture({
+    epoch: "switcher-confirmation",
+    epicId: EPIC_ID,
+    userId: VIEWER_ID,
+    artifactIds: [ARTIFACT_NODE_ID, "artifact-source", "ticket-child"],
+    initialParents: { "ticket-child": "artifact-source" },
+    write: (_commandId, intent) => {
+      if (
+        intent.kind === "reparent-artifact" &&
+        intent.artifactId === "ticket-child"
+      ) {
+        predecessorStarted.resolve();
+        return predecessorReply.promise;
+      }
+      return Promise.resolve({ hostId: POOL_HOST_ID });
+    },
+  });
+  handleHostIds.set(fixture.handle, POOL_HOST_ID);
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: VIEWER_ID,
+      userName: "Test viewer",
+      email: "viewer@example.com",
+    },
+    { userId: VIEWER_ID, username: "test-viewer" },
+    [],
+  );
+  realArtifactDelete.active = true;
+
+  try {
+    const moveSubmission = fixture.handle.store.getState().submitWriteCommand({
+      kind: "reparent-artifact",
+      artifactId: "ticket-child",
+      parentId: ARTIFACT_NODE_ID,
+    });
+    if (moveSubmission === "busy")
+      throw new Error("the fixture unexpectedly occupied its child move");
+    const moveId = await moveSubmission;
+    if (moveId === null) throw new Error("the fixture refused its child move");
+    await predecessorStarted.promise;
+    await waitFor(() => {
+      expect(
+        fixture.handle.store.getState().artifacts.byId["ticket-child"]
+          ?.parentId,
+      ).toBe(ARTIFACT_NODE_ID);
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={fixture.handle}>
+          <SwitcherRowActions
+            epicId={EPIC_ID}
+            tabId={tabId}
+            kind="artifact"
+            nodeId={ARTIFACT_NODE_ID}
+            name="Original artifact title"
+          />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.pointerDown(
+      screen.getByTestId(`switcher-more-${ARTIFACT_NODE_ID}`),
+      { button: 0 },
+    );
+    fireEvent.click(screen.getByTestId(`switcher-delete-${ARTIFACT_NODE_ID}`));
+    expect(
+      await screen.findByTestId("confirm-destructive-dialog"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    let submittedDelete = fixture.handle.store
+      .getState()
+      .writeCommands.find(
+        (command) => command.intent.kind === "delete-artifact",
+      );
+    await waitFor(() => {
+      submittedDelete = fixture.handle.store
+        .getState()
+        .writeCommands.find(
+          (command) => command.intent.kind === "delete-artifact",
+        );
+      expect(submittedDelete).toBeDefined();
+    });
+    if (
+      submittedDelete === undefined ||
+      submittedDelete.intent.kind !== "delete-artifact"
+    ) {
+      throw new Error("the confirmed delete was not submitted locally");
+    }
+    expect(submittedDelete.intent.confirmedWitness).toEqual({
+      kind: "delete-artifact",
+      taskId: EPIC_ID,
+      artifact: { id: ARTIFACT_NODE_ID, kind: "spec", createdAt: 10 },
+      parentId: null,
+      descendants: [
+        {
+          artifact: { id: "ticket-child", kind: "spec", createdAt: 10 },
+          parentId: ARTIFACT_NODE_ID,
+        },
+      ],
+    });
+
+    predecessorReply.resolve({ hostId: POOL_HOST_ID });
+    const [moveOutcome, deleteOutcome] = await Promise.all([
+      fixture.handle.store.getState().waitForWriteCommand(moveId),
+      fixture.handle.store
+        .getState()
+        .waitForWriteCommand(submittedDelete.commandId),
+    ]);
+    expect(moveOutcome.state).toBe("committed");
+    expect(deleteOutcome.state).toBe("committed");
+  } finally {
+    predecessorReply.resolve({ hostId: POOL_HOST_ID });
+    fixture.handle.dispose();
+    useAuthStore.getState().setSignedOut();
+  }
 });

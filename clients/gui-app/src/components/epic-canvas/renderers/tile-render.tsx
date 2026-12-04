@@ -21,7 +21,7 @@ import {
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { TileKindToRefMap } from "@/stores/epics/canvas/tile-kind-types";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
-import { TileErrorBoundary } from "./tile-error-boundary";
+import { CanvasTileErrorBoundary } from "./tile-error-boundary";
 import { BrowserSessionsHostBoundary } from "./browser-sessions-provider";
 import { BrowserSessionTile } from "./browser-session-tile";
 import { ChatTile } from "./chat-tile";
@@ -30,7 +30,6 @@ import { ReviewTile } from "./review-tile";
 import { SpecTile } from "./spec-tile";
 import { StoryTile } from "./story-tile";
 import { TerminalTile } from "./terminal-tile";
-import { TuiAgentTile } from "./tui-agent-tile";
 import { TicketTile } from "./ticket-tile";
 import { WorkspaceFileTile } from "./workspace-file-tile";
 import { GitDiffTile } from "./git-diff-tile";
@@ -65,14 +64,6 @@ type TileRendererRegistry = {
 const TILE_RENDERERS: TileRendererRegistry = {
   chat: ({ node, viewTabId, tileId, isActive }) => (
     <ChatTile
-      node={node}
-      viewTabId={viewTabId}
-      tileId={tileId}
-      isActive={isActive}
-    />
-  ),
-  "terminal-agent": ({ node, viewTabId, tileId, isActive }) => (
-    <TuiAgentTile
       node={node}
       viewTabId={viewTabId}
       tileId={tileId}
@@ -276,10 +267,7 @@ export function renderTile(args: TileRenderArgs<EpicCanvasTileRef>): ReactNode {
             isActive={args.isActive}
           >
             <TileMinimapScope tileInstanceId={args.node.instanceId}>
-              <TileErrorBoundary
-                instanceId={args.node.instanceId}
-                resetKey={args.node.instanceId}
-              >
+              <CanvasTileErrorBoundary node={args.node}>
                 <SandboxTileStateFrame
                   chat={
                     args.node.type === "chat"
@@ -291,7 +279,7 @@ export function renderTile(args: TileRenderArgs<EpicCanvasTileRef>): ReactNode {
                     {tileRenderer(args.node.type)(args)}
                   </HostTeamPeopleProvider>
                 </SandboxTileStateFrame>
-              </TileErrorBoundary>
+              </CanvasTileErrorBoundary>
             </TileMinimapScope>
           </TileFindScope>
         </LinkTargetProvider>

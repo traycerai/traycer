@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { FolderPlus, RotateCw } from "lucide-react";
+import { FolderPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -26,12 +26,6 @@ export function WorkspaceFolderRows(props: {
   readonly addFolderPending: boolean;
   readonly addFolderDisabled: boolean;
   readonly addFolderDisabledReason: string | null;
-  // Terminal-agent "Update": applies the staged folder edits and resumes the
-  // PTY. `null` on chat / landing surfaces (no live session to resume), where
-  // the button is hidden. When set, it renders to the right of "Add folder".
-  readonly onUpdate: (() => void) | null;
-  readonly updateEnabled: boolean;
-  readonly updatePending: boolean;
   readonly onDiscardStaged?: (() => void) | null;
   readonly discardDisabled: boolean;
   readonly draftPending?: boolean;
@@ -40,7 +34,7 @@ export function WorkspaceFolderRows(props: {
   readonly environmentDisabledReason: string | null;
   readonly readOnly: boolean;
   readonly bindingResolved: boolean;
-  /** Recent tier; null for read-only and terminal-agent binding surfaces. */
+  /** Recent tier; null for read-only surfaces. */
   readonly recentWorkspaces: ReactNode;
   readonly moveToRecent: boolean;
 }) {
@@ -80,16 +74,6 @@ export function WorkspaceFolderRows(props: {
       iconOnly={false}
     />
   );
-  // Terminal-agent "Update" action: pinned to the far right of the folder block
-  // (opposite "Add folder"), styled like the row's select controls.
-  const updateButton =
-    props.onUpdate === null ? null : (
-      <UpdateFoldersButton
-        onUpdate={props.onUpdate}
-        enabled={props.updateEnabled}
-        pending={props.updatePending}
-      />
-    );
   const discardButton = (
     <DiscardStagedButton
       onDiscardStaged={props.onDiscardStaged}
@@ -103,9 +87,6 @@ export function WorkspaceFolderRows(props: {
       {addFolder}
       {props.recentWorkspaces}
       {discardButton}
-      {updateButton === null ? null : (
-        <div className="ml-auto shrink-0">{updateButton}</div>
-      )}
     </div>
   );
 
@@ -272,60 +253,4 @@ function addFolderTooltipLabel(input: {
     return input.disabledReason;
   }
   return input.iconOnly ? ADD_FOLDER_LABEL : null;
-}
-
-/**
- * Applies the staged terminal-agent folder edits and resumes the PTY against
- * the new binding. Pinned to the far right of the folder block (opposite "Add
- * folder"), styled like the row's select controls. Disabled (muted) until there
- * is at least one staged change, so an accidental click can't pointlessly
- * restart the terminal; the tooltip explains the gated state.
- */
-function UpdateFoldersButton(props: {
-  readonly onUpdate: () => void;
-  readonly enabled: boolean;
-  readonly pending: boolean;
-}) {
-  const button = (
-    <button
-      type="button"
-      data-testid="folder-update"
-      disabled={!props.enabled || props.pending}
-      onClick={props.onUpdate}
-      className={cn(
-        // Select-like chip matching the location / branch controls: bordered,
-        // rounded, far-right. Primary accent when there are changes to apply;
-        // muted + inert otherwise.
-        "inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
-        props.enabled && !props.pending
-          ? "border-primary/40 bg-primary/5 text-primary hover:bg-primary/10"
-          : "cursor-not-allowed border-border/60 text-muted-foreground opacity-60",
-      )}
-    >
-      {props.pending ? (
-        <AgentSpinningDots
-          className={undefined}
-          testId={undefined}
-          variant="dots"
-        />
-      ) : (
-        <RotateCw className="size-4" />
-      )}
-      <span className="truncate">Update</span>
-    </button>
-  );
-  return (
-    <TooltipWrapper
-      label={
-        props.enabled
-          ? "Apply folder changes and restart the terminal"
-          : "No folder changes to apply"
-      }
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span className="inline-flex w-fit">{button}</span>
-    </TooltipWrapper>
-  );
 }

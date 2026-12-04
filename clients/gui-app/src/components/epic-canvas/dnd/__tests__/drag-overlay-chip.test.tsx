@@ -1097,6 +1097,7 @@ describe("<EpicRootDragOverlayContent />", () => {
             hostId: "host-a",
             isTitleEditedByUser: false,
             docResident: null,
+            pendingMove: false,
             settings: null,
             archivedAt: null,
           } satisfies ChatProjection,

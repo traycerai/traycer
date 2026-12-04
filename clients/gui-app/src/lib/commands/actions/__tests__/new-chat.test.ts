@@ -42,7 +42,10 @@ const registryMock = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const state = {
     chats: {
-      byId: {} as Record<string, { id: string; title: string }>,
+      byId: {} as Record<
+        string,
+        { id: string; title: string; pendingMove: boolean }
+      >,
     },
   };
   const handle = {
@@ -59,11 +62,14 @@ const registryMock = vi.hoisted(() => {
   return {
     getOpenEpicRegistry: () => ({
       get: () => handle,
+      peek: () => handle,
+      // The one session never changes here, so the registry never notifies.
+      subscribe: () => () => undefined,
     }),
     projectChat: (chat: { readonly id: string; readonly title: string }) => {
       state.chats.byId = {
         ...state.chats.byId,
-        [chat.id]: { id: chat.id, title: chat.title },
+        [chat.id]: { id: chat.id, title: chat.title, pendingMove: false },
       };
       listeners.forEach((listener) => listener());
     },

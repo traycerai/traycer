@@ -11,7 +11,6 @@ import { makeLiteralGuard } from "@/lib/type-guard";
 import type { SnapshotSourceBlockIds } from "@/lib/chat/snapshot-source-block-ids";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import type { GitStage } from "@traycer/protocol/host";
-import type { TuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
 import type {
@@ -40,20 +39,11 @@ import {
  */
 export type OpenableEpicNodeKind = Extract<
   EpicNodeKind,
-  | "chat"
-  | "terminal-agent"
-  | "spec"
-  | "ticket"
-  | "story"
-  | "review"
-  | "html"
-  | "canvas"
-  | "file"
+  "chat" | "spec" | "ticket" | "story" | "review" | "html" | "canvas" | "file"
 >;
 
 export const isOpenableEpicNodeKind = makeLiteralGuard<OpenableEpicNodeKind>({
   chat: true,
-  "terminal-agent": true,
   spec: true,
   ticket: true,
   story: true,
@@ -76,7 +66,6 @@ export type RecordBackedEpicNodeKind = Exclude<
 export const isRecordBackedEpicNodeKind =
   makeLiteralGuard<RecordBackedEpicNodeKind>({
     chat: true,
-    "terminal-agent": true,
     spec: true,
     ticket: true,
     story: true,
@@ -121,6 +110,8 @@ export type TerminalTitleSource = "default" | "manual";
  * may share an `id` (same content) while holding distinct `instanceId`s.
  */
 export interface EpicArtifactRef {
+  /** The published row selected at open time, when the tile can read from the pool. */
+  readonly ownerUserId?: string;
   /** A chosen immutable HTML bundle; absent means follow Latest. Per tab instance. */
   readonly htmlVersion?: HtmlArtifactVersionSelection;
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
@@ -130,12 +121,6 @@ export interface EpicArtifactRef {
   readonly type: RecordBackedEpicNodeKind;
   readonly name: string;
   readonly hostId: string;
-  /**
-   * Optimistic terminal-agent placeholders can render the provider brand before
-   * the durable tui-agent record projects. The persisted record remains the
-   * authority once available.
-   */
-  readonly pendingTuiHarnessId?: TuiHarnessId;
 }
 
 export interface LegacyEpicTerminalEvidence {
