@@ -16,6 +16,7 @@ interface AuthSessionIpcBridge {
   readonly authTokenStore?:
     | {
         reconcileAccountRetirements?(): Promise<void>;
+        settleSignIn?(token: string): void;
       }
     | undefined;
   readonly options: { readonly authnBaseUrl: string };
@@ -89,12 +90,13 @@ export function registerAuthSessionIpc(
         }
         // Reported, not swallowed: an `accepted` for a set main did not
         // install would leave the sender believing main holds what it sent.
-        return bridge.authSession.setVerified(parsed, generation)
-          ? {
-              outcome: "accepted",
-              credentialVersion: bridge.authSession.get().credentialVersion,
-            }
-          : { outcome: "superseded" };
+        if (!bridge.authSession.setVerified(parsed, generation))
+          return { outcome: "superseded" };
+        bridge.authTokenStore?.settleSignIn?.(parsed.token);
+        return {
+          outcome: "accepted",
+          credentialVersion: bridge.authSession.get().credentialVersion,
+        };
       } finally {
         // On every path, a throw included: the version this set took must not
         // stay pending, where a later retirement of a different credential

@@ -471,12 +471,13 @@ describe("main owns retirement: sign-out lifecycle", () => {
   );
 
   it(
-    "3. sign-out removes a pending first device credential",
+    "3. cancels a first device credential without retiring its preferences",
     async () => {
       const pair = await shared.bootPair(null, null, null, {
         realWatcher: false,
       });
       const dispose = shared.registerDesktopStateRemovalIpc(pair);
+      const disposeAuthInvoke = shared.registerAuthTokenStoreInvokes(pair);
       pair.bus.holdTokens.add("first-a-token");
       try {
         await shared.beginSignIn(pair.first, pair.host, "first-a-token");
@@ -495,12 +496,13 @@ describe("main owns retirement: sign-out lifecycle", () => {
         expect(pair.session.get().token).toBeNull();
         expect(shared.windowFace(pair.first).status).toBe("signed-out");
         expect(shared.windowFace(pair.second).status).toBe("signed-out");
-        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
         expect(
-          localStorage.getItem(worktreeIntentStagingKey("user-1")),
-        ).toBeNull();
+          (await pair.file.store.readAccountRetirements()).receipts,
+        ).toEqual([]);
       } finally {
         pair.bus.releaseHolds();
+        disposeAuthInvoke();
         dispose();
       }
     },
@@ -539,7 +541,7 @@ describe("main owns retirement: sign-out lifecycle", () => {
   );
 
   it(
-    "3c. signing out pending A1 removes the current same-account A2 pair",
+    "3c. cancelling pending A1 keeps the current same-account A2 pair",
     async () => {
       const pair = await shared.bootOnA();
       const dispose = shared.registerDesktopStateRemovalIpc(pair);
@@ -563,17 +565,15 @@ describe("main owns retirement: sign-out lifecycle", () => {
           user: shared.ACCOUNT_A,
         });
 
-        await expect(pair.first.service.signOut()).resolves.toBe(true);
-        expect(await shared.credentialsUser(pair.file.environment)).toBeNull();
+        await expect(pair.first.service.signOut()).resolves.toBe(false);
         pair.bus.releaseHolds();
         await shared.waitInflight(pair.bus);
-        await vi.waitFor(async () => {
-          expect(pair.session.get().status).toBe("signed-out");
-          expect(shared.windowFace(pair.first).status).toBe("signed-out");
-          expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await pair.file.store.get()).toMatchObject({
+          token: "account-a2-token",
+          refreshToken: "account-a2-refresh",
+          user: shared.ACCOUNT_A,
         });
-        expect(pair.session.get().token).toBeNull();
-        expect(await pair.file.store.get()).toBeNull();
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
         expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
       } finally {
         pair.bus.releaseHolds();
@@ -625,14 +625,9 @@ describe("main owns retirement: sign-out lifecycle", () => {
             "user-1",
             a1,
           ),
-        ).resolves.toEqual({
-          kind: "deleted",
-          accountId: "user-1",
-          token: a2.token,
-          refreshToken: a2.refreshToken,
-        });
+        ).resolves.toMatchObject({ kind: "kept", credentials: a2 });
         await pair.main.flush();
-        expect(await pair.file.store.get()).toBeNull();
+        expect(await pair.file.store.get()).toMatchObject(a2);
 
         await expect(
           mainIpc.invoke(
@@ -641,11 +636,56 @@ describe("main owns retirement: sign-out lifecycle", () => {
           ),
         ).resolves.toEqual({ outcome: "superseded" });
         expect(shared.browserPrincipal(pair.session)).toBeNull();
-        expect(await shared.accountPresent(pair.main, "user-1")).toBe(false);
+        expect(await shared.accountPresent(pair.main, "user-1")).toBe(true);
         expect(await shared.accountPresent(pair.main, "user-2")).toBe(true);
       } finally {
         mainIpc.dispose();
         disposeRemoval();
+      }
+    },
+    shared.TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "a stale cancel keeps a credential already accepted by main",
+    async () => {
+      const key = createSigningKey("accepted-pending", "bearer");
+      const token = key.sign(
+        userBearerClaims("user-1", Date.now() + 60 * 60 * 1_000),
+      );
+      const pair = await shared.bootPair(null, null, null, {
+        realWatcher: false,
+      });
+      shared.mutableHarness.restoreFetch();
+      shared.mutableHarness.restoreFetch = shared.installMainBearerFetch(key);
+      const mainIpc = shared.registerMainAuthIpc(pair, false);
+      pair.file.gate.open = false;
+      try {
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreSignIn,
+            { token, refreshToken: "accepted-refresh" },
+            shared.ACCOUNT_A,
+          ),
+        ).resolves.toBe("saved");
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authSessionSet,
+            shared.signedInSnapshot(token, shared.PROFILE_A),
+          ),
+        ).resolves.toMatchObject({ outcome: "accepted" });
+
+        await expect(
+          mainIpc.invoke(
+            RunnerHostInvoke.authTokenStoreCancelPendingSignIn,
+            "user-1",
+            token,
+          ),
+        ).resolves.toMatchObject({ kind: "kept", credentials: { token } });
+        expect(pair.session.get().token).toBe(token);
+        expect(await pair.file.store.get()).toMatchObject({ token });
+      } finally {
+        mainIpc.dispose();
       }
     },
     shared.TEST_TIMEOUT_MS,

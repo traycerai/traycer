@@ -122,12 +122,21 @@ export class AuthTokenStore {
     authnBaseUrl: string | null,
   ): Promise<AccountCredentialDeletion> {
     return this.enqueue(async () => {
-      const cancelled =
-        pendingToken === null
-          ? undefined
-          : this.tokenStore.cancelPendingSignIn?.(accountId, pendingToken);
-      const removed = await (cancelled ??
-        this.tokenStore.deleteIfAccount(accountId));
+      let removed: AccountCredentialDeletion;
+      if (pendingToken === null) {
+        removed = await this.tokenStore.deleteIfAccount(accountId);
+      } else if (this.tokenStore.cancelPendingSignIn !== undefined) {
+        removed = await this.tokenStore.cancelPendingSignIn(
+          accountId,
+          pendingToken,
+        );
+      } else {
+        await this.tokenStore.deleteIfToken(pendingToken);
+        const credentials = await this.tokenStore.get();
+        return credentials === null
+          ? { kind: "absent" }
+          : { kind: "kept", credentials };
+      }
       if (removed.kind === "deleted" && authnBaseUrl !== null) {
         await signOutSessionViaHttp(authnBaseUrl, removed.refreshToken);
       }

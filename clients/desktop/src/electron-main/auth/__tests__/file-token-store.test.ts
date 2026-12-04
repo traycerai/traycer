@@ -131,6 +131,7 @@ const RESERVE_PIECE_BYTES = 64 * 1024;
 const diskWriteFault = vi.hoisted(() => ({
   metaTempPrefix: null as string | null,
   armed: false,
+  blockedWalPrefix: null as string | null,
   beforeRead: null as ((path: string) => void) | null,
   afterUnlink: null as ((path: string) => Promise<void>) | null,
   afterReadError: null as
@@ -157,6 +158,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }),
     writeFile: vi.fn((...args: Parameters<typeof actual.writeFile>) => {
       const target = String(args[0]);
+      if (
+        diskWriteFault.blockedWalPrefix !== null &&
+        target.startsWith(diskWriteFault.blockedWalPrefix)
+      ) {
+        return Promise.reject(
+          Object.assign(new Error("controlled WAL write fault"), {
+            code: "EACCES",
+          }),
+        );
+      }
       const prefix = diskWriteFault.metaTempPrefix;
       const temporaryName =
         prefix !== null && target.startsWith(prefix)
@@ -616,6 +627,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     sandboxHome(homeDir);
     diskWriteFault.metaTempPrefix = null;
     diskWriteFault.armed = false;
+    diskWriteFault.blockedWalPrefix = null;
     diskWriteFault.beforeRead = null;
     diskWriteFault.afterUnlink = null;
     diskWriteFault.afterReadError = null;
@@ -3008,6 +3020,105 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       revision: expect.any(Number),
     });
     expect(store.getSignInStorageLow()).toBe(false);
+  });
+
+  it.each(["cancel", "undo"] as const)(
+    "does not restore a discarded attempt after a stale %s",
+    async (discard) => {
+      const store = makeStore();
+      const replacementUser = {
+        id: "u2",
+        email: "bob@traycer.ai",
+        name: "Bob",
+      };
+      const first = { token: "attempt-a", refreshToken: "refresh-a" };
+      const second = { token: "attempt-b", refreshToken: "refresh-b" };
+      const removed = vi.fn();
+      store.onCredentialRemoved(removed);
+      await store.signIn(first, IDENTITY);
+      await store.signIn(second, replacementUser);
+
+      if (discard === "cancel") {
+        await expect(
+          store.cancelPendingSignIn(IDENTITY.id, first.token),
+        ).resolves.toMatchObject({ kind: "kept", credentials: second });
+      } else {
+        await expect(store.deleteIfToken(first.token)).resolves.toBe("kept");
+      }
+      await expect(
+        store.cancelPendingSignIn(replacementUser.id, second.token),
+      ).resolves.toMatchObject({ kind: "deleted", token: second.token });
+
+      expect(await makeStore().get()).toBeNull();
+      expect((await store.readAccountRetirements()).receipts).toEqual([]);
+      expect(removed).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "restores the prior session for a cancelled same-account sign-in (re-saved: %s)",
+    async (resaved) => {
+      const store = makeStore();
+      const prior = { token: "prior-session", refreshToken: "prior-refresh" };
+      const pending = {
+        token: "pending-session",
+        refreshToken: "pending-refresh",
+      };
+      await store.signIn(prior, IDENTITY);
+      await store.signIn(pending, IDENTITY);
+      if (resaved) await store.signIn(pending, IDENTITY);
+
+      await expect(
+        store.cancelPendingSignIn(IDENTITY.id, pending.token),
+      ).resolves.toMatchObject({ kind: "kept", credentials: prior });
+      expect(await makeStore().get()).toMatchObject(prior);
+      expect((await store.readAccountRetirements()).receipts).toEqual([]);
+    },
+  );
+
+  it("does not restore a previous save of the cancelled bearer", async () => {
+    const store = makeStore();
+    const pending = {
+      token: "pending-session",
+      refreshToken: "pending-refresh",
+    };
+    await store.signIn(pending, IDENTITY);
+    await store.signIn(pending, IDENTITY);
+
+    await expect(
+      store.cancelPendingSignIn(IDENTITY.id, pending.token),
+    ).resolves.toMatchObject({ kind: "deleted", token: pending.token });
+    expect(await makeStore().get()).toBeNull();
+    expect((await store.readAccountRetirements()).receipts).toEqual([]);
+  });
+
+  it("does not return an unavailable replacement from a pending cancellation", async () => {
+    const store = makeStore();
+    const replacementUser = { id: "u2", email: "bob@traycer.ai", name: "Bob" };
+    await store.signIn(
+      { token: "pending-b", refreshToken: "b-refresh" },
+      replacementUser,
+    );
+    await store.signIn(
+      { token: "replacement-a", refreshToken: "a-refresh" },
+      IDENTITY,
+    );
+    diskWriteFault.blockedWalPrefix = `${credentialsPath()}.meta.json.`;
+    try {
+      await expect(store.deleteIfToken("replacement-a")).rejects.toThrow();
+      expect(existsSync(credentialsPath())).toBe(true);
+      await expect(store.get()).rejects.toThrow(
+        "credentials file is unavailable",
+      );
+
+      await expect(
+        store.cancelPendingSignIn(replacementUser.id, "pending-b"),
+      ).rejects.toThrow();
+      expect(existsSync(credentialsPath())).toBe(true);
+      expect((await store.readAccountRetirements()).receipts).toEqual([]);
+    } finally {
+      diskWriteFault.blockedWalPrefix = null;
+    }
   });
 
   it("saves the sign-in once another writer lets go of the credentials lock", async () => {

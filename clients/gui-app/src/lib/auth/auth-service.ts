@@ -2863,7 +2863,7 @@ export class AuthService
       await this.requestReconcile();
       return "stayed";
     }
-    if (removed.kind === "absent") {
+    if (removed.kind === "absent" || pendingToken !== null) {
       this.applySignedOut("unclassified", false);
       return "signed-out";
     }

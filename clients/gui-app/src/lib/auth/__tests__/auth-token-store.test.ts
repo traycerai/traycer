@@ -133,6 +133,19 @@ function makeBackingStore(initial: StoredCredentials | null): BackingStore {
   };
 }
 
+it("keeps a replacement when the backing store only supports token-scoped cancellation", async () => {
+  const replacement = pair("replacement");
+  const backing = makeBackingStore(replacement);
+  const store = new AuthTokenStore(backing.store);
+  await expect(
+    store.deleteIfAccount(IDENTITY.id, "pending", null),
+  ).resolves.toEqual({
+    kind: "kept",
+    credentials: replacement,
+  });
+  expect(backing.calls).toEqual(["deleteIfToken:pending", "get"]);
+});
+
 describe("AuthTokenStore.deleteIfToken", () => {
   it("forwards the conditional delete as ONE backing operation, never get+delete", async () => {
     const backing = makeBackingStore(pair("a-token"));
