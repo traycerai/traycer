@@ -1418,6 +1418,7 @@ export function createScreencastController(options: {
       target === refs.imeSpareInputRef.current);
 
   const startMirroredComposition = (): MirroredComposition | null => {
+    // The host's advertised editable stays valid across capture-only switches.
     const target = compositionCapability?.target;
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     if (
@@ -1428,14 +1429,6 @@ export function createScreencastController(options: {
       textTargetLost ||
       navLoading ||
       activeDialog !== null
-    )
-      return null;
-    const surface = currentSurface();
-    const aim = target.aim;
-    if (
-      aim.kind !== surface.plane ||
-      surface.token !==
-        (aim.kind === "jpeg" ? aim.castSequence : aim.viewportEpoch)
     )
       return null;
     nextCompositionId += 1;
@@ -2518,7 +2511,6 @@ export function createScreencastController(options: {
     captureMode: () => captureMode,
     setCaptureMode: (mode) => {
       if (mode === captureMode) return;
-      retireMirroredComposition();
       captureMode = mode;
       // The frame painted before the switch belongs to a cast that stopped or
       // has not restarted.

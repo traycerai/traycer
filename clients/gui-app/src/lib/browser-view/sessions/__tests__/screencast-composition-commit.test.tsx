@@ -133,6 +133,132 @@ describe("marked text on an authorized route", () => {
     ]);
   });
 
+  it.each([
+    {
+      from: "jpeg",
+      to: "video",
+      held: true,
+      initialAim: { kind: "jpeg", castSequence: 7 },
+      nextAim: { kind: "video", viewportEpoch: 4 },
+    },
+    {
+      from: "video",
+      to: "jpeg",
+      held: false,
+      initialAim: { kind: "video", viewportEpoch: 4 },
+      nextAim: { kind: "jpeg", castSequence: 8 },
+    },
+  ] as const)(
+    "keeps the original composition and finishes before the tap across $from to $to",
+    ({ from, to, held, initialAim, nextAim }) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent, setVideoPainting } = mounted;
+      if (held) fireEvent.focus(imeInput);
+      else armViaGesture(mounted, 1);
+      controller.setCaptureMode(from);
+      if (from === "video") {
+        controller.noteViewportEpoch(4);
+        setVideoPainting(true);
+      } else {
+        controller.notePresentedFrame(presentedAt(7));
+      }
+      const capability = {
+        kind: "compositionCapability",
+        hasBinaryPayload: false,
+        supported: true,
+        target: { targetToken: "editable-original", aim: initialAim },
+      } as const;
+      controller.noteCompositionCapability(capability);
+      compose(imeInput, "c");
+
+      setVideoPainting(false);
+      controller.setCaptureMode(to);
+      composeTo(imeInput, "ca");
+      if (to === "video") {
+        controller.noteViewportEpoch(4);
+        setVideoPainting(true);
+      } else {
+        const run = controller.noteFrameArrived(8, FRAME_METADATA);
+        controller.notePresentedFrame({ sequence: 8, run });
+      }
+      controller.noteCompositionCapability({
+        ...capability,
+        target: { ...capability.target, aim: nextAim },
+      });
+      press(overlay, "touch");
+      fireEvent.compositionEnd(imeInput, { data: "ca" });
+      if (held) {
+        expect(mirroredInput(sent)).toEqual([]);
+        controller.noteArmed(1);
+      }
+
+      expect(mirroredInput(sent)).toEqual([
+        "update c",
+        "update ca",
+        "commit ca",
+        "down",
+        "up",
+      ]);
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "composition"
+            ? [
+                [
+                  frame.armEpoch,
+                  frame.compositionId,
+                  frame.targetToken,
+                  frame.aim,
+                ],
+              ]
+            : [],
+        ),
+      ).toEqual([
+        [1, 1, "editable-original", initialAim],
+        [1, 1, "editable-original", initialAim],
+        [1, 1, "editable-original", initialAim],
+      ]);
+    },
+  );
+
+  it("starts a word from the advertised target before the new plane paints", () => {
+    const mounted = mountController(undefined);
+    const { controller, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    advertiseCompositionTarget(controller);
+    controller.setCaptureMode("video");
+
+    compose(imeInput, "cat");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+
+    expect(mirroredInput(sent)).toEqual(["update cat", "commit cat"]);
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "composition" ? [frame.aim] : [],
+      ),
+    ).toEqual([
+      { kind: "jpeg", castSequence: 7 },
+      { kind: "jpeg", castSequence: 7 },
+    ]);
+  });
+
+  it("discards a held word on target withdrawal after a plane switch", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    compose(imeInput, "cat");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    controller.setCaptureMode("video");
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: true,
+      target: null,
+    });
+    controller.noteArmed(1);
+
+    expect(mirroredInput(sent)).toEqual([]);
+  });
+
   it("keeps distinct held snapshots, a nonterminal empty update, and the final", () => {
     const { controller, imeInput, sent } = mountController(undefined);
     fireEvent.focus(imeInput);
