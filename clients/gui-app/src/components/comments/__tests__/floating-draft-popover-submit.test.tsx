@@ -10,6 +10,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
+import { ySyncPlugin, ySyncPluginKey } from "@tiptap/y-tiptap";
+import { Plugin } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
@@ -31,6 +33,7 @@ import { FloatingDraftPopover } from "@/components/comments/floating-draft-popov
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -220,8 +223,11 @@ afterEach(() => {
   });
 });
 
-async function renderPopover(canUseServer: boolean): Promise<void> {
-  render(
+async function renderPopoverWithPermission(
+  canUseServer: boolean,
+  canSubmit: () => boolean,
+) {
+  const mounted = render(
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={epicHandle}>
         <FloatingDraftPopover
@@ -233,12 +239,17 @@ async function renderPopover(canUseServer: boolean): Promise<void> {
           editor={artifactEditor}
           onCreated={onCreated}
           canUseServer={canUseServer}
-          canSubmit={() => true}
+          canSubmit={canSubmit}
         />
       </EpicSessionContext.Provider>
     </QueryClientProvider>,
   );
   await screen.findByRole("button", { name: /^Comment/ });
+  return mounted;
+}
+
+async function renderPopover(canUseServer: boolean) {
+  return renderPopoverWithPermission(canUseServer, () => true);
 }
 
 function useStandaloneEditorForExistingRemountCase(): void {
@@ -471,6 +482,84 @@ describe("<FloatingDraftPopover /> positioning lifecycle", () => {
 });
 
 describe("<FloatingDraftPopover /> duplicate submit", () => {
+  it("does not select a portalled mention while server actions are blocked", async () => {
+    let ready = true;
+    const canSubmit = () => ready;
+    const view = await renderPopoverWithPermission(true, canSubmit);
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData(
+          epicCollaboratorsQueryKey(
+            mockLocalHostEntry.hostId,
+            EPIC_ID,
+            "user-1",
+          ),
+        ),
+      ).toBeDefined(),
+    );
+    const composer = composerEditorAt(0);
+    typeIntoEditor(composer, "@Grace");
+    const option = await screen.findByRole("option", { name: /Grace Hopper/ });
+    ready = false;
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext.Provider value={epicHandle}>
+          <FloatingDraftPopover
+            epicId={EPIC_ID}
+            hostClient={hostClient}
+            artifactType="spec"
+            artifactId={ARTIFACT_ID}
+            tileId={TILE_ID}
+            editor={artifactEditor}
+            onCreated={onCreated}
+            canUseServer={false}
+            canSubmit={canSubmit}
+          />
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+    expect(option.closest("[inert]")).not.toBeNull();
+    fireEvent.click(option);
+    expect(composer.getText()).toBe("@Grace");
+  });
+  it("retains the composer while the same editor is bound to a successor document", async () => {
+    await renderPopover(false);
+    const original = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+    expect(original).toBeTruthy();
+    const successor = new Y.Doc();
+    Y.applyUpdate(successor, Y.encodeStateAsUpdate(bodyDoc));
+    const oldPlugin = ySyncPluginKey.get(artifactEditor.state);
+    if (oldPlugin === undefined)
+      throw new Error("Expected the collaboration plugin");
+    const nextPlugin: unknown = ySyncPlugin(
+      successor.getXmlFragment("default"),
+    );
+    if (!(nextPlugin instanceof Plugin))
+      throw new Error("Expected a sync plugin");
+    act(() => {
+      const state = artifactEditor.state.reconfigure({
+        plugins: artifactEditor.state.plugins.map((plugin) =>
+          plugin === oldPlugin ? nextPlugin : plugin,
+        ),
+      });
+      artifactEditor.view.updateState(state);
+      const paragraph = successor.getXmlFragment("default").get(0);
+      if (!(paragraph instanceof Y.XmlElement))
+        throw new Error("Expected the successor paragraph");
+      const text = paragraph.get(0);
+      if (!(text instanceof Y.XmlText))
+        throw new Error("Expected the successor text");
+      text.insert(0, "synthetic ");
+    });
+    expect(editorYjsBinding(artifactEditor)?.doc).toBe(successor);
+    expect(artifactEditor.getText()).toContain("synthetic ");
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBe(
+      original,
+    );
+    expect(screen.getByRole("dialog", { name: "New comment" })).toBeTruthy();
+    successor.destroy();
+  });
+
   it("keeps a gated draft inert and does not create a thread", async () => {
     await renderPopover(false);
 

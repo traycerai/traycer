@@ -410,6 +410,60 @@ describe("useArtifactImagePaste", () => {
     editor.destroy();
   });
 
+  it("stops before preparing a later file when admission closes during its byte read", async () => {
+    let resolveSecondBytes = (_bytes: ArrayBuffer): void => {
+      throw new Error("second file byte read was not initialized");
+    };
+    const second = tinyPngFile("second.png");
+    Object.defineProperty(second, "arrayBuffer", {
+      value: () =>
+        new Promise<ArrayBuffer>((resolve) => {
+          resolveSecondBytes = resolve;
+        }),
+    });
+    prepareBytes.mockImplementation((_bytes: Uint8Array) => {
+      const operationId = `op-${String(prepareBytes.mock.calls.length)}`;
+      return Promise.resolve({
+        ok: true as const,
+        operationId,
+        attachmentHash: `hash-${operationId}`,
+        mediaType: "image/png" as const,
+        src: `images/${operationId}.png`,
+      });
+    });
+    const editor = makeEditor();
+    let ready = true;
+    let readinessChanged = (): void => undefined;
+    const subscribe = (listener: () => void) => {
+      readinessChanged = listener;
+      return () => {
+        readinessChanged = (): void => undefined;
+      };
+    };
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => ready,
+        subscribe,
+      }),
+    );
+
+    act(() => {
+      result.current.paste.attachImageFiles([tinyPngFile("first.png"), second]);
+    });
+    await waitFor(() => expect(prepareBytes).toHaveBeenCalledTimes(1));
+    ready = false;
+    act(readinessChanged);
+    resolveSecondBytes(new Uint8Array([1, 2, 3]).buffer);
+
+    await waitFor(() => {
+      expect(abort).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    expect(prepareBytes).toHaveBeenCalledTimes(1);
+    expect(commit).not.toHaveBeenCalled();
+    expect(countImages(editor)).toBe(0);
+    editor.destroy();
+  });
+
   it("ingests a pasteable image at the caret and finishes with commit", async () => {
     const editor = makeEditor();
     const { result } = renderHook(() =>

@@ -45,6 +45,10 @@ export interface ArtifactImagePasteResult {
   readonly paste: UseComposerPasteResult;
 }
 
+function requireImageAdmission(ready: boolean): void {
+  if (!ready) throw new DOMException("Image admission closed", "AbortError");
+}
+
 const insertedArtifactImages = new WeakMap<
   PreparedArtifactImage,
   Y.XmlElement
@@ -178,6 +182,7 @@ export function useArtifactImagePaste(
       ): Promise<ComposerImageConversionResult<PreparedArtifactImage>> => {
         const prepared: PreparedArtifactImage[] = [];
         if (!canInsert()) return { attrs: [], release: () => undefined };
+        const admissionEpoch = admission.current.epoch;
         try {
           for (const file of files) {
             if (!file.type.startsWith("image/")) continue;
@@ -187,9 +192,12 @@ export function useArtifactImagePaste(
               );
             }
             signal.throwIfAborted();
-            const response = await operations.prepareBytes(
-              new Uint8Array(await file.arrayBuffer()),
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            signal.throwIfAborted();
+            requireImageAdmission(
+              canInsert() && admission.current.epoch === admissionEpoch,
             );
+            const response = await operations.prepareBytes(bytes);
             prepared.push({
               operationId: response.operationId,
               src: response.src,
@@ -289,7 +297,11 @@ export function useArtifactImagePaste(
           toastIndeterminateHostWrite();
           return;
         }
-        if (aborted) return;
+        if (
+          aborted ||
+          (error instanceof DOMException && error.name === "AbortError")
+        )
+          return;
         reportableErrorToast(
           "Couldn't add the image to this artifact.",
           {

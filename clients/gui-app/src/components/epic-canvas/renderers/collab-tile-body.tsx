@@ -166,7 +166,10 @@ const GUEST_COLLAB_USER: CollabUser = deriveCollabUser({
 type ArtifactPasteHandlers = Pick<
   UseComposerPasteResult,
   "onPaste" | "onDrop" | "onDragOver" | "onDragEnter" | "onDragLeave"
->;
+> & {
+  readonly onPasteCapture: UseComposerPasteResult["onPaste"];
+  readonly onDropCapture: UseComposerPasteResult["onDrop"];
+};
 
 function containsImageTransfer(data: DataTransfer): boolean {
   return (
@@ -184,9 +187,8 @@ function artifactPasteHandlers(
 ): Partial<ArtifactPasteHandlers> {
   if (!enabled) return {};
   return {
-    onPaste: (event) => {
-      if (canInsert()) return paste?.onPaste(event);
-      if (containsImageTransfer(event.clipboardData)) {
+    onPasteCapture: (event) => {
+      if (!canInsert() && containsImageTransfer(event.clipboardData)) {
         event.preventDefault();
         event.stopPropagation();
         const text = event.clipboardData.getData("text/plain");
@@ -195,12 +197,17 @@ function artifactPasteHandlers(
         }
       }
     },
-    onDrop: (event) => {
-      if (canInsert()) return paste?.onDrop(event);
-      if (containsImageTransfer(event.dataTransfer)) {
+    onDropCapture: (event) => {
+      if (!canInsert() && containsImageTransfer(event.dataTransfer)) {
         event.preventDefault();
         event.stopPropagation();
       }
+    },
+    onPaste: (event) => {
+      if (canInsert()) paste?.onPaste(event);
+    },
+    onDrop: (event) => {
+      if (canInsert()) paste?.onDrop(event);
     },
     onDragOver: (event) => {
       if (canInsert()) paste?.onDragOver(event);
@@ -719,7 +726,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const editorRootRef = useRef<HTMLDivElement>(null);
   const headingMinimapRefreshRef = useRef<() => void>(() => undefined);
   const epicId = useOpenEpicId();
-  const artifactLinkOpener = useArtifactLinkOpener({
+  const { openLink: openLinkFromArtifact } = useArtifactLinkOpener({
     epicId,
     artifactId: node.id,
     viewTabId,
@@ -781,6 +788,13 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     hasRole: activeRole !== null,
     hasPositiveLoss,
   });
+  const openArtifactLink = useCallback<typeof openLinkFromArtifact>(
+    (link, event) => {
+      if (link.kind === "file" && !canNavigateNow()) return;
+      openLinkFromArtifact(link, event);
+    },
+    [openLinkFromArtifact, canNavigateNow],
+  );
   const mayUseCommentsRef = useRef(mayUseComments);
   useLayoutEffect(() => {
     mayUseCommentsRef.current = mayUseComments;
@@ -1270,6 +1284,8 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
               />
             ) : null}
             <ThreadAnchorHoverPopover
+              blocked={!canUseComments}
+              canInteract={mayUseComments}
               epicId={epicId}
               hostClient={sessionHostClient}
               artifactType={commentArtifactKind}
@@ -1295,7 +1311,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
             editor={editor}
             editable={editable}
             scrollContainer={scrollContainer}
-            openLink={artifactLinkOpener.openLink}
+            openLink={openArtifactLink}
             onOpenChange={setLinkPopoverOpen}
           />
         ) : null}

@@ -153,6 +153,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   );
   const draftActive = ownedDraft !== null;
   const handleDocumentKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (!canUseServer || !canSubmit()) return;
     if (
       event.key === "Escape" &&
       attachment?.read(() => floatingRef.current?.open) === true
@@ -259,6 +260,11 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         !draftBelongsToEditor(current, editor)
       )
         return;
+      // The view can bind its successor before the draft is re-anchored to
+      // that document. Transactions from the successor cannot map old Yjs
+      // positions and must not retire the still-owned composer.
+      const binding = editorYjsBinding(editor);
+      if (binding !== null && binding.doc !== current.bodyDoc) return;
       const mapped = remapDraftAnchor(editor, current, transaction);
       if (mapped !== current) {
         setDraft(epicId, mapped === null ? null : { ...current, ...mapped });
@@ -393,7 +399,11 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
           submitLabel="Comment"
           isPending={ownedDraft.composer?.pending === true}
           onSubmit={handleSubmit}
-          onCancel={() => dismiss(false)}
+          onCancel={() => {
+            if (canSubmit()) dismiss(false);
+          }}
+          interactionBlocked={!canUseServer}
+          canInteract={canSubmit}
           leadingActions={null}
           className={undefined}
         />

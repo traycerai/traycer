@@ -10,7 +10,7 @@ import type { Editor } from "@tiptap/core";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { useSyncExternalStore } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -36,7 +36,11 @@ import {
   WAIT_RIG_BASE_TEXT,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
 import { openAllOnPool } from "@/lib/registries/test-support/epic-session-wait-rig-more";
-import { assertPoolTaskLanes } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import {
+  assertPoolTaskLanes,
+  poolStatusLaneSnapshot,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
+import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   group,
@@ -92,9 +96,12 @@ function SessionSurface({ rig }: { readonly rig: WaitRig }) {
 describe("canvas structure during a server move", () => {
   useWaitRigHooks();
 
-  it.each(["viewer", "deletion"])(
-    "keeps the real document live during a move and closes editing on %s",
+  it.each(["viewer", "deletion", "pool-fenced-deadline"])(
+    "keeps the real document mounted during a move with the expected gate for %s",
     async (loss) => {
+      if (loss === "pool-fenced-deadline") {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+      }
       const name = `structural-move-${loss}`;
       const rig = await openAllOnPool(name, 1);
       const docId = rig.documents[0].artifactId;
@@ -240,11 +247,47 @@ describe("canvas structure during a server move", () => {
           useCommentThreadsStore.getState().draftByEpicId[rig.epicId],
         ).toBeTruthy(),
       );
-      act(() => useCommentThreadsStore.getState().setDraft(rig.epicId, null));
       const computer = await rig.beginReturn({
         sessionIndex: 2,
         explicit: false,
       });
+      if (loss === "pool-fenced-deadline") {
+        const liveEditor = editor();
+        act(() => {
+          statusLane.onSnapshot(
+            poolStatusLaneSnapshot(`${name}-replacement`),
+            true,
+          );
+        });
+        await waitFor(() =>
+          expect(rig.poolHandle.store.getState().poolTaskStatus).toBe(
+            "replace",
+          ),
+        );
+        await waitFor(() =>
+          expect(rig.presentation().kind).toBe("establishing"),
+        );
+        expectFence(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+        });
+        await waitFor(() => expect(rig.presentation().kind).toBe("failed"));
+        expect(rig.presentation()).toMatchObject({
+          kind: "failed",
+          targetHostId: "host-a",
+        });
+        expect(editor()).toBe(liveEditor);
+        expect(liveEditor.isConnected).toBe(true);
+        expectFence(true);
+        expect(liveEditor.getAttribute("contenteditable")).toBe("true");
+        const boundEditor = (liveEditor as HTMLElement & { editor: Editor })
+          .editor;
+        act(() => {
+          boundEditor.commands.insertContent("synthetic key");
+        });
+        expect(liveEditor.textContent).toContain("synthetic key");
+        return;
+      }
       await rig.computerSeeds(computer, docId);
       await waitFor(() => expect(rig.servingHostId()).toBe("host-a"));
       act(() => rig.computerGoesAway());
@@ -252,8 +295,14 @@ describe("canvas structure during a server move", () => {
       expectFence(true);
       selectAndComment();
       expect(
+        useCommentThreadsStore.getState().draftByEpicId[rig.epicId],
+      ).toBeTruthy();
+      const draftBeforeEscape =
+        useCommentThreadsStore.getState().draftByEpicId[rig.epicId];
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(
         useCommentThreadsStore.getState().draftByEpicId[rig.epicId] ?? null,
-      ).toBeNull();
+      ).toBe(draftBeforeEscape);
       const image = new File(["synthetic"], "example.png", {
         type: "image/png",
       });
@@ -265,8 +314,20 @@ describe("canvas structure during a server move", () => {
         types: ["Files", "text/plain"],
       };
       fireEvent.paste(editor(), { clipboardData: transfer });
-      expect(editor().textContent).toContain("synthetic paste");
+      const pastedText = editor().textContent;
+      expect(pastedText).toContain("synthetic paste");
+      expect(pastedText.split("synthetic paste")).toHaveLength(2);
       expect(editor().querySelector("img")).toBeNull();
+      const editorInstance = (editor() as HTMLElement & { editor: Editor })
+        .editor;
+      expect(editorInstance.state.selection.$from.parent.textContent).toContain(
+        "synthetic paste",
+      );
+      expect(editorInstance.state.selection.$from.parentOffset).toBe(
+        editorInstance.state.selection.$from.parent.textContent.indexOf(
+          "synthetic paste",
+        ) + "synthetic paste".length,
+      );
       const afterPaste = editor().textContent;
       fireEvent.drop(editor(), { dataTransfer: transfer });
       expect(editor().textContent).toBe(afterPaste);
