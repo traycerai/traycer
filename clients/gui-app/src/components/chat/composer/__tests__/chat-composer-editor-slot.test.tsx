@@ -180,6 +180,40 @@ describe("ChatComposerEditorSlot", () => {
       expect(onAcceptSuggestion).not.toHaveBeenCalled();
     });
 
+    // ProseMirror infers Backspace from a DOM change and passes a plain Event
+    // with keyboard fields to the editor's keydown handler.
+    it("yields to ProseMirror's synthesized plain-Event Backspace", () => {
+      useKeybindingStore
+        .getState()
+        .setBinding("composer.suggestion.accept", "backspace");
+      const onAcceptSuggestion = vi.fn<AcceptSuggestion>(() => true);
+      const target = renderOfferedSlot(SUGGESTION, onAcceptSuggestion);
+      const event = new Event("keydown", { bubbles: true, cancelable: true });
+      Object.defineProperties(event, {
+        keyCode: { value: 8 },
+        key: { value: "Backspace" },
+        code: { value: "Backspace" },
+      });
+      // A DOM dispatch reports a listener's throw to the window, not to the
+      // caller, so collect it.
+      const reported: unknown[] = [];
+      const onError = (errorEvent: ErrorEvent): void => {
+        errorEvent.preventDefault();
+        reported.push(errorEvent.error);
+      };
+      window.addEventListener("error", onError);
+
+      try {
+        target.dispatchEvent(event);
+      } finally {
+        window.removeEventListener("error", onError);
+      }
+
+      expect(reported).toEqual([]);
+      expect(onAcceptSuggestion).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+    });
+
     it("does not accept when there is no suggestion", () => {
       const onAcceptSuggestion = vi.fn<AcceptSuggestion>(() => true);
       renderEditorSlot({
