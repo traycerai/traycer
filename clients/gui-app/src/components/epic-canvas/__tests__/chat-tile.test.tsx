@@ -1909,6 +1909,10 @@ function publishCollaboratorQueryError(
 }
 
 async function renderChatTileWithAccountACollaborator(): Promise<QueryClient> {
+  // A task's top-level chat draws as a conversation unless this device shows
+  // it in Detailed view; these cases read the transcript's rows, so they
+  // switch it on (the shared cleanup switches it off).
+  setCourierDetailedView(CHAT_ARTIFACT.id, true);
   senderIdentityTestState.withholdResolvedIdentity = true;
   chatHarness.teardown();
   chatHarness.installWithMessages([

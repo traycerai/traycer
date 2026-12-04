@@ -7,6 +7,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import type { ComponentProps, ReactNode } from "react";
@@ -1979,6 +1980,9 @@ export function mountPublishedChatCanvas() {
   }
 
   beforeEach(async () => {
+    // A task's top-level chat draws as a conversation unless this device
+    // shows it in Detailed view; these cases read the transcript's rows.
+    setCourierDetailedView("chat-1", true);
     poolSessionFixtures = [];
     setPoolDirectoryEntryForTest = null;
     __resetEpicParkingForTests();
@@ -2060,6 +2064,7 @@ export function mountPublishedChatCanvas() {
   });
 
   afterEach(() => {
+    setCourierDetailedView("chat-1", false);
     restoreLegendListTestClock();
     setEpicSurfaceVisibility(TASK_ID, TAB_ID, true);
     __resetEpicParkingForTests();

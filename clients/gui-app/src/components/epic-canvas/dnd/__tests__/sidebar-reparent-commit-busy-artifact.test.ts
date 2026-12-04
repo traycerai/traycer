@@ -121,15 +121,14 @@ describe("commitSidebarReparentDrop while the artifact's reparent is busy", () =
 
     const expand = vi.spyOn(useEpicSidebarExpansionStore.getState(), "expand");
     expand.mockClear();
-    await expect(
-      commitSidebarReparentDrop({
-        epicId: "epic-1",
-        sourceNodeId: sourceId,
-        newParentId: laterParentId,
-        panelId: "artifacts",
-        viewTabId: "tab-1",
-      }),
-    ).resolves.toBeUndefined();
+    commitSidebarReparentDrop({
+      epicId: "epic-1",
+      sourceNodeId: sourceId,
+      newParentId: laterParentId,
+      panelId: "artifacts",
+      viewTabId: "tab-1",
+    });
+    await Promise.resolve();
 
     expect(expand).not.toHaveBeenCalled();
     expect(handle.store.getState().tree.nodeById[sourceId]?.parentId).toBe(

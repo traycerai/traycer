@@ -356,14 +356,15 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(capabilityReads).not.toHaveBeenCalled();
     // The cover and sandbox setup stream also observe the requester identity.
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
-    // Ten existing host/owner capability observers do not depend on this row.
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    // Nine existing host/owner capability observers do not depend on this row
+    // (main's tenth is the standalone bots bridge, which left with Tracy).
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
     expect(contextReader).toHaveBeenCalled();
     expect(clientSubscriptions).toHaveBeenCalledTimes(5);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
   });
 
   it("reads a relevant pool's missing auth context without registering capability listeners", async () => {
@@ -394,13 +395,13 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(contextReader).not.toHaveBeenCalled();
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(contextReader).toHaveBeenCalled());
     expect(capabilityReads).not.toHaveBeenCalled();
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
-    expect(readinessSubscriptions).toHaveBeenCalledTimes(10);
+    expect(readinessSubscriptions).toHaveBeenCalledTimes(9);
   });
 
   it.each([
