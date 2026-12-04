@@ -1554,43 +1554,14 @@ const browserSessionsServerFrameV23Arms = [
   ),
 ] as const;
 
-export const browserSessionsServerFrameV23Schema = lazySchema(() =>
+/** The live `browser.sessions` server line, `@2.3`. */
+export const browserSessionsServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserCdpRequestFrameSchema,
     ...withoutArms(browserSessionsServerFrameV21Schema.options, [
       browserCdpRequestFrameV20Schema,
     ]),
     ...browserSessionsServerFrameV23Arms,
-  ]),
-);
-
-const nativeCompositionFields = {
-  ...textFrameFields,
-  ...nativeBindingFields,
-  compositionId: lazySchema(() => z.number().int().nonnegative()),
-} as const;
-
-const nativeCompositionRequestFields = {
-  ...nativeCompositionFields,
-  requestId: requestFrameFields.requestId,
-} as const;
-
-const nativeCompositionRequestSchema = lazySchema(() =>
-  z
-    .object({
-      kind: z.literal("nativeCompositionRequest"),
-      ...nativeCompositionRequestFields,
-      // Correlates retirement of the observed editable to the host slot.
-      targetToken: z.string().min(1).max(256),
-      operation: browserCompositionOperationSchema,
-    })
-    .strict(),
-);
-
-export const browserSessionsServerFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    ...browserSessionsServerFrameV23Schema.options,
-    nativeCompositionRequestSchema,
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
@@ -1709,7 +1680,8 @@ const browserSessionsClientFrameV23Arms = [
   ),
 ] as const;
 
-export const browserSessionsClientFrameV23Schema = lazySchema(() =>
+/** The live `browser.sessions` client line, `@2.3`. */
+export const browserSessionsClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserCdpResultFrameSchema,
     electronTabStateFrameSchema,
@@ -1718,47 +1690,6 @@ export const browserSessionsClientFrameV23Schema = lazySchema(() =>
       electronTabStateFrameV20Schema,
     ]),
     ...browserSessionsClientFrameV23Arms,
-  ]),
-);
-
-const nativeCompositionBindingCapabilitySchema = lazySchema(() =>
-  z
-    .object({
-      kind: z.literal("nativeCompositionBindingCapability"),
-      ...textFrameFields,
-      ...nativeBindingFields,
-    })
-    .strict(),
-);
-
-const nativeCompositionResultSchema = lazySchema(() =>
-  z
-    .object({
-      kind: z.literal("nativeCompositionResult"),
-      ...nativeCompositionRequestFields,
-      outcome: z.enum(["applied", "unavailable", "stale_authority"]),
-    })
-    .strict(),
-);
-
-const nativeCompositionEndedSchema = lazySchema(() =>
-  z
-    .object({
-      kind: z.literal("nativeCompositionEnded"),
-      ...nativeCompositionFields,
-      targetToken: z.string().min(1).max(256),
-      cdpSessionId: z.string().min(1).max(256),
-      executionContextId: z.number().int().nonnegative(),
-    })
-    .strict(),
-);
-
-export const browserSessionsClientFrameSchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    ...browserSessionsClientFrameV23Schema.options,
-    nativeCompositionBindingCapabilitySchema,
-    nativeCompositionResultSchema,
-    nativeCompositionEndedSchema,
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -1787,25 +1718,6 @@ export const BROWSER_SESSIONS_V23_CLIENT_FRAME_KINDS = [
   "nativeGuestReleaseRouteCapability",
 ] as const satisfies readonly BrowserSessionsClientFrame["kind"][];
 
-export function projectBrowserSessionsServerFrameToV23(
-  frame: BrowserSessionsServerFrame,
-): z.infer<typeof browserSessionsServerFrameV23Schema> | null {
-  return frame.kind === "nativeCompositionRequest" ? null : frame;
-}
-
-export function projectBrowserSessionsClientFrameToV23(
-  frame: BrowserSessionsClientFrame,
-): z.infer<typeof browserSessionsClientFrameV23Schema> | null {
-  switch (frame.kind) {
-    case "nativeCompositionBindingCapability":
-    case "nativeCompositionResult":
-    case "nativeCompositionEnded":
-      return null;
-    default:
-      return frame;
-  }
-}
-
 /**
  * A 2.3 server frame as a 2.2 peer may receive it, or `null` for a 2.3 frame
  * kind or a `cdpRequest` carrying a 2.3 command. Frames 2.2 already spoke pass
@@ -1813,10 +1725,8 @@ export function projectBrowserSessionsClientFrameToV23(
  * viewport frames keep their own gate.
  */
 export function projectBrowserSessionsServerFrameToV22(
-  live: BrowserSessionsServerFrame,
+  frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV21 | null {
-  const frame = projectBrowserSessionsServerFrameToV23(live);
-  if (frame === null) return null;
   switch (frame.kind) {
     case "startNativeCapture":
     case "stopNativeCapture":
@@ -1840,10 +1750,8 @@ export function projectBrowserSessionsServerFrameToV22(
  * through unchanged.
  */
 export function projectBrowserSessionsClientFrameToV22(
-  live: BrowserSessionsClientFrame,
+  frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV22 | null {
-  const frame = projectBrowserSessionsClientFrameToV23(live);
-  if (frame === null) return null;
   switch (frame.kind) {
     case "desktopDevToolsPort":
     case "nativeCaptureRouteCapability":
@@ -1917,7 +1825,6 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   "electronDialogOwner",
   "answerElectronDialog",
   "releaseStaleElectronGuest",
-  "nativeCompositionRequest",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -2052,14 +1959,6 @@ export const browserSessionsV22 = defineStreamRpcContract({
 export const browserSessionsV23 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 3 } as const,
-  openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameV23Schema,
-  clientFrameSchema: browserSessionsClientFrameV23Schema,
-});
-
-export const browserSessionsV24 = defineStreamRpcContract({
-  method: "browser.sessions",
-  schemaVersion: { major: 2, minor: 4 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,

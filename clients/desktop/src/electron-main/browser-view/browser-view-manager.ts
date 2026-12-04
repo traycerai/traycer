@@ -6,16 +6,9 @@ import type {
   BrowserStorageState,
   BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
-import type { BrowserCompositionOperation } from "@traycer/protocol/host/browser/composition";
 import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
 import type { NativeCaptureSource } from "./capture/native-capture-source";
 import type { RelayedDialog } from "./capture/native-dialog-relay";
-import {
-  NativeCompositionObserver,
-  type NativeCompositionCorrelation,
-  type NativeCompositionRelay,
-  type NativeCompositionTabAcceptance,
-} from "./debug/native-composition-observer";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import type {
   BrowserViewAttachSurface,
@@ -591,64 +584,18 @@ export class BrowserViewManager {
     return this.provisioning.ensureTab(windowId, input);
   }
 
-  async acceptTab(input: NativeCompositionTabAcceptance): Promise<void> {
+  async acceptTab(input: BrowserViewNativeTabCapability): Promise<void> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null) {
       throw new Error("Electron browser tab is not provisioned.");
     }
     if (!entry.identity.lifecycle.accept()) return;
-    const url = entry.requestedUrl;
-    const proceed =
-      input.compositionRelay === undefined ||
-      (await this.prepareCompositionObserver(entry, input.compositionRelay));
-    if (this.findExactNativeEntry(input) !== entry) return;
-    void this.provisioning
-      .navigateAccepted(entry, proceed ? url : null)
-      .catch((error: unknown) => {
-        log.warn("[browser-view] initial native navigation failed", {
-          error: describeLogError(error),
-          guestKey: entry.guestKey,
-        });
+    void this.provisioning.navigateAccepted(entry).catch((error: unknown) => {
+      log.warn("[browser-view] initial native navigation failed", {
+        error: describeLogError(error),
+        guestKey: entry.guestKey,
       });
-  }
-
-  private async prepareCompositionObserver(
-    entry: BrowserViewEntry,
-    relay: NativeCompositionRelay,
-  ): Promise<boolean> {
-    if (relay.signal.aborted) return true;
-    const navigationCancelled = new AbortController();
-    const unhold = entry.identity.lifecycle.holdInitialNavigation(() =>
-      navigationCancelled.abort(),
-    );
-    const observesAlternateNavigation = (
-      _event: unknown,
-      _url: unknown,
-      _sameDocument: unknown,
-      mainFrame: unknown,
-    ) => {
-      if (mainFrame === true)
-        entry.identity.lifecycle.cancelInitialNavigation();
-    };
-    const guest = entry.webContents;
-    guest.on("did-start-navigation", observesAlternateNavigation);
-    const signal = AbortSignal.any([navigationCancelled.signal, relay.signal]);
-    try {
-      const observer = new NativeCompositionObserver(
-        guest,
-        this.debugSessions.ensure(entry),
-        { ...relay, signal },
-      );
-      entry.nativeCompositionObserver = observer;
-      await observer.installed();
-    } catch {
-      // Setup failure follows the same startup path as an uninstrumented guest.
-    } finally {
-      guest.off("did-start-navigation", observesAlternateNavigation);
-      unhold();
-    }
-    // Only Stop or a superseding navigation cancels the initial load.
-    return !navigationCancelled.signal.aborted;
+    });
   }
 
   attachSurface(windowId: string, input: BrowserViewAttachSurface): boolean {
@@ -789,8 +736,6 @@ export class BrowserViewManager {
         this.navigate(entry, action.url).catch(() => undefined);
         return true;
       case "reload":
-        // The guest still holds its placeholder while the first load waits.
-        if (entry.identity.lifecycle.initialNavigationHeld) return true;
         this.controlNavigates(entry, input.origin);
         this.reloadEntry(entry);
         return true;
@@ -1006,37 +951,6 @@ export class BrowserViewManager {
     if (entry === undefined || entry.profile !== "primary") return null;
     if (!isHttpBrowserUrl(entry.currentUrl)) return null;
     return registrableDomainForUrl(entry.currentUrl);
-  }
-
-  async applyNativeComposition(
-    input: BrowserViewNativeTabCapability &
-      NativeCompositionCorrelation & {
-        readonly operation: BrowserCompositionOperation;
-      },
-  ): Promise<boolean> {
-    const entry = this.findExactNativeEntry(input);
-    const observer = entry?.nativeCompositionObserver;
-    if (entry === null || observer === undefined) return false;
-    const session = this.debugSessions.ensure(entry);
-    const issuedAt = session.inputResetCount();
-    return this.userActivation.whileDriven(entry, () =>
-      observer.apply(
-        { compositionId: input.compositionId, targetToken: input.targetToken },
-        input.operation,
-        async (run) => {
-          entry.agentCdpLease ??= session.acquire();
-          await entry.agentCdpLease.ready().catch(() => undefined);
-          if (!session.isReady() || this.findExactNativeEntry(input) !== entry)
-            return false;
-          return this.agentFocus.dispatchCompositionInput(
-            entry,
-            session,
-            issuedAt,
-            run,
-          );
-        },
-      ),
-    );
   }
 
   async dispatchElectronTabCdp(
@@ -1372,7 +1286,6 @@ export class BrowserViewManager {
    */
   private stopEntry(entry: BrowserViewEntry): void {
     if (!entry.identity.lifecycle.accepted) return;
-    entry.identity.lifecycle.cancelInitialNavigation();
     if (entry.status !== "loading") return;
     entry.webContents.stop();
     entry.navigationAttempt += 1;
@@ -1741,9 +1654,6 @@ export class BrowserViewManager {
       }
     };
     step("viewport", () => this.viewport.forget(entry));
-    step("initial navigation", () =>
-      entry.identity.lifecycle.cancelInitialNavigation(),
-    );
     log.info("[browser-view] view destroy started", {
       keyId,
       status: entry.status,

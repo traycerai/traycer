@@ -1025,7 +1025,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it("subscribes at @2.4 with scope: independent against a current host serving both majors", () => {
+  it("subscribes at @2.3 with scope: independent against a host serving both majors", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const stream = new BrowserSessionsStreamClient({
@@ -1040,7 +1040,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 4 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 3 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1066,7 +1066,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 4 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 3 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });

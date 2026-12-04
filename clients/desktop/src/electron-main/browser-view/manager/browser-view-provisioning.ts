@@ -497,12 +497,9 @@ export class BrowserViewProvisioning {
    * Runs the initial navigation once the host accepts a provisioned tab, then
    * drops the storage seed script so it cannot replay on later navigations.
    */
-  async navigateAccepted(
-    entry: BrowserViewEntry,
-    url: string | null,
-  ): Promise<void> {
+  async navigateAccepted(entry: BrowserViewEntry): Promise<void> {
     try {
-      if (url !== null) await this.navigate(entry, url);
+      await this.navigate(entry, entry.requestedUrl);
     } finally {
       const seedScriptId = entry.identity.lifecycle.takeSeedScriptId();
       if (seedScriptId !== null) {

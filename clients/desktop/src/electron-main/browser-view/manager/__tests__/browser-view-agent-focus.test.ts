@@ -9,7 +9,6 @@ import type {
   BrowserCdpResult,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
-import { dispatchMarkedComposition } from "@traycer/protocol/host/browser/cdp-dispatch";
 import type { BrowserViewAgentFocusSignal } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import { BrowserDebugSession } from "../../debug/browser-debug-session";
@@ -1227,77 +1226,6 @@ describe("BrowserViewAgentFocus", () => {
         .map((command) => command.params),
     ).toEqual([{ text: "new-input" }]);
     lease.release();
-  });
-
-  it("delivers local keystrokes once to the other tile during stock composition input", async () => {
-    const h = new FocusHarness();
-    h.focusTile("owner");
-    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
-    h.focus.handleGuestInput(h.owner, mouseDownInput("left"));
-
-    const operations = [
-      { kind: "update", text: "かな", selectionStart: 2, selectionEnd: 2 },
-      { kind: "commit", text: "仮名" },
-      { kind: "cancel" },
-    ] as const;
-    const local = [
-      { key: "a", code: "KeyA" },
-      { key: "b", code: "KeyB" },
-      { key: "c", code: "KeyC" },
-    ] as const;
-    for (const [index, operation] of operations.entries()) {
-      const stroke = local[index];
-      if (stroke === undefined) throw new Error("Expected local keystroke");
-      const sent = Promise.withResolvers<void>();
-      const ack = Promise.withResolvers<void>();
-      const pending = h.focus.dispatchCompositionInput(
-        h.entry,
-        h.session,
-        h.session.inputResetCount(),
-        (inject) =>
-          inject(async () => {
-            await dispatchMarkedComposition(async (method, params) => {
-              expect(h.entryContents.focusedFrame).toEqual(TILE_FRAME);
-              const command = h.entryContents.debugger.sendCommand(
-                method,
-                params,
-                "guest-child",
-              );
-              const key = personKey(stroke.key, stroke.code);
-              expect(h.focus.redirectStrayKey(h.entry, key)).toBe(true);
-              expect(
-                h.focus.redirectStrayKey(h.entry, { ...key, type: "keyUp" }),
-              ).toBe(true);
-              sent.resolve();
-              await ack.promise;
-              return command;
-            }, operation);
-            return true;
-          }),
-      );
-      await Promise.race([sent.promise, pending]);
-      try {
-        expect(h.ownerContents.focusedFrame).toEqual(TILE_FRAME);
-      } finally {
-        ack.resolve();
-      }
-      await expect(pending).resolves.toBe(true);
-    }
-
-    expect(h.matching("agent", "Input.imeSetComposition")).toEqual([
-      { text: "かな", selectionStart: 2, selectionEnd: 2 },
-      { text: "", selectionStart: 0, selectionEnd: 0 },
-    ]);
-    expect(h.matching("agent", "Input.insertText")).toEqual([{ text: "仮名" }]);
-    expect(h.keyCommands("agent")).toEqual([]);
-    expect(h.keyCommands("app")).toEqual([]);
-    expect(
-      h.keyCommands("owner").map(({ type, key }) => ({ type, key })),
-    ).toEqual(
-      local.flatMap(({ key }) =>
-        ["rawKeyDown", "char", "keyUp"].map((type) => ({ type, key })),
-      ),
-    );
   });
 
   it("refuses a pointer event whose page changed while focus was being prepared, and sends the guest nothing", async () => {

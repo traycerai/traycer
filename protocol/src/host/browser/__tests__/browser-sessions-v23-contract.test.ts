@@ -5,10 +5,8 @@ import {
   NATIVE_CAPTURE_MAX_FRAME_BYTES,
   browserSessionsClientFrameSchema,
   browserSessionsClientFrameV22Schema,
-  browserSessionsClientFrameV23Schema,
   browserSessionsServerFrameSchema,
   browserSessionsServerFrameV21Schema,
-  browserSessionsServerFrameV23Schema,
   browserSessionsV23,
   browserCdpCommandSchema,
   browserCdpResultSchema,
@@ -102,10 +100,10 @@ const clientFrames = [
 describe("browser.sessions@2.3 contract", () => {
   it("registers and round-trips every 2.3 frame through its negotiated contract", () => {
     expect(browserSessionsV23.serverFrameSchema).toBe(
-      browserSessionsServerFrameV23Schema,
+      browserSessionsServerFrameSchema,
     );
     expect(browserSessionsV23.clientFrameSchema).toBe(
-      browserSessionsClientFrameV23Schema,
+      browserSessionsClientFrameSchema,
     );
     expect(serverFrames.map((frame) => frame.kind).sort()).toEqual(
       [...BROWSER_SESSIONS_V23_SERVER_FRAME_KINDS].sort(),
