@@ -231,7 +231,11 @@ vi.mock("@/stores/auth/auth-store", () => ({
     ): T {
       return selector({ ...authStoreMock.state, shareableTeams: h.teams });
     },
-    { subscribe: authStoreMock.subscribe },
+    // The landing draft store reads and follows the account as it loads.
+    {
+      getState: () => ({ ...authStoreMock.state, shareableTeams: h.teams }),
+      subscribe: authStoreMock.subscribe,
+    },
   ),
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({

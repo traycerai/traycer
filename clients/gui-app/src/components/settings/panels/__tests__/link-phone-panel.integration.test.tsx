@@ -54,7 +54,11 @@ vi.mock("@/stores/auth/auth-store", () => ({
     ): T {
       return selector(authStoreMock.state);
     },
-    { subscribe: authStoreMock.subscribe },
+    // The landing draft store reads and follows the account as it loads.
+    {
+      getState: () => authStoreMock.state,
+      subscribe: authStoreMock.subscribe,
+    },
   ),
 }));
 
