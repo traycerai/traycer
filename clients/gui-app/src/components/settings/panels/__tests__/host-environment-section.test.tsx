@@ -1805,13 +1805,16 @@ describe("TeamGiveDialog while its give is running", () => {
         clock.mockRestore();
       }
       if (caseName === "closed") {
-        await waitFor(() =>
-          expect(
-            screen
-              .getByRole("combobox", { name: "Environment" })
-              .hasAttribute("disabled"),
-          ).toBe(false),
+        const queryKey = hostQueryKeys.method(
+          "host-a",
+          "environment.status",
+          {},
         );
+        await waitFor(() => {
+          const query = section.queryClient.getQueryCache().find({ queryKey });
+          expect(query).toBeDefined();
+          expect(query?.isActive()).toBe(false);
+        });
         section.unmount();
         expect(useHandedGivesStore.getState().gives).toHaveLength(0);
       } else {
