@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { tryRetainExistingRemoteSession } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import {
   EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
@@ -61,6 +62,8 @@ import { CloudRecoveryDoorbellMount } from "@/providers/cloud-recovery-doorbell-
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   useSelectionAuthorityStore.getState().reset();
   state.notify.clear();
   state.readiness.clear();
@@ -82,6 +85,67 @@ function depart() {
 }
 
 describe("awaited session ownership", () => {
+  it("uses existing-only retention for an offline Activate target and releases it on a new selection", async () => {
+    vi.useFakeTimers();
+    const authority = mountTestSelectionAuthority({
+      hosts: [fleetHost("alpha", "remote"), fleetHost("beta", "remote")],
+      savedPick: "alpha",
+      readyComputers: ["alpha"],
+      pool: "disabled",
+    });
+    authority.refuseDial("beta");
+    authority.refuseDial("beta");
+    authority.refuseDial("beta");
+    await act(async () => {
+      await authority.activate("beta");
+    });
+    expect(authority.snapshot().effectiveHostId).toBe("alpha");
+    expect(authority.snapshot().awaitedHostIds).toContain("beta");
+    const dial = vi.spyOn(globalThis, "WebSocket");
+    state.retain.mockImplementation(
+      (input: {
+        hostId: string;
+        userId: string;
+        hostPublicKey: string;
+        relayAttachUrl: string;
+      }) =>
+        tryRetainExistingRemoteSession({
+          ...input,
+          authRecovery: "revalidate",
+          authEpoch: "missing",
+          openAuth: "session-grant-or-sign-in",
+        }),
+    );
+    const timers = vi.getTimerCount();
+    const missing = render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    expect(state.retain).toHaveBeenCalledWith(
+      expect.objectContaining({ hostId: "beta" }),
+    );
+    expect(state.retain.mock.results.at(-1)?.value).toBeNull();
+    expect(dial).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(timers);
+    missing.unmount();
+    state.retain.mockReturnValue(
+      Object.assign(state.release, { isActive: () => true }),
+    );
+    const held = render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await authority.activate("alpha");
+    });
+    expect(state.release).toHaveBeenCalledTimes(1);
+    expect(dial).not.toHaveBeenCalled();
+    held.unmount();
+    dial.mockRestore();
+    vi.useRealTimers();
+  });
   it("adds no timer when an awaited host has no cached session", () => {
     vi.useFakeTimers();
     try {

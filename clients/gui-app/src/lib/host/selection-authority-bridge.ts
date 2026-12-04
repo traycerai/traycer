@@ -184,7 +184,10 @@ function narrate(
   change: SelectionChange,
   hostLabels: SelectionHostLabels,
 ): void {
-  if (change.effectiveHostId === change.previousEffectiveHostId) {
+  if (
+    change.effectiveHostId === change.previousEffectiveHostId &&
+    change.returnedToLeftHost !== true
+  ) {
     return;
   }
   appLogger.debug("[selection-bridge] effective host changed", {
@@ -195,10 +198,12 @@ function narrate(
   });
   // G4: a `null`-selection surface re-points and resets its host-dependent
   // state. Pinned instances ignore this by construction.
-  notifyEffectiveHostChanged(
-    change.previousEffectiveHostId,
-    change.effectiveHostId,
-  );
+  if (change.effectiveHostId !== change.previousEffectiveHostId) {
+    notifyEffectiveHostChanged(
+      change.previousEffectiveHostId,
+      change.effectiveHostId,
+    );
+  }
   // The authority's own verdict, never re-derived here: `recovery` is
   // "landed back on the target", `failover` is "left it". Intent
   // (`HostSelected`) belongs to Settings ▸ Activate and is not fired from a
@@ -209,7 +214,7 @@ function narrate(
   // its own serving credit. Other pool-served transitions stay silent.
   if (
     effectiveHostId !== null &&
-    (change.cause === "recovery" || change.servingPeer?.kind !== "pool")
+    (change.returnedToLeftHost === true || change.servingPeer?.kind !== "pool")
   ) {
     toastSelectionSwitched({
       cause: change.cause,
