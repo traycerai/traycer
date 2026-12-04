@@ -84,6 +84,14 @@ interface StoredHostAuth {
   readonly identity: ManagedCliIdentity;
 }
 
+function readStoredHostAuth(
+  hostId: null,
+  mode: "online" | "stored-identity",
+): Promise<StoredHostAuth | null>;
+function readStoredHostAuth(
+  hostId: string,
+  mode: "online" | "stored-identity",
+): Promise<StoredHostAuth | "wrong-host" | null>;
 async function readStoredHostAuth(
   hostId: string | null,
   mode: "online" | "stored-identity",
@@ -133,9 +141,7 @@ async function readStoredHostAuth(
 export async function readManagedHostToken(): Promise<string | null> {
   try {
     const stored = await readStoredHostAuth(null, "online");
-    return stored !== null &&
-      stored !== "wrong-host" &&
-      stored.expiresAtMs > Date.now()
+    return stored !== null && stored.expiresAtMs > Date.now()
       ? stored.token
       : null;
   } catch {
@@ -246,7 +252,7 @@ type ManagedAccount =
 async function readManagedAccount(local: boolean): Promise<ManagedAccount> {
   if (local) {
     const stored = await readStoredHostAuth(null, "stored-identity");
-    if (stored !== null && stored !== "wrong-host")
+    if (stored !== null)
       return { status: "stored-managed", identity: stored.identity };
   }
   const metadata = await readHostPidMetadata(config.environment);

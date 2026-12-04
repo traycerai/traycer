@@ -103,19 +103,20 @@ async function markMachine(mode: ModeMarker): Promise<void> {
 function hostToken(claims: Record<string, unknown>): string {
   const part = (value: unknown) =>
     Buffer.from(JSON.stringify(value)).toString("base64url");
-  return `${part({ alg: "none", typ: "JWT" })}.${part({ aud: "host", hostId: "host-1", ...claims })}.c2ln`;
+  return `${part({ alg: "none", typ: "JWT" })}.${part({ aud: "host", hostId: "host-1", familyId: "family-1", ...claims })}.c2ln`;
 }
 
 async function storeCredential(
   file: CredentialFile,
   claims: Record<string, unknown>,
+  refreshToken: string | null,
 ): Promise<string> {
   const directory = join(await stagingHostHome(), "identity");
   mkdirSync(directory, { recursive: true });
   const token = hostToken(claims);
   writeFileSync(
     join(directory, file),
-    JSON.stringify({ token, refreshToken: null }),
+    JSON.stringify({ token, refreshToken }),
     "utf8",
   );
   return token;
@@ -342,10 +343,14 @@ describe("registryFetch on a managed host", () => {
   it("renews a cached cookie the CDN rejects from authn under a relocated data root", async () => {
     const root = relocateDataRoot();
     await markMachine("managed");
-    const token = await storeCredential("device-credentials.json", {
-      id: "user-1",
-      exp: inAnHour(),
-    });
+    const token = await storeCredential(
+      "device-credentials.json",
+      {
+        id: "user-1",
+        exp: inAnHour(),
+      },
+      null,
+    );
     expect(managedHome?.startsWith(root)).toBe(true);
     const first = inAnHour();
     const grants = [first, first + 1];
@@ -394,57 +399,76 @@ describe("registryFetch on a managed host", () => {
 
   it.each<{
     name: string;
+    refreshToken: string | null;
     authn: (() => Promise<Response>) | null;
   }>([
     {
       name: "authn 404",
+      refreshToken: null,
       authn: async () => new Response(null, { status: 404 }),
     },
     {
       name: "a network error",
+      refreshToken: null,
       authn: async () => {
         throw new TypeError("fetch failed");
       },
     },
     {
       name: "an invalid grant body",
+      refreshToken: null,
       authn: async () => Response.json({ expires: inAnHour(), cookie: "nope" }),
     },
-    { name: "no stored host token", authn: null },
-  ])("refuses with the managed message after $name", async ({ authn }) => {
-    await markMachine("managed");
-    if (authn !== null) {
-      await storeCredential("device-credentials.json", {
-        id: "user-1",
-        exp: inAnHour(),
-      });
-    }
-    const registryFetch = await loadRegistryFetch("staging");
-    const urls: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        urls.push(url);
-        if (url === CDN_URL) return new Response(null, { status: 403 });
-        if (authn === null) throw new Error("authn called without a token");
-        return authn();
-      }),
-    );
-    expectManagedRefusal(await rejection(registryFetch(CDN_URL, {})));
-    expect(urls).toEqual(authn === null ? [CDN_URL] : [CDN_URL, GRANT_URL]);
-  });
+    {
+      name: "only an owner-minted credential",
+      refreshToken: "refresh-1",
+      authn: null,
+    },
+  ])(
+    "refuses with the managed message after $name",
+    async ({ refreshToken, authn }) => {
+      await markMachine("managed");
+      await storeCredential(
+        "device-credentials.json",
+        { id: "user-1", exp: inAnHour() },
+        refreshToken,
+      );
+      const registryFetch = await loadRegistryFetch("staging");
+      const urls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          urls.push(url);
+          if (url === CDN_URL) return new Response(null, { status: 403 });
+          if (authn === null)
+            throw new Error("authn called without a machine credential");
+          return authn();
+        }),
+      );
+      expectManagedRefusal(await rejection(registryFetch(CDN_URL, {})));
+      expect(urls).toEqual(authn === null ? [CDN_URL] : [CDN_URL, GRANT_URL]);
+    },
+  );
 
   it("sends an unexpired team credential and skips an expired device token", async () => {
     await markMachine("managed");
-    await storeCredential("device-credentials.json", {
-      id: "user-1",
-      exp: Math.floor(Date.now() / 1000) - 1,
-    });
-    const teamToken = await storeCredential("team-credential.json", {
-      principal: "team",
-      teamId: "team-1",
-      exp: inAnHour(),
-    });
+    await storeCredential(
+      "device-credentials.json",
+      {
+        id: "user-1",
+        exp: Math.floor(Date.now() / 1000) - 1,
+      },
+      null,
+    );
+    const teamToken = await storeCredential(
+      "team-credential.json",
+      {
+        principal: "team",
+        teamId: "team-1",
+        exp: inAnHour(),
+      },
+      null,
+    );
     const expires = inAnHour();
     const registryFetch = await loadRegistryFetch("staging");
     const sent: Array<string | null> = [];
@@ -468,10 +492,14 @@ describe("registryFetch on a managed host", () => {
 
   it("refuses without any request when the mode marker cannot be read", async () => {
     await markMachine("unreadable");
-    await storeCredential("device-credentials.json", {
-      id: "user-1",
-      exp: inAnHour(),
-    });
+    await storeCredential(
+      "device-credentials.json",
+      {
+        id: "user-1",
+        exp: inAnHour(),
+      },
+      null,
+    );
     const registryFetch = await loadRegistryFetch("staging");
     const fetch = vi.fn(async () => new Response(null, { status: 200 }));
     vi.stubGlobal("fetch", fetch);
@@ -496,12 +524,14 @@ describe("registryFetch on a managed host", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("reports an authn call stalled past the fetchText watchdog as the managed refusal", async () => {
+  /** A managed fetchText on the CDN URL whose authn call settles only by its own signal. */
+  async function fetchTextWithStalledAuthn() {
     await markMachine("managed");
-    await storeCredential("device-credentials.json", {
-      id: "user-1",
-      exp: inAnHour(),
-    });
+    await storeCredential(
+      "device-credentials.json",
+      { id: "user-1", exp: inAnHour() },
+      null,
+    );
     await loadRegistryFetch("staging");
     const { fetchText } = await import("../fetch-resource");
     let authnCalled: () => void = () => {};
@@ -520,6 +550,11 @@ describe("registryFetch on a managed host", () => {
         });
       }),
     );
+    return { fetchText, authnStarted };
+  }
+
+  it("reports an authn call stalled past the fetchText watchdog as the managed refusal", async () => {
+    const { fetchText, authnStarted } = await fetchTextWithStalledAuthn();
     vi.useFakeTimers();
     const outcome = rejection(
       fetchText(CDN_URL, { signal: null, onHeartbeat: null }),
@@ -527,5 +562,19 @@ describe("registryFetch on a managed host", () => {
     await authnStarted;
     await vi.advanceTimersByTimeAsync(10_000);
     expectManagedRefusal(await outcome);
+  });
+
+  it("reports the caller's cancellation during the authn call as a cancellation", async () => {
+    const { fetchText, authnStarted } = await fetchTextWithStalledAuthn();
+    const caller = new AbortController();
+    const outcome = rejection(
+      fetchText(CDN_URL, { signal: caller.signal, onHeartbeat: null }),
+    );
+    await authnStarted;
+    caller.abort(new Error("operation cancelled"));
+    expect(await outcome).toMatchObject({
+      code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+      message: `host registry: GET ${CDN_URL} failed: operation cancelled`,
+    });
   });
 });
