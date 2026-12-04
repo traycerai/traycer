@@ -95,7 +95,10 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 }));
 
 function makeEditor(): Editor {
-  const ydoc = new Y.Doc();
+  return makeEditorForDoc(new Y.Doc());
+}
+
+function makeEditorForDoc(ydoc: Y.Doc): Editor {
   const fragment = ydoc.getXmlFragment("default");
   const awareness = new Awareness(ydoc);
   const user = deriveCollabUser({ userName: "P", email: "p@x.io" });
@@ -716,6 +719,119 @@ describe("useArtifactImagePaste", () => {
     expect(countImages(editor)).toBe(1);
     expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
     editor.destroy();
+  });
+
+  it("keeps a sibling editor from redoing a failed pending image in a shared document", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const ydoc = new Y.Doc();
+    const editorA = makeEditorForDoc(ydoc);
+    const editorB = makeEditorForDoc(ydoc);
+    const duplicateImage = {
+      type: "image",
+      attrs: {
+        src: "images/hash-1.png",
+        alt: "shot.png",
+        attachmentHash: "hash-1",
+        mediaType: "image/png",
+      },
+    };
+    editorA.commands.setContent({
+      type: "doc",
+      content: [duplicateImage, { type: "paragraph" }],
+    });
+    await waitFor(() => expect(countImages(editorB)).toBe(1));
+    const fragment = editorFragment(editorA);
+    const unrelatedImage = fragmentImageElements(fragment).at(0);
+    if (unrelatedImage === undefined) {
+      throw new Error("Expected the pre-existing collaborative image");
+    }
+    const undoStateB = yUndoPluginKey.getState(editorB.state) as
+      | { undoManager: Y.UndoManager }
+      | undefined;
+    if (undoStateB === undefined)
+      throw new Error("Expected collaborative undo");
+    const undoManagerB = undoStateB.undoManager;
+    undoManagerB.stopCapturing();
+    editorB.commands.setTextSelection(editorB.state.doc.content.size - 1);
+    editorB.commands.insertContent("sibling history");
+    undoManagerB.stopCapturing();
+    const settled = vi.fn(() => expect(countImages(editorA)).toBe(1));
+    const unsubscribe = subscribeArtifactImageSettlement(editorA, settled);
+    const hookA = renderHook(() =>
+      useArtifactImagePaste(editorA, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    const hookB = renderHook(() =>
+      useArtifactImagePaste(editorB, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+
+    act(() =>
+      hookA.result.current.paste.attachImageFiles([tinyPngFile("shot.png")]),
+    );
+    await waitFor(() => {
+      expect(countImages(editorA)).toBe(2);
+      expect(countImages(editorB)).toBe(2);
+      expect(commit).toHaveBeenCalledWith("artifact-1", "op-1");
+    });
+    expect(artifactImagesSettled(editorA)).toBe(false);
+    act(() => {
+      expect(editorB.commands.undo()).toBe(true);
+    });
+    await waitFor(() => {
+      expect(countImages(editorA)).toBe(1);
+      expect(countImages(editorB)).toBe(1);
+    });
+
+    act(() => rejectFinish(new Error("synthetic failure")));
+    await waitFor(() => expect(artifactImagesSettled(editorA)).toBe(true));
+    expect(settled).toHaveBeenCalledTimes(1);
+    act(() => {
+      editorB.commands.redo();
+    });
+    await waitFor(() => {
+      expect(countImages(editorA)).toBe(1);
+      expect(countImages(editorB)).toBe(1);
+    });
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    expect(unrelatedImage.getAttributes()).toEqual(duplicateImage.attrs);
+
+    act(() => {
+      expect(editorB.commands.undo()).toBe(true);
+    });
+    if (editorA.getText().includes("sibling history")) {
+      act(() => {
+        expect(editorB.commands.undo()).toBe(true);
+      });
+    }
+    await waitFor(() =>
+      expect(editorA.getText()).not.toContain("sibling history"),
+    );
+    expect(countImages(editorA)).toBe(1);
+    act(() => {
+      expect(editorB.commands.redo()).toBe(true);
+    });
+    await waitFor(() => expect(editorA.getText()).toContain("sibling history"));
+    expect(countImages(editorA)).toBe(1);
+    expect(fragmentImageElements(fragment)).toEqual([unrelatedImage]);
+    unsubscribe();
+    hookA.unmount();
+    hookB.unmount();
+    editorA.destroy();
+    editorB.destroy();
+    ydoc.destroy();
   });
 
   it("restores a text caret when undo removes a pasted image", async () => {

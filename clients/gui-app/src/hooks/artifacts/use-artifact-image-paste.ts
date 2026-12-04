@@ -64,6 +64,33 @@ const pendingImageSettlements = new WeakMap<
   PreparedArtifactImage,
   () => void
 >();
+const bodyUndoManagers = new WeakMap<Y.Doc, Set<Y.UndoManager>>();
+
+function editorUndoManager(editor: Editor): Y.UndoManager | null {
+  return (
+    (
+      yUndoPluginKey.getState(editor.state) as
+        | { undoManager: Y.UndoManager }
+        | undefined
+    )?.undoManager ?? null
+  );
+}
+
+function registerBodyUndoManager(editor: Editor): () => void {
+  const doc = collaborationFragment(editor)?.doc;
+  const undo = editorUndoManager(editor);
+  if (doc === null || doc === undefined || undo === null) return () => {};
+  let managers = bodyUndoManagers.get(doc);
+  if (managers === undefined) {
+    managers = new Set();
+    bodyUndoManagers.set(doc, managers);
+  }
+  managers.add(undo);
+  return () => {
+    managers.delete(undo);
+    if (managers.size === 0) bodyUndoManagers.delete(doc);
+  };
+}
 
 function releaseImageSettlement(image: PreparedArtifactImage): void {
   const release = pendingImageSettlements.get(image);
@@ -155,7 +182,11 @@ function removeArtifactImage(
     )?.type;
     if (current instanceof Y.XmlElement) {
       const node = current as Y.XmlElement;
-      if (!removeYImage(node)) forgetImageRedo(inserted.undo, node);
+      if (!removeYImage(node)) {
+        forgetImageRedo(inserted.undo, node);
+        for (const undo of bodyUndoManagers.get(inserted.doc) ?? [])
+          forgetImageRedo(undo, node);
+      }
     }
     return;
   }
@@ -187,6 +218,10 @@ export function useArtifactImagePaste(
   },
 ): ArtifactImagePasteResult {
   const { canInsert, subscribe: subscribeReadiness } = readiness;
+  useLayoutEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    return registerBodyUndoManager(editor);
+  });
   const admission = useRef({ ready: false, epoch: 0 });
   const updateAdmission = useCallback(() => {
     const ready = canInsert();
@@ -442,12 +477,7 @@ export function useArtifactImagePaste(
               insertedArtifactImages.set(prepared, {
                 doc: image.doc,
                 position: Y.createRelativePositionFromTypeIndex(image, 0),
-                undo:
-                  (
-                    yUndoPluginKey.getState(editor.state) as
-                      | { undoManager: Y.UndoManager }
-                      | undefined
-                  )?.undoManager ?? null,
+                undo: editorUndoManager(editor),
               });
           });
       }
