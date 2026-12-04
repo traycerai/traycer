@@ -10,6 +10,7 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostClient } from "@/lib/host";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { toastFromHostError } from "@/lib/host-error-toast";
 
 export interface RemoveProviderProfileRequest {
@@ -56,8 +57,14 @@ export function useRemoveProviderProfileForClient(
     options: {
       mutationKey: providersMutationKeys.removeProfile(),
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
-      onSuccess: (_data, _variables, context) => {
+      onSuccess: (_data, variables, context) => {
         if (context.hostId === null) return;
+        retireProfileUsage(
+          queryClient,
+          context.hostId,
+          variables.providerId,
+          variables.profileId,
+        );
         for (const method of PROVIDER_INVALIDATIONS) {
           void queryClient.invalidateQueries({
             queryKey: hostQueryKeys.methodScope(context.hostId, method),

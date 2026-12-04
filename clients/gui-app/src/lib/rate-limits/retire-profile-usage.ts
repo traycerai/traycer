@@ -1,0 +1,79 @@
+import type { QueryClient } from "@tanstack/react-query";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
+import type { ProviderId } from "@traycer/protocol/host/provider-ids";
+import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
+
+const generations = new WeakMap<QueryClient, Map<string, number>>();
+
+function generationKey(
+  hostId: string,
+  providerId: ProviderId,
+  profileId: string,
+): string {
+  return JSON.stringify([
+    hostId,
+    providerId,
+    profileId === "ambient" ? null : profileId,
+  ]);
+}
+
+export function profileUsageGeneration(
+  queryClient: QueryClient,
+  hostId: string,
+  providerId: ProviderId,
+  profileId: string,
+): number {
+  return (
+    generations
+      .get(queryClient)
+      ?.get(generationKey(hostId, providerId, profileId)) ?? 0
+  );
+}
+
+/** Fence both query reads and profile-status mutations started before retirement. */
+export function retireProfileUsage(
+  queryClient: QueryClient,
+  hostId: string,
+  providerId: ProviderId,
+  profileId: string,
+): void {
+  let entries = generations.get(queryClient);
+  if (entries === undefined) {
+    entries = new Map();
+    generations.set(queryClient, entries);
+  }
+  const key = generationKey(hostId, providerId, profileId);
+  entries.set(key, (entries.get(key) ?? 0) + 1);
+  const filters = {
+    queryKey: [
+      ...hostQueryKeys.methodScope(hostId, "host.getRateLimitUsage"),
+      { providerId, profileId: profileId === "ambient" ? null : profileId },
+    ],
+  };
+  void queryClient.cancelQueries(filters);
+  queryClient.removeQueries(filters);
+}
+
+/** An environment record can name a different row ID on this host. */
+export function retireProfileUsageForRecord(
+  queryClient: QueryClient,
+  hostId: string,
+  providerId: ProviderId,
+  recordId: string,
+): void {
+  const list = queryClient.getQueryData<ProvidersListResponse>(
+    providersListQueryKey(hostId),
+  );
+  const provider = list?.providers.find(
+    (item) => item.providerId === providerId,
+  );
+  for (const profile of provider?.profiles ?? []) {
+    if (
+      profile.profileId === recordId ||
+      profile.environmentProfileId === recordId ||
+      profile.aliases?.includes(recordId)
+    ) {
+      retireProfileUsage(queryClient, hostId, providerId, profile.profileId);
+    }
+  }
+}
