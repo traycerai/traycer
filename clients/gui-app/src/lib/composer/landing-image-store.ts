@@ -534,8 +534,13 @@ async function writeUntilDurable(
     if (outcome.kind === "fenced" || !lifetimeCurrent(lifetime)) {
       throw new LandingImageWriteSuperseded();
     }
-    if (outcome.kind === "stored")
+    if (outcome.kind === "stored") {
       observedDurable(hash, bytes.byteLength, since);
+    } else if (since === deletions) {
+      // Pending ingest roots can charge the acknowledged bytes before the
+      // image becomes a final file or a document declares its size.
+      rememberMeasuredSize(hash, bytes.byteLength);
+    }
     return;
   }
   let since: number;

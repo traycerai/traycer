@@ -42,6 +42,7 @@ import {
 } from "@/lib/composer/landing-image-store";
 import type { LandingDraftTab } from "@/stores/home/landing-draft-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { preferenceLedgerHeld } from "@/lib/persist/preference-storage";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 export interface LandingDraftRootSource {
@@ -80,10 +81,9 @@ export interface ExtraImageRootSource {
 
 /**
  * A root source could not read what it holds, so which hashes are rooted is
- * unknown. Thrown by {@link landingLiveImageRootHashes}, and by every
- * admission here before it reserves anything. Unknown is never unrooted:
- * nothing is deleted, evicted or released on it, and an admission it refuses
- * is storage being unavailable, never a full budget.
+ * unknown. Thrown by {@link landingLiveImageRootHashes} and strict
+ * admissions. Unknown is never unrooted: nothing is deleted, evicted or
+ * released on it.
  */
 export class LandingImageRootsUnreadableError extends Error {
   constructor(cause: unknown) {
@@ -276,6 +276,10 @@ function imageHashesOf(content: JsonContent): Set<string> {
  * without it.
  */
 export function landingLiveImageRootHashes(): Set<string> {
+  return readImageRoots(false);
+}
+
+function readImageRoots(allowHeldRoots: boolean): Set<string> {
   const roots = new Set<string>();
   for (const draft of currentDrafts()) {
     for (const hash of imageHashesOf(draft.content)) roots.add(hash);
@@ -286,6 +290,7 @@ export function landingLiveImageRootHashes(): Set<string> {
     try {
       hashes = source.hashes();
     } catch (cause) {
+      if (allowHeldRoots) continue;
       throw new LandingImageRootsUnreadableError(cause);
     }
     for (const hash of hashes) roots.add(hash);
@@ -478,14 +483,21 @@ function showBudgetExceededToast(draftId: string | null): void {
  * after it either commits the reserved content or discovers it will not be
  * committed (rejected, stale destination, or a thrown write).
  *
- * Throws {@link LandingImageRootsUnreadableError}, having reserved nothing
- * and shown nothing, where the roots cannot be read.
+ * Throws {@link LandingImageRootsUnreadableError} when roots cannot be read.
+ * A fresh paste during a desktop import hold can reserve against the roots
+ * still readable because main buffers the new bytes under its Clear fence.
  */
 export function reserveLandingImageBudget(
   draftId: string | null,
   candidates: ReadonlyArray<LandingImageBudgetCandidate>,
 ): LandingImageBudgetReservation | null {
-  const reservation = tryReserveLandingImageBudget(candidates);
+  // New foreground bytes can be buffered by main under the current Clear
+  // fence. Charge the roots this window can read plus outstanding permits.
+  const allowHeldRoots =
+    preferenceLedgerHeld() && candidates.every(({ hash }) => hash === null);
+  const reservation = allowHeldRoots
+    ? reserve(candidates, { skipLiveRoots: true, allowHeldRoots: true })
+    : tryReserveLandingImageBudget(candidates);
   if (reservation === null) showBudgetExceededToast(draftId);
   return reservation;
 }
@@ -497,7 +509,7 @@ export function reserveLandingImageBudget(
 export function tryReserveLandingImageBudget(
   candidates: ReadonlyArray<LandingImageBudgetCandidate>,
 ): LandingImageBudgetReservation | null {
-  return reserve(candidates, true);
+  return reserve(candidates, { skipLiveRoots: true, allowHeldRoots: false });
 }
 
 /**
@@ -516,14 +528,18 @@ export function tryReserveLandingImageBudget(
 export function tryReserveLandingImageResidency(
   candidates: ReadonlyArray<LandingImageBudgetCandidate>,
 ): LandingImageBudgetReservation | null {
-  return reserve(candidates, false);
+  return reserve(candidates, { skipLiveRoots: false, allowHeldRoots: false });
 }
 
 function reserve(
   candidates: ReadonlyArray<LandingImageBudgetCandidate>,
-  skipLiveRoots: boolean,
+  options: {
+    readonly skipLiveRoots: boolean;
+    readonly allowHeldRoots: boolean;
+  },
 ): LandingImageBudgetReservation | null {
-  const liveRoots = landingLiveImageRootHashes();
+  const { skipLiveRoots, allowHeldRoots } = options;
+  const liveRoots = readImageRoots(allowHeldRoots);
   const declared = declaredSizeByHash(currentDrafts());
   const rootCharge = (key: string): number =>
     liveRoots.has(key) ? rootByteCost(key, declared) : 0;
