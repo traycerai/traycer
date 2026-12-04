@@ -30,6 +30,7 @@ import {
 import type { HostDoorObserver } from "../host-door-state";
 import type { RowConfirmationAttach } from "../row-confirmation";
 import {
+  hostTokenOpenConflict,
   isIssuedHostTokenEra,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -346,7 +347,13 @@ export function createRemoteHostTransport<
         if (outcome.kind === "ok")
           openingTokens.set(outcome.grant, {
             token: outcome.hostToken.token,
-            current: () => !sessionClosed && current(),
+            current: () =>
+              !sessionClosed &&
+              current() &&
+              hostTokenOpenConflict(
+                outcome.hostToken,
+                options.hostTokens.current(options.userId, options.hostId),
+              ) === null,
           });
         return outcome;
       };
@@ -403,10 +410,23 @@ export function createRemoteHostTransport<
             context: "",
           };
         const first = await mintInEra(signIn, era);
-        const minted =
+        let minted =
           first?.kind === "sign-in-rejected" && stillAsked()
             ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
             : first;
+        if (
+          attempt.leg === "dial" &&
+          minted?.kind === "ok" &&
+          stillAsked() &&
+          hostTokenOpenConflict(
+            minted.hostToken,
+            options.hostTokens.current(options.userId, options.hostId),
+          ) === "shorter"
+        ) {
+          const currentSignIn = signInNow();
+          minted =
+            currentSignIn === null ? null : await mintInEra(currentSignIn, era);
+        }
         if (minted === null)
           return {
             kind: "unavailable",
