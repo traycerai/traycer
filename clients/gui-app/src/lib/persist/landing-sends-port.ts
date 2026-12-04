@@ -554,14 +554,14 @@ export function settleDesktopChatDraftSend(
     observeDesktopChatDraftSends(scope, [messageId]);
     return false;
   }
-  return returnDesktopDraftTake(scope, messageId, {});
+  return returnDesktopDraftTake(scope, messageId, {}) === "displaced";
 }
 
 export function returnDesktopDraftTake(
   scope: ChatDraftSendScope,
   messageId: string,
   evidence: { queueEdit?: true; clientActionId?: string; fromChat?: true },
-): boolean {
+): "slot" | "displaced" | "saved" | "cleared" | "held" | "unknown" {
   const answer = callLandingRetirement({
     kind: "refuse-chat-draft-send",
     scope,
@@ -576,9 +576,9 @@ export function returnDesktopDraftTake(
   )
     mainDraftHandBacks.add(messageId);
   heard(answer);
-  return (
-    answer.kind === "chat-draft-send-settled" && answer.returned === "displaced"
-  );
+  return answer.kind === "chat-draft-send-settled"
+    ? (answer.returned ?? "unknown")
+    : "unknown";
 }
 
 export function prepareDesktopChatImageRetry(
@@ -650,7 +650,10 @@ export function settleDesktopQueueEditDraft(
 ): boolean {
   if (bridge === null || scope === null) return false;
   if (!accepted)
-    return returnDesktopDraftTake(scope, actionId, { queueEdit: true });
+    return (
+      returnDesktopDraftTake(scope, actionId, { queueEdit: true }) ===
+      "displaced"
+    );
   heard(
     callLandingRetirement({
       kind: "confirm-chat-draft-sends",

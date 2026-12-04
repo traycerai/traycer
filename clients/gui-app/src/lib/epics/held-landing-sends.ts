@@ -20,7 +20,10 @@
  */
 import { toast } from "sonner";
 import { v5 as uuidv5 } from "uuid";
-import { desktopDraftDeliverySchema } from "@traycer-clients/shared/landing-send-operations";
+import {
+  desktopDraftDeliverySchema,
+  HELD_LANDING_SEND_DEADLINE_MS,
+} from "@traycer-clients/shared/landing-send-operations";
 import type {
   HostRequester,
   VersionedHostRequester,
@@ -76,8 +79,6 @@ import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 
-/** From Send to the look that settles a send still in flight. */
-const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
 /** The lookup must never inherit the host connection's retry budget. */
 const DEADLINE_LOOKUP_MS = 1_000;
 /** A running Send must finish by Send+92 s, including the lookup. */

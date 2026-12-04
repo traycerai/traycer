@@ -1,4 +1,5 @@
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -1010,6 +1011,7 @@ it.each([
   ["side chat", "signed-in", "on time"],
   ["modal", "unverified", "on time"],
   ["modal", "signed-in", "after one timeout"],
+  ["modal", "signed-in", "after an unavailable return"],
 ] as const)(
   "returns a resumed %s opening at its saved deadline while %s (%s)",
   async (surface, status, timing) => {
@@ -1106,6 +1108,23 @@ it.each([
       reopened,
       "after-opening-restart",
     );
+    if (timing === "after an unavailable return") {
+      const { landingSends } = reopened.openWindow("after-opening-restart");
+      let unavailable = true;
+      reader.port.installDesktopLandingSends({
+        ...landingSends,
+        call(request) {
+          if (request.kind === "refuse-chat-draft-send" && unavailable) {
+            unavailable = false;
+            return {
+              kind: "unavailable",
+              reason: "main did not receive the call",
+            };
+          }
+          return landingSends.call(request);
+        },
+      });
+    }
     const afterSends = await attachHandoffs(restarted, reopened.clock);
     const afterUndelivered =
       await import("@/lib/persist/undelivered-sends-port");
@@ -1193,6 +1212,18 @@ it.each([
       ).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(5_000);
       expect(list).toHaveBeenCalledTimes(2);
+    } else if (timing === "after an unavailable return") {
+      expect(
+        afterHandoff.selectInitialChatHandoff(
+          afterHandoff.useInitialChatHandoffStore.getState(),
+          handoff,
+        ),
+      ).toMatchObject({ messageId });
+      expect(
+        reader.port.readDesktopChatDraftTakes(target.accountId),
+      ).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(list).toHaveBeenCalledTimes(2);
     }
     await restarted.flush();
     reopened.clock.advance(1_000);
@@ -1204,6 +1235,12 @@ it.each([
     expect(restored).toEqual(MESSAGE_CONTENT);
     expect(reader.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
     expect(reader.session.sent).toEqual([]);
+    expect(
+      afterHandoff.selectInitialChatHandoff(
+        afterHandoff.useInitialChatHandoffStore.getState(),
+        handoff,
+      ),
+    ).toBeNull();
     await afterSends.close();
   },
 );
@@ -1428,12 +1465,15 @@ async function dispatchSandboxFallback(
 
 it.each([
   ["save", "previous prompt"],
+  ["save", "previous prompt before the deadline"],
+  ["save", "a differing transcript message"],
   ["save", "removed item"],
   ["save", "edited prompt"],
   ["steer", "previous prompt"],
   ["steer", "removed item"],
   ["steer", "edited prompt"],
   ["steer", "removed item in a windowed transcript"],
+  ["steer", "previous prompt in a windowed transcript"],
 ] as const)(
   "settles a queue %s saved before restart when the live queue shows the %s",
   async (intent, outcome) => {
@@ -1477,6 +1517,11 @@ it.each([
     ).toMatchObject([
       { actionId, queueEdit: true, returned: false, resumed: true },
     ]);
+    const beforeDeadline = outcome === "previous prompt before the deadline";
+    const deadline = reopened.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    cleanup.push(() => vi.useRealTimers());
+    vi.setSystemTime(beforeDeadline ? deadline - 1 : deadline);
     const callbacks = reader.session.callbacks();
     callbacks.onQueueChanged({
       ...base,
@@ -1487,14 +1532,20 @@ it.each([
       reader.port.readDesktopChatDraftTakes(target.accountId),
     ).toHaveLength(1);
 
-    if (outcome === "removed item in a windowed transcript") {
+    if (
+      outcome === "removed item in a windowed transcript" ||
+      outcome === "previous prompt in a windowed transcript"
+    ) {
       callbacks.onConnectionStatus("open", null, null, null);
       callbacks.onWindowedSnapshot(
         windowedProofSnapshot({
           rowCount: 1,
           tailFromOrdinal: 0,
           tailMessages: [unrelatedTailMessage],
-          queue: { status: "idle", items: [] },
+          queue:
+            outcome === "previous prompt in a windowed transcript"
+              ? queueWithPrompt(MESSAGE_CONTENT)
+              : { status: "idle", items: [] },
         }),
       );
       expect(
@@ -1519,17 +1570,49 @@ it.each([
         },
       });
     } else {
+      const recorded = outcome === "a differing transcript message";
       const queue: ChatQueueState =
-        outcome === "removed item"
+        outcome === "removed item" || recorded
           ? { status: "idle", items: [] }
           : queueWithPrompt(
               outcome === "edited prompt" ? editedContent : MESSAGE_CONTENT,
             );
-      reader.chat.emitLegacySnapshot(callbacks, identity, {
-        pendingFallback: undefined,
-        pendingReturn: undefined,
-        queue,
-      });
+      reader.chat.emitLegacySnapshot(
+        recorded
+          ? {
+              ...callbacks,
+              onSnapshot(frame) {
+                callbacks.onSnapshot({
+                  ...frame,
+                  snapshot: {
+                    ...frame.snapshot,
+                    chat: {
+                      ...frame.snapshot.chat,
+                      messages: [
+                        {
+                          ...unrelatedTailMessage,
+                          messageId: "queued-message",
+                        },
+                      ],
+                    },
+                  },
+                });
+              },
+            }
+          : callbacks,
+        identity,
+        { pendingFallback: undefined, pendingReturn: undefined, queue },
+      );
+    }
+    if (beforeDeadline) {
+      expect(
+        reader.port.readDesktopChatDraftTakes(target.accountId),
+      ).toHaveLength(1);
+      expect(
+        reader.composer.readComposerDraftSnapshot(address).draftId,
+      ).toBeNull();
+      expect(reopened.view().deliveries).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
     }
     await restarted.flush();
     reopened.clock.advance(1_000);

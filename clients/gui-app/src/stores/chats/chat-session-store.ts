@@ -5135,7 +5135,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           returnDesktopDraftTake(chatDraftScope, messageId, {
             clientActionId,
             fromChat: true,
-          })
+          }) === "displaced"
         )
           adoptDisplacedCustody(clientActionId);
       }
@@ -5166,6 +5166,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       readonly fromSnapshot: boolean;
     } | null = null;
     let hasResumedQueueEdits = false;
+    let resumedQueueDeadlineTimer: number | null = null;
     const resumedQueueEditRows = new Map<
       string,
       { readonly ordinal: number; readonly release: () => void }
@@ -5176,30 +5177,42 @@ export function createChatSessionStoreWithNotificationDependencies(
       held?.release();
     };
 
-    const readResumedQueueEditRow = (
-      take: ChatDraftTakeProjection,
+    const transcriptStillOwesEditEvidence = (
       messageId: string,
       state: ChatSessionState,
-      provesAbsence: boolean,
-    ): void => {
+    ): boolean => {
       const window = state.transcriptWindow;
-      if (!window.skeletonComplete || window.invalidated) return;
-      // Both a regular prompt and a displayed steer use the user record's
-      // message ID as their row ID. A partial index cannot prove absence.
+      if (!window.skeletonComplete || window.invalidated) return true;
+      // A prompt or a displayed steer uses the user record's ID as its row ID.
       const ordinal = window.skeleton.findIndex(
         (row) => row?.rowId === messageId,
       );
-      if (ordinal === -1) {
-        releaseResumedQueueEditRow(messageId);
-        if (provesAbsence)
-          settleDesktopQueueEditDraft(take.scope, take.actionId, false);
-      } else if (resumedQueueEditRows.get(messageId)?.ordinal !== ordinal) {
+      if (ordinal === -1) return false;
+      if (resumedQueueEditRows.get(messageId)?.ordinal !== ordinal) {
         releaseResumedQueueEditRow(messageId);
         resumedQueueEditRows.set(messageId, {
           ordinal,
           release: state.holdTranscriptOrdinal(ordinal),
         });
       }
+      return true;
+    };
+
+    const queueRecoveryReady = (take: ChatDraftTakeProjection): boolean => {
+      const remaining = take.queueRecoveryReadyAt - Date.now();
+      if (remaining <= 0) return true;
+      resumedQueueDeadlineTimer ??= window.setTimeout(() => {
+        resumedQueueDeadlineTimer = null;
+        reviewResumedQueueEdits();
+        if (
+          hasResumedQueueEdits &&
+          completeQueue?.fromSnapshot === false &&
+          completeQueue.epoch === connectionEpoch &&
+          get().connectionStatus === "open"
+        )
+          streamClient?.requestResnapshot();
+      }, remaining);
+      return false;
     };
 
     const settleResumedQueueEdit = (
@@ -5208,24 +5221,30 @@ export function createChatSessionStoreWithNotificationDependencies(
       state: ChatSessionState,
       evidence: NonNullable<typeof completeQueue>,
     ): void => {
-      const { queue, fromSnapshot } = evidence;
-      const held = queuedEditContent(state.messages, queue, proof.messageId);
-      if (held === null && isWindowedTranscript(state)) {
-        readResumedQueueEditRow(take, proof.messageId, state, fromSnapshot);
-        return;
-      }
-      const fingerprint =
-        held === null ? undefined : queueEditHostContentFingerprint(held);
-      if (
-        fingerprint === null ||
-        (!fromSnapshot && fingerprint !== proof.fingerprint)
-      )
-        return;
-      settleDesktopQueueEditDraft(
-        take.scope,
-        take.actionId,
-        fingerprint === proof.fingerprint,
+      const recorded = state.messages.find(
+        (row) => row.role === "user" && row.messageId === proof.messageId,
       );
+      const content =
+        recorded?.role === "user"
+          ? recorded.message.content
+          : queuedEditContent(evidence.queue, proof.messageId);
+      const fingerprint =
+        content === null ? undefined : queueEditHostContentFingerprint(content);
+      if (fingerprint === null) return;
+      const matches = fingerprint === proof.fingerprint;
+      if (!matches) {
+        // The old process's edit may reach the host after this stream opens.
+        if (!queueRecoveryReady(take) || !evidence.fromSnapshot) return;
+        if (
+          isWindowedTranscript(state) &&
+          (recorded === undefined
+            ? transcriptStillOwesEditEvidence(proof.messageId, state)
+            : !state.transcriptWindow.skeletonComplete ||
+              state.transcriptWindow.invalidated)
+        )
+          return;
+      }
+      settleDesktopQueueEditDraft(take.scope, take.actionId, matches);
       releaseResumedQueueEditRow(proof.messageId);
     };
 
@@ -5260,6 +5279,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (proof === undefined) continue;
         hasResumedQueueEdits = true;
         settleResumedQueueEdit(take, proof, state, evidence);
+      }
+      if (!hasResumedQueueEdits && resumedQueueDeadlineTimer !== null) {
+        window.clearTimeout(resumedQueueDeadlineTimer);
+        resumedQueueDeadlineTimer = null;
       }
     };
 
@@ -9054,7 +9077,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           returnDesktopDraftTake(chatDraftScope, pending.messageId, {
             clientActionId: pending.clientActionId,
             fromChat: true,
-          })
+          }) === "displaced"
           ? "displaced"
           : "ordinary";
       return "ordinary";
@@ -13615,6 +13638,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       dispose: () => {
         if (disposed) return;
         stopDisplacedRecovery?.();
+        if (resumedQueueDeadlineTimer !== null)
+          window.clearTimeout(resumedQueueDeadlineTimer);
         for (const messageId of resumedQueueEditRows.keys())
           releaseResumedQueueEditRow(messageId);
         unsubscribeSendTimings?.();
@@ -14757,18 +14782,13 @@ function resumedQueueEditProof(
 }
 
 function queuedEditContent(
-  messages: readonly OpenMessage[],
   queue: OpenChatQueueState,
   messageId: string,
 ): JsonContent | null {
   const queued = queue.items.find(
     (row) => row.kind === "prompt" && row.messageId === messageId,
   );
-  if (queued?.kind === "prompt") return queued.message.content;
-  const recorded = messages.find(
-    (row) => row.role === "user" && row.messageId === messageId,
-  );
-  return recorded?.role === "user" ? recorded.message.content : null;
+  return queued?.kind === "prompt" ? queued.message.content : null;
 }
 
 function pendingDraftTakeRunSettings(hostId: string): ChatRunSettings {

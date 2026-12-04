@@ -9,6 +9,7 @@ import {
   chatDraftSendSchema,
   chatRecoveryDraftId,
   desktopDraftDeliverySchema,
+  HELD_LANDING_SEND_DEADLINE_MS,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   ChatDraftSend,
@@ -288,6 +289,7 @@ export class LandingSendStore {
   private inMemoryDeliveryRevision = 0;
   /** Prevent the launch driver from judging a request this main is still dispatching. */
   private readonly originatedChatTakes = new Set<string>();
+  private readonly queueRecoveryReadyAt: number;
   private knownChatSends: readonly TrackedChatSend[] = [];
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
   /** Scoped delete revisions stay valid when the ledger saves the retirement. */
@@ -358,6 +360,8 @@ export class LandingSendStore {
       readonly ledger: LandingSendsLedger;
     },
   ) {
+    this.queueRecoveryReadyAt =
+      options.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
     this.path = join(options.directory, LANDING_SENDS_FILE_NAME);
     this.tmpPath = join(options.directory, TMP_FILE_NAME);
     this.stopLedger = options.ledger.onChange((change) => {
@@ -1440,6 +1444,7 @@ export class LandingSendStore {
                       sourceChatId !== send.chatId)),
                 queueEdit: send.queueEdit === true,
                 queueEditProof: send.queueEditProof,
+                queueRecoveryReadyAt: this.queueRecoveryReadyAt,
                 clearRevision:
                   this.options.ledger.clearFence()?.revision ??
                   take.clearRevision,

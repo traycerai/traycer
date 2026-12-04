@@ -235,6 +235,25 @@ function initialHandoffFor(
     : null;
 }
 
+function returnAbsentOpening(take: ChatDraftTakeProjection): boolean {
+  const result = returnDesktopDraftTake(take.scope, take.messageId, {
+    clientActionId: take.actionId,
+  });
+  if (result === "unknown" || result === "held") {
+    const takes = readDesktopChatDraftTakes(take.scope.accountId);
+    const key = takeKey(take);
+    if (
+      takes === null ||
+      takes.some((entry) => takeKey(entry) === key && !entry.returned)
+    )
+      return true;
+  }
+  if (localDraftAccount() !== take.scope.accountId) return false;
+  const handoff = initialHandoffFor(take);
+  if (handoff !== null) useInitialChatHandoffStore.getState().consume(handoff);
+  return false;
+}
+
 async function askHost(
   take: ChatDraftTakeProjection,
   client: HeldLandingSendClient,
@@ -246,15 +265,7 @@ async function askHost(
     const existence = await readInitialChatAtDeadline(take.scope, deps);
     if (!current()) return false;
     if (existence === "unknown") return true;
-    if (existence === "absent") {
-      returnDesktopDraftTake(take.scope, take.messageId, {
-        clientActionId: take.actionId,
-      });
-      const handoff = initialHandoffFor(take);
-      if (handoff !== null && !current())
-        useInitialChatHandoffStore.getState().consume(handoff);
-      return false;
-    }
+    if (existence === "absent") return returnAbsentOpening(take);
   }
   // The replica can confirm exact recorded messages. A missing record may
   // mean the origin still owes publication or an edit is still queued.

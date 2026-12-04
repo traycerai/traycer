@@ -132,6 +132,9 @@ export type ChatDraftSendScope = Pick<
   keyof typeof chatScopeFields
 >;
 
+/** Time allowed for an outstanding create or an edit from an earlier process. */
+export const HELD_LANDING_SEND_DEADLINE_MS = 90_000;
+
 export interface ChatDraftTakeProjection {
   readonly scope: ChatDraftSendScope;
   readonly actionId: string;
@@ -142,6 +145,7 @@ export interface ChatDraftTakeProjection {
   readonly initialCreate: boolean;
   readonly queueEdit: boolean;
   readonly queueEditProof: QueueEditDraftProof | undefined;
+  readonly queueRecoveryReadyAt: number;
   readonly clearRevision: number;
 }
 
