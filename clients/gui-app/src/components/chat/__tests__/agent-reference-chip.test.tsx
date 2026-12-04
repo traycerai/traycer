@@ -88,6 +88,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
+  setChatOpenExpectation,
+  type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
 import {
@@ -2813,6 +2815,52 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
         expect(everySessionClosed(chat.client)).toBe(true);
       });
       expectEachRetainReleasedOnce(chat.releases);
+    });
+
+    it("joins the expectation the other tab's tile was opened under when the old lookup's winner opens on a peer below 1.49: the entry is untouched, the new tile is placed under it, and the serving state is let go at once", async () => {
+      seedPopulatedPane(true);
+      // The chip that opened the other tab's tile filed this, and no peer
+      // has checked it yet.
+      setChatOpenExpectation(
+        addressOf(CHAT_A_ID),
+        { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+        PUBLIC_A,
+      );
+      const held = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      expect(held).toMatchObject({ checked: false, askedText: PUBLIC_A });
+      // What the registry reads for the address while the new tile is on the
+      // route's tab: the expectation that tile's first subscribe states.
+      const readAtPlacement: Array<ChatOpenExpectationEntry | null> = [];
+      const stopWatching = useEpicCanvasStore.subscribe((state) => {
+        const placed = Object.values(
+          state.canvasByTabId["tab-open"]?.tilesByInstanceId ?? {},
+        ).some((ref) => ref?.id === CHAT_A_ID);
+        if (placed)
+          readAtPlacement.push(readChatOpenExpectation(addressOf(CHAT_A_ID)));
+      });
+      const chat = await crossHostChatAtRest();
+      const click = await clickAndHold(chat.handle, CHAT_A_ID, AT_THE_LINE);
+      await answered(chat.client, click);
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      stopWatching();
+
+      const instanceId = expectNewTileInTheActiveTab();
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
+      expect(readAtPlacement.length).toBeGreaterThan(0);
+      for (const read of readAtPlacement) expect(read).toEqual(held);
+      // The click's own hold on the chat's state is gone: with the other
+      // surface's let go, nothing keeps a session open for the new tile.
+      expect(everySessionOpen(chat.client)).toBe(true);
+      chat.releaseOther();
+      await waitFor(() => {
+        expect(everySessionClosed(chat.client)).toBe(true);
+      });
+      expectEachRetainReleasedOnce(chat.releases);
+      const tile = mountServingReader(instanceId);
+      expect(tile.hosts[0]).not.toBe(POOL_HOST_ID);
+      tile.unmount();
     });
 
     it("is focused as it is when the tab the open targets holds it: no expectation, no retain, nothing subscribed", async () => {

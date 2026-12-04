@@ -1,4 +1,12 @@
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -42,6 +50,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { toast } from "sonner";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
+import { AGENT_NOT_IDENTIFIED_NOTICE } from "@/components/chat/located-agent-open";
 import {
   __resetChatOpenExpectationsForTests,
   readChatOpenExpectation,
@@ -1791,6 +1800,64 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
       expect(opened).toHaveLength(1);
       expect(opened[0]?.session.closed).toBe(false);
+    });
+  });
+
+  describe("two tiles of one address, the second opened under the expectation the first filed", () => {
+    /** What one tile of the chat wires: the peeked close, read against the expectation held. */
+    function useTileOfTheAddress(close: () => void): void {
+      const fatalClose = useExistingChatSessionFatalClose(
+        ADDRESS.epicId,
+        CHAT_ID,
+        OWNER_HOST_ID,
+      );
+      useCloseRefusedAddressOpen({
+        address: ADDRESS,
+        expectation: readChatOpenExpectation(ADDRESS),
+        fatalClose,
+        close,
+      });
+    }
+
+    it("share the one session, which states the expectation once, and its refusal reaches both", async () => {
+      const toastError = vi.spyOn(toast, "error");
+      onTestFinished(() => {
+        toastError.mockRestore();
+      });
+      const { result, opened, serve } = await openExpectingTile();
+      // The second tile joins: it files nothing of its own.
+      const second = renderHook(
+        () => useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true),
+        { wrapper },
+      );
+      serve("live");
+      await waitFor(() => expect(opened).toHaveLength(1));
+      expect(second.result.current?.store).toBe(result.current?.store);
+      expect(states(opened[0])).toBe("expected");
+      const closeFirst = vi.fn();
+      const closeSecond = vi.fn();
+      // Both tiles are in one commit, as they are in the app.
+      renderHook(
+        () => {
+          useTileOfTheAddress(closeFirst);
+          useTileOfTheAddress(closeSecond);
+        },
+        { wrapper },
+      );
+
+      act(() => {
+        opened[0]?.session.emitFatalWithCode(
+          CHAT_EXPECTATION_MISMATCH_CODE,
+          "the host refused the open",
+        );
+      });
+
+      expect(closeFirst).toHaveBeenCalledTimes(1);
+      expect(closeSecond).toHaveBeenCalledTimes(1);
+      expect(toastError.mock.calls.map(([notice]) => notice)).toEqual([
+        AGENT_NOT_IDENTIFIED_NOTICE,
+        AGENT_NOT_IDENTIFIED_NOTICE,
+      ]);
     });
   });
 

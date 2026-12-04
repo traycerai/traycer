@@ -9,6 +9,7 @@ import {
 import {
   __resetChatOpenExpectationsForTests,
   clearChatOpenExpectation,
+  installChatOpenExpectation,
   markChatOpenExpectationChecked,
   readChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
@@ -138,6 +139,55 @@ describe("filing an open expectation", () => {
     clearChatOpenExpectation(ADDRESS);
 
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+  });
+});
+
+describe("installing an open expectation for an open about to be placed", () => {
+  it("files it unchecked when none is held, as after the tile that held it closed", () => {
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(TAB, chatTile("inst-1", "host-1"));
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    closeTile(TAB, "inst-1");
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+
+    expect(installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1")).toBe(
+      true,
+    );
+
+    expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
+      expected: EXPECTED,
+      askedText: "agt-public-1",
+      checked: false,
+    });
+  });
+
+  it("keeps an equal entry as it is: its token, its asked text and what was checked", () => {
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    markChatOpenExpectationChecked(ADDRESS, tokenOf(ADDRESS));
+    const held = readChatOpenExpectation(ADDRESS);
+
+    expect(
+      installChatOpenExpectation(ADDRESS, { ...EXPECTED }, "another spelling"),
+    ).toBe(true);
+
+    expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
+    expect(held?.checked).toBe(true);
+  });
+
+  it.each([
+    ["another owner", { ...EXPECTED, ownerUserId: "owner-2" }],
+    ["another public id", { ...EXPECTED, publicId: "agt-public-2" }],
+  ])("refuses, and changes nothing, when %s is held", (_name, installed) => {
+    setChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+    markChatOpenExpectationChecked(ADDRESS, tokenOf(ADDRESS));
+    const held = readChatOpenExpectation(ADDRESS);
+
+    expect(installChatOpenExpectation(ADDRESS, installed, "agt-public-2")).toBe(
+      false,
+    );
+
+    expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
   });
 });
 

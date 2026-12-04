@@ -92,6 +92,29 @@ export function setChatOpenExpectation(
   notify();
 }
 
+/**
+ * Holds `expected` at the address for an open about to be placed, called in
+ * the same synchronous step that places it: files it when none is held (a tile
+ * that closed since the open was decided took its entry with it), keeps an
+ * equal one as it is, token and checked state included, and refuses when a
+ * different one is held.
+ */
+export function installChatOpenExpectation(
+  address: ChatOpenAddress,
+  expected: ChatOpenExpectation,
+  askedText: string,
+): boolean {
+  const held = entries.get(keyOf(address));
+  if (held === undefined) {
+    setChatOpenExpectation(address, expected, askedText);
+    return true;
+  }
+  return (
+    held.expected.ownerUserId === expected.ownerUserId &&
+    held.expected.publicId === expected.publicId
+  );
+}
+
 type CanvasTiles = Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">;
 
 /** The address keys of every chat tile on every open canvas. */
@@ -198,6 +221,16 @@ export function useChatOpenExpectation(
 ): ChatOpenExpectationEntry | null {
   const key = keyOf(address);
   return useSyncExternalStore(subscribe, () => entries.get(key) ?? null);
+}
+
+/** {@link useChatOpenExpectation} for an address that may be absent. */
+export function useHeldChatOpenExpectation(
+  address: ChatOpenAddress | null,
+): ChatOpenExpectationEntry | null {
+  const key = address === null ? null : keyOf(address);
+  return useSyncExternalStore(subscribe, () =>
+    key === null ? null : (entries.get(key) ?? null),
+  );
 }
 
 export function __resetChatOpenExpectationsForTests(): void {

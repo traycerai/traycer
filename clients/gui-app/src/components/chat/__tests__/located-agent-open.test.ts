@@ -48,6 +48,7 @@ function openTask(listed: ListedAgentMatch, tileOpen: boolean): OpenTaskView {
     epicId: TASK,
     matchFor: () => listed,
     opensOntoOpenTile: () => tileOpen,
+    holdsExpectation: () => false,
   };
 }
 
@@ -91,6 +92,7 @@ describe("decideAgentOpen in another task", () => {
       epicId: "another-task",
       matchFor: () => "absent",
       opensOntoOpenTile: () => false,
+      holdsExpectation: () => false,
     };
 
     expect(
@@ -208,6 +210,7 @@ describe("decideAgentOpen for an agent of the open task", () => {
         asked.push(opened);
         return false;
       },
+      holdsExpectation: () => false,
     };
     const answered = agent({});
 
@@ -235,6 +238,7 @@ describe("decideAgentChipClick", () => {
     readonly legacyWinner: boolean;
     readonly now: ResolveAgentReferenceResponse | null;
     readonly tileOpen: boolean;
+    readonly holdsExpectation: boolean;
     readonly servingChatSubscribeVersion: SchemaVersion | null;
   }): AgentOpenVerdict {
     return decideAgentChipClick({
@@ -242,7 +246,10 @@ describe("decideAgentChipClick", () => {
       source: input.source,
       legacyWinner: input.legacyWinner,
       now: input.now,
-      openTask: openTask(LISTED_SAME, input.tileOpen),
+      openTask: {
+        ...openTask(LISTED_SAME, input.tileOpen),
+        holdsExpectation: () => input.holdsExpectation,
+      },
       servingChatSubscribeVersion: input.servingChatSubscribeVersion,
     });
   }
@@ -251,6 +258,7 @@ describe("decideAgentChipClick", () => {
     ...SHOWN_LIST,
     now: answer(agent({})),
     tileOpen: false,
+    holdsExpectation: false,
     servingChatSubscribeVersion: null,
   };
 
@@ -351,12 +359,46 @@ describe("decideAgentChipClick", () => {
     it("opens a list chip unpinned only when the old lookup names the same chat", () => {
       const below = { ...BASE, servingChatSubscribeVersion: BELOW };
 
-      expect(click({ ...below, legacyWinner: true })).toMatchObject({
+      expect(click({ ...below, legacyWinner: true })).toEqual({
         kind: "open-here",
+        agent: agent({}),
         expected: null,
+        joinsHeldExpectation: false,
       });
       expect(click({ ...below, legacyWinner: false })).toEqual({
         kind: "not-checked",
+      });
+    });
+
+    it("joins the expectation held at the address when the old lookup's winner opens there, stating none of its own", () => {
+      const held = {
+        ...BASE,
+        servingChatSubscribeVersion: BELOW,
+        legacyWinner: true,
+        holdsExpectation: true,
+      };
+
+      expect(click(held)).toEqual({
+        kind: "open-here",
+        agent: agent({}),
+        expected: null,
+        joinsHeldExpectation: true,
+      });
+      expect(click({ ...held, legacyWinner: false })).toEqual({
+        kind: "not-checked",
+      });
+    });
+
+    it("joins nothing when the open states its own expectation or focuses a tile, whatever the address holds", () => {
+      const held = { ...BASE, legacyWinner: true, holdsExpectation: true };
+
+      expect(click({ ...held, servingChatSubscribeVersion: AT })).toMatchObject(
+        { kind: "open-here", joinsHeldExpectation: false },
+      );
+      expect(click({ ...held, tileOpen: true })).toMatchObject({
+        kind: "open-here",
+        expected: null,
+        joinsHeldExpectation: false,
       });
     });
 
@@ -423,14 +465,35 @@ describe("decideOfflineAgentChipClick", () => {
         source: "list",
         legacyWinner: true,
         listed: "same",
+        holdsExpectation: false,
       }),
-    ).toEqual({ kind: "open-here", agent: shown, expected: null });
+    ).toEqual({
+      kind: "open-here",
+      agent: shown,
+      expected: null,
+      joinsHeldExpectation: false,
+    });
+    expect(
+      decideOfflineAgentChipClick({
+        shown,
+        source: "list",
+        legacyWinner: true,
+        listed: "same",
+        holdsExpectation: true,
+      }),
+    ).toEqual({
+      kind: "open-here",
+      agent: shown,
+      expected: null,
+      joinsHeldExpectation: true,
+    });
     expect(
       decideOfflineAgentChipClick({
         shown,
         source: "list",
         legacyWinner: false,
         listed: "same",
+        holdsExpectation: false,
       }),
     ).toEqual({ kind: "not-checked" });
   });
@@ -443,6 +506,7 @@ describe("decideOfflineAgentChipClick", () => {
           source: "list",
           legacyWinner: true,
           listed,
+          holdsExpectation: true,
         }),
       ).toEqual({ kind: "not-checked" });
     }
@@ -455,6 +519,7 @@ describe("decideOfflineAgentChipClick", () => {
         source: "host",
         legacyWinner: true,
         listed: "same",
+        holdsExpectation: true,
       }),
     ).toEqual({ kind: "not-checked" });
   });

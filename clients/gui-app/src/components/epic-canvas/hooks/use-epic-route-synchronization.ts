@@ -24,6 +24,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   useRouteFocusRequest,
+  type AgentFocusOpen,
   type AgentFocusTarget,
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
@@ -46,7 +47,12 @@ import {
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
-import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  type ChatOpenAddress,
+  installChatOpenExpectation,
+  readChatOpenExpectation,
+  useHeldChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import {
   cloudRowKeepsChatTileLive,
   landingCloudChat,
@@ -224,7 +230,7 @@ export function useEpicRouteSynchronization(
   // names an address (see `RouteFocusRequest`).
   const {
     agentTarget,
-    agentTargetReusesOpenTile,
+    agentAnswer,
     requestedArtifactId: routeRequestedArtifactId,
     requestKeyId,
     activeSatisfiesRequest,
@@ -238,6 +244,12 @@ export function useEpicRouteSynchronization(
     activeArtifactId,
     activeArtifactRef,
   });
+  // The entry held at the address the answer's expectation names. An open
+  // refused because another expectation was held there is decided again when
+  // that entry changes, so this is a dependency of the opening effect.
+  const heldAgentExpectation = useHeldChatOpenExpectation(
+    answerExpectationAddress(epicId, agentAnswer),
+  );
   const canvas = useEpicCanvas(tabId);
   const hasRestoredCanvas = canvas.root !== null;
   // Whether the canvas shows anything. A canvas whose only pane is the empty
@@ -676,7 +688,7 @@ export function useEpicRouteSynchronization(
     const intent = tileIntent(target, { tabId }, "single", "deep_link");
     // Otherwise the request decides again as a new open, and the key stays
     // unspent so that answer opens.
-    if (!answerStillOpens(agentTargetReusesOpenTile, intent)) return;
+    if (!answerStillOpens(epicId, agentAnswer, intent)) return;
     lastAutoOpenKey.current = key;
     if (
       routeTargetActive({
@@ -741,7 +753,8 @@ export function useEpicRouteSynchronization(
     routeRequestedArtifactId,
     requestedArtifactId,
     agentTarget,
-    agentTargetReusesOpenTile,
+    agentAnswer,
+    heldAgentExpectation,
     activeSatisfiesRequest,
     focusedAt,
     persistedFocus,
@@ -1319,15 +1332,33 @@ function routeAutoOpenTarget(args: {
 }
 
 /**
- * Whether the route may open `intent` under the answer it holds. An answer
- * decided as reusing a tile open in this tab files no expectation, so it opens
- * only while this open still lands on that tile, read where it opens.
+ * Whether the route may open `intent` under the answer it holds, read where it
+ * opens. An answer decided as reusing a tile open in this tab files no
+ * expectation, so it opens only while this open still lands on that tile. An
+ * answer with an expectation opens only while that expectation is held at the
+ * address, installed here when a tile closing since the answer dropped it.
  */
 function answerStillOpens(
-  reusesOpenTile: boolean,
+  epicId: string,
+  answer: AgentFocusOpen | null,
   intent: TileOpenIntent,
 ): boolean {
-  return !reusesOpenTile || openTileLandsOnOpenTile(intent);
+  if (answer === null) return true;
+  if (answer.expected === null) return openTileLandsOnOpenTile(intent);
+  return installChatOpenExpectation(
+    { epicId, chatId: answer.target.id, hostId: answer.target.hostId },
+    answer.expected,
+    answer.askedText,
+  );
+}
+
+/** The address an answer's expectation is held at; none for a reuse answer. */
+function answerExpectationAddress(
+  epicId: string,
+  answer: AgentFocusOpen | null,
+): ChatOpenAddress | null {
+  if (answer === null || answer.expected === null) return null;
+  return { epicId, chatId: answer.target.id, hostId: answer.target.hostId };
 }
 
 /**

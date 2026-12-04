@@ -514,7 +514,7 @@ describe("a route that names an agent by its public id", () => {
     await waitFor(() => {
       expect(latestRequest().agentTarget).not.toBeNull();
     });
-    expect(latestRequest().agentTargetReusesOpenTile).toBe(true);
+    expect(latestRequest().agentAnswer?.expected).toBeNull();
     expect(
       readChatOpenExpectation({
         epicId: TASK_ID,
@@ -544,7 +544,10 @@ describe("a route that names an agent by its public id", () => {
     await waitFor(() => {
       expect(latestRequest().agentTarget).not.toBeNull();
     });
-    expect(latestRequest().agentTargetReusesOpenTile).toBe(false);
+    expect(latestRequest().agentAnswer?.expected).toMatchObject({
+      ownerUserId: OWNER_KEY,
+      publicId: PUBLIC_ID,
+    });
     expect(
       readChatOpenExpectation({
         epicId: TASK_ID,
@@ -817,7 +820,7 @@ describe("a route that names a bare id", () => {
 
     expect(latestRequest()).toEqual({
       agentTarget: null,
-      agentTargetReusesOpenTile: false,
+      agentAnswer: null,
       requestedArtifactId: "bare-chat-1",
       requestKeyId: "bare-chat-1",
       activeSatisfiesRequest: false,

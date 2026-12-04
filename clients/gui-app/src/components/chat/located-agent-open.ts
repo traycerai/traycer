@@ -80,6 +80,8 @@ export interface OpenTaskView {
    * dedupe step. A tile open only in another header tab does not count.
    */
   readonly opensOntoOpenTile: (agent: ReferencedAgent) => boolean;
+  /** Whether an expectation is filed at the agent's address now. */
+  readonly holdsExpectation: (agent: ReferencedAgent) => boolean;
 }
 
 export type AgentOpenVerdict =
@@ -94,6 +96,13 @@ export type AgentOpenVerdict =
        * against, or a serving host too old to read one) is not pinned.
        */
       readonly expected: ChatOpenExpectation | null;
+      /**
+       * The open files nothing and joins the expectation already filed at the
+       * address: one session per address holds one check, so the tile shares
+       * that expectation and its outcome, refusal included, and dials the
+       * peer that session dials.
+       */
+      readonly joinsHeldExpectation: boolean;
     }
   | {
       /** The agent is in another task: open it there, where it is asked again. */
@@ -130,7 +139,9 @@ const NOT_CHECKED: AgentOpenVerdict = { kind: "not-checked" };
  * - A serving host whose `chat.subscribe` line is known and older than the
  *   expectation's would drop it unread. There the chip opens unpinned only
  *   when the list drew it and the app's old lookup names this same chat
- *   (`legacyWinner`); otherwise it is not checked.
+ *   (`legacyWinner`); otherwise it is not checked. At an address whose
+ *   expectation is already filed it opens under that one
+ *   (`joinsHeldExpectation`), never clearing or weakening it.
  */
 export function decideAgentOpen(input: {
   readonly agent: ReferencedAgent;
@@ -156,11 +167,16 @@ export function decideAgentOpen(input: {
     return NOT_CHECKED;
   }
   if (listed === "same" && openTask.opensOntoOpenTile(agent)) {
-    return { kind: "open-here", agent, expected: null };
+    return {
+      kind: "open-here",
+      agent,
+      expected: null,
+      joinsHeldExpectation: false,
+    };
   }
   if (lineBelowExpectation(input.servingChatSubscribeVersion)) {
     return input.source === "list" && input.legacyWinner && listed === "same"
-      ? { kind: "open-here", agent, expected: null }
+      ? legacyOpen(agent, openTask.holdsExpectation(agent))
       : NOT_CHECKED;
   }
   return {
@@ -170,6 +186,20 @@ export function decideAgentOpen(input: {
       ownerUserId: agent.identity.ownerUserId,
       publicId: agent.publicId,
     },
+    joinsHeldExpectation: false,
+  };
+}
+
+/** The open the app's old lookup stands on: unpinned, unless the address holds an expectation. */
+function legacyOpen(
+  agent: ReferencedAgent,
+  holdsExpectation: boolean,
+): AgentOpenVerdict {
+  return {
+    kind: "open-here",
+    agent,
+    expected: null,
+    joinsHeldExpectation: holdsExpectation,
   };
 }
 
@@ -215,18 +245,20 @@ export function decideAgentChipClick(input: {
  * it, the app's old lookup names this same chat, and the open task's list
  * holds that one row under the chat id with no collision (`listed`), which is
  * what the chip opened before the host could be asked. Anything else is not
- * checked.
+ * checked. At an address whose expectation is already filed it opens under
+ * that one (`holdsExpectation`).
  */
 export function decideOfflineAgentChipClick(input: {
   readonly shown: ReferencedAgent;
   readonly source: AgentChipSource;
   readonly legacyWinner: boolean;
   readonly listed: ListedAgentMatch;
+  readonly holdsExpectation: boolean;
 }): AgentOpenVerdict {
   return input.source === "list" &&
     input.legacyWinner &&
     input.listed === "same"
-    ? { kind: "open-here", agent: input.shown, expected: null }
+    ? legacyOpen(input.shown, input.holdsExpectation)
     : NOT_CHECKED;
 }
 

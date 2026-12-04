@@ -24,7 +24,10 @@ import {
   type TileOpenIntent,
 } from "@/lib/canvas/tile-open/intent";
 import { openTileLandsOnOpenTile } from "@/lib/canvas/tile-open/open-tile";
-import { setChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  readChatOpenExpectation,
+  setChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import {
   ChatServingWitnessContext,
   readChatServingForOpen,
@@ -57,6 +60,16 @@ import {
 } from "./located-agent-open";
 
 const METHOD = "agent.resolveReference";
+
+function addressHoldsExpectation(agent: ReferencedAgent): boolean {
+  return (
+    readChatOpenExpectation({
+      epicId: agent.identity.taskId,
+      chatId: agent.identity.chatId,
+      hostId: agent.ownerHostId,
+    }) !== null
+  );
+}
 
 /**
  * Releases the serving state a click decided on. When the click placed a
@@ -233,9 +246,11 @@ export function useAgentAddressOpen(args: {
               "user",
             );
             // Placed only when the open created a tile, under the id the
-            // canvas gave it: a tile already open (focused instead) or an
-            // open that placed nothing releases at once.
-            if (placement.kind === "created") {
+            // canvas gave it: a tile already open (focused instead), an open
+            // that placed nothing, or one that joins the address's held
+            // expectation (its session dials no peer of this decision)
+            // releases at once.
+            if (placement.kind === "created" && !verdict.joinsHeldExpectation) {
               placed.instanceId = placement.instanceId;
             }
             return;
@@ -273,6 +288,7 @@ export function useAgentAddressOpen(args: {
             shown,
             source,
             legacyWinner: readLegacyWinner(),
+            holdsExpectation: addressHoldsExpectation(shown),
             listed:
               handle === null || canvasHostId === null
                 ? "absent"
@@ -325,6 +341,7 @@ export function useAgentAddressOpen(args: {
                       ),
                     opensOntoOpenTile: (agent) =>
                       openTileLandsOnOpenTile(chatOpenIntent(agent)),
+                    holdsExpectation: addressHoldsExpectation,
                   };
             return decideAgentChipClick({
               shown,

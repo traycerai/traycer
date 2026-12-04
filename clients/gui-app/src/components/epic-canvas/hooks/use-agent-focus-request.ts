@@ -33,7 +33,10 @@ import {
   useHostMethodSupport,
   useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
-import { setChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  readChatOpenExpectation,
+  setChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -70,6 +73,8 @@ export type AgentFocusRequest =
        * whose tile is already open, which is focused as it is.
        */
       readonly expected: ChatOpenExpectation | null;
+      /** The text the expectation was asked by, filed with it. */
+      readonly askedText: string;
     }
   /** Answered, and it opens nothing here; the person has been told why. */
   | { readonly kind: "refused" };
@@ -96,6 +101,9 @@ const LINE_NOT_STATED: Verdict = {
 };
 const NOT_ASKING: PendingFocusRequest = { kind: "pending", asking: false };
 const REFUSED: AgentFocusRequest = { kind: "refused" };
+
+/** An answer that opens, as the route acts on it. */
+export type AgentFocusOpen = Extract<AgentFocusRequest, { kind: "open" }>;
 
 /**
  * Each mounted request's standing, published by the component that asks
@@ -153,11 +161,12 @@ export interface RouteFocusRequest {
   /** The address a public-id request was answered with; `null` otherwise. */
   readonly agentTarget: AgentFocusTarget | null;
   /**
-   * The answer was decided as landing on a tile already open in this tab, so
-   * it files no expectation. On this path that is the only open verdict
-   * without one: a peer below the expectation's line is not checked.
+   * The answer that opens it. One with no expectation was decided as landing
+   * on a tile already open in this tab: on this path that is the only open
+   * answer without one, since a peer below the expectation's line is not
+   * checked.
    */
-  readonly agentTargetReusesOpenTile: boolean;
+  readonly agentAnswer: AgentFocusOpen | null;
   /** The id the request opens: the bare id, or the answered agent's chat id. */
   readonly requestedArtifactId: string | undefined;
   /**
@@ -214,14 +223,14 @@ function describeRouteFocusRequest(
   },
   agentFocus: AgentFocusRequest,
 ): RouteFocusRequest {
-  const agentTarget = agentFocus.kind === "open" ? agentFocus.target : null;
+  const agentAnswer = agentFocus.kind === "open" ? agentFocus : null;
+  const agentTarget = agentAnswer?.target ?? null;
   const requestedArtifactId = input.focusArtifactId ?? agentTarget?.id;
   const agentRequestLive =
     agentFocus.kind !== "none" && agentFocus.kind !== "refused";
   return {
     agentTarget,
-    agentTargetReusesOpenTile:
-      agentFocus.kind === "open" && agentFocus.expected === null,
+    agentAnswer,
     requestedArtifactId,
     requestKeyId:
       input.focusArtifactId ??
@@ -300,6 +309,7 @@ function useServingLineAttemptSettled(input: {
  */
 function decideFocusOpen(input: {
   readonly agent: ReferencedAgent;
+  readonly askedText: string;
   readonly epicId: string;
   readonly listed: ListedAgentMatch;
   readonly answeredTileReused: boolean;
@@ -323,6 +333,12 @@ function decideFocusOpen(input: {
         epicId: input.epicId,
         matchFor: () => input.listed,
         opensOntoOpenTile: () => input.answeredTileReused,
+        holdsExpectation: (held) =>
+          readChatOpenExpectation({
+            epicId: input.epicId,
+            chatId: held.identity.chatId,
+            hostId: held.ownerHostId,
+          }) !== null,
       },
       servingChatSubscribeVersion,
     });
@@ -337,6 +353,7 @@ function decideFocusOpen(input: {
         kind: "open",
         target: { ...target, type: "chat" },
         expected: decided.expected,
+        askedText: input.askedText,
       };
     case "not-identified":
     case "open-elsewhere":
@@ -456,6 +473,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     }
     return decideFocusOpen({
       agent,
+      askedText: publicId,
       epicId,
       listed,
       answeredTileReused,
@@ -492,7 +510,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
       setChatOpenExpectation(
         { epicId, chatId: verdict.target.id, hostId: verdict.target.hostId },
         verdict.expected,
-        publicId,
+        verdict.askedText,
       );
     }
     if (verdict.kind === "fault") {
