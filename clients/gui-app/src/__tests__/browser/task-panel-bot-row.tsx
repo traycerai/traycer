@@ -11,6 +11,7 @@ import type {
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
+import { TaskPanelThreadsTab } from "@/components/task-bots/task-panel/task-panel-threads-tab";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -39,8 +40,9 @@ import "@/index.css";
  *
  * The real `TaskPanelBotsTab` in a phone-width column over five bots, one
  * idle, one working with three agents, one whose last turn failed, and two
- * the task's chat migration names, one that could not be checked and one set
- * aside, on a host that negotiated
+ * the task's chat migration names, one still working that could not be checked
+ * and one set aside, with the Threads tab over them below, on a host that
+ * negotiated
  * `epic.createChat` at the version that shows each row's New thread. The
  * stores a click lands in are the product's own: the task's canvas (a bot
  * opened is a chat tile of its id), the bot settings dialog store and the
@@ -132,7 +134,7 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
   },
   {
     chat: botRow(UNCHECKED_BOT_ID, "Report writer"),
-    state: { kind: "idle" },
+    state: { kind: "working", agents: 1 },
     threads: [],
     archivedThreadIds: [],
   },
@@ -384,6 +386,13 @@ export function BotRowFixture(): ReactNode {
                 sessionHostId={HOST_ID}
                 bots={BOTS}
                 frontBotId={null}
+              />
+            </div>
+            <div className="mt-4 w-80">
+              <TaskPanelThreadsTab
+                epicId={EPIC_ID}
+                tabId={VIEW_TAB_ID}
+                bots={BOTS}
               />
             </div>
           </div>

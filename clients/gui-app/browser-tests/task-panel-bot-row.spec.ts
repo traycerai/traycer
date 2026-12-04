@@ -263,12 +263,15 @@ test("a failed bot's row reads Failed in the failure colour with the chat failur
   await expect.poll(() => openedBotIds(page)).toEqual([FAILED_BOT_ID]);
 });
 
-test("a bot that could not be checked says so behind a lock in its state line, and still opens", async () => {
+test("a working bot that could not be checked says so behind a lock in its state line, and still opens", async () => {
   const page = getPage();
   const row = rowOf(page, UNCHECKED_BOT_ID);
   const line = row.getByText("Couldn't be checked", { exact: true });
   await expect(line).toBeVisible();
   await expect(row.locator("svg.lucide-lock")).toHaveCount(1);
+  await expect(
+    row.getByRole("button", { name: /show these agents$/ }),
+  ).toHaveCount(0);
   await pictureOf(row, test.info(), "task-panel-bot-row-unchecked");
 
   const point = await centreOf(line);
@@ -342,6 +345,42 @@ test("a set-aside thread opens nothing when pressed, and offers Report alone", a
     await page.evaluate(() => window.__botRowProbe?.openedChatIds()),
   ).not.toContain(SET_ASIDE_THREAD_ID);
 });
+
+test("in the Threads tab, a thread that could not be checked says why and still opens", async () => {
+  const page = getPage();
+  const row = threadsTabRowOf(page, "Old question");
+  await expect(
+    row.getByText("Couldn't be checked", { exact: true }),
+  ).toBeVisible();
+
+  const point = await centreOf(row);
+  await page.mouse.click(point.x, point.y);
+
+  await expect
+    .poll(() => page.evaluate(() => window.__botRowProbe?.openedChatIds()))
+    .toEqual([UNCHECKED_THREAD_ID]);
+});
+
+test("in the Threads tab, a set-aside thread opens nothing when pressed, and offers Report alone", async () => {
+  const page = getPage();
+  const row = threadsTabRowOf(page, "Older question");
+  await expect(row.getByRole("button")).toHaveCount(1);
+  await expect(row.getByRole("button")).toHaveAccessibleName("Report issue");
+
+  const point = await centreOf(
+    row.getByText("Older question", { exact: true }),
+  );
+  await page.mouse.click(point.x, point.y);
+  await nextFrames(page, 2);
+
+  expect(
+    await page.evaluate(() => window.__botRowProbe?.openedChatIds()),
+  ).not.toContain(SET_ASIDE_THREAD_ID);
+});
+
+function threadsTabRowOf(page: Page, title: string): Locator {
+  return page.getByTestId("task-panel-threads-row").filter({ hasText: title });
+}
 
 function threadRowOf(page: Page, powers: "unchecked" | "set-aside"): Locator {
   return page.locator(

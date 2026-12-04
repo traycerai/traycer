@@ -1,4 +1,12 @@
 import { useId, type ReactNode } from "react";
+import { Lock } from "lucide-react";
+import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import {
+  CHAT_POWERS_ROW_LINE,
+  SET_ASIDE_REPORT_CONTEXT,
+  type ChatPowers,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { Button } from "@/components/ui/button";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
 import { displayTitle } from "@/lib/display-title";
@@ -150,6 +158,7 @@ function ThreadRow(props: {
       chatId: thread.chat.id,
     })?.newest ?? null;
   const inFront = useInFrontOnCanvas([thread.chat.id]);
+  const powers = useChatPowers(thread.chat.id, thread.chat.hostId);
   const drag = useTaskPanelChatDrag({
     epicId: props.epicId,
     viewTabId: props.tabId,
@@ -158,15 +167,44 @@ function ThreadRow(props: {
     rowKind: "thread",
     label: title,
   });
+  // Set aside: it does not open, and Report is all it offers.
+  if (powers === "set-aside") {
+    return (
+      <div
+        data-testid="task-panel-threads-row"
+        data-chat-powers={powers}
+        className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2 py-1.5"
+      >
+        <span className="mt-0.5 flex shrink-0 text-muted-foreground">
+          <Lock className="size-3.5" aria-hidden />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="min-w-0 truncate text-ui-sm text-foreground">
+            {title}
+          </span>
+          <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
+            {CHAT_POWERS_ROW_LINE[powers]}
+          </span>
+        </span>
+        <ReportIssueAction
+          context={SET_ASIDE_REPORT_CONTEXT}
+          presentation="icon"
+          variant="muted"
+          className={undefined}
+        />
+      </div>
+    );
+  }
+  const readOnly = powers !== "full";
   return (
     <PanelRow
       drag={drag}
       testId="task-panel-threads-row"
       nodeId={thread.chat.id}
-      lead={null}
+      lead={readOnly ? <Lock className="size-3.5" aria-hidden /> : null}
       title={title}
       bold={props.unread}
-      subtitle={newest === null ? null : newestLine(newest, bot.chat.title)}
+      subtitle={threadRowSubtitle(powers, newest, bot.chat.title)}
       right={
         <>
           {thread.needsYou ? <PanelNeedsYouDot /> : null}
@@ -179,6 +217,16 @@ function ThreadRow(props: {
       }}
     />
   );
+}
+
+/** Why the thread is read-only while the task's chats are updated, else its newest message. */
+function threadRowSubtitle(
+  powers: ChatPowers,
+  newest: CourierThreadNewest | null,
+  botTitle: string,
+): string | null {
+  if (powers !== "full") return CHAT_POWERS_ROW_LINE[powers];
+  return newest === null ? null : newestLine(newest, botTitle);
 }
 
 /**

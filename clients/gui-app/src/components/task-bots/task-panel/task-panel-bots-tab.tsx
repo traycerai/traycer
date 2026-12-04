@@ -355,8 +355,8 @@ function TaskBotBlock(props: {
  * state link keep their press from starting it.
  *
  * While the task's chats are updated, a bot that carries a reason says so in
- * its state line, unless it is working. One set aside does not open: its name
- * is no control, and Report stands where the gear and the + would be.
+ * its state line, working or not. One set aside does not open: its name is no
+ * control, and Report stands where the gear and the + would be.
  */
 function TaskBotRow(props: {
   readonly epicId: string;
@@ -645,8 +645,9 @@ const THREAD_ROW_CLASS =
   "relative ms-3 flex min-h-7 min-w-0 items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none before:pointer-events-none before:absolute before:-start-3 before:-top-4 before:h-[calc(50%+1rem)] before:w-2.25 before:rounded-es-md before:border-s-[1.5px] before:border-b-[1.5px] before:border-border first:before:-top-0.75 first:before:h-[calc(50%+0.1875rem)]";
 
 /**
- * A bot row's second line: the link to its working agents while it works,
- * else why it is read-only or set aside while the task's chats are updated,
+ * A bot row's second line: why it is read-only or set aside while the task's
+ * chats are updated, which a bot still working says too (and a set-aside one
+ * opens nothing from), else the link to its working agents while it works,
  * else its state.
  */
 function TaskBotRowLine(props: {
@@ -657,6 +658,7 @@ function TaskBotRowLine(props: {
   readonly powers: ChatPowers;
 }): ReactNode {
   const { epicId, bot, line, powers } = props;
+  if (powers !== "full") return <ChatPowersLine powers={powers} />;
   if (bot.state.kind === "working") {
     return (
       <TooltipWrapper
@@ -680,7 +682,6 @@ function TaskBotRowLine(props: {
       </TooltipWrapper>
     );
   }
-  if (powers !== "full") return <ChatPowersLine powers={powers} />;
   return (
     <span
       className={cn(
