@@ -59,8 +59,10 @@ export interface LaneRig {
   readonly deliverStatusTransition: (frame: EpicStatusTransitionFrame) => void;
   /** The status socket drops and comes back as a new subscription. */
   readonly reconnectStatusLane: () => void;
-  /** The status socket drops, and nothing has reopened it yet. */
+  /** The status socket drops with its subscription gone, and nothing has reopened it yet. */
   readonly dropStatusLane: () => void;
+  /** The status socket drops, its subscription held for a resume. */
+  readonly holdStatusLane: () => void;
   /** The dropped status socket resumes its subscription. */
   readonly resumeStatusLane: () => void;
   /** Deliver a state snapshot at the given epoch/basis/position. */
@@ -250,6 +252,10 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
     statusCallbacks.onConnectionStatus("reconnecting", null, null, null);
   }
 
+  function holdStatusLane(): void {
+    statusCallbacks?.onConnectionStatus("reconnecting", null, null, "held");
+  }
+
   function resumeStatusLane(): void {
     statusCallbacks?.onConnectionStatus("open", null, null, "continued");
   }
@@ -285,6 +291,7 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
     deliverStatusTransition,
     reconnectStatusLane,
     dropStatusLane,
+    holdStatusLane,
     resumeStatusLane,
     deliverStateSnapshot,
     statusFactoryInvocations: () => statusFactoryInvocations,

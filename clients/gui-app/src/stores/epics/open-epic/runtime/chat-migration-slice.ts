@@ -55,18 +55,6 @@ export function applyChatMigrationChange(
     : applyChatMigrationFrame(slice, change.frame);
 }
 
-/**
- * The status socket went away: nothing it said holds while it is gone, so the
- * result and the row's result are dropped at once. The generation and `seq`
- * stay, so a session that resumes takes its next frame; a new subscription
- * starts over from its own snapshot.
- */
-export function chatMigrationSocketLost(
-  slice: ChatMigrationSlice,
-): ChatMigrationSlice {
-  return { ...slice, result: null, lastFinished: null };
-}
-
 /** A snapshot on the current binding empties the result and keeps the row's. */
 function chatMigrationSnapshot(
   slice: ChatMigrationSlice,

@@ -75,7 +75,6 @@ import {
 import { deriveClassFreshness } from "./plane-freshness";
 import {
   applyChatMigrationChange,
-  chatMigrationSocketLost,
   EMPTY_CHAT_MIGRATION_SLICE,
 } from "./chat-migration-slice";
 
@@ -355,19 +354,22 @@ export function createEpicControlReplica(
   let chatMigrationBinding = 0;
 
   /**
-   * The status socket going away loses the binding: a pending Try again's
-   * answer is taken by no one, and the reasons and the row it carried are
-   * dropped at once rather than at the next open.
+   * The chat migration as the status socket's transition leaves it. A socket
+   * going down HELD keeps its subscription, and its frames go on in order if
+   * it resumes, so the reasons and the row stand: they are still the last the
+   * host said. Only a pending Try again ends, so the button is not stuck. A
+   * socket going down with its subscription gone loses the binding at once,
+   * rather than at the next open; that open is a fresh cycle and restates.
    */
-  function loseChatMigrationSocket(): Pick<
-    EpicControlProjection,
-    "chatMigration" | "chatMigrationRetryPending"
-  > {
-    chatMigrationBinding += 1;
-    return {
-      chatMigration: chatMigrationSocketLost(sink.read().chatMigration),
-      chatMigrationRetryPending: false,
-    };
+  function chatMigrationAcrossSocketStatus(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): Partial<
+    Pick<EpicControlProjection, "chatMigration" | "chatMigrationRetryPending">
+  > | null {
+    if (event.status === "open") return null;
+    if (event.continuity === "held")
+      return { chatMigrationRetryPending: false };
+    return loseChatMigrationBinding();
   }
 
   /**
@@ -607,10 +609,6 @@ export function createEpicControlReplica(
     const { status, reason, ownsControlCycle, carriesRecords, continuity } =
       event;
     const previousTransportStatus = transportStatus;
-    const controlSocketLost =
-      ownsControlCycle &&
-      controlTransportStatus === "open" &&
-      status !== "open";
     recordLegTransportStatus(status, ownsControlCycle, carriesRecords);
     const cycleDurabilityState = startSubscriptionCycle(
       event,
@@ -623,7 +621,7 @@ export function createEpicControlReplica(
     publish({
       ...cycleDurabilityState,
       ...connectionStateSlice(),
-      ...(controlSocketLost ? loseChatMigrationSocket() : null),
+      ...(ownsControlCycle ? chatMigrationAcrossSocketStatus(event) : null),
     });
     // Convert a fatal close into the modal's error state, but only when a
     // migration had actually started - a fatal close before any

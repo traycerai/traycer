@@ -218,23 +218,59 @@ describe("the chat migration on the lane arm", () => {
     expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(false);
   });
 
-  it("a status session that resumes after a drop takes its next result", async () => {
+  it("a held status session that resumes keeps the reasons and the row with no frame between, and takes its next result", async () => {
     const { rig } = openRig();
     await opened(rig);
     rig.deliverStatusTransition(
-      result({ seq: 1, outcome: "waiting-for-next-open" }),
+      result({
+        seq: 1,
+        outcome: "done",
+        uncheckedChatIds: [{ ownerUserId: "owner-1", chatId: "chat-1" }],
+        counts: { labelled: 1, unchecked: 1, setAside: 0, waiting: 0 },
+      }),
     );
-    rig.dropStatusLane();
+    rig.handle.store.getState().retryChatMigration();
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(true);
+
+    rig.holdStatusLane();
+    await rig.handle.flush();
+    expect(rig.handle.store.getState().chatMigrationRetryPending).toBe(false);
     rig.resumeStatusLane();
     await rig.handle.flush();
-    expect(chatMigrationOf(rig).lastFinished).toBeNull();
 
+    expect(chatMigrationOf(rig).result?.uncheckedChatIds).toEqual([
+      { ownerUserId: "owner-1", chatId: "chat-1" },
+    ]);
+    expect(chatMigrationOf(rig).lastFinished?.counts.unchecked).toBe(1);
     rig.deliverStatusTransition(
       result({ seq: 2, outcome: "could-not-finish", reason: "storage" }),
     );
     await rig.handle.flush();
-
     expect(chatMigrationOf(rig).lastFinished?.reason).toBe("storage");
+  });
+
+  it("a held status session that is then lost drops the reasons and the row", async () => {
+    const { rig } = openRig();
+    await opened(rig);
+    rig.deliverStatusTransition(
+      result({
+        seq: 1,
+        outcome: "waiting-for-next-open",
+        kindlessAreUpdating: true,
+      }),
+    );
+    rig.holdStatusLane();
+    await rig.handle.flush();
+    expect(chatMigrationOf(rig).lastFinished?.outcome).toBe(
+      "waiting-for-next-open",
+    );
+
+    rig.dropStatusLane();
+    await rig.handle.flush();
+
+    expect(chatMigrationOf(rig).result).toBeNull();
+    expect(chatMigrationOf(rig).lastFinished).toBeNull();
   });
 
   it("an in-band authority replacement drops the row and a pending Try again at once; the old answer ends nothing on the new binding", async () => {
