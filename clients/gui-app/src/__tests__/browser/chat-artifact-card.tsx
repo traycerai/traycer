@@ -495,7 +495,7 @@ const mockRunnerHost = new MockRunnerHost({
   localHost: {
     hostId: HOST_ID,
     websocketUrl: "ws://127.0.0.1:9/chat-card",
-    version: "0.0.0-fixture",
+    version: "2.0.0",
     pid: 1,
     systemHostName: "fixture",
     displayName: "fixture",
