@@ -1725,6 +1725,21 @@ describe("<ProviderReauthBanner />", () => {
         queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
       ).toBe(1),
     );
+    act(() => {
+      replies[1](
+        providersAwaitLoginResponseSchema.parse({
+          state: null,
+          existingProfileId: null,
+          codeRejected: false,
+          refusal: null,
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        queryClient.isMutating({ mutationKey: ["providers.awaitLogin"] }),
+      ).toBe(0),
+    );
   });
 
   it("does not re-read providers.list for a named completion on the real reauth await path", async () => {
