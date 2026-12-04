@@ -11,13 +11,24 @@ export interface EditorHandoffDocuments {
   readonly previous: ProseMirrorNode;
   readonly outgoing: Y.Doc;
   readonly successor: Y.Doc;
+  readonly failed?: boolean;
 }
 
 export function notifyEditorHandoff(
   editor: Editor,
   documents: EditorHandoffDocuments | undefined,
 ): void {
-  for (const listener of listeners.get(editor) ?? []) listener(documents);
+  for (const listener of listeners.get(editor) ?? []) {
+    if (documents?.failed !== true) {
+      listener(documents);
+    } else {
+      try {
+        listener(documents);
+      } catch {
+        /* Recovery must continue to other listeners. */
+      }
+    }
+  }
 }
 
 export function observeEditorHandoff(

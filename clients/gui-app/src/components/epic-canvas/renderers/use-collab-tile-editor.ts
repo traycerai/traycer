@@ -35,6 +35,7 @@ import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { notifyEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { carrySelection } from "@/editor-core/carry-selection";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
+import { holdEditorPresence } from "@/editor-core/awareness/editor-presence";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import {
@@ -282,7 +283,12 @@ export function useCollabTileEditor(
     useState<CollaborationBinding | null>(null);
   const composing = useRef(false);
   const inputSettledListeners = useRef(new Set<() => void>());
-  if (fallbackBinding !== null && fallbackBinding.doc === doc)
+  if (
+    fallbackBinding !== null &&
+    fallbackBinding.doc === doc &&
+    fallbackBinding.fragment === fragment &&
+    fallbackBinding.awareness === awareness
+  )
     setFallbackBinding(null);
   const initialBinding = fallbackBinding ?? { doc, fragment, awareness };
 
@@ -453,10 +459,16 @@ export function useCollabTileEditor(
             withHandoffGuard(editor, () => {
               // Stop outgoing Yjs observers before ProseMirror retires cursor views.
               outgoingBinding?.destroy();
-              editor.view.updateState(prepared.state);
-              if (mutations !== 0)
-                throw new Error("Successor changed during handoff");
-              transferArtifactEditorPresence(editor, binding.awareness, user);
+              const releaseCandidate = holdEditorPresence(
+                binding.awareness,
+                user,
+              );
+              withCleanup(() => {
+                editor.view.updateState(prepared.state);
+                if (mutations !== 0)
+                  throw new Error("Successor changed during handoff");
+                transferArtifactEditorPresence(editor, binding.awareness, user);
+              }, releaseCandidate);
               publishFocusedCursor(editor, binding);
               if (scroller !== null) {
                 scroller.scrollTop =
@@ -486,6 +498,13 @@ export function useCollabTileEditor(
           status = "failed";
           stopObserving();
           setFallbackBinding(binding);
+          if (outgoing !== undefined)
+            notifyEditorHandoff(editor, {
+              previous,
+              outgoing,
+              successor: binding.doc,
+              failed: true,
+            });
           void error;
           rebuildEditor(
             editor,

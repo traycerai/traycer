@@ -4,6 +4,8 @@ import {
   useEditorOverlayAttachment,
 } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
+import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
+import { carryDraftQuote } from "@/lib/comments/draft-body-projection";
 import type { EditorView } from "@tiptap/pm/view";
 import {
   useCallback,
@@ -104,6 +106,30 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
       ),
     [editor],
   );
+  const handleHandoff = useEffectEvent(
+    (
+      documents:
+        | import("@/editor-core/editor-handoff-events").EditorHandoffDocuments
+        | undefined,
+    ) => {
+      if (documents === undefined || documents.failed === true) return;
+      const quotedText = documents.previous.textBetween(
+        range.from,
+        range.to,
+        " ",
+      );
+      const mapped = carryDraftQuote(documents.previous, editor.state.doc, {
+        ...range,
+        quotedText,
+      });
+      if (mapped === null) {
+        onDone();
+        return;
+      }
+      setRange(mapped);
+    },
+  );
+  useEffect(() => observeEditorHandoff(editor, handleHandoff), [editor]);
 
   const dismissPicker = useEffectEvent(onDone);
   useLayoutEffect(() => onEditorOverlayDetach(editor, dismissPicker), [editor]);

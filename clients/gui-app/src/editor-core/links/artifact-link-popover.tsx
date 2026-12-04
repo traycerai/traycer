@@ -4,6 +4,8 @@ import {
   readEditorOverlayAnchor,
 } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
+import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
+import { carrySelection } from "@/editor-core/carry-selection";
 import { getMarkRange, type Editor, type Range } from "@tiptap/core";
 import type { Mark } from "@tiptap/pm/model";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -1142,6 +1144,49 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
       if (!textDirtyRef.current) setDisplayText(refreshed.text);
     },
   );
+
+  const syncHandoff = useEffectEvent(
+    (
+      documents:
+        | import("@/editor-core/editor-handoff-events").EditorHandoffDocuments
+        | undefined,
+    ): void => {
+      expectedCaretPositionRef.current = null;
+      const current = targetRef.current;
+      if (
+        current === null ||
+        documents === undefined ||
+        documents.failed === true
+      )
+        return;
+      const selection = TextSelection.create(
+        documents.previous,
+        current.range.from,
+        current.range.to,
+      );
+      const mapped = carrySelection(
+        selection,
+        documents.previous,
+        editor.state.doc,
+      );
+      const range = { from: mapped.from, to: mapped.to };
+      const anchor = clampToRange(mapped.head, range);
+      const refreshed =
+        current.mode === "create"
+          ? refreshCreateTarget(editor, current, range, anchor)
+          : refreshEditTarget(editor, current, range, anchor);
+      if (refreshed === null) {
+        close();
+        return;
+      }
+      setLiveTarget({
+        ...refreshed,
+        yBookmark: createYBookmark(editor, range, anchor),
+      });
+    },
+  );
+
+  useEffect(() => observeEditorHandoff(editor, syncHandoff), [editor]);
 
   const dismissAndFocusEditor = useCallback((): void => {
     close();

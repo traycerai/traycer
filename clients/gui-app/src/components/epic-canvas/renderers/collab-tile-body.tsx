@@ -559,6 +559,15 @@ function useOwnedDraftForBody(args: {
         source = prior;
       }
       if (source === null) return;
+      if (documents.failed === true) {
+        unresolvedHandoff.current = {
+          draftId: draft.draftId,
+          doc: documents.successor,
+          previous: source.previous,
+          draft: source.draft,
+        };
+        return;
+      }
       const range = carryDraftQuote(
         source.previous,
         editor.state.doc,

@@ -45,6 +45,7 @@ export function findUniqueDraftQuote(body: Node, quote: string): Range | null {
   const chars: string[] = [];
   const positions: Range[] = [];
   let firstBlock = true;
+  let previousBlockEnd = 0;
   body.descendants((node, pos) => {
     let text = "";
     if (node.isText) text = node.text ?? "";
@@ -52,10 +53,10 @@ export function findUniqueDraftQuote(body: Node, quote: string): Range | null {
     if (node.isBlock && (node.isTextblock || (node.isLeaf && text !== ""))) {
       if (!firstBlock) {
         chars.push(" ");
-        const previous = positions.at(-1);
-        positions.push({ from: previous?.to ?? pos, to: pos + 1 });
+        positions.push({ from: previousBlockEnd, to: pos + 1 });
       }
       firstBlock = false;
+      previousBlockEnd = pos + node.nodeSize - 1;
     }
     for (let index = 0; index < text.length; index += 1) {
       chars.push(text[index]);
