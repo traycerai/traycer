@@ -371,19 +371,25 @@ export class ChatSessionRegistry {
   }
 
   /**
-   * End now every session of one epic whose chat `ends` names, by the chat
-   * and the host the session reads it from: leased, warm, or kept for one
-   * tile.
+   * End now every session of one epic whose chat `ends` names, by the chat,
+   * the host the session reads it from and the session: leased, warm, or kept
+   * for one tile.
    */
   forceReleaseWhere(
     epicId: string,
-    ends: (chatId: string, hostId: string) => boolean,
+    ends: (
+      chatId: string,
+      hostId: string,
+      handle: ChatSessionStoreHandle,
+    ) => boolean,
   ): void {
     this.sessions.transact(() => {
       for (const entry of this.sessions.entries()) {
         const handle = entry.session;
         if (handle.epicId !== epicId) continue;
-        if (!ends(handle.chatId, chatSessionKeyHostId(entry.key))) continue;
+        if (!ends(handle.chatId, chatSessionKeyHostId(entry.key), handle)) {
+          continue;
+        }
         this.sessions.discard(entry.key, "released");
       }
     });

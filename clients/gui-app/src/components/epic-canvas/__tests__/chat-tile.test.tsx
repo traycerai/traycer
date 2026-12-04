@@ -3331,10 +3331,23 @@ function TabHostIdProbe() {
   return <output data-testid="bound-tab-host-id">{useTabHostId()}</output>;
 }
 
+/** Where a session view reads its chat, and where the chat lives. */
+interface SessionViewHosts {
+  readonly tabHostId: string;
+  /** Named apart from the tab's host by a published copy. */
+  readonly ownerHostId: string | undefined;
+}
+
+const READ_ON_ITS_HOST: SessionViewHosts = {
+  tabHostId: CHAT_ARTIFACT.hostId,
+  ownerHostId: undefined,
+};
+
 function chatTileSessionViewTestTree(
   queryClient: QueryClient,
   handle: ChatSessionStoreHandle,
   isLiveSession: boolean,
+  hosts: SessionViewHosts,
 ) {
   return chatTileProviders(
     queryClient,
@@ -3345,16 +3358,20 @@ function chatTileSessionViewTestTree(
       tileId="pane-resting-copy-test"
       isActive
       currentEpicId={EPIC_ID}
+      ownerHostId={hosts.ownerHostId}
       restingSandbox={RESTING_COPY_SANDBOX}
       readOnlyNotice={null}
       isLiveSession={isLiveSession}
       preContent={null}
     />,
-    CHAT_ARTIFACT.hostId,
+    hosts.tabHostId,
   );
 }
 
-function renderRestingCopy(handle: ChatSessionStoreHandle) {
+function renderRestingCopy(
+  handle: ChatSessionStoreHandle,
+  hosts: SessionViewHosts,
+) {
   act(() => {
     handle.store.setState({
       access: { role: "owner", ownerUserId: "owner-1", canAct: false },
@@ -3372,7 +3389,7 @@ function renderRestingCopy(handle: ChatSessionStoreHandle) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(chatTileSessionViewTestTree(queryClient, handle, false));
+  return render(chatTileSessionViewTestTree(queryClient, handle, false, hosts));
 }
 
 /**
@@ -3393,7 +3410,9 @@ function renderServedAtRest(handle: ChatSessionStoreHandle) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  return render(chatTileSessionViewTestTree(queryClient, handle, true));
+  return render(
+    chatTileSessionViewTestTree(queryClient, handle, true, READ_ON_ITS_HOST),
+  );
 }
 
 function AuthorityChatTileDirectory(props: { readonly children: ReactNode }) {
@@ -6351,7 +6370,7 @@ describe("<ChatTile />", () => {
       providers: [],
       offeredAgents: ["codex"],
     };
-    renderRestingCopy(handle);
+    renderRestingCopy(handle, READ_ON_ITS_HOST);
 
     await waitFor(() => {
       const button = screen.getByRole("button", { name: "Send" });
@@ -6383,6 +6402,114 @@ describe("<ChatTile />", () => {
     });
     usePendingSandboxSendStore.setState({ sends: {} });
     useStagedSandboxStore.getState().clearAll();
+  });
+
+  it("closes a resting copy's composer, read from the pool, while its chat is being updated on its own host", async () => {
+    const liveTile = renderChatTile();
+    await waitForChatTileLoaded();
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    if (handle === null || epic === null) {
+      throw new Error("expected the live chat and task sessions");
+    }
+    liveTile.unmount();
+    sandboxCatalogueTestState.catalogue = {
+      providers: [],
+      offeredAgents: ["codex"],
+    };
+    publishChatStarter(null);
+    act(() => {
+      epic.store.setState({
+        chatMigration: {
+          generation: "generation-1",
+          seq: 1,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "updating",
+            reason: null,
+            kindlessAreUpdating: true,
+            exemptChatIds: [],
+            uncheckedChatIds: [],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 1 },
+          },
+          lastFinished: null,
+        },
+      });
+    });
+
+    renderRestingCopy(handle, {
+      tabHostId: POOL_HOST_ID,
+      ownerHostId: HOST_ID,
+    });
+
+    expect(
+      await screen.findByText(
+        "This chat is read-only until its update finishes.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+
+  it("opens a resting copy's diff, read from the pool, keeping the host its chat lives on", async () => {
+    const tabId = "tab-resting-copy-test";
+    const liveTile = renderChatTile();
+    await waitForChatTileLoaded();
+    act(() => {
+      emitChatSnapshotWithMessages({
+        callbacks: chatHarness.callbacks(),
+        access: "owner",
+        queueItems: [],
+        settings: null,
+        messages: [hostUserMessage()],
+        accumulatedFileChanges: [
+          {
+            filePath: "src/a.ts",
+            operation: "edit",
+            diffSource: "snapshot",
+            beforeContent: "const a = 1;\n",
+            afterContent: "const a = 2;\n",
+            reason: "snapshot",
+            undoable: true,
+            artifact: null,
+          },
+        ],
+        activeTurn: null,
+      });
+    });
+    const handle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      CHAT_ARTIFACT.id,
+      HOST_ID,
+    );
+    if (handle === null) {
+      throw new Error("expected the live chat session handle");
+    }
+    liveTile.unmount();
+    useEpicCanvasStore.getState().openEpicTabWithId(tabId, EPIC_ID, "Task");
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState(tabId);
+    });
+
+    renderRestingCopy(handle, {
+      tabHostId: POOL_HOST_ID,
+      ownerHostId: HOST_ID,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Review all changes" }),
+    );
+
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).filter((node) => node?.type === "snapshot-diff"),
+    ).toMatchObject([{ hostId: POOL_HOST_ID, chatHostId: HOST_ID }]);
   });
 
   it.each([
@@ -6688,6 +6815,7 @@ describe("<ChatTile />", () => {
         updatedAt: 1,
         conversion: convertReplicaChat([], []),
       }),
+      READ_ON_ITS_HOST,
     );
 
     await waitFor(() => {
@@ -6730,7 +6858,7 @@ describe("<ChatTile />", () => {
     await waitFor(() => expect(__chainCountForTests()).toBe(0));
     liveTile.unmount();
 
-    renderRestingCopy(handle);
+    renderRestingCopy(handle, READ_ON_ITS_HOST);
 
     await waitFor(() => expect(getFocusedComposerControls()).not.toBeNull());
 

@@ -14,12 +14,17 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { makeSnapshotCumulativeDiffTile } from "@/lib/chat/snapshot-diff-tile";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  makeSnapshotCumulativeDiffTile,
+  withSnapshotDiffChatHost,
+} from "@/lib/chat/snapshot-diff-tile";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { SnapshotDiffTileRef } from "@/stores/epics/canvas/types";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
 /** Whether each render asked for the chat's session. */
@@ -82,16 +87,20 @@ function setResult(result: Partial<ChatMigrationResult>): void {
   });
 }
 
-function openDiff(): void {
-  const node = makeSnapshotCumulativeDiffTile({
-    hostId: HOST,
+/** A diff of the chat that reads it on `hostId`. */
+function diffReadOn(hostId: string): SnapshotDiffTileRef {
+  return makeSnapshotCumulativeDiffTile({
+    hostId,
     chatId: CHAT_ID,
     filePath: "src/a.ts",
   });
+}
+
+function openDiff(node: SnapshotDiffTileRef): void {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext value={liveHandle()}>
-        <TabHostProvider hostId={HOST}>
+        <TabHostProvider hostId={node.hostId}>
           <TileFindScope
             node={node}
             viewTabId="view-1"
@@ -122,7 +131,7 @@ describe("a snapshot diff of a chat with a reason", () => {
   it("acquires no session for a chat set aside, and shows its card", () => {
     setResult({ setAsideChatIds: NAMED });
 
-    openDiff();
+    openDiff(diffReadOn(HOST));
 
     expect(screen.getByText(SET_ASIDE_NOTICE)).not.toBeNull();
     expect(session.asked.length).toBeGreaterThan(0);
@@ -130,7 +139,17 @@ describe("a snapshot diff of a chat with a reason", () => {
   });
 
   it("gives up the session it holds when the chat is set aside", () => {
-    openDiff();
+    openDiff(diffReadOn(HOST));
+    expect(session.asked.at(-1)).toBe(true);
+
+    setResult({ setAsideChatIds: NAMED });
+
+    expect(session.asked.at(-1)).toBe(false);
+    expect(screen.getByText(SET_ASIDE_NOTICE)).not.toBeNull();
+  });
+
+  it("of a published copy the pool serves gives up its session when the chat is set aside on its own host", () => {
+    openDiff(withSnapshotDiffChatHost(diffReadOn(POOL_HOST_ID), HOST));
     expect(session.asked.at(-1)).toBe(true);
 
     setResult({ setAsideChatIds: NAMED });
@@ -145,7 +164,7 @@ describe("a snapshot diff of a chat with a reason", () => {
   ] as const)("keeps the session of a chat %s", (_name, result) => {
     setResult(result);
 
-    openDiff();
+    openDiff(diffReadOn(HOST));
 
     expect(session.asked.at(-1)).toBe(true);
     expect(screen.queryByText(SET_ASIDE_NOTICE)).toBeNull();

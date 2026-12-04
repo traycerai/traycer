@@ -321,6 +321,20 @@ subscribeEpicParking((epicId) => {
 });
 
 /**
+ * The host a session's chat lives on, for a session that reads it from
+ * another: the diff of a published copy the pool serves. Its reason is that
+ * host's, not the reading host's.
+ */
+const sessionChatHostIds = new WeakMap<ChatSessionStoreHandle, string>();
+
+export function noteChatSessionChatHost(
+  handle: ChatSessionStoreHandle,
+  chatHostId: string,
+): void {
+  sessionChatHostIds.set(handle, chatHostId);
+}
+
+/**
  * A chat set aside reads nothing, so every session of it ends when the reason
  * arrives on its task's status lane: leased, warm, or kept for one tile. A
  * surface mounted then ends its own (`useSetAsideChat`); this ends the rest,
@@ -329,6 +343,7 @@ subscribeEpicParking((epicId) => {
  * watched while the task registry holds it.
  */
 const setAsideWatches = new Map<OpenEpicStoreHandle, () => void>();
+
 getOpenEpicRegistry().subscribe(() => {
   const live = new Set(getOpenEpicRegistry().liveHandles());
   for (const [handle, unwatch] of Array.from(setAsideWatches)) {
@@ -345,8 +360,13 @@ getOpenEpicRegistry().subscribe(() => {
         const laneHostId = getEpicSessionHandleHostId(handle);
         registry.forceReleaseWhere(
           handle.epicId,
-          (chatId, hostId) =>
-            chatPowersIn(state, laneHostId, chatId, hostId) === "set-aside",
+          (chatId, hostId, session) =>
+            chatPowersIn(
+              state,
+              laneHostId,
+              chatId,
+              sessionChatHostIds.get(session) ?? hostId,
+            ) === "set-aside",
         );
       }),
     );

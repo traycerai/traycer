@@ -441,6 +441,7 @@ import {
   makeSnapshotCumulativeDiffTile,
   makeSnapshotHashDiffTile,
   makeSnapshotSegmentDiffTile,
+  withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
 import {
   usePaneFocused,
@@ -2244,18 +2245,23 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   ]);
   // Canvas-owned implementation of the chat file-change click contract. The
   // chat components receive only inert row handlers; they do not know about
-  // canvas stores, tab ids, or tile factories.
+  // canvas stores, tab ids, or tile factories. A diff reads the chat where
+  // this view does, and keeps the host the chat lives on for its reason.
+  const diffChatHostId = view.chatHostId;
   const diffOpener = useMemo<ChatSnapshotDiffOpener>(
     () => ({
       segment: (request) => {
-        const tile = makeSnapshotSegmentDiffTile({
-          hostId,
-          chatId: view.node.id,
-          sourceBlockIds: request.sourceBlockIds,
-          filePath: request.filePath,
-          beforeHash: request.beforeHash,
-          afterHash: request.afterHash,
-        });
+        const tile = withSnapshotDiffChatHost(
+          makeSnapshotSegmentDiffTile({
+            hostId,
+            chatId: view.node.id,
+            sourceBlockIds: request.sourceBlockIds,
+            filePath: request.filePath,
+            beforeHash: request.beforeHash,
+            afterHash: request.afterHash,
+          }),
+          diffChatHostId,
+        );
         return {
           onClick: () =>
             openTile(
@@ -2280,11 +2286,14 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         };
       },
       cumulative: (filePath) => {
-        const tile = makeSnapshotCumulativeDiffTile({
-          hostId,
-          chatId: view.node.id,
-          filePath,
-        });
+        const tile = withSnapshotDiffChatHost(
+          makeSnapshotCumulativeDiffTile({
+            hostId,
+            chatId: view.node.id,
+            filePath,
+          }),
+          diffChatHostId,
+        );
         return {
           onClick: () =>
             openTile(
@@ -2309,11 +2318,14 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         };
       },
       cumulativeBundle: (filePaths) => {
-        const tile = makeSnapshotCumulativeBundleDiffTile({
-          hostId,
-          chatId: view.node.id,
-          filePaths,
-        });
+        const tile = withSnapshotDiffChatHost(
+          makeSnapshotCumulativeBundleDiffTile({
+            hostId,
+            chatId: view.node.id,
+            filePaths,
+          }),
+          diffChatHostId,
+        );
         return () =>
           openTile(
             tileIntent(
@@ -2326,14 +2338,17 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
           );
       },
       hash: (request) => {
-        const tile = makeSnapshotHashDiffTile({
-          hostId,
-          chatId: view.node.id,
-          filePath: request.filePath,
-          beforeHash: request.beforeHash,
-          afterHash: request.afterHash,
-          title: request.title,
-        });
+        const tile = withSnapshotDiffChatHost(
+          makeSnapshotHashDiffTile({
+            hostId,
+            chatId: view.node.id,
+            filePath: request.filePath,
+            beforeHash: request.beforeHash,
+            afterHash: request.afterHash,
+            title: request.title,
+          }),
+          diffChatHostId,
+        );
         return {
           onClick: () =>
             openTile(
@@ -2358,7 +2373,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
         };
       },
     }),
-    [hostId, openTile, view.node.id, view.viewTabId],
+    [diffChatHostId, hostId, openTile, view.node.id, view.viewTabId],
   );
 
   return (
@@ -2727,9 +2742,11 @@ function useChatTileSessionViewModel(
   );
   // A chat that carries a reason while the task's chats are updated takes no
   // person's message either, read the same two ways and closed at the same
-  // points. A stated kind never carries one.
+  // points. A stated kind never carries one. The reason is the chat's own
+  // host's, which a published copy names apart from the host serving it.
   const viewModelHostId = useTabHostId();
-  const migrationPowers = useChatPowers(node.id, viewModelHostId);
+  const chatHostId = props.ownerHostId ?? viewModelHostId;
+  const migrationPowers = useChatPowers(node.id, chatHostId);
   const readOnlyReason = isReadOnlyChatPowers(migrationPowers)
     ? migrationPowers
     : null;
@@ -2738,8 +2755,8 @@ function useChatTileSessionViewModel(
     () =>
       openEpic === null
         ? "full"
-        : readChatPowers(openEpic, node.id, viewModelHostId),
-    [node.id, openEpic, viewModelHostId],
+        : readChatPowers(openEpic, node.id, chatHostId),
+    [chatHostId, node.id, openEpic],
   );
   const inputClosedNow = useCallback(
     (): boolean => statedAgentNow() || migrationPowersNow() !== "full",
@@ -5329,6 +5346,7 @@ function useChatTileSessionViewModel(
   return {
     handle,
     node,
+    chatHostId,
     canUseSandboxSetup: accessFlags.isOwner && lowerAccess.canAct && !isCopy,
     worktreeBinding: state.worktreeBinding,
     // The title the tab strip shows. `node.name` is the tile's persisted
