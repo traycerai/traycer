@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
+import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import {
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
@@ -19,6 +21,7 @@ import {
   type HostTokenPersistence,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
+import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -151,6 +154,32 @@ const TEAM_ROW: ReleasedSignOnRow = {
   owner: { kind: "team", id: "team-1", name: "Team" },
   sandbox: null,
 };
+
+function familyBearer(familyId: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none" })).toString(
+    "base64url",
+  );
+  const payload = Buffer.from(JSON.stringify({ familyId })).toString(
+    "base64url",
+  );
+  return `${header}.${payload}.`;
+}
+
+async function writeFamilyCredentials(
+  environment: string,
+  token: string,
+): Promise<void> {
+  await writeCredentialsFile(
+    cliCredentialsPath(environment),
+    {
+      token,
+      refreshToken: "rt",
+      savedAt: new Date().toISOString(),
+      user: { id: USER_ID, email: "team@example.test", name: "Team member" },
+    },
+    0,
+  );
+}
 const OTHER_USER_ROW: ReleasedSignOnRow = {
   owner: { kind: "user", id: "someone-else" },
   sandbox: null,
@@ -748,6 +777,163 @@ describe("local unary while authn cannot mint", () => {
     // One probe socket and no sign-in.
     expect(driven.sockets.map(openToken)).toEqual([NO_HOST_TOKEN_PROBE]);
     expect(driven.states).toEqual(["not-admitted"]);
+  });
+
+  it("uses the returned family's saved pass at the offline team door after old-family cleanup", async () => {
+    const environment = "local-unary-returned-family-team-accepted";
+    const oldFamily = "family-old";
+    const freshBearer = familyBearer("family-returned");
+    await writeFamilyCredentials(environment, familyBearer(oldFamily));
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    });
+    const oldSession = createHostTokenSource({
+      persistence,
+      mint: () =>
+        Promise.resolve({
+          kind: "ok",
+          token: { token: "old-team-pass", expiresAtMs: Date.now() + 60_000 },
+        }),
+      signIn: () => familyBearer(oldFamily),
+      now: () => Date.now(),
+    });
+    await expect(
+      oldSession.obtain(USER_ID, mockLocalHostEntry.hostId, false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toMatchObject({ kind: "ok", token: { token: "old-team-pass" } });
+
+    await writeFamilyCredentials(environment, freshBearer);
+    const returnedSession = createHostTokenSource({
+      persistence,
+      mint: () =>
+        Promise.resolve({
+          kind: "ok",
+          token: {
+            token: "returned-team-pass",
+            expiresAtMs: Date.now() + 60_000,
+          },
+        }),
+      signIn: () => freshBearer,
+      now: () => Date.now(),
+    });
+    await expect(
+      returnedSession.obtain(USER_ID, mockLocalHostEntry.hostId, false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toMatchObject({
+      kind: "ok",
+      token: { token: "returned-team-pass" },
+    });
+
+    await oldSession.forgetSession(USER_ID, oldFamily);
+
+    let mintCalls = 0;
+    const coldSession = createHostTokenSource({
+      persistence: createHostTokenFilePersistence({
+        environment,
+        lockWaitMs: 1_000,
+        lockPollIntervalMs: 25,
+      }),
+      mint: () => {
+        mintCalls += 1;
+        return Promise.resolve({
+          kind: "unavailable",
+          detail: "authn offline",
+        });
+      },
+      signIn: () => freshBearer,
+      now: () => Date.now(),
+    });
+    await coldSession.whenLoaded();
+    expect(coldSession.current(USER_ID, mockLocalHostEntry.hostId)).toEqual({
+      token: "returned-team-pass",
+      expiresAtMs: expect.any(Number),
+    });
+
+    const driven = driveCall(
+      trackHostTokenMints(coldSession, memory),
+      TEAM_ROW,
+    );
+    clients.push(driven.client);
+    await vi.waitFor(() => expect(driven.sockets).toHaveLength(1), WAIT);
+    const socket = driven.sockets[0];
+    if (socket === undefined) throw new Error("team pass dial missing");
+    const open = await openAndRead(socket);
+    expect(open.token).toBe("returned-team-pass");
+    ackAndEcho(socket, open);
+    await answerEcho(socket);
+    expect(await driven.settled).toEqual({
+      kind: "fulfilled",
+      value: { echoed: "hi" },
+    });
+    expect(mintCalls).toBe(0);
+    expect(driven.states).toEqual([]);
+  });
+
+  it("misses a previous family's saved pass at the offline team door", async () => {
+    const environment = "local-unary-returned-family-team";
+    const oldBearer = familyBearer("family-old");
+    const newBearer = familyBearer("family-returned");
+    await writeFamilyCredentials(environment, oldBearer);
+    const persistence = createHostTokenFilePersistence({
+      environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    });
+    const oldPass = {
+      token: "old-team-pass",
+      expiresAtMs: Date.now() + 60_000,
+    };
+    const oldSession = createHostTokenSource({
+      persistence,
+      mint: () => Promise.resolve({ kind: "ok", token: oldPass }),
+      signIn: () => oldBearer,
+      now: () => Date.now(),
+    });
+    await expect(
+      oldSession.obtain(USER_ID, mockLocalHostEntry.hostId, false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "ok", token: oldPass });
+
+    await writeFamilyCredentials(environment, newBearer);
+    let mintCalls = 0;
+    const returnedSession = createHostTokenSource({
+      persistence,
+      mint: () => {
+        mintCalls += 1;
+        return Promise.resolve({
+          kind: "unavailable",
+          detail: "authn offline",
+        });
+      },
+      signIn: () => newBearer,
+      now: () => Date.now(),
+    });
+    await returnedSession.whenLoaded();
+    expect(
+      returnedSession.current(USER_ID, mockLocalHostEntry.hostId),
+    ).toBeNull();
+
+    const tokens = trackHostTokenMints(returnedSession, memory);
+    const driven = driveCall(tokens, TEAM_ROW);
+    clients.push(driven.client);
+    await vi.waitFor(() => expect(driven.sockets).toHaveLength(1), WAIT);
+    const probe = driven.sockets[0];
+    if (probe === undefined) throw new Error("team probe dial missing");
+    expect((await openAndRead(probe)).token).toBe(NO_HOST_TOKEN_PROBE);
+    probe.fireMessage(namedRefusal("not_admitted"));
+
+    await vi.waitFor(() => expect(driven.finished).toBe(true), WAIT);
+    expect(await driven.settled).toMatchObject({ kind: "rejected" });
+    expect(driven.sockets.map(openToken)).toEqual([NO_HOST_TOKEN_PROBE]);
+    expect(mintCalls).toBe(2);
   });
 
   it("sends only the placeholder when a current host names the probe's refusal", async () => {

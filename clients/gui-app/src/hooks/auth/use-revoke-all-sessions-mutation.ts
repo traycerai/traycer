@@ -34,7 +34,7 @@ function unwrapRevokeAllSessionsResult(
 export function useAuthRevokeAllSessions(): UseMutationResult<
   RevokeAllSessionsResponse,
   Error,
-  void,
+  () => boolean,
   RevokeAllSessionsMutationContext
 > {
   const binding = useHostBinding();
@@ -46,8 +46,8 @@ export function useAuthRevokeAllSessions(): UseMutationResult<
       auth: binding === null ? null : binding.auth,
       userId: useAuthStore.getState().contextMetadata?.userId ?? null,
     }),
-    mutationFn: async (): Promise<RevokeAllSessionsResponse> => {
-      if (binding === null) {
+    mutationFn: async (isCurrent): Promise<RevokeAllSessionsResponse> => {
+      if (binding === null || !isCurrent()) {
         throw new Error("Sign in to manage sessions.");
       }
       const result = await binding.auth.revokeAllSessions();

@@ -469,7 +469,7 @@ describe("FileTokenStore.migrateLegacyCredentials (real fs + lock/WAL)", () => {
         name: "A",
       },
     );
-    await store.delete();
+    await store.delete(undefined);
     const spent: string[] = [];
     restoreFetch = installMigrationFetch({
       users: { "L-access": "user-b" },

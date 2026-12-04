@@ -19,6 +19,7 @@ import {
   type ProbeMarker,
   type ProbeSupervisorAttestation,
 } from "@traycer-clients/shared/host-lifecycle";
+import type { ServiceLabel } from "../../service/label";
 
 /*
  * T6-owned real-launchd scaffolding for the macOS annex §4 cases the
@@ -201,6 +202,74 @@ describe.skipIf(!ENABLED)(
           expect(attestation?.capturedAt.length).toBeGreaterThan(0);
         },
       );
+    });
+
+    // launchd's user domain hands a job the account's home, and the registering
+    // home here is a temp directory, so the marker is written only when the
+    // job runs with the HOME the plist pins. The domain itself is not touched.
+    it("a CLI-emitted scoped plist runs its job with the registering home, not the account's", async () => {
+      const registeringHome = await mkdtemp(
+        join(tmpdir(), "launchd-home-registering-"),
+      );
+      const marker = join(registeringHome, "host-used-registering-home");
+      const originalHome = process.env.HOME;
+      process.env.HOME = registeringHome;
+      let plistText = "";
+
+      try {
+        await withScopedJob(
+          {
+            sleepSeconds: "5",
+            labelArgument: "matching",
+            plistContents: async (label) => {
+              const { buildLaunchAgentPlist } =
+                await import("../../service/platforms/macos");
+              const { buildHostStartLauncherScript } =
+                await import("../../service/platforms/host-start-script");
+              const { serviceLauncherScriptPath } =
+                await import("../../service/label");
+              const scopedLabel: ServiceLabel = {
+                id: label,
+                displayName: "Traycer Host (test)",
+                environment: "test",
+                devSlot: null,
+              };
+              const cliPath = join(registeringHome, "scoped-cli.sh");
+              const launcherPath = serviceLauncherScriptPath(scopedLabel);
+              await mkdir(dirname(launcherPath), { recursive: true });
+              await writeFile(
+                cliPath,
+                `#!/bin/sh\nif [ \"$HOME\" = ${shellQuote(registeringHome)} ]; then : > ${shellQuote(marker)}; fi\nexec /bin/sleep 5\n`,
+                "utf8",
+              );
+              await chmod(cliPath, 0o700);
+              await writeFile(
+                launcherPath,
+                buildHostStartLauncherScript(label),
+                "utf8",
+              );
+              await chmod(launcherPath, 0o700);
+              plistText = buildLaunchAgentPlist({
+                label: scopedLabel,
+                cli: { command: cliPath, args: [] },
+              });
+              return plistText;
+            },
+          },
+          async () => {
+            expect(
+              plistText.includes(
+                `<key>HOME</key>\n    <string>${registeringHome}</string>`,
+              ),
+            ).toBe(true);
+            expect(await waitForFile(marker, 5_000)).toBe(true);
+          },
+        );
+      } finally {
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+        await rm(registeringHome, { recursive: true, force: true });
+      }
     });
 
     it.skipIf(LAYER0_MISSING)(
@@ -1371,6 +1440,7 @@ async function withScopedJob(
   options: {
     readonly sleepSeconds: string;
     readonly labelArgument: "matching" | "mismatched";
+    readonly plistContents?: (label: string) => Promise<string>;
   },
   work: (job: {
     readonly argvServiceLabel: string;
@@ -1392,19 +1462,25 @@ async function withScopedJob(
   const domain = `gui/${uid}`;
   const plistPath = join(dataDir, "job.plist");
   const supervisorPath = join(dataDir, "scoped-supervisor.sh");
-  await writeFile(supervisorPath, '#!/bin/sh\nexec /bin/sleep "$3"\n', "utf8");
-  await chmod(supervisorPath, 0o700);
-  await writeFile(
-    plistPath,
-    `<?xml version="1.0" encoding="UTF-8"?>
+  let plistText: string;
+  if (options.plistContents === undefined) {
+    await writeFile(
+      supervisorPath,
+      '#!/bin/sh\nexec /bin/sleep "$3"\n',
+      "utf8",
+    );
+    await chmod(supervisorPath, 0o700);
+    plistText = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>${label}</string>
 <key>ProgramArguments</key><array><string>${supervisorPath}</string><string>--service-label</string><string>${argvServiceLabel}</string><string>${options.sleepSeconds}</string></array>
 <key>RunAtLoad</key><true/>
-</dict></plist>`,
-    "utf8",
-  );
+</dict></plist>`;
+  } else {
+    plistText = await options.plistContents(label);
+  }
+  await writeFile(plistPath, plistText, "utf8");
   cleanupTargets = [...cleanupTargets, target];
   let bodyCompleted = false;
   try {
@@ -1440,6 +1516,15 @@ async function withScopedJob(
 
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(path)) return true;
+    await sleep(50);
+  }
+  return existsSync(path);
 }
 
 function lockDeclinedMarker(input: {
