@@ -31,7 +31,6 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { useSecretsRead } from "@/hooks/environment/use-environment-secrets-calls";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
-import { hostQueryKeys } from "@/lib/query-keys";
 import {
   mountTeamPage,
   mountVerifiedTeamProvidersPage,
@@ -47,7 +46,6 @@ import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 
 const LOCAL_HOST_ID = mockLocalHostEntry.hostId;
 const ENVIRONMENT_ID = "env-personal";
-const SECRET_ID = "sec-1";
 const cloudViewer = vi.hoisted(() => ({ current: "user-me" }));
 const signInReadSubscriptions: Array<() => void> = [];
 
@@ -163,37 +161,6 @@ function rotationReadsOf(harness: TeamPageHarness, secretId: string): number {
         params.secretId === secretId,
     ).length;
 }
-
-describe("a Personal page on a computer that runs Personal", () => {
-  it("reads a secret's rotation from authn again when the host status's revision moves", async () => {
-    const revision = { current: 1 };
-    const harness = mountWindowHost(revision);
-    useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
-    render(
-      <PersonalPageFrame section="shell">
-        <RotationReader secretId={SECRET_ID} />
-      </PersonalPageFrame>,
-      { wrapper: harness.Wrapper },
-    );
-    await waitFor(() => {
-      expect(readsOf(harness, "environment.secrets.rotation")).toBe(1);
-      expect(readsOf(harness, "environment.list")).toBeGreaterThan(0);
-    });
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
-    const before = readsOf(harness, "environment.secrets.rotation");
-
-    revision.current = 2;
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostQueryKeys.methodScope(LOCAL_HOST_ID, "environment.status"),
-    });
-
-    await waitFor(() => {
-      expect(readsOf(harness, "environment.secrets.rotation")).toBeGreaterThan(
-        before,
-      );
-    });
-  });
-});
 
 describe("a Local row's page", () => {
   it("reads authn's secrets and the rotation its page shows again on focus, and not a rotation nobody observes", async () => {

@@ -76,6 +76,18 @@ import { CredentialRefusalNote } from "@/components/providers/credential-refusal
 import { useHostCredentialRefusal } from "@/hooks/host/use-host-credential-refusal";
 
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
+import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
+import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useSecretsOperationMutation } from "@/hooks/environment/use-environment-secrets-calls";
+import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
+import { toastFromHostError } from "@/lib/host-error-toast";
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  configurationWriteIssue,
+  type ConfigurationWriteIssue,
+} from "@/components/settings/environment/configuration-write-issue";
+import { ConfigurationWriteFeedback } from "@/components/settings/environment/configuration-write-feedback";
 import {
   deviceKeyCustodyLine,
   hostRunsPersonal,
@@ -1087,6 +1099,116 @@ function PastedKeyCustody(props: {
   );
 }
 
+const SAVE_FAILED = "Couldn't save these settings.";
+
+/** The pasted token's put: the token itself is read at dispatch, never kept. */
+interface TokenPut {
+  readonly environmentId: string;
+  readonly key: string;
+  readonly revision: number | null;
+}
+
+/**
+ * A pasted token on a tab host in an environment: the variable is the
+ * environment's, saved there the way the Providers page saves it, and the
+ * computer reads it at once. `save` answers false only when not `enabled` or
+ * on a computer known to be Local, where the caller saves through the host. Save waits while the
+ * host's placement is read, and sends nothing when that read fails or names
+ * no environment for a host placed in one.
+ */
+function useEnvironmentTokenSave(enabled: boolean): {
+  readonly busy: boolean;
+  readonly issue: ConfigurationWriteIssue;
+  /** Whether this took the save; `afterWrite` runs once it is saved there. */
+  readonly save: (
+    key: string,
+    value: string,
+    afterWrite: () => void,
+  ) => boolean;
+} {
+  const own = useHostOwnEnvironment(
+    useTabHostClient(),
+    useTabHostId(),
+    enabled,
+  );
+  const environmentId = own.environmentId;
+  const items = useEnvironmentCloudQuery({
+    method: "environment.configuration.items",
+    params: { environmentId: environmentId ?? "" },
+    cacheKeyIdentity: ["provider-reauth"],
+    mapResponse: (response) => response.items,
+    enabled: environmentId !== null,
+    poll: false,
+  });
+  const submitted = useSubmittedSecretInput<string>(SAVE_FAILED);
+  const queryClient = useQueryClient();
+  const put = useSecretsOperationMutation<
+    EnvironmentConfigurationItemWriteResponse,
+    TokenPut
+  >({
+    mutationKey: environmentMutationKeys.configurationItemsPut(),
+    mutationFn: (request, send) =>
+      send("environment.configuration.items.put", {
+        environmentId: request.environmentId,
+        kind: "env_override",
+        key: request.key,
+        os: null,
+        value: { value: submitted.read() },
+        revision: request.revision,
+      }),
+    onSettled: (_result, _error, request) => {
+      submitted.clear();
+      invalidateConfigurationReads(queryClient, request.environmentId, [
+        "environment.configuration.items",
+      ]);
+    },
+    onError: (error) => toastFromHostError(error, SAVE_FAILED),
+  });
+  const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
+  const save = (
+    key: string,
+    value: string,
+    afterWrite: () => void,
+  ): boolean => {
+    setIssue(null);
+    // A provider with its own key store saves through the host.
+    if (!enabled) return false;
+    if (environmentId === null && own.local) return false;
+    // A failed read, or a host placed in an environment its reads do not
+    // name: nothing is sent.
+    if (environmentId === null) {
+      if (own.failed) own.retry();
+      setIssue({ kind: "refused", line: SAVE_FAILED });
+      return true;
+    }
+    const row = items.data?.find(
+      (item) =>
+        item.kind === "env_override" &&
+        item.key === key &&
+        (item.os === null || item.os === "any"),
+    );
+    submitted.set(value);
+    put.mutate(
+      { environmentId, key, revision: row?.revision ?? null },
+      {
+        onSuccess: (result) => {
+          setIssue(configurationWriteIssue(result));
+          if (result.outcome === "saved") afterWrite();
+        },
+      },
+    );
+    return true;
+  };
+  return {
+    busy:
+      put.isPending ||
+      (enabled && !own.resolved && !own.failed) ||
+      (environmentId !== null && items.isLoading),
+    issue,
+    save,
+  };
+}
+
 function TokenReauthForm({
   providerId,
   envVars,
@@ -1127,6 +1249,7 @@ function TokenReauthForm({
   const refreshProviders = useTabRefreshProviders();
   const queryClient = useQueryClient();
   const tabHostId = useTabHostId();
+  const environmentSave = useEnvironmentTokenSave(!apiKeySupported);
 
   // Derive the active variable instead of syncing state via an effect: keep the
   // user's pick while it's still offered, else default to the first var.
@@ -1136,7 +1259,11 @@ function TokenReauthForm({
       : (envVars[0] ?? "");
   const activeCredentialLabel = activeVar === "" ? "API key" : activeVar;
 
-  const busy = setEnvOverride.isPending || setApiKey.isPending || probing;
+  const busy =
+    setEnvOverride.isPending ||
+    setApiKey.isPending ||
+    probing ||
+    environmentSave.busy;
 
   // Shared post-write step: force-probe auth after the credential is stored.
   // `useTabRefreshProviders` writes the fresh probe result into the query cache
@@ -1185,6 +1312,8 @@ function TokenReauthForm({
       return;
     }
     setTokenError(null);
+    if (environmentSave.save(`${providerId}:${activeVar}`, trimmed, afterWrite))
+      return;
     if (apiKeySupported) {
       sentApiKey.current = trimmed;
       setApiKey.mutate(
@@ -1280,6 +1409,7 @@ function TokenReauthForm({
       {tokenError !== null ? (
         <p className="text-ui-xs text-destructive">{tokenError}</p>
       ) : null}
+      <ConfigurationWriteFeedback issue={environmentSave.issue} />
       {apiKeySupported ? (
         <PastedKeyCustody providerId={providerId} keyCustody={keyCustody} />
       ) : null}

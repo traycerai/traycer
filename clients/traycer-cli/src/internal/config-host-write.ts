@@ -103,6 +103,19 @@ async function readFromRunningHost<T>(
   }
 }
 
+/** Sign-ins asked under because authn could not say where this computer is placed. */
+const placementUnread = new WeakSet<HostAuth>();
+
+/**
+ * `signIn`, marked for a save that authn could not place: a running host,
+ * which knows its own placement, saves it on a Local computer and refuses it
+ * in an environment, also for Desktop and an agent session.
+ */
+export function askedWhilePlacementUnread(signIn: HostAuth): HostAuth {
+  placementUnread.add(signIn);
+  return signIn;
+}
+
 async function askRunningHost<
   Method extends
     | ConfigWriteMethod
@@ -114,8 +127,13 @@ async function askRunningHost<
   params: RequestOfMethod<HostRpcRegistry, Method>,
   signIn: HostAuth | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, Method> | null> {
-  // Desktop's local fallback and agent commands still edit the shared file.
-  if (isAgentSession(process.env) || runByDesktop()) return null;
+  // Desktop's local fallback and agent commands still edit the shared file,
+  // unless authn could not say where this computer is placed: the host knows.
+  if (
+    (isAgentSession(process.env) || runByDesktop()) &&
+    (signIn === null || !placementUnread.has(signIn))
+  )
+    return null;
   const auth = signIn ?? (await resolveHostAuth("optional"));
   if (auth === null) return null;
   let endpoint: HostTransportEndpoint;

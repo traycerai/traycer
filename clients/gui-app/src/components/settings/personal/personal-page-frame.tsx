@@ -45,9 +45,6 @@ import {
   ConfigurationSourceBoundary,
   type CloudConfigurationTarget,
 } from "@/components/settings/environment/configuration-source-boundary";
-import { hostRunsPersonal } from "@/components/settings/environment/environment-picker-model";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 import { UnresolvedEnvironmentPage } from "@/components/settings/environment/unresolved-environment-page";
@@ -124,10 +121,8 @@ function teamNameOf(state: PersonalHostState): string | null {
  * values and takes no edits until the host is updated.
  *
  * Which source an Environment page reads is decided here, one rule per pick:
- * a team reads the cloud; a Local row reads that computer's own pages;
- * Personal reads the cloud unless the window's host runs Personal
- * (`hostRunsPersonal`, the dropdown's own rule), when that host's pages stay;
- * MCP servers and Skills read the cloud on Personal always.
+ * a team and Personal read and write the cloud; a Local row reads that
+ * computer's own pages.
  *
  * Mounted once per page by `SettingsPanelForSection`, which both settings
  * surfaces render through, so neither can show a Personal page without it.
@@ -155,7 +150,7 @@ export function PersonalPageFrame(props: {
       </CloudPageFrame>
     );
   }
-  if (pick.kind === "personal" && CLOUD_ONLY_SECTIONS.has(props.section)) {
+  if (pick.kind === "personal" && environmentPage) {
     return (
       <CloudPageFrame
         section={props.section}
@@ -164,13 +159,6 @@ export function PersonalPageFrame(props: {
       >
         {props.children}
       </CloudPageFrame>
-    );
-  }
-  if (pick.kind === "personal" && environmentPage) {
-    return (
-      <PersonalSourceFrame section={props.section} pick={pick}>
-        {props.children}
-      </PersonalSourceFrame>
     );
   }
   return (
@@ -186,81 +174,7 @@ export function PersonalPageFrame(props: {
   );
 }
 
-/**
- * Pages Personal reads from the cloud even when the window's host runs it:
- * no host serves an environment-wide form of them, only each provider's own.
- */
-const CLOUD_ONLY_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
-  "mcp-servers",
-  "skills",
-]);
-
-/**
- * Personal from the cloud, or from the window's host when it runs Personal.
- * Nothing renders while that host's status is unknown: a guess would show
- * one source's values and then swap to the other's.
- */
-function PersonalSourceFrame(props: {
-  readonly section: SettingsSectionId;
-  readonly pick: EnvironmentPick;
-  readonly children: ReactNode;
-}): ReactNode {
-  const runs = useWindowHostRunsPersonal();
-  if (runs === null) {
-    return (
-      <AgentSpinningDots
-        className={undefined}
-        testId="personal-source-loading"
-        variant={undefined}
-        tone="muted"
-      />
-    );
-  }
-  if (runs) {
-    return (
-      <HostPageFrame section={props.section}>{props.children}</HostPageFrame>
-    );
-  }
-  return (
-    <CloudPageFrame
-      section={props.section}
-      pick={props.pick}
-      target={{ kind: "personal" }}
-    >
-      {props.children}
-    </CloudPageFrame>
-  );
-}
-
-/**
- * Whether the window's host runs Personal; `null` while it is unknown: no
- * handshake yet, or a host that serves `environment.status` and has not
- * answered. A window with no host runs nothing, and neither does one whose
- * host cannot be reached: its pages read the cloud rather than wait for a
- * handshake that cannot happen.
- */
-function useWindowHostRunsPersonal(): boolean | null {
-  const scope = usePersonalHostScope();
-  const status = useEnvironmentStatusRead(scope.client, scope.hostId, true);
-  const version = useHostNegotiatedMethodVersion(
-    scope.client,
-    "environment.status",
-  );
-  if (scope.hostId === null) return false;
-  if (scope.status === "unreachable" || scope.status === "vanished")
-    return false;
-  if (version === null) return null;
-  if (version !== false && status.data === null && !status.isError) {
-    return null;
-  }
-  return hostRunsPersonal(
-    { hostId: scope.hostId, name: scope.hostLabel },
-    status.data,
-    version,
-  );
-}
-
-/** A page whose source is a host's own: Personal on its host, or a Local row. */
+/** A page whose source is a host's own: a Local row's, or a page outside the Environment group. */
 function HostPageFrame(props: {
   readonly section: SettingsSectionId;
   readonly children: ReactNode;
