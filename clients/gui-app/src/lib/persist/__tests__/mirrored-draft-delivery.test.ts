@@ -1909,6 +1909,7 @@ async function reopenSuccessorObserver(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
   unreadLedger: boolean,
+  snapshot: "mounted" | "before-snapshot",
 ) {
   await ledger.close();
   let activeMain = main;
@@ -1935,7 +1936,15 @@ async function reopenSuccessorObserver(
   return {
     activeMain,
     active,
-    observer: await openRenderer(activeMain, active, "after-restart"),
+    observer:
+      snapshot === "mounted"
+        ? await openRenderer(activeMain, active, "after-restart")
+        : await openRendererBeforeSnapshot(
+            activeMain,
+            active,
+            "after-restart",
+            null,
+          ),
   };
 }
 
@@ -2097,6 +2106,7 @@ it.each([
         main,
         ledger,
         unreadLedger,
+        "mounted",
       ));
     }
     if (
@@ -2350,8 +2360,9 @@ it.each([
         main,
         ledger,
         false,
+        "before-snapshot",
       ));
-      reconnectWithQueue(observer, original);
+      observer.session.callbacks().onConnectionStatus("open", null, null, null);
       expect(active.store.retiredState(draftId)).toBe(
         unreadRecovery ? "unknown" : "retired",
       );
