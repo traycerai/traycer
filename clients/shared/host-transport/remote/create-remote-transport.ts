@@ -537,10 +537,13 @@ export function createRemoteHostTransport<
           change.userId === options.userId &&
           change.hostId === options.hostId
         ) {
+          // The era first: reading it can drop the person's tokens, and a token
+          // read before that would be stamped with the era that retired it.
+          const era = options.hostTokens.era(options.userId);
           assigned += 1;
           announced = {
             token: options.hostTokens.current(options.userId, options.hostId),
-            era: options.hostTokens.era(options.userId),
+            era,
             order: assigned,
           };
           latest = announced;

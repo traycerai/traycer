@@ -2067,6 +2067,83 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   );
 
   it(
+    "does not present a token retired by the era read during a host-token announce",
+    async () => {
+      const hostId = "era-unreadable-retire-during-announce-read";
+      const userId = `user-${hostId}`;
+      const source = createHostTokenSource({
+        persistence: createMemoryHostTokenPersistence(),
+        mint: () => Promise.resolve({ kind: "no-sign-in" }),
+        signIn: null,
+        now: () => Date.now(),
+      });
+      const retirementFinished = deferred<void>();
+      let retireOnEraRead = false;
+      const tokens: HostTokenSource = {
+        ...source,
+        era: (readUserId) => {
+          if (retireOnEraRead && readUserId === userId) {
+            retireOnEraRead = false;
+            void source
+              .forgetUser(readUserId)
+              .then(() => retirementFinished.resolve(undefined));
+          }
+          return source.era(readUserId);
+        },
+      };
+      const initialToken: HostToken = {
+        token: "era-read-initial-token",
+        expiresAtMs: Date.now() + 3_600_000,
+      };
+      const retiredToken: HostToken = {
+        token: "era-read-retired-token",
+        expiresAtMs: Date.now() + 3_600_000,
+      };
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+      const pending = await startPendingRelayMintFromSource(hostId, relay, {
+        source: tokens,
+      });
+      const ready = deferred<void>();
+      const unsubscribeReady =
+        pending.built.session.subscribeAvailabilityRecovered(() =>
+          ready.resolve(undefined),
+        );
+      const openReceived = relay.received.next(
+        (message) => message.type === MuxFrameType.OPEN,
+      );
+
+      try {
+        pending
+          .request(0)
+          .resolve(
+            relayGrantResponseForLifetime(
+              "era-read-ready-pass",
+              initialToken.token,
+              3_600,
+              300,
+            ),
+          );
+        await Promise.all([openReceived, ready.promise]);
+
+        countWebCrypto();
+        const era = tokens.era(userId);
+        retireOnEraRead = true;
+        await tokens.adopt(userId, hostId, retiredToken, era, () => true);
+        await retirementFinished.promise;
+        await settleNoise();
+
+        expect(tokens.current(userId, hostId)).toBeNull();
+        expect(relay.credentialUpdates).toEqual([]);
+      } finally {
+        unsubscribeReady();
+        closeAndRetire(pending.built.session);
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
     "does not reauth with a grant whose save completes after its era moves",
     async () => {
       vi.useFakeTimers();
