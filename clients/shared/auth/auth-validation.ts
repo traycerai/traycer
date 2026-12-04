@@ -191,8 +191,9 @@ const AUTH_FETCH_RETRY_MAX_DELAY_MS = 4_000;
 
 /**
  * Runs `attempt`, then re-drives it while `isTransient(outcome)` holds, up to
- * `AUTH_FETCH_MAX_ATTEMPTS` total invocations. Transport failures become typed
- * outcomes; a caller's authority assertion may throw and ends the retry.
+ * `AUTH_FETCH_MAX_ATTEMPTS` total invocations. Never throws: `attempt` is a
+ * boundary helper that already maps every transport failure (including a fired
+ * per-attempt timeout) to a typed outcome, so there is nothing to catch here.
  */
 async function withAuthNetworkRetry<T>(
   attempt: () => Promise<T>,
@@ -235,16 +236,7 @@ export function validateAuthTokenIdentityAccessOnly(
   authnBaseUrl: string,
   token: string,
 ): Promise<AuthIdentityValidationResult> {
-  return validateAuthTokenIdentityFetch(authnBaseUrl, token, null);
-}
-
-/** Access-only identity lookup whose caller checks authority immediately before each HTTP request. */
-export function validateAuthTokenIdentityAccessOnlyGuarded(
-  authnBaseUrl: string,
-  token: string,
-  assertCurrent: () => void,
-): Promise<AuthIdentityValidationResult> {
-  return validateAuthTokenIdentityFetch(authnBaseUrl, token, assertCurrent);
+  return validateAuthTokenIdentityFetch(authnBaseUrl, token);
 }
 
 /**
@@ -273,7 +265,6 @@ export async function validateAuthTokenIdentityAccessOnceAbortable(args: {
       args.authnBaseUrl,
       args.token,
       abort.signal,
-      null,
     );
     return toIdentityValidationResult(result);
   } finally {
@@ -284,10 +275,9 @@ export async function validateAuthTokenIdentityAccessOnceAbortable(args: {
 async function validateAuthTokenIdentityFetch(
   authnBaseUrl: string,
   token: string,
-  assertCurrent: (() => void) | null,
 ): Promise<AuthIdentityValidationResult> {
   return toIdentityValidationResult(
-    await fetchUserResponse(authnBaseUrl, token, assertCurrent),
+    await fetchUserResponse(authnBaseUrl, token),
   );
 }
 
@@ -399,17 +389,11 @@ type UserFetchResult =
 async function fetchUserResponse(
   authnBaseUrl: string,
   token: string,
-  assertCurrent: (() => void) | null,
 ): Promise<UserFetchResult> {
   return withAuthNetworkRetry(async () => {
     const abort = composeRequestAbort(null, AUTH_FETCH_TIMEOUT_MS);
     try {
-      return await fetchIdentityOnce(
-        authnBaseUrl,
-        token,
-        abort.signal,
-        assertCurrent,
-      );
+      return await fetchIdentityOnce(authnBaseUrl, token, abort.signal);
     } finally {
       abort.clear();
     }
@@ -474,18 +458,11 @@ async function fetchIdentityOnce(
   authnBaseUrl: string,
   token: string,
   signal: AbortSignal,
-  assertCurrent: (() => void) | null,
 ): Promise<UserFetchResult> {
-  const negotiated = await fetchUserRouteOnce(
-    authnBaseUrl,
-    token,
-    signal,
-    assertCurrent,
-    {
-      path: NEGOTIATED_USER_PATH,
-      pinnedRecordVersion: null,
-    },
-  );
+  const negotiated = await fetchUserRouteOnce(authnBaseUrl, token, signal, {
+    path: NEGOTIATED_USER_PATH,
+    pinnedRecordVersion: null,
+  });
   if (negotiated.kind === "ok") {
     return {
       kind: "ok",
@@ -509,16 +486,10 @@ async function fetchIdentityOnce(
     };
   }
 
-  const frozen = await fetchUserRouteOnce(
-    authnBaseUrl,
-    token,
-    signal,
-    assertCurrent,
-    {
-      path: FROZEN_USER_PATH,
-      pinnedRecordVersion: FROZEN_RECORD_VERSION,
-    },
-  );
+  const frozen = await fetchUserRouteOnce(authnBaseUrl, token, signal, {
+    path: FROZEN_USER_PATH,
+    pinnedRecordVersion: FROZEN_RECORD_VERSION,
+  });
   switch (frozen.kind) {
     case "ok":
       return {
@@ -551,7 +522,6 @@ async function fetchUserRouteOnce(
   authnBaseUrl: string,
   token: string,
   signal: AbortSignal,
-  assertCurrent: (() => void) | null,
   route: {
     readonly path: string;
     /**
@@ -562,7 +532,6 @@ async function fetchUserRouteOnce(
     readonly pinnedRecordVersion: SchemaVersion | null;
   },
 ): Promise<UserRouteAttempt> {
-  assertCurrent?.();
   let response: Response;
   try {
     response = await fetch(authnApiUrl(authnBaseUrl, route.path), {

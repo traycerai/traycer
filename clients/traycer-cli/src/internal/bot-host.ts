@@ -43,7 +43,7 @@ import {
 import { isIncompatibleCloseForMethod } from "@traycer/protocol/host-transport/stream-session";
 import type { HostTransportEndpoint } from "../../../shared/host-transport/host-messenger";
 import type { WsStreamClient } from "../../../shared/host-transport/ws-stream-client";
-import { createCliStreamWebSocketFactory } from "./cli-websocket";
+import { createCliLocalStreamWebSocketFactory } from "./cli-websocket";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "../../../shared/host-transport/transport-config";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
@@ -253,7 +253,7 @@ export async function withLocalBotStream<T>(
         hostCredentialMint: null,
         onHostCredentialState: null,
         evidence: NO_TRANSPORT_EVIDENCE,
-        webSocketFactory: createCliStreamWebSocketFactory(),
+        webSocketFactory: createCliLocalStreamWebSocketFactory(),
         dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
         openAckTimeoutMs: STREAM_OPEN_ACK_TIMEOUT_MS,
         pingIntervalMs: STREAM_PING_INTERVAL_MS,

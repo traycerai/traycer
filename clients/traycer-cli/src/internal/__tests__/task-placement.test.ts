@@ -13,14 +13,10 @@ import {
   withEarlierRefusal,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { markReleasedSignInRefusal } from "@traycer-clients/shared/host-transport/released-sign-on";
-import {
-  fetchRegisteredHostsViaHttp,
-  fetchRegisteredHostsViaHttpWithSignal,
-} from "../../../../shared/host-client/remote-fetcher";
+import { fetchRegisteredHostsViaHttp } from "../../../../shared/host-client/remote-fetcher";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import {
   callHostRpcAtResolvedEndpoint,
-  hostRpcWroteNoRequest,
   PLAIN_DISPATCH,
   resolveEndpoint,
 } from "../host-rpc";
@@ -30,7 +26,6 @@ import {
   readTaskHosts,
   requestPlacedModelCatalog,
   selectTaskHost,
-  waitForTaskHost,
 } from "../task-placement";
 import {
   hostRow,
@@ -58,13 +53,11 @@ vi.mock(
     return {
       ...actual,
       fetchRegisteredHostsViaHttp: vi.fn(),
-      fetchRegisteredHostsViaHttpWithSignal: vi.fn(),
     };
   },
 );
 
 const hostsMock = vi.mocked(fetchRegisteredHostsViaHttp);
-const hostsWithSignalMock = vi.mocked(fetchRegisteredHostsViaHttpWithSignal);
 const endpointMock = vi.mocked(resolveEndpoint);
 const placedRpcMock = vi.mocked(callHostRpcAtResolvedEndpoint);
 const AUTH = {
@@ -184,67 +177,11 @@ describe("readTaskHosts", () => {
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
   });
 
-  it.each(["rotation", "account loss"] as const)(
-    "fences the first directory send when bearer state changes after synchronization (%s)",
-    async (change) => {
-      const base = taskCloud(TASK_CLOUD_EMAIL);
-      let reads = 0;
-      const cloud = {
-        ...base,
-        bearerState: () => {
-          reads += 1;
-          if (reads === 1) return { kind: "valid" as const, token: "old" };
-          return change === "rotation"
-            ? { kind: "transient" as const }
-            : { kind: "lost" as const };
-        },
-      };
-
-      const error = await rejection(() => readTaskHosts(cloud));
-      expect(error.code).toBe(
-        change === "rotation"
-          ? CLI_ERROR_CODES.AUTH_NETWORK
-          : CLI_ERROR_CODES.AUTH_REJECTED,
-      );
-      expect(reads).toBe(2);
-      expect(hostsMock).not.toHaveBeenCalled();
-    },
-  );
-
-  it("does not retry an old bearer when refresh rejection is followed by transient verification", async () => {
-    let syncs = 0;
-    const refreshSignIn = vi.fn(async () => "rejected" as const);
-    hostsMock.mockResolvedValue({ kind: "unauthorized", status: 401 });
-    const base = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => "old-token",
-      async () => {
-        syncs += 1;
-        return syncs < 3 ? "valid" : "transient";
-      },
-      () => true,
-      refreshSignIn,
-      () => undefined,
-    );
-    const cloud = {
-      ...base,
-      bearerState: () =>
-        syncs < 3
-          ? { kind: "valid" as const, token: "old-token" }
-          : { kind: "transient" as const },
-    };
-
-    const error = await rejection(() => readTaskHosts(cloud));
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
-    expect(refreshSignIn).toHaveBeenCalledTimes(1);
-    expect(hostsMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries once with a same-account bearer installed after rejected refresh verification", async () => {
+  it("retries once with a same-account bearer installed by refresh", async () => {
     let token = "sign-in-A";
     const refreshSignIn = vi.fn(async () => {
       token = "sign-in-B";
-      return "rejected" as const;
+      return "refreshed" as const;
     });
     hostsMock
       .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
@@ -256,7 +193,6 @@ describe("readTaskHosts", () => {
       TASK_CLOUD_EMAIL,
       () => token,
       async () => "valid",
-      () => true,
       refreshSignIn,
       () => undefined,
     );
@@ -271,33 +207,6 @@ describe("readTaskHosts", () => {
     ]);
   });
 
-  it("adopts a same-user token rotation after one 401 and retries once", async () => {
-    const rows = [hostRow("host-rotated", "rotated", {})];
-    let token = "old-token";
-    const refreshSignIn = vi.fn(async () => {
-      token = "rotated-token";
-      return "refreshed" as const;
-    });
-    hostsMock
-      .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
-      .mockResolvedValueOnce({ kind: "ok", response: { hosts: rows } });
-    const rotatingCloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => token,
-      async () => "valid",
-      () => true,
-      refreshSignIn,
-      () => undefined,
-    );
-
-    await expect(readTaskHosts(rotatingCloud)).resolves.toEqual(rows);
-    expect(refreshSignIn).toHaveBeenCalledTimes(1);
-    expect(hostsMock.mock.calls).toEqual([
-      ["https://authn.test", "old-token"],
-      ["https://authn.test", "rotated-token"],
-    ]);
-  });
-
   it("rejects a 401 when refresh confirms this is no longer the same sign-in", async () => {
     hostsMock.mockResolvedValue({ kind: "unauthorized", status: 401 });
     const refreshSignIn = vi.fn(async () => "not-own" as const);
@@ -305,7 +214,6 @@ describe("readTaskHosts", () => {
       TASK_CLOUD_EMAIL,
       () => "original-token",
       async () => "valid",
-      () => true,
       refreshSignIn,
       () => undefined,
     );
@@ -316,6 +224,20 @@ describe("readTaskHosts", () => {
     expect(refreshSignIn).toHaveBeenCalledTimes(1);
   });
 
+  it("stops at a lost sign-in before reading the directory", async () => {
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => "must-not-be-read",
+      async () => "lost",
+      async () => "not-own",
+      () => undefined,
+    );
+
+    const error = await rejection(() => readTaskHosts(cloud));
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(hostsMock).not.toHaveBeenCalled();
+  });
+
   it("does not refresh after a 403", async () => {
     hostsMock.mockResolvedValue({ kind: "unauthorized", status: 403 });
     const refreshSignIn = vi.fn(async () => "refreshed" as const);
@@ -323,7 +245,6 @@ describe("readTaskHosts", () => {
       TASK_CLOUD_EMAIL,
       () => "current-token",
       async () => "valid",
-      () => true,
       refreshSignIn,
       () => undefined,
     );
@@ -341,7 +262,6 @@ describe("readTaskHosts", () => {
       TASK_CLOUD_EMAIL,
       () => "current-token",
       async () => "valid",
-      () => true,
       refreshSignIn,
       () => undefined,
     );
@@ -350,63 +270,6 @@ describe("readTaskHosts", () => {
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
     expect(hostsMock).toHaveBeenCalledTimes(1);
     expect(refreshSignIn).toHaveBeenCalledTimes(1);
-  });
-
-  it("maps a committed but still-pending refresh to AUTH_NETWORK without losing the account", async () => {
-    hostsMock.mockResolvedValue({ kind: "unauthorized", status: 401 });
-    const refreshSignIn = vi.fn(
-      async (
-        _refused: string,
-        _signal: AbortSignal,
-        stillNeeded: () => boolean,
-      ) => {
-        expect(stillNeeded()).toBe(true);
-        return "pending" as const;
-      },
-    );
-    const cloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => "current-token",
-      async () => "valid",
-      () => true,
-      refreshSignIn,
-      () => undefined,
-    );
-
-    const error = await rejection(() => readTaskHosts(cloud));
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
-    expect(hostsMock).toHaveBeenCalledTimes(1);
-    expect(refreshSignIn).toHaveBeenCalledTimes(1);
-    expect(await cloud.synchronize()).toBe("valid");
-    expect(cloud.accountPresent()).toBe(true);
-    expect(cloud.bearer()).toBe("current-token");
-  });
-
-  it("retries an in-flight 401 with a same-account bearer rotation without refreshing again", async () => {
-    const rows = [hostRow("host-raced", "raced", {})];
-    let token = "before-request";
-    const refreshSignIn = vi.fn(async () => "refreshed" as const);
-    hostsMock
-      .mockImplementationOnce(async () => {
-        token = "rotated-in-flight";
-        return { kind: "unauthorized", status: 401 };
-      })
-      .mockResolvedValueOnce({ kind: "ok", response: { hosts: rows } });
-    const cloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => token,
-      async () => "valid",
-      () => true,
-      refreshSignIn,
-      () => undefined,
-    );
-
-    await expect(readTaskHosts(cloud)).resolves.toEqual(rows);
-    expect(hostsMock.mock.calls).toEqual([
-      ["https://authn.test", "before-request"],
-      ["https://authn.test", "rotated-in-flight"],
-    ]);
-    expect(refreshSignIn).not.toHaveBeenCalled();
   });
 
   it("fails after the retry also receives 401", async () => {
@@ -422,7 +285,6 @@ describe("readTaskHosts", () => {
       TASK_CLOUD_EMAIL,
       () => token,
       async () => "valid",
-      () => true,
       refreshSignIn,
       () => undefined,
     );
@@ -434,82 +296,6 @@ describe("readTaskHosts", () => {
       ["https://authn.test", "old-token"],
       ["https://authn.test", "rotated-token"],
     ]);
-  });
-
-  it("retries a directory 401 on the newest same-user bearer after the refresh retry", async () => {
-    let token = "sign-in-A";
-    const refreshSignIn = vi.fn(async () => {
-      token = "sign-in-B";
-      return "refreshed" as const;
-    });
-    hostsMock
-      .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
-      .mockImplementationOnce(async () => {
-        token = "sign-in-C";
-        return { kind: "unauthorized", status: 401 };
-      });
-    const cloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => token,
-      async () => "valid",
-      () => true,
-      refreshSignIn,
-      () => undefined,
-    );
-
-    const error = await rejection(() => readTaskHosts(cloud));
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
-    expect(hostsMock.mock.calls).toEqual([
-      ["https://authn.test", "sign-in-A"],
-      ["https://authn.test", "sign-in-B"],
-    ]);
-    expect(refreshSignIn).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("waitForTaskHost deadline", () => {
-  it("shares its deadline signal with directory reads and sign-in refresh", async () => {
-    const row = hostRow("host-ready", "ready", {});
-    let token = "before-refresh";
-    const refreshSignIn = vi.fn(
-      async (
-        _refused: string,
-        _signal: AbortSignal,
-        stillNeeded: () => boolean,
-      ) => {
-        expect(stillNeeded()).toBe(true);
-        token = "after-refresh";
-        return "refreshed" as const;
-      },
-    );
-    hostsWithSignalMock
-      .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
-      .mockResolvedValueOnce({ kind: "ok", response: { hosts: [row] } });
-    const cloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => token,
-      async () => "valid",
-      () => true,
-      refreshSignIn,
-      () => undefined,
-    );
-
-    await expect(waitForTaskHost(cloud, row.hostId)).resolves.toEqual(row);
-
-    const signal = hostsWithSignalMock.mock.calls[0]?.[2];
-    expect(signal).toBeInstanceOf(AbortSignal);
-    expect(hostsWithSignalMock.mock.calls).toEqual([
-      ["https://authn.test", "before-refresh", signal],
-      ["https://authn.test", "after-refresh", signal],
-    ]);
-    expect(refreshSignIn).toHaveBeenCalledWith(
-      "before-refresh",
-      signal,
-      expect.any(Function),
-    );
-    expect(refreshSignIn.mock.calls[0]?.[2]()).toBe(true);
-    expect(refreshSignIn.mock.calls[0]?.[1].aborted).toBe(false);
-    expect(signal?.aborted).toBe(false);
   });
 });
 
@@ -615,39 +401,6 @@ describe("requestPlacedModelCatalog", () => {
 });
 
 describe("openTaskPlacement team billing", () => {
-  it("marks a local preflight sign-in failure as no-request", async () => {
-    let syncs = 0;
-    const cloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => "signed-in-token",
-      async () => {
-        syncs += 1;
-        return syncs === 1 ? "valid" : "transient";
-      },
-      () => true,
-      async () => "not-own",
-      () => undefined,
-    );
-    endpointMock.mockResolvedValue(HOST_ENDPOINT);
-    const placement = await openTaskPlacement(
-      cloud,
-      hostRow(HOST_ENDPOINT.hostId, "local", {}),
-    );
-
-    const error = await rejection(() =>
-      placement.request(
-        "agent.listHarnessModels",
-        MODEL_REQUEST,
-        PLAIN_DISPATCH,
-      ),
-    );
-
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
-    expect(hostRpcWroteNoRequest(error)).toBe(true);
-    expect(placedRpcMock).not.toHaveBeenCalled();
-    placement.close();
-  });
-
   it("bills a team-owned local computer to that team when the person belongs", async () => {
     const row = hostRow("host-1", "team-box", {
       owner: { kind: "team", id: "team-acme", name: "Acme" },

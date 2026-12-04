@@ -152,7 +152,6 @@ export interface RelaySocketHandlers {
   readonly onClose: (info: {
     readonly code: number;
     readonly reason: string;
-    readonly localDialCancelled?: boolean;
   }) => void;
 }
 
@@ -180,7 +179,6 @@ interface RelayLegOptions {
   readonly previousLeg: RelayLegEnd | null;
   /** The session this dial claims back, or `null` for a fresh attach. */
   readonly resumeClaim: RelayResumeClaim | null;
-  readonly dialCurrent?: () => boolean;
   readonly webSocketFactory: IStreamWebSocketFactory;
   readonly handlers: RelaySocketHandlers;
 }
@@ -276,16 +274,7 @@ export class RelaySocket {
     // durable leg that MULTIPLEXES every unary call and every stream for a
     // remote host, so anything queued behind it is queued behind all of them.
     // It holds a dial slot only while connecting, so it cannot squat.
-    const socket =
-      "dialCurrent" in options && options.dialCurrent !== undefined
-        ? options.webSocketFactory.createGuarded?.(
-            dialUrl,
-            "interactive",
-            options.dialCurrent,
-          )
-        : options.webSocketFactory.create(dialUrl, "interactive");
-    if (socket === undefined)
-      throw new Error("guarded relay dial is unavailable");
+    const socket = options.webSocketFactory.create(dialUrl, "interactive");
     this.socket = socket;
     this.wireSocket(socket);
     // Time queued for a dial slot says nothing about the relay.
@@ -542,11 +531,7 @@ export class RelaySocket {
       if (socket !== this.socket) {
         return;
       }
-      this.onSocketClosed(
-        event.code,
-        event.reason,
-        event.localDialCancelled === true,
-      );
+      this.onSocketClosed(event.code, event.reason);
     };
   }
 
@@ -789,22 +774,14 @@ export class RelaySocket {
     this.handlers.onClose({ code, reason });
   }
 
-  private onSocketClosed(
-    code: number,
-    reason: string,
-    localDialCancelled: boolean,
-  ): void {
+  private onSocketClosed(code: number, reason: string): void {
     if (this.closed) {
       return;
     }
     this.closed = true;
     this.teardownTimers();
     this.socket = null;
-    this.handlers.onClose(
-      localDialCancelled
-        ? { code, reason, localDialCancelled }
-        : { code, reason },
-    );
+    this.handlers.onClose({ code, reason });
   }
 }
 

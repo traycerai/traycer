@@ -292,15 +292,7 @@ class FakeRelay {
       queueMicrotask(() => this.openLeg(leg, behavior));
       return leg;
     },
-    createGuarded: (url, priority, stillAuthorized): StreamWebSocketLike => {
-      this.guardedDials.push({ url, stillAuthorized });
-      return this.factory.create(url, priority);
-    },
   };
-  readonly guardedDials: Array<{
-    readonly url: string;
-    readonly stillAuthorized: () => boolean;
-  }> = [];
 
   /** The session the newest leg is bound to. */
   host(): HostSession {
@@ -2342,52 +2334,6 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it("does not open a fresh leg when grant authority retires during Noise begin", async () => {
-      const fixture = await readyFixture({ ...LIVE, issueKeys: false });
-      const { relay, session, grants } = fixture;
-      let authorized = true;
-      grants.mockImplementationOnce(() =>
-        Promise.resolve({ ...OK_GRANT, stillAuthorized: () => authorized }),
-      );
-      const beginGate = deferred<void>();
-      const originalBegin = NoiseChannel.begin.bind(NoiseChannel);
-      const begin = vi
-        .spyOn(NoiseChannel, "begin")
-        .mockImplementationOnce(async (key) => {
-          await beginGate.promise;
-          return originalBegin(key);
-        });
-
-      session.forceReconnect("fresh-grant-authority");
-      await advanceUntil(() => grants.mock.calls.length === 2, 5_000);
-      await advanceUntil(() => begin.mock.calls.length === 1, 5_000);
-      authorized = false;
-      beginGate.resolve(undefined);
-      await step(0);
-
-      expect(relay.legs).toHaveLength(1);
-      expect(fixture.statuses).not.toContain(OPENED);
-      expect(session.isClosed()).toBe(false);
-    });
-
-    it("does not create a claimed leg when grant authority retires during mint", async () => {
-      const fixture = await readyFixture(LIVE);
-      const { relay, session, grants } = fixture;
-      let authorized = true;
-      const claimGrant = deferred<AttachGrantProvision>();
-      grants.mockImplementationOnce(() => claimGrant.promise);
-
-      relay.dropLeg(1006, "net");
-      await advanceUntil(() => grants.mock.calls.length === 2, 5_000);
-      authorized = false;
-      claimGrant.resolve({ ...OK_GRANT, stillAuthorized: () => authorized });
-      await step(0);
-
-      expect(relay.legs).toHaveLength(1);
-      expect(fixture.statuses).not.toContain(OPENED);
-      expect(session.isClosed()).toBe(false);
-    });
-
     it("does not re-present a grant on a leg whose ack is still outstanding when a re-auth mint completes", async () => {
       const fixture = await readyFixture(LIVE);
       const { relay, session } = fixture;
@@ -2456,11 +2402,6 @@ describe("RemoteSession relink on an own-leg loss", () => {
       {
         name: "unavailable",
         provision: { kind: "unavailable", detail: "authn down", context: "x" },
-        sentOnLate: 0,
-      },
-      {
-        name: "no-longer-authorized",
-        provision: { ...OK_GRANT, stillAuthorized: () => false },
         sentOnLate: 0,
       },
     ])(
@@ -2637,30 +2578,6 @@ describe("RemoteSession relink on an own-leg loss", () => {
   });
 
   describe("a real failure on the current leg", () => {
-    it("treats a current guarded local dial cancellation as indeterminate, not host refusal", async () => {
-      const fixture = await readyFixture(LIVE);
-      const { relay, session, spies } = fixture;
-      const leg = relay.legs[0];
-      if (leg === undefined) throw new Error("initial relay leg missing");
-      const refusalCount = spies.reportDialRefusal.mock.calls.length;
-      const indeterminateCount =
-        spies.reportDialIndeterminate.mock.calls.length;
-
-      leg.onclose?.({
-        code: 1000,
-        reason: "",
-        wasClean: true,
-        localDialCancelled: true,
-      });
-      await step(0);
-
-      expect(session.isClosed()).toBe(false);
-      expect(spies.reportDialRefusal).toHaveBeenCalledTimes(refusalCount);
-      expect(spies.reportDialIndeterminate).toHaveBeenCalledTimes(
-        indeterminateCount + 1,
-      );
-    });
-
     it.each<{
       readonly name: string;
       readonly reason: string;

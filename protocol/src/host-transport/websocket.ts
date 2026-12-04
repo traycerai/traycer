@@ -27,8 +27,6 @@ export interface WebSocketCloseEvent {
   readonly code: number;
   readonly reason: string;
   readonly wasClean: boolean;
-  /** Local factory declined a queued dial before constructing a socket. */
-  readonly localDialCancelled?: boolean;
 }
 
 /**

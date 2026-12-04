@@ -60,9 +60,4 @@ export interface StreamWebSocketLike extends DialStartSignal {
  */
 export interface IStreamWebSocketFactory {
   create(url: string, priority: DialPriority): StreamWebSocketLike;
-  readonly createGuarded?: (
-    url: string,
-    priority: DialPriority,
-    stillAuthorized: () => boolean,
-  ) => StreamWebSocketLike;
 }

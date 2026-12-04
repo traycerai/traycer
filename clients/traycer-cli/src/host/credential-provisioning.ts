@@ -29,7 +29,7 @@ import type {
   HostTokenRecoveryOutcome,
 } from "../../../shared/auth/host-token-lease";
 import type { HostCredentialMintOutcome } from "../../../shared/host-transport/host-credential-mint-flow";
-import { createCliStreamWebSocketFactory } from "../internal/cli-websocket";
+import { createCliLocalStreamWebSocketFactory } from "../internal/cli-websocket";
 import type {
   IStreamSession,
   StreamCloseReason,
@@ -518,7 +518,7 @@ export async function provisionInstalledHostCredential(
         }
       },
       evidence: NO_TRANSPORT_EVIDENCE,
-      webSocketFactory: createCliStreamWebSocketFactory(),
+      webSocketFactory: createCliLocalStreamWebSocketFactory(),
       dialTimeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
       openAckTimeoutMs: OPEN_ACK_TIMEOUT_MS,
       pingIntervalMs: PING_INTERVAL_MS,

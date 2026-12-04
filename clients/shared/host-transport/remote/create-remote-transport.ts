@@ -25,7 +25,6 @@ import { RemoteHostMessenger } from "./remote-host-messenger";
 import { RemoteStreamClient } from "./remote-stream-client";
 import {
   mintRelayPassWithHostTokenViaHttp,
-  mintRelayPassWithHostTokenViaHttpWithSignal,
   type RelayPassMintOutcome,
 } from "./grant-client";
 import type { HostDoorObserver } from "../host-door-state";
@@ -82,17 +81,7 @@ export interface CreateRemoteTransportOptions<
   readonly hostPublicKey: string;
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
-  readonly mintSignal?: AbortSignal;
-  /** Account authority for an issued host grant, including persistence. */
-  readonly grantAuthority?: () => boolean;
-  readonly requireCurrentSignIn?: boolean;
-  /** Optional caller-owned authority check immediately before a relay mint. */
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
-  /** Revalidate the exact sign-in used by a refused relay mint. */
-  readonly revalidateGrant?: (
-    refused: string,
-    hasLiveAsker: () => boolean,
-  ) => Promise<"rotated" | "adopted" | "rejected" | "network-error">;
   /**
    * The person's table of host-only tokens for live credential updates. Each
    * `OPEN` carries the host token bought for its attach, in `authz` v2 with
@@ -344,53 +333,21 @@ export function createRemoteHostTransport<
           token,
         }: { readonly source: OpenFrameBearerSource; readonly token: string },
         era: number,
-        stillAsked: () => boolean,
       ): Promise<RelayPassMintOutcome | null> => {
-        const eraCurrent = (): boolean =>
-          !sessionClosed &&
-          options.mintSignal?.aborted !== true &&
-          options.hostTokens.era(options.userId) === era;
-        const authorityCurrent = (): boolean =>
-          eraCurrent() &&
-          (options.grantAuthority !== undefined
-            ? options.grantAuthority()
-            : bearer() !== null && canProvideBearer(source));
-        const current = (): boolean => stillAsked() && eraCurrent();
-        const live = signInNow();
-        if (
-          !current() ||
-          options.mintSignal?.aborted === true ||
-          live === null ||
-          live.token !== token ||
-          !canProvideBearer(source) ||
-          deriveBearerToken(source) !== token
-        )
-          return null;
-        const outcome = await (options.mintSignal === undefined
-          ? mintRelayPassWithHostTokenViaHttp(
-              options.authnBaseUrl,
-              options.hostId,
-              token,
-            )
-          : mintRelayPassWithHostTokenViaHttpWithSignal(
-              options.authnBaseUrl,
-              options.hostId,
-              token,
-              options.mintSignal,
-            ));
-        if (options.beforeGrant !== undefined) {
-          const stillCurrent = (): boolean => !sessionClosed && current();
-          if (!stillCurrent()) return null;
-          const allowed = await options
-            .beforeGrant(stillCurrent)
-            .catch(() => false);
-          if (!allowed || !stillCurrent()) return null;
-        }
-        if (!current() || !authorityCurrent()) return null;
+        const current = (): boolean =>
+          options.hostTokens.era(options.userId) === era &&
+          bearer() !== null &&
+          canProvideBearer(source);
+        const outcome = await mintRelayPassWithHostTokenViaHttp(
+          options.authnBaseUrl,
+          options.hostId,
+          token,
+        );
+        if (!current()) return null;
         if (outcome.kind === "ok")
           openingTokens.set(outcome.grant, {
             token: outcome.hostToken.token,
-            current: authorityCurrent,
+            current: () => !sessionClosed && current(),
           });
         return outcome;
       };
@@ -400,61 +357,20 @@ export function createRemoteHostTransport<
       // backoff, with no state.
       const mintAfterSignInRefresh = async (
         refused: RelayPassMintOutcome,
-        refusedToken: string,
         era: number,
         sequence: DialSequence,
         stillAsked: () => boolean,
       ): Promise<RelayPassMintOutcome | null> => {
         const recovery = options.auth;
-        const stillEligible = (): boolean =>
-          stillAsked() &&
-          options.mintSignal?.aborted !== true &&
-          options.hostTokens.era(options.userId) === era;
-        if (
-          (recovery === null && options.revalidateGrant === undefined) ||
-          !stillEligible()
-        )
-          return refused;
-        const readReplacement = async () => {
-          if (!stillEligible()) return null;
-          if (options.beforeGrant !== undefined) {
-            const allowed = await options
-              .beforeGrant(stillEligible)
-              .catch(() => false);
-            if (!allowed || !stillEligible()) return null;
-          }
-          return signInNow();
-        };
-        const replacement = await readReplacement();
-        if (replacement === null) return null;
-        if (replacement.token !== refusedToken)
-          return mintInEra(replacement, era, stillAsked);
-        const spend = () =>
-          sequence.spend(
-            (hasLiveAsker) =>
-              options.revalidateGrant !== undefined
-                ? options.revalidateGrant(refusedToken, hasLiveAsker)
-                : recovery === null
-                  ? Promise.resolve("network-error")
-                  : recovery.revalidateForReconnect(),
-            stillEligible,
-          );
-        const refreshed = await spend();
-        let signIn = await readReplacement();
-        if (signIn === null) return null;
-        if (signIn.token !== refusedToken)
-          return mintInEra(signIn, era, stillAsked);
-        if (refreshed === "rotated" && options.revalidateGrant === undefined)
-          return mintInEra(signIn, era, stillAsked);
-        if (refreshed === "rotated") return null;
-        if (refreshed === "adopted" && stillEligible()) {
-          await spend();
-          signIn = await readReplacement();
-          if (signIn === null) return null;
-          if (signIn.token !== refusedToken)
-            return mintInEra(signIn, era, stillAsked);
-        }
-        return refused;
+        if (recovery === null || !stillAsked()) return refused;
+        const refreshed = await sequence.spend(
+          () => recovery.revalidateForReconnect(),
+          stillAsked,
+        );
+        if (refreshed !== "rotated" && refreshed !== "adopted") return refused;
+        if (!stillAsked()) return refused;
+        const signIn = signInNow();
+        return signIn === null ? null : mintInEra(signIn, era);
       };
       const grantProvider: SignInBudgetedGrantProvider = async (
         sequence,
@@ -466,19 +382,13 @@ export function createRemoteHostTransport<
         // The attempt is false once its sequence's owner is no longer current.
         const stillAsked = (): boolean => !sessionClosed && attempt.current();
         if (options.beforeGrant !== undefined) {
-          if (!stillAsked())
-            return {
-              kind: "unavailable",
-              detail: "the attach was retired before the relay pass was minted",
-              context: "",
-            };
           const allowed = await options
             .beforeGrant(stillAsked)
             .catch(() => false);
           if (!allowed || !stillAsked())
             return {
               kind: "unavailable",
-              detail: "no user bearer available (signed out?)",
+              detail: "no user bearer available",
               context: "",
             };
         }
@@ -498,27 +408,16 @@ export function createRemoteHostTransport<
             detail: "no host-token era for this person",
             context: "",
           };
-        const stillEligible = (): boolean =>
-          stillAsked() &&
-          options.mintSignal?.aborted !== true &&
-          options.hostTokens.era(options.userId) === era &&
-          (options.grantAuthority?.() ?? true);
         if (!stillAsked())
           return {
             kind: "unavailable",
             detail: "the attach was retired before the relay pass was minted",
             context: "",
           };
-        const first = await mintInEra(signIn, era, stillAsked);
+        const first = await mintInEra(signIn, era);
         const minted =
           first?.kind === "sign-in-rejected" && stillAsked()
-            ? await mintAfterSignInRefresh(
-                first,
-                signIn.token,
-                era,
-                sequence,
-                stillAsked,
-              )
+            ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
             : first;
         if (minted === null)
           return {
@@ -531,34 +430,15 @@ export function createRemoteHostTransport<
           return minted.kind === "ok"
             ? { kind: "ok", grant: minted.grant }
             : minted.provision;
-        if (!stillEligible())
-          return {
-            kind: "unavailable",
-            detail: "signed out while the relay pass was minted",
-            context: "",
-          };
         if (minted.kind === "ok") {
           await options.hostTokens.adopt(
             options.userId,
             options.hostId,
             minted.hostToken,
             era,
-            stillEligible,
+            stillAsked,
           );
-          if (!stillEligible())
-            return {
-              kind: "unavailable",
-              detail: "signed out while the relay pass was minted",
-              context: "",
-            };
-          const opening = openingTokens.get(minted.grant);
-          return opening === undefined || options.grantAuthority === undefined
-            ? { kind: "ok", grant: minted.grant }
-            : {
-                kind: "ok",
-                grant: minted.grant,
-                stillAuthorized: opening.current,
-              };
+          return { kind: "ok", grant: minted.grant };
         }
         if (minted.kind === "not-admitted" || minted.kind === "not-a-member")
           onState(options.hostId, minted.kind);
@@ -580,7 +460,6 @@ export function createRemoteHostTransport<
           options.hostTokens.current(options.userId, options.hostId)?.token ??
           null,
         releasedSignOn: {
-          requireCurrentSignIn: options.requireCurrentSignIn,
           signIn: bearer,
           mayPresentSignIn: options.opensReleasedWay,
           recovery: options.auth,

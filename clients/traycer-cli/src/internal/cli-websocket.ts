@@ -23,6 +23,12 @@ export function createCliStreamWebSocketFactory(): IStreamWebSocketFactory {
   );
 }
 
+export function createCliLocalStreamWebSocketFactory(): IStreamWebSocketFactory {
+  return createWhatwgStreamWebSocketFactoryWith((url) =>
+    createCliWebSocket(url, true),
+  );
+}
+
 export function createCliWebSocketFactory(): IWebSocketFactory {
   return createWhatwgWebSocketFactoryWith((url) =>
     createCliWebSocket(url, true),
@@ -33,7 +39,11 @@ function createCliWebSocket(url: string, local: boolean): WebSocket {
   if (local) {
     if (!URL.canParse(url)) throw new Error("Invalid local host URL");
     const endpoint = new URL(url);
-    if (endpoint.pathname === MANAGED_CLI_RPC_PATH) endpoint.pathname = "/rpc";
+    if (
+      endpoint.pathname === MANAGED_CLI_RPC_PATH ||
+      endpoint.pathname === "/stream"
+    )
+      endpoint.pathname = "/rpc";
     if (!isValidLocalHostWebsocketUrl(endpoint.href))
       throw new Error("Invalid local host URL");
   }

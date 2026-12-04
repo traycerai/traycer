@@ -47,7 +47,7 @@ import {
   resolveEndpoint,
   type HostRpcDispatch,
 } from "./host-rpc";
-import { storedSignInAsAuthnTakesItGuarded } from "./sign-in-environments";
+import { storedSignInAsAuthnTakesIt } from "./sign-in-environments";
 
 export const HOST_CONNECT_WAIT_MS = 45_000;
 const HOST_POLL_MS = 1_000;
@@ -57,62 +57,35 @@ export interface TaskCloud {
   readonly user: AuthenticatedUser;
   readonly environment: EnvironmentCloud;
   bearer(): string;
-  bearerState():
-    | { readonly kind: "valid"; readonly token: string }
-    | { readonly kind: "transient" | "lost" };
   synchronize(): Promise<"valid" | "transient" | "lost">;
-  accountPresent(): boolean;
-  accountStable(): boolean;
   bindLease(lease: BearerLease): void;
   refreshSignIn(
     refused: string,
     signal: AbortSignal,
-    stillNeeded: () => boolean,
-  ): Promise<
-    "refreshed" | "pending" | "adopted" | "not-own" | "rejected" | "unreachable"
-  >;
+  ): Promise<"refreshed" | "adopted" | "not-own" | "rejected" | "unreachable">;
 }
 
 export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
   const initial = createCliEnvironmentCloud(auth, true);
-  const state = await initial.synchronizeTask();
+  const state = await initial.synchronize();
   if (state === "lost") throw signInChanged();
   if (state === "transient") throw signInUnavailable();
-  const bearer = initial.bearerState();
-  if (bearer.kind !== "valid") {
-    if (bearer.kind === "lost") throw signInChanged();
-    throw signInUnavailable();
-  }
-  const signed = await storedSignInAsAuthnTakesItGuarded(
-    { ...auth, token: bearer.token },
+  const token = initial.cloud.bearer.getBearerToken();
+  if (token === null || token.length === 0) throw signInChanged();
+  const signed = await storedSignInAsAuthnTakesIt(
+    { ...auth, token },
     signInChanged,
-    (candidate) => {
-      const current = initial.candidateState(candidate.token);
-      if (candidate.userId !== auth.userId || current === "lost")
-        throw signInChanged();
-      if (current === "transient") throw signInUnavailable();
-    },
   );
   if (signed.user.user.id !== auth.userId) throw signInChanged();
-  const {
-    cloud,
-    refreshSignIn,
-    synchronizeTask,
-    bindLease,
-    accountPresent,
-    accountStable,
-    bearerState,
-  } = createCliEnvironmentCloud(signed.auth, true);
+  const { cloud, refreshSignIn, synchronize, bindLease } =
+    createCliEnvironmentCloud(signed.auth, true);
   return {
     authnBaseUrl: signed.auth.authnBaseUrl,
     user: signed.user,
     environment: cloud,
     refreshSignIn,
-    synchronize: synchronizeTask,
+    synchronize,
     bindLease,
-    accountPresent,
-    accountStable,
-    bearerState,
     bearer: () => {
       if (!cloud.onOriginSignIn()) throw signInChanged();
       const token = cloud.bearer.getBearerToken();
@@ -126,10 +99,7 @@ export async function checkedTaskBearer(cloud: TaskCloud): Promise<string> {
   const state = await cloud.synchronize();
   if (state === "lost") throw signInChanged();
   if (state === "transient") throw signInUnavailable();
-  const bearer = cloud.bearerState();
-  if (bearer.kind === "valid") return bearer.token;
-  if (bearer.kind === "lost") throw signInChanged();
-  throw signInUnavailable();
+  return cloud.bearer();
 }
 
 function signInUnavailable() {
@@ -168,13 +138,7 @@ async function readTaskHostsWithin(
           token,
           signal,
         );
-  await checkedTaskBearer(cloud);
-  const firstBearer = cloud.bearerState();
-  if (firstBearer.kind !== "valid") {
-    if (firstBearer.kind === "lost") throw signInChanged();
-    throw signInUnavailable();
-  }
-  const sentBearer = firstBearer.token;
+  const sentBearer = await checkedTaskBearer(cloud);
   let answer = await fetchHosts(sentBearer);
   const currentBearer = await checkedTaskBearer(cloud);
   if (answer.kind === "unauthorized" && answer.status === 401) {
@@ -183,9 +147,8 @@ async function readTaskHostsWithin(
         ? await cloud.refreshSignIn(
             sentBearer,
             signal ?? new AbortController().signal,
-            () => signal?.aborted !== true,
           )
-        : "refreshed";
+        : "adopted";
     if (refresh === "not-own") throw signInChanged();
     const verifiedBearer = await checkedTaskBearer(cloud);
     if (
@@ -193,22 +156,10 @@ async function readTaskHostsWithin(
       refresh === "refreshed" ||
       refresh === "adopted"
     ) {
-      const finalBearer = cloud.bearerState();
-      if (finalBearer.kind !== "valid") {
-        if (finalBearer.kind === "lost") throw signInChanged();
-        throw signInUnavailable();
-      }
-      const retriedBearer = finalBearer.token;
+      const retriedBearer = verifiedBearer;
       if (retriedBearer === sentBearer) throw signInUnavailable();
       answer = await fetchHosts(retriedBearer);
-      const afterRetry = await checkedTaskBearer(cloud);
-      if (
-        answer.kind === "unauthorized" &&
-        answer.status === 401 &&
-        afterRetry !== retriedBearer
-      )
-        answer = { kind: "network-error" };
-    } else if (refresh === "unreachable" || refresh === "pending") {
+    } else if (refresh === "unreachable") {
       throw signInUnavailable();
     }
   }
@@ -350,37 +301,15 @@ export async function openTaskPlacement(
     cloud.user.user.email ??
     cloud.user.user.name ??
     cloud.user.user.providerHandle;
-  if (local?.hostId === row.hostId) {
-    const placement = localTaskPlacement(local, auth, teamId, createdBy);
-    return {
-      ...placement,
-      request: async (method, params, dispatch) => {
-        let token: string;
-        try {
-          token = await checkedTaskBearer(cloud);
-        } catch (error) {
-          throw markWroteNoRequest(error);
-        }
-        return callHostRpcAtResolvedEndpoint(
-          method,
-          params,
-          local,
-          {
-            ...auth,
-            token,
-          },
-          dispatch,
-        );
-      },
-    };
-  }
+  if (local?.hostId === row.hostId)
+    return localTaskPlacement(local, auth, teamId, createdBy);
 
   const entry = hostListItemToDirectoryEntry(row, config.relayBaseUrl);
   const lifetime = new AbortController();
   const signIn = await acquireCliSignIn(auth, lifetime.signal);
   try {
-    await checkedTaskBearer(cloud);
     cloud.bindLease(signIn.lease);
+    await checkedTaskBearer(cloud);
   } catch (error) {
     lifetime.abort();
     signIn.dispose();
@@ -388,9 +317,7 @@ export async function openTaskPlacement(
   }
   const hasSignIn = (): boolean => {
     const present =
-      !lifetime.signal.aborted &&
-      cloud.accountPresent() &&
-      readLeaseBearer(signIn.lease) !== null;
+      !lifetime.signal.aborted && readLeaseBearer(signIn.lease) !== null;
     if (!present) lifetime.abort();
     return present;
   };
@@ -401,11 +328,7 @@ export async function openTaskPlacement(
     relayAttachUrl: config.relayBaseUrl,
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
-    mintSignal: lifetime.signal,
-    grantAuthority: () => hasSignIn() && cloud.accountStable(),
-    requireCurrentSignIn: true,
-    bearer: () =>
-      hasSignIn() && cloud.environment.onOriginSignIn() ? signIn.lease : null,
+    bearer: () => (hasSignIn() ? signIn.lease : null),
     cloudAuthorized: hasSignIn,
     beforeGrant: async (stillAsked) => {
       if (!stillAsked() || lifetime.signal.aborted) return false;
@@ -418,52 +341,15 @@ export async function openTaskPlacement(
       if (state === "transient") return false;
       return hasSignIn();
     },
-    revalidateGrant: async (refused, hasLiveAsker) => {
-      const outcome = await cloud.refreshSignIn(
-        refused,
-        lifetime.signal,
-        hasLiveAsker,
-      );
-      if (!hasLiveAsker()) return "network-error";
-      if (outcome === "not-own") {
-        lifetime.abort();
-        return "rejected";
-      }
-      return outcome === "refreshed" || outcome === "pending"
-        ? "rotated"
-        : outcome === "adopted"
-          ? "adopted"
-          : outcome === "unreachable"
-            ? "network-error"
-            : "rejected";
-    },
     hostTokens: signIn.tokens.remoteSource,
     opensReleasedWay: () =>
       liveEntry !== null && opensReleasedWay(liveEntry, userId),
     confirmRowBeforeSignIn: (attach) =>
-      confirmRowWithin(async (stillWaiting, ended) => {
-        const confirmation = new AbortController();
-        void ended.then(() => confirmation.abort());
-        const state = await cloud.synchronize();
-        if (state !== "valid") {
-          if (state === "lost" && stillWaiting()) lifetime.abort();
-          return;
-        }
-        if (!stillWaiting()) return;
-        const bearer = cloud.bearerState();
-        if (bearer.kind !== "valid") {
-          if (bearer.kind === "lost" && stillWaiting()) lifetime.abort();
-          return;
-        }
-        const result = await fetchRegisteredHostsViaHttpWithSignal(
-          cloud.authnBaseUrl,
-          bearer.token,
-          AbortSignal.any([lifetime.signal, confirmation.signal]),
-        );
-        if (!stillWaiting() || result.kind !== "ok") return;
-        const current = result.response.hosts.find(
+      confirmRowWithin(async (stillWaiting) => {
+        const current = (await readTaskHosts(cloud)).find(
           (host) => host.hostId === row.hostId,
         );
+        if (!stillWaiting()) return;
         liveEntry =
           current === undefined
             ? null

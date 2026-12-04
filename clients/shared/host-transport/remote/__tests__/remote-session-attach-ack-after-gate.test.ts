@@ -1509,16 +1509,11 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
   function stubGrantEndpointHoldingCall(heldCall: number): {
     readonly calls: () => number;
     readonly answer: () => void;
-    readonly bodyRead: () => Promise<void>;
   } {
     let calls = 0;
     let answer = (): void => undefined;
     const answered = new Promise<void>((resolve) => {
       answer = resolve;
-    });
-    let consumed = (): void => undefined;
-    const bodyConsumed = new Promise<void>((resolve) => {
-      consumed = resolve;
     });
     vi.stubGlobal(
       "fetch",
@@ -1528,7 +1523,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
         if (own === heldCall) await answered;
         const grant = `http-grant-${own}`;
         relay.recordMint(grant, Date.now(), GRANT_LIFETIME_SECONDS);
-        const response = new Response(
+        return new Response(
           JSON.stringify({
             grant,
             role: "client",
@@ -1538,26 +1533,9 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
-        if (own === heldCall) {
-          const readJson = response.json.bind(response);
-          Object.defineProperty(response, "json", {
-            value: async () => {
-              try {
-                return await readJson();
-              } finally {
-                consumed();
-              }
-            },
-          });
-        }
-        return response;
       }),
     );
-    return {
-      calls: () => calls,
-      answer: () => answer(),
-      bodyRead: () => bodyConsumed,
-    };
+    return { calls: () => calls, answer: () => answer() };
   }
 
   it("keeps the held host-only token when a relink claim's grant mint answers ok after its session closed", async () => {
@@ -1584,10 +1562,16 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     relay.dropLeg(1006, "net");
     await advanceUntil(() => claimMint.calls() === 2, 10_000);
     const adopt = vi.spyOn(tokens, "adopt");
+    const eraReads = vi.spyOn(tokens, "era");
     view.close();
     retireAllRemoteSessions();
+    const readsBeforeAnswer = eraReads.mock.calls.length;
     claimMint.answer();
-    await claimMint.bodyRead();
+    // The mint re-reads the era once authn answers: the answer has been taken.
+    await advanceUntil(
+      () => eraReads.mock.calls.length > readsBeforeAnswer,
+      5_000,
+    );
     await step(0);
 
     expect(adopt).not.toHaveBeenCalled();

@@ -960,12 +960,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   function startGrantCallbackHarness(
     hostId: string,
     beforeGrant: (stillAsked: () => boolean) => Promise<boolean>,
-    revalidateGrant: (
-      refused: string,
-      hasLiveAsker: () => boolean,
-    ) => Promise<"rotated" | "adopted" | "rejected" | "network-error">,
-    hostTokens: HostTokenSource | null,
-    mintSignal: AbortSignal | null,
   ) {
     const userId = `user-${hostId}`;
     let currentToken = "sign-in-A";
@@ -980,15 +974,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       return pending.promise;
     });
     vi.stubGlobal("fetch", fetchMock);
-    const tokens =
-      hostTokens ??
-      createHostTokenSource({
-        persistence: createMemoryHostTokenPersistence(),
-        mint: (): Promise<HostTokenMintOutcome> =>
-          Promise.resolve({ kind: "no-sign-in" }),
-        signIn: null,
-        now: () => Date.now(),
-      });
+    const tokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (): Promise<HostTokenMintOutcome> =>
+        Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => Date.now(),
+    });
     const preflightStarted = deferred<void>();
     const preflightSettled = deferred<void>();
     const built = createRemoteHostTransport<
@@ -1008,7 +1000,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         identity: { userId },
       }),
       hostTokens: tokens,
-      ...(mintSignal === null ? {} : { mintSignal }),
       beforeGrant: async (stillAsked) => {
         preflightStarted.resolve();
         try {
@@ -1017,7 +1008,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           preflightSettled.resolve();
         }
       },
-      revalidateGrant,
       door: null,
       showsNobodySignedIn: false,
       onState: () => undefined,
@@ -1052,34 +1042,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     };
   }
 
-  async function assertLateGrantAnswerIsDropped(
-    hostId: string,
-    response: Response,
-  ): Promise<void> {
-    const pending = await startPendingRelayMint(hostId);
-    const { built, tokens, userId, states, warnings } = pending;
-    const adopt = vi.spyOn(tokens, "adopt");
-    try {
-      await tokens.forgetUser(userId);
-      await pending.answer(response);
-
-      await vi.waitFor(() => {
-        expect(
-          warnings.some((message) =>
-            message.includes("signed out while the relay pass was minted"),
-          ),
-        ).toBe(true);
-      }, WAIT);
-      expect(built.session.isClosed()).toBe(false);
-      expect(built.session.terminalFatal()).toBeNull();
-      expect(adopt).not.toHaveBeenCalled();
-      expect(tokens.current(userId, hostId)).toBeNull();
-      expect(states).toEqual([]);
-    } finally {
-      closeAndRetire(built.session);
-    }
-  }
-
   it("reports a not-admitted relay-pass answer to the door while its session is open (guard)", async () => {
     const pending = await startPendingRelayMint("late-answer-open");
     try {
@@ -1097,9 +1059,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     const pending = startGrantCallbackHarness(
       "pre-grant-same-user-replacement",
       () => preflight.promise,
-      async () => "rejected",
-      null,
-      null,
     );
     try {
       await pending.preflightStarted;
@@ -1130,9 +1089,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     const pending = startGrantCallbackHarness(
       "same-user-rotation-during-successful-mint",
       async () => true,
-      async () => "rejected",
-      null,
-      null,
     );
     try {
       await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
@@ -1165,224 +1121,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     }
   });
 
-  it("does not persist a grant after account stability is lost during mint", async () => {
-    let stable = true;
-    let preflightCount = 0;
-    const pending = startGrantCallbackHarness(
-      "grant-persistence-account-quarantined",
-      async () => {
-        preflightCount += 1;
-        return stable;
-      },
-      async () => "rejected",
-      null,
-      null,
-    );
-    try {
-      await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
-      stable = false;
-      pending.answerAt(
-        0,
-        new Response(
-          JSON.stringify({
-            grant: "quarantined-grant",
-            role: "client",
-            expires_in: 300,
-            session_grant: "must-not-persist-host-token",
-            session_grant_expires_in: 3_600,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-
-      await vi.waitFor(() => expect(preflightCount).toBeGreaterThan(1));
-      expect(
-        pending.tokens.current(
-          pending.userId,
-          "grant-persistence-account-quarantined",
-        ),
-      ).toBeNull();
-    } finally {
-      closeAndRetire(pending.built.session);
-    }
-  });
-
-  it("does not send a grant when the attach is retired during preflight", async () => {
-    const preflight = deferred<boolean>();
-    const pending = startGrantCallbackHarness(
-      "pre-grant-retired",
-      () => preflight.promise,
-      async () => "rejected",
-      null,
-      null,
-    );
-    try {
-      await pending.preflightStarted;
-      closeAndRetire(pending.built.session);
-      preflight.resolve(true);
-      await pending.preflightSettled;
-      expect(pending.fetchMock).not.toHaveBeenCalled();
-    } finally {
-      closeAndRetire(pending.built.session);
-    }
-  });
-
-  it("does not send a grant when sign-in disappears during preflight", async () => {
-    const pending = startGrantCallbackHarness(
-      "pre-grant-account-lost",
-      async () => false,
-      async () => "rejected",
-      null,
-      null,
-    );
-    try {
-      await pending.preflightSettled;
-      expect(pending.fetchMock).not.toHaveBeenCalled();
-    } finally {
-      closeAndRetire(pending.built.session);
-    }
-  });
-
-  it("retries a stale relay 401 on the same-account successor without a second refresh", async () => {
-    const revalidateCalls: string[] = [];
-    let beforeGrantCalls = 0;
-    let rotateTo = (_token: string): void => undefined;
-    const pending = startGrantCallbackHarness(
-      "stale-relay-401-successor",
-      async () => {
-        beforeGrantCalls += 1;
-        return true;
-      },
-      async (refused, hasLiveAsker) => {
-        expect(hasLiveAsker()).toBe(true);
-        revalidateCalls.push(refused);
-        rotateTo("sign-in-B");
-        return "adopted";
-      },
-      null,
-      null,
-    );
-    rotateTo = pending.rotateTo;
-    try {
-      await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
-      expect(pending.requests[0]?.authorization).toBe("Bearer sign-in-A");
-      pending.answerAt(0, new Response("", { status: 401 }));
-      await vi.waitFor(() => expect(pending.requests).toHaveLength(2));
-      expect(revalidateCalls).toEqual(["sign-in-A"]);
-      expect(beforeGrantCalls).toBeGreaterThanOrEqual(2);
-      expect(pending.requests[1]?.authorization).toBe("Bearer sign-in-B");
-      pending.answerAt(
-        1,
-        new Response(
-          JSON.stringify({
-            grant: "successor-grant",
-            role: "client",
-            expires_in: 300,
-            session_grant: "successor-host-token",
-            session_grant_expires_in: 3_600,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    } finally {
-      closeAndRetire(pending.built.session);
-    }
-  });
-
-  it("does not mint a successor after the last asker retires during refresh", async () => {
-    const refreshStarted = deferred<void>();
-    const refreshAnswer = deferred<
-      "rotated" | "adopted" | "rejected" | "network-error"
-    >();
-    const refreshSettled = deferred<void>();
-    let liveAfterRefresh: boolean | null = null;
-    const pending = startGrantCallbackHarness(
-      "retired-during-grant-refresh",
-      async () => true,
-      async (_refused, hasLiveAsker) => {
-        refreshStarted.resolve();
-        const outcome = await refreshAnswer.promise;
-        liveAfterRefresh = hasLiveAsker();
-        refreshSettled.resolve();
-        return outcome;
-      },
-      null,
-      null,
-    );
-    try {
-      await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
-      pending.answerAt(0, new Response(null, { status: 401 }));
-      await refreshStarted.promise;
-
-      closeAndRetire(pending.built.session);
-      refreshAnswer.resolve("rotated");
-      await refreshSettled.promise;
-
-      expect(liveAfterRefresh).toBe(false);
-      expect(pending.fetchMock).toHaveBeenCalledTimes(1);
-    } finally {
-      closeAndRetire(pending.built.session);
-    }
-  });
-
-  it("drops host-token adoption when its mint lifetime aborts during persistence", async () => {
-    const inner = createMemoryHostTokenPersistence();
-    const adoptionStarted = deferred<void>();
-    const releaseAdoption = deferred<void>();
-    const adoptionFinished = deferred<void>();
-    const tokens = createHostTokenSource({
-      persistence: {
-        load: () => inner.load(),
-        update: async (change) => {
-          adoptionStarted.resolve();
-          await releaseAdoption.promise;
-          const table = await inner.update(change);
-          adoptionFinished.resolve();
-          return table;
-        },
-      },
-      mint: (): Promise<HostTokenMintOutcome> =>
-        Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => Date.now(),
-    });
-    const lifetime = new AbortController();
-    const hostId = "adoption-aborted-during-persistence";
-    const pending = startGrantCallbackHarness(
-      hostId,
-      async () => true,
-      async () => "rejected",
-      tokens,
-      lifetime.signal,
-    );
-    try {
-      await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
-      pending.answerAt(
-        0,
-        new Response(
-          JSON.stringify({
-            grant: "adoption-grant",
-            role: "client",
-            expires_in: 300,
-            session_grant: "adoption-host-token",
-            session_grant_expires_in: 3_600,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-      await adoptionStarted.promise;
-
-      lifetime.abort();
-      releaseAdoption.resolve();
-      await adoptionFinished.promise;
-
-      expect(tokens.current(`user-${hostId}`, hostId)).toBeNull();
-      expect(pending.fetchMock).toHaveBeenCalledTimes(1);
-    } finally {
-      closeAndRetire(pending.built.session);
-    }
-  });
-
   it("reports nothing when a not-admitted relay-pass answer arrives after its session closed", async () => {
     const pending = await startPendingRelayMint("late-answer-closed");
     closeAndRetire(pending.built.session);
@@ -1390,60 +1128,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
 
     expect(pending.built.session.isClosed()).toBe(true);
     expect(pending.states).toEqual([]);
-  });
-
-  it("keeps the held host-only token when a successful relay-pass answer arrives after its session closed and the sessions were retired", async () => {
-    const hostId = "late-ok-after-close";
-    const pending = await startPendingRelayMint(hostId);
-    const { tokens, userId } = pending;
-    await tokens.adopt(
-      userId,
-      hostId,
-      { token: "held-host-token", expiresAtMs: Date.now() + 3_600_000 },
-      tokens.era(userId),
-      () => true,
-    );
-    const adopt = vi.spyOn(tokens, "adopt");
-    closeAndRetire(pending.built.session);
-    await pending.answer(
-      new Response(
-        JSON.stringify({
-          grant: "late-relay-pass",
-          role: "client",
-          expires_in: 300,
-          session_grant: "late-host-token",
-          session_grant_expires_in: 3_600,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-
-    expect(adopt).not.toHaveBeenCalled();
-    expect(tokens.current(userId, hostId)?.token).toBe("held-host-token");
-    expect(pending.states).toEqual([]);
-  });
-
-  it("drops a successful relay-pass answer that arrives after forgetUser", async () => {
-    await assertLateGrantAnswerIsDropped(
-      "era-late-ok",
-      new Response(
-        JSON.stringify({
-          grant: "late-relay-pass",
-          role: "client",
-          expires_in: 300,
-          session_grant: "late-host-token",
-          session_grant_expires_in: 3_600,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-  });
-
-  it("drops a not-admitted relay-pass answer that arrives after forgetUser", async () => {
-    await assertLateGrantAnswerIsDropped(
-      "era-late-not-admitted",
-      new Response(null, { status: 404 }),
-    );
   });
 
   it("adopts a relay grant at the current era in a newly opened window", async () => {
@@ -1515,96 +1199,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       expect(tokens.era(userId)).toBe(1);
     } finally {
       closeAndRetire(built.session);
-    }
-  });
-
-  it("does not mint a relay pass when the host-token era is unissued", async () => {
-    const hostId = "era-unissued-relay";
-    const userId = "user-unissued-era";
-    const tokens = createHostTokenSource({
-      persistence: createMemoryHostTokenPersistence(),
-      mint: () => Promise.resolve({ kind: "no-sign-in" }),
-      signIn: null,
-      now: () => Date.now(),
-    });
-    const era = vi.spyOn(tokens, "era").mockReturnValue(-1);
-    const adopt = vi.spyOn(tokens, "adopt");
-    const fetchMock = vi.fn<typeof fetch>(
-      async () =>
-        new Response(
-          JSON.stringify({
-            grant: "unissued-era-relay-pass",
-            role: "client",
-            expires_in: 300,
-            session_grant: "unissued-era-host-token",
-            session_grant_expires_in: 3_600,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const bearerSource: OpenFrameBearerSource = {
-      getBearerToken: () => "sign-in-token",
-      identity: { userId },
-    };
-    const states: string[] = [];
-    const createSocket = vi.fn(() => new InertFakeSocket());
-    const warnMessages: string[] = [];
-    const warnSpy = vi
-      .spyOn(console, "warn")
-      .mockImplementation((message: unknown) => {
-        warnMessages.push(String(message));
-      });
-    const built = createRemoteHostTransport<
-      VersionedRpcRegistry,
-      VersionedStreamRpcRegistry
-    >({
-      clientIdentity: TEST_CLIENT_IDENTITY,
-      opensReleasedWay: () => false,
-      confirmRowBeforeSignIn: null,
-      hostId,
-      userId,
-      relayAttachUrl: "wss://relay.invalid/attach",
-      authnBaseUrl: "https://authn.invalid",
-      hostPublicKey: VALID_PUBLIC_KEY,
-      bearer: () => bearerSource,
-      hostTokens: tokens,
-      door: null,
-      showsNobodySignedIn: false,
-      onState: (_refusedHostId, state) => states.push(state),
-      cloudAuthorized: () => true,
-      auth: null,
-      clock: null,
-      rpcRegistry: emptyRpcRegistry,
-      streamRegistry: emptyStreamRegistry,
-      webSocketFactory: { create: createSocket },
-      requestId: () => `req-${hostId}`,
-      proactiveWakeEligible: true,
-      evidence: NO_TRANSPORT_EVIDENCE,
-    });
-    if (built === null) throw new Error("expected a built remote transport");
-
-    try {
-      built.session.start();
-      await vi.waitFor(
-        () =>
-          expect(
-            warnMessages.some((message) =>
-              message.includes("no host-token era for this person"),
-            ),
-          ).toBe(true),
-        WAIT,
-      );
-
-      expect(era).toHaveBeenCalledWith(userId);
-      expect(fetchMock).not.toHaveBeenCalled();
-      expect(adopt).not.toHaveBeenCalled();
-      expect(tokens.current(userId, hostId)).toBeNull();
-      expect(states).toEqual([]);
-      expect(createSocket).not.toHaveBeenCalled();
-    } finally {
-      closeAndRetire(built.session);
-      warnSpy.mockRestore();
     }
   });
 });
