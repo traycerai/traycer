@@ -387,6 +387,10 @@ export const RPC_ERROR_CODES = [
   // thread origin, an appearance, a memory) until it steps up to the format
   // that has room for it. Nothing was written. Additive, as above.
   "CHAT_STORE_FEATURE_UNAVAILABLE",
+  // A create the task's chat file cannot hold while it is still being
+  // updated: a thread, or a chat under a parent. Nothing was created; it can
+  // start once the task's chats finish updating. Additive, as above.
+  "TASK_UPDATING",
 ] as const;
 
 export type RpcErrorCode = (typeof RPC_ERROR_CODES)[number];
