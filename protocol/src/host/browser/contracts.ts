@@ -29,6 +29,7 @@ import {
   browserViewportIntentSchema,
   browserViewportStateSchema,
 } from "@traycer/protocol/host/browser/viewport";
+import { browserCompositionOperationSchema } from "@traycer/protocol/host/browser/composition";
 import { hostResourceScopeSchema } from "@traycer/protocol/host/resource-scope";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -2474,13 +2475,60 @@ export const browserScreencastServerFrameV20Schema = lazySchema(() =>
     browserViewportEpochV20Schema,
   ]),
 );
+const browserScreencastViewportEpochSchema = lazySchema(() =>
+  browserViewportEpochV20Schema.extend({
+    // Absent on a 2.0 host; 2.1 hosts always supply logical capture geometry.
+    logicalViewport: browserViewportGeometrySchema.nullable().default(null),
+  }),
+);
+
+const browserCompositionAimSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("jpeg"),
+        castSequence: z.number().int().nonnegative(),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("video"),
+        viewportEpoch: z.number().int().nonnegative(),
+      })
+      .strict(),
+  ]),
+);
+
+const browserCompositionTargetFields = {
+  // The route certifies the original document and editable. Aim is only
+  // presentation correlation and cannot substitute for this authority.
+  targetToken: lazySchema(() => z.string().min(1).max(256)),
+  aim: browserCompositionAimSchema,
+};
+
+export const browserScreencastServerFrameV22Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastSharedServerFrameSchemas,
+    browserScreencastViewportEpochSchema,
+  ]),
+);
+
 export const browserScreencastServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastSharedServerFrameSchemas,
-    browserViewportEpochV20Schema.extend({
-      // Absent on a 2.0 host; 2.1 hosts always supply logical capture geometry.
-      logicalViewport: browserViewportGeometrySchema.nullable().default(null),
-    }),
+    browserScreencastViewportEpochSchema,
+    z
+      .object({
+        kind: z.literal("compositionCapability"),
+        ...textFrameFields,
+        supported: z.boolean(),
+        target: z.object(browserCompositionTargetFields).strict().nullable(),
+      })
+      .strict()
+      .refine((frame) => frame.supported || frame.target === null, {
+        path: ["target"],
+        message: "An unsupported route cannot advertise a composition target.",
+      }),
   ]),
 );
 export type BrowserScreencastServerFrame = z.infer<
@@ -2753,12 +2801,12 @@ export const browserScreencastClientFrameV21Schema = lazySchema(() =>
   ]),
 );
 
-export const browserScreencastClientFrameSchema = lazySchema(() => {
+const browserScreencastStampedClientFrameSchemas = () => {
   // Input typed on a JPEG names what the viewer painted, and explicit null
   // means it had no painted frame. Input typed on the video plane names
   // nothing, whichever plane the viewer shows by the time it is sent.
   const castSequence = z.number().int().nonnegative().nullable().optional();
-  return z.discriminatedUnion("kind", [
+  return [
     ...browserScreencastOtherClientFrameSchemas(),
     browserScreencastKeyboardV21Schema
       .extend({ castSequence })
@@ -2770,8 +2818,28 @@ export const browserScreencastClientFrameSchema = lazySchema(() => {
         },
       ),
     browserScreencastInsertTextV21Schema.extend({ castSequence }),
-  ]);
-});
+  ] as const;
+};
+
+export const browserScreencastClientFrameV22Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", browserScreencastStampedClientFrameSchemas()),
+);
+
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastStampedClientFrameSchemas(),
+    z
+      .object({
+        kind: z.literal("composition"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+        ...browserCompositionTargetFields,
+        compositionId: z.number().int().nonnegative(),
+        operation: browserCompositionOperationSchema,
+      })
+      .strict(),
+  ]),
+);
 export type BrowserScreencastClientFrame = z.infer<
   typeof browserScreencastClientFrameSchema
 >;
@@ -2803,7 +2871,7 @@ export const browserScreencastV21 = defineStreamRpcContract({
   method: "browser.screencast",
   schemaVersion: { major: 2, minor: 1 } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV22Schema,
   clientFrameSchema: browserScreencastClientFrameV21Schema,
 });
 
@@ -2811,6 +2879,15 @@ export const browserScreencastV21 = defineStreamRpcContract({
 export const browserScreencastV22 = defineStreamRpcContract({
   method: "browser.screencast",
   schemaVersion: { major: 2, minor: 2 } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV22Schema,
+  clientFrameSchema: browserScreencastClientFrameV22Schema,
+});
+
+/** Marked text on routes that attest the original editable. */
+export const browserScreencastV23 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: { major: 2, minor: 3 } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,
