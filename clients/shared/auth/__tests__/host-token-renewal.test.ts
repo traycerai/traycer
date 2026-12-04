@@ -1310,6 +1310,25 @@ describe("two tokens for one pair, in the order the host keeps them by", () => {
     await expect(heldAfter(claimed, previous)).resolves.toEqual(claimed);
   });
 
+  it("keeps the higher sharing generation though the other was issued later, as a team's pass signed after a claim is", async () => {
+    const claimed = hostTokenWith({
+      tokenVersion: 1,
+      iat: 1_000,
+      exp: 4_600,
+      sharingGeneration: 3,
+    });
+    const team = hostTokenWith({
+      tokenVersion: 1,
+      iat: 2_000,
+      exp: 5_600,
+      sharingGeneration: 2,
+      team: { accessRevision: 4 },
+    });
+
+    await expect(heldAfter(claimed, team)).resolves.toEqual(claimed);
+    await expect(heldAfter(team, claimed)).resolves.toEqual(claimed);
+  });
+
   it("keeps the higher team access revision of two issued in the same second, though it ends earlier", async () => {
     const revised = hostTokenWith({
       tokenVersion: 1,

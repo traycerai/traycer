@@ -21,14 +21,20 @@ export interface ForegroundHostRun {
  * instance). A record a killed supervisor left behind, a pid the OS reused,
  * or an identity that cannot be compared all read as "not a foreground run",
  * so a caller never refuses on a stale file.
+ *
+ * `in-motion`: a host answers, and a supervisor record is in a writer's hand
+ * (`readLiveSupervisorRun`), so whether that host is a terminal run cannot be
+ * told until the writer finishes.
  */
 export async function findForegroundHostRun(
   environment: Environment,
-): Promise<ForegroundHostRun | null> {
+): Promise<ForegroundHostRun | null | "in-motion"> {
   const run = await readLiveSupervisorRun(environment);
-  if (run === null || run.admission !== "foreground") return null;
+  if (run === null) return null;
+  if (run !== "in-motion" && run.admission !== "foreground") return null;
   const host = await findLiveIncumbentHost(environment);
   if (host === null) return null;
+  if (run === "in-motion") return "in-motion";
   return { supervisorPid: run.supervisorPid, hostPid: host.pid };
 }
 
@@ -43,6 +49,32 @@ export type ForegroundRunRefusingVerb =
   | "host service install"
   | "host service start"
   | "host uninstall";
+
+/** The commands that refuse while a running host's run cannot be told. */
+export type RunUnconfirmedVerb =
+  | ForegroundRunRefusingVerb
+  | "host service uninstall";
+
+/**
+ * What every command that would refuse over a terminal run says when it
+ * cannot tell whether the running host is one, after its verb.
+ */
+export const HOST_RUN_UNCONFIRMED_SENTENCE =
+  "couldn't tell whether the running host was started in a terminal, so nothing changed. Try again in a moment.";
+
+/**
+ * The refusal while a supervisor record is in a writer's hand
+ * (`findForegroundHostRun`'s `in-motion`): `E_HOST_RUN_UNCONFIRMED`. Given
+ * where a terminal run would be refused, before anything is touched.
+ */
+export function hostRunUnconfirmedRefusal(verb: RunUnconfirmedVerb): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
+    message: `${verb}: ${HOST_RUN_UNCONFIRMED_SENTENCE}`,
+    details: null,
+    exitCode: 1,
+  });
+}
 
 /**
  * The one refusal every service-lifecycle command gives over a foreground
@@ -90,7 +122,8 @@ function foregroundRunRemedy(
  * intent, stop, relaunch or port-owner kill, so a refused request leaves the
  * host, its records and every intent file exactly as they were. The lock
  * keeps the answer true for the rest of the section: a new host is spawned
- * only under that same update-attempt lock.
+ * only under that same update-attempt lock. A run that cannot be told yet
+ * (`in-motion`) is refused too, `E_HOST_RUN_UNCONFIRMED`.
  */
 export async function refuseForegroundHostRun(
   verb: ForegroundRunRefusingVerb,
@@ -98,6 +131,7 @@ export async function refuseForegroundHostRun(
   origin: HostStartOrigin,
 ): Promise<void> {
   const run = await findForegroundHostRun(environment);
+  if (run === "in-motion") throw hostRunUnconfirmedRefusal(verb);
   if (run !== null) throw foregroundRunRefusal(verb, run, origin);
 }
 

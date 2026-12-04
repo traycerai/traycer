@@ -158,6 +158,11 @@ export const CLI_ERROR_CODES = {
   // the two ways that do end it (Ctrl-C there, or `--force`). Expected: it
   // describes where the host came from, not a broken machine.
   HOST_NOT_SERVICE_RUN: "E_HOST_NOT_SERVICE_RUN",
+  // A command that refuses over a terminal run found a host running while a
+  // supervisor record was in a writer's hand, so whether that host is a
+  // terminal run could not be told. Nothing was touched; a moment later the
+  // record is readable again.
+  HOST_RUN_UNCONFIRMED: "E_HOST_RUN_UNCONFIRMED",
   // `host uninstall --all` asked the host to stop and it is still running (a
   // host whose event loop is wedged ignores the request). The install is kept,
   // because deleting it would leave that host running from removed bytes and
@@ -340,6 +345,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     // its own sentence, not a broken service.
     CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
     CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+    CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
     CLI_ERROR_CODES.HOST_HOME_UNUSABLE,
     CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
     CLI_ERROR_CODES.HOST_RESTART_TARGET_CHANGED,

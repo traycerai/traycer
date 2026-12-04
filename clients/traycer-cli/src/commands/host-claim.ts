@@ -10,9 +10,10 @@ import {
 import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import { askWithStoredSignIn, sendAs } from "../internal/sign-in-environments";
 import {
+  confirmClaimedHostCredential,
   formatCredentialProvisionNote,
-  provisionRunningHostCredential,
 } from "../host/install-auth";
+import { readHostPidMetadata } from "../host/pid-metadata";
 import {
   readRunningChatCount,
   runningChatsLine,
@@ -46,10 +47,7 @@ export interface HostClaimArgs {
   readonly yes: boolean;
 }
 
-/**
- * A claim revokes the host's sessions at authn, and with only the CLI nothing else
- * would credential the now-personal host, so this ends with `traycer login`'s provisioning.
- */
+/** A claim ends its team process and confirms the personal host after its hand-back. */
 export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     const auth = await resolveHostAuth("required");
@@ -108,6 +106,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
     }
     // The question can outlast that sign-in, or a sign-out end it.
     const now = await storedSignInOf(auth.userId);
+    const metadata = await readHostPidMetadata(ctx.runtime.environment);
     const released = await askWithStoredSignIn(
       auth.userId,
       now,
@@ -148,7 +147,12 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       case "network-error":
         throw claimRefused(CLI_ERROR_CODES.AUTH_NETWORK, CLAIM_WORDS.failed);
     }
-    const credentialProvision = await provisionRunningHostCredential(ctx);
+    const credentialProvision = await confirmClaimedHostCredential(ctx, {
+      endpoint,
+      beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
+      claimantUserId: auth.userId,
+      endedGeneration: binding.sharingGeneration,
+    });
     const provisionNote = formatCredentialProvisionNote(credentialProvision);
     return {
       data: {

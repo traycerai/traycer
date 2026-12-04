@@ -254,8 +254,8 @@ vi.mock("../../host/host-lifecycle-transitions", () => ({
     currentRunAdmission(): null {
       return null;
     }
-    readRunAdmission(): Promise<null> {
-      return Promise.resolve(null);
+    readRunIsTerminal(): Promise<boolean> {
+      return Promise.resolve(false);
     }
     readQuitPolicy(): Promise<{ mode: string; rev: number }> {
       return Promise.resolve({ mode: shell.quitMode, rev: 1 });

@@ -33,6 +33,10 @@ import {
   type OrderedMintAnswer,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { isUsableHostToken } from "@traycer-clients/shared/auth/host-token-store";
+import {
+  hostTokenNamesTeam,
+  readHostTokenOrderClaims,
+} from "@traycer-clients/shared/auth/jwt-exp";
 import type { DoorAdmissionRelease } from "@traycer-clients/shared/host-transport/host-door-state";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
@@ -579,10 +583,11 @@ export interface CliHostTokens {
 
 const hostTokenFile = (
   beforeChange: (() => Promise<void>) | undefined,
+  lockWaitMs: number,
 ): HostTokenPersistence =>
   createHostTokenFilePersistence({
     environment: config.environment,
-    lockWaitMs: CREDENTIALS_LOCK_WAIT_MS,
+    lockWaitMs,
     lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
     beforeChange,
   });
@@ -765,7 +770,7 @@ function createPersonTokens(
       const path = cliCredentialsPath(config.environment);
       const held = await readCredentialsFile(path).catch(() => null);
       fileHolds = held?.user.id ?? null;
-    }),
+    }, CREDENTIALS_LOCK_WAIT_MS),
     mint: (hostId, signInToken, signal) =>
       sharedMint(userId, hostId, signInToken, signal),
     signIn: (id) =>
@@ -2040,11 +2045,43 @@ export async function forgetOtherCliHostTokens(
   await source.forgetOtherUsers(() => currentUserId);
 }
 
+/**
+ * The token saved for a computer its person has taken back from a team,
+ * discarded under the lock a sign-out's removal takes. Only one that names a
+ * team goes: authn names none once the computer is the person's, so a token
+ * any process bought since stays, whichever order the two are written in. One
+ * of a later ownership than `endedGeneration` stays too: the computer has been
+ * given to a team again.
+ */
+export async function forgetCliTeamHostToken(
+  userId: string,
+  hostId: string,
+  endedGeneration: number | null,
+  lockWaitMs: number,
+): Promise<void> {
+  await hostTokenFile(undefined, lockWaitMs).update((latest) => {
+    const held = latest.get(userId);
+    const saved = held?.get(hostId);
+    if (
+      held === undefined ||
+      saved === undefined ||
+      !hostTokenNamesTeam(saved.token) ||
+      (endedGeneration !== null &&
+        (readHostTokenOrderClaims(saved.token)?.sharingGeneration ??
+          endedGeneration) > endedGeneration)
+    )
+      return latest;
+    const kept = new Map(held);
+    kept.delete(hostId);
+    return new Map(latest).set(userId, kept);
+  });
+}
+
 function tokenCleanupSource(
   beforeChange: (() => Promise<void>) | undefined,
 ): IdentifyingHostTokenSource {
   return createHostTokenSource({
-    persistence: hostTokenFile(beforeChange),
+    persistence: hostTokenFile(beforeChange, CREDENTIALS_LOCK_WAIT_MS),
     mint: async () => ({ kind: "no-sign-in" }),
     signIn: null,
     now: Date.now,

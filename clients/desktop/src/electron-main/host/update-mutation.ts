@@ -176,6 +176,25 @@ async function checkNativeTeardownHosts(
 }
 
 /**
+ * Where a login-item removal reads the process it may stop, to keep as exit
+ * evidence before the removal and check after it.
+ *
+ * - `pid-file`: the service's host, as `pid.json` names it. A stop intent
+ *   is published for it first.
+ * - `launchd-job`: Disable beside a host a person started in a terminal.
+ *   `pid.json` names that host, which the removal leaves alone; what the
+ *   removal can stop is the process launchd runs for the login item, read
+ *   from launchd. No stop intent is published, since that run's supervisor
+ *   would read it as its own.
+ */
+export type LoginItemTeardownTarget =
+  | { readonly kind: "pid-file"; readonly path: string }
+  | {
+      readonly kind: "launchd-job";
+      readonly read: () => Promise<RestartTargetPublished>;
+    };
+
+/**
  * Keep the teardown locks through the service host's exit and the exact park
  * fence. Launchd waits for its supervisor, which can exit before the host
  * child. Persist the addressed identity before bootout because shutdown can
@@ -184,10 +203,13 @@ async function checkNativeTeardownHosts(
 export async function unregisterHostLoginItemWithAttempt(
   capability: UpdateMutationCapability,
   hostHomeDir: string,
-  // Null when Disable is deregistering beside a foreground host it leaves alone.
-  pidMetadataFile: string | null,
+  teardownTarget: LoginItemTeardownTarget,
   slot: Environment,
 ): Promise<LoginItemTeardownOutcome> {
+  const readTarget = (): Promise<RestartTargetPublished> =>
+    teardownTarget.kind === "pid-file"
+      ? readNativeTeardownTarget(teardownTarget.path)
+      : teardownTarget.read();
   const verify = (): Promise<void> =>
     requireLiveCapability(capability, hostHomeDir);
   await verify();
@@ -249,8 +271,15 @@ export async function unregisterHostLoginItemWithAttempt(
       hostHomeDir,
     );
     if (verdict.kind !== "live") return false;
-    if (pidMetadataFile !== null && !intentPublished) {
-      before = await readNativeTeardownTarget(pidMetadataFile);
+    if (teardownTarget.kind === "launchd-job" && before.kind === "absent") {
+      before = await readTarget();
+      if (!(await remember(before))) {
+        exitEvidenceUnavailable = true;
+        return false;
+      }
+    }
+    if (teardownTarget.kind === "pid-file" && !intentPublished) {
+      before = await readTarget();
       if (!(await remember(before))) {
         exitEvidenceUnavailable = true;
         return false;
@@ -279,18 +308,15 @@ export async function unregisterHostLoginItemWithAttempt(
   if (!ran && !intentPublished) {
     throw new DesktopAttemptCapabilityError("indeterminate");
   }
-  const after: RestartTargetPublished =
-    pidMetadataFile === null
-      ? { kind: "absent" }
-      : await readNativeTeardownTarget(pidMetadataFile);
+  const after = await readTarget();
   const finalCapture = await remember(after);
   if (!finalCapture) return "exit-evidence-not-saved";
   const proof = await checkNativeTeardownHosts(addressed, before, after);
   let publicationSettled = true;
-  if (pidMetadataFile !== null) {
+  if (teardownTarget.kind === "pid-file") {
     // A foreground or successor host can publish while the kernel probes
     // above are in flight, even while both teardown locks are held.
-    const latest = await readNativeTeardownTarget(pidMetadataFile);
+    const latest = await readNativeTeardownTarget(teardownTarget.path);
     publicationSettled =
       latest.kind === "absent" ||
       (latest.kind === "published" &&

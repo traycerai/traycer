@@ -145,6 +145,7 @@ import {
   serviceLabelFor,
   smAppServiceAgentLabelId,
 } from "../../../../../traycer-cli/src/service/label";
+import { NO_SUPERVISOR_RUN } from "./fixtures/no-supervisor-run";
 // `service/label.ts` is exempt from the dynamic-import requirement above: it
 // imports `node:os`'s `homedir` only for a code path this file never reaches
 // (`serviceLabelFor("production")` returns the static `PRODUCTION_LABEL`
@@ -339,14 +340,7 @@ describe("#2267: registering the login item as a restart fallback must mint a ho
       reachabilityProbe: async () => readinessGate.admitted,
       desktopLockWaitMs: 100,
       desktopLockPollIntervalMs: 10,
-      supervisorRun: {
-        readSupervisorRun: async () => ({
-          state: "not-running",
-          supervisorPid: null,
-          admittedAs: null,
-          cliVersion: null,
-        }),
-      },
+      supervisorRun: NO_SUPERVISOR_RUN,
     });
 
     // The service launch happens as part of the successful register/start
