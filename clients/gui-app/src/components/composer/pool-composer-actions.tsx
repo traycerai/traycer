@@ -275,7 +275,12 @@ function StartSandbox(
           kind: "network-error",
           detail: "",
         }));
-      if (!current()) return;
+      // A Clear drops the placement but not the account's sandbox lists.
+      if (!operation.onOriginSignIn()) return;
+      if (!current()) {
+        refreshSandboxCreateLists(queryClient, directory, result);
+        return;
+      }
 
       const finishing =
         result.kind === "ok"

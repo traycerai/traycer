@@ -148,6 +148,7 @@ const harness = vi.hoisted(() => {
         ) => Promise<SandboxLifecycleVerbFetchResult>
       >(),
     refreshWakeDirectory: vi.fn(),
+    refreshCreateDirectory: vi.fn(),
     runnerHost: null as IRunnerHost | null,
     toastError: vi.fn(),
     toastWarning: vi.fn(),
@@ -184,7 +185,7 @@ vi.mock("@/lib/host", () => {
   const directory = {
     knownHostIds: () => [],
     getLocalEntry: () => null,
-    refresh: vi.fn(),
+    refresh: harness.refreshCreateDirectory,
     findById: (hostId: string) =>
       harness.entry?.hostId === hostId ? harness.entry : null,
     onChange: (listener: () => void) => {
@@ -491,6 +492,7 @@ beforeEach(() => {
     state: null,
   });
   harness.refreshWakeDirectory.mockReset();
+  harness.refreshCreateDirectory.mockReset();
   harness.toastError.mockReset();
   harness.toastWarning.mockReset();
   harness.attachmentMutation = null;
@@ -1452,6 +1454,32 @@ describe("PoolComposerActions", () => {
         .getByRole("button", { name: "Start a sandbox" })
         .matches(":disabled"),
     ).toBe(false);
+  });
+
+  it("still lists a sandbox whose create answers after a Clear", async () => {
+    const create = Promise.withResolvers<SandboxCreateFetchResult>();
+    harness.createSandbox.mockReturnValueOnce(create.promise);
+    renderActions("epic-personal");
+    await pressStart();
+
+    await changeFixture(endPreferenceLifetime);
+    await changeFixture(() =>
+      create.resolve({
+        kind: "ok",
+        accepted: {
+          sandboxId: SANDBOX_ID,
+          hostId: NEW_HOST_ID,
+          sandbox: sandboxSummaryFixture({
+            id: SANDBOX_ID,
+            hostId: NEW_HOST_ID,
+            state: "creating",
+          }),
+        },
+      }),
+    );
+
+    expect(harness.refreshCreateDirectory).toHaveBeenCalledOnce();
+    expect(harness.activate).not.toHaveBeenCalled();
   });
 
   it("activates no Personal sandbox once the preferences of the click have ended", async () => {
