@@ -437,6 +437,7 @@ interface ActiveRun {
    * without it and nothing is to be presented as failed.
    */
   outlivesCandidate: (candidate: OpenEpicStoreHandle | null) => boolean;
+  hasPendingSuccessor: () => boolean;
 }
 
 /**
@@ -574,7 +575,10 @@ function presentationEquals(
   return (
     left.kind === right.kind &&
     left.targetHostId === right.targetHostId &&
-    left.originalHostId === right.originalHostId
+    left.originalHostId === right.originalHostId &&
+    (left.kind !== "failed" ||
+      right.kind !== "failed" ||
+      left.successorPending === right.successorPending)
   );
 }
 
@@ -818,6 +822,8 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     next: EpicSessionPresentationState,
   ): void {
+    if (next.kind === "failed" && entry.run?.hasPendingSuccessor() === true)
+      next = { ...next, successorPending: true };
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
     if (presentationEquals(entry.presentation, next)) return;
@@ -1971,6 +1977,7 @@ function createEpicSessionController(): EpicSessionController {
       cancelled: false,
       cleanup: () => undefined,
       outlivesCandidate: () => false,
+      hasPendingSuccessor: () => false,
     };
     entry.run = run;
     const createHandle = handleFactoryFor(entry, env, inputs);
@@ -2162,6 +2169,12 @@ function createEpicSessionController(): EpicSessionController {
       });
     }
     let settled = false;
+    run.hasPendingSuccessor = () =>
+      current !== null &&
+      entry.session === current &&
+      !run.cancelled &&
+      !settled &&
+      !isEpicSessionHandleDead(nextHandle);
     /** The deadline has passed, and the return goes on behind the pool. */
     let returnHeld = false;
     /** The computer's session ended, and the next try is still to come. */

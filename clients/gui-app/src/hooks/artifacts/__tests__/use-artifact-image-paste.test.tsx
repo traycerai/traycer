@@ -26,6 +26,10 @@ import { Awareness } from "y-protocols/awareness";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import type { ArtifactImagePreparation } from "@/hooks/artifacts/use-artifact-image-operations";
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
+import {
+  artifactImagesSettled,
+  subscribeArtifactImageSettlement,
+} from "@/hooks/artifacts/artifact-image-settlement-barrier";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const sessionHost = vi.hoisted(() => ({
@@ -491,6 +495,39 @@ describe("useArtifactImagePaste", () => {
       alt: "shot.png",
       attachmentHash: "hash-1",
     });
+    editor.destroy();
+  });
+
+  it("keeps the editor handoff waiting until failed Finish rolls back the inserted image", async () => {
+    let rejectFinish: (error: Error) => void = () => {
+      throw new Error("Finish was not started");
+    };
+    commit.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFinish = reject;
+        }),
+    );
+    const editor = makeEditor();
+    const settled = vi.fn(() => expect(countImages(editor)).toBe(0));
+    const unsubscribe = subscribeArtifactImageSettlement(editor, settled);
+    const { result } = renderHook(() =>
+      useArtifactImagePaste(editor, "epic-1", "artifact-1", {
+        canInsert: () => true,
+        subscribe: noReadinessSubscription,
+      }),
+    );
+    act(() => result.current.paste.attachImageFiles([tinyPngFile("shot.png")]));
+    await waitFor(() => expect(countImages(editor)).toBe(1));
+    expect(artifactImagesSettled(editor)).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    act(() => {
+      rejectFinish(new Error("synthetic failure"));
+    });
+    await waitFor(() => expect(artifactImagesSettled(editor)).toBe(true));
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(countImages(editor)).toBe(0);
+    unsubscribe();
     editor.destroy();
   });
 

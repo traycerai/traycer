@@ -19184,6 +19184,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(read().presentation).toMatchObject({
       kind: "failed",
       targetHostId: POOL_HOST_ID,
+      successorPending: true,
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);

@@ -25,7 +25,6 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import {
   EpicSessionPresentationContext,
@@ -77,12 +76,10 @@ export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
-  const poolReplaced = useMaybeEpicStore(
-    (state) => state.poolTaskStatus === "replace",
-    false,
-  );
   const waitingForReturn =
-    sessionReady && poolReplaced && presentation?.targetHostId !== null;
+    sessionReady &&
+    presentation?.kind === "failed" &&
+    presentation.successorPending === true;
   const failure =
     presentation?.kind === "failed" && !waitingForReturn ? presentation : null;
   // A restart can take the entire canvas out through the session gate.

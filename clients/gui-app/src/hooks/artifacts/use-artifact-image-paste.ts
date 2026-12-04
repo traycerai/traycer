@@ -30,6 +30,8 @@ import {
 } from "@/stores/auth/auth-store";
 import { commitArtifactImageWithRetry } from "./commit-artifact-image-with-retry";
 import { useArtifactImageOperations } from "./use-artifact-image-operations";
+import { beginArtifactImageSettlement } from "./artifact-image-settlement-barrier";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 
 export interface PreparedArtifactImage {
   readonly operationId: string;
@@ -53,15 +55,35 @@ const insertedArtifactImages = new WeakMap<
   PreparedArtifactImage,
   Y.XmlElement
 >();
+const pendingImageSettlements = new WeakMap<
+  PreparedArtifactImage,
+  () => void
+>();
+
+function releaseImageSettlement(image: PreparedArtifactImage): void {
+  const release = pendingImageSettlements.get(image);
+  if (release === undefined) return;
+  pendingImageSettlements.delete(image);
+  release();
+}
+
+function insertWithImageSettlement(
+  editor: Editor,
+  image: PreparedArtifactImage,
+  insert: () => boolean,
+): boolean {
+  pendingImageSettlements.set(image, beginArtifactImageSettlement(editor));
+  let inserted = false;
+  try {
+    inserted = insert();
+    return inserted;
+  } finally {
+    if (!inserted) releaseImageSettlement(image);
+  }
+}
 
 function collaborationFragment(editor: Editor): Y.XmlFragment | null {
-  const collaboration = editor.extensionManager.extensions.find(
-    (extension) => extension.name === "collaboration",
-  );
-  const options: unknown = collaboration?.options;
-  if (typeof options !== "object" || options === null) return null;
-  if (!("fragment" in options)) return null;
-  const fragment: unknown = options.fragment;
+  const fragment: unknown = editorYjsBinding(editor)?.type;
   return fragment instanceof Y.XmlFragment ? fragment : null;
 }
 
@@ -286,7 +308,7 @@ export function useArtifactImagePaste(
           );
           const failure = failures.find((error) => error !== null);
           if (failure !== undefined) throw failure;
-        });
+        }).finally(() => releaseImageSettlement(accepted[0]));
       },
       onRejected: (error, aborted) => {
         if (
@@ -358,15 +380,17 @@ export function useArtifactImagePaste(
         editor.state.selection.empty &&
         selectionParent.isTextblock &&
         selectionParent.content.size === 0;
-      const inserted = editor
-        .chain()
-        .focus()
-        .insertContent(
-          replacesEmptyTextblock
-            ? [...imageContent, { type: "paragraph" }]
-            : imageContent,
-        )
-        .run();
+      const inserted = insertWithImageSettlement(editor, images[0], () =>
+        editor
+          .chain()
+          .focus()
+          .insertContent(
+            replacesEmptyTextblock
+              ? [...imageContent, { type: "paragraph" }]
+              : imageContent,
+          )
+          .run(),
+      );
       if (inserted && fragment !== null) {
         imageElements(fragment)
           .filter((image) => !existingImages.has(image))
