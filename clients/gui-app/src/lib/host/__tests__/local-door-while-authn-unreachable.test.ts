@@ -470,6 +470,7 @@ describe("local stream while authn cannot mint", () => {
       const socket = FakeNativeWebSocket.instances[0];
       socket.fireOpen();
       await settle();
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
       expect(sentFramesOfKind(socket, "open")).toEqual([]);
       expect(sentTokens()).not.toContain(expired.token);
       expect(hostDoorStateFor(hostId)?.kind ?? null).toBe(door);
