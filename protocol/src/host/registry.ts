@@ -1097,6 +1097,7 @@ import {
   artifactSubscribeV13,
   artifactSubscribeV14,
   artifactSubscribeV15,
+  artifactSubscribeV16,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   epicGetWorkspaceContextV10,
@@ -16016,8 +16017,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // room onto the revision chain). @1.3 adds read-only docs, @1.4 adds
       // their optional seed coverage receipt, and @1.5 the optional chain
       // position on `doc`, `docUpdate` and `docAck`. Producers gate each
-      // addition on the negotiated minor.
-      latestMinor: 5,
+      // addition on the negotiated minor. @1.6 lets the client state the
+      // minimum chain position it needs on the established subscription.
+      latestMinor: 6,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -16036,6 +16038,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         5: {
           contract: artifactSubscribeV15,
+        },
+        6: {
+          contract: artifactSubscribeV16,
         },
       },
     },

@@ -9,6 +9,7 @@ import {
   artifactSubscribeServerFrameSchemaV15,
   artifactSubscribeV14,
   artifactSubscribeV15,
+  artifactSubscribeV16,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 
@@ -214,5 +215,30 @@ describe("artifact.subscribe@1.5 registry", () => {
 
   it("keeps @1.4 registered as artifactSubscribeV14", () => {
     expect(line.versions[4]?.contract).toBe(artifactSubscribeV14);
+  });
+});
+
+describe("artifact.subscribe@1.6 minimum position", () => {
+  it("negotiates the request on 1.6 without widening the 1.5 client contract", () => {
+    const frame = {
+      kind: "needPublishedSeq",
+      artifactId: "artifact-1",
+      docGuid: "seed-guid",
+      minPublishedSeq: 7,
+      hasBinaryPayload: false,
+    };
+    const registry = hostStreamRpcRegistry["artifact.subscribe"][1];
+    expect(registry.latestMinor).toBe(6);
+    expect(registry.versions[6].contract).toBe(artifactSubscribeV16);
+    expect(artifactSubscribeV16.clientFrameSchema.parse(frame)).toEqual(frame);
+    expect(
+      artifactSubscribeV15.clientFrameSchema.safeParse(frame).success,
+    ).toBe(false);
+    expect(
+      artifactSubscribeV16.clientFrameSchema.safeParse({
+        ...frame,
+        minPublishedSeq: Number.MAX_SAFE_INTEGER + 1,
+      }).success,
+    ).toBe(false);
   });
 });
