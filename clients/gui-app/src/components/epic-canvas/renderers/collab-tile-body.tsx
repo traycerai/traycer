@@ -1,4 +1,5 @@
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import { calculateArtifactFindMatches } from "@/editor-core/extensions/artifact-find-extension";
 import { useStore } from "zustand";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -120,7 +121,10 @@ import {
 import { createArtifactEditorFindAdapter } from "../tile-find/artifact-editor-find-adapter";
 import { seedArtifactTitleHeading } from "./artifact-editor-seed";
 import { useArtifactDocTitleFollow } from "./use-artifact-doc-title-follow";
-import { useCollabTileEditor } from "./use-collab-tile-editor";
+import {
+  useCollabTileEditor,
+  type EditorHandoff,
+} from "./use-collab-tile-editor";
 import { useArtifactServerActions } from "./use-artifact-server-actions";
 import {
   useRepairCommentHighlights,
@@ -531,22 +535,44 @@ function useOwnedDraftForBody(args: {
       const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
       if (
         current?.draftId !== draftId ||
-        current.bodyEditor === editorIdentity ||
+        (current.bodyEditor === editorIdentity && current.bodyDoc === doc) ||
         commentsUnavailable ||
         bodyReadOnly ||
-        editor.isDestroyed ||
-        !draftQuoteMatchesBody(editor.state.doc, current)
+        editor.isDestroyed
       )
         return;
+
+      const matches =
+        current.bodyDoc === doc
+          ? []
+          : calculateArtifactFindMatches(
+              editor.state.doc,
+              current.quotedText,
+              true,
+            );
+      const range = current.bodyDoc === doc ? current : matches.at(0);
+      if (current.bodyDoc !== doc && matches.length !== 1) return;
+      if (
+        range === undefined ||
+        !draftQuoteMatchesBody(editor.state.doc, {
+          ...range,
+          quotedText: current.quotedText,
+        })
+      )
+        return;
+      const bodyRelativeRange = captureDraftRelativeRange(editor, doc, range);
+      if (bodyRelativeRange === null) return;
 
       store.updateDraft(epicId, current.draftId, {
         bodyDoc: doc,
         bodyEditor: editorIdentity,
-        bodyRelativeRange: captureDraftRelativeRange(editor, doc, current),
+        from: range.from,
+        to: range.to,
+        bodyRelativeRange,
       });
       // This transaction does not focus or scroll the body. The draft
       // decoration keeps the selection visible while the composer owns focus.
-      editor.commands.setTextSelection({ from: current.from, to: current.to });
+      editor.commands.setTextSelection({ from: range.from, to: range.to });
     };
 
     const onTransaction = ({ transaction }: { transaction: Transaction }) => {
@@ -898,6 +924,17 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     () => isBodyWriterSealed?.(node.id) === true,
     [isBodyWriterSealed, node.id],
   );
+  const installHandle: OpenEpicStoreHandle & {
+    readonly registerBodyEditorInstall?: (
+      artifactId: string,
+      handoff: EditorHandoff,
+    ) => () => void;
+  } = bodyHandle;
+  const registerHandoff = useCallback(
+    (handoff: EditorHandoff) =>
+      installHandle.registerBodyEditorInstall?.(node.id, handoff),
+    [installHandle, node.id],
+  );
   const editor = useCollabTileEditor({
     doc,
     fragment,
@@ -906,9 +943,13 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     isWriteSealed,
     user,
     onCommentShortcut,
-    anchorScope: commentsSupported ? { epicId, artifactId: node.id } : null,
+    anchorScope:
+      commentArtifactKind !== null ? { epicId, artifactId: node.id } : null,
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
+    focusHandover,
+    scrollContainerRef: editorRootRef,
+    registerHandoff,
   });
   useLayoutEffect(() => {
     if (editor !== null && !editable) editor.setEditable(false, false);
@@ -1145,6 +1186,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     );
   }, [
     editor,
+    doc,
     commentsSupported,
     activeThreadId,
     hoverThreadId,

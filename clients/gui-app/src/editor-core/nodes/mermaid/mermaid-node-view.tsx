@@ -8,12 +8,14 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
+import { registerEditorInputDrain } from "@/editor-core/editor-input-drain";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { appLogger, describeLogErrorSummary } from "@/lib/logger";
@@ -92,6 +94,7 @@ export function MermaidNodeView(props: NodeViewProps) {
   const draftEdited = useRef(false);
   const handleDraftChange = useCallback((code: string) => {
     draftEdited.current = true;
+    draftRef.current = code;
     setDraft(code);
   }, []);
   useEffect(() => {
@@ -113,6 +116,22 @@ export function MermaidNodeView(props: NodeViewProps) {
       });
     },
     [editor, getPos, node.attrs, updateAttributes],
+  );
+
+  useLayoutEffect(
+    () =>
+      registerEditorInputDrain(editor, () => {
+        if (!editing) return true;
+        const pos = getPos();
+        if (typeof pos !== "number") return false;
+        const current = editor.state.doc.nodeAt(pos);
+        if (current === null || current.type.name !== "mermaidBlock")
+          return false;
+        if (current.attrs.code !== draftRef.current)
+          commitDraft(draftRef.current);
+        return editor.state.doc.nodeAt(pos)?.attrs.code === draftRef.current;
+      }),
+    [commitDraft, editing, editor, getPos],
   );
 
   // Debounced attribute commit - writes flow to Yjs at most every 300ms.

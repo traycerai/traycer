@@ -1,0 +1,202 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { Plugin } from "@tiptap/pm/state";
+import { describe, expect, it, vi } from "vitest";
+import { Awareness } from "y-protocols/awareness";
+import * as Y from "yjs";
+import {
+  useCollabTileEditor,
+  type EditorHandoff,
+} from "../use-collab-tile-editor";
+
+function body(text: string) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment("default");
+  const paragraph = new Y.XmlElement("paragraph");
+  const content = new Y.XmlText();
+  content.insert(0, text);
+  paragraph.insert(0, [content]);
+  fragment.insert(0, [paragraph]);
+  return { doc, fragment, awareness: new Awareness(doc) };
+}
+
+describe("collaborative tile editor handoff", () => {
+  it("keeps its editor and view through an editable flip and a registered swap", async () => {
+    const first = body("Alpha one");
+    const second = body("Alpha two");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const registerHandoff = (value: EditorHandoff) => {
+      handoff.current = value;
+      return () => {
+        handoff.current = null;
+      };
+    };
+    const hook = renderHook(
+      ({ editable }) =>
+        useCollabTileEditor({
+          ...first,
+          editable,
+          user,
+          onCommentShortcut: null,
+          anchorScope: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+          registerHandoff,
+        }),
+      { initialProps: { editable: true } },
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null) throw new Error("Expected editor");
+    const view = editor.view;
+    const dom = view.dom;
+    hook.rerender({ editable: false });
+    expect(hook.result.current).toBe(editor);
+    expect(editor.isEditable).toBe(false);
+    hook.rerender({ editable: true });
+    expect(editor.isEditable).toBe(true);
+    if (handoff.current === null)
+      throw new Error("Expected handoff registration");
+    const activeHandoff: EditorHandoff = handoff.current;
+    expect(activeHandoff.drain()).toBe(true);
+    const prepared = activeHandoff.prepareInstall(second);
+    if (prepared === null) throw new Error("Expected prepared handoff");
+    act(() => prepared.install());
+    expect(hook.result.current).toBe(editor);
+    expect(editor.view).toBe(view);
+    expect(view.dom).toBe(dom);
+    expect(view.state.doc.textContent).toBe("Alpha two");
+    act(() => {
+      view.dispatch(view.state.tr.insertText("!", 4));
+    });
+    expect(JSON.stringify(second.fragment.toJSON())).toContain("Alp!ha two");
+    hook.unmount();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("rebuilds on the secured successor after installation throws", async () => {
+    const first = body("Before");
+    const second = body("Before carried");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const registerHandoff = (value: EditorHandoff) => {
+      handoff.current = value;
+      return () => {
+        handoff.current = null;
+      };
+    };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff,
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const oldEditor = hook.result.current;
+    if (oldEditor === null || handoff.current === null)
+      throw new Error("Expected editor and handoff");
+    let armed = false;
+    act(() => {
+      oldEditor.registerPlugin(
+        new Plugin({
+          view: () => {
+            if (armed) throw new Error("Synthetic installation failure");
+            return {};
+          },
+        }),
+      );
+    });
+    const activeHandoff: EditorHandoff = handoff.current;
+    const prepared = activeHandoff.prepareInstall(second);
+    if (prepared === null) throw new Error("Expected prepared handoff");
+    armed = true;
+    act(() => {
+      try {
+        prepared.install();
+      } catch (error) {
+        prepared.fallback(error);
+      }
+    });
+    await waitFor(() => expect(hook.result.current).not.toBe(oldEditor));
+    const nextEditor = hook.result.current;
+    if (nextEditor === null) throw new Error("Expected replacement editor");
+    expect(nextEditor.state.doc.textContent).toBe("Before carried");
+    expect(JSON.stringify(second.fragment.toJSON())).toContain(
+      "Before carried",
+    );
+    hook.unmount();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("waits for the final composition transaction before notifying a waiting handoff", async () => {
+    const first = body("Alpha");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const registerHandoff = (value: EditorHandoff) => {
+      handoff.current = value;
+      return () => {
+        handoff.current = null;
+      };
+    };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff,
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor and handoff");
+    const activeHandoff: EditorHandoff = handoff.current;
+    const settled = vi.fn();
+    const unsubscribe = activeHandoff.onInputSettled(settled);
+    act(() => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionstart", { bubbles: true }),
+      );
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      );
+    });
+    expect(activeHandoff.drain()).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    act(() => {
+      editor.view.dom.dispatchEvent(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          inputType: "insertText",
+        }),
+      );
+      editor.view.dispatch(editor.view.state.tr.insertText("!", 3));
+      editor.view.dom.dispatchEvent(
+        new InputEvent("input", { bubbles: true, inputType: "insertText" }),
+      );
+    });
+    await waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    expect(activeHandoff.drain()).toBe(true);
+    expect(JSON.stringify(first.fragment.toJSON())).toContain("Al!pha");
+    unsubscribe();
+    hook.unmount();
+    first.awareness.destroy();
+    first.doc.destroy();
+  });
+});
