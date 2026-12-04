@@ -260,7 +260,9 @@ export function decideOfflineAgentChipClick(input: {
   readonly legacyWinner: boolean;
   readonly listed: ListedAgentMatch;
   readonly holdsExpectation: boolean;
+  readonly heldByOtherOwner: boolean;
 }): AgentOpenVerdict {
+  if (input.heldByOtherOwner) return NOT_CHECKED;
   return input.source === "list" &&
     input.legacyWinner &&
     input.listed === "same"

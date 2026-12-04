@@ -26,6 +26,7 @@ import {
 import {
   openTileHeldByOtherOwner,
   openTileLandsOnOpenTile,
+  opensPendingMove,
 } from "@/lib/canvas/tile-open/open-tile";
 import {
   CHAT_OPEN_EXPECTATION_UNCHANGED,
@@ -254,11 +255,14 @@ export function useAgentAddressOpen(args: {
               toast.error(AGENT_NOT_CHECKED_NOTICE);
               return;
             }
-            const { placement } = openTileReportingPlacement(
-              chatOpenIntent(verdict.agent),
-              "user",
-            );
+            const intent = chatOpenIntent(verdict.agent);
+            const { placement } = openTileReportingPlacement(intent, "user");
             discardUnplacedChatOpenExpectation(install, placement);
+            // An open decided here that placed nothing, other than a chat
+            // still converting (refused before the canvas), is never silent.
+            if (placement.kind === "not-placed" && !opensPendingMove(intent)) {
+              toast.error(AGENT_NOT_CHECKED_NOTICE);
+            }
             // Placed only when the open created a tile, under the id the
             // canvas gave it: a tile already open (focused instead), an open
             // that placed nothing, or one that joins the address's held
@@ -303,6 +307,7 @@ export function useAgentAddressOpen(args: {
             source,
             legacyWinner: readLegacyWinner(),
             holdsExpectation: addressHoldsExpectation(shown),
+            heldByOtherOwner: openTileHeldByOtherOwner(chatOpenIntent(shown)),
             listed:
               handle === null || canvasHostId === null
                 ? "absent"

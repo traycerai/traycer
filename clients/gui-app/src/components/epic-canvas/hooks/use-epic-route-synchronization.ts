@@ -38,6 +38,7 @@ import {
   MANUAL_TILE_OPEN,
   openTileHeldByOtherOwner,
   openTileLandsOnOpenTile,
+  opensPendingMove,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -57,7 +58,12 @@ import {
   readChatOpenExpectation,
   useHeldChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
-import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
+import {
+  TILE_NOT_PLACED,
+  type TilePlacement,
+} from "@/stores/epics/canvas/actions";
+import { toast } from "sonner";
+import { AGENT_NOT_CHECKED_NOTICE } from "@/components/chat/located-agent-open";
 import {
   armRowNamesHeldChat,
   uniteTaskChats,
@@ -799,7 +805,7 @@ export function useEpicRouteSynchronization(
       // that stays correct if it is ever routed through the boundary.
       { ...MANUAL_TILE_OPEN, provenance: "automatic" },
     );
-    discardUnplacedChatOpenExpectation(install, placement);
+    settleRoutePlacement(install, placement, agentAnswer, intent);
   }, [
     snapshotLoaded,
     records,
@@ -1421,6 +1427,28 @@ function routeAutoOpenTarget(args: {
     args.chats,
   );
   return landing === null ? null : landingTileRef(landing, args.session);
+}
+
+/**
+ * After the route's open: an open that placed nothing takes back the
+ * expectation it filed, and an agent answer that placed nothing, other than a
+ * chat still converting (refused before the canvas), ends with the
+ * not-checked notice rather than in silence.
+ */
+function settleRoutePlacement(
+  install: ChatOpenExpectationInstall,
+  placement: TilePlacement,
+  answer: AgentFocusOpen | null,
+  intent: TileOpenIntent,
+): void {
+  discardUnplacedChatOpenExpectation(install, placement);
+  if (
+    answer !== null &&
+    placement.kind === "not-placed" &&
+    !opensPendingMove(intent)
+  ) {
+    toast.error(AGENT_NOT_CHECKED_NOTICE);
+  }
 }
 
 /** The route's open, carrying the owner an agent answer verified. */

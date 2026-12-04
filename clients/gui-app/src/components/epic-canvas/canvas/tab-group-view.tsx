@@ -58,9 +58,9 @@ import {
   useChatServingHostId,
 } from "@/lib/chats/chat-serving-witness";
 import {
-  chatSessionIsTileOwned,
   useExistingChatSessionFatalClose,
   useExistingChatSessionHandle,
+  useTileSessionAddress,
   useChatSessionHandle,
   usePoolChatLeaseTakenOver,
 } from "@/lib/registries/chat-session-registry";
@@ -68,7 +68,6 @@ import {
   useChatOpenExpectation,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
-import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -1599,7 +1598,10 @@ function usePublishedChatFallbackRef(args: {
   // The tab's OWN bound host (`activeTab.hostId`), which is exactly the host
   // `chat-tile.tsx` opened the session under - peeking any other host's
   // session for this chat id would read a different machine's terminate.
-  const sessionAddress = useTabSessionAddress(activeTab, epicId);
+  const sessionAddress = useTileSessionAddress(
+    activeTab.id,
+    activeTab.instanceId,
+  );
   const fatalClose = useExistingChatSessionFatalClose(
     epicId,
     sessionAddress,
@@ -1686,12 +1688,13 @@ function usePublishedChatFallbackRef(args: {
     openedOwnerUserId: scoped.ownerUserId,
     ownerRefusesStore: scoped.ownerRefusesStore,
   });
-  const fallbackRef = usePublishedFallbackTileRef(
+  const fallbackRef = usePublishedFallbackTileRef({
     decision,
     activeTab,
     activeHostId,
     epicId,
-  );
+    addressEntry,
+  });
   const poolCopySurface = poolCopySurfaceProps(poolCopy, scoped.ownerUserId);
   return {
     fallbackRef,
@@ -1703,27 +1706,6 @@ function usePublishedChatFallbackRef(args: {
     fatalClose: isChat ? fatalClose : null,
     addressOpen: addressOpen.entry,
   };
-}
-
-/**
- * The key this chat tab's session was acquired under: an owner-tagged tab the
- * pool serves holds a stream of its own (`tileInstanceId`), every other tab
- * the chat's shared one. Its fatal close is read on the session that closed.
- */
-function useTabSessionAddress(
-  activeTab: EpicCanvasTileRef,
-  epicId: string,
-): ChatSessionAddress {
-  const ownerUserId = openedChatOwnerUserId(activeTab) ?? undefined;
-  const tagged = { chatId: activeTab.id, tileInstanceId: activeTab.instanceId };
-  const own = useExistingChatSessionHandle(
-    epicId,
-    tagged,
-    ownerUserId === undefined ? null : activeTab.hostId,
-  );
-  return chatSessionIsTileOwned(own?.servingHostId ?? null, ownerUserId)
-    ? tagged
-    : activeTab.id;
 }
 
 /** What a chat tab's open by address expects, while it is held. */
@@ -1829,13 +1811,19 @@ function useAddressOpenEvidence(args: {
   };
 }
 
-function usePublishedFallbackTileRef(
-  decision: ChatFallbackDecision,
-  activeTab: EpicCanvasTileRef,
-  activeHostId: string | null,
-  epicId: string,
-): PublishedChatTileRef | null {
+function usePublishedFallbackTileRef(args: {
+  readonly decision: ChatFallbackDecision;
+  readonly activeTab: EpicCanvasTileRef;
+  readonly activeHostId: string | null;
+  readonly epicId: string;
+  readonly addressEntry: ChatOpenExpectationEntry | null;
+}): PublishedChatTileRef | null {
+  const { decision, activeTab, activeHostId, epicId, addressEntry } = args;
   const { substitute, ownerUserId, readsFromPool } = decision;
+  // Every substitution arm ends here. A chat whose open by address has not
+  // been confirmed to be the one asked for shows no published copy by any of
+  // them: it keeps its ordinary surface.
+  const confirmed = addressEntry === null || addressEntry.checked;
   // The SERVING host is chosen once, when this fallback first opens, and then
   // held. `activeHostId` has to stay reactive for the decision above it (the
   // record gate and `isSameHost` are questions about the projection this render
@@ -1864,7 +1852,7 @@ function usePublishedFallbackTileRef(
   const readingHostId = readsFromPool ? POOL_HOST_ID : mountReadingHostId;
   return useMemo(
     () =>
-      substitute && ownerUserId !== null && readingHostId !== null
+      substitute && confirmed && ownerUserId !== null && readingHostId !== null
         ? makePublishedChatTileRef({
             taskId: epicId,
             chatId: activeTab.id,
@@ -1874,7 +1862,7 @@ function usePublishedFallbackTileRef(
             hostId: readingHostId,
           })
         : null,
-    [substitute, activeTab, ownerUserId, readingHostId, epicId],
+    [substitute, confirmed, activeTab, ownerUserId, readingHostId, epicId],
   );
 }
 

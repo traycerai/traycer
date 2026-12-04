@@ -103,7 +103,12 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  __getOpenEpicRegistryForTests,
+} from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -696,28 +701,51 @@ describe("a listed chat named by its public id", () => {
   });
 });
 
+/** The record of the chat the host is converting from a terminal agent. */
+function convertingRecord(): ChatRecordSummaryV17 {
+  return {
+    chatId: CHAT_A_ID,
+    ownerUserId: OWNER_KEY,
+    originHostId: HOST_ID,
+    title: "Fix the build",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: true,
+  };
+}
+
+/** The open task's tab holds the chat's tile, tagged with `owner` (untagged for `null`). */
+function holdChatTile(owner: string | null): void {
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
+  const node = makeOpenableNodeRef({
+    id: CHAT_A_ID,
+    instanceId: "inst-held",
+    type: "chat",
+    name: "Fix the build",
+    hostId: HOST_ID,
+  });
+  store.openTileInTab(
+    "tab-open",
+    owner === null ? node : { ...node, ownerUserId: owner },
+  );
+}
+
 describe("a click with the open's tab holding a tile at the chip's address", () => {
   function listedByPublicId(): OpenEpicStoreHandle {
     const handle = openEpicListing({ chats: [CHAT_A] });
     statePublicIds(handle, [{ chatId: CHAT_A_ID, publicId: PUBLIC_A }]);
     return handle;
-  }
-
-  /** The open task's tab holds the chat's tile, tagged with `owner` (untagged for `null`). */
-  function holdChatTile(owner: string | null): void {
-    const store = useEpicCanvasStore.getState();
-    store.openEpicTabWithId("tab-open", OPEN_TASK_ID, "Task");
-    const node = makeOpenableNodeRef({
-      id: CHAT_A_ID,
-      instanceId: "inst-held",
-      type: "chat",
-      name: "Fix the build",
-      hostId: HOST_ID,
-    });
-    store.openTileInTab(
-      "tab-open",
-      owner === null ? node : { ...node, ownerUserId: owner },
-    );
   }
 
   function answerAsTheListedAgent(): void {
@@ -746,6 +774,47 @@ describe("a click with the open's tab holding a tile at the chip's address", () 
     expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-held"]);
     expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
     expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("says it could not check an open the canvas turned into nothing placed, discarding the expectation it filed", async () => {
+    navigation.mode = "nowhere";
+    answerAsTheListedAgent();
+    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
+
+    fireEvent.click(await chipOfChatA());
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays silent for a chat the task's open session now lists converting: the navigation refuses it before the canvas", async () => {
+    navigation.mode = "real";
+    answerAsTheListedAgent();
+    renderMarkdown(listedByPublicId(), `Ask ${PUBLIC_A} now.`);
+    const chip = await chipOfChatA();
+    // The registry's own open session of the task lists the chat converting.
+    newEmptyEpicSession(OPEN_TASK_ID, HOST_ID)
+      .store.getState()
+      .applyChatRecords([convertingRecord()], null);
+    onTestFinished(() => {
+      __getOpenEpicRegistryForTests().disposeAll();
+    });
+
+    fireEvent.click(chip);
+
+    await waitFor(() => {
+      expect(mocks.openTile).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+    expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
   });
 
   it.each([
@@ -1414,6 +1483,27 @@ describe("whether the host can be asked is decided before the click", () => {
   });
 
   describe("when the session peer's handshake states no agent.resolveReference, with only the pool reachable", () => {
+    it("is not checked, opening nothing and asking nothing, for the old lookup's winner when a tile of another owner holds the address", async () => {
+      holdChatTile("owner-key-other");
+      renderMarkdown(
+        openEpicListing({ chats: [CHAT_A] }),
+        `Ask ${CHAT_A_ID} now.`,
+      );
+      const chip = await chipOfChatA();
+      act(() => {
+        recordNegotiatedHostMethods(HOST_ID, ["epic.listTasks"]);
+      });
+
+      fireEvent.click(chip);
+
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(mocks.request).not.toHaveBeenCalled();
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-held"]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    });
+
     it("a chip for a chat the task lists opens the old lookup's winner unpinned: one tile, no expectation, no notice, and nothing is asked", async () => {
       const handle = openEpicListing({ chats: [CHAT_A] });
       renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
@@ -2294,6 +2384,23 @@ describe("a chat the host is still converting from a terminal agent", () => {
       answerListWith(handle, [listedRow(false)]);
       return handle;
     }
+
+    it("is not checked, opening nothing, when a tile of another owner holds the address", async () => {
+      holdChatTile("owner-key-other");
+      const held = await clickAndHold(
+        listedReady(),
+        CHAT_A_ID,
+        BELOW_EXPECTATION,
+      );
+
+      await held.releaseAndSettle();
+
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(mocks.openTile).not.toHaveBeenCalled();
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual(["inst-held"]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+    });
 
     it("opens unpinned while nothing is converting", async () => {
       const held = await clickAndHold(

@@ -239,7 +239,21 @@ import {
   getChatSessionRegistry,
   useChatSessionHandle,
   useExistingChatSessionFatalClose,
+  useTileSessionAddress,
 } from "@/lib/registries/chat-session-registry";
+import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import type { ChatSessionAddress } from "@/stores/chats/session-registry";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type { ChatOpenExpectationEntry } from "@/lib/chats/chat-open-expectations";
+import {
+  __resetEpicParkingForTests,
+  isEpicParked,
+} from "@/lib/epics/epic-parking";
+import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { __resetCrossWindowEpicVisibilityForTests } from "@/lib/epics/cross-window-epic-visibility";
+import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -2086,6 +2100,352 @@ describe("a tile holding an open expectation follows the line of the peer servin
       expect(toastError).toHaveBeenCalledTimes(1);
       expect(readChatOpenExpectation(ADDRESS)?.token).toBe(second);
       expect(addressTiles()).toEqual(["inst-2"]);
+    });
+  });
+});
+
+describe("the session a chat tile's binding selected, as the tab reads it", () => {
+  const EPIC_ID = "epic-1";
+  const CHAT_ID = "chat-own-address";
+  const OWNER_HOST_ID = teamSandboxEntry.hostId;
+  const TAB_ID = "tab-own-address";
+  const OWNER_USER_ID = "owner-key-1";
+  const INSTANCE = "inst-own-address";
+  const OWN = { chatId: CHAT_ID, tileInstanceId: INSTANCE };
+  const ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ID, hostId: OWNER_HOST_ID };
+  const EXPECTED = { ownerUserId: OWNER_USER_ID, publicId: "agt-public-1" };
+
+  afterEach(() => {
+    cleanup();
+    disposeAllChatSessions();
+    servingWitness?.dispose();
+    servingWitness = null;
+    hostEntryRef.value = null;
+    globalClientRef.value = null;
+    openTransportRef.fn = null;
+    readySessionHosts.value = new Set();
+    __resetChatOpenExpectationsForTests();
+    __resetEpicParkingForTests();
+    __resetCrossWindowEpicVisibilityForTests();
+    vi.useRealTimers();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useAuthStore.setState({ profile: null, status: "signed-out" });
+  });
+
+  /** The chat's tile `instanceId` open in the header tab of the task. */
+  function openTile(instanceId: string): void {
+    const store = useEpicCanvasStore.getState();
+    if (store.tabsById[TAB_ID] === undefined) {
+      store.openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
+    }
+    store.openTileInTab(
+      TAB_ID,
+      makeOpenableNodeRef({
+        id: CHAT_ID,
+        instanceId,
+        type: "chat",
+        name: "Fix the build",
+        hostId: OWNER_HOST_ID,
+      }),
+    );
+  }
+
+  /** Closes the chat's tile `instanceId` as a person closing its tab does. */
+  function closeTile(instanceId: string): void {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    const pane =
+      canvas === undefined
+        ? undefined
+        : collectPanes(canvas.root).find((candidate) =>
+            candidate.tabInstanceIds.includes(instanceId),
+          );
+    if (pane === undefined) throw new Error("the tile is on no pane");
+    act(() => {
+      useEpicCanvasStore.getState().closeCanvasTab(TAB_ID, pane.id, instanceId);
+    });
+  }
+
+  /** The key a tab opened now would read for `instanceId`, with no binding mounted. */
+  function addressRead(instanceId: string) {
+    return renderHook(() => useTileSessionAddress(CHAT_ID, instanceId), {
+      wrapper,
+    }).result.current;
+  }
+
+  /** A team sandbox and the pool, both serving at the expectation line. */
+  function servePoolAndOwner(): WireOpen[] {
+    const opened: WireOpen[] = [];
+    signIn();
+    openTransportRef.fn = (servingHostId) => {
+      const client = new NegotiatingChatClient(
+        servingHostId,
+        () => CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+        opened,
+      );
+      return { wsStreamClient: client, close: () => client.close() };
+    };
+    globalClientRef.value = buildGlobalClient();
+    hostEntryRef.value = ownableTeamSandbox();
+    readySessionHosts.value = new Set([OWNER_HOST_ID]);
+    return opened;
+  }
+
+  interface TileRead {
+    readonly address: ChatSessionAddress;
+    readonly fatalClose: FatalErrorDetails | null;
+    readonly addressEntry: ChatOpenExpectationEntry | null;
+    readonly otherInstance: ChatSessionAddress;
+  }
+
+  /**
+   * What a tab of the chat wires: the tile's own binding, mounted only while
+   * its tile is on a canvas, and the address and close the tab reads.
+   */
+  function mountTile(
+    instanceId: string,
+    ownerUserId: string | undefined,
+    ownerPoolState: ChatOwnerPoolState,
+  ) {
+    const result: { current: TileRead } = {
+      current: {
+        address: CHAT_ID,
+        fatalClose: null,
+        addressEntry: null,
+        otherInstance: CHAT_ID,
+      },
+    };
+    function Binding(props: { readonly state: ChatOwnerPoolState }): null {
+      useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, {
+        enabled: true,
+        instanceId,
+        ownerUserId,
+        ownerPoolState: props.state,
+      });
+      const address = useTileSessionAddress(CHAT_ID, instanceId);
+      const addressEntry = useChatOpenExpectation(ADDRESS);
+      result.current = {
+        address,
+        fatalClose: useExistingChatSessionFatalClose(
+          EPIC_ID,
+          address,
+          OWNER_HOST_ID,
+          addressEntry,
+        ),
+        addressEntry,
+        otherInstance: useTileSessionAddress(CHAT_ID, "inst-another-tile"),
+      };
+      return null;
+    }
+    function Tile(props: { readonly state: ChatOwnerPoolState }): ReactNode {
+      const onCanvas = useEpicCanvasStore((state) =>
+        Object.values(state.canvasByTabId).some(
+          (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+        ),
+      );
+      return onCanvas ? <Binding state={props.state} /> : null;
+    }
+    const view = render(<Tile state={ownerPoolState} />, { wrapper });
+    return {
+      result,
+      rerender: (props: { readonly state: ChatOwnerPoolState }): void => {
+        view.rerender(<Tile state={props.state} />);
+      },
+      unmount: view.unmount,
+    };
+  }
+
+  function fatal(open: WireOpen | undefined, code: string): void {
+    if (open === undefined) throw new Error("the peer was never opened");
+    act(() => {
+      open.session.emitFatalWithCode(code, code);
+    });
+  }
+
+  const on = (opened: WireOpen[], hostId: string): WireOpen | undefined =>
+    opened.find((open) => open.hostId === hostId);
+
+  it("is the tile's own key while the pool serves it, and the chat's shared key for an untagged tile", async () => {
+    const opened = servePoolAndOwner();
+    openTile(INSTANCE);
+    const tagged = mountTile(INSTANCE, OWNER_USER_ID, "offline");
+    await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
+
+    expect(tagged.result.current.address).toEqual(OWN);
+    tagged.unmount();
+
+    openTile("inst-untagged");
+    const untagged = mountTile("inst-untagged", undefined, "offline");
+    await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
+    expect(untagged.result.current.address).toBe(CHAT_ID);
+  });
+
+  it("is never another tile's key: a different instance of the chat reads the shared key", async () => {
+    const opened = servePoolAndOwner();
+    openTile(INSTANCE);
+    const { result } = mountTile(INSTANCE, OWNER_USER_ID, "offline");
+    await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
+
+    expect(result.current.address).toEqual(OWN);
+    expect(result.current.otherInstance).toBe(CHAT_ID);
+  });
+
+  it("follows the binding from the pool to the proven owner: the owner session's close is read, and the warm pool slot's old close is not", async () => {
+    const opened = servePoolAndOwner();
+    openTile(INSTANCE);
+    const { result, rerender } = mountTile(INSTANCE, OWNER_USER_ID, "offline");
+    await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
+    fatal(on(opened, POOL_HOST_ID), "CHAT_INDEX_UNAVAILABLE");
+    expect(result.current.address).toEqual(OWN);
+    expect(result.current.fatalClose?.code).toBe("CHAT_INDEX_UNAVAILABLE");
+
+    // The owner comes up and refuses the store: proven, so the binding moves.
+    rerender({ state: "ready" });
+    await waitFor(() => expect(on(opened, OWNER_HOST_ID)).toBeDefined());
+    fatal(on(opened, OWNER_HOST_ID), "HOST_OLDER_THAN_DATA");
+
+    await waitFor(() => expect(result.current.address).toBe(CHAT_ID));
+    expect(result.current.fatalClose?.code).toBe("HOST_OLDER_THAN_DATA");
+    // The released pool slot still holds its old close, and is not read.
+    const warm = getChatSessionRegistry().peek(EPIC_ID, OWN, OWNER_HOST_ID);
+    expect(warm?.store.getState().fatalClose?.code).toBe(
+      "CHAT_INDEX_UNAVAILABLE",
+    );
+  });
+
+  describe("a pool-selected tile's refusal", () => {
+    it("is read under the tile's own key, and retires the tile and its record", async () => {
+      const toastError = vi.spyOn(toast, "error");
+      const opened = servePoolAndOwner();
+      installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+      openTile(INSTANCE);
+      const view = mountTile(INSTANCE, OWNER_USER_ID, "offline");
+      const retire = (members: ReadonlySet<string>): void => {
+        useEpicCanvasStore
+          .getState()
+          .retireRefusedChatTiles(EPIC_ID, members, TAB_ID);
+      };
+      renderHook(
+        () => {
+          const entry = useChatOpenExpectation(ADDRESS);
+          const address = useTileSessionAddress(CHAT_ID, INSTANCE);
+          useCloseRefusedAddressOpen({
+            address: ADDRESS,
+            instanceId: INSTANCE,
+            expectation: entry,
+            fatalClose: useExistingChatSessionFatalClose(
+              EPIC_ID,
+              address,
+              OWNER_HOST_ID,
+              entry,
+            ),
+            retire,
+          });
+        },
+        { wrapper },
+      );
+      await waitFor(() => expect(on(opened, POOL_HOST_ID)).toBeDefined());
+      expect(view.result.current.address).toEqual(OWN);
+
+      fatal(on(opened, POOL_HOST_ID), CHAT_EXPECTATION_MISMATCH_CODE);
+
+      await waitFor(() =>
+        expect(toastError.mock.calls.map(([notice]) => notice)).toEqual([
+          AGENT_NOT_IDENTIFIED_NOTICE,
+        ]),
+      );
+      expect(
+        Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+          (canvas) => Object.keys(canvas?.tilesByInstanceId ?? {}),
+        ),
+      ).toEqual([]);
+      expect(addressRead(INSTANCE)).toBe(CHAT_ID);
+      toastError.mockRestore();
+    });
+  });
+
+  describe("the record is bounded", () => {
+    async function pooledTile(instanceId: string) {
+      const view = mountTile(instanceId, OWNER_USER_ID, "offline");
+      await waitFor(() =>
+        expect(view.result.current.address).toEqual({
+          chatId: CHAT_ID,
+          tileInstanceId: instanceId,
+        }),
+      );
+      return view;
+    }
+
+    it("is gone when the tile is closed", async () => {
+      servePoolAndOwner();
+      openTile(INSTANCE);
+      const { unmount } = await pooledTile(INSTANCE);
+      unmount();
+      expect(addressRead(INSTANCE)).toEqual(OWN);
+
+      closeTile(INSTANCE);
+
+      expect(addressRead(INSTANCE)).toBe(CHAT_ID);
+    });
+
+    it("is gone when the task parks, while the tile stays on its canvas", async () => {
+      servePoolAndOwner();
+      // Visible while the tile opens, so the hidden window is armed below.
+      setEpicSurfaceVisibility(EPIC_ID, "view-a", true);
+      openTile(INSTANCE);
+      __syncEpicParkingOpenTabsForTests();
+      const { unmount } = await pooledTile(INSTANCE);
+      unmount();
+      // A task holding a live session does not park.
+      disposeAllChatSessions();
+      expect(addressRead(INSTANCE)).toEqual(OWN);
+
+      vi.useFakeTimers();
+      act(() => {
+        setEpicSurfaceVisibility(EPIC_ID, "view-a", false);
+        vi.advanceTimersByTime(PARK_HIDDEN_EPIC_AFTER_MS);
+      });
+
+      expect(isEpicParked(EPIC_ID)).toBe(true);
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId[
+          INSTANCE
+        ],
+      ).toBeDefined();
+      expect(addressRead(INSTANCE)).toBe(CHAT_ID);
+    });
+
+    it("holds nothing for a tile closed after any number of opens", async () => {
+      servePoolAndOwner();
+      const instances = Array.from(
+        { length: 5 },
+        (_unused, cycle) => `inst-cycle-${cycle}`,
+      );
+      for (const instanceId of instances) {
+        openTile(instanceId);
+        const { unmount } = await pooledTile(instanceId);
+        unmount();
+        closeTile(instanceId);
+      }
+
+      const { result } = renderHook(
+        () => instances.map((id) => useTileSessionAddress(CHAT_ID, id)),
+        { wrapper },
+      );
+      expect(result.current).toEqual(instances.map(() => CHAT_ID));
+    });
+
+    it("is not read for an instance id restored after it was closed, until its new binding records", async () => {
+      servePoolAndOwner();
+      openTile(INSTANCE);
+      const first = await pooledTile(INSTANCE);
+      first.unmount();
+
+      closeTile(INSTANCE);
+      openTile(INSTANCE);
+      expect(addressRead(INSTANCE)).toBe(CHAT_ID);
+
+      const restored = await pooledTile(INSTANCE);
+      expect(restored.result.current.address).toEqual(OWN);
     });
   });
 });

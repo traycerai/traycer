@@ -8,6 +8,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -40,8 +41,13 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
 import {
   useHostMethodSupport,
+  useHostMethodSupportReader,
   useNegotiatedStreamMethodVersion,
 } from "@/hooks/host/use-host-supports-method";
+import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ResolveAgentReferenceResponse } from "@traycer/protocol/host/agent/reference";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import {
   addressHeldByOtherOwner,
@@ -259,11 +265,114 @@ function describeRouteFocusRequest(
 type Verdict =
   | Exclude<AgentFocusRequest, { kind: "refused" } | { kind: "none" }>
   | { readonly kind: "refused"; readonly notice: string }
-  | { readonly kind: "fault"; readonly error: HostRpcError }
-  /** The serving stream ended before any state; re-read before refusing. */
-  | { readonly kind: "unserved" };
+  | { readonly kind: "fault"; readonly error: HostRpcError };
 
-const UNSERVED: Verdict = { kind: "unserved" };
+function isRefusal(
+  verdict: Verdict,
+): verdict is Extract<Verdict, { kind: "refused" } | { kind: "fault" }> {
+  return verdict.kind === "refused" || verdict.kind === "fault";
+}
+
+type AnsweredPlacement = "places" | "reuses" | "held-by-other-owner";
+
+/**
+ * How the route's open of the answered chat would land in this request's tab:
+ * on a tile already open, on nothing (another owner's tile holds the
+ * address), or as a new tile.
+ */
+function answeredPlacementIn(
+  canvas: EpicCanvasState | undefined,
+  answered: {
+    readonly chatId: string | null;
+    readonly hostId: string | null;
+    readonly ownerUserId: string | null;
+  },
+): AnsweredPlacement {
+  const { chatId, hostId, ownerUserId } = answered;
+  if (
+    canvas === undefined ||
+    chatId === null ||
+    hostId === null ||
+    ownerUserId === null
+  ) {
+    return "places";
+  }
+  const probe = {
+    node: { id: chatId, type: "chat" as const, hostId },
+    dedupe: true,
+    modifiers: null,
+    addressOwnerUserId: ownerUserId,
+  };
+  if (addressHeldByOtherOwner(probe, canvas)) return "held-by-other-owner";
+  return openTileHit(probe, canvas) === null ? "places" : "reuses";
+}
+
+/** Every fact outside the answer a focus request's verdict is decided on. */
+interface FocusVerdictFacts {
+  readonly support: boolean | null;
+  readonly listed: ListedAgentMatch;
+  readonly answeredPlacement: AnsweredPlacement;
+  readonly servingSettled: boolean;
+  readonly servingUnserved: boolean;
+  readonly servingVersion: SchemaVersion | null;
+}
+
+/** A focus request's verdict, from its answer and the facts it stands on. */
+function decideFocusVerdict(input: {
+  readonly answer: {
+    readonly isEnabled: boolean;
+    readonly error: HostRpcError | null;
+    readonly result: ResolveAgentReferenceResponse["result"] | undefined;
+  };
+  readonly epicId: string;
+  readonly publicId: string;
+  readonly facts: FocusVerdictFacts;
+}): Verdict {
+  const { answer, epicId, publicId, facts } = input;
+  // A peer whose handshake states no resolver cannot check the agent. One
+  // not known yet waits for its handshake.
+  if (facts.support === false) {
+    return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
+  }
+  // An answer or error kept from a query that can no longer run does not
+  // count: the observer's own effective state, which also turns off when
+  // the host stops being ready or the client goes, not only the flag asked.
+  if (!answer.isEnabled) return NOT_ASKING;
+  if (answer.error !== null) {
+    const error = answer.error;
+    if (
+      error.code === "AGENT_REFERENCE_UNCHECKED" ||
+      isTransientHostRpcFailure(error)
+    ) {
+      return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
+    }
+    return { kind: "fault", error };
+  }
+  if (answer.result === undefined) return ASKING;
+  const agent = answer.result.match === "agent" ? answer.result.agent : null;
+  // The request names the public id the click proved. An answer for any
+  // other agent - one this task's list knows the text as a storage id of, or
+  // one whose public id changed - opens nothing, focuses nothing and files
+  // no expectation.
+  if (
+    agent === null ||
+    agent.identity.taskId !== epicId ||
+    agent.publicId?.toLowerCase() !== publicId.toLowerCase()
+  ) {
+    return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
+  }
+  return decideFocusOpen({
+    agent,
+    askedText: publicId,
+    epicId,
+    listed: facts.listed,
+    answeredTileReused: facts.answeredPlacement === "reuses",
+    answeredHeldByOtherOwner: facts.answeredPlacement === "held-by-other-owner",
+    servingSettled: facts.servingSettled,
+    servingUnserved: facts.servingUnserved,
+    servingVersion: facts.servingVersion,
+  });
+}
 
 /**
  * The serving peer of the answered chat and its `chat.subscribe` line: whether
@@ -405,7 +514,9 @@ function decideFocusOpen(input: {
   const unlined = decideAt(null);
   const needsLine = unlined.kind === "open-here" && unlined.expected !== null;
   if (needsLine && !input.servingSettled) {
-    return input.servingUnserved ? UNSERVED : ASKING;
+    return input.servingUnserved
+      ? { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE }
+      : ASKING;
   }
   if (needsLine && input.servingVersion === null) return AWAITING_LINE;
   const decided = needsLine ? decideAt(input.servingVersion) : unlined;
@@ -444,6 +555,7 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const sessionHostId = useCanvasHostId();
   const handle = useOpenEpicHandle();
   const support = useHostMethodSupport(sessionHostId, METHOD);
+  const readSupport = useHostMethodSupportReader(sessionHostId, METHOD);
   const supported = support === true;
   const viewerUserId = useCloudChatViewerId();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
@@ -473,41 +585,31 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const result = answer.data?.result;
   const agent = result?.match === "agent" ? result.agent : null;
   const answeredChatId = agent?.identity.chatId ?? null;
-  const listed = useStore(handle.store, (state) =>
-    agent === null || sessionHostId === null
-      ? "absent"
-      : listedAgentMatch(state, agent, sessionHostId),
+  const listedIn = useCallback(
+    (state: OpenEpicState): ListedAgentMatch =>
+      agent === null || sessionHostId === null
+        ? "absent"
+        : listedAgentMatch(state, agent, sessionHostId),
+    [agent, sessionHostId],
   );
+  const listed = useStore(handle.store, listedIn);
   const answeredHostId = agent?.ownerHostId ?? null;
+  const answeredOwnerUserId = agent?.identity.ownerUserId ?? null;
   // The route opens the answer into this request's tab with a plain intent
   // (dedupe on, no modifiers): it lands on a tile already open only when that
   // tab's dedupe finds one. One open only in another header tab is a new open.
-  const answeredOwnerUserId = agent?.identity.ownerUserId ?? null;
-  const answeredPlacement = useEpicCanvasStore((state) => {
-    if (
-      answeredChatId === null ||
-      answeredHostId === null ||
-      answeredOwnerUserId === null
-    ) {
-      return "places";
-    }
-    const canvas = state.canvasByTabId[tabId];
-    if (canvas === undefined) return "places";
-    const probe = {
-      node: {
-        id: answeredChatId,
-        type: "chat" as const,
+  const placementIn = useCallback(
+    (canvas: EpicCanvasState | undefined): AnsweredPlacement =>
+      answeredPlacementIn(canvas, {
+        chatId: answeredChatId,
         hostId: answeredHostId,
-      },
-      dedupe: true,
-      modifiers: null,
-      addressOwnerUserId: answeredOwnerUserId,
-    };
-    if (addressHeldByOtherOwner(probe, canvas)) return "held-by-other-owner";
-    return openTileHit(probe, canvas) === null ? "places" : "reuses";
-  });
-  const answeredTileReused = answeredPlacement === "reuses";
-  const answeredHeldByOtherOwner = answeredPlacement === "held-by-other-owner";
+        ownerUserId: answeredOwnerUserId,
+      }),
+    [answeredChatId, answeredHostId, answeredOwnerUserId],
+  );
+  const answeredPlacement = useEpicCanvasStore((state) =>
+    placementIn(state.canvasByTabId[tabId]),
+  );
   const answeredServingKey = useMemo(
     (): ChatServingKey | null =>
       answeredHostId === null || answeredChatId === null
@@ -529,64 +631,39 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
     sessionHostId,
   });
 
-  const decided = useMemo((): Verdict => {
-    // An answer or error kept from a query that can no longer run does not
-    // count: the observer's own effective state, which also turns off when
-    // the host stops being ready or the client goes, not only the flag asked.
-    // A peer whose handshake states no resolver cannot check the agent. One
-    // not known yet waits for its handshake.
-    if (support === false) {
-      return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
-    }
-    if (!answer.isEnabled) return NOT_ASKING;
-    if (answer.error !== null) {
-      const error = answer.error;
-      if (
-        error.code === "AGENT_REFERENCE_UNCHECKED" ||
-        isTransientHostRpcFailure(error)
-      ) {
-        return { kind: "refused", notice: AGENT_NOT_CHECKED_NOTICE };
-      }
-      return { kind: "fault", error };
-    }
-    if (result === undefined) return ASKING;
-    // The request names the public id the click proved. An answer for any
-    // other agent - one this task's list knows the text as a storage id of, or
-    // one whose public id changed - opens nothing, focuses nothing and files
-    // no expectation.
-    if (
-      agent === null ||
-      agent.identity.taskId !== epicId ||
-      agent.publicId?.toLowerCase() !== publicId.toLowerCase()
-    ) {
-      return { kind: "refused", notice: AGENT_NOT_IDENTIFIED_NOTICE };
-    }
-    return decideFocusOpen({
-      agent,
-      askedText: publicId,
+  const decided = useMemo(
+    (): Verdict =>
+      decideFocusVerdict({
+        answer: {
+          isEnabled: answer.isEnabled,
+          error: answer.error,
+          result,
+        },
+        epicId,
+        publicId,
+        facts: {
+          support,
+          listed,
+          answeredPlacement,
+          servingSettled,
+          servingUnserved,
+          servingVersion,
+        },
+      }),
+    [
+      answer.isEnabled,
+      answer.error,
+      result,
       epicId,
+      publicId,
+      support,
       listed,
-      answeredTileReused,
-      answeredHeldByOtherOwner,
+      answeredPlacement,
       servingSettled,
       servingUnserved,
       servingVersion,
-    });
-  }, [
-    support,
-    answer.isEnabled,
-    answer.error,
-    result,
-    agent,
-    epicId,
-    publicId,
-    listed,
-    answeredTileReused,
-    answeredHeldByOtherOwner,
-    servingSettled,
-    servingUnserved,
-    servingVersion,
-  ]);
+    ],
+  );
   // Only a validated answer that files an expectation and whose peer states
   // no line yet starts an attempt; a peer that still states none after it is
   // not checked.
@@ -598,33 +675,51 @@ export function AgentFocusRequestEffects(props: AgentFocusRequestKey): null {
   const verdict =
     decided === AWAITING_LINE && lineAttemptSettled ? LINE_NOT_STATED : decided;
 
+  // The verdict decided again on every fact a refusal stands on, read as it
+  // is now rather than at render: whether the peer resolves references, the
+  // task's list, the tab's tiles at the address, the serving stream's end and
+  // the serving peer's line. The answer and the line attempt are this
+  // request's own and do not move under it.
+  const revalidate = useEffectEvent((): Verdict => {
+    const live = decideFocusVerdict({
+      answer: { isEnabled: answer.isEnabled, error: answer.error, result },
+      epicId,
+      publicId,
+      facts: {
+        support: readSupport(),
+        listed: listedIn(handle.store.getState()),
+        answeredPlacement: placementIn(
+          useEpicCanvasStore.getState().canvasByTabId[tabId],
+        ),
+        servingSettled,
+        servingUnserved: readServingUnserved(),
+        servingVersion:
+          answeredServingKey === null
+            ? null
+            : getNegotiatedStreamMethodVersion(servingHostId, "chat.subscribe"),
+      },
+    });
+    return live === AWAITING_LINE && lineAttemptSettled
+      ? LINE_NOT_STATED
+      : live;
+  });
+
   const key = keyOf({ epicId, tabId, publicId, focusedAt });
 
   // Publishing carries the expectation and files none: the route installs it
-  // in the step that places the tile.
+  // in the step that places the tile. A refusal is said and published only
+  // while it still stands on the facts as they are now; a fact that moved
+  // since render notifies its store, and the next render decides.
   useEffect(() => {
-    // The render read the witness before this request's retain opened its
-    // own stream; an end heard by an earlier attempt is not this request's.
-    // The retain's effect has run by now, so the witness is read again.
-    if (verdict.kind === "unserved" && !readServingUnserved()) return;
-    if (verdict.kind === "unserved") {
-      toast.error(AGENT_NOT_CHECKED_NOTICE, {
-        id: `agent-focus-refused:${key}`,
-      });
-    } else if (verdict.kind === "fault") {
-      toastFromHostError(verdict.error, AGENT_NOT_CHECKED_NOTICE);
-    } else if (verdict.kind === "refused") {
-      toast.error(verdict.notice, { id: `agent-focus-refused:${key}` });
+    const standing = isRefusal(verdict) ? revalidate() : verdict;
+    if (isRefusal(verdict) && !isRefusal(standing)) return;
+    if (standing.kind === "fault") {
+      toastFromHostError(standing.error, AGENT_NOT_CHECKED_NOTICE);
+    } else if (standing.kind === "refused") {
+      toast.error(standing.notice, { id: `agent-focus-refused:${key}` });
     }
-    publish(
-      key,
-      verdict.kind === "fault" ||
-        verdict.kind === "refused" ||
-        verdict.kind === "unserved"
-        ? REFUSED
-        : verdict,
-    );
-  }, [verdict, key, readServingUnserved]);
+    publish(key, isRefusal(standing) ? REFUSED : standing);
+  }, [verdict, key]);
 
   useEffect(() => () => publish(key, null), [key]);
 

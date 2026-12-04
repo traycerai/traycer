@@ -275,7 +275,7 @@ function openTileThrough(
  * epic with no open session yet is left to the chat tile's own gate, which
  * holds a pending chat's session closed once the tile mounts.
  */
-function opensPendingMove(intent: TileOpenIntent): boolean {
+export function opensPendingMove(intent: TileOpenIntent): boolean {
   const { node } = intent;
   if (node.type !== "chat") return false;
   const epicId =

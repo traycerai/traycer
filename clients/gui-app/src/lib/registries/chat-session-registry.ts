@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
@@ -8,6 +9,7 @@ import {
   type RefObject,
 } from "react";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   ChatStreamClient,
@@ -318,6 +320,7 @@ export function disposeAllChatSessions(): void {
  */
 subscribeEpicParking((epicId) => {
   if (!isEpicParked(epicId)) return;
+  dropTileSessionAddresses((_instanceId, entry) => entry.epicId === epicId);
   registry.disposeForEpic(epicId);
 });
 
@@ -328,22 +331,103 @@ export function useChatSessionHandle(
 ): ChatSessionStoreHandle | null {
   const epicId = useOpenEpicId();
   const tile = typeof acquisition === "boolean" ? null : acquisition;
-  return (
-    useChatSessionHandleInContainer({
-      epicId,
-      chatId,
-      hostId,
-      enabled:
-        typeof acquisition === "boolean" ? acquisition : acquisition.enabled,
-      fatalCloseNotification: "raise",
-      instanceId: tile?.instanceId,
-      ownerUserId: tile?.ownerUserId,
-      ownerPoolState: tile?.ownerPoolState,
-      servingHostOverride: tileServingHostOverride(hostId, tile),
-      poolRecoveryHandshake: tile?.poolRecoveryHandshake,
-      backgroundRecovery:
-        tile?.ownerProbe === true || tile?.poolRecoveryHandshake !== undefined,
-    })?.handle ?? null
+  const binding = useChatSessionHandleInContainer({
+    epicId,
+    chatId,
+    hostId,
+    enabled:
+      typeof acquisition === "boolean" ? acquisition : acquisition.enabled,
+    fatalCloseNotification: "raise",
+    instanceId: tile?.instanceId,
+    ownerUserId: tile?.ownerUserId,
+    ownerPoolState: tile?.ownerPoolState,
+    servingHostOverride: tileServingHostOverride(hostId, tile),
+    poolRecoveryHandshake: tile?.poolRecoveryHandshake,
+    backgroundRecovery:
+      tile?.ownerProbe === true || tile?.poolRecoveryHandshake !== undefined,
+  });
+  const selected = binding?.address ?? null;
+  const instanceId = tile?.instanceId ?? null;
+  useLayoutEffect(() => {
+    if (instanceId !== null) {
+      recordTileSessionAddress(epicId, instanceId, selected);
+    }
+  }, [epicId, instanceId, selected]);
+  return binding?.handle ?? null;
+}
+
+/**
+ * The session each chat tile's binding selected, by tile instance, kept only
+ * while it is a tile's own (instance-keyed) session: a tile on the chat's
+ * shared session has no entry. Kept past the tile's unmount, so a tab that
+ * replaced the tile still reads the session the tile last held, and dropped
+ * when the instance leaves every canvas (closed, or retired by a refusal) or
+ * its task parks: at most one entry per chat tile on a canvas. A restore that
+ * reuses an instance id therefore starts with no entry.
+ */
+interface TileSessionEntry {
+  readonly epicId: string;
+  readonly address: Exclude<ChatSessionAddress, string>;
+}
+const tileSessionAddresses = new Map<string, TileSessionEntry>();
+const tileSessionListeners = new Set<() => void>();
+
+function notifyTileSessionAddresses(): void {
+  for (const listener of [...tileSessionListeners]) listener();
+}
+
+function recordTileSessionAddress(
+  epicId: string,
+  instanceId: string,
+  address: ChatSessionAddress | null,
+): void {
+  const owned =
+    address === null || typeof address === "string" ? null : address;
+  if ((tileSessionAddresses.get(instanceId)?.address ?? null) === owned) return;
+  if (owned === null) tileSessionAddresses.delete(instanceId);
+  else tileSessionAddresses.set(instanceId, { epicId, address: owned });
+  notifyTileSessionAddresses();
+}
+
+function dropTileSessionAddresses(
+  drops: (instanceId: string, entry: TileSessionEntry) => boolean,
+): void {
+  let dropped = false;
+  for (const [instanceId, entry] of tileSessionAddresses) {
+    if (!drops(instanceId, entry)) continue;
+    tileSessionAddresses.delete(instanceId);
+    dropped = true;
+  }
+  if (dropped) notifyTileSessionAddresses();
+}
+
+useEpicCanvasStore.subscribe((state) => {
+  if (tileSessionAddresses.size === 0) return;
+  const onCanvas = (instanceId: string): boolean =>
+    Object.values(state.canvasByTabId).some(
+      (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+    );
+  dropTileSessionAddresses((instanceId) => !onCanvas(instanceId));
+});
+
+function subscribeTileSessionAddresses(listener: () => void): () => void {
+  tileSessionListeners.add(listener);
+  return () => {
+    tileSessionListeners.delete(listener);
+  };
+}
+
+/**
+ * The key of the session a chat tile's binding selected, read from the
+ * binding itself: its own session's key, or the chat's shared one.
+ */
+export function useTileSessionAddress(
+  chatId: string,
+  instanceId: string,
+): ChatSessionAddress {
+  return useSyncExternalStore(
+    subscribeTileSessionAddresses,
+    () => tileSessionAddresses.get(instanceId)?.address ?? chatId,
   );
 }
 
@@ -491,6 +575,8 @@ export function useChatSessionHandleForContainer(
 interface AcquiredChatSessionBinding {
   readonly handle: ChatSessionStoreHandle;
   readonly servingHostId: string;
+  /** The registry key the handle was acquired under. */
+  readonly address: ChatSessionAddress;
 }
 
 interface ChatSessionBindingInput {
@@ -598,7 +684,7 @@ function useChatSessionRuntime(): ChatSessionRuntime {
  * Whether a chat tile's session is its own, acquired under its tile instance
  * rather than the chat's shared key: the pool serves it for a stated owner.
  */
-export function chatSessionIsTileOwned(
+function chatSessionIsTileOwned(
   servingHostId: string | null,
   ownerUserId: string | undefined,
 ): boolean {
@@ -890,7 +976,12 @@ function useChatSessionBinding(
           next,
         );
       }
-      setBinding({ handle: next, servingHostId });
+      setBinding({
+        handle: next,
+        servingHostId,
+        address:
+          tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
+      });
     };
 
     const cacheKey = { userId, hostId, epicId, chatId };

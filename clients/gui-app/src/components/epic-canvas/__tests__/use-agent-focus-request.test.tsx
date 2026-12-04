@@ -1,4 +1,10 @@
-import { type ReactNode, useEffect } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+} from "react";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -46,6 +52,7 @@ import {
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
@@ -237,6 +244,64 @@ function latestRequest(): RouteFocusRequest {
   return latest;
 }
 
+/**
+ * Changes a fact in the commit where `when` first holds, after the asking
+ * component rendered on the facts as they were and before its effects run: the
+ * window a verdict decided at render is published in.
+ */
+const meanwhile: {
+  when: (() => boolean) | null;
+  change: (() => void) | null;
+  /** Made once, in the commit the asking component first renders the answer in. */
+  atAnswer: (() => void) | null;
+} = { when: null, change: null, atAnswer: null };
+
+/**
+ * The asking component's own query, with its answer noticed in the commit it
+ * renders it in: a change made there lands after the verdict is decided at
+ * render and before the component's effects run.
+ */
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  const real = actual.useHostQuery;
+  const useNoticingHostQuery: typeof real = (args) => {
+    const answer = real(args);
+    const noticed = useRef(false);
+    useLayoutEffect(() => {
+      if (noticed.current || answer.data === undefined) return;
+      noticed.current = true;
+      meanwhile.atAnswer?.();
+    });
+    return answer;
+  };
+  return { ...actual, useHostQuery: useNoticingHostQuery };
+});
+
+function Meanwhile(): null {
+  const [, bump] = useReducer((count: number) => count + 1, 0);
+  const fired = useRef(false);
+  useEffect(() => {
+    const stops = [
+      queryClient.getQueryCache().subscribe(bump),
+      useEpicCanvasStore.subscribe(bump),
+      serving.witness?.subscribe(bump) ?? (() => undefined),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (fired.current || meanwhile.when === null || meanwhile.change === null) {
+      return;
+    }
+    if (!meanwhile.when()) return;
+    fired.current = true;
+    meanwhile.change();
+  });
+  return null;
+}
+
 /** The route's focus sync reading the request, and the asking component mounted beside it. */
 function Route(props: RouteProps): ReactNode {
   const request = useRouteFocusRequest({
@@ -253,12 +318,15 @@ function Route(props: RouteProps): ReactNode {
   });
   return props.focusAgentPublicId !== undefined &&
     props.focusArtifactId === undefined ? (
-    <AgentFocusRequestEffects
-      epicId={TASK_ID}
-      tabId={TAB_ID}
-      publicId={props.focusAgentPublicId}
-      focusedAt={requestClock.at}
-    />
+    <>
+      <Meanwhile />
+      <AgentFocusRequestEffects
+        epicId={TASK_ID}
+        tabId={TAB_ID}
+        publicId={props.focusAgentPublicId}
+        focusedAt={requestClock.at}
+      />
+    </>
   ) : null;
 }
 
@@ -420,6 +488,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  meanwhile.when = null;
+  meanwhile.change = null;
+  meanwhile.atAnswer = null;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   serving.witness?.dispose();
   serving.witness = null;
@@ -1288,6 +1359,42 @@ describe("a route that names an agent whose chat is served by another peer", () 
     expect(expectationOf()).toBeNull();
   });
 
+  it("says nothing and publishes no refusal when the pool's line reaches the expectation's as the verdict is published: the open goes ahead", async () => {
+    const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    meanwhile.when = () =>
+      (serving.witness?.servingFor({
+        hostId: HOST_ID,
+        epicId: TASK_ID,
+        chatId: CHAT_ID,
+      }) ?? null) !== null;
+    meanwhile.change = () => {
+      recordNegotiatedStreamMethodVersions(
+        POOL_HOST_ID,
+        new Map([
+          [
+            "chat.subscribe",
+            { major: 1, minor: CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR },
+          ],
+        ]),
+      );
+    };
+    mount(route);
+    await waitFor(() => {
+      expect(client.sessions).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+
+    state(client, "at-rest");
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it("opens with the expectation when the same chat is live on its host at the line", async () => {
     const client = serveFrom({ owner: OWNER_AT_LINE, pool: BELOW_LINE });
     answerWith(agentAnswer({ taskId: TASK_ID }));
@@ -1997,5 +2104,112 @@ describe("a route that names an agent whose chat is served by another peer", () 
     });
     expect(expectationOf()).toBeNull();
     expect(toastError).not.toHaveBeenCalled();
+  });
+});
+
+describe("a verdict that refuses is decided again on the facts as they stand when it is published", () => {
+  const route = {
+    focusArtifactId: undefined,
+    focusAgentPublicId: PUBLIC_ID,
+    active: null,
+  } as const;
+
+  it("asks, and says nothing, when the handshake states the resolver as the refusal for a peer that did not is published", async () => {
+    recordNegotiatedHostMethods(HOST_ID, ["epic.listTasks"]);
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    meanwhile.when = () => true;
+    meanwhile.change = () => {
+      recordNegotiatedHostMethods(HOST_ID, ["agent.resolveReference"]);
+    };
+
+    mount(route);
+
+    await waitFor(() => {
+      expect(mocks.request).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("proceeds, saying nothing, when the task's list stops colliding with the agent as the refusal is published", async () => {
+    let handle: OpenEpicStoreHandle | null = null;
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    meanwhile.atAnswer = () => {
+      if (handle === null) throw new Error("the task's store was not prepared");
+      listChat(handle, CHAT_ID);
+    };
+
+    mountWith(route, (prepared) => {
+      handle = prepared;
+      // Another owner's row under the chat id: the list collides with the agent.
+      prepared.store.setState({
+        chats: {
+          allIds: [CHAT_ID],
+          byId: {
+            [CHAT_ID]: { ...projectedChat(CHAT_ID), userId: "owner-other" },
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("proceeds, saying nothing, when the tile of another owner at the address closes as the refusal is published", async () => {
+    holdChatTile("owner-other");
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    meanwhile.atAnswer = () => {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+      const pane =
+        canvas === undefined
+          ? undefined
+          : collectPanes(canvas.root).find((candidate) =>
+              candidate.tabInstanceIds.includes("inst-held"),
+            );
+      if (pane === undefined) throw new Error("the tile is on no pane");
+      useEpicCanvasStore
+        .getState()
+        .closeCanvasTab(TAB_ID, pane.id, "inst-held");
+    };
+
+    mountWith(route, (prepared) => {
+      listChat(prepared, CHAT_ID);
+    });
+
+    await waitFor(() => {
+      expect(latestRequest().agentTarget).not.toBeNull();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("says a refusal that still stands when it is published once, and publishes it refused", async () => {
+    holdChatTile("owner-other");
+    answerWith(agentAnswer({ taskId: TASK_ID }));
+    // Something changes under the request, but not the fact the refusal stands on.
+    meanwhile.atAnswer = () => {
+      recordNegotiatedHostMethods(HOST_ID, [
+        "agent.resolveReference",
+        "epic.listTasks",
+      ]);
+    };
+
+    mountWith(route, (prepared) => {
+      listChat(prepared, CHAT_ID);
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        "Couldn't check this agent",
+        expect.anything(),
+      );
+    });
+    expect(latestRequest()).toMatchObject({ asking: false, agentTarget: null });
+    await quietWindow();
+    expect(toastError).toHaveBeenCalledTimes(1);
   });
 });

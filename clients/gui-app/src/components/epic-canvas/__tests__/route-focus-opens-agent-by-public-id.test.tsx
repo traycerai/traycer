@@ -46,8 +46,11 @@ import {
 import { AGENT_NOT_IDENTIFIED_NOTICE } from "@/components/chat/located-agent-open";
 import {
   EpicSessionContext,
+  __getOpenEpicRegistryForTests,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -378,6 +381,29 @@ function Route(props: { readonly intent: EpicRouteFocusIntent }): ReactNode {
       )}
     </>
   ) : null;
+}
+
+/** The record of the chat the host is converting from a terminal agent. */
+function convertingRecord(): ChatRecordSummaryV17 {
+  return {
+    chatId: CHAT_ID,
+    ownerUserId: "owner-key-1",
+    originHostId: HOST_ID,
+    title: "Fix the build",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: true,
+  };
 }
 
 function chatTile(instanceId: string): EpicArtifactRef {
@@ -1040,6 +1066,71 @@ describe("a route that names an agent by its public id", () => {
     expect(expectationOfTheChat()).toBeNull();
     expect(vi.mocked(installChatOpenExpectation)).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it("says it could not check an open that placed nothing after the route's own checks passed, and takes the expectation back", async () => {
+    // The route's header tab is discarded after the answer is published and
+    // before the route opens: the canvas holds no tab to place in, and no
+    // predicate the route checks beforehand sees that.
+    tileLeaves.armed = {
+      when: answerStatesExpectation,
+      happens: () => {
+        useEpicCanvasStore.getState().discardTabState(TAB_ID);
+      },
+    };
+    recordsStore.set([
+      {
+        id: CHAT_ID,
+        parentId: null,
+        name: "Fix the build",
+        type: "chat",
+        hostId: HOST_ID,
+      },
+    ]);
+    answerNow(agentAnswer(EPIC_ID));
+
+    mountWith(INTENT, listTheChat);
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith("Couldn't check this agent");
+    });
+    await answerHandled();
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(expectationOfTheChat()).toBeNull();
+  });
+
+  it("stays silent for a chat the task's open session lists converting: the open is refused before the canvas", async () => {
+    newEmptyEpicSession(EPIC_ID, HOST_ID)
+      .store.getState()
+      .applyChatRecords([convertingRecord()], null);
+    onTestFinished(() => {
+      __getOpenEpicRegistryForTests().disposeAll();
+    });
+    recordsStore.set([
+      {
+        id: CHAT_ID,
+        parentId: null,
+        name: "Fix the build",
+        type: "chat",
+        hostId: HOST_ID,
+      },
+    ]);
+    answerNow(agentAnswer(EPIC_ID));
+
+    mountWith(INTENT, listTheChat);
+
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
+          ?.tilesByInstanceId ?? {},
+      ),
+    ).toEqual([]);
+    expect(expectationOfTheChat()).toBeNull();
   });
 
   it("does not count an active tab with the same chat id on another host as the agent, and opens the address", async () => {

@@ -563,6 +563,7 @@ describe("decideOfflineAgentChipClick", () => {
         legacyWinner: true,
         listed: "same",
         holdsExpectation: false,
+        heldByOtherOwner: false,
       }),
     ).toEqual({
       kind: "open-here",
@@ -577,6 +578,7 @@ describe("decideOfflineAgentChipClick", () => {
         legacyWinner: true,
         listed: "same",
         holdsExpectation: true,
+        heldByOtherOwner: false,
       }),
     ).toEqual({
       kind: "open-here",
@@ -591,6 +593,7 @@ describe("decideOfflineAgentChipClick", () => {
         legacyWinner: false,
         listed: "same",
         holdsExpectation: false,
+        heldByOtherOwner: false,
       }),
     ).toEqual({ kind: "not-checked" });
   });
@@ -604,6 +607,7 @@ describe("decideOfflineAgentChipClick", () => {
           legacyWinner: true,
           listed,
           holdsExpectation: true,
+          heldByOtherOwner: false,
         }),
       ).toEqual({ kind: "not-checked" });
     }
@@ -617,6 +621,20 @@ describe("decideOfflineAgentChipClick", () => {
         legacyWinner: true,
         listed: "same",
         holdsExpectation: true,
+        heldByOtherOwner: false,
+      }),
+    ).toEqual({ kind: "not-checked" });
+  });
+
+  it("is not checked for the old lookup's winner when a tile of another owner holds the address, whatever else would open it", () => {
+    expect(
+      decideOfflineAgentChipClick({
+        shown,
+        source: "list",
+        legacyWinner: true,
+        listed: "same",
+        holdsExpectation: false,
+        heldByOtherOwner: true,
       }),
     ).toEqual({ kind: "not-checked" });
   });

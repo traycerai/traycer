@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import {
   getNegotiatedHostMethodVersion,
   getNegotiatedHostMethods,
@@ -70,6 +70,20 @@ export function useHostMethodSupport(
   hostId: string | null,
   capability: HostCapabilityMethod,
 ): boolean | null {
+  return useSyncExternalStore(
+    subscribeNegotiatedManifests,
+    useHostMethodSupportReader(hostId, capability),
+  );
+}
+
+/**
+ * {@link useHostMethodSupport} as a reader, for a caller that must read the
+ * answer as it stands at a later moment (an effect) rather than at render.
+ */
+export function useHostMethodSupportReader(
+  hostId: string | null,
+  capability: HostCapabilityMethod,
+): () => boolean | null {
   const { method, environmentId } =
     typeof capability === "string"
       ? { method: capability, environmentId: null }
@@ -85,12 +99,12 @@ export function useHostMethodSupport(
     useAppServingDecision(),
     environmentId,
   );
-  return useSyncExternalStore(subscribeNegotiatedManifests, () => {
+  return useCallback(() => {
     if (manifestHostId === null) return null;
     const methods = getNegotiatedHostMethods(manifestHostId);
     if (methods === null) return null;
     return methods.has(method);
-  });
+  }, [manifestHostId, method]);
 }
 
 /** Canonical schema version advertised in the host's last handshake. */
