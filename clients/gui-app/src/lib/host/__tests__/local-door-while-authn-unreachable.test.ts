@@ -332,10 +332,13 @@ async function socketCounted(count: number): Promise<FakeNativeWebSocket> {
 async function readOpen(
   socket: FakeNativeWebSocket,
 ): Promise<Record<string, unknown>> {
+  const dialled = FakeNativeWebSocket.instances.length;
   socket.fireOpen();
   await vi.waitFor(() =>
     expect(sentFramesOfKind(socket, "open")).toHaveLength(1),
   );
+  // The wait moves the fake clock: a socket dialled in it, never opened, would send nothing to see.
+  expect(FakeNativeWebSocket.instances).toHaveLength(dialled);
   return sentFramesOfKind(socket, "open")[0];
 }
 
@@ -869,6 +872,7 @@ describe("local stream while authn cannot mint", () => {
     next.fireMessage(openAckFrame([], null));
     await settle();
 
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       SIGN_IN_TOKEN,
@@ -977,6 +981,7 @@ describe("local stream while authn cannot mint", () => {
     invited.fireMessage(openAckFrame([], null));
     await settle();
 
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       NO_HOST_TOKEN_PROBE,
@@ -1119,6 +1124,7 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(afterOutage)).token).toBe(freshToken);
     afterOutage.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([expired.token, freshToken, freshToken]);
     expect(hostDoorStateFor(hostId)).toBeNull();
     session.close();
@@ -1193,6 +1199,7 @@ describe("local stream while authn cannot mint", () => {
     expect(open.token).toBe(SIGN_IN_TOKEN);
     admitted.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       NO_HOST_TOKEN_PROBE,
@@ -1625,6 +1632,7 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(socket)).token).toBe(expired.token);
     socket.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([expired.token]);
     expect(hostDoorStateFor(hostId)).toBeNull();
     expect(heard).toEqual([]);
@@ -1667,6 +1675,7 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(third)).token).toBe(expired.token);
     third.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([expired.token, expired.token, expired.token]);
     expect(heard.map((details) => details.doorReason)).toEqual([
       "token_expired",
@@ -1699,6 +1708,7 @@ describe("local stream while authn cannot mint", () => {
     expect(heard).toEqual([]);
     socket.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([expired.token]);
     expect(hostDoorStateFor(hostId)).toBeNull();
     session.close();
@@ -1756,6 +1766,7 @@ describe("local stream while authn cannot mint", () => {
     expect(mintCalls()).toBe(0);
     second.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
     expect(sentTokens()).toEqual([expired.token, SIGN_IN_TOKEN]);
     expect(heard).toEqual([]);
     expect(hostDoorStateFor(hostId)?.kind ?? null).not.toBe("token-expired");
@@ -1885,6 +1896,7 @@ describe("local stream while authn cannot mint", () => {
     next.fireMessage(openAckFrame([], null));
     await settle();
 
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       SIGN_IN_TOKEN,
@@ -2284,6 +2296,7 @@ describe("local stream while authn cannot mint", () => {
     admitted.fireMessage(openAckFrame([], null));
     await settle();
     expect(processReleasedHosts.probeDeclined(USER_A, hostId)).toBe(false);
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
     expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE, minted]);
     expect(hostDoorStateFor(hostId)).toBeNull();
     session.close();
