@@ -134,6 +134,7 @@ function applyEffectiveHostId(hostId: string | null): void {
     effectiveHostId: hostId,
     servingPeer: hostId === null ? null : { kind: "computer", hostId },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [],
     selectionRevision: 1,
   };

@@ -454,6 +454,7 @@ function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {
     effectiveHostId: null,
     servingPeer: null,
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [],
     selectionRevision: 1,
     ...overrides,
@@ -472,6 +473,7 @@ function syncAuthorityStore(authority: TestAuthority): void {
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
+    awaitedHostIds: [],
     leases: snapshot.leases,
     selectionRevision: snapshot.revision,
   });

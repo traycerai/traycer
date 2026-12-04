@@ -1110,6 +1110,7 @@ function renderWindowNarrationHook(serving: boolean) {
         ? { kind: "computer", hostId: WINDOW_NARRATION_HOST_ID }
         : null,
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [
         {
           hostId: WINDOW_NARRATION_HOST_ID,
@@ -1144,6 +1145,7 @@ function publishPoolNarration(
       effectiveHostId: null,
       servingPeer: serving ? { kind: "pool" } : null,
       noPeerPresentation,
+      awaitedHostIds: [],
       leases: [],
       selectionRevision,
     });

@@ -4724,6 +4724,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
       cause: "activate",
       servingPeer: { kind: "pool" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
     });
 
     const snapshotAttachSeq = engine.allocateAttachSeq("snapshot-window");

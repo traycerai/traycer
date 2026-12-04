@@ -117,6 +117,7 @@ function applySnapshot(overrides: Partial<SelectionKernelSnapshot>): void {
     effectiveHostId: null,
     servingPeer: null,
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [],
     selectionRevision: 1,
     ...overrides,

@@ -75,6 +75,7 @@ function publishFleet(
     effectiveHostId,
     servingPeer: { kind: "computer", hostId: effectiveHostId },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     // Built per ARM, not with a conditional field: `HostLeaseSnapshot` is a
     // discriminated union, and a mapped object with a `"ready" | "dead"` status
     // is neither member.

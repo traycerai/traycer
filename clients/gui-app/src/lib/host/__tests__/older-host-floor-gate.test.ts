@@ -167,6 +167,7 @@ function attachNarration(): void {
     effectiveHostId: FLOOR_HOST,
     servingPeer: { kind: "computer", hostId: FLOOR_HOST },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [],
     selectionRevision: 1,
   });

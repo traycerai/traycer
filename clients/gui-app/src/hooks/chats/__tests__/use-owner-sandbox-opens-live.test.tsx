@@ -363,6 +363,7 @@ function publishAuthoritySnapshot(snapshot: SelectionAuthoritySnapshot): void {
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
+    awaitedHostIds: [],
     leases: snapshot.leases,
     selectionRevision: snapshot.revision,
   });

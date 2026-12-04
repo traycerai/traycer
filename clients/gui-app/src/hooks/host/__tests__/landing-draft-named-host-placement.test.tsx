@@ -72,6 +72,7 @@ function publishFleet(
     effectiveHostId,
     servingPeer: { kind: "computer", hostId: effectiveHostId },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: leases.map((lease) =>
       lease.status === "dead"
         ? { hostId: lease.hostId, status: "dead", dead: { reason: "offline" } }

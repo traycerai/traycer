@@ -370,6 +370,7 @@ function publishLease(lease: HostLeaseSnapshot): void {
     effectiveHostId: lease.hostId,
     servingPeer: { kind: "computer", hostId: lease.hostId },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [lease],
     selectionRevision: 1,
   });

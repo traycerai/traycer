@@ -84,6 +84,7 @@ export function publishTestSelectionAuthority(
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
+    awaitedHostIds: snapshot.awaitedHostIds,
     leases: snapshot.leases,
     selectionRevision: snapshot.revision,
   });

@@ -51,6 +51,7 @@
  */
 import {
   normalizeSelectionServing,
+  parseAwaitedHostIds,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
   type LiveSessionAnnouncement,
@@ -98,6 +99,11 @@ export interface SelectionKernelSnapshot {
   /** Part of the selection slice; see `ServingPeer`. */
   readonly servingPeer: ServingPeer | null;
   readonly noPeerPresentation: NoPeerPresentation | null;
+  /**
+   * Part of the selection slice: the computers this window keeps a
+   * connection to (`SelectionChange.awaitedHostIds`).
+   */
+  readonly awaitedHostIds: readonly string[];
   readonly leases: readonly HostLeaseSnapshot[];
   /**
    * The authority revision this window's SELECTION slice reflects, or -1 while
@@ -117,6 +123,7 @@ const DETACHED_SNAPSHOT: SelectionKernelSnapshot = {
   effectiveHostId: null,
   servingPeer: null,
   noPeerPresentation: null,
+  awaitedHostIds: [],
   leases: [],
   selectionRevision: -1,
 };
@@ -735,6 +742,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         change.servingPeer,
         change.noPeerPresentation,
       ),
+      awaitedHostIds: parseAwaitedHostIds(change.awaitedHostIds),
       leases: this.current.leases,
       selectionRevision: revision,
     });
@@ -783,6 +791,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
             servingPeer: this.current.servingPeer,
             noPeerPresentation: this.current.noPeerPresentation,
           }),
+      awaitedHostIds: selectionIsFresher
+        ? parseAwaitedHostIds(snapshot.awaitedHostIds)
+        : this.current.awaitedHostIds,
       leases: leasesAreFresher ? snapshot.leases : this.current.leases,
       selectionRevision: this.appliedSelectionRevision,
     });

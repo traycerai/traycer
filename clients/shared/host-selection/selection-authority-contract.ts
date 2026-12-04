@@ -851,6 +851,16 @@ export function normalizeSelectionServing(
 }
 
 /**
+ * {@link SelectionChange.awaitedHostIds} from a raw value: a missing or
+ * malformed field is the empty list (an authority from before the field), and
+ * an entry that is not a host id is dropped.
+ */
+export function parseAwaitedHostIds(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((entry): entry is string => typeof entry === "string");
+}
+
+/**
  * THE selection event (authority → windows): one composite, revisioned,
  * self-contained snapshot of the whole selection tuple. One event kind
  * means one high-water mark orders everything - no sibling event at the
@@ -882,6 +892,15 @@ export interface SelectionChange {
   previousEffectiveHostId: string | null;
   servingPeer: ServingPeer | null;
   noPeerPresentation: NoPeerPresentation | null;
+  /**
+   * The computers each window keeps a connection to while the app is not on
+   * them, so the authority hears them answer: the target, the computers the
+   * authority moved the app off because they stopped serving, and any
+   * computer judged gone after it answered. Never the effective computer.
+   * Sorted. A parked relay connection costs no dial while its computer stays
+   * away.
+   */
+  awaitedHostIds: readonly string[];
   cause: SelectionChangeCause;
 }
 
@@ -924,6 +943,7 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       record["servingPeer"],
       record["noPeerPresentation"],
     ),
+    awaitedHostIds: parseAwaitedHostIds(record["awaitedHostIds"]),
     cause: safeCause,
   };
 }
@@ -992,6 +1012,8 @@ export interface SelectionAuthoritySnapshot {
   effectiveHostId: string | null;
   servingPeer: ServingPeer | null;
   noPeerPresentation: NoPeerPresentation | null;
+  /** {@link SelectionChange.awaitedHostIds}. */
+  awaitedHostIds: readonly string[];
   leases: readonly HostLeaseSnapshot[];
 }
 
@@ -1109,6 +1131,7 @@ export function parseSelectionAttachResult(
           snapshot["servingPeer"],
           snapshot["noPeerPresentation"],
         ),
+        awaitedHostIds: parseAwaitedHostIds(snapshot["awaitedHostIds"]),
         leases,
       },
     };

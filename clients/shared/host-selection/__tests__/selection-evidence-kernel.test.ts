@@ -117,6 +117,7 @@ function okAttach(revision: number): SelectionAttachResult {
       effectiveHostId: null,
       servingPeer: null,
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
     },
   };
@@ -590,6 +591,7 @@ describe("SelectionEvidenceKernel - render surface", () => {
         effectiveHostId: "H",
         servingPeer: { kind: "computer", hostId: "H" },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         previousEffectiveHostId: null,
         cause: "failover",
       },
@@ -642,6 +644,7 @@ function okAttachWithTarget(
       effectiveHostId: null,
       servingPeer: null,
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
     },
   };
@@ -682,6 +685,7 @@ describe("SelectionEvidenceKernel - C1: applied-revision ordering", () => {
         effectiveHostId: null,
         servingPeer: null,
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [{ hostId: "H", status: "connecting", dead: null }],
       },
     });
@@ -750,6 +754,7 @@ function attachSnapshot(input: {
           ? null
           : { kind: "computer", hostId: input.effectiveHostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: input.leases,
     },
   };
@@ -799,6 +804,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
       effectiveHostId: "H",
       servingPeer: { kind: "computer", hostId: "H" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: replayedLeases,
       // The selection slice took the SNAPSHOT, so it reports the snapshot's
       // revision - not the replayed leases' higher one. Per-slice is the whole
@@ -835,6 +841,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
         effectiveHostId: "S-host",
         servingPeer: { kind: "computer", hostId: "S-host" },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         previousEffectiveHostId: null,
         cause: "failover",
       },
@@ -861,6 +868,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
       effectiveHostId: "S-host",
       servingPeer: { kind: "computer", hostId: "S-host" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: snapshotLeases,
       // Mirror of the case above: here the REPLAY won the selection slice, so
       // the reported revision is the replay's, not the snapshot's.
@@ -903,6 +911,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
       effectiveHostId: "A-host",
       servingPeer: { kind: "computer", hostId: "A-host" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: leasesA,
       selectionRevision: 5,
     });
@@ -934,6 +943,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
       effectiveHostId: "B-host",
       servingPeer: { kind: "computer", hostId: "B-host" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: leasesB,
       // The re-attach's revision, so nothing of the outgoing identity - not
       // even the revision the window last narrated against - survives.

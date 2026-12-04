@@ -111,6 +111,7 @@ describe("buildSelectionAuthorityBridge", () => {
         effectiveHostId: "host-connecting",
         servingPeer: null,
         noPeerPresentation: "connecting",
+        awaitedHostIds: [],
         leases: [],
       },
     });
@@ -126,6 +127,7 @@ describe("buildSelectionAuthorityBridge", () => {
       effectiveHostId: "host-connecting",
       servingPeer: null,
       noPeerPresentation: "connecting",
+      awaitedHostIds: [],
     });
     kernel.dispose();
   });
@@ -155,6 +157,7 @@ describe("buildSelectionAuthorityBridge", () => {
       effectiveHostId: "host-legacy",
       servingPeer: { kind: "computer", hostId: "host-legacy" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
     });
     const listeners = fake.listeners.get(
       SelectionAuthorityChannels.event.selectionChanged,
@@ -180,6 +183,7 @@ describe("buildSelectionAuthorityBridge", () => {
       effectiveHostId: null,
       servingPeer: null,
       noPeerPresentation: null,
+      awaitedHostIds: [],
       selectionRevision: 5,
     });
     kernel.dispose();

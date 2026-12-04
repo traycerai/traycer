@@ -253,6 +253,7 @@ function pointWindowAtEffectiveHost(): void {
     effectiveHostId: EFFECTIVE_HOST.hostId,
     servingPeer: { kind: "computer", hostId: EFFECTIVE_HOST.hostId },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [],
     selectionRevision: 1,
   });

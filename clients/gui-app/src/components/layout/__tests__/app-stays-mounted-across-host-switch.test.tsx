@@ -242,6 +242,7 @@ function setEffectiveHost(hostId: string, revision: number): void {
     effectiveHostId: hostId,
     servingPeer: { kind: "computer", hostId },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [],
     selectionRevision: revision,
   });

@@ -30,6 +30,7 @@ function snapshotAt(revision: number): SelectionAuthoritySnapshot {
     effectiveHostId: null,
     servingPeer: null,
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [],
   };
 }
@@ -41,6 +42,7 @@ function selectionChangeStub(): SelectionChange {
     effectiveHostId: null,
     servingPeer: null,
     noPeerPresentation: null,
+    awaitedHostIds: [],
     previousEffectiveHostId: null,
     cause: "failover",
   };

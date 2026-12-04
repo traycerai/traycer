@@ -43,6 +43,11 @@ export interface SelectionAuthorityStoreState {
    */
   readonly servingPeer: ServingPeer | null;
   readonly noPeerPresentation: NoPeerPresentation | null;
+  /**
+   * The computers this window keeps a connection to while the app is not on
+   * them, so the authority hears them answer (`SelectionChange.awaitedHostIds`).
+   */
+  readonly awaitedHostIds: readonly string[];
   readonly leases: readonly HostLeaseSnapshot[];
   readonly applyKernelSnapshot: (snapshot: SelectionKernelSnapshot) => void;
   /** Back to detached. The bridge calls this on unmount; tests reuse it. */
@@ -56,6 +61,7 @@ const DETACHED = {
   effectiveHostId: null,
   servingPeer: null,
   noPeerPresentation: null,
+  awaitedHostIds: [] as readonly string[],
   leases: [] as readonly HostLeaseSnapshot[],
 };
 
@@ -70,6 +76,7 @@ export const useSelectionAuthorityStore =
         effectiveHostId: snapshot.effectiveHostId,
         servingPeer: snapshot.servingPeer,
         noPeerPresentation: snapshot.noPeerPresentation,
+        awaitedHostIds: snapshot.awaitedHostIds,
         leases: snapshot.leases,
       });
     },

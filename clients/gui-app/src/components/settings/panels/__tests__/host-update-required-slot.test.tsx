@@ -102,6 +102,7 @@ function seedLeases(leases: readonly HostLeaseSnapshot[]): void {
     effectiveHostId: "host-a",
     servingPeer: { kind: "computer", hostId: "host-a" },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases,
     selectionRevision: 1,
   });

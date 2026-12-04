@@ -211,6 +211,7 @@ describe("useHostClientForHostId", () => {
       effectiveHostId: TARGET_B.hostId,
       servingPeer: { kind: "computer", hostId: TARGET_B.hostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
       selectionRevision: 1,
     });

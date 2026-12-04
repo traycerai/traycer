@@ -296,6 +296,7 @@ describe("mountSelectionAuthorityBridge", () => {
       effectiveHostId: null,
       servingPeer: null,
       noPeerPresentation: null,
+      awaitedHostIds: [],
     });
 
     bridge.dispose();
@@ -618,6 +619,7 @@ describe("mountSelectionAuthorityBridge", () => {
             effectiveHostId: null,
             servingPeer: null,
             noPeerPresentation: null,
+            awaitedHostIds: [],
             leases: [],
           },
         }),
@@ -655,6 +657,7 @@ describe("mountSelectionAuthorityBridge", () => {
         effectiveHostId: null,
         servingPeer: null,
         noPeerPresentation: null,
+        awaitedHostIds: [],
         previousEffectiveHostId: null,
         cause: "failover",
       },
@@ -671,6 +674,7 @@ describe("mountSelectionAuthorityBridge", () => {
         effectiveHostId: "H",
         servingPeer: { kind: "computer", hostId: "H" },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         previousEffectiveHostId: "H",
         cause: "recovery",
       },
@@ -708,6 +712,7 @@ describe("mountSelectionAuthorityBridge", () => {
             effectiveHostId: null,
             servingPeer: null,
             noPeerPresentation: null,
+            awaitedHostIds: [],
             leases: [],
           },
         }),
@@ -737,6 +742,7 @@ describe("mountSelectionAuthorityBridge", () => {
       effectiveHostId: "H",
       servingPeer: { kind: "computer", hostId: "H" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       previousEffectiveHostId: null,
       cause: "activate",
     };
