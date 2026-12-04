@@ -218,13 +218,13 @@ export function useEpicRouteSynchronization(
         intent.poolChats !== undefined &&
         (armChatsSettled ||
           candidates.some((record) => record.type === "chat") ||
-          landingCloudChatAmong(
-            { chats: poolRows.filter(cloudRowIsViewersOwn) },
+          landingCloudChatAmong({
+            cloudChatList: { chats: poolRows.filter(cloudRowIsViewersOwn) },
             records,
             candidates,
             epicState,
-            sessionHostId,
-          ) !== null),
+            laneHostId: sessionHostId,
+          }) !== null),
     };
   }, [
     poolServesTask,
@@ -728,13 +728,13 @@ export function useEpicRouteSynchronization(
       landingChats(
         epicState,
         landingChatsAnswered,
-        landingCloudChatAmong(
+        landingCloudChatAmong({
           cloudChatList,
           records,
           candidates,
           epicState,
-          sessionHostId,
-        ),
+          laneHostId: sessionHostId,
+        }),
       ),
     );
     // The person acted while this request was waiting, so it is theirs to lose
@@ -1096,13 +1096,16 @@ function autoOpenCandidates(
  * same id is a different chat. A record that names no owner leaves nothing
  * out here; the parent rule still keeps its agents and threads out.
  */
-function landingCloudChatAmong(
-  cloudChatList: { readonly chats: readonly CloudChatSummary[] } | undefined,
-  records: ReadonlyArray<AutoOpenRecord>,
-  candidates: ReadonlyArray<AutoOpenRecord>,
-  epicState: Pick<OpenEpicState, "chats" | "chatMigration">,
-  laneHostId: string | null,
-): CloudChatSummary | null {
+function landingCloudChatAmong(args: {
+  readonly cloudChatList:
+    | { readonly chats: readonly CloudChatSummary[] }
+    | undefined;
+  readonly records: ReadonlyArray<AutoOpenRecord>;
+  readonly candidates: ReadonlyArray<AutoOpenRecord>;
+  readonly epicState: Pick<OpenEpicState, "chats" | "chatMigration">;
+  readonly laneHostId: string | null;
+}): CloudChatSummary | null {
+  const { cloudChatList, records, candidates, epicState, laneHostId } = args;
   const chats = epicState.chats.byId;
   const kept = new Set(candidates.map((record) => record.id));
   const leftOut = new Set<string>();
