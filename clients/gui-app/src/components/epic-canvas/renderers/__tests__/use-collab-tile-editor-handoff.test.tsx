@@ -55,6 +55,9 @@ describe("collaborative tile editor handoff", () => {
     expect(editor.isEditable).toBe(false);
     hook.rerender({ editable: true });
     expect(editor.isEditable).toBe(true);
+    document.body.append(view.dom);
+    act(() => view.focus());
+    expect(view.hasFocus()).toBe(true);
     if (handoff.current === null)
       throw new Error("Expected handoff registration");
     const activeHandoff: EditorHandoff = handoff.current;
@@ -66,6 +69,7 @@ describe("collaborative tile editor handoff", () => {
     expect(editor.view).toBe(view);
     expect(view.dom).toBe(dom);
     expect(view.state.doc.textContent).toBe("Alpha two");
+    expect(second.awareness.getLocalState()?.cursor).toBeDefined();
     act(() => {
       view.dispatch(view.state.tr.insertText("!", 4));
     });
@@ -179,6 +183,16 @@ describe("collaborative tile editor handoff", () => {
     });
     expect(activeHandoff.drain()).toBe(false);
     expect(settled).not.toHaveBeenCalled();
+    const remote = new Y.Doc();
+    Y.applyUpdate(remote, Y.encodeStateAsUpdate(first.doc));
+    const basis = Y.encodeStateVector(first.doc);
+    const paragraph = remote.getXmlFragment("default").get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("Expected remote paragraph");
+    const remoteText = paragraph.get(0);
+    if (!(remoteText instanceof Y.XmlText))
+      throw new Error("Expected remote text");
+    remoteText.insert(remoteText.length, " remote");
     act(() => {
       editor.view.dom.dispatchEvent(
         new InputEvent("beforeinput", {
@@ -186,14 +200,64 @@ describe("collaborative tile editor handoff", () => {
           inputType: "insertText",
         }),
       );
-      editor.view.dispatch(editor.view.state.tr.insertText("!", 3));
+      Y.applyUpdate(first.doc, Y.encodeStateAsUpdate(remote, basis));
       editor.view.dom.dispatchEvent(
         new InputEvent("input", { bubbles: true, inputType: "insertText" }),
       );
     });
+    expect(activeHandoff.drain()).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    act(() => editor.view.dispatch(editor.view.state.tr.insertText("!", 3)));
     await waitFor(() => expect(settled).toHaveBeenCalledOnce());
     expect(activeHandoff.drain()).toBe(true);
     expect(JSON.stringify(first.fragment.toJSON())).toContain("Al!pha");
+    unsubscribe();
+    hook.unmount();
+    first.awareness.destroy();
+    first.doc.destroy();
+    remote.destroy();
+  });
+
+  it("wakes after a cancelled composition with no document change", async () => {
+    const first = body("Alpha");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const registerHandoff = (value: EditorHandoff) => {
+      handoff.current = value;
+      return () => {
+        handoff.current = null;
+      };
+    };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff,
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor and handoff");
+    const activeHandoff = handoff.current;
+    const settled = vi.fn();
+    const unsubscribe = activeHandoff.onInputSettled(settled);
+    act(() => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionstart", { bubbles: true }),
+      );
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true, data: "" }),
+      );
+    });
+    await waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    expect(activeHandoff.drain()).toBe(true);
+    expect(editor.state.doc.textContent).toBe("Alpha");
     unsubscribe();
     hook.unmount();
     first.awareness.destroy();

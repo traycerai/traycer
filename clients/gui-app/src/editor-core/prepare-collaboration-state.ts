@@ -1,8 +1,9 @@
 import type { Editor } from "@tiptap/core";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, Plugin, TextSelection } from "@tiptap/pm/state";
+import { columnResizingPluginKey, ResizeState } from "@tiptap/pm/tables";
 import {
-  initProseMirrorDoc,
   defaultDeleteFilter,
   defaultProtectedNodes,
   yCursorPlugin,
@@ -15,10 +16,13 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { carrySelection } from "./carry-selection";
+import { readArtifactDocument } from "./read-artifact-document";
+import { readEditorSelection } from "./read-editor-selection";
 import type { CollabUser } from "./awareness/derive-collab-user";
 import {
   artifactCaretAwarenessKey,
   createArtifactCaretAwarenessPlugin,
+  guardArtifactSyncView,
 } from "./extensions/build-artifact-extensions";
 import {
   getArtifactFindState,
@@ -36,6 +40,15 @@ export interface PreparedCollaborationState {
   readonly dispose: () => void;
 }
 
+function retainedResizePlugin(oldResize: Plugin | undefined): Plugin | null {
+  const state = oldResize?.spec.state;
+  if (oldResize === undefined || state === undefined) return null;
+  return new Plugin({
+    ...oldResize.spec,
+    state: { ...state, init: () => new ResizeState(-1, false) },
+  });
+}
+
 /** Prepare the successor from its own Yjs history, without writing either doc. */
 export function prepareCollaborationState(
   editor: Editor,
@@ -48,6 +61,7 @@ export function prepareCollaborationState(
   const oldUndo = yUndoPluginKey.get(previous);
   const oldCursor = yCursorPluginKey.get(previous);
   const oldAwareness = artifactCaretAwarenessKey.get(previous);
+  const oldResize = columnResizingPluginKey.get(previous);
   if (
     oldSync === undefined ||
     oldUndo === undefined ||
@@ -55,12 +69,19 @@ export function prepareCollaborationState(
     oldAwareness === undefined
   )
     return null;
-  const projection = initProseMirrorDoc(binding.fragment, editor.schema);
+  const mapping = new Map<Y.XmlElement, ProseMirrorNode>();
+  const doc = readArtifactDocument(binding.fragment, editor.schema, {
+    omitElements: new Set(),
+    trackNode: (element, node) => {
+      mapping.set(element, node);
+    },
+  });
+  doc.check();
   const syncResult: unknown = ySyncPlugin(binding.fragment, {
-    mapping: projection.mapping,
+    mapping,
   });
   if (!(syncResult instanceof Plugin)) return null;
-  const sync = syncResult;
+  const sync = guardArtifactSyncView(syncResult);
   const destroyListeners = binding.doc._observers.get("destroy");
   const before = new Set<unknown>(destroyListeners);
   const manager = new Y.UndoManager(binding.fragment, {
@@ -73,9 +94,15 @@ export function prepareCollaborationState(
     binding.doc._observers.get("destroy") ?? [],
   ).filter((listener: unknown) => !before.has(listener));
   let disposed = false;
+  let editorDestroying = false;
+  const onEditorDestroy = () => {
+    editorDestroying = true;
+  };
+  editor.on("destroy", onEditorDestroy);
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    editor.off("destroy", onEditorDestroy);
     manager.destroy();
     const listeners = binding.doc._observers.get("destroy");
     for (const listener of addedListeners) listeners?.delete(listener);
@@ -83,12 +110,30 @@ export function prepareCollaborationState(
   try {
     const undo: Plugin = yUndoPlugin({ undoManager: manager });
     const undoView = undo.spec.view;
+    let restore: (() => void) | null = null;
     undo.spec.view = (view) => {
+      restore?.();
+      restore = null;
       const inner = undoView?.(view);
       return {
         destroy: () => {
+          const reopen =
+            !editorDestroying && yUndoPluginKey.get(view.state) === undo;
+          const observers = manager._observers;
+          const trackedSelf = manager.trackedOrigins.has(manager);
           inner?.destroy?.();
-          dispose();
+          if (reopen) {
+            restore = () => {
+              if (trackedSelf) manager.trackedOrigins.add(manager);
+              manager.doc.on(
+                "afterTransaction",
+                manager.afterTransactionHandler,
+              );
+              manager._observers = observers;
+            };
+          } else {
+            dispose();
+          }
         },
       };
     };
@@ -108,20 +153,24 @@ export function prepareCollaborationState(
       user,
       editor.storage.collaborationCaret,
     );
+    const resize = retainedResizePlugin(oldResize);
     const plugins = previous.plugins.map((plugin) => {
       if (plugin === oldSync) return sync;
       if (plugin === oldUndo) return undo;
       if (plugin === oldCursor) return cursor;
       if (plugin === oldAwareness) return awareness;
+      if (plugin === oldResize && resize !== null) return resize;
       return plugin;
     });
     let prepared = EditorState.create({
       schema: editor.schema,
-      doc: projection.doc,
+      doc,
       selection: carrySelection(
-        previous.selection,
+        editor.view.hasFocus()
+          ? readEditorSelection(editor.view)
+          : previous.selection,
         previous.doc,
-        projection.doc,
+        doc,
       ),
       storedMarks: previous.storedMarks,
       plugins,
@@ -136,7 +185,7 @@ export function prepareCollaborationState(
           : carrySelection(
               TextSelection.create(previous.doc, current.from),
               previous.doc,
-              projection.doc,
+              doc,
             ).from;
       prepared = prepared.apply(
         setArtifactFindSearchMeta(

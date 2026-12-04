@@ -1,6 +1,6 @@
 import type { Editor, Range } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
-import type { Transaction } from "@tiptap/pm/state";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import {
   relativePositionToAbsolutePosition,
   ySyncPluginKey,
@@ -12,6 +12,7 @@ import {
   editorYjsBinding,
 } from "@/editor-core/yjs-editor-positions";
 import type { DraftRange } from "@/stores/comments/comment-threads-store";
+import { carrySelection } from "@/editor-core/carry-selection";
 
 export type DraftAnchor = Pick<
   DraftRange,
@@ -36,6 +37,78 @@ export function draftQuoteMatchesBody(body: Node, range: QuotedRange): boolean {
   return (
     range.quotedText.trim().length > 0 && draftRangeTextMatches(body, range)
   );
+}
+
+/** Find a unique quoted range, including the spaces between text blocks. */
+export function findUniqueDraftQuote(body: Node, quote: string): Range | null {
+  if (quote.trim().length === 0) return null;
+  const chars: string[] = [];
+  const positions: Array<Range | null> = [];
+  let firstBlock = true;
+  body.descendants((node, pos) => {
+    let text = "";
+    if (node.isText) text = node.text ?? "";
+    else if (node.isLeaf) text = node.type.spec.leafText?.(node) ?? "";
+    if (node.isBlock && (node.isTextblock || (node.isLeaf && text !== ""))) {
+      if (!firstBlock) {
+        chars.push(" ");
+        positions.push(null);
+      }
+      firstBlock = false;
+    }
+    for (let index = 0; index < text.length; index += 1) {
+      chars.push(text[index]);
+      positions.push(
+        node.isText
+          ? { from: pos + index, to: pos + index + 1 }
+          : { from: pos, to: pos + node.nodeSize },
+      );
+    }
+    return true;
+  });
+  const text = chars.join("");
+  let match: Range | null = null;
+  for (
+    let start = text.indexOf(quote);
+    start !== -1;
+    start = text.indexOf(quote, start + 1)
+  ) {
+    const first = positions.at(start);
+    const last = positions.at(start + quote.length - 1);
+    if (
+      first === null ||
+      first === undefined ||
+      last === null ||
+      last === undefined
+    )
+      continue;
+    const candidate = { from: first.from, to: last.to };
+    if (!draftQuoteMatchesBody(body, { ...candidate, quotedText: quote }))
+      continue;
+    if (match !== null) return null;
+    match = candidate;
+  }
+  return match;
+}
+
+export function carryDraftQuote(
+  previous: Node,
+  next: Node,
+  draft: QuotedRange,
+): Range | null {
+  if (draftQuoteMatchesBody(previous, draft)) {
+    const selection = TextSelection.create(previous, draft.from, draft.to);
+    const mapped = carrySelection(selection, previous, next);
+    const candidate = { from: mapped.from, to: mapped.to };
+    if (
+      draftQuoteMatchesBody(next, {
+        ...candidate,
+        quotedText: draft.quotedText,
+      })
+    )
+      return candidate;
+  }
+  return findUniqueDraftQuote(next, draft.quotedText);
 }
 
 function inwardRelativePosition(

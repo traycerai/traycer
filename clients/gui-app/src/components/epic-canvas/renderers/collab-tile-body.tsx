@@ -1,5 +1,6 @@
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
-import { calculateArtifactFindMatches } from "@/editor-core/extensions/artifact-find-extension";
+import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
+import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { useStore } from "zustand";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -52,7 +53,9 @@ import { consumeArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import {
   captureDraftRelativeRange,
+  carryDraftQuote,
   draftQuoteMatchesBody,
+  findUniqueDraftQuote,
 } from "@/lib/comments/draft-body-projection";
 import { startCommentDraft } from "@/lib/comments/start-comment-draft";
 import {
@@ -521,6 +524,41 @@ function useOwnedDraftForBody(args: {
     ownedDraft !== null &&
     (ownedDraft.bodyDoc !== doc || ownedDraft.bodyEditor !== editorIdentity);
   useLayoutEffect(() => {
+    if (editor === null) return undefined;
+    return observeEditorHandoff(editor, (documents) => {
+      if (documents === undefined) return;
+      const store = useCommentThreadsStore.getState();
+      const draft = draftRangeOwnedByTile(
+        store.draftByEpicId[epicId] ?? null,
+        tileId,
+        artifactId,
+      );
+      if (
+        draft === null ||
+        draft.bodyDoc !== documents.outgoing ||
+        draft.bodyEditor !== commentDraftEditorIdentity(editor)
+      )
+        return;
+      const range = carryDraftQuote(
+        documents.previous,
+        editor.state.doc,
+        draft,
+      );
+      if (range === null) return;
+      const bodyRelativeRange = captureDraftRelativeRange(
+        editor,
+        documents.successor,
+        range,
+      );
+      if (bodyRelativeRange === null) return;
+      store.updateDraft(epicId, draft.draftId, {
+        ...range,
+        bodyDoc: documents.successor,
+        bodyRelativeRange,
+      });
+    });
+  }, [artifactId, editor, epicId, tileId]);
+  useLayoutEffect(() => {
     const store = useCommentThreadsStore.getState();
     if (draftId === null) return;
     if (!needsValidation) {
@@ -542,18 +580,12 @@ function useOwnedDraftForBody(args: {
       )
         return;
 
-      const matches =
+      const range =
         current.bodyDoc === doc
-          ? []
-          : calculateArtifactFindMatches(
-              editor.state.doc,
-              current.quotedText,
-              true,
-            );
-      const range = current.bodyDoc === doc ? current : matches.at(0);
-      if (current.bodyDoc !== doc && matches.length !== 1) return;
+          ? current
+          : findUniqueDraftQuote(editor.state.doc, current.quotedText);
       if (
-        range === undefined ||
+        range === null ||
         !draftQuoteMatchesBody(editor.state.doc, {
           ...range,
           quotedText: current.quotedText,
@@ -964,7 +996,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     if (!editable || editor === null) return undefined;
     return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
       if (suspended && canRestoreFocus()) focusHandover.capture(editor);
-      editor.setEditable(!suspended, false);
+      setArtifactEditorEditable(editor, !suspended);
       if (!suspended && canRestoreFocus()) focusHandover.restore(editor);
     });
   }, [bodyHandle, doc, editable, editor, focusHandover, node.id]);

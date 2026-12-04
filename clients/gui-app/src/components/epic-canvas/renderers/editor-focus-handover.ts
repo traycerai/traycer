@@ -1,9 +1,10 @@
 import type { Editor } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { type Selection, TextSelection } from "@tiptap/pm/state";
+import type { Selection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { carrySelection } from "@/editor-core/carry-selection";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
+import { readEditorSelection } from "@/editor-core/read-editor-selection";
 
 export interface EditorFocusHandover {
   readonly observe: (editor: Editor, available: () => boolean) => () => void;
@@ -28,25 +29,6 @@ interface FocusOwner {
 export interface EditorFocusScope {
   readonly clear: () => void;
   readonly forTile: (tile: string) => EditorFocusHandover;
-}
-
-function readSelection(view: EditorView): Selection {
-  const { doc, selection } = view.state;
-  const dom = view.dom.ownerDocument.getSelection();
-  if (
-    dom === null ||
-    dom.anchorNode === null ||
-    dom.focusNode === null ||
-    !view.dom.contains(dom.anchorNode) ||
-    !view.dom.contains(dom.focusNode)
-  )
-    return selection;
-  // The browser can already have the new range while ProseMirror is still
-  // waiting on selectionchange.
-  const anchor = view.posAtDOM(dom.anchorNode, dom.anchorOffset);
-  const head = view.posAtDOM(dom.focusNode, dom.focusOffset);
-  if (anchor === selection.anchor && head === selection.head) return selection;
-  return TextSelection.between(doc.resolve(anchor), doc.resolve(head));
 }
 
 /** The focused document can outlive any of its editor views. */
@@ -107,7 +89,7 @@ export function createEditorFocusScope(): EditorFocusScope {
         document,
         binding,
         doc: view.state.doc,
-        selection: readSelection(view),
+        selection: readEditorSelection(view),
       };
       document.addEventListener("focusin", onFocusIn, true);
       document.addEventListener("pointerdown", onPointer, true);
@@ -145,7 +127,7 @@ export function createEditorFocusScope(): EditorFocusScope {
     }
     owner.binding = binding;
     owner.doc = view.state.doc;
-    owner.selection = readSelection(view);
+    owner.selection = readEditorSelection(view);
   }
 
   return {
@@ -174,7 +156,7 @@ export function createEditorFocusScope(): EditorFocusScope {
               // the view read-only, which can reset its DOM selection.
               if (view.editable) {
                 owner.doc = view.state.doc;
-                owner.selection = readSelection(view);
+                owner.selection = readEditorSelection(view);
               }
               const blurred = owner;
               // Wait for this DOM operation to finish before focusing a view
@@ -206,7 +188,7 @@ export function createEditorFocusScope(): EditorFocusScope {
             binding.view.root.activeElement === binding.view.dom
           ) {
             owner.doc = binding.view.state.doc;
-            owner.selection = readSelection(binding.view);
+            owner.selection = readEditorSelection(binding.view);
           }
         },
         restore: (editor) => {

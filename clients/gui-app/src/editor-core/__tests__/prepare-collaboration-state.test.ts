@@ -1,5 +1,5 @@
 import { Editor } from "@tiptap/core";
-import { TextSelection } from "@tiptap/pm/state";
+import { Plugin, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -8,6 +8,12 @@ import {
   transferArtifactEditorPresence,
 } from "../extensions/build-artifact-extensions";
 import { prepareCollaborationState } from "../prepare-collaboration-state";
+import { notifyEditorHandoff } from "../editor-handoff-events";
+import { createArtifactEditorFindAdapter } from "@/components/epic-canvas/tile-find/artifact-editor-find-adapter";
+import {
+  carryDraftQuote,
+  findUniqueDraftQuote,
+} from "@/lib/comments/draft-body-projection";
 import {
   applyArtifactFindSearch,
   getArtifactFindState,
@@ -119,6 +125,112 @@ describe("prepared collaboration state", () => {
     second.doc.destroy();
   });
 
+  it("does not normalize adjacent successor Yjs text while preparing", () => {
+    const first = body("Alpha");
+    const second = body("Alpha");
+    const paragraph = second.fragment.get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("Expected paragraph");
+    const tail = new Y.XmlText();
+    tail.insert(0, " beta");
+    paragraph.insert(1, [tail]);
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const before = Y.encodeStateAsUpdate(second.doc);
+    let updates = 0;
+    second.doc.on("update", () => {
+      updates += 1;
+    });
+    const prepared = prepareCollaborationState(editor, second, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    expect(updates).toBe(0);
+    expect(Y.encodeStateAsUpdate(second.doc)).toEqual(before);
+    expect(paragraph.length).toBe(2);
+    expect(prepared.state.doc.textContent).toBe("Alpha beta");
+    editor.view.updateState(prepared.state);
+    expect(updates).toBe(0);
+    editor.view.dispatch(editor.state.tr.insertText("!", 6));
+    expect(editor.state.doc.textContent).toBe("Alpha! beta");
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("does not write the new tree through the retiring sync view during a reentrant selection transaction", () => {
+    const first = body("Alpha one");
+    const second = body("Alpha two");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const before = Y.encodeStateAsUpdate(first.doc);
+    first.awareness.setLocalStateField("cursor", { anchor: null, head: null });
+    let reentries = 0;
+    const reenter = () => {
+      reentries += 1;
+      editor.view.dispatch(
+        editor.state.tr.setMeta("syntheticSelectionRefresh", true),
+      );
+    };
+    first.awareness.on("update", reenter);
+    const prepared = prepareCollaborationState(editor, second, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    editor.view.updateState(prepared.state);
+    first.awareness.off("update", reenter);
+    expect(reentries).toBeGreaterThan(0);
+    expect(Y.encodeStateAsUpdate(first.doc)).toEqual(before);
+    expect(editor.state.doc.textContent).toBe("Alpha two");
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("retains undo capture when another plugin reconfigures the view", () => {
+    const first = body("Alpha");
+    const second = body("Beta");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const prepared = prepareCollaborationState(editor, second, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    editor.view.updateState(prepared.state);
+    editor.registerPlugin(new Plugin({}));
+    editor.view.dispatch(editor.state.tr.insertText("!", 3));
+    expect(editor.state.doc.textContent).toBe("Be!ta");
+    expect(editor.commands.undo()).toBe(true);
+    expect(editor.state.doc.textContent).toBe("Beta");
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
   it("recomputes find highlights and preserves the current match across inserted text", () => {
     const first = body("red alpha blue alpha");
     const second = body("prefix red alpha blue alpha");
@@ -194,5 +306,99 @@ describe("prepared collaboration state", () => {
     second.awareness.destroy();
     first.doc.destroy();
     second.doc.destroy();
+  });
+
+  it("publishes the new find count without requiring another transaction", () => {
+    const first = body("alpha");
+    const second = body("alpha alpha");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const adapter = createArtifactEditorFindAdapter({
+      editor,
+      tileInstanceId: "synthetic-tile",
+      tileKind: "spec",
+      activeUnitId: "synthetic-artifact",
+    });
+    const unsubscribe = adapter.subscribe(() => {});
+    void adapter.search({ requestId: 1, query: "alpha", matchCase: true });
+    expect(adapter.getSnapshot().total).toBe(1);
+    const prepared = prepareCollaborationState(editor, second, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    editor.view.updateState(prepared.state);
+    notifyEditorHandoff(editor, undefined);
+    expect(adapter.getSnapshot().total).toBe(2);
+    unsubscribe();
+    editor.destroy();
+    first.awareness.destroy();
+    second.awareness.destroy();
+    first.doc.destroy();
+    second.doc.destroy();
+  });
+
+  it("finds a unique comment quote across paragraphs and refuses an ambiguous one", () => {
+    const first = body("Initial");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    editor.commands.setContent("<p>prefix Alpha</p><p>Beta suffix</p>");
+    const range = findUniqueDraftQuote(editor.state.doc, "pha Be");
+    if (range === null) throw new Error("Expected unique quote");
+    expect(editor.state.doc.textBetween(range.from, range.to, " ")).toBe(
+      "pha Be",
+    );
+    editor.commands.setContent(
+      "<p>Alpha</p><p>Beta</p><p>Alpha</p><p>Beta</p>",
+    );
+    expect(findUniqueDraftQuote(editor.state.doc, "pha Be")).toBeNull();
+    editor.destroy();
+    first.awareness.destroy();
+    first.doc.destroy();
+  });
+
+  it("maps a repeated draft quote by its original position across independent documents", () => {
+    const first = body("same words, then same words");
+    const next = body("prefix: same words, then same words");
+    const user = { name: "Synthetic", color: "#112233" };
+    const editor = new Editor({
+      extensions: buildArtifactExtensions({
+        ...first,
+        user,
+        onCommentShortcut: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    });
+    const previous = editor.state.doc;
+    const from = previous.textContent.lastIndexOf("same words") + 1;
+    const draft = {
+      from,
+      to: from + "same words".length,
+      quotedText: "same words",
+    };
+    const prepared = prepareCollaborationState(editor, next, user);
+    if (prepared === null) throw new Error("Expected prepared state");
+    const range = carryDraftQuote(previous, prepared.state.doc, draft);
+    expect(range).toEqual({ from: from + 8, to: draft.to + 8 });
+    prepared.dispose();
+    editor.destroy();
+    first.awareness.destroy();
+    next.awareness.destroy();
+    first.doc.destroy();
+    next.doc.destroy();
   });
 });
