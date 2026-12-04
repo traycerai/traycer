@@ -1,0 +1,153 @@
+import { createHash } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import { connect } from "node:net";
+import type { Duplex } from "node:stream";
+import { afterEach, describe, expect, it } from "vitest";
+import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
+import type { StreamWebSocketLike } from "@traycer-clients/shared/host-transport/ws-stream-factory";
+import {
+  createCliLocalStreamWebSocketFactory,
+  createCliStreamWebSocketFactory,
+} from "../cli-websocket";
+import { installEnvProxyDispatcher } from "../../net/env-proxy";
+
+const proxyEnvironment = [
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+
+function waitForOpen(socket: StreamWebSocketLike): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(
+      () => reject(new Error("WebSocket open timed out")),
+      3000,
+    );
+    socket.onopen = () => {
+      clearTimeout(timeout);
+      resolve();
+    };
+    socket.onerror = (event) => {
+      clearTimeout(timeout);
+      reject(new Error(event.message));
+    };
+  });
+}
+
+async function listen(server: Server): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string")
+    throw new Error("Expected a TCP listener");
+  return address.port;
+}
+
+describe("CLI stream WebSocket proxy routing", () => {
+  afterEach(async () => {
+    // A test that fails before its own cleanup still must not leak the process dispatcher.
+    const dispatcher = getGlobalDispatcher();
+    setGlobalDispatcher(originalDispatcher);
+    if (dispatcher !== originalDispatcher) await dispatcher.close();
+    restoreProxyEnvironment();
+  });
+
+  const originalDispatcher = getGlobalDispatcher();
+  const originalEnvironment = new Map(
+    proxyEnvironment.map((name) => [name, process.env[name]]),
+  );
+
+  function restoreProxyEnvironment(): void {
+    for (const name of proxyEnvironment) {
+      const value = originalEnvironment.get(name);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+
+  it("bypasses HTTP_PROXY for local /stream and keeps proxy routing for relay /stream", async () => {
+    const upgradePaths: string[] = [];
+    const tunnelAuthorities: string[] = [];
+    const upgradedSockets: Duplex[] = [];
+    const origin = createServer();
+    origin.on("upgrade", (request, socket) => {
+      upgradePaths.push(request.url ?? "");
+      upgradedSockets.push(socket);
+      const key = request.headers["sec-websocket-key"];
+      if (typeof key !== "string") {
+        socket.destroy();
+        return;
+      }
+      const accept = createHash("sha1")
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest("base64");
+      socket.write(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+    });
+
+    const proxy = createServer((_request, response) => {
+      response.writeHead(502).end();
+    });
+    proxy.on("connect", (request, client, head) => {
+      const authority = request.url ?? "";
+      tunnelAuthorities.push(authority);
+      const separator = authority.lastIndexOf(":");
+      const host = authority.slice(0, separator);
+      const port = Number(authority.slice(separator + 1));
+      const upstream = connect(port, host, () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) upstream.write(head);
+        client.pipe(upstream);
+        upstream.pipe(client);
+      });
+      upstream.on("error", () => client.destroy());
+      client.on("error", () => upstream.destroy());
+    });
+
+    const originPort = await listen(origin);
+    const proxyPort = await listen(proxy);
+    const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+    const streamUrl = `ws://127.0.0.1:${originPort}/stream`;
+    let localSocket: StreamWebSocketLike | undefined;
+    let relaySocket: StreamWebSocketLike | undefined;
+
+    try {
+      process.env.HTTP_PROXY = proxyUrl;
+      process.env.http_proxy = "";
+      process.env.HTTPS_PROXY = proxyUrl;
+      process.env.https_proxy = "";
+      process.env.NO_PROXY = "";
+      process.env.no_proxy = "";
+      expect(installEnvProxyDispatcher(process.env)).toBe("HTTP_PROXY");
+
+      localSocket = createCliLocalStreamWebSocketFactory().create(
+        streamUrl,
+        "interactive",
+      );
+      await waitForOpen(localSocket);
+      expect(upgradePaths).toEqual(["/stream"]);
+      expect(tunnelAuthorities).toEqual([]);
+
+      relaySocket = createCliStreamWebSocketFactory().create(
+        streamUrl,
+        "interactive",
+      );
+      await waitForOpen(relaySocket);
+      expect(upgradePaths).toEqual(["/stream", "/stream"]);
+      expect(tunnelAuthorities).toEqual([`127.0.0.1:${originPort}`]);
+    } finally {
+      localSocket?.close(1000, "test complete");
+      relaySocket?.close(1000, "test complete");
+      for (const socket of upgradedSockets) socket.destroy();
+      proxy.closeAllConnections();
+      origin.closeAllConnections();
+      await Promise.all([
+        new Promise<void>((resolve) => proxy.close(() => resolve())),
+        new Promise<void>((resolve) => origin.close(() => resolve())),
+      ]);
+    }
+  });
+});
