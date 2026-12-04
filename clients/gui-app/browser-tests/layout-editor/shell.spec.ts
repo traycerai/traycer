@@ -2641,9 +2641,9 @@ test.describe("the shell with the panel loaded on the left", () => {
     await releasePointer(page);
     await eventually("the row holds its join again once dropped", async () => {
       const read = await readDragJoin(page, "fixture-epsilon");
-      return read.overlay === false &&
+      return !read.overlay &&
         read.joined.length === 1 &&
-        read.joined[0]?.inSource === true &&
+        read.joined[0]?.inSource &&
         read.bridge !== null
         ? []
         : [`after the drop: ${JSON.stringify(read)}`];
