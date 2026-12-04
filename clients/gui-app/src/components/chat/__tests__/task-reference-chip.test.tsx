@@ -246,10 +246,14 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
     openTile: mocks.openTile,
-    // Placement is not under test here: the open is recorded and places nothing.
+    // Placement is not under test here: the open is recorded, and it creates
+    // a tile, as one that places nothing takes back the expectation it filed.
     openTileReportingPlacement: (intent: unknown, source: unknown) => {
       mocks.openTile(intent, source);
-      return { target: null, placement: { kind: "not-placed" } };
+      return {
+        target: null,
+        placement: { kind: "created", instanceId: "instance-opened" },
+      };
     },
   }),
 }));

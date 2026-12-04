@@ -17,7 +17,17 @@ import {
   installChatOpenExpectation,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
+import { goBack } from "@/lib/commands/actions/history-navigation";
+import { routeNotificationForHost } from "@/lib/notifications/payload";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import {
+  recoveryTiles,
+  useTabRecoveryHistory,
+} from "@/lib/tab-recovery/history";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { seedActiveEpicTabInTabsStore } from "@/stores/tabs/test-support/tabs-store-fixtures";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { useCloseRefusedAddressOpen } from "../use-close-refused-address-open";
@@ -27,6 +37,9 @@ const ADDRESS: ChatOpenAddress = {
   chatId: "chat-1",
   hostId: "host-1",
 };
+
+/** The tile that observes the refusal in the hook-only tests. */
+const OBSERVER_INSTANCE = "observer-tile";
 
 const toastError = vi.spyOn(toast, "error");
 
@@ -141,10 +154,21 @@ function mount(
   close: () => void,
   held: boolean,
 ): { readonly rerender: (next: FatalErrorDetails | null) => void } {
+  return mountObservedBy(OBSERVER_INSTANCE, fatalClose, close, held);
+}
+
+/** `mount`, for the tile `instanceId` observing the close. */
+function mountObservedBy(
+  instanceId: string,
+  fatalClose: FatalErrorDetails | null,
+  close: () => void,
+  held: boolean,
+): { readonly rerender: (next: FatalErrorDetails | null) => void } {
   const view = renderHook(
     (props: { readonly fatalClose: FatalErrorDetails | null }) =>
       useCloseRefusedAddressOpen({
         address: ADDRESS,
+        instanceId,
         expectation: held ? readChatOpenExpectation(ADDRESS) : null,
         fatalClose: props.fatalClose,
         close,
@@ -353,6 +377,7 @@ describe("a refusal of an address opened in more than one place", () => {
     renderHook(() =>
       useCloseRefusedAddressOpen({
         address: ADDRESS,
+        instanceId: OBSERVER_INSTANCE,
         expectation: refused,
         fatalClose: fatal(CHAT_EXPECTATION_MISMATCH_CODE, null),
         close,
@@ -543,4 +568,217 @@ describe("a close that is not a refusal of the expectation", () => {
     expect(tokenHeld()).toBe(token);
     expect(toastError).not.toHaveBeenCalled();
   });
+});
+
+describe("what a refused open leaves to restore", () => {
+  const WINDOW_ID = "use-close-refused-address-open-window";
+  const refusal = fatal(CHAT_EXPECTATION_MISMATCH_CODE, null);
+
+  /**
+   * Whether a peer had checked the expectation when the host refused: an
+   * unchecked entry's instances are also retired when its last tile goes, a
+   * checked one's only by the refusal itself.
+   */
+  type EntryState = "unchecked" | "checked";
+  const ENTRY_STATES: readonly EntryState[] = ["unchecked", "checked"];
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useTabRecoveryHistory.setState({ entries: [], ready: true });
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  /** The retirement of an unchecked entry's instances is deferred out of the canvas notification. */
+  async function settled(): Promise<void> {
+    await Promise.resolve();
+  }
+
+  /** The preserved payloads of chat tiles at `ADDRESS`, by tab and instance. */
+  function closedChatPayloads(): Array<readonly [string, string]> {
+    return Object.entries(
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId,
+    ).flatMap(([tabId, payloads]) =>
+      Object.values(payloads ?? {}).flatMap((payload) =>
+        payload?.node.type === "chat" &&
+        payload.node.id === ADDRESS.chatId &&
+        payload.node.hostId === ADDRESS.hostId
+          ? [[tabId, payload.node.instanceId] as const]
+          : [],
+      ),
+    );
+  }
+
+  /** Steps Back onto the entry that names the closed tile `instanceId` of `tabId`. */
+  function stepBackOnto(tabId: string, instanceId: string): void {
+    const paneId =
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
+    if (paneId === null || paneId === undefined) throw new Error("no pane");
+    const landing = `/epics/${ADDRESS.epicId}/${tabId}?focusPaneId=${paneId}&focusTileInstanceId=${instanceId}`;
+    window.localStorage.setItem(
+      `traycer-gui-app:last-route:${WINDOW_ID}`,
+      JSON.stringify({
+        entries: [landing, `/epics/${ADDRESS.epicId}/${tabId}`],
+        index: 1,
+      }),
+    );
+    const history = createPersistentMemoryHistory(null, WINDOW_ID);
+    vi.spyOn(history, "go").mockImplementation(() => undefined);
+    goBack({ history });
+  }
+
+  /** A notification for the chat, routed as the app routes it: whether it found a tile to focus. */
+  function routeNotification(): {
+    readonly routed: boolean;
+    readonly navigated: boolean;
+  } {
+    const navigate = vi.fn();
+    const routed = routeNotificationForHost(
+      navigate,
+      { kind: "chat", epicId: ADDRESS.epicId, chatId: ADDRESS.chatId },
+      1_000,
+      { originHostId: ADDRESS.hostId, effectiveHostId: ADDRESS.hostId },
+    );
+    return { routed, navigated: navigate.mock.calls.length > 0 };
+  }
+
+  /** `tab-x` holds a bystander, the chat's foreground tile and, in a second pane, a background tile; a second tab holds one more; one older instance was closed before the entry was filed. */
+  function openRefusedAddress(entry: EntryState): {
+    readonly background: string;
+  } {
+    openChatTile("tab-x", "inst-older");
+    closeOwnTile("tab-x", "inst-older");
+    useEpicCanvasStore.getState().openTileInTab(
+      "tab-x",
+      makeOpenableNodeRef({
+        id: "spec-bystander",
+        instanceId: "inst-bystander",
+        type: "spec",
+        name: "Bystander",
+        hostId: ADDRESS.hostId,
+      }),
+    );
+    fileExpectation();
+    openChatTile("tab-x", "inst-foreground");
+    const store = useEpicCanvasStore.getState();
+    const canvas = store.canvasByTabId["tab-x"];
+    const first =
+      canvas === undefined ? undefined : collectPanes(canvas.root)[0];
+    if (first === undefined) throw new Error("tab-x has no pane");
+    const second = store.splitPaneEmptyRightInTab("tab-x", first.id);
+    if (second === null) throw new Error("the split made no second pane");
+    store.openTileInPane(
+      "tab-x",
+      second,
+      makeOpenableNodeRef({
+        id: ADDRESS.chatId,
+        instanceId: "inst-background",
+        type: "chat",
+        name: "Fix the build",
+        hostId: ADDRESS.hostId,
+      }),
+      { mode: "background", index: null },
+    );
+    const background = chatInstances().find(
+      ([, instanceId]) =>
+        instanceId !== "inst-foreground" && instanceId !== "inst-older",
+    );
+    if (background === undefined) throw new Error("no background tile");
+    if (entry === "checked") checkExpectation();
+    useEpicCanvasStore.getState().setActiveTab("tab-x");
+    return { background: background[1] };
+  }
+
+  function refuseOnTheForegroundSession(): void {
+    mountObservedBy(
+      "inst-foreground",
+      refusal,
+      vi.fn(() => {
+        closeOwnTile("tab-x", "inst-foreground");
+      }),
+      true,
+    );
+  }
+
+  it.each(
+    ENTRY_STATES.flatMap((entry) => [
+      [entry, "the tile that observed the refusal", "inst-foreground"] as const,
+      [entry, "a background tile at the address", "background"] as const,
+    ]),
+  )(
+    "with the expectation %s, keeps no Back/Forward payload for %s: Back finds nothing and the instance does not come back",
+    async (entry, _name, which) => {
+      const { background } = openRefusedAddress(entry);
+      const refused = which === "background" ? background : which;
+
+      refuseOnTheForegroundSession();
+      await settled();
+
+      expect(
+        closedChatPayloads().map(([, instanceId]) => instanceId),
+      ).not.toContain(refused);
+      stepBackOnto("tab-x", refused);
+      expect(chatInstances().map(([, instanceId]) => instanceId)).not.toContain(
+        refused,
+      );
+    },
+  );
+
+  it.each(ENTRY_STATES)(
+    "with the expectation %s, finds nothing for a notification of the chat: no payload to restore, no tile to focus, nowhere navigated",
+    async (entry) => {
+      openChatTile("tab-x", "inst-foreground");
+      fileExpectation();
+      if (entry === "checked") checkExpectation();
+
+      refuseOnTheForegroundSession();
+      await settled();
+
+      expect(closedChatPayloads()).toEqual([]);
+      expect(routeNotification()).toEqual({ routed: false, navigated: false });
+      expect(chatInstances()).toEqual([]);
+    },
+  );
+
+  it.each(ENTRY_STATES)(
+    "with the expectation %s, keeps no instance the task's closed tabs recovered: a tile at the address in a closed header tab is not restored with the task",
+    async (entry) => {
+      openChatTile("tab-x", "inst-foreground");
+      openChatTile("tab-z", "inst-in-a-closed-tab");
+      fileExpectation();
+      if (entry === "checked") checkExpectation();
+      seedActiveEpicTabInTabsStore("tab-z");
+      expect(
+        tabCommandCoordinator.closeRefAfterConfirmed({
+          kind: "epic",
+          id: "tab-z",
+        }),
+      ).toBe(true);
+      expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+        "inst-in-a-closed-tab",
+      ]);
+
+      refuseOnTheForegroundSession();
+      await settled();
+
+      expect(recoveryTiles()).toEqual([]);
+    },
+  );
+
+  it.each(ENTRY_STATES)(
+    "with the expectation %s, keeps the payload of an older instance of the chat closed before the open: Back still brings it back",
+    async (entry) => {
+      openRefusedAddress(entry);
+
+      refuseOnTheForegroundSession();
+      await settled();
+
+      expect(closedChatPayloads()).toEqual([["tab-x", "inst-older"]]);
+      stepBackOnto("tab-x", "inst-older");
+      expect(chatInstances()).toEqual([["tab-x", "inst-older"]]);
+    },
+  );
 });

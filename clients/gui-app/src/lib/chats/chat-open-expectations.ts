@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import {
   useEpicCanvasStore,
   type EpicCanvasStore,
@@ -51,6 +52,8 @@ export interface ChatOpenAddress {
 }
 
 const entries = new Map<string, ChatOpenExpectationEntry>();
+/** Every tile instance seen at a held entry's address while it was held. */
+const instancesUnder = new Map<string, Set<string>>();
 const listeners = new Set<() => void>();
 let nextToken = 0;
 
@@ -61,6 +64,28 @@ function keyOf(address: ChatOpenAddress): string {
 function notify(): void {
   for (const listener of listeners) listener();
 }
+
+/**
+ * What one open's install did at its address: filed the entry (under that
+ * token), left the address as it was (an equal entry held, or nothing to
+ * state), or was refused by a different entry held there.
+ */
+export type ChatOpenExpectationInstall =
+  | {
+      readonly kind: "filed";
+      readonly address: ChatOpenAddress;
+      readonly token: string;
+    }
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "refused" };
+
+export const CHAT_OPEN_EXPECTATION_UNCHANGED: ChatOpenExpectationInstall = {
+  kind: "unchanged",
+};
+
+export const CHAT_OPEN_EXPECTATION_REFUSED: ChatOpenExpectationInstall = {
+  kind: "refused",
+};
 
 /**
  * Holds `expected` at the address for an open about to be placed, called in
@@ -75,41 +100,82 @@ export function installChatOpenExpectation(
   address: ChatOpenAddress,
   expected: ChatOpenExpectation,
   askedText: string,
-): boolean {
+): ChatOpenExpectationInstall {
   const key = keyOf(address);
   const held = entries.get(key);
   if (held !== undefined) {
-    return (
-      held.expected.ownerUserId === expected.ownerUserId &&
+    return held.expected.ownerUserId === expected.ownerUserId &&
       held.expected.publicId === expected.publicId
-    );
+      ? CHAT_OPEN_EXPECTATION_UNCHANGED
+      : CHAT_OPEN_EXPECTATION_REFUSED;
   }
   nextToken += 1;
-  entries.set(key, {
-    expected,
-    askedText,
-    token: `expectation-${nextToken}`,
-    checked: false,
-  });
+  const token = `expectation-${nextToken}`;
+  entries.set(key, { expected, askedText, token, checked: false });
+  instancesUnder.set(key, new Set());
   watchTileClosesOnce();
   notify();
-  return true;
+  return { kind: "filed", address, token };
+}
+
+/**
+ * Takes back the entry an open filed when that open created no tile: the
+ * canvas never gains a tile at the address, so the close watcher would never
+ * drop it. Only the entry this open filed (its token still held), and only
+ * while no tile at the address is open: an entry the open found held, or one
+ * a tile now stands on, is never touched. A background creation is a tile.
+ */
+export function discardUnplacedChatOpenExpectation(
+  install: ChatOpenExpectationInstall,
+  placement: TilePlacement,
+): void {
+  if (install.kind !== "filed" || placement.kind === "created") return;
+  const key = keyOf(install.address);
+  if (entries.get(key)?.token !== install.token) return;
+  if (openChatTileInstances(useEpicCanvasStore.getState()).has(key)) return;
+  entries.delete(key);
+  instancesUnder.delete(key);
+  notify();
 }
 
 type CanvasTiles = Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">;
 
-/** The address keys of every chat tile on every open canvas. */
-function openChatTileKeys(state: CanvasTiles): ReadonlySet<string> {
-  const keys = new Set<string>();
+interface AddressTiles {
+  readonly epicId: string;
+  readonly instanceIds: string[];
+}
+
+/** Every chat tile on every open canvas, by its address key. */
+function openChatTileInstances(
+  state: CanvasTiles,
+): ReadonlyMap<string, AddressTiles> {
+  const byKey = new Map<string, AddressTiles>();
   for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
     const epicId = state.tabsById[tabId]?.epicId;
     if (canvas === undefined || epicId === undefined) continue;
     for (const tile of Object.values(canvas.tilesByInstanceId)) {
       if (tile?.type !== "chat") continue;
-      keys.add(keyOf({ epicId, chatId: tile.id, hostId: tile.hostId }));
+      const key = keyOf({ epicId, chatId: tile.id, hostId: tile.hostId });
+      const held = byKey.get(key) ?? { epicId, instanceIds: [] };
+      held.instanceIds.push(tile.instanceId);
+      byKey.set(key, held);
     }
   }
-  return keys;
+  return byKey;
+}
+
+/**
+ * Retires the instances an unchecked entry was held for once its last tile has
+ * gone, so none comes back from a reopen or Back/Forward unchecked. Deferred
+ * out of the canvas store's notification, which it writes to.
+ */
+function retireUncheckedInstances(
+  epicId: string,
+  instanceIds: ReadonlySet<string>,
+): void {
+  queueMicrotask(() => {
+    useEpicCanvasStore.getState().retireChatTileInstances(epicId, instanceIds);
+  });
 }
 
 let watchingTileCloses = false;
@@ -130,14 +196,24 @@ function watchTileClosesOnce(): void {
     ) {
       return;
     }
-    const before = openChatTileKeys(previous);
-    const after = openChatTileKeys(state);
+    const before = openChatTileInstances(previous);
+    const after = openChatTileInstances(state);
     let dropped = false;
-    for (const key of [...entries.keys()]) {
-      if (before.has(key) && !after.has(key)) {
-        entries.delete(key);
-        dropped = true;
+    for (const [key, entry] of [...entries]) {
+      const seen = instancesUnder.get(key) ?? new Set<string>();
+      for (const id of [
+        ...(before.get(key)?.instanceIds ?? []),
+        ...(after.get(key)?.instanceIds ?? []),
+      ]) {
+        seen.add(id);
       }
+      instancesUnder.set(key, seen);
+      const lastTiles = before.get(key);
+      if (lastTiles === undefined || after.has(key)) continue;
+      entries.delete(key);
+      instancesUnder.delete(key);
+      dropped = true;
+      if (!entry.checked) retireUncheckedInstances(lastTiles.epicId, seen);
     }
     if (dropped) notify();
   });
@@ -208,6 +284,7 @@ export function useHeldChatOpenExpectation(
 
 export function __resetChatOpenExpectationsForTests(): void {
   entries.clear();
+  instancesUnder.clear();
   nextToken = 0;
   notify();
 }

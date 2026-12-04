@@ -37,7 +37,7 @@ import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-
 import {
   MANUAL_TILE_OPEN,
   openTileLandsOnOpenTile,
-  openTileWithNavigation,
+  openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -48,11 +48,16 @@ import {
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { armRowNamesHeldChat } from "@/lib/chats/compose-task-chat-list";
 import {
+  CHAT_OPEN_EXPECTATION_REFUSED,
+  CHAT_OPEN_EXPECTATION_UNCHANGED,
   type ChatOpenAddress,
+  type ChatOpenExpectationInstall,
+  discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
   readChatOpenExpectation,
   useHeldChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
+import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import {
   cloudRowKeepsChatTileLive,
   landingCloudChat,
@@ -688,7 +693,11 @@ export function useEpicRouteSynchronization(
     const intent = tileIntent(target, { tabId }, "single", "deep_link");
     // Otherwise the request decides again as a new open, and the key stays
     // unspent so that answer opens.
-    if (!answerStillOpens(epicId, agentAnswer, intent)) return;
+    const install = installAnswerExpectation(epicId, agentAnswer, intent);
+    if (install.kind === "refused") return;
+    // Spent even when the open below places nothing: the only open refused
+    // before the canvas is a chat converting from a terminal agent, which the
+    // request itself refuses once it reads that row.
     lastAutoOpenKey.current = key;
     if (
       routeTargetActive({
@@ -698,13 +707,14 @@ export function useEpicRouteSynchronization(
         activeSatisfiesRequest,
       })
     ) {
+      discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
       return;
     }
     // Route landing uses the same gesture mapping as a link click, but
     // it is the LANDING itself: the focus params it derives belong on the
     // entry the user already navigated to, so the commit REPLACES rather than
     // pushing a second entry they would have to press Back through twice.
-    openTileWithNavigation(
+    const { placement } = openTileReportingPlacement(
       intent,
       (targetEpicId, targetTabId, prepare) => {
         const focusTarget = prepare();
@@ -744,6 +754,7 @@ export function useEpicRouteSynchronization(
       // that stays correct if it is ever routed through the boundary.
       { ...MANUAL_TILE_OPEN, provenance: "automatic" },
     );
+    discardUnplacedChatOpenExpectation(install, placement);
   }, [
     snapshotLoaded,
     records,
@@ -1338,13 +1349,17 @@ function routeAutoOpenTarget(args: {
  * answer with an expectation opens only while that expectation is held at the
  * address, installed here when a tile closing since the answer dropped it.
  */
-function answerStillOpens(
+function installAnswerExpectation(
   epicId: string,
   answer: AgentFocusOpen | null,
   intent: TileOpenIntent,
-): boolean {
-  if (answer === null) return true;
-  if (answer.expected === null) return openTileLandsOnOpenTile(intent);
+): ChatOpenExpectationInstall {
+  if (answer === null) return CHAT_OPEN_EXPECTATION_UNCHANGED;
+  if (answer.expected === null) {
+    return openTileLandsOnOpenTile(intent)
+      ? CHAT_OPEN_EXPECTATION_UNCHANGED
+      : CHAT_OPEN_EXPECTATION_REFUSED;
+  }
   return installChatOpenExpectation(
     { epicId, chatId: answer.target.id, hostId: answer.target.hostId },
     answer.expected,

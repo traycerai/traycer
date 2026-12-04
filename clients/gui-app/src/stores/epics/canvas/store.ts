@@ -790,12 +790,24 @@ export interface EpicCanvasStore {
   ) => void;
   /**
    * Closes every open chat tile at an address (task, chat id, chat host), in
-   * every tab and pane, as ordinary closes.
+   * every tab and pane, and retires them and `closedInstanceId` (the instance
+   * the refusal's own close already took off its pane) as a confirmed
+   * deletion retires an agent's: none comes back from a reopen or
+   * Back/Forward. A later independent open of the chat is a new instance.
    */
-  closeChatTilesAtAddress: (
+  retireRefusedChatTiles: (
     epicId: string,
     chatId: string,
     hostId: string,
+    closedInstanceId: string,
+  ) => void;
+  /**
+   * Retires closed tile instances of a task, as a confirmed deletion retires
+   * an agent's: their reopen and Back/Forward entries go. Closes nothing.
+   */
+  retireChatTileInstances: (
+    epicId: string,
+    instanceIds: ReadonlySet<string>,
   ) => void;
   /**
    * Closes every open tile bound to one of these hosts, in every tab, and
@@ -1488,6 +1500,40 @@ function chatTilesAtAddress(
     });
   });
   return targets;
+}
+
+/**
+ * Closes `targets` and retires every tile of the task that `retires` picks:
+ * its reopen entries are pruned and its Back/Forward payloads, including the
+ * ones these closes capture, are discarded, so none comes back.
+ */
+function closeRetiringTiles(
+  get: () => EpicCanvasStore,
+  epicId: string,
+  targets: ReadonlyArray<{
+    readonly tabId: string;
+    readonly paneId: string;
+    readonly instanceId: string;
+  }>,
+  retires: (tile: EpicCanvasTileRef) => boolean,
+): void {
+  pruneRecoveryTiles(
+    (tile, ownerEpicId) => ownerEpicId === epicId && retires(tile),
+  );
+  targets.forEach(({ tabId, paneId, instanceId }) => {
+    get().closeCanvasTab(tabId, paneId, instanceId);
+  });
+  const afterClose = get();
+  for (const [tabId, tab] of Object.entries(afterClose.tabsById)) {
+    if (tab?.epicId !== epicId) continue;
+    for (const [instanceId, payload] of Object.entries(
+      afterClose.closedTilePayloadsByTabId[tabId] ?? {},
+    )) {
+      if (payload !== undefined && retires(payload.node)) {
+        afterClose.discardClosedTilePayload(tabId, instanceId);
+      }
+    }
+  }
 }
 
 function canvasForExistingTab(
@@ -2962,41 +3008,32 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         closeConfirmedDeletedAgentTiles: (epicId, agentId, hostId) => {
-          const targets = chatTilesAtAddress(get(), epicId, agentId, hostId);
-          pruneRecoveryTiles(
-            (tile, ownerEpicId) =>
-              ownerEpicId === epicId &&
+          // A confirmed deletion also retires older closed instances.
+          closeRetiringTiles(
+            get,
+            epicId,
+            chatTilesAtAddress(get(), epicId, agentId, hostId),
+            (tile) =>
               tile.type === "chat" &&
               tile.id === agentId &&
               tile.hostId === hostId,
           );
-          targets.forEach(({ tabId, paneId, instanceId }) => {
-            get().closeCanvasTab(tabId, paneId, instanceId);
-          });
-          // Closing captures Back/Forward payloads; a confirmed deletion
-          // retires both those entries and any older closed instances.
-          const afterClose = get();
-          for (const [tabId, tab] of Object.entries(afterClose.tabsById)) {
-            if (tab?.epicId !== epicId) continue;
-            for (const [instanceId, payload] of Object.entries(
-              afterClose.closedTilePayloadsByTabId[tabId] ?? {},
-            )) {
-              if (
-                payload?.node.type === "chat" &&
-                payload.node.id === agentId &&
-                payload.node.hostId === hostId
-              ) {
-                afterClose.discardClosedTilePayload(tabId, instanceId);
-              }
-            }
-          }
         },
 
-        closeChatTilesAtAddress: (epicId, chatId, hostId) => {
-          chatTilesAtAddress(get(), epicId, chatId, hostId).forEach(
-            ({ tabId, paneId, instanceId }) => {
-              get().closeCanvasTab(tabId, paneId, instanceId);
-            },
+        retireRefusedChatTiles: (epicId, chatId, hostId, closedInstanceId) => {
+          const targets = chatTilesAtAddress(get(), epicId, chatId, hostId);
+          const refused = new Set([
+            closedInstanceId,
+            ...targets.map(({ instanceId }) => instanceId),
+          ]);
+          closeRetiringTiles(get, epicId, targets, (tile) =>
+            refused.has(tile.instanceId),
+          );
+        },
+
+        retireChatTileInstances: (epicId, instanceIds) => {
+          closeRetiringTiles(get, epicId, [], (tile) =>
+            instanceIds.has(tile.instanceId),
           );
         },
 

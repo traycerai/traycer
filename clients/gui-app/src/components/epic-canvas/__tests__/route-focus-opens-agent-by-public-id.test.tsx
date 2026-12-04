@@ -6,7 +6,15 @@ import {
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
@@ -35,7 +43,11 @@ import {
   installChatOpenExpectation,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { AGENT_NOT_IDENTIFIED_NOTICE } from "@/components/chat/located-agent-open";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -144,6 +156,16 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
       };
       return router;
     },
+  };
+});
+
+// Every install the route makes goes through the real one; only the calls are kept.
+vi.mock("@/lib/chats/chat-open-expectations", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/chats/chat-open-expectations")>();
+  return {
+    ...actual,
+    installChatOpenExpectation: vi.fn(actual.installChatOpenExpectation),
   };
 });
 
@@ -911,6 +933,66 @@ describe("a route that names an agent by its public id", () => {
       ).toHaveLength(1);
       expect(toastError).not.toHaveBeenCalled();
     });
+  });
+
+  it("opens nothing, leaves no expectation at the address and settles, when the chat starts converting between the answer and the open", async () => {
+    let session: OpenEpicStoreHandle | null = null;
+    tileLeaves.armed = {
+      when: answerStatesExpectation,
+      happens: () => {
+        session?.store.setState({
+          chats: {
+            allIds: [CHAT_ID],
+            byId: {
+              [CHAT_ID]: {
+                ...chatProjection(CHAT_ID, "Fix the build"),
+                userId: OWNER_KEY,
+                hostId: HOST_ID,
+                pendingMove: true,
+              },
+            },
+          },
+        });
+      },
+    };
+    vi.mocked(installChatOpenExpectation).mockClear();
+    // Every canvas change: a tile at the address is never there at any moment.
+    const placed: string[] = [];
+    const stopWatching = useEpicCanvasStore.subscribe((state) => {
+      for (const ref of Object.values(
+        state.canvasByTabId[TAB_ID]?.tilesByInstanceId ?? {},
+      )) {
+        if (ref?.id === CHAT_ID) placed.push(ref.instanceId);
+      }
+    });
+    answerNow(agentAnswer(EPIC_ID));
+
+    mountWith(INTENT, (handle) => {
+      session = handle;
+      getOpenEpicRegistry().acquire(EPIC_ID, () => handle);
+    });
+    onTestFinished(() => {
+      stopWatching();
+      getOpenEpicRegistry().release(EPIC_ID, "discard", null);
+    });
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledWith(
+        AGENT_NOT_IDENTIFIED_NOTICE,
+        expect.anything(),
+      );
+    });
+    await answerHandled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(placed).toEqual([]);
+    expect(instancesIn(TAB_ID)).toEqual([]);
+    expect(expectationOfTheChat()).toBeNull();
+    // The one install the route made was taken back, and the re-run its
+    // change of the held entry caused found the request already refused.
+    expect(vi.mocked(installChatOpenExpectation)).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
   });
 
   it("does not count an active tab with the same chat id on another host as the agent, and opens the address", async () => {

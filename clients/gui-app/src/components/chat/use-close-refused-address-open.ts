@@ -65,7 +65,8 @@ function closeVerifiesLineBelowExpectation(
 
 /**
  * Closes every tile at an address whose open the serving host refused, and says
- * why once. One session per address states one expectation, so the refusal is
+ * why once. The refused instances are retired, not just closed: none comes
+ * back from a reopen or Back/Forward to subscribe without the expectation. One session per address states one expectation, so the refusal is
  * every tile's there, in any tab or pane, mounted or not: the set comes from
  * the canvas, not from which tiles observe the close. The entry is then dropped
  * by the canvas losing its last tile at the address, so a later ordinary open
@@ -86,11 +87,13 @@ function closeVerifiesLineBelowExpectation(
  */
 export function useCloseRefusedAddressOpen(input: {
   readonly address: ChatOpenAddress;
+  /** The observing tile's instance, the one `close` takes off its pane. */
+  readonly instanceId: string;
   readonly expectation: ChatOpenExpectationEntry | null;
   readonly fatalClose: FatalErrorDetails | null;
   readonly close: () => void;
 }): void {
-  const { expectation, close } = input;
+  const { expectation, close, instanceId } = input;
   const { epicId, chatId, hostId } = input.address;
   const notice =
     expectation === null
@@ -114,9 +117,9 @@ export function useCloseRefusedAddressOpen(input: {
     close();
     useEpicCanvasStore
       .getState()
-      .closeChatTilesAtAddress(epicId, chatId, hostId);
+      .retireRefusedChatTiles(epicId, chatId, hostId, instanceId);
     // Keyed by the expectation, so every observer of the same refusal shows
     // one notice.
     toast.error(notice, { id: `address-open-refused:${token}` });
-  }, [notice, unpin, token, close, epicId, chatId, hostId]);
+  }, [notice, unpin, token, close, epicId, chatId, hostId, instanceId]);
 }

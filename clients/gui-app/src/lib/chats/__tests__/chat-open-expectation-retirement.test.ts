@@ -1,0 +1,286 @@
+/**
+ * What a chat tile opened under an open expectation leaves behind when its
+ * last tile at the address goes while the entry is still unchecked: no closed
+ * payload and no recovery entry, so no Back/Forward step and no reopened task
+ * brings back a tile that would subscribe without the expectation. Real
+ * canvas, tab and recovery stores, real history navigation and reopen.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
+import { goBack } from "@/lib/commands/actions/history-navigation";
+import {
+  __resetChatOpenExpectationsForTests,
+  installChatOpenExpectation,
+  markChatOpenExpectationChecked,
+  readChatOpenExpectation,
+  type ChatOpenAddress,
+} from "@/lib/chats/chat-open-expectations";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import {
+  recoveryTiles,
+  useTabRecoveryHistory,
+} from "@/lib/tab-recovery/history";
+import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  makeOpenableNodeRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
+import { useTabsStore } from "@/stores/tabs/store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { seedActiveEpicTabInTabsStore } from "@/stores/tabs/test-support/tabs-store-fixtures";
+
+const ADDRESS: ChatOpenAddress = {
+  epicId: "task-1",
+  chatId: "chat-1",
+  hostId: "host-1",
+};
+const EXPECTED = { ownerUserId: "owner-1", publicId: "agt-public-1" };
+const TAB = "tab-1";
+const OTHER_TAB = "tab-2";
+const WINDOW_ID = "chat-open-expectation-retirement-window";
+
+const router: KeybindingRouter = {
+  getPathname: () => "/",
+  navigateHome: () => undefined,
+  navigateSettings: () => undefined,
+  navigateToEpic: () => undefined,
+  navigateToEpicTab: () => undefined,
+  navigateToEpicList: () => undefined,
+  navigateSettingsSection: () => undefined,
+  navigateToTabIntent: () => undefined,
+  goBack: () => undefined,
+  goForward: () => undefined,
+  isHistoryNavAvailable: () => false,
+  canGoBack: () => false,
+  canGoForward: () => false,
+};
+
+beforeEach(() => {
+  window.localStorage.clear();
+  __resetChatOpenExpectationsForTests();
+  useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTabRecoveryHistory.setState({ entries: [], ready: true });
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId(TAB, ADDRESS.epicId, "Task");
+  store.openEpicTabWithId(OTHER_TAB, ADDRESS.epicId, "Task");
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+  __resetChatOpenExpectationsForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
+
+function chatTile(instanceId: string): EpicCanvasTileRef {
+  return makeOpenableNodeRef({
+    id: ADDRESS.chatId,
+    instanceId,
+    type: "chat",
+    name: "Fix the build",
+    hostId: ADDRESS.hostId,
+  });
+}
+
+/** A tile that is never the chat's: it keeps the pane, and the task, alive. */
+function bystander(): EpicCanvasTileRef {
+  return makeOpenableNodeRef({
+    id: "spec-bystander",
+    instanceId: "inst-bystander",
+    type: "spec",
+    name: "Bystander",
+    hostId: ADDRESS.hostId,
+  });
+}
+
+function fileExpectation(): void {
+  installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+}
+
+function checkExpectation(): void {
+  const entry = readChatOpenExpectation(ADDRESS);
+  if (entry === null) throw new Error("no expectation is held");
+  markChatOpenExpectationChecked(ADDRESS, entry.token);
+}
+
+function closeTile(tabId: string, instanceId: string): void {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const pane =
+    canvas === undefined
+      ? undefined
+      : collectPanes(canvas.root).find((candidate) =>
+          candidate.tabInstanceIds.includes(instanceId),
+        );
+  if (pane === undefined) throw new Error(`no open tile ${instanceId}`);
+  useEpicCanvasStore.getState().closeCanvasTab(tabId, pane.id, instanceId);
+}
+
+/** The retirement of an unchecked entry's instances is deferred out of the canvas notification. */
+async function settled(): Promise<void> {
+  await Promise.resolve();
+}
+
+function payloadOf(tabId: string, instanceId: string) {
+  return useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+    instanceId
+  ];
+}
+
+/** Every chat tile of the address open on any canvas, by instance. */
+function openChatInstances(): string[] {
+  return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+    (canvas) =>
+      Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((ref) =>
+        ref?.type === "chat" && ref.id === ADDRESS.chatId
+          ? [ref.instanceId]
+          : [],
+      ),
+  );
+}
+
+/** Steps Back onto the entry that names the closed tile `instanceId`. */
+function stepBackOnto(tabId: string, instanceId: string): void {
+  const paneId =
+    useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
+  if (paneId === null || paneId === undefined) throw new Error("no pane");
+  const landing = `/epics/${ADDRESS.epicId}/${tabId}?focusPaneId=${paneId}&focusTileInstanceId=${instanceId}`;
+  window.localStorage.setItem(
+    `traycer-gui-app:last-route:${WINDOW_ID}`,
+    JSON.stringify({
+      entries: [landing, `/epics/${ADDRESS.epicId}/${tabId}`],
+      index: 1,
+    }),
+  );
+  const history = createPersistentMemoryHistory(null, WINDOW_ID);
+  vi.spyOn(history, "go").mockImplementation(() => undefined);
+  goBack({ history });
+}
+
+/** Opens the task `tabId` holding the chat tile and the bystander, then closes it as the strip does. */
+function closeTaskHoldingChat(tabId: string, instanceId: string): void {
+  const store = useEpicCanvasStore.getState();
+  store.openTileInTab(tabId, bystander());
+  store.openTileInTab(tabId, chatTile(instanceId));
+  seedActiveEpicTabInTabsStore(tabId);
+  expect(
+    tabCommandCoordinator.closeRefAfterConfirmed({ kind: "epic", id: tabId }),
+  ).toBe(true);
+}
+
+/** Takes the closed task's canvas out of the store, so the journal is the only place its tiles are held. */
+function dropCanvasOf(tabId: string): void {
+  useEpicCanvasStore.setState((state) => ({
+    canvasByTabId: Object.fromEntries(
+      Object.entries(state.canvasByTabId).filter(([id]) => id !== tabId),
+    ),
+  }));
+}
+
+describe("the last tile of an open expectation's address closing while the entry is unchecked", () => {
+  it("leaves no closed payload, and Back brings nothing back", async () => {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, bystander());
+    fileExpectation();
+    store.openTileInTab(TAB, chatTile("inst-1"));
+    closeTile(TAB, "inst-1");
+    expect(payloadOf(TAB, "inst-1")?.node.instanceId).toBe("inst-1");
+
+    await settled();
+
+    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    stepBackOnto(TAB, "inst-1");
+    expect(openChatInstances()).toEqual([]);
+  });
+
+  it("brings no chat tile back when the closed task is reopened, and no recovery entry holds it", async () => {
+    fileExpectation();
+    closeTaskHoldingChat(TAB, "inst-1");
+    dropCanvasOf(TAB);
+
+    await settled();
+
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
+      "inst-bystander",
+    ]);
+    await reopenClosedTab(router);
+    const reopened = useEpicCanvasStore.getState().canvasByTabId[TAB];
+    expect(Object.keys(reopened?.tilesByInstanceId ?? {})).toEqual([
+      "inst-bystander",
+    ]);
+    expect(openChatInstances()).toEqual([]);
+  });
+
+  it("retires every tile the entry was held for, one closed earlier and one in another task tab", async () => {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, bystander());
+    fileExpectation();
+    store.openTileInTab(TAB, chatTile("inst-1"));
+    store.openTileInTab(OTHER_TAB, chatTile("inst-2"));
+    closeTile(TAB, "inst-1");
+    await settled();
+    expect(payloadOf(TAB, "inst-1")).toBeDefined();
+    expect(readChatOpenExpectation(ADDRESS)).not.toBeNull();
+
+    closeTile(OTHER_TAB, "inst-2");
+    await settled();
+
+    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
+    expect(payloadOf(OTHER_TAB, "inst-2")).toBeUndefined();
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+  });
+
+  it("keeps the payload of an instance closed before the entry was filed", async () => {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, bystander());
+    store.openTileInTab(TAB, chatTile("inst-old"));
+    closeTile(TAB, "inst-old");
+    fileExpectation();
+    store.openTileInTab(TAB, chatTile("inst-1"));
+
+    closeTile(TAB, "inst-1");
+    await settled();
+
+    expect(payloadOf(TAB, "inst-1")).toBeUndefined();
+    expect(payloadOf(TAB, "inst-old")?.node.instanceId).toBe("inst-old");
+  });
+});
+
+describe("the last tile of an open expectation's address closing after the entry was checked", () => {
+  it("keeps the closed payload, and Back brings the tile back as it does without an expectation", async () => {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, bystander());
+    fileExpectation();
+    store.openTileInTab(TAB, chatTile("inst-1"));
+    checkExpectation();
+    closeTile(TAB, "inst-1");
+
+    await settled();
+
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    expect(payloadOf(TAB, "inst-1")?.node.instanceId).toBe("inst-1");
+    stepBackOnto(TAB, "inst-1");
+    expect(openChatInstances()).toEqual(["inst-1"]);
+  });
+
+  it("keeps the closed task's recovery entry, and reopening it brings the chat tile back", async () => {
+    fileExpectation();
+    closeTaskHoldingChat(TAB, "inst-1");
+    checkExpectation();
+    dropCanvasOf(TAB);
+
+    await settled();
+
+    expect(
+      recoveryTiles()
+        .map(({ tile }) => tile.instanceId)
+        .sort(),
+    ).toEqual(["inst-1", "inst-bystander"]);
+    await reopenClosedTab(router);
+    expect(openChatInstances()).toEqual(["inst-1"]);
+  });
+});

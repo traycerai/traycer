@@ -1834,7 +1834,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
 
   describe("two tiles of one address, the second opened under the expectation the first filed", () => {
     /** What one tile of the chat wires: the peeked close, read against the expectation held. */
-    function useTileOfTheAddress(close: () => void): void {
+    function useTileOfTheAddress(instanceId: string, close: () => void): void {
       const fatalClose = useExistingChatSessionFatalClose(
         ADDRESS.epicId,
         CHAT_ID,
@@ -1842,6 +1842,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
       );
       useCloseRefusedAddressOpen({
         address: ADDRESS,
+        instanceId,
         expectation: readChatOpenExpectation(ADDRESS),
         fatalClose,
         close,
@@ -1870,8 +1871,8 @@ describe("a tile holding an open expectation follows the line of the peer servin
       // Both tiles are in one commit, as they are in the app.
       renderHook(
         () => {
-          useTileOfTheAddress(closeFirst);
-          useTileOfTheAddress(closeSecond);
+          useTileOfTheAddress("inst-1", closeFirst);
+          useTileOfTheAddress("inst-2", closeSecond);
         },
         { wrapper },
       );
@@ -1908,6 +1909,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
           );
           useCloseRefusedAddressOpen({
             address: ADDRESS,
+            instanceId: "inst-1",
             expectation: readChatOpenExpectation(ADDRESS),
             fatalClose,
             close,

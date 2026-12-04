@@ -1211,6 +1211,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   ]);
   useCloseRefusedAddressOpen({
     address: { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
+    instanceId: activeTab.instanceId,
     expectation: addressOpen,
     fatalClose,
     close: closeRefusedAddressOpen,

@@ -129,9 +129,9 @@ describe("installing an open expectation for an open about to be placed", () => 
     closeTile(TAB, "inst-1");
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
 
-    expect(installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1")).toBe(
-      true,
-    );
+    expect(
+      installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1").kind,
+    ).toBe("filed");
 
     expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
       expected: EXPECTED,
@@ -147,7 +147,7 @@ describe("installing an open expectation for an open about to be placed", () => 
 
     expect(
       installChatOpenExpectation(ADDRESS, { ...EXPECTED }, "another spelling"),
-    ).toBe(true);
+    ).toEqual({ kind: "unchanged" });
 
     expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
     expect(held?.checked).toBe(true);
@@ -161,9 +161,9 @@ describe("installing an open expectation for an open about to be placed", () => 
     markChatOpenExpectationChecked(ADDRESS, tokenOf(ADDRESS));
     const held = readChatOpenExpectation(ADDRESS);
 
-    expect(installChatOpenExpectation(ADDRESS, installed, "agt-public-2")).toBe(
-      false,
-    );
+    expect(
+      installChatOpenExpectation(ADDRESS, installed, "agt-public-2"),
+    ).toEqual({ kind: "refused" });
 
     expect(readChatOpenExpectation(ADDRESS)).toEqual(held);
   });

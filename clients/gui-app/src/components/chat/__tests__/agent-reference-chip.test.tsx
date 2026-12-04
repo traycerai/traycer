@@ -98,7 +98,10 @@ import {
   useChatServingHostId,
   useTakeServingHandoff,
 } from "@/lib/chats/chat-serving-witness";
-import { handleHostIds } from "@/lib/registries/epic-session-registry";
+import {
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { AgentRolesEnabledContext } from "@/hooks/runner/use-runner-feature-settings-query";
@@ -2931,6 +2934,69 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(toastError).not.toHaveBeenCalled();
     });
 
+    /**
+     * The task's session, which the open's gate reads, now says the chat is
+     * converting from a terminal agent; the chip the click came from still
+     * draws it ready.
+     */
+    function startConverting(): void {
+      const converting = openEpicListing({
+        chats: [{ ...CHAT_A, pendingMove: true }],
+      });
+      getOpenEpicRegistry().acquire(OPEN_TASK_ID, () => converting);
+      onTestFinished(() => {
+        getOpenEpicRegistry().release(OPEN_TASK_ID, "discard", null);
+      });
+    }
+
+    it("places no tile and takes back the expectation it filed when the chat starts converting between the click's decision and the open", async () => {
+      seedPopulatedPane(false);
+      const client = serveChat(AT_THE_LINE);
+      const releases = trackWitnessReleases();
+      const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      await answered(client, click);
+      startConverting();
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([]);
+      expect(tilesOf("tab-open")).toEqual(["instance-already-in-the-pane"]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toBeNull();
+      await waitFor(() => {
+        expect(everySessionClosed(client)).toBe(true);
+      });
+      expectEachRetainReleasedOnce(releases);
+    });
+
+    it("leaves an equal expectation another tile holds untouched, by token, when its own open places nothing", async () => {
+      seedPopulatedPane(true);
+      installChatOpenExpectation(
+        addressOf(CHAT_A_ID),
+        { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+        PUBLIC_A,
+      );
+      const held = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      expect(held).toMatchObject({ checked: false });
+      const client = serveChat(AT_THE_LINE);
+      const click = await clickAndHold(listedReady(), CHAT_A_ID, AT_THE_LINE);
+      await answered(client, click);
+      startConverting();
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(chatInstancesOnCanvas(CHAT_A_ID)).toEqual([
+        "instance-in-the-other-tab",
+      ]);
+      expect(tilesOf("tab-open")).toEqual(["instance-already-in-the-pane"]);
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
+    });
+
     it("is focused as it is when the tab the open targets holds it: no expectation, no retain, nothing subscribed", async () => {
       seedPopulatedPane(false);
       useEpicCanvasStore.getState().openTileInTab(
@@ -3509,6 +3575,7 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       renderHook(() =>
         useCloseRefusedAddressOpen({
           address: addressOf(CHAT_A_ID),
+          instanceId: "observer-tile",
           expectation: readChatOpenExpectation(addressOf(CHAT_A_ID)),
           fatalClose: {
             code: "INCOMPATIBLE",

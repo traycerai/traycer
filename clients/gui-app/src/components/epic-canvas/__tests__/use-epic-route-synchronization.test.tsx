@@ -189,13 +189,13 @@ vi.mock("@/lib/canvas/tile-open/open-tile", () => ({
     _tabId: string,
     prepare: () => unknown,
   ) => prepare(),
-  openTileWithNavigation: (
+  openTileReportingPlacement: (
     intent: unknown,
     navigateNested: (typeof tileNavigationMocks.navigationSeams)[number],
   ) => {
     tileNavigationMocks.navigationSeams.push(navigateNested);
     tileNavigationMocks.openTile(intent);
-    return null;
+    return { target: null, placement: { kind: "not-placed" } };
   },
 }));
 

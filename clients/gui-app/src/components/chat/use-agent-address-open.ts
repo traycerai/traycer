@@ -25,6 +25,8 @@ import {
 } from "@/lib/canvas/tile-open/intent";
 import { openTileLandsOnOpenTile } from "@/lib/canvas/tile-open/open-tile";
 import {
+  CHAT_OPEN_EXPECTATION_UNCHANGED,
+  discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
@@ -230,20 +232,21 @@ export function useAgentAddressOpen(args: {
             return;
           case "open-here": {
             const { identity, ownerHostId } = verdict.agent;
+            const install =
+              verdict.expected === null
+                ? CHAT_OPEN_EXPECTATION_UNCHANGED
+                : installChatOpenExpectation(
+                    {
+                      epicId: identity.taskId,
+                      chatId: identity.chatId,
+                      hostId: ownerHostId,
+                    },
+                    verdict.expected,
+                    askedText,
+                  );
             // A different expectation held at the address is another check
             // of the one session there: this open could not be checked.
-            if (
-              verdict.expected !== null &&
-              !installChatOpenExpectation(
-                {
-                  epicId: identity.taskId,
-                  chatId: identity.chatId,
-                  hostId: ownerHostId,
-                },
-                verdict.expected,
-                askedText,
-              )
-            ) {
+            if (install.kind === "refused") {
               toast.error(AGENT_NOT_CHECKED_NOTICE);
               return;
             }
@@ -251,6 +254,7 @@ export function useAgentAddressOpen(args: {
               chatOpenIntent(verdict.agent),
               "user",
             );
+            discardUnplacedChatOpenExpectation(install, placement);
             // Placed only when the open created a tile, under the id the
             // canvas gave it: a tile already open (focused instead), an open
             // that placed nothing, or one that joins the address's held
