@@ -1132,12 +1132,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     reporterId: string,
     request: SelectionAttachRequest,
   ): SelectionAttachResult {
-    if (!this.settleDueDeadline(true)) return { ok: false, kind: "superseded" };
     const record = this.reporters.get(reporterId) ?? null;
     if (record === null || !this.claimSeq(record, request.attachSeq)) {
-      this.drain();
       return { ok: false, kind: "superseded" };
     }
+    if (!this.settleDueDeadline(true)) return { ok: false, kind: "superseded" };
     // The claim is consumed; the previous attachment is retired inside the
     // same synchronous call, and (on success) replaced before anything is
     // emitted - so no observer ever sees the reporter session-less.
@@ -1214,12 +1213,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   refuseMalformedAttach(reporterId: string, attachSeq: number): boolean {
-    if (!this.settleDueDeadline(true)) return false;
     const record = this.reporters.get(reporterId) ?? null;
     if (record === null || !this.claimSeq(record, attachSeq)) {
-      this.drain();
       return false;
     }
+    if (!this.settleDueDeadline(true)) return false;
     const lostSessions = [
       ...(record.attachment?.sessions.values() ?? []),
     ].filter((session) => this.isQualifiedSession(session));
@@ -2618,7 +2616,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
             ),
         )
       : leases;
-    const desired = this.deriveDesiredEffective(
+    let desired = this.deriveDesiredEffective(
       targetHostId,
       localHostId,
       candidates,
@@ -2627,6 +2625,24 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       cause,
       undefined,
     );
+    const current = this.selection.effectiveHostId;
+    if (
+      hasAdmitted &&
+      current !== null &&
+      unadmitted.some((entry) => entry.hostId === current) &&
+      this.leaseFor(current, leases)?.status === "ready" &&
+      this.leaseFor(desired, candidates)?.status !== "ready"
+    ) {
+      desired = this.deriveDesiredEffective(
+        targetHostId,
+        localHostId,
+        candidates.filter((lease) => lease.status === "ready"),
+        now,
+        hasAdmitted,
+        cause,
+        undefined,
+      );
+    }
     const effectiveHostId = this.applyDamping(
       desired,
       targetHostId,
@@ -3709,6 +3725,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       });
       return;
     }
+    if (!this.settleDueDeadline(false) || this.localEnsureToken !== token)
+      return;
     if (token.hostId !== this.fleet.localHostId) {
       // THE LOCAL HOST CHANGED UNDER THE REQUEST (A -> B), WITHIN ONE
       // IDENTITY. Re-enrolment or a PID-metadata change republishes the fleet
@@ -4108,13 +4126,25 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return !this.disposed;
     const previousHold = this.coldStartHold;
     const previousDamping = this.pendingDampingDeadline;
-    const leases = this.deriveLeases(now, "failover");
+    const previousToken = this.localEnsureToken;
+    const previousExpiry = this.localEnsureExpiresAt;
+    const previousFailure = this.localEnsureFailedUntil;
+    if (previousExpiry !== null && now >= previousExpiry) {
+      this.localEnsureToken = null;
+      this.localEnsureExpiresAt = null;
+      this.localEnsureFailedUntil = now + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
+    }
+    let leases: readonly HostLeaseSnapshot[];
     let desired: DerivedSelection;
     try {
+      leases = this.deriveLeases(now, "failover");
       desired = this.deriveSelection(leases, "failover", now, true);
     } finally {
       this.coldStartHold = previousHold;
       this.pendingDampingDeadline = previousDamping;
+      this.localEnsureToken = previousToken;
+      this.localEnsureExpiresAt = previousExpiry;
+      this.localEnsureFailedUntil = previousFailure;
     }
     const hostId = desired.effectiveHostId;
     if (
