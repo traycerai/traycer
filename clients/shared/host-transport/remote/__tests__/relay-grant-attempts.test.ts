@@ -8,10 +8,6 @@ import {
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
 } from "@traycer/protocol/host-transport/mux";
 import {
-  CLIENT_REAUTH_INTERVAL_MS,
-  CLIENT_REAUTH_JITTER_MS,
-} from "@traycer/protocol/host-transport/remote/config";
-import {
   countWebCrypto,
   settleNoise,
 } from "@traycer/protocol/host-transport/remote/__tests__/web-crypto-completion-fixture";
@@ -36,6 +32,7 @@ import {
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { emptyStreamRegistry, FakeRelayHost } from "./fake-relay-host";
+import { advanceFeedingHost } from "./reauth-test-support";
 
 const HOST_ID = "relay-grant-attempts-host";
 const USER_ID = "user-relay-grant-attempts";
@@ -66,10 +63,6 @@ const PLAIN_TRANSPORT: TransportSettings = {
   confirmRow: null,
   signIn: () => SIGN_IN,
 };
-/** Short of the 15-minute standing bound, so the fake host's sign of life keeps the session. */
-const FEED_STROKE_MS = 5 * 60 * 1000;
-/** The re-auth cadence plus its jitter always covers the first fire. */
-const REAUTH_COVERED_MS = CLIENT_REAUTH_INTERVAL_MS + CLIENT_REAUTH_JITTER_MS;
 const emptyRpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
 
 type MintAnswer = "ok" | "unauthorized" | "not-admitted";
@@ -234,40 +227,6 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     if (!condition()) throw new Error("condition was not reached in time");
   }
 
-  /**
-   * Moves the clock until `condition` holds, with the host speaking at least
-   * every five minutes, which is inside the host-standing bound: a ready
-   * session lives through the re-auth cadence the way it does against a host
-   * that is there. The first stretch, which ends before the earliest re-auth
-   * can fire, goes in five-minute strokes; the rest goes a second at a time,
-   * so a mint the condition waits for is held for no more than a second past
-   * its start, well inside the grant request's ten-second timeout.
-   */
-  async function advanceFeedingHost(condition: () => boolean): Promise<void> {
-    const earliestReauthMs =
-      CLIENT_REAUTH_INTERVAL_MS - CLIENT_REAUTH_JITTER_MS;
-    let elapsed = 0;
-    while (elapsed + FEED_STROKE_MS < earliestReauthMs) {
-      await vi.advanceTimersByTimeAsync(FEED_STROKE_MS);
-      elapsed += FEED_STROKE_MS;
-      await relay.sendSignOfLife();
-      await settleNoise();
-    }
-    let sinceHostSpoke = 0;
-    while (elapsed < REAUTH_COVERED_MS) {
-      if (condition()) return;
-      await vi.advanceTimersByTimeAsync(1_000);
-      elapsed += 1_000;
-      sinceHostSpoke += 1_000;
-      if (sinceHostSpoke >= FEED_STROKE_MS) {
-        sinceHostSpoke = 0;
-        await relay.sendSignOfLife();
-      }
-      await settleNoise();
-    }
-    if (!condition()) throw new Error("condition was not reached in time");
-  }
-
   /** A ready session whose re-auth mint (request 2) has been asked and is held. */
   async function readyWithHeldReauthMint(): Promise<{
     readonly session: RemoteHostTransport<
@@ -280,7 +239,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     const { session } = openTransport(PLAIN_TRANSPORT);
     session.start();
     await advanceUntil(() => session.isReady(), 10_000);
-    await advanceFeedingHost(() => authn.calls() === 2);
+    await advanceFeedingHost(
+      () => authn.calls() === 2,
+      () => relay.sendSignOfLife(),
+    );
     return { session, answerReauthMint };
   }
 
@@ -338,7 +300,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     const { session } = openTransport(PLAIN_TRANSPORT);
     session.start();
     await advanceUntil(() => session.isReady(), 10_000);
-    await advanceFeedingHost(() => authn.calls() === 3);
+    await advanceFeedingHost(
+      () => authn.calls() === 3,
+      () => relay.sendSignOfLife(),
+    );
     // The re-auth's own refresh, then its mint again.
     expect(revalidations).toBe(1);
 
@@ -452,7 +417,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     session.start();
     await advanceUntil(() => session.isReady(), 15_000);
     expect(relay.openBearers).toEqual(["", SIGN_IN]);
-    await advanceFeedingHost(() => reads === 2);
+    await advanceFeedingHost(
+      () => reads === 2,
+      () => relay.sendSignOfLife(),
+    );
 
     signIn = ROTATED_SIGN_IN;
     session.notifyBearerRotated();
@@ -482,7 +450,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     session.start();
     await advanceUntil(() => session.isReady(), 15_000);
     expect(relay.openBearers).toEqual(["", SIGN_IN]);
-    await advanceFeedingHost(() => reads === 2);
+    await advanceFeedingHost(
+      () => reads === 2,
+      () => relay.sendSignOfLife(),
+    );
     expect(session.isReady()).toBe(true);
 
     signIn = ROTATED_SIGN_IN;
@@ -517,7 +488,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     await advanceUntil(() => session.isReady(), 10_000);
 
     const retiredFirst = heldRefresh();
-    await advanceFeedingHost(() => revalidations === 1);
+    await advanceFeedingHost(
+      () => revalidations === 1,
+      () => relay.sendSignOfLife(),
+    );
     relay.dropCurrentConnection();
     await advanceUntil(() => authn.calls() === 3, 30_000);
     // The retired re-auth's answer spends nothing and asks for no mint.
@@ -532,7 +506,10 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     expect(revalidations).toBe(2);
 
     const retiredSecond = heldRefresh();
-    await advanceFeedingHost(() => revalidations === 3);
+    await advanceFeedingHost(
+      () => revalidations === 3,
+      () => relay.sendSignOfLife(),
+    );
     relay.dropCurrentConnection();
     await advanceUntil(() => authn.calls() === 6, 30_000);
     retiredSecond.answer("rotated");

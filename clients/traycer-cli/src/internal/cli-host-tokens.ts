@@ -764,20 +764,32 @@ function createPersonTokens(
     for (const listener of Array.from(handle.listeners)) listener(evidence);
   };
   // Stored only for the person (by id) the locked credentials file holds now.
-  let fileHolds: string | null = null;
+  let fileHolds:
+    | { readonly kind: "read"; readonly userId: string | null }
+    | { readonly kind: "unreadable"; readonly cause: unknown } = {
+    kind: "read",
+    userId: null,
+  };
   const stored = createHostTokenSource({
     persistence: hostTokenFile(async () => {
       const path = cliCredentialsPath(config.environment);
-      const held = await readCredentialsFile(path).catch(() => null);
-      fileHolds = held?.user.id ?? null;
+      try {
+        const held = await readCredentialsFile(path);
+        fileHolds = { kind: "read", userId: held?.user.id ?? null };
+      } catch (cause) {
+        fileHolds = { kind: "unreadable", cause };
+      }
     }, CREDENTIALS_LOCK_WAIT_MS),
     mint: (hostId, signInToken, signal) =>
       sharedMint(userId, hostId, signInToken, signal),
     signIn: (id) =>
       id === userId && !leftTheFile.has(id) ? readLeaseBearer(lease) : null,
     now: Date.now,
+    // Thrown at the write, not the read: a forget reads the file too, and
+    // must still go through.
     mayStore: (id) => {
-      if (id !== fileHolds) leftTheFile.add(id);
+      if (fileHolds.kind === "unreadable") throw fileHolds.cause;
+      if (id !== fileHolds.userId) leftTheFile.add(id);
       return !leftTheFile.has(id);
     },
   });
