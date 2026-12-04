@@ -1,4 +1,8 @@
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+import { occupyComposerDraft } from "@/lib/persist/draft-take-source";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { v4 as uuidv4 } from "uuid";
@@ -392,6 +396,10 @@ export function useChatQueueActions(
         queuedEditRestoreDraftRef.current = { ...current, loaded };
       }
       inheritQueuedItemImageCustody(item.message.content);
+      occupyComposerDraft({
+        kind: "chat-composer",
+        key: chatDraftKey(draftAddress),
+      });
       replaceDraftContent(draftAddress, item.message.content, null);
       dispatchUi({
         type: "beginQueueEdit",

@@ -5,6 +5,8 @@ import {
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
   boundAccountPreferences,
+  isPreferenceServed,
+  preferenceStorage,
 } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
@@ -95,6 +97,7 @@ import {
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
+  WORKSPACE_FOLDERS_KEY,
 } from "@/stores/workspace/workspace-folders-store";
 import {
   landingRowIsForeign,
@@ -439,6 +442,22 @@ export function LandingComposer(props: LandingComposerProps) {
     resolvedHostId,
     seedUnseededDraft,
   ]);
+  useEffect(() => {
+    if (
+      draftId === null ||
+      resolvedHostId === null ||
+      isPreferenceServed(WORKSPACE_FOLDERS_KEY)
+    ) {
+      return;
+    }
+    let active = true;
+    void preferenceStorage.whenServed(WORKSPACE_FOLDERS_KEY).then(() => {
+      if (active) seedUnseededDraft(draftId, resolvedHostId);
+    });
+    return () => {
+      active = false;
+    };
+  }, [draftId, resolvedHostId, seedUnseededDraft]);
   const setDraftRunSelection = useLandingDraftStore(
     (state) => state.setDraftRunSelection,
   );
@@ -693,6 +712,28 @@ export function LandingComposer(props: LandingComposerProps) {
       runPendingImageJob: paste.runPendingImageJob,
       draftId,
     });
+  const appliedRecoveryRevision = useRef<number | undefined>(undefined);
+  const syncRecoveredContent = useCallback(() => {
+    const snapshot = runtimeStore.getState();
+    const editor = editorRef.current;
+    if (
+      snapshot.recoveryRevision === undefined ||
+      snapshot.recoveryRevision === appliedRecoveryRevision.current ||
+      snapshot.recoveryRevision !== snapshot.contentRevision ||
+      editor?.isReady() !== true
+    )
+      return;
+    appliedRecoveryRevision.current = snapshot.recoveryRevision;
+    editor.syncContent(snapshot.content, snapshot.selection);
+    runtime?.confirmRecoveryUpgrade(snapshot.recoveryRevision);
+  }, [runtime, runtimeStore]);
+  useLayoutEffect(() => {
+    syncRecoveredContent();
+  }, [syncRecoveredContent, runtimeState.recoveryRevision]);
+  const onEditorReady = useCallback(() => {
+    syncRecoveredContent();
+    reingestPendingImages();
+  }, [syncRecoveredContent, reingestPendingImages]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(runtimeState.content),
@@ -1321,7 +1362,7 @@ export function LandingComposer(props: LandingComposerProps) {
         paste={paste}
         hasPastedImageBytes={hasLandingImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        onEditorReady={reingestPendingImages}
+        onEditorReady={onEditorReady}
         // No tab yet, but a placement all the same: the composer creates on its
         // window-keyed surface pin's resolved host. `null` reaches here
         // only in the ∅ case - nothing usable to create on - which submit

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import {
+  createDesktopPerWindowProjectionBridge,
+  drainActiveDesktopPerWindowProjection,
+  setActiveDesktopPerWindowProjectionBridge,
+} from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 
 /**
@@ -121,6 +125,83 @@ describe("createDesktopPerWindowProjectionBridge", () => {
     expect(main.sent).toHaveLength(3);
     bridge.dispose();
   });
+
+  it("keeps only recovery confirmation owed after a rejected mixed patch", async () => {
+    const sent: DesktopPerWindowStatePatch[] = [];
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        sent.push(patch);
+        return sent.length <= 2
+          ? Promise.reject(new Error("main did not receive the confirmation"))
+          : Promise.resolve({ revision: 1 });
+      },
+    });
+    const confirm = {
+      kind: "confirm-recovery",
+      draftId: "draft-a",
+      token: "token-a",
+      clearRevision: 0,
+    } as const;
+    const remove = {
+      kind: "remove",
+      draftId: "draft-a",
+      ownershipEpoch: null,
+    } as const;
+    const original = { landingDraftEdits: [confirm, remove] };
+    await expect(bridge.update(original)).rejects.toThrow(
+      "main did not receive the confirmation",
+    );
+    await expect(bridge.flush()).rejects.toThrow(
+      "main did not receive the confirmation",
+    );
+    await bridge.flush();
+    await bridge.flush();
+    expect(sent).toEqual([
+      original,
+      { landingDraftEdits: [confirm] },
+      { landingDraftEdits: [confirm] },
+    ]);
+    bridge.dispose();
+  });
+
+  it.each([false, true])(
+    "blocks Clear only if ordinary changes remain unapplied (%s)",
+    async (withOrdinaryChange) => {
+      const bridge = createDesktopPerWindowProjectionBridge({
+        update: () => Promise.resolve(undefined),
+      });
+      setActiveDesktopPerWindowProjectionBridge(bridge);
+      try {
+        await expect(
+          bridge.update({
+            ...(withOrdinaryChange ? { activeTabId: "tab-a" } : {}),
+            landingDraftEdits: [
+              {
+                kind: "confirm-recovery",
+                draftId: "draft-a",
+                token: "token-a",
+                clearRevision: 0,
+              },
+            ],
+          }),
+        ).rejects.toThrow("main did not apply the projection");
+        await expect(bridge.flush()).rejects.toThrow(
+          "main did not apply the projection",
+        );
+        if (withOrdinaryChange)
+          await expect(drainActiveDesktopPerWindowProjection()).rejects.toThrow(
+            "main did not apply the projection",
+          );
+        else
+          await expect(
+            drainActiveDesktopPerWindowProjection(),
+          ).resolves.toBeUndefined();
+      } finally {
+        setActiveDesktopPerWindowProjectionBridge(null);
+        bridge.dispose();
+      }
+    },
+  );
 
   it("resends a value main did not apply, and only its latest version", async () => {
     const main = mainWindowState();

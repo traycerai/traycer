@@ -1,4 +1,5 @@
 import { schemaVersionSchema } from "@traycer/protocol/framework/ws-protocol";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { HostTransportEndpoint } from "./host-messenger";
 import {
   LocalOpenAuth,
@@ -2173,7 +2174,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    if (this.disposed) {
+    if (this.disposed || !hostDispatchIsCurrent(envelope)) {
       return;
     }
     if (this.phase !== "subscribed") {

@@ -1,4 +1,7 @@
-import type { LandingDraftProjectionEdit } from "@traycer-clients/shared/landing-draft-projection";
+import type {
+  LandingDraftProjectionEdit,
+  LandingRecoveryUpgrade,
+} from "@traycer-clients/shared/landing-draft-projection";
 import type {
   LandingDraftLineage,
   LandingDraftLineageEdit,
@@ -136,6 +139,10 @@ export interface DesktopPerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  /** Content the existing fallback must still have for a recovery upgrade. */
+  readonly landingRecoveryUpgrades?: Readonly<
+    Record<string, LandingRecoveryUpgrade>
+  >;
   /** Draft IDs consumed by a confirmed Send. */
   readonly landingDraftsRemoved?: readonly string[];
   readonly epicTabs: readonly DesktopPerWindowEpicViewTab[];

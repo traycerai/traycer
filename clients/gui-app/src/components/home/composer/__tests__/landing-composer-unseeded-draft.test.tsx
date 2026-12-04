@@ -13,6 +13,15 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  openDesktopPreferences,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
+import { nodeDesktopStateFs } from "../../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -284,7 +293,11 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
+import {
+  selectWorkspaceFoldersBucket,
+  useWorkspaceFoldersStore,
+  WORKSPACE_FOLDERS_KEY,
+} from "@/stores/workspace/workspace-folders-store";
 
 const REMEMBERING_HOST = "host-remembering";
 const ALSO_REMEMBERING_HOST = "host-also-remembering";
@@ -571,4 +584,80 @@ describe("a landing composer over a draft minted before its host resolved", () =
     expect(fork?.workspace.folders).toEqual([FOLDER.path]);
     expect(fork?.origin).toBeNull();
   });
+});
+
+it("fills a mounted draft when desktop folder replay finishes", async () => {
+  const earlier = await DesktopStateTestMain.create();
+  const picked = { ...FOLDER, hostId: BLANK_HOST };
+  await earlier.service.open({
+    requestId: "seed-open",
+    importReport: { kind: "complete", values: {} },
+  });
+  await earlier.service.setItem({
+    requestId: "seed-folders",
+    id: { key: WORKSPACE_FOLDERS_KEY, accountId: null },
+    value: {
+      version: 2,
+      state: {
+        byHost: {
+          [BLANK_HOST]: {
+            folders: [picked.path],
+            folderInfoByPath: { [picked.path]: picked },
+            primaryPath: picked.path,
+          },
+        },
+      },
+    },
+  });
+  await earlier.quit();
+  localStorage.clear();
+
+  let readable = false;
+  const main = await DesktopStateTestMain.createIn(
+    earlier.directory,
+    new DesktopStateTestAuthSession(),
+    {
+      ...nodeDesktopStateFs,
+      readFile: (path) =>
+        !readable && path.endsWith("/import.json")
+          ? Promise.reject(
+              Object.assign(new Error("unreadable index"), { code: "EACCES" }),
+            )
+          : nodeDesktopStateFs.readFile(path),
+    },
+  );
+  try {
+    const bridge = main.openWindow("w0");
+    const ready = Promise.withResolvers<() => void>();
+    const onChange = bridge.onChange.bind(bridge);
+    bridge.onChange = (listen) =>
+      onChange((change) => {
+        if (change.kind === "ledger-ready") ready.resolve(() => listen(change));
+        else listen(change);
+      });
+    await openDesktopPreferences(bridge);
+    const resolveHost = mountComposer();
+    resolveHost(BLANK_HOST);
+
+    await act(async () => {
+      readable = true;
+      await main.flush();
+    });
+    const folders = selectWorkspaceFoldersBucket(
+      useWorkspaceFoldersStore.getState(),
+      BLANK_HOST,
+    );
+    expect(folders.folders).toEqual([picked.path]);
+    expect(draftRow(DRAFT_ID).workspace.folders).toEqual([]);
+
+    const release = await ready.promise;
+    await act(async () => {
+      release();
+      await preferenceStorage.whenServed(WORKSPACE_FOLDERS_KEY);
+    });
+    expect(draftRow(DRAFT_ID).workspace.folders).toEqual([picked.path]);
+  } finally {
+    cleanup();
+    await main.close();
+  }
 });

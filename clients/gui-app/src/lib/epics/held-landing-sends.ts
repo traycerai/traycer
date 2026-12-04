@@ -345,6 +345,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   >();
   const driver = new AbortController();
   let acknowledged = 0;
+  let takenAcknowledged = 0;
   let deleting = false;
   let deleteRetries = 0;
 
@@ -388,7 +389,27 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
 
   const followDeliveries = (view: LandingSendsView): void => {
     const revision = view.deliveryRevision;
-    if (revision > acknowledged && landingsSettling === 0) {
+    const taken = view.deliveries.flatMap(({ taken, draftId }) =>
+      taken ? [draftId] : [],
+    );
+    if (taken.length > 0 && revision > takenAcknowledged) {
+      takenAcknowledged = revision;
+      void drainDeliveredDraftWrites(taken).then(
+        () => {
+          if (!driver.signal.aborted)
+            acknowledgeLandingDeliveries(revision, taken);
+        },
+        () => {
+          takenAcknowledged = Math.min(takenAcknowledged, revision - 1);
+          void waitFor(SETTLE_RETRY_MS, driver.signal).then(reconcile);
+        },
+      );
+    }
+    if (
+      view.coverage === "complete" &&
+      revision > acknowledged &&
+      landingsSettling === 0
+    ) {
       acknowledged = revision;
       dropRetiredLandingDrafts();
       Promise.all([
@@ -398,7 +419,8 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         ),
       ]).then(
         () => {
-          if (!driver.signal.aborted) acknowledgeLandingDeliveries(revision);
+          if (!driver.signal.aborted)
+            acknowledgeLandingDeliveries(revision, undefined);
         },
         () => {
           acknowledged = Math.min(acknowledged, revision - 1);
@@ -431,8 +453,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const reconcile = (): void => {
     if (driver.signal.aborted) return;
     const state = useLandingSendStamps.getState();
-    // An acknowledgement covers every delivery up to the view's revision.
-    if (state.view?.coverage === "complete") followDeliveries(state.view);
+    if (state.view !== null) followDeliveries(state.view);
     const stamps = { ...state.view?.clearedStamps, ...state.view?.stamps };
     for (const [draftId, entry] of waiting) {
       if (
@@ -599,13 +620,9 @@ function retireImportedHandoffDrafts(handoff: InitialChatHandoff): boolean {
     const proof = desktopDraftDeliverySchema.safeParse(entry);
     if (!proof.success) continue;
     const delivery = proof.data;
-    // The old handoff format predates this identity and version evidence.
-    // A positive lookup alone cannot name a draft to retire.
     if (
       delivery.target.accountId !== handoff.userId ||
-      delivery.fingerprint === undefined ||
-      delivery.sentRevision === undefined ||
-      delivery.sentClearGeneration === undefined
+      delivery.source === undefined
     )
       continue;
     if (!recordDesktopDraftDelivery(delivery)) return false;

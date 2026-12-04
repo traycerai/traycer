@@ -1,4 +1,5 @@
 import type {
+  ChatSubscribeClientFrame,
   PendingFallback,
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -21,6 +22,7 @@ export interface ChatSessionTestIdentity {
 
 export interface LegacyChatSessionHarness {
   readonly handle: ChatSessionStoreHandle;
+  readonly sent: readonly ChatSubscribeClientFrame[];
   callbacks(): ChatStreamCallbacks;
 }
 
@@ -37,6 +39,7 @@ export interface ChatSessionTestTurnState {
 export function createLegacyChatSessionHarness(
   identity: ChatSessionTestIdentity,
 ): LegacyChatSessionHarness {
+  const sent: ChatSubscribeClientFrame[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -51,7 +54,9 @@ export function createLegacyChatSessionHarness(
     streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
       callbacks = nextCallbacks;
       return {
-        sendAction: () => undefined,
+        sendAction: (frame) => {
+          sent.push(frame);
+        },
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
         requestTranscriptRange: () => undefined,
@@ -62,6 +67,7 @@ export function createLegacyChatSessionHarness(
   });
   return {
     handle,
+    sent,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;

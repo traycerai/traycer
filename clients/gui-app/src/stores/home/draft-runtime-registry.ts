@@ -1,3 +1,4 @@
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -61,6 +62,7 @@ export interface DraftRuntimeState {
   readonly content: JsonContent;
   readonly selection: DraftSelection | null;
   readonly contentRevision: number;
+  readonly recoveryRevision?: number;
   readonly attachmentRoots: ReadonlySet<string>;
   readonly isSubmitting: boolean;
 }
@@ -104,6 +106,7 @@ export class DraftRuntime {
   private timer: number | null = null;
   private attempt: DraftSubmissionAttempt | null = null;
   private attachmentCount = 0;
+  private confirmRecovery: (() => void) | null = null;
   private closed = false;
 
   constructor(
@@ -128,6 +131,8 @@ export class DraftRuntime {
   detach(): void {
     this.flush();
     this.attachmentCount = Math.max(0, this.attachmentCount - 1);
+    if (!this.attached())
+      this.confirmRecoveryUpgrade(this.store.getState().contentRevision);
   }
 
   attached(): boolean {
@@ -144,6 +149,7 @@ export class DraftRuntime {
    */
   setSnapshot(content: JsonContent, selection: DraftSelection | null): void {
     const current = this.store.getState();
+    this.confirmRecovery = null;
     this.pending = { kind: "document", content, selection };
     this.scheduleFlush();
     this.store.setState({
@@ -172,6 +178,36 @@ export class DraftRuntime {
         : { kind: "selection", selection };
     this.scheduleFlush();
     this.store.setState({ selection });
+  }
+
+  applyRecoveryUpgrade(
+    previousFingerprint: string,
+    content: JsonContent,
+    onApplied: () => void,
+  ): boolean {
+    const current = this.store.getState();
+    if (
+      this.pending?.kind === "document" ||
+      landingDraftContentFingerprint(current.content) !== previousFingerprint
+    )
+      return false;
+    const revision = current.contentRevision + 1;
+    this.confirmRecovery = onApplied;
+    this.store.setState({
+      content,
+      contentRevision: revision,
+      recoveryRevision: revision,
+      attachmentRoots: imageHashes(content),
+    });
+    if (!this.attached()) this.confirmRecoveryUpgrade(revision);
+    return true;
+  }
+
+  confirmRecoveryUpgrade(revision: number): void {
+    if (this.store.getState().contentRevision !== revision) return;
+    const confirm = this.confirmRecovery;
+    this.confirmRecovery = null;
+    confirm?.();
   }
 
   private scheduleFlush(): void {
@@ -384,6 +420,23 @@ export class DraftRuntimeRegistry {
     if (runtime === undefined) return;
     runtime.close();
     if (runtime.canDispose()) this.runtimes.delete(draftId);
+  }
+
+  applyRecoveryUpgrade(
+    draftId: string,
+    previousFingerprint: string,
+    content: JsonContent,
+    onApplied: () => void,
+  ): boolean {
+    const runtime = this.runtimes.get(draftId);
+    if (runtime !== undefined)
+      return runtime.applyRecoveryUpgrade(
+        previousFingerprint,
+        content,
+        onApplied,
+      );
+    onApplied();
+    return true;
   }
 
   reopen(draftId: string): void {

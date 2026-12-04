@@ -1,4 +1,8 @@
 import {
+  newChatDraftTakeSource,
+  recordNewChatAuthoredEdit,
+} from "@/stores/epics/new-conversation-modal-store";
+import {
   applyAccountWrite,
   captureAccountWriteLifetime,
   type AccountWriteLifetime,
@@ -258,7 +262,6 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   createEmptyNewConversationContent,
-  newChatDraftFingerprint,
   NEW_CONVERSATION_DRAFTS_KEY,
   useNewConversationModalStore,
   type NewConversationModalSeed,
@@ -378,29 +381,38 @@ function captureNewConversationDraft(epicId: string, hostId: string | null) {
   const delivery = captureMirroredDraftDelivery(
     patch?.draftId ?? null,
     patch?.ownerHostId ?? hostId,
-    patch === undefined ? undefined : newChatDraftFingerprint(patch),
-    patch,
   );
-  return { patch, delivery };
+  return {
+    patch,
+    delivery:
+      delivery === null || patch === undefined
+        ? delivery
+        : { ...delivery, source: newChatDraftTakeSource(epicId, patch) },
+  };
 }
 
-function registerModalFirstMessage(handoff: RegisterInitialChatHandoffInput) {
+type ModalFirstMessageHandoff = RegisterInitialChatHandoffInput &
+  Required<Pick<RegisterInitialChatHandoffInput, "accountContext">>;
+
+function registerModalFirstMessage(handoff: ModalFirstMessageHandoff) {
   const { hostId, userId, epicId, chatId, messageId, draftDeliveries } =
     handoff;
   const scope =
     hostId === null || userId === null || draftDeliveries === undefined
       ? null
       : { hostId, accountId: userId, epicId, chatId };
-  const tracked = trackDesktopChatDraftSend(scope, messageId, draftDeliveries);
-  const registered = tracked && registerFirstMessageHandoff(handoff);
-  if (tracked && !registered)
-    settleDesktopChatDraftSend(scope, messageId, false);
+  const saved = registerFirstMessageHandoff(handoff);
+  const registered =
+    saved &&
+    trackDesktopChatDraftSend(scope, messageId, draftDeliveries, handoff);
+  if (saved && !registered)
+    useInitialChatHandoffStore.getState().consume(handoff);
   return { scope, registered };
 }
 
 /** `epic.createChat@1.5`: the first message carries the annotation sidecar. */
 function modalInitialMessage(
-  handoff: RegisterInitialChatHandoffInput,
+  handoff: ModalFirstMessageHandoff,
   attachmentsByHash: boolean,
   browserAnnotations: readonly BrowserAnnotationRecord[],
 ): CreateChatInitialMessageV15 | null {
@@ -411,7 +423,7 @@ function modalInitialMessage(
     content: handoff.content,
     sender: { type: "user", userId: handoff.userId },
     settings: handoff.settings,
-    accountContext: useAccountContextStore.getState().accountContext,
+    accountContext: handoff.accountContext,
     sentFromHostId: readLocalHostIdSnapshot(),
     ...(attachmentsByHash ? { attachmentsByHash: true } : {}),
     ...(browserAnnotations.length > 0
@@ -1798,12 +1810,14 @@ export function NewConversationModalBody(props: {
         epicId,
         activeHostId,
       );
-      const handoff: RegisterInitialChatHandoffInput = {
+      const handoff: ModalFirstMessageHandoff = {
         hostId: activeHostId,
         userId,
         epicId,
         chatId,
         content,
+        browserAnnotations,
+        accountContext: useAccountContextStore.getState().accountContext,
         settings,
         worktreeIntent,
         placement,
@@ -2582,6 +2596,10 @@ export function NewConversationModalBody(props: {
     handleSubmit();
   }, [submitReentryTick, handleSubmit]);
   usePrimaryActionShortcut(true, handleSubmit);
+  const handleAuthoredDocumentChange = useCallback(
+    () => recordNewChatAuthoredEdit(epicId),
+    [epicId],
+  );
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       setContent(epicId, content);
@@ -2676,6 +2694,7 @@ export function NewConversationModalBody(props: {
         hostId={resolvedHostId}
         onSubmit={handleSubmit}
         onDocumentChange={handleDocumentChange}
+        onAuthoredDocumentChange={handleAuthoredDocumentChange}
         onSelectionChange={handleSelectionChange}
       />
     </ComposerStagedSurfaceKeyProvider>

@@ -1,3 +1,4 @@
+import type { DesktopStateAdmissionSession } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-admissions";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -220,6 +221,20 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     folder: string,
     clock: ManualSendsClock,
   ): Promise<LandingSendsTestMain> {
+    return LandingSendsTestMain.attachWithDraftAccount(
+      service,
+      folder,
+      clock,
+      null,
+    );
+  }
+
+  static async attachWithDraftAccount(
+    service: DesktopStateService,
+    folder: string,
+    clock: ManualSendsClock,
+    session: DesktopStateAdmissionSession | null,
+  ): Promise<LandingSendsTestMain> {
     const disk = new DesktopStateStore({
       filePath: join(folder, "desktop-windows.json"),
       logger: { warn: () => undefined, error: () => undefined },
@@ -234,6 +249,7 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
       logger: quietLogger,
       ledger: service,
     });
+    if (session !== null) store.bindDraftAccountSession(session);
     store.load();
     return new LandingSendsTestMain({
       directory: folder,

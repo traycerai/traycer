@@ -31,6 +31,10 @@ export const testState = {
   editorRef: null as RefObject<ComposerPromptEditorHandle | null> | null,
   /** The body's Send. */
   bodySubmit: null as (() => void) | null,
+  submits: new WeakMap<
+    RefObject<ComposerPromptEditorHandle | null>,
+    () => void
+  >(),
   createChat: vi
     .fn<(input: CreateChatMutationInput) => Promise<CreateChatResponseV12>>()
     .mockResolvedValue({ chatId: "chat-created", initialTurnStarted: false }),
@@ -85,6 +89,7 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.editorRef = props.editorRef;
       testState.bodySubmit = props.onSubmit;
+      testState.submits.set(props.editorRef, props.onSubmit);
       return React.createElement(actual.ComposerBody, props);
     },
   };
