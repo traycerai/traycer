@@ -387,6 +387,8 @@ interface CapturedPointer {
 
 type PointerPress = Omit<PointerClickCount, "count">;
 
+type PressImeFocus = "current" | (() => void) | null;
+
 /** `frame`, naming the frame `press` was made on instead of its own. */
 function onFrameOf(
   press: ScreencastPointerInput,
@@ -1450,8 +1452,10 @@ export function createScreencastController(options: {
     other.current?.focus();
   };
 
-  const handoffRetiredMirroredInput = (input: HTMLInputElement): void => {
-    if (openComposition === null && document.activeElement === input) {
+  const handoffRetiredMirroredInput = (input: HTMLInputElement): boolean => {
+    const hasSuccessor = openComposition !== null;
+    const shouldHandOff = !hasSuccessor && document.activeElement === input;
+    if (shouldHandOff) {
       const previousHandoff = mirroredImeHandoffFrom;
       mirroredImeHandoffFrom = input;
       try {
@@ -1461,12 +1465,14 @@ export function createScreencastController(options: {
       }
     }
     if (spentMirroredInput === input) input.value = "";
+    return !hasSuccessor && !shouldHandOff;
   };
 
-  const resetMirroredComposition = (composition: LocalComposition): void => {
-    if (openComposition !== composition || composition.mirror === null) return;
+  const resetMirroredComposition = (composition: LocalComposition): boolean => {
+    if (openComposition !== composition || composition.mirror === null)
+      return false;
     composition.mirror.phase = "retired";
-    if (!composing) return;
+    if (!composing) return false;
 
     // Focus can synchronously end this word or begin another on the spare.
     const input = composition.input;
@@ -1474,7 +1480,7 @@ export function createScreencastController(options: {
     composing = false;
     openComposition = null;
     listeners.onComposingChange(false);
-    handoffRetiredMirroredInput(input);
+    return handoffRetiredMirroredInput(input);
   };
 
   const startMirroredComposition = (): MirroredComposition | null => {
@@ -1657,20 +1663,19 @@ export function createScreencastController(options: {
     mirror.phase = "retired";
   };
 
-  /** Commit ahead of the press and report whether it should raise the IME. */
-  const commitCompositionForPress = (): boolean => {
+  /** Commit ahead of the press and carry any deferred IME focus move. */
+  const commitCompositionForPress = (): PressImeFocus => {
     const open = openComposition;
     if (open !== null && open.mirror !== null) {
-      if (composing) {
-        setPendingKey(null);
-        finishMirroredComposition(
-          open.mirror,
-          localCompositionValue(open).text,
-        );
-        resetMirroredComposition(open);
-      }
-      // The handoff owns focus for this press. A callback can leave the IME.
-      return false;
+      if (!composing) return null;
+      const focusAtPress = document.activeElement;
+      setPendingKey(null);
+      finishMirroredComposition(open.mirror, localCompositionValue(open).text);
+      if (!resetMirroredComposition(open)) return null;
+      return () => {
+        if (openComposition === null && document.activeElement === focusAtPress)
+          focusOtherImeInput(open.input);
+      };
     }
     if (composing && compositionVoidedBy === null) {
       setPendingKey(null);
@@ -1686,7 +1691,12 @@ export function createScreencastController(options: {
       invalidateLegacyTextTarget("displaced");
     }
     endLegacyCompositionForPress();
-    return true;
+    return "current";
+  };
+
+  const focusImeAfterPress = (focus: PressImeFocus, aimed: boolean): void => {
+    if (focus === "current") keyInput()?.focus();
+    else if (aimed) focus?.();
   };
 
   const endLegacyCompositionForPress = (): void => {
@@ -2017,7 +2027,8 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
     chorded: boolean,
   ): void => {
-    let focusIme = false;
+    let focusIme: PressImeFocus = null;
+    let aimed = false;
     if (!chorded) {
       event.preventDefault();
       focusIme = commitCompositionForPress();
@@ -2044,6 +2055,7 @@ export function createScreencastController(options: {
       if (!chorded) capturePointer(event);
       const press = pointerPress(event);
       const unaimed = namesNoSurface(frame);
+      aimed = !unaimed;
       if (activeArmEpoch === null) {
         const gesture: HeldPointer = {
           kind: "held",
@@ -2068,7 +2080,7 @@ export function createScreencastController(options: {
         if (unaimed) noteLostPress();
       }
     }
-    if (focusIme) keyInput()?.focus();
+    focusImeAfterPress(focusIme, aimed);
   };
 
   // A mouse reports button changes inside a chord as pointer moves. Send
@@ -2384,7 +2396,7 @@ export function createScreencastController(options: {
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    if (aimed && focusIme) keyInput()?.focus();
+    if (aimed) focusImeAfterPress(focusIme, true);
     if (activeArmEpoch !== null) {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);

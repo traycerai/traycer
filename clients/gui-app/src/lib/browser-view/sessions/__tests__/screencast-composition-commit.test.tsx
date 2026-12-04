@@ -4,6 +4,7 @@ import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browse
 import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
 import {
   FRAME_METADATA,
+  aimedAt,
   armRequests,
   armViaGesture,
   mountController,
@@ -160,6 +161,61 @@ describe("marked text on an authorized route", () => {
         "up",
         "insertText cat",
       ]);
+    },
+  );
+
+  it.each(PRESS_PATHS)(
+    "restores IME focus after a %s press ends an already blurred word",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      imeInput.focus();
+      advertiseCompositionTarget(controller);
+      compose(imeInput, "cat");
+      imeInput.blur();
+      expect(document.activeElement).toBe(document.body);
+
+      press(overlay, pointerType);
+
+      expect(document.activeElement).toBe(imeSpareInput);
+      typeText(imeInput, "cat");
+      typeText(imeSpareInput, "cat");
+      expect(mirroredInput(sent)).toEqual([
+        "update cat",
+        "commit cat",
+        "down",
+        "up",
+        "insertText cat",
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps the IME blurred when a press misses the frame (host judges aim: %s)",
+    (hostJudgesAim) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      mounted.setHostJudgesStalePress(hostJudgesAim);
+      armViaGesture(mounted, 1);
+      imeInput.focus();
+      advertiseCompositionTarget(controller);
+      compose(imeInput, "cat");
+      imeInput.blur();
+
+      fireEvent.pointerDown(overlay, {
+        pointerId: 2,
+        pointerType: "mouse",
+        clientX: -10,
+        clientY: PRESS_POINT.clientY,
+        button: 0,
+        buttons: 1,
+      });
+
+      expect(document.activeElement).toBe(document.body);
+      expect(aimedAt(sent)).toEqual(
+        hostJudgesAim ? [["down", null, null]] : [],
+      );
     },
   );
 
