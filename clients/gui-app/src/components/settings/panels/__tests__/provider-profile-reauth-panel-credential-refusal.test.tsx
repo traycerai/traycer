@@ -356,3 +356,45 @@ it.each([
     expect(screen.queryByRole("textbox") !== null).toBe(visible);
   },
 );
+
+it("tracks the live provider capability for an older host during sign-in", async () => {
+  mocks.startMinor = 5;
+  mocks.startLoginAsync.mockResolvedValueOnce({
+    started: true,
+    url: "https://synthetic.test/login",
+    profileId: "profile-managed",
+    userCode: null,
+    failure: null,
+    pending: null,
+    pack: null,
+    targetRefusal: null,
+    acceptsCode: null,
+  });
+  const profile = managedProfile();
+  const base = codexState(profile);
+  const capability = base.loginCapability;
+  if (capability === null) throw new Error("Expected login capability");
+  const panel = (codePaste: Record<string, never> | null) => (
+    <TooltipProvider>
+      <ProviderProfileReauthPanel
+        state={{
+          ...base,
+          providerId: "antigravity",
+          loginCapability: { ...capability, codePaste },
+        }}
+        profile={profile}
+        recordEnvironmentId={undefined}
+        isLocalHost={false}
+        onSameAccountReconnected={null}
+        onCancel={() => undefined}
+        onDone={() => undefined}
+        signInOutcomes={null}
+      />
+    </TooltipProvider>
+  );
+  const view = render(panel(null));
+  await screen.findByText("Approve sign-in in your browser");
+  expect(screen.queryByRole("textbox")).toBeNull();
+  view.rerender(panel({}));
+  expect(await screen.findByRole("textbox")).toBeDefined();
+});

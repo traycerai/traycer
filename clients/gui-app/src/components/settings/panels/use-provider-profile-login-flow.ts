@@ -1,3 +1,4 @@
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -688,7 +689,10 @@ export function useProviderDestinationLoginFlow(
       : { kind: "start" },
   );
   const [restartNotice, setRestartNotice] = useState<string | null>(null);
-  const [attemptAcceptsCode, setAttemptAcceptsCode] = useState(false);
+  const [attemptPasteEvidence, setAttemptPasteEvidence] = useState<{
+    readonly acceptsCode: boolean | null | undefined;
+    readonly version: SchemaVersion | null;
+  } | null>(null);
   // Mirrors `attemptIdRef` for render-safe reads (`codePaste.attemptId` is
   // read during render, where refs must not be touched). `attemptIdRef`
   // stays the source of truth for the async "is this callback stale"
@@ -1346,17 +1350,13 @@ export function useProviderDestinationLoginFlow(
             return;
           }
           lastAnswerRef.current = data;
-          setAttemptAcceptsCode(
-            providerLoginAcceptsCode(
-              providerId,
-              loginCapability,
-              data.acceptsCode,
-              readHostMethodSchemaVersion(
-                startLoginHostId ?? null,
-                "providers.startLogin",
-              ),
+          setAttemptPasteEvidence({
+            acceptsCode: data.acceptsCode,
+            version: readHostMethodSchemaVersion(
+              startLoginHostId ?? null,
+              "providers.startLogin",
             ),
-          );
+          });
           const targetRefusal =
             target === null ? null : (data.targetRefusal ?? null);
           if (targetRefusal !== null) {
@@ -1880,9 +1880,12 @@ export function useProviderDestinationLoginFlow(
 
   const codePasteEnabled =
     !waitingForReaders &&
-    (providerId === "antigravity"
-      ? attemptAcceptsCode
-      : (loginCapability?.codePaste ?? null) !== null);
+    providerLoginAcceptsCode(
+      providerId,
+      loginCapability,
+      attemptPasteEvidence?.acceptsCode,
+      attemptPasteEvidence?.version ?? null,
+    );
 
   // Keep the provider child alive throughout the browser-approval leg. Users
   // may spend several minutes in account pickers or 2FA before interacting

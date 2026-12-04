@@ -4395,7 +4395,10 @@ export type ProvidersStartLoginResponseV15 = z.infer<
   typeof providersStartLoginResponseSchemaV15
 >;
 
-/** The code-paste capability of the started or attached login attempt. */
+/**
+ * Antigravity's started or attached login attempt accepts a pasted code when
+ * true. Null means the attempt is unknown or not applicable to the provider.
+ */
 export const providersStartLoginResponseSchemaV17 = lazySchema(() =>
   providersStartLoginResponseSchemaV15.extend({
     acceptsCode: z.boolean().nullable(),
