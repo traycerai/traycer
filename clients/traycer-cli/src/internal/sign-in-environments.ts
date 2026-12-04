@@ -4,6 +4,7 @@ import type {
   EnvironmentOwnerKind,
 } from "@traycer/protocol/host/environment/contracts";
 import { readLeaseBearer } from "@traycer-clients/shared/auth/bearer-source";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import { hostSignInKey } from "@traycer-clients/shared/auth/host-token-source";
 import { validateAuthTokenIdentityAccessOnly } from "../../../shared/auth/auth-validation";
 import { config } from "../config";
@@ -201,9 +202,33 @@ export async function storedSignInAsAuthnTakesIt(
   auth: HostAuth,
   notConfirmed: () => CliError,
 ): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
+  return judgeSignInForTaskOrCommand(auth, notConfirmed, null);
+}
+
+export function storedTaskSignInAsAuthnTakesIt(
+  auth: HostAuth,
+  notConfirmed: () => CliError,
+  originalToken: string,
+): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
+  const family = readAccessTokenFamilyId(originalToken);
+  return judgeSignInForTaskOrCommand(
+    auth,
+    notConfirmed,
+    family === null
+      ? null
+      : (token) => readAccessTokenFamilyId(token) === family,
+  );
+}
+
+async function judgeSignInForTaskOrCommand(
+  auth: HostAuth,
+  notConfirmed: () => CliError,
+  allowed: ((token: string) => boolean) | null,
+): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
   let current = auth;
   for (let judged = 1; ; judged += 1) {
-    const judgment = await judgeStoredSignIn(current);
+    if (allowed !== null && !allowed(current.token)) throw notConfirmed();
+    const judgment = await judgeStoredSignIn(current, allowed, notConfirmed);
     // The person's own lease answered: never another user's sign-in.
     if (judgment.kind === "accepted")
       return {
@@ -227,7 +252,11 @@ export async function storedSignInAsAuthnTakesIt(
  * key of the sign-in whose sent request authn refused (`null` when none was
  * left). An unreachable authn throws, never a refusal.
  */
-async function judgeStoredSignIn(auth: HostAuth): Promise<
+async function judgeStoredSignIn(
+  auth: HostAuth,
+  allowed: ((token: string) => boolean) | null,
+  notConfirmed: () => CliError,
+): Promise<
   | {
       readonly kind: "accepted";
       readonly token: string;
@@ -272,6 +301,7 @@ async function judgeStoredSignIn(auth: HostAuth): Promise<
         advice: storedCredentialRejectedCliError(),
         refusedKey: null,
       };
+    if (allowed !== null && !allowed(token)) throw notConfirmed();
     const second = await validateAuthTokenIdentityAccessOnly(
       config.authnBaseUrl,
       token,

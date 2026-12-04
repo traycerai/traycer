@@ -75,18 +75,20 @@ export async function planTaskSandbox(
     });
   }
   const proxy = await cliIapProxyToken();
+  const catalogueBearer = await checkedTaskBearer(cloud);
+  const teamBearer = team === undefined ? null : await checkedTaskBearer(cloud);
   const [catalogue, environment] = await Promise.all([
     fetchSandboxCatalogueViaHttp(
       config.serverBaseUrl,
-      await checkedTaskBearer(cloud),
+      catalogueBearer,
       proxy,
       null,
     ),
-    team === undefined
+    team === undefined || teamBearer === null
       ? null
       : fetchTeamEnvironmentViaHttp(
           cloud.authnBaseUrl,
-          await checkedTaskBearer(cloud),
+          teamBearer,
           team.team.id,
         ),
   ]);

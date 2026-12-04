@@ -1,3 +1,4 @@
+import { ITEM_ROUTE_KINDS } from "../../../../shared/environment/authn-environment-schemas";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import { quarantinePath } from "@traycer/protocol/config/credentials-mutation";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import * as credentialsStore from "../../store/credentials-store";
+import { readConfigurationItems } from "@traycer-clients/shared/environment/configuration-settings";
 import { createCliEnvironmentCloud } from "../cli-environment-cloud";
 import { checkedTaskBearer, readTaskCloud } from "../task-placement";
 
@@ -20,6 +22,8 @@ const originalCreateCliCredentialsStore =
 const paths = vi.hoisted(() => ({ credentials: "" }));
 const identityProbe = vi.hoisted(() => ({
   sent: vi.fn(),
+  beforeReject: vi.fn(async () => undefined),
+  rejectedToken: "",
   userId: "synthetic-user-for-task-cloud",
 }));
 
@@ -34,8 +38,19 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
     >();
   return {
     ...actual,
-    validateAuthTokenIdentityAccessOnly: async () => {
-      identityProbe.sent();
+    refreshOnceAbortable: async () => ({
+      kind: "rejected" as const,
+      rejection: { kind: "credential" as const, revocation: null },
+    }),
+    validateAuthTokenIdentityAccessOnly: async (
+      _baseUrl: string,
+      token: string,
+    ) => {
+      identityProbe.sent(token);
+      if (token === identityProbe.rejectedToken) {
+        await identityProbe.beforeReject();
+        return { kind: "rejected" as const };
+      }
       const fixture = createAuthenticatedUserFixture({});
       return {
         kind: "valid" as const,
@@ -69,6 +84,9 @@ async function storeCredentials(userId: string, token: string): Promise<void> {
 
 beforeEach(async () => {
   identityProbe.sent.mockReset();
+  identityProbe.beforeReject.mockReset();
+  identityProbe.beforeReject.mockResolvedValue(undefined);
+  identityProbe.rejectedToken = "";
   identityProbe.userId = USER_ID;
   home = await mkdtemp(join(tmpdir(), "task-cloud-sign-in-"));
   paths.credentials = join(home, "credentials.json");
@@ -138,6 +156,51 @@ describe("task placement sign-in boundary", () => {
     ).toEqual([`Bearer ${original}`, `Bearer ${replacement}`]);
   });
 
+  it("recovers parallel settings pages after the first 401 adopts a same-family token", async () => {
+    const original = unsignedJwt({ familyId: FAMILY_A });
+    const replacement = unsignedJwt({ familyId: FAMILY_A, generation: 3 });
+    await storeCredentials(USER_ID, original);
+    const service = createCliEnvironmentCloud(
+      { token: original, userId: USER_ID, authnBaseUrl: "https://authn.test" },
+      true,
+    );
+    await service.synchronize();
+    const sentBearers: string[] = [];
+    let commit: Promise<void> | null = null;
+    let releaseResponses = (): void => undefined;
+    let requestsStarted = 0;
+    const allRequestsStarted = new Promise<void>((resolve) => {
+      releaseResponses = resolve;
+    });
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const headers = new Headers(init?.headers);
+        sentBearers.push(headers.get("authorization") ?? "");
+        requestsStarted += 1;
+        commit ??= storeCredentials(USER_ID, replacement);
+        if (requestsStarted === ITEM_ROUTE_KINDS.length) releaseResponses();
+        await Promise.all([commit, allRequestsStarted]);
+        if (headers.get("authorization") === `Bearer ${original}`)
+          return new Response("unauthorized", { status: 401 });
+        return Response.json({ items: [] }, { status: 200 });
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await readConfigurationItems(
+      service.cloud,
+      "synthetic-environment",
+    );
+
+    expect(result.items).toEqual([]);
+    expect(
+      sentBearers.filter((bearer) => bearer === `Bearer ${original}`),
+    ).toHaveLength(ITEM_ROUTE_KINDS.length);
+    expect(
+      sentBearers.filter((bearer) => bearer === `Bearer ${replacement}`),
+    ).toHaveLength(ITEM_ROUTE_KINDS.length);
+  });
+
   it("reports transient when the same-account snapshot cannot be read", async () => {
     const service = cloud();
     vi.spyOn(credentialsStore, "createCliCredentialsStore").mockImplementation(
@@ -201,6 +264,27 @@ describe("task placement sign-in boundary", () => {
       }),
     ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
     expect(identityProbe.sent).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not probe a different family committed during bootstrap recovery", async () => {
+    const familyA = unsignedJwt({ familyId: "bootstrap-family-a" });
+    const familyB = unsignedJwt({ familyId: "bootstrap-family-b" });
+    await storeCredentials(USER_ID, familyA);
+    identityProbe.rejectedToken = familyA;
+    identityProbe.beforeReject.mockImplementation(async () => {
+      await storeCredentials(USER_ID, familyB);
+    });
+
+    await expect(
+      readTaskCloud({
+        token: familyA,
+        userId: USER_ID,
+        authnBaseUrl: "https://authn.test",
+      }),
+    ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
+    expect(identityProbe.sent.mock.calls.map(([token]) => token)).toEqual([
+      familyA,
+    ]);
   });
 
   it("stops a task before dispatch when the stored account changes family", async () => {

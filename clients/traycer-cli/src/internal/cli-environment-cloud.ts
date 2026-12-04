@@ -61,10 +61,26 @@ export function createCliEnvironmentCloud(
   auth: HostAuth,
   followAccount: boolean,
 ): CliEnvironmentCloud {
-  const originalFamily = readAccessTokenFamilyId(auth.token);
+  return createEnvironmentCloud(auth, followAccount, auth.token);
+}
+
+export function createTaskEnvironmentCloud(
+  auth: HostAuth,
+  originalToken: string,
+): CliEnvironmentCloud {
+  return createEnvironmentCloud(auth, true, originalToken);
+}
+
+function createEnvironmentCloud(
+  auth: HostAuth,
+  followAccount: boolean,
+  originalToken: string,
+): CliEnvironmentCloud {
+  const originalFamily = readAccessTokenFamilyId(originalToken);
   let lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
   let verifiedToken: string | null = followAccount ? null : auth.token;
   let refreshSpent = false;
+  let taskRefresh: Promise<OwnRefresh> | null = null;
   let rejected = false;
   let readTail: Promise<SignInSync> = Promise.resolve("lost");
 
@@ -183,17 +199,26 @@ export function createCliEnvironmentCloud(
 
   const transport: EnvironmentTransport = async (request) => {
     const answer = await fetchEnvironmentTransport(request);
-    if (answer.status !== 401 || refreshSpent) return answer;
-    refreshSpent = true;
-    if (!onOriginSignIn()) return answer;
-    const refused = readLeaseBearer(lease);
-    if (refused === null) return answer;
-    const outcome = await refreshSignIn(refused, request.signal);
+    if (answer.status !== 401) return answer;
+    let refresh = followAccount ? taskRefresh : null;
+    if (refresh === null) {
+      if (refreshSpent || !onOriginSignIn()) return answer;
+      const refused = readLeaseBearer(lease);
+      if (refused === null) return answer;
+      refreshSpent = true;
+      refresh = refreshSignIn(refused, request.signal);
+      if (followAccount) taskRefresh = refresh;
+    }
+    const outcome = await refresh;
     if (outcome === "rejected") rejected = true;
     if ((outcome !== "refreshed" && outcome !== "adopted") || !onOriginSignIn())
       return answer;
     const token = readLeaseBearer(lease);
-    if (token === null) return answer;
+    if (
+      token === null ||
+      (followAccount && request.headers.Authorization === `Bearer ${token}`)
+    )
+      return answer;
     const again = await fetchEnvironmentTransport({
       ...request,
       headers: { ...request.headers, Authorization: `Bearer ${token}` },

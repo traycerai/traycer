@@ -44,6 +44,7 @@ import {
   SANDBOX_SELECTION,
   TASK_CLOUD_EMAIL,
   taskCloud,
+  taskCloudWithState,
 } from "./task-cloud-test-support";
 
 vi.mock("../iap-proxy-token", () => ({
@@ -295,6 +296,28 @@ function deferred<T>(): {
 }
 
 describe("planTaskSandbox", () => {
+  it("does not start catalogue work when the second credential read finds a different family", async () => {
+    let reads = 0;
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => "tok",
+      async () => {
+        reads += 1;
+        return reads === 1 ? "valid" : "lost";
+      },
+      async (_refused, _signal) => "not-own",
+      () => undefined,
+    );
+
+    const error = await rejection(() =>
+      planTaskSandbox(cloud, "acme", SANDBOX_SELECTION),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(reads).toBe(2);
+    expect(catalogueMock).not.toHaveBeenCalled();
+  });
+
   it("quotes the default Linux size for a personal sandbox", async () => {
     const plan = await planTaskSandbox(
       taskCloud(TASK_CLOUD_EMAIL),

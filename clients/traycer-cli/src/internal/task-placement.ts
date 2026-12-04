@@ -36,7 +36,7 @@ import { createCliStreamWebSocketFactory } from "./cli-websocket";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { config } from "../config";
 import { CliError, cliError, CLI_ERROR_CODES } from "../runner/errors";
-import { createCliEnvironmentCloud } from "./cli-environment-cloud";
+import { createTaskEnvironmentCloud } from "./cli-environment-cloud";
 import { acquireCliSignIn } from "./cli-host-tokens";
 import type { HostAuth } from "./host-auth";
 import {
@@ -47,7 +47,7 @@ import {
   resolveEndpoint,
   type HostRpcDispatch,
 } from "./host-rpc";
-import { storedSignInAsAuthnTakesIt } from "./sign-in-environments";
+import { storedTaskSignInAsAuthnTakesIt } from "./sign-in-environments";
 
 export const HOST_CONNECT_WAIT_MS = 45_000;
 const HOST_POLL_MS = 1_000;
@@ -66,19 +66,20 @@ export interface TaskCloud {
 }
 
 export async function readTaskCloud(auth: HostAuth): Promise<TaskCloud> {
-  const initial = createCliEnvironmentCloud(auth, true);
+  const initial = createTaskEnvironmentCloud(auth, auth.token);
   const state = await initial.synchronize();
   if (state === "lost") throw signInChanged();
   if (state === "transient") throw signInUnavailable();
   const token = initial.cloud.bearer.getBearerToken();
   if (token === null || token.length === 0) throw signInChanged();
-  const signed = await storedSignInAsAuthnTakesIt(
+  const signed = await storedTaskSignInAsAuthnTakesIt(
     { ...auth, token },
     signInChanged,
+    auth.token,
   );
   if (signed.user.user.id !== auth.userId) throw signInChanged();
   const { cloud, refreshSignIn, synchronize, bindLease } =
-    createCliEnvironmentCloud(signed.auth, true);
+    createTaskEnvironmentCloud(signed.auth, auth.token);
   return {
     authnBaseUrl: signed.auth.authnBaseUrl,
     user: signed.user,
