@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import {
-  ChatMigrationRowView,
-  type ChatMigrationRetry,
-} from "@/components/epic-canvas/chat-migration-row";
+import { ChatMigrationRowView } from "@/components/epic-canvas/chat-migration-row";
+import type { ChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
 import {
   chatMigrationRowState,
   type ChatMigrationRowState,

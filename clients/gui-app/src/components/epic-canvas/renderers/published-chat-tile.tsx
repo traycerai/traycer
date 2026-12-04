@@ -1,3 +1,5 @@
+import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
+import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import {
   resolveChatSandbox,
   wakeOf,
@@ -367,7 +369,25 @@ function PublishedSandboxStateLine(props: {
   );
 }
 
+/**
+ * The published copy of a chat, or for a chat set aside on the status lane's
+ * host, the set-aside card in its place: no cloud read and no replica read.
+ */
 export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
+  const setAside = usePublishedChatSetAside(props.node);
+  if (setAside) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <ChatTileSetAside
+          testId={`published-chat-tile-set-aside-${props.node.chatId}`}
+        />
+      </div>
+    );
+  }
+  return <PublishedChatCopyTile {...props} />;
+}
+
+function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
   const { node } = props;
   // The TAB's client, not the app's. The ref records which host was chosen to
   // serve this read at open, and `renderTile` binds exactly that host - so the

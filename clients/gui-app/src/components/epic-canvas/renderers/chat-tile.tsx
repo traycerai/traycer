@@ -1,5 +1,14 @@
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  CHAT_POWERS_NOTICE,
+  isReadOnlyChatPowers,
+} from "@/lib/bots-in-tasks/chat-powers";
+import {
+  readChatPowers,
+  useChatPowers,
+} from "@/lib/bots-in-tasks/use-chat-powers";
+import { ChatReadOnlyReasonContext } from "./chat-read-only-reason-context";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
@@ -208,7 +217,10 @@ import {
   useWorkspaceMentionRoots,
   worktreeBindingIsFolderless,
 } from "@/hooks/composer/use-workspace-mention-roots";
-import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import {
+  getChatSessionRegistry,
+  useChatSessionHandle,
+} from "@/lib/registries/chat-session-registry";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
@@ -480,6 +492,7 @@ import { toast } from "sonner";
 import type { ChatSurfaceNode } from "./chat-tile-types";
 import {
   ChatTilePendingMove,
+  ChatTileSetAside,
   ChatTilePreContent,
 } from "./chat-tile-runtime-gate";
 import { PublishedChatNotice } from "./published-chat-notice";
@@ -719,7 +732,31 @@ function useChatTileTranscript(
  * tile, which acquires its session and starts its load wait from then.
  */
 function ChatTileForChat(props: ChatTileProps) {
-  const pendingMove = useEpicChatPendingMove(props.node.id);
+  const epicId = useOpenEpicId();
+  const tabHostId = useTabHostId();
+  const chatId = props.node.id;
+  const pendingMove = useEpicChatPendingMove(chatId);
+  // Set aside: its data could not be converted, so it mounts none of the live
+  // tile either, and reads nothing, while the reason holds. A released
+  // session stays warm with its stream open, so the one this tile held ends
+  // now.
+  const setAside = useChatPowers(chatId) === "set-aside";
+  useEffect(() => {
+    if (setAside) {
+      getChatSessionRegistry().forceRelease(epicId, chatId, tabHostId);
+    }
+  }, [chatId, epicId, setAside, tabHostId]);
+  if (setAside) {
+    return (
+      <div
+        data-testid="chat-tile"
+        data-node-id={props.node.id}
+        className="flex h-full min-h-0 flex-col"
+      >
+        <ChatTileSetAside testId={`chat-tile-set-aside-${props.node.id}`} />
+      </div>
+    );
+  }
   if (pendingMove) {
     return (
       <div
@@ -2481,34 +2518,38 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                             {/* The working line above the box reads the
                                 same "bot is working" as the conversation. */}
                             <CourierWorkingContext value={courierWorking}>
-                              <ChatLowerInteractionSurfaces
-                                epicId={view.currentEpicId}
-                                viewTabId={view.viewTabId}
-                                chatId={view.node.id}
-                                hostId={hostId}
-                                runtime={view.lower.runtime}
-                                access={view.lower.access}
-                                turn={view.lower.turn}
-                                interview={view.lower.interview}
-                                approvals={view.lower.approvals}
-                                queue={view.lower.queue}
-                                composer={view.lower.composer}
-                                todo={view.todo}
-                                restoreContext={view.restoreContext}
-                                providerFallback={view.lower.fallback}
-                                backgroundItems={view.lower.backgroundItems}
-                                backgroundStopPendingTaskIds={
-                                  view.lower.backgroundStopPendingTaskIds
-                                }
-                                backgroundStopAllPending={
-                                  view.lower.backgroundStopAllPending
-                                }
-                                backgroundSessionStopPending={
-                                  view.lower.backgroundSessionStopPending
-                                }
-                                onBackgroundItemClick={scrollToBackgroundItem}
-                                subagentView={subagentDockView}
-                              />
+                              <ChatReadOnlyReasonContext
+                                value={view.lower.readOnlyReason}
+                              >
+                                <ChatLowerInteractionSurfaces
+                                  epicId={view.currentEpicId}
+                                  viewTabId={view.viewTabId}
+                                  chatId={view.node.id}
+                                  hostId={hostId}
+                                  runtime={view.lower.runtime}
+                                  access={view.lower.access}
+                                  turn={view.lower.turn}
+                                  interview={view.lower.interview}
+                                  approvals={view.lower.approvals}
+                                  queue={view.lower.queue}
+                                  composer={view.lower.composer}
+                                  todo={view.todo}
+                                  restoreContext={view.restoreContext}
+                                  providerFallback={view.lower.fallback}
+                                  backgroundItems={view.lower.backgroundItems}
+                                  backgroundStopPendingTaskIds={
+                                    view.lower.backgroundStopPendingTaskIds
+                                  }
+                                  backgroundStopAllPending={
+                                    view.lower.backgroundStopAllPending
+                                  }
+                                  backgroundSessionStopPending={
+                                    view.lower.backgroundSessionStopPending
+                                  }
+                                  onBackgroundItemClick={scrollToBackgroundItem}
+                                  subagentView={subagentDockView}
+                                />
+                              </ChatReadOnlyReasonContext>
                             </CourierWorkingContext>
                           </QueuedMessageStagesContext>
                         </SurfaceActivityProvider>
@@ -2694,10 +2735,27 @@ function useChatTileSessionViewModel(
         "agent",
     [node.id, openEpic],
   );
-  const personWriteRefusal = useCallback(
-    (): string | null => (statedAgentNow() ? AGENT_CHAT_NOTICE : null),
-    [statedAgentNow],
+  // A chat that carries a reason while the task's chats are updated takes no
+  // person's message either, read the same two ways and closed at the same
+  // points. A stated kind never carries one.
+  const migrationPowers = useChatPowers(node.id);
+  const readOnlyReason = isReadOnlyChatPowers(migrationPowers)
+    ? migrationPowers
+    : null;
+  const inputClosed = statedAgent || readOnlyReason !== null;
+  const migrationPowersNow = useCallback(
+    () => (openEpic === null ? "full" : readChatPowers(openEpic, node.id)),
+    [node.id, openEpic],
   );
+  const inputClosedNow = useCallback(
+    (): boolean => statedAgentNow() || migrationPowersNow() !== "full",
+    [statedAgentNow, migrationPowersNow],
+  );
+  const personWriteRefusal = useCallback((): string | null => {
+    if (statedAgentNow()) return AGENT_CHAT_NOTICE;
+    const powers = migrationPowersNow();
+    return powers === "full" ? null : CHAT_POWERS_NOTICE[powers];
+  }, [statedAgentNow, migrationPowersNow]);
   const viewModelHostId = useTabHostId();
   const projectedChatTitle = useEpicLiveArtifactTitle(node.id);
   // Surface visibility for the stream-flush coordinator's tiered flush rate:
@@ -3368,8 +3426,8 @@ function useChatTileSessionViewModel(
   const stopDisabled = !canAct || turnStopBusy;
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(
-    () => refusingPersonWrites(sessionChatActions, statedAgentNow),
-    [sessionChatActions, statedAgentNow],
+    () => refusingPersonWrites(sessionChatActions, inputClosedNow),
+    [sessionChatActions, inputClosedNow],
   );
   // The queued-drain missing-hash arm. Mounted here because this is where the
   // three things it needs already meet: the chat's durable `events`, its
@@ -3598,7 +3656,7 @@ function useChatTileSessionViewModel(
   );
   const canModifyMessages = canModifyChatMessages({
     canAct,
-    messageInput: !statedAgent,
+    messageInput: !inputClosed,
     state,
   });
   const activeInlineEdit = normalizeInlineEditForSession(
@@ -3832,7 +3890,7 @@ function useChatTileSessionViewModel(
       worktreeBinding: state.worktreeBinding,
       revertOnEditOpen: uiState.revertOnEditOpen,
       revertOnEditRevertArtifacts: uiState.revertOnEditRevertArtifacts,
-      messageInput: !statedAgent,
+      messageInput: !inputClosed,
       queuedCount: state.queue.items.length,
       // The same getter the composer's submit and the handoff driver take, and
       // for the same reason: an edit's image preparation is asynchronous, so the
@@ -4467,7 +4525,7 @@ function useChatTileSessionViewModel(
   );
   const canSendNextStep =
     canAct &&
-    !statedAgent &&
+    !inputClosed &&
     !turnStopBusy &&
     !composerHasBlockingApprovals(
       state.pendingApprovals,
@@ -4925,7 +4983,7 @@ function useChatTileSessionViewModel(
       isViewer: accessFlags.isViewer && !canParkCreatorMessage,
       canAct,
       readOnlyNotice: props.readOnlyNotice,
-      messageInput: !statedAgent,
+      messageInput: !inputClosed,
       restingSandbox: props.restingSandbox,
       parksEvictedSend: evictedSend?.parks,
     }),
@@ -4937,7 +4995,7 @@ function useChatTileSessionViewModel(
       canAct,
       props.ownerHostId,
       props.readOnlyNotice,
-      statedAgent,
+      inputClosed,
       props.restingSandbox,
       evictedSend?.parks,
     ],
@@ -5344,6 +5402,7 @@ function useChatTileSessionViewModel(
         backgroundStopPendingTaskIds.size > 0,
       backgroundSessionStopPending: state.pendingBackgroundSessionStop !== null,
       fallback: lowerProviderFallback,
+      readOnlyReason,
     },
     todo: pinnedTodo,
     revertOnEdit,

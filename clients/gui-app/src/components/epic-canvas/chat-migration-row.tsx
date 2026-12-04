@@ -7,15 +7,11 @@ import {
   chatMigrationRowState,
   type ChatMigrationRowState,
 } from "@/components/epic-canvas/chat-migration-row-state";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
-  useChatMigrationRetryPending,
-  useChatMigrationState,
-  useRetryChatMigration,
-} from "@/lib/epic-selectors";
-
-const RETRY_CHAT_MIGRATION_METHOD = "epic.retryChatMigration";
+  useChatMigrationRetry,
+  type ChatMigrationRetry,
+} from "@/components/epic-canvas/use-chat-migration-retry";
+import { useChatMigrationState } from "@/lib/epic-selectors";
 
 /**
  * The row at the top of a task that says why some of its chats are read-only,
@@ -25,28 +21,10 @@ const RETRY_CHAT_MIGRATION_METHOD = "epic.retryChatMigration";
  */
 export function ChatMigrationRow(): ReactNode {
   const { lastFinished } = useChatMigrationState();
-  const pending = useChatMigrationRetryPending();
-  const onRetry = useRetryChatMigration();
-  const available = useHostSupportsMethod(
-    useEpicSessionHostId(),
-    RETRY_CHAT_MIGRATION_METHOD,
-  );
+  const retry = useChatMigrationRetry();
   const state = chatMigrationRowState(lastFinished);
   if (state === null) return null;
-  return (
-    <ChatMigrationRowView
-      state={state}
-      retry={{ available, pending, onRetry }}
-    />
-  );
-}
-
-export interface ChatMigrationRetry {
-  /** The status lane's host serves Try again. */
-  readonly available: boolean;
-  /** A Try again sent on this binding has not been answered yet. */
-  readonly pending: boolean;
-  readonly onRetry: () => void;
+  return <ChatMigrationRowView state={state} retry={retry} />;
 }
 
 /**

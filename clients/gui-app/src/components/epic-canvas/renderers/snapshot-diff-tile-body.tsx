@@ -7,6 +7,8 @@ import { memo, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { ChatTileSetAside } from "./chat-tile-runtime-gate";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { buildSnapshotUnifiedPatchBundle } from "@/lib/diff/snapshot-diff-patch";
@@ -92,8 +94,17 @@ export function SnapshotDiffTileBody(
 ): ReactNode {
   const { node, viewTabId } = props;
   const hostId = useTabHostId();
-  const handle = useChatSessionHandle(node.diff.chatId, hostId, true);
+  // A chat set aside reads nothing: not its session, not its edits.
+  const setAside = useChatPowers(node.diff.chatId) === "set-aside";
+  const handle = useChatSessionHandle(node.diff.chatId, hostId, !setAside);
 
+  if (setAside) {
+    return (
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+        <ChatTileSetAside testId={`snapshot-diff-tile-set-aside-${node.id}`} />
+      </SnapshotDiffTileShell>
+    );
+  }
   if (handle === null) {
     return (
       <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>

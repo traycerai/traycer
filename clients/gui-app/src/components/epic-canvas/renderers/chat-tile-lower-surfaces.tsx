@@ -16,6 +16,14 @@ import {
   type ReactNode,
 } from "react";
 import { Lock } from "lucide-react";
+import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { useChatMigrationRetry } from "@/components/epic-canvas/use-chat-migration-retry";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import {
+  CHAT_POWERS_NOTICE,
+  UNCHECKED_REPORT_CONTEXT,
+} from "@/lib/bots-in-tasks/chat-powers";
+import { ChatReadOnlyReasonContext } from "./chat-read-only-reason-context";
 import {
   ChatSandboxFooterBlocksComposerContext,
   ChatSandboxLineContext,
@@ -1196,8 +1204,10 @@ function ComposerSurface(props: {
 }
 
 /**
- * An agent's chat's composer slot: the notice in place of a message box. The
- * composer's Stop goes with the composer, so while a turn runs the notice
+ * The composer slot of a chat that takes no person's message: an agent's chat,
+ * or one read-only while the task's chats are updated
+ * (`ChatReadOnlyReasonContext`). The notice stands in place of a message box.
+ * The composer's Stop goes with the composer, so while a turn runs the notice
  * carries it: the same stop, behind the same confirmation and gate. `turn` is
  * null for a viewer, who has no Stop.
  */
@@ -1207,28 +1217,70 @@ function AgentChatNotice(props: {
 }): ReactNode {
   const { turn } = props;
   const status = turn?.activeTurnStatus ?? null;
+  const migrationReason = useContext(ChatReadOnlyReasonContext);
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
       <ReadOnlyComposerNotice
-        notice={AGENT_CHAT_NOTICE}
+        notice={
+          migrationReason === null
+            ? AGENT_CHAT_NOTICE
+            : CHAT_POWERS_NOTICE[migrationReason]
+        }
         actions={
-          turn === null || status === null ? null : (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={turn.stopDisabled}
-              onClick={() => {
-                turn.onStopTurn();
-              }}
-              data-testid="chat-stop-button"
-            >
-              {status === "stopping" ? "Stopping" : "Stop"}
-            </Button>
-          )
+          <>
+            {turn === null || status === null ? null : (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={turn.stopDisabled}
+                onClick={() => {
+                  turn.onStopTurn();
+                }}
+                data-testid="chat-stop-button"
+              >
+                {status === "stopping" ? "Stopping" : "Stop"}
+              </Button>
+            )}
+            {migrationReason === "unchecked" ? <UncheckedChatActions /> : null}
+          </>
         }
       />
     </ComposerSlotShell>
+  );
+}
+
+/** A chat that could not be checked: Try again where the host serves it, and Report. */
+function UncheckedChatActions(): ReactNode {
+  const retry = useChatMigrationRetry();
+  return (
+    <>
+      {retry.available ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          disabled={retry.pending}
+          onClick={retry.onRetry}
+          data-testid="chat-migration-retry"
+        >
+          Try again
+          {retry.pending ? (
+            <AgentSpinningDots
+              className="shrink-0"
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+        </Button>
+      ) : null}
+      <ReportIssueAction
+        context={UNCHECKED_REPORT_CONTEXT}
+        presentation="icon"
+        variant="muted"
+        className="shrink-0"
+      />
+    </>
   );
 }
 
