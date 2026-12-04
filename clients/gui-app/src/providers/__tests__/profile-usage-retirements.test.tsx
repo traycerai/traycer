@@ -236,6 +236,27 @@ describe("profile usage retirement", () => {
     expect(client.getQueryData(usage("remote", "work"))).toBe("new");
   });
 
+  it("retains known identity through an unidentified observation", () => {
+    const client = new QueryClient();
+    const key = providersListQueryKey("remote");
+    const before = profile("unknown", identity, null);
+    client.setQueryData(key, list(before));
+    client.setQueryData(usage("remote", "work"), "old");
+    render(<ProfileUsageRetirementsMount />, { wrapper: wrap(client) });
+    act(() => {
+      client.setQueryData(key, list(profile("unknown", unidentified, null)));
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBe("old");
+    const changed = {
+      ...identity,
+      spendScopeKey: { providerId: "codex", email: "other@example.test" },
+    };
+    act(() => {
+      client.setQueryData(key, list(profile("unknown", changed, null)));
+    });
+    expect(client.getQueryData(usage("remote", "work"))).toBeUndefined();
+  });
+
   it("clears only the signed-out profile after the host confirms sign-out", async () => {
     const queryClient = new QueryClient();
     const host = { ...mockLocalHostEntry, hostId: "host-a" };

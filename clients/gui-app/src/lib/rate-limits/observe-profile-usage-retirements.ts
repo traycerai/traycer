@@ -182,8 +182,6 @@ function retainKnownObservations(
   );
   return {
     ...next,
-    profileRecordsEnvironmentId:
-      next.profileRecordsEnvironmentId ?? old.profileRecordsEnvironmentId,
     providers: next.providers.map((provider) => {
       const prior = providers.get(provider.providerId);
       const profiles = new Map(
@@ -199,8 +197,10 @@ function retainKnownObservations(
           const oldHome = before.credentialHome;
           return {
             ...profile,
-            credentialIdentity:
-              profile.credentialIdentity ?? before.credentialIdentity,
+            credentialIdentity: retainKnownIdentity(
+              before.credentialIdentity,
+              profile.credentialIdentity,
+            ),
             credentialHome: retainKnownHome(oldHome, home),
             presence: profile.presence ?? before.presence,
           };
@@ -227,4 +227,16 @@ function retainKnownHome(
         ? oldHome.materialRevision
         : home.materialRevision,
   };
+}
+
+function retainKnownIdentity(
+  before: ProviderProfile["credentialIdentity"],
+  current: ProviderProfile["credentialIdentity"],
+): ProviderProfile["credentialIdentity"] {
+  if (
+    before?.kind === "spend-scoped" &&
+    (current === undefined || current.kind === "unidentified")
+  )
+    return before;
+  return current;
 }

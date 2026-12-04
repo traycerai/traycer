@@ -78,3 +78,38 @@ it.each(["signOut", "remove"] as const)(
     stopObserving();
   },
 );
+
+it("does not apply an old team witness to a newer mirrorless list", async () => {
+  const client = new QueryClient();
+  const key = providersListQueryKey("former");
+  const rows = [
+    {
+      providerId: "codex",
+      profiles: [{ profileId: "local-row", environmentProfileId: "team-row" }],
+    },
+  ];
+  client.setQueryData(key, {
+    profileRecordsEnvironmentId: "team-a",
+    providers: rows,
+  });
+  client.setQueryData(usage("former", "local-row"), "local usage");
+  const stopObserving = observeProfileUsageRetirements(client);
+  client.setQueryData(key, { providers: rows });
+  client.removeQueries({ queryKey: key, exact: true });
+  const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => useTeamProfileActions(() => Promise.resolve()),
+    { wrapper },
+  );
+  await act(async () => {
+    await hook.result.current.signOut.mutateAsync({
+      environmentId: "team-a",
+      providerId: "codex",
+      profileId: "team-row",
+    });
+  });
+  expect(client.getQueryData(usage("former", "local-row"))).toBe("local usage");
+  stopObserving();
+});
