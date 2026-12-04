@@ -17,6 +17,7 @@ import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   imageBlobCache,
+  type ImageBlobResolution,
   type ImageBlobRetention,
   type ImageBytesFetcher,
   type ImageBytesResult,
@@ -70,6 +71,10 @@ interface FileAssetAttempt {
 interface FileAssetResolution {
   readonly attempt: FileAssetAttempt;
   readonly state: FileAssetState;
+  readonly cachedImage: {
+    readonly key: string;
+    readonly resolution: ImageBlobResolution;
+  } | null;
 }
 
 export interface UseFileAssetResult extends FileAssetState {
@@ -671,7 +676,6 @@ export function useHostFileAsset(args: {
   const [resolved, setResolved] = useState<FileAssetResolution | null>(null);
   const resolvedRef = useRef<FileAssetResolution | null>(null);
   const currentAttemptRef = useRef<FileAssetAttempt | null>(null);
-  const cacheKeyRef = useRef<string | null>(null);
   const isMountedRef = useRef(false);
   const publishResolution = useCallback((next: FileAssetResolution) => {
     resolvedRef.current = next;
@@ -687,13 +691,18 @@ export function useHostFileAsset(args: {
       return;
     }
     // A detached image can still fail to decode its cached URL.
-    const cacheKey = cacheKeyRef.current;
-    if (cacheKey !== null) {
-      imageBlobCache.discard(FILE_ASSET_SCOPE_KEY, cacheKey);
+    const { cachedImage } = resolved;
+    if (cachedImage !== null) {
+      imageBlobCache.discardResolved(
+        FILE_ASSET_SCOPE_KEY,
+        cachedImage.key,
+        cachedImage.resolution,
+      );
     }
     if (!isMountedRef.current) return;
     publishResolution({
       attempt: resolved.attempt,
+      cachedImage: null,
       state: {
         status: "fallback",
         url: null,
@@ -721,7 +730,6 @@ export function useHostFileAsset(args: {
     if (normalizedRequest === null || streamBinding === null) {
       currentAttemptRef.current = null;
       isMountedRef.current = false;
-      cacheKeyRef.current = null;
       return;
     }
     const attempt: FileAssetAttempt = {
@@ -737,7 +745,6 @@ export function useHostFileAsset(args: {
     // request's callbacks.
     const streamRenderKind = renderKindFor(normalizedRequest);
     isMountedRef.current = true;
-    cacheKeyRef.current = null;
     const retention: ImageBlobRetention = isWorktreeBackedRequest(
       normalizedRequest,
     )
@@ -766,6 +773,7 @@ export function useHostFileAsset(args: {
         };
         publishResolution({
           attempt,
+          cachedImage: null,
           state: {
             status: "header",
             url: null,
@@ -784,7 +792,6 @@ export function useHostFileAsset(args: {
           filePath: normalizedRequest.filePath,
           contentIdentity: header.contentIdentity,
         });
-        cacheKeyRef.current = key;
 
         const fetcher: ImageBytesFetcher = (_key, signal) => {
           usedForFetch = true;
@@ -850,6 +857,7 @@ export function useHostFileAsset(args: {
             if (!active) return;
             publishResolution({
               attempt,
+              cachedImage: { key, resolution },
               state: {
                 status: "ready",
                 url: resolution.url,
@@ -868,6 +876,7 @@ export function useHostFileAsset(args: {
             if (!active) return;
             publishResolution({
               attempt,
+              cachedImage: null,
               state: {
                 status: "fallback",
                 url: null,
@@ -903,6 +912,7 @@ export function useHostFileAsset(args: {
         if (!active) return;
         publishResolution({
           attempt,
+          cachedImage: null,
           state: {
             status: "fallback",
             url: null,
