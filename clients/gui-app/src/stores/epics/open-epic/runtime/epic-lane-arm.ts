@@ -90,7 +90,7 @@ export interface EpicLaneArmSources {
    * populations moved, and a lead snapshot for an epic with no artifacts moves
    * nothing while still being the authoritative answer.
    */
-  readonly onStateLeadSnapshot: () => void;
+  readonly onStateLeadSnapshot: (authorityEpoch: string) => void;
   /** One control event, already in the `@1` replica's vocabulary. */
   readonly onControlEvent: (event: EpicControlEvent) => void;
   /**
@@ -123,8 +123,12 @@ export interface EpicLaneArmSources {
   readonly readDocSeed: (
     artifactId: string,
   ) => ArtifactSubscribeSeedOffer | null;
+  readonly readBodyPosition: (
+    artifactId: string,
+    docGuid: string,
+  ) => number | null;
   /** One decoded body frame, in the rooms plane's vocabulary. */
-  readonly onRoomEvent: (event: EpicRoomEvent) => void;
+  readonly onRoomEvent: (event: EpicRoomEvent, bodyMoved: boolean) => void;
   /**
    * What the capability probe learned, reported EXACTLY once per arm.
    *
@@ -154,7 +158,7 @@ export interface EpicLaneArmSources {
    * is not "degraded relative to `@1`", it is empty. So this is a fallback to
    * legacy, not a partial mode.
    */
-  readonly onRequiredLaneUnsupported: () => void;
+  readonly onRequiredLaneUnsupported: (lane: "status" | "other") => void;
 }
 
 /**
@@ -198,6 +202,8 @@ export interface EpicLaneArm {
   /** Close the sockets, keep the replicas - the retained-handle path. */
   closeTransport(): void;
   openTransport(): void;
+  /** Re-open only the records subscription under the current resume policy. */
+  reopenRecordsTransport(): void;
   /**
    * The epoch a body lane must attach under, or `null` before the first status
    * snapshot. Read from the STATUS adapter rather than from the records lane's
@@ -209,6 +215,7 @@ export interface EpicLaneArm {
   appliedCursor(): LaneCursor | null;
   /** The records lane's populations, as last recomputed. */
   stateSlices(): EpicLaneStateSlices;
+  artifactRevision(artifactId: string): number | null;
   /**
    * The per-body lanes. Exposed rather than folded in, because the demand on
    * them is the UI's (a mounted tile's lease), not this arm's.
@@ -252,6 +259,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     onReplacementRequested: reportReplacementRequested,
     artifactStreamClientFactory,
     readDocSeed,
+    readBodyPosition,
     onRoomEvent,
     onProbeOutcome,
     onRequiredLaneUnsupported,
@@ -411,7 +419,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // AFTER the replica applied it, so the loaded flag never leads the rows
         // it claims are loaded. A reseed lands here too and re-publishes, which
         // is harmless and honest: the answer really was replaced.
-        if (event.kind === "record-snapshot") onStateLeadSnapshot();
+        if (event.kind === "record-snapshot")
+          onStateLeadSnapshot(event.watermark.authorityEpoch);
       },
       // The resume OUTCOME is a statement about the subscription, and the
       // replica already learns everything it needs from the frames that follow
@@ -429,7 +438,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // connection nothing else would ever say so - the manifest never
         // resolves, and the status lane is already happily connected.
         if (isMethodIncompatibleClose(status.closeReason)) {
-          reportRequiredLaneUnsupported();
+          reportRequiredLaneUnsupported("other");
         }
         onControlEvent({
           kind: "transport-status",
@@ -471,6 +480,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     // not about a socket.
     readAuthorityEpoch: () => statusAdapter.observedAuthorityEpoch(),
     readDocSeed,
+    readBodyPosition,
     isDisposed,
     onRoomEvent,
     onReplacementRequested,
@@ -478,7 +488,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     // an arm without `artifact.subscribe` cannot. Routed through the arm's
     // once-per-arm reporter, so a canvas with twelve open tiles asks for ONE
     // replacement rather than twelve.
-    onLaneUnsupported: reportRequiredLaneUnsupported,
+    onLaneUnsupported: () => reportRequiredLaneUnsupported("other"),
   });
 
   /**
@@ -515,10 +525,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
    */
   let requiredLaneUnsupportedReported = false;
 
-  function reportRequiredLaneUnsupported(): void {
+  function reportRequiredLaneUnsupported(lane: "status" | "other"): void {
     if (requiredLaneUnsupportedReported) return;
     requiredLaneUnsupportedReported = true;
-    onRequiredLaneUnsupported();
+    onRequiredLaneUnsupported(lane);
   }
 
   function attachStatus(): void {
@@ -567,7 +577,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           // a no-op, and the `return` below skipping the status consumers.
           const armWasInstalled = probeAnswered;
           answerProbe("unsupported");
-          if (armWasInstalled) reportRequiredLaneUnsupported();
+          if (armWasInstalled) reportRequiredLaneUnsupported("status");
           // And that is ALL this close is. It is an answer to a capability
           // question, not a transport event about the epic, so it must not
           // reach the consumers below. Forwarded, it read as a fatal close on
@@ -709,11 +719,18 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       bodies.openTransport();
     },
 
+    reopenRecordsTransport(): void {
+      if (!stateAttached) return;
+      stateAdapter.closeTransport();
+      stateAdapter.openTransport();
+    },
+
     bodies,
 
     observedAuthorityEpoch: () => statusAdapter.observedAuthorityEpoch(),
     appliedCursor: () => stateReplica.appliedCursor(),
     stateSlices: () => stateReplica.slices(),
+    artifactRevision: (artifactId) => stateReplica.artifactRevision(artifactId),
 
     reset(cause: ReplicaResetCause): void {
       stateReplica.reset(cause);

@@ -250,6 +250,7 @@ import {
 } from "@/stores/host/host-door-state-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 
 function makeClient(): HostClient<HostRpcRegistry> {
@@ -417,7 +418,19 @@ describe("Settings entry host resolution", () => {
     };
     harness.hosts = [target];
     harness.activeHostId = target.hostId;
-    useSelectionAuthorityStore.setState({ effectiveHostId: target.hostId });
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: target.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: target.hostId,
+      readyComputers: [target.hostId],
+      pool: "disabled",
+    });
     useSettingsEnvironmentPickStore.setState({
       pick: null,
       defaultPick: UNRESOLVED_PICK,
@@ -618,10 +631,14 @@ describe("Settings entry host resolution", () => {
 
   it("shows a registered host below the version floor while status is unread", async () => {
     entryClient = makeClient();
+    const entry = remoteEntry("old-unread-host", null);
     const target = {
       ...targetOption("old-unread-host", "remote"),
       isLocalMachine: false,
-      entry: remoteEntry("old-unread-host", null),
+      entry: {
+        ...entry,
+        remoteStatus: { ...entry.remoteStatus, appVersion: "1.0.0" },
+      },
     };
     const { rendered } = requestEntry(target);
 
@@ -934,7 +951,19 @@ describe("Settings entry host resolution", () => {
     harness.hosts = [target];
     harness.activeHostId = target.hostId;
     harness.defaultPick = PERSONAL_PICK;
-    useSelectionAuthorityStore.setState({ effectiveHostId: target.hostId });
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: target.hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: target.hostId,
+      readyComputers: [target.hostId],
+      pool: "disabled",
+    });
     useSettingsEnvironmentPickStore.setState({
       pick: null,
       defaultPick: UNRESOLVED_PICK,

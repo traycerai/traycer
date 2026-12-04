@@ -8,6 +8,7 @@ import {
   claimHostedTopLevelActivationPointerDown,
 } from "@/components/epic-canvas/surface-host/hosted-top-level-activation";
 import { startAgentFocusGuard } from "@/lib/browser-view/guest/agent-focus-guard";
+import { startPagePrompts } from "@/lib/browser-view/guest/page-prompts";
 import {
   startPersistentBrowserGuestHost,
   type BrowserGuestActivateEvent,
@@ -21,6 +22,7 @@ function activateGuestPointer(
 ): void {
   claimHostedPaneActivation(viewTabId, paneId, event);
   claimHostedTopLevelActivationPointerDown(
+    event.scope,
     event.target,
     event.defaultPrevented,
   );
@@ -32,7 +34,11 @@ function activateGuestFocus(
   event: BrowserGuestActivateEvent,
 ): void {
   claimHostedPaneActivationFocus(viewTabId, paneId, event);
-  claimHostedTopLevelActivationFocus(event.target, event.defaultPrevented);
+  claimHostedTopLevelActivationFocus(
+    event.scope,
+    event.target,
+    event.defaultPrevented,
+  );
 }
 
 /**
@@ -49,7 +55,9 @@ export function PersistentBrowserGuestHost(): null {
       pointerDown: activateGuestPointer,
       focus: activateGuestFocus,
     });
+    const stopPrompts = startPagePrompts(browserView);
     return () => {
+      stopPrompts();
       stopHost();
       stopFocusGuard();
     };

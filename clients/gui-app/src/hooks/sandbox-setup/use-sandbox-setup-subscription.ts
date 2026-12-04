@@ -42,6 +42,7 @@ export function useSandboxSetupSubscription(
   return useSharedStreamSubscription({
     registry: subscriptions,
     sessionKey: key,
+    hostId,
     enabled: enabled && support !== "unsupported" && client !== null,
     consumerLabel: "sandbox-setup",
     createSession,
@@ -74,6 +75,9 @@ function openSetupTaskStream(
     if (!parsed.success) return;
     shared.lastEvent = parsed.data;
     for (const consumer of shared.consumers.values()) consumer();
+  });
+  session.onStatusChange((status) => {
+    if (status === "closed") shared.isTerminal = true;
   });
   return shared;
 }

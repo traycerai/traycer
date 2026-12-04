@@ -154,6 +154,7 @@ import type {
   TrayEpic,
   TrayIndicatorState,
 } from "@traycer-clients/shared/platform/runner-host";
+import type { HostPageViewBridge } from "@traycer-clients/shared/platform/host-page-view";
 import {
   createInProcessSelectionAuthority,
   InMemoryAuthorityIdentitySource,
@@ -342,6 +343,8 @@ export interface MobileRunnerHostOptions {
   readonly hostLabel: string;
   /** The relay's fixed WS attach endpoint (`IRunnerHost.relayBaseUrl`). */
   readonly relayBaseUrl: string;
+  /** The server pool's endpoint (`IRunnerHost.poolBaseUrl`); `""` for none. */
+  readonly poolBaseUrl: string;
   /**
    * OS push lifecycle owner, or `null` where pushes cannot exist (the dev web
    * entry, tests). Its click relay and its permission reads are consumed here -
@@ -457,6 +460,12 @@ export interface MobileRunnerHostOptions {
    */
   readonly appBadge: { readonly plugin: AppBadgePluginSlice | null } | null;
   /**
+   * Opens a host's loopback page in the phone's own web view
+   * (`host-page-view.ts`), or `null` where there is no native shell (the dev
+   * web entry, tests).
+   */
+  readonly hostPageView: HostPageViewBridge | null;
+  /**
    * The OS list of delivered notifications (see `delivered-notifications.ts`),
    * or `null` where there is none (the dev web entry, tests).
    */
@@ -489,8 +498,7 @@ export class MobileRunnerHost implements IRunnerHost {
   private readonly serverBaseUrl: string;
   readonly sandboxControlUnavailableReason: string | null;
   readonly relayBaseUrl: string;
-  // The mobile app has not adopted the server pool yet.
-  readonly poolBaseUrl = "";
+  readonly poolBaseUrl: string;
   readonly hasLocalHost = false;
   readonly secureStorage: ISecureStorage = buildSecureStorage();
   readonly tokenStore: ITokenStore;
@@ -526,6 +534,7 @@ export class MobileRunnerHost implements IRunnerHost {
   // No local host, so no lifecycle policy to configure.
   readonly hostLifecycle = null;
   readonly browserView = null;
+  readonly hostPageView: HostPageViewBridge | null;
   readonly sandboxArtifacts = Capacitor.isNativePlatform()
     ? new MobileSandboxArtifacts(
         SandboxArtifacts,
@@ -568,6 +577,13 @@ export class MobileRunnerHost implements IRunnerHost {
   /** The ordinal of the newest read that published, or 0. */
   private newestPublishedFleetRead = 0;
   /**
+   * Each listing `adoptListing` put in front of the authority, keyed by the
+   * response object `listRegisteredHosts` resolved with, to the identity
+   * generation it was adopted under. Weak, so a listing nobody holds any more
+   * takes its acknowledgement with it; see `fleetHoldsListing`.
+   */
+  private readonly adoptedListings = new WeakMap<HostListResponse, number>();
+  /**
    * The in-window selection authority (the "shell with no main process"
    * binding the contract names): the SAME engine desktop mounts in Electron
    * main, behind the in-process adapter, fed by the three ports below. The
@@ -599,6 +615,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.sandboxControlUnavailableReason =
       options.sandboxControlUnavailableReason;
     this.relayBaseUrl = options.relayBaseUrl;
+    this.poolBaseUrl = options.poolBaseUrl;
     this.fleetHostIds = options.fleetHostIds;
     this.linkCodeScanner = options.linkCodeScanner;
     this.deviceDescriber = options.deviceDescriber;
@@ -611,9 +628,16 @@ export class MobileRunnerHost implements IRunnerHost {
     this.voiceAudio = options.voiceAudio;
     this.deviceDictation = options.deviceDictation;
     this.notifications = buildNotifications(options.pushRegistration);
+    const hostPageView = options.hostPageView;
+    this.hostPageView = hostPageView;
     this.tokenStore = new MobileTokenStore(
       this.secureStorage,
       options.authnBaseUrl,
+      hostPageView === null
+        ? null
+        : () => {
+            void hostPageView.close();
+          },
     );
     this.hostTokens = createHostTokenSource({
       persistence: createSecureStorageHostTokenPersistence(
@@ -684,6 +708,7 @@ export class MobileRunnerHost implements IRunnerHost {
       clock: systemAuthorityClock,
       newIncarnationId: createIncrementingIncarnationIds(),
       log: silentAuthorityLog,
+      poolConfigured: this.poolBaseUrl.length > 0,
     });
     this.selectionAuthority = this.selectionAuthorityMount.client;
     // The identity port follows the token store: the stored credential IS the
@@ -898,6 +923,23 @@ export class MobileRunnerHost implements IRunnerHost {
       read,
       identity.generation,
       fleetRowsOfListing(response),
+    );
+    // Recorded whether the rows published, matched the fleet, or lost to a
+    // later read that already published: in each case the authority holds
+    // this identity's fleet at least as new as this listing.
+    this.adoptedListings.set(response, identity.generation);
+  }
+
+  /**
+   * `IRunnerHost.fleetHoldsListing`: true only for a response object this
+   * host's own `listRegisteredHosts` adopted, and only while the identity
+   * generation it was adopted under is still current. A later listing is a
+   * different object, so its own adoption (or the lack of one) decides it.
+   */
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    return (
+      this.adoptedListings.get(listing) ===
+      this.selectionIdentity.current().generation
     );
   }
 
@@ -1988,6 +2030,7 @@ class MobileTokenStore implements ITokenStore {
   constructor(
     private readonly secureStorage: ISecureStorage,
     private readonly authnBaseUrl: string,
+    private readonly onSignInEnded: (() => void) | null,
   ) {}
 
   subscribeSignInStorageLow(): Disposable {
@@ -2133,6 +2176,7 @@ class MobileTokenStore implements ITokenStore {
         await this.prepareDestructiveChange(current);
       }
       await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+      this.onSignInEnded?.();
       this.commit(null, true);
     });
   }
@@ -2147,6 +2191,7 @@ class MobileTokenStore implements ITokenStore {
       }
       await this.prepareDestructiveChange(stored);
       await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+      this.onSignInEnded?.();
       this.commit(null, true);
       return "deleted";
     });
@@ -2262,6 +2307,9 @@ class MobileTokenStore implements ITokenStore {
         MOBILE_TOKEN_STORE_KEY,
         JSON.stringify(credentials),
       );
+      if (current !== null && current.user.id !== credentials.user.id) {
+        this.onSignInEnded?.();
+      }
       this.commit(credentials, true);
       return true;
     });

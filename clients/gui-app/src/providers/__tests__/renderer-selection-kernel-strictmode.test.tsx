@@ -84,6 +84,7 @@ function buildAuthority(): TestAuthority {
     clock: createFakeAuthorityClock(0),
     newIncarnationId: createIncrementingIncarnationIds(),
     log: silentAuthorityLog,
+    poolConfigured: false,
   });
   const client = createInProcessSelectionAuthorityClient(
     engine,
@@ -197,6 +198,7 @@ describe("renderer-scoped selection kernel under StrictMode", () => {
       REMOTE_HOST_ID,
       "session-1",
       "remote-relay",
+      undefined,
     );
     await settle();
     expect(findLease(kernel.snapshot().leases, REMOTE_HOST_ID)?.status).toBe(

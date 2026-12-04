@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import {
+  holdBackgroundRendering,
   installBackgroundRenderingReset,
+  isBackgroundRenderingRequired,
   registerBackgroundRenderingIpc,
   type BackgroundRenderingTarget,
   type BackgroundRenderingWindow,
@@ -147,5 +149,60 @@ describe("installBackgroundRenderingReset", () => {
 
     expect(target.throttling).toBe(false);
     expect(target.setCalls).toBe(1);
+  });
+});
+
+describe("holdBackgroundRendering", () => {
+  it("keeps the window drawing while held, whatever the renderer releases", () => {
+    const target = new FakeWebContents();
+    const demand = rendererDemand();
+    demand(target, true);
+
+    const hold = holdBackgroundRendering(target);
+    // The renderer's last video-plane entry goes: its release must not hand
+    // throttling back while a capture still needs the window to draw.
+    demand(target, false);
+
+    expect(target.throttling).toBe(false);
+    expect(isBackgroundRenderingRequired(target)).toBe(true);
+    expect(target.setCalls).toBe(1);
+
+    hold.release();
+
+    expect(target.throttling).toBe(true);
+    expect(isBackgroundRenderingRequired(target)).toBe(false);
+    expect(target.setCalls).toBe(2);
+  });
+
+  it("reaches Electron only on the first hold and the last release", () => {
+    const target = new FakeWebContents();
+    const first = holdBackgroundRendering(target);
+    const second = holdBackgroundRendering(target);
+    expect(target.setCalls).toBe(1);
+
+    first.release();
+    first.release();
+    expect(target.throttling).toBe(false);
+    expect(target.setCalls).toBe(1);
+
+    second.release();
+    expect(target.throttling).toBe(true);
+    expect(target.setCalls).toBe(2);
+  });
+
+  it("outlives a navigation, which clears only the renderer's demand", () => {
+    const target = new FakeWebContents();
+    installBackgroundRenderingReset(target);
+    rendererDemand()(target, true);
+    const hold = holdBackgroundRendering(target);
+
+    target.emit("did-navigate");
+
+    expect(target.throttling).toBe(false);
+    expect(target.setCalls).toBe(1);
+
+    hold.release();
+
+    expect(target.throttling).toBe(true);
   });
 });

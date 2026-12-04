@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { GUEST_PROMPT_RELAYED_CHANNEL } from "../../../ipc-contracts/guest-prompt-channel";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1213,6 +1214,9 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewSessionsSend,
           RunnerHostInvoke.browserViewGuestViewportResult,
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
+          RunnerHostInvoke.browserViewGuestFrameRehideResult,
+          RunnerHostInvoke.browserViewGuestHeldInputReport,
+          RunnerHostInvoke.browserViewPagePromptAnswer,
           RunnerHostInvoke.browserViewAgentFocusReport,
           RunnerHostInvoke.browserViewAttachSurface,
           RunnerHostInvoke.browserViewDetachSurface,
@@ -6282,6 +6286,70 @@ describe("RunnerIpcBridge", () => {
     bridge.dispose();
     // After dispose the listener is removed - next invocation throws.
     expect(() => invokeSync(RunnerHostSync.authnBaseUrl)).toThrow();
+  });
+
+  it("tells a guest without a dialog relay, trusted or not, that its prompts have nowhere to go", async () => {
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "https://authn.example.invalid",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+
+    expect(invokeSync(GUEST_PROMPT_RELAYED_CHANNEL)).toBe(false);
+    expect(invokeSyncWithSender(GUEST_PROMPT_RELAYED_CHANNEL, 77)).toBe(false);
+    bridge.dispose();
+    expect(() => invokeSync(GUEST_PROMPT_RELAYED_CHANNEL)).toThrow();
+  });
+
+  it("tells a relayed guest that its prompts have somewhere to go", async () => {
+    const mod = await import("../register-runner-ipc");
+    const { NativeDialogRelay } =
+      await import("../../browser-view/capture/native-dialog-relay");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "https://authn.example.invalid",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+    // A guest's webContents, with Electron's own dialog listener on it.
+    const guest = Object.assign(new EventEmitter(), {
+      id: 78,
+      isDestroyed: () => false,
+    });
+    guest.on("-run-dialog", () => undefined);
+    const relay = new NativeDialogRelay(
+      guest,
+      {
+        opened: () => undefined,
+        closed: () => undefined,
+        present: () => new Promise(() => undefined),
+        inputHeldChanged: () => undefined,
+      },
+      () => "",
+    );
+    expect(relay.install()).toBe(true);
+    const event = { returnValue: undefined, sender: guest };
+    for (const listener of ipcMainState.syncListeners.get(
+      GUEST_PROMPT_RELAYED_CHANNEL,
+    ) ?? []) {
+      listener(event);
+    }
+
+    expect(event.returnValue).toBe(true);
+    relay.dispose();
+    bridge.dispose();
   });
 
   it("serves windowId synchronously and replays current bridge state to that window", async () => {

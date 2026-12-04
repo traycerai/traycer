@@ -1,3 +1,5 @@
+import type { GuiHarnessId } from "@traycer/protocol/host/index";
+
 /**
  * The guard that keeps an ASYNC submit from clearing a draft it did not send.
  *
@@ -46,4 +48,20 @@ export function captureComposerSubmitGeneration(
 ): ComposerSubmitGeneration {
   const capturedAtSubmit = readRevision();
   return { stillCurrent: () => readRevision() === capturedAtSubmit };
+}
+export interface ComposerSubmitAccount {
+  readonly hostId: string | null;
+  readonly harnessId: GuiHarnessId;
+  readonly profileId: string | null;
+}
+
+export function submitAccountChangedOnHost(
+  submitted: ComposerSubmitAccount,
+  current: ComposerSubmitAccount,
+): boolean {
+  return (
+    submitted.hostId === current.hostId &&
+    (submitted.harnessId !== current.harnessId ||
+      submitted.profileId !== current.profileId)
+  );
 }

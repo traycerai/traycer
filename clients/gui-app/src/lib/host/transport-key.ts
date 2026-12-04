@@ -48,6 +48,10 @@ const SEPARATOR = String.fromCharCode(0);
  * identity: including it meant a `dialable` → `indeterminate` flip changed the
  * key and churned a transport whose address never moved.
  *
+ * Nor is the host's version, past the minimum-version gate. It names no
+ * address, and it can move under a live stream. A consumer that retries what
+ * an older host refused watches the version itself (`useRetryOnHostUpdate`).
+ *
  * `isConfirmedTransportRefusal` lives in `remote-fetcher.ts` rather than here
  * because `host-client`'s rebind sweep and the binding-authority registry ask
  * the same question about the same entry, and a second copy of it is how the
@@ -87,7 +91,6 @@ export function hostTransportKeyFor(
   return [
     entry.hostId,
     entry.kind,
-    entry.version ?? "",
     entry.websocketUrl,
     // Kind and id only: a rename is the same owner. An owner change reopens this
     // stream; the host's close ends one another holder still holds.

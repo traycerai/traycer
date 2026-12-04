@@ -47,9 +47,12 @@ import {
   clockSkewStreamReason,
   type ServerClockSkewSignal,
 } from "@traycer-clients/shared/clock/server-time-offset-tracker";
-import type {
-  ConnectionManifest,
-  FatalErrorDetails,
+import {
+  CLIENT_CAPABILITY_FINAL_STOP,
+  CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+  isFinalStopForHostInstance,
+  type ConnectionManifest,
+  type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   toClientHandshakeIdentity,
@@ -298,6 +301,13 @@ export interface WsStreamClientOptions<
    * compile time to say so.
    */
   readonly clientIdentity: FirstPartyClientIdentity;
+  /**
+   * Whether every open lists {@link CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1}:
+   * `true` only for a client that closes a task it deletes from the delete's
+   * answer and ignores a deleted verdict while that delete is pending. Absent
+   * is not listed, as a released client never lists it.
+   */
+  readonly takesOwnDeleteVerdict?: boolean;
   /** CLI diagnostics use its log level; renderer clients retain console output. */
   readonly onClientClosed?: (message: string) => void;
 }
@@ -459,6 +469,8 @@ export class WsStreamClient<
    * and to every one of their redials.
    */
   private readonly clientIdentity: ClientHandshakeIdentity;
+  /** What every open of this client's lists, the same for each session and redial. */
+  private readonly openCapabilities: readonly string[];
   private readonly ownedSessions = new Set<StreamSession<Registry>>();
   private readonly detachAdmissionInvalidation: (() => void) | undefined;
   private readonly methodSupport = new Map<string, StreamMethodSupport>();
@@ -625,6 +637,13 @@ export class WsStreamClient<
       },
     );
     this.clientIdentity = toClientHandshakeIdentity(options.clientIdentity);
+    this.openCapabilities =
+      options.takesOwnDeleteVerdict === true
+        ? [
+            CLIENT_CAPABILITY_FINAL_STOP,
+            CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+          ]
+        : [CLIENT_CAPABILITY_FINAL_STOP];
     this.instanceId = `stream-client-${nextStreamClientId}`;
     nextStreamClientId += 1;
   }
@@ -730,6 +749,7 @@ export class WsStreamClient<
       initialBackoffMs: this.options.initialBackoffMs,
       maxBackoffMs: this.options.maxBackoffMs,
       clientIdentity: this.clientIdentity,
+      capabilities: this.openCapabilities,
       onDispose: () => removeSession(),
       onManifest: (manifest, subscribedMethod, support, handshakeHostId) =>
         this.applyHostManifest(
@@ -1068,6 +1088,22 @@ export class WsStreamClient<
         session.forceReconnect(reason);
       }
     }
+  }
+
+  /** See {@link IHostStreamClient.noteHostMayHaveRestarted}: per socket, so an open sibling is left alone. */
+  noteHostMayHaveRestarted(_reason: string): void {
+    if (this.ownedSessions.size === 0) {
+      // Nothing here will handshake again on its own, and a consumer told
+      // `unsupported` opens nothing. Back to what a client that has not met
+      // the host answers.
+      this.hasCompletedHandshake = false;
+      this.forgetHostManifest(false);
+      return;
+    }
+    for (const session of Array.from(this.ownedSessions)) {
+      session.redialIfWaiting();
+    }
+    this.forgetMissingMethods();
   }
 
   private acceptsCredentialSocket(
@@ -1595,14 +1631,30 @@ export class WsStreamClient<
   }
 
   private resetMethodSupport(reconnectingMethod: string): void {
-    const hadMethodSupport = this.methodSupport.size > 0;
     // A reconnect may be a new host incarnation, so capability evidence is
     // client-wide and must be re-probed. Negotiated schema versions belong to
     // individual live sessions, though. Rebuild the method-level view from the
     // remaining sessions so another repo's still-open stream keeps v1.2 frame
     // routing while this session negotiates again.
-    const versionChanged =
-      this.reconcileMethodSchemaVersion(reconnectingMethod);
+    this.forgetHostManifest(
+      this.reconcileMethodSchemaVersion(reconnectingMethod),
+    );
+  }
+
+  // Keep positive evidence for version-gated consumers: a ready sibling
+  // won't handshake again to restore the manifest's version predictions.
+  private forgetMissingMethods(): void {
+    const missing = Array.from(this.methodSupport).filter(
+      ([, support]) => support === "unsupported",
+    );
+    if (missing.length === 0) return;
+    for (const [method] of missing) this.methodSupport.delete(method);
+    this.notifyMethodSupportListeners();
+  }
+
+  /** `versionChanged`: the caller already moved a negotiated version, so listeners are owed a call either way. */
+  private forgetHostManifest(versionChanged: boolean): void {
+    const hadMethodSupport = this.methodSupport.size > 0;
     // The manifest predictions are derived from the SAME evidence
     // `methodSupport` is, so they are re-probed on the same terms: a new
     // incarnation may answer a different set of methods at different minors,
@@ -1790,6 +1842,7 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
    * once rather than per session and per redial.
    */
   readonly clientIdentity: ClientHandshakeIdentity;
+  readonly capabilities: readonly string[];
   readonly onDispose: () => void;
   readonly onManifest: (
     manifest: ConnectionManifest,
@@ -2073,6 +2126,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
    * the one mistake this path must not make.
    */
   private openFrameHostId: string | null = null;
+  private acknowledgedHostInstanceId: string | undefined;
   /**
    * The owner of this socket's answers: the process instance of
    * `openFrameHostId` current when its open frame was written. Every mark,
@@ -2284,6 +2338,19 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.reconnectAttempt = 0;
     this.slowClientReconnectStreak = 0;
     this.onTransportDrop();
+  }
+
+  /**
+   * Brings an armed backoff wait to now, keeping the rung it earned. A session
+   * with no wait armed is left exactly as it is.
+   */
+  redialIfWaiting(): void {
+    if (this.backoffTimer === null) return;
+    clearTimeout(this.backoffTimer);
+    this.backoffTimer = setTimeout(() => {
+      this.backoffTimer = null;
+      this.connect();
+    }, 0);
   }
 
   /** A confirmed membership change may retry a denied, still-owned subscription. */
@@ -2777,6 +2844,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     this.socketOwner = this.config.hosts.currentInstance(selected.hostId);
     if (this.usesSessionGrant) this.openFrameToken = token;
     this.openAcknowledged = false;
+    this.acknowledgedHostInstanceId = undefined;
     this.openFrameHostId = selected.hostId;
     this.phase = "dialing";
     this.pendingBinaryEnvelope = null;
@@ -2891,6 +2959,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       kind: "open",
       token,
       manifest,
+      capabilities: [...this.config.capabilities],
       clientIdentity: this.config.clientIdentity,
       // READ AT DIAL TIME, per redial, not captured at construction: a session
       // that reconnects after a demotion must assert the verdict it holds NOW,
@@ -3098,6 +3167,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       return;
     }
     this.openAcknowledged = true;
+    this.acknowledgedHostInstanceId = ackParse.data.hostInstanceId;
     this.answerInvitedSignIn();
     // `handleMessage` passed this ack only from the instance now observed.
     const owner = this.socketOwner;
@@ -3403,7 +3473,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     streamSessionSeq += 1;
     const sessionId = `local-stream:s${streamSessionSeq}`;
     this.announcedSession = { hostId, sessionId };
-    this.config.evidence.sessionEstablished(hostId, sessionId, "local-ws");
+    this.config.evidence.sessionEstablished(
+      hostId,
+      sessionId,
+      "local-ws",
+      this.acknowledgedHostInstanceId ?? null,
+    );
   }
 
   /**
@@ -3610,6 +3685,12 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // provider may already point somewhere else, and a tombstone filed
     // against the wrong host would hold the wrong lease.
     this.reportRestartIntentIfPresent(details);
+    const hostId = this.openFrameHostId;
+    const hostInstanceId = this.acknowledgedHostInstanceId;
+    const finalStop = isFinalStopForHostInstance(details, hostInstanceId);
+    if (hostId !== null && finalStop) {
+      this.config.evidence.reportFinalStop(hostId, hostInstanceId);
+    }
     // `retryable` marks a transient host-side rejection. The stable subscribe-
     // timeout code is checked too because hosts through 1.1.9 emitted it without
     // the additive flag; a new client must still recover when paired with one of
@@ -3734,7 +3815,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         console.warn(retryableClose.line);
       }
       this.teardownSocket(1000, "host-retryable");
-      this.dropAndReconnect(details);
+      this.dropAndReconnect(finalStop ? null : details);
       return;
     }
     if (releasedWay) {

@@ -2,7 +2,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ListCloudChatsResponse } from "@traycer/protocol/host/epic/cloud-chat";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
+import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
 import { queryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -115,9 +115,10 @@ export function cloudChatViewerIdSnapshot(): string {
  * `null` contract above - while an empty SET here would let a transient race
  * authorize the caller's permanent discard.
  *
- * VIEWER-OWNED rows only, matching every other consumer of this list: `chatId`
+ * Only rows that prove a tile bound to `hostId` names an existing chat
+ * (`cloudRowKeepsChatTileLive`), matching the open-tile record gates: `chatId`
  * is host-minted and the list carries collaborators' rows too, so an id-only set
- * would let a collaborator's unrelated row vouch for a chat of the viewer's that
+ * would let another host's unrelated row vouch for a chat of the viewer's that
  * is genuinely gone.
  */
 export function readCloudKnownChatIds(
@@ -145,9 +146,10 @@ export function readCloudKnownChatIds(
       : null;
   }
   if (state.status !== "success" || state.data === undefined) return null;
+  const hostId = args.hostId;
   return new Set(
     filterDeletedCloudChats(state.data.chats, useCloudChatDeletions.getState())
-      .filter(cloudRowIsViewersOwn)
+      .filter((chat) => cloudRowKeepsChatTileLive(chat, hostId))
       .map((chat) => chat.identity.chatId),
   );
 }

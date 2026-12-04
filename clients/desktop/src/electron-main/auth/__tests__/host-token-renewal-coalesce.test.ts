@@ -160,6 +160,94 @@ function signInToken(expiration: number): string {
 }
 
 describe("desktop host-token renewal", () => {
+  it("reuses a token main already renewed past the renderer's held token", async () => {
+    let mintCount = 0;
+    const hostTokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (hostId) => {
+        mintCount += 1;
+        const outcome: HostTokenMintOutcome = {
+          kind: "ok",
+          token: {
+            token: `host-token-minted-${mintCount}`,
+            expiresAtMs: Date.now() + 3_600_000,
+          },
+        };
+        return Promise.resolve(outcome);
+      },
+      signIn: (userId) => (userId === USER_ID ? signInToken(2_000_000) : null),
+      now: () => Date.now(),
+    });
+    const held = {
+      token: "host-token-main-current",
+      expiresAtMs: Date.now() + 3_600_000,
+    };
+    await hostTokens.adopt(
+      USER_ID,
+      HOST_IDS[0],
+      held,
+      hostTokens.era(USER_ID),
+      () => true,
+    );
+    const bridge = new RunnerIpcBridge({
+      host: testHostLifecycle(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: AUTHN_BASE_URL,
+      authRedirectUri: null,
+      authTokenStore: undefined,
+      hostTokens,
+      tray: null,
+      zoomController: undefined,
+      windowRegistry: testWindowRegistry(),
+      ownership: new EpicWindowOwnership(null),
+      perWindowState: new PerWindowState(null),
+      authSession: new DesktopAuthSession(),
+    });
+    registerAuthIpc(bridge);
+    const handler = ipcMainState.handlers.get(
+      RunnerHostInvoke.hostTokensObtain,
+    );
+    if (handler === undefined)
+      throw new Error("hostTokensObtain IPC handler was not registered");
+    const invoke = (replaces: string | null): Promise<unknown> =>
+      Promise.resolve(
+        handler(
+          {
+            sender: { id: 101 },
+            senderFrame: { parent: null, url: "app://traycer" },
+          },
+          USER_ID,
+          HOST_IDS[0],
+          true,
+          hostTokens.era(USER_ID),
+          null,
+          replaces,
+        ),
+      );
+
+    try {
+      const lateRenewal = await invoke("host-token-renderer-old");
+      expect(Reflect.get(Object(lateRenewal), "outcome")).toEqual({
+        kind: "ok",
+        token: held,
+      });
+      expect(Reflect.get(Object(lateRenewal), "held")).toBe(true);
+      expect(mintCount).toBe(0);
+
+      const currentRenewal = await invoke(held.token);
+      expect(Reflect.get(Object(currentRenewal), "outcome")).toEqual({
+        kind: "ok",
+        token: {
+          token: "host-token-minted-1",
+          expiresAtMs: expect.any(Number),
+        },
+      });
+      expect(mintCount).toBe(1);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   it("coalesces concurrent renewal requests from several windows per computer and sign-in rotation", async () => {
     let signInTokenValue = signInToken(2_000_000);
     const mintRequests: Array<{

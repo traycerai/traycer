@@ -1,3 +1,5 @@
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useQueryClient } from "@tanstack/react-query";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import type {
@@ -14,6 +16,7 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   commentThreadsBindingKey,
   commentThreadsQueryKey,
@@ -21,7 +24,10 @@ import {
 } from "./use-epic-comment-threads";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostClient,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
@@ -47,8 +53,7 @@ const UNVERIFIED_COMMENT_TOAST =
   "Your sign-in couldn't be confirmed, so comment changes are paused.";
 
 function assertCommentWriteAuthorized(
-  epicId: string,
-  sessionHandle: OpenEpicStoreHandle | null,
+  handle: OpenEpicStoreHandle | null,
 ): void {
   if (authorizesCloudCapability(useAuthStore.getState().status)) return;
   // The local-home exemption, read LIVE at dispatch from the epic session's
@@ -59,17 +64,8 @@ function assertCommentWriteAuthorized(
   // (every comment surface mounts inside one), the registered session
   // otherwise - the same seam `useRegisteredEpicLocalHome` reads. An epic
   // with neither is not provably local and reads as cloud.
-  const handle = sessionHandle ?? getOpenEpicRegistry().peek(epicId);
   if (isLocalHomedEpicHandle(handle)) return;
   throw new Error(COMMENT_WRITE_UNAUTHORIZED_MESSAGE);
-}
-
-function commentWriteErrorToast(error: HostRpcError, fallback: string): void {
-  if (error.message === COMMENT_WRITE_UNAUTHORIZED_MESSAGE) {
-    toast.error(UNVERIFIED_COMMENT_TOAST);
-    return;
-  }
-  toastFromHostError(error, fallback);
 }
 
 /**
@@ -83,12 +79,8 @@ function commentWriteErrorToast(error: HostRpcError, fallback: string): void {
  * `/stream` transport anyway, so optimistic mutation would just race the
  * incoming CRDT update.
  *
- * Each mutation captures the active host id in `onMutate` and reuses that
- * captured id for cache writes/invalidation. Reading `getActiveHostId()`
- * at success time would target whichever host is bound at that moment -
- * if the user switches hosts mid-flight, the in-flight ack would land on
- * the new host's cache while the original host's thread list stays
- * stale.
+ * Each mutation captures the serving peer and viewer in `onMutate` so its
+ * response updates the cache entry for that request.
  *
  * Every hook here takes its `client` from the caller and there is no app-wide
  * wrapper: both mount contexts are Epic-scoped (the collab tile's floating
@@ -98,9 +90,11 @@ function commentWriteErrorToast(error: HostRpcError, fallback: string): void {
  */
 interface MutationContext {
   readonly hostId: string | null;
+  readonly viewerUserId: string;
+  readonly finishPoolWrite: (() => void) | null;
 }
 
-interface DeleteThreadMutationContext {
+interface DeleteThreadMutationContext extends MutationContext {
   readonly queryKey: readonly unknown[] | null;
   readonly recordScope: {
     readonly handle: OpenEpicStoreHandle;
@@ -108,30 +102,125 @@ interface DeleteThreadMutationContext {
   } | null;
 }
 
-function useThreadInvalidator(): (
-  hostId: string | null,
-  epicId: string,
-  artifactType: CommentArtifactKind,
-  artifactId: string,
-) => void {
+function useThreadInvalidator() {
   const queryClient = useQueryClient();
-  return (hostId, epicId, artifactType, artifactId) => {
+  return (
+    { hostId, viewerUserId }: MutationContext,
+    { epicId, artifactType, artifactId }: CommentWriteVariables,
+    exact: boolean,
+  ): void => {
     if (hostId === null) return;
-    void queryClient.invalidateQueries({
-      queryKey: commentThreadsQueryKey(hostId, {
-        epicId,
-        artifactType,
-        artifactId,
-      }),
-    });
+    const handle = exact ? getOpenEpicRegistry().peek(epicId) : null;
+    const scope = {
+      exact,
+      queryKey: [
+        ...commentThreadsQueryKey(
+          hostId,
+          { epicId, artifactType, artifactId },
+          viewerUserId,
+        ),
+        ...(exact
+          ? commentThreadsBindingKey(
+              handle,
+              hostId,
+              epicId,
+              handle?.store.getState().bindingVersion ?? null,
+            )
+          : []),
+      ],
+    };
+    // A successor's first fetch can still be in flight from before the write.
+    // Cancel it so invalidation starts a fresh read instead of joining it.
+    if (exact || hostId === POOL_HOST_ID)
+      void queryClient.cancelQueries(scope, { revert: true });
+    void queryClient.invalidateQueries(scope);
   };
+}
+
+interface CommentWriteVariables {
+  readonly epicId: string;
+  readonly artifactType: CommentArtifactKind;
+  readonly artifactId: string;
+}
+
+interface CreateCommentThreadVariables extends CreateCommentThreadRequest {
+  readonly artifactType: CommentArtifactKind;
+  readonly onUnknownOutcome?: () => void;
+}
+
+function useCommentWriteLifecycle(
+  client: HostClient<HostRpcRegistry> | null,
+  fallback: string,
+) {
+  const invalidate = useThreadInvalidator();
+  const sessionHandle = useMaybeOpenEpicHandle();
+  return {
+    invalidate,
+    onMutate: (variables: CommentWriteVariables): MutationContext => {
+      const handle =
+        sessionHandle ?? getOpenEpicRegistry().peek(variables.epicId);
+      assertCommentWriteAuthorized(handle);
+      const hostId = client?.getActiveHostId() ?? null;
+      const finishPoolWrite =
+        hostId === POOL_HOST_ID &&
+        handle?.hostId === POOL_HOST_ID &&
+        handle.epicId === variables.epicId
+          ? handle.store.getState().beginPoolCommentWrite()
+          : null;
+      return {
+        hostId,
+        viewerUserId: useAuthStore.getState().contextMetadata?.userId ?? "",
+        finishPoolWrite,
+      };
+    },
+    onError: (
+      error: HostRpcError,
+      variables: CommentWriteVariables,
+      ctx: MutationContext | undefined,
+    ): boolean => {
+      ctx?.finishPoolWrite?.();
+      if (
+        ctx?.hostId === POOL_HOST_ID &&
+        hostWriteFailureOutcome(error, ctx.hostId) === "unknown"
+      ) {
+        invalidate(ctx, variables, false);
+        toastIndeterminateHostWrite();
+        return true;
+      }
+      if (error.message === COMMENT_WRITE_UNAUTHORIZED_MESSAGE) {
+        toast.error(UNVERIFIED_COMMENT_TOAST);
+      } else {
+        toastFromHostError(error, fallback);
+      }
+      return false;
+    },
+  };
+}
+
+function currentCommentReaderAfterHandover(
+  epicId: string,
+  writer: MutationContext,
+): MutationContext | null {
+  // Read at settlement. The writer's captured options may outlive its pane.
+  const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? "";
+  if (writer.hostId === null || viewerUserId !== writer.viewerUserId)
+    return null;
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null) return null;
+  const hostId =
+    getEpicSessionHandleHostClient(handle)?.getActiveHostId() ?? null;
+  return hostId === null || hostId === writer.hostId
+    ? null
+    : { hostId, viewerUserId, finishPoolWrite: null };
 }
 
 export function useCreateCommentThreadForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const invalidate = useThreadInvalidator();
-  const sessionHandle = useMaybeOpenEpicHandle();
+  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
+    client,
+    "Couldn't post comment.",
+  );
   return useHostMutation({
     client,
     method: "epic.createCommentThread",
@@ -140,31 +229,33 @@ export function useCreateCommentThreadForClient(
         ? null
         : {
             method: "epic.createCommentThread",
-            version: { major: 1, minor: 2 },
+            version: {
+              major: 1,
+              minor: variables.anchor.kind === "canvas-point" ? 3 : 2,
+            },
           },
-    mapVariables: (
-      variables: CreateCommentThreadRequest & {
-        artifactType: CommentArtifactKind;
-      },
-    ) => variables,
+    mapVariables: ({
+      onUnknownOutcome: _onUnknownOutcome,
+      ...request
+    }: CreateCommentThreadVariables) => request,
     options: {
-      onMutate: (variables) => {
-        assertCommentWriteAuthorized(variables.epicId, sessionHandle);
-        return { hostId: client?.getActiveHostId() ?? null };
+      ...lifecycle,
+      onError: (error, variables, ctx) => {
+        if (lifecycle.onError(error, variables, ctx)) {
+          variables.onUnknownOutcome?.();
+        }
       },
       onSuccess: (_data, variables, ctx) => {
+        ctx.finishPoolWrite?.();
         Analytics.getInstance().track(AnalyticsEvent.CommentCreated, {
           has_mention: extractUserMentionIds(variables.content).length > 0,
         });
-        invalidate(
-          (ctx as MutationContext).hostId,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
-      },
-      onError: (error) => {
-        commentWriteErrorToast(error, "Couldn't post comment.");
+        invalidate(ctx, variables, false);
+        // The successor may have read before this confirmed write landed.
+        const reader = currentCommentReaderAfterHandover(variables.epicId, ctx);
+        if (reader !== null) {
+          invalidate(reader, variables, true);
+        }
       },
     },
   });
@@ -173,8 +264,10 @@ export function useCreateCommentThreadForClient(
 export function useReplyToCommentThreadForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const invalidate = useThreadInvalidator();
-  const sessionHandle = useMaybeOpenEpicHandle();
+  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
+    client,
+    "Couldn't post reply.",
+  );
   return useHostMutation({
     client,
     method: "epic.replyToCommentThread",
@@ -184,23 +277,13 @@ export function useReplyToCommentThreadForClient(
       },
     ) => variables,
     options: {
-      onMutate: (variables) => {
-        assertCommentWriteAuthorized(variables.epicId, sessionHandle);
-        return { hostId: client?.getActiveHostId() ?? null };
-      },
+      ...lifecycle,
       onSuccess: (_data, variables, ctx) => {
+        ctx.finishPoolWrite?.();
         Analytics.getInstance().track(AnalyticsEvent.CommentReplied, {
           has_mention: extractUserMentionIds(variables.content).length > 0,
         });
-        invalidate(
-          (ctx as MutationContext).hostId,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
-      },
-      onError: (error) => {
-        commentWriteErrorToast(error, "Couldn't post reply.");
+        invalidate(ctx, variables, false);
       },
     },
   });
@@ -209,8 +292,10 @@ export function useReplyToCommentThreadForClient(
 export function useEditCommentForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const invalidate = useThreadInvalidator();
-  const sessionHandle = useMaybeOpenEpicHandle();
+  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
+    client,
+    "Couldn't update comment.",
+  );
   return useHostMutation({
     client,
     method: "epic.editComment",
@@ -218,21 +303,11 @@ export function useEditCommentForClient(
       variables: EditCommentRequest & { artifactType: CommentArtifactKind },
     ) => variables,
     options: {
-      onMutate: (variables) => {
-        assertCommentWriteAuthorized(variables.epicId, sessionHandle);
-        return { hostId: client?.getActiveHostId() ?? null };
-      },
+      ...lifecycle,
       onSuccess: (_data, variables, ctx) => {
+        ctx.finishPoolWrite?.();
         Analytics.getInstance().track(AnalyticsEvent.CommentEdited, null);
-        invalidate(
-          (ctx as MutationContext).hostId,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
-      },
-      onError: (error) => {
-        commentWriteErrorToast(error, "Couldn't update comment.");
+        invalidate(ctx, variables, false);
       },
     },
   });
@@ -241,8 +316,10 @@ export function useEditCommentForClient(
 export function useDeleteCommentForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const invalidate = useThreadInvalidator();
-  const sessionHandle = useMaybeOpenEpicHandle();
+  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
+    client,
+    "Couldn't delete comment.",
+  );
   return useHostMutation({
     client,
     method: "epic.deleteComment",
@@ -250,21 +327,11 @@ export function useDeleteCommentForClient(
       variables: DeleteCommentRequest & { artifactType: CommentArtifactKind },
     ) => variables,
     options: {
-      onMutate: (variables) => {
-        assertCommentWriteAuthorized(variables.epicId, sessionHandle);
-        return { hostId: client?.getActiveHostId() ?? null };
-      },
+      ...lifecycle,
       onSuccess: (_data, variables, ctx) => {
+        ctx.finishPoolWrite?.();
         Analytics.getInstance().track(AnalyticsEvent.CommentDeleted, null);
-        invalidate(
-          (ctx as MutationContext).hostId,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
-      },
-      onError: (error) => {
-        commentWriteErrorToast(error, "Couldn't delete comment.");
+        invalidate(ctx, variables, false);
       },
     },
   });
@@ -273,8 +340,10 @@ export function useDeleteCommentForClient(
 export function useSetCommentThreadResolvedForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const invalidate = useThreadInvalidator();
-  const sessionHandle = useMaybeOpenEpicHandle();
+  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
+    client,
+    "Couldn't update thread.",
+  );
   return useHostMutation({
     client,
     method: "epic.setCommentThreadResolved",
@@ -284,26 +353,16 @@ export function useSetCommentThreadResolvedForClient(
       },
     ) => variables,
     options: {
-      onMutate: (variables) => {
-        assertCommentWriteAuthorized(variables.epicId, sessionHandle);
-        return { hostId: client?.getActiveHostId() ?? null };
-      },
+      ...lifecycle,
       onSuccess: (_data, variables, ctx) => {
+        ctx.finishPoolWrite?.();
         Analytics.getInstance().track(
           variables.resolved
             ? AnalyticsEvent.CommentResolved
             : AnalyticsEvent.CommentReopened,
           null,
         );
-        invalidate(
-          (ctx as MutationContext).hostId,
-          variables.epicId,
-          variables.artifactType,
-          variables.artifactId,
-        );
-      },
-      onError: (error) => {
-        commentWriteErrorToast(error, "Couldn't update thread.");
+        invalidate(ctx, variables, false);
       },
     },
   });
@@ -313,6 +372,10 @@ export function useDeleteCommentThreadForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
   const queryClient = useQueryClient();
+  const { onMutate, ...lifecycle } = useCommentWriteLifecycle(
+    client,
+    "Couldn't delete thread.",
+  );
   const sessionHandle = useMaybeOpenEpicHandle();
   return useHostMutation({
     client,
@@ -323,9 +386,10 @@ export function useDeleteCommentThreadForClient(
       },
     ) => variables,
     options: {
+      ...lifecycle,
       onMutate: (variables): DeleteThreadMutationContext => {
-        assertCommentWriteAuthorized(variables.epicId, sessionHandle);
-        const hostId = client?.getActiveHostId() ?? null;
+        const context = onMutate(variables);
+        const { hostId, viewerUserId } = context;
         const handle =
           sessionHandle ?? getOpenEpicRegistry().peek(variables.epicId);
         const recordScope =
@@ -339,11 +403,15 @@ export function useDeleteCommentThreadForClient(
           hostId === null
             ? null
             : [
-                ...commentThreadsQueryKey(hostId, {
-                  epicId: variables.epicId,
-                  artifactType: variables.artifactType,
-                  artifactId: variables.artifactId,
-                }),
+                ...commentThreadsQueryKey(
+                  hostId,
+                  {
+                    epicId: variables.epicId,
+                    artifactType: variables.artifactType,
+                    artifactId: variables.artifactId,
+                  },
+                  viewerUserId,
+                ),
                 ...commentThreadsBindingKey(
                   sessionHandle,
                   hostId,
@@ -351,9 +419,10 @@ export function useDeleteCommentThreadForClient(
                   sessionHandle?.store.getState().bindingVersion ?? null,
                 ),
               ];
-        return { queryKey, recordScope };
+        return { ...context, queryKey, recordScope };
       },
       onSuccess: async (_data, variables, ctx) => {
+        ctx.finishPoolWrite?.();
         Analytics.getInstance().track(AnalyticsEvent.CommentDeleted, null);
         const { queryKey, recordScope } = ctx;
         recordScope?.handle.store
@@ -377,9 +446,6 @@ export function useDeleteCommentThreadForClient(
               },
         );
         void queryClient.invalidateQueries({ queryKey, exact: true });
-      },
-      onError: (error) => {
-        commentWriteErrorToast(error, "Couldn't delete thread.");
       },
     },
   });

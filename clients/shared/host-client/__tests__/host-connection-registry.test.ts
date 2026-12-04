@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostLeaseSnapshot } from "../../host-selection/selection-authority-contract";
 import type { Disposable } from "../../platform/uri-callback";
 import type { HostDirectoryEntry } from "../host-directory";
+import { isReopenableHostStreamClose } from "../host-connection-reconnect-engine";
 import type { RemoteHostDirectoryEntry } from "../remote-fetcher";
 import {
   HOST_CONNECTION_LINGER_MS,
@@ -625,6 +626,46 @@ describe("acquireHostConnection — ref-count and keep-warm linger", () => {
     expect(hostConnectionRefCountForTest(hostId)).toBe(1);
 
     second.release();
+  });
+
+  it("reopens a refused stream when the host reports another version, and on no other row change", () => {
+    const directory = stubDirectory();
+    const hostId = freshHostId();
+    directory.setEntry(hostId, localEntry(hostId, { version: "1.0.0" }));
+    installHostConnectionRegistrySource({
+      directory: directory.source,
+      leases: null,
+    });
+    const lease = acquireHostConnection(hostId);
+    const reopen = vi.fn();
+    const lane = lease.reconnect.openReopenLane(
+      reopen,
+      isReopenableHostStreamClose,
+    );
+    lane.scheduleAfterClose({
+      kind: "fatalError",
+      signInVerdict: null,
+      details: {
+        code: "INCOMPATIBLE",
+        reason: "the host predates this stream",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+
+    directory.setEntry(
+      hostId,
+      localEntry(hostId, { version: "1.0.0", label: "Renamed" }),
+    );
+    directory.emitChanged();
+    directory.removeEntry(hostId);
+    directory.emitChanged();
+    expect(reopen).not.toHaveBeenCalled();
+
+    directory.setEntry(hostId, localEntry(hostId, { version: "2.0.0" }));
+    directory.emitChanged();
+    expect(reopen).toHaveBeenCalledTimes(1);
+    lease.release();
   });
 
   it("release() is idempotent — calling it twice never double-decrements", () => {

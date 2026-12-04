@@ -30,6 +30,11 @@ import {
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 
 import type { MainThreadBodyDocs } from "./artifact-body-lease-bridge";
+import {
+  compactRendererBodyBasis,
+  type RendererBodyBasis,
+} from "./renderer-body-cut";
+import { assertOwedBodyCandidateCanInstall } from "./stage-artifact-body-replay";
 
 /**
  * The origin every byte this store applies ON BEHALF OF THE WORKER carries.
@@ -51,6 +56,7 @@ import type { MainThreadBodyDocs } from "./artifact-body-lease-bridge";
  *    a bug.
  */
 const MAIN_BODY_REMOTE_ORIGIN = Symbol("open-epic/main-body-remote");
+const RENDERER_BODY_BASIS_FRAME_LIMIT = 64;
 
 /**
  * The traffic this store produces, going OUT to the worker.
@@ -60,7 +66,13 @@ const MAIN_BODY_REMOTE_ORIGIN = Symbol("open-epic/main-body-remote");
  * routes document updates into the presence channel.
  */
 export interface MainThreadBodyDocSinks {
-  readonly onResidencyChange: () => void;
+  /** Stage against the candidate and dispatch with the installed document. */
+  readonly prepareCarry?: (
+    docKey: string,
+    docGuid: string,
+    doc: Y.Doc,
+  ) => ((installedDoc: Y.Doc) => void) | undefined;
+  readonly onResidencyChange: (docKey: string | null) => void;
   /**
    * A resident doc was retired or replaced.
    *
@@ -69,8 +81,13 @@ export interface MainThreadBodyDocSinks {
    * that belonged to the previous lineage.
    */
   readonly onDocRetired: (docKey: string) => void;
-  /** A local edit to a resident body: `body/update`. */
-  readonly onLocalDocUpdate: (docKey: string, update: Uint8Array) => void;
+  readonly needsLocalCutBasis?: (docKey: string) => boolean;
+  /** A local edit and its immutable view immediately before the transaction. */
+  readonly onLocalDocUpdate: (
+    docKey: string,
+    update: Uint8Array,
+    basis: RendererBodyBasis | undefined,
+  ) => void;
   /**
    * Local presence for a resident body: `body/awareness-out`.
    *
@@ -96,6 +113,9 @@ interface LiveBody {
    * module is otherwise careful about.
    */
   readonly docHandler: (update: Uint8Array, origin: unknown) => void;
+  readonly beforeTransaction: (transaction: Y.Transaction) => void;
+  readonly afterTransactions: () => void;
+  readonly settleCutBasis: (allCovered: boolean) => void;
   readonly awarenessHandler: (
     changes: { added: number[]; updated: number[]; removed: number[] },
     origin: unknown,
@@ -126,7 +146,12 @@ interface LiveBody {
  * can reach a body, because a `Y.XmlFragment` cannot cross a worker boundary
  * and the runtime that used to answer them is on the other side.
  */
+type BodyInstall = Parameters<MainThreadBodyDocs["install"]>[0] & {
+  readonly stage?: (doc: Y.Doc) => void;
+};
+
 export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
+  install(input: BodyInstall): void;
   /**
    * The live fragment Tiptap binds to, or `null` when this body is not
    * resident.
@@ -146,6 +171,8 @@ export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
    * per-body topology is lost.
    */
   awareness(docKey: string): Awareness | null;
+  docGuid(docKey: string): string | null;
+  isResidentDoc(docKey: string, doc: Y.Doc): boolean;
   /**
    * A body update from the worker: `body/doc-in`.
    *
@@ -156,6 +183,7 @@ export interface MainThreadBodyDocStore extends MainThreadBodyDocs {
    * keystroke a collaborator makes.
    */
   applyRemote(docKey: string, update: Uint8Array): void;
+  settleCutBasis(docKey: string, allCovered: boolean): void;
   /** A remote presence frame from the worker: `body/awareness-in`. */
   applyRemoteAwareness(docKey: string, frame: Uint8Array): void;
   /** Every resident doc key. The main-side answer to `materializedRoomIds`. */
@@ -186,6 +214,8 @@ export function createMainThreadBodyDocStore(
     // this client's state, which emits an update - so a still-attached
     // handler would send a presence frame for a body that is being torn down,
     // out of a store that has already stopped tracking it.
+    body.doc.off("beforeTransaction", body.beforeTransaction);
+    body.doc.off("afterAllTransactions", body.afterTransactions);
     body.doc.off("update", body.docHandler);
     body.awareness.off("update", body.awarenessHandler);
     // Awareness first: it holds a listener on the doc, and destroying the doc
@@ -194,12 +224,61 @@ export function createMainThreadBodyDocStore(
     body.doc.destroy();
   }
 
-  function track(docKey: string, doc: Y.Doc, awareness: Awareness): LiveBody {
+  function track(
+    docKey: string,
+    doc: Y.Doc,
+    awareness: Awareness,
+    initialSeed: Uint8Array | undefined,
+  ): LiveBody {
+    let reusableSeed = initialSeed;
+    let history: RendererBodyBasis | null = null;
+    let historyFrames = 0;
+    let authority = {};
+    let firstBasis: RendererBodyBasis | undefined;
+    const beforeTransaction = (transaction: Y.Transaction): void => {
+      if (transaction.origin === MAIN_BODY_REMOTE_ORIGIN) {
+        reusableSeed = undefined;
+        return;
+      }
+      if (
+        history !== null ||
+        firstBasis !== undefined ||
+        sinks.needsLocalCutBasis?.(docKey) !== true
+      )
+        return;
+      // Capture before Yjs mutates or garbage-collects deleted content.
+      firstBasis = {
+        authority,
+        update: reusableSeed ?? Y.encodeStateAsUpdate(doc),
+        previous: null,
+      };
+    };
+    const afterTransactions = (): void => {
+      firstBasis = undefined;
+    };
+    const compactHistory = (): void => {
+      if (history === null || historyFrames < RENDERER_BODY_BASIS_FRAME_LIMIT)
+        return;
+      // Older pins keep their authored bases. New pins only need the current
+      // compacted basis, so covered and peer-only frames can be freed.
+      history = compactRendererBodyBasis(history);
+      historyFrames = 0;
+    };
     const docHandler = (update: Uint8Array, origin: unknown): void => {
-      // The ONLY filter on this leg - see `observeBodyDoc`'s comment on the
-      // worker side, which defers to this one deliberately.
-      if (origin === MAIN_BODY_REMOTE_ORIGIN) return;
-      sinks.onLocalDocUpdate(docKey, update);
+      reusableSeed = undefined;
+      const basis = history ?? firstBasis;
+      if (origin === MAIN_BODY_REMOTE_ORIGIN) authority = {};
+      if (basis !== undefined) {
+        history = { update, previous: basis, authority };
+        historyFrames += 1;
+      }
+      // Remote frames advance an outstanding cut's authorship basis. Only
+      // editor transactions enter the outbound write and obligation paths.
+      if (origin === MAIN_BODY_REMOTE_ORIGIN) {
+        compactHistory();
+        return;
+      }
+      sinks.onLocalDocUpdate(docKey, update, basis);
     };
     const awarenessHandler = (
       changes: { added: number[]; updated: number[]; removed: number[] },
@@ -216,84 +295,142 @@ export function createMainThreadBodyDocStore(
         awareness.clientID,
       );
     };
+    doc.on("beforeTransaction", beforeTransaction);
+    doc.on("afterAllTransactions", afterTransactions);
     doc.on("update", docHandler);
     awareness.on("update", awarenessHandler);
     return {
       doc,
       awareness,
       docHandler,
+      beforeTransaction,
+      afterTransactions,
+      settleCutBasis: (allCovered) => {
+        if (allCovered) {
+          history = null;
+          firstBasis = undefined;
+          historyFrames = 0;
+        } else {
+          compactHistory();
+        }
+      },
       awarenessHandler,
       docGuid: null,
       hostStateVector: null,
     };
   }
 
+  function prepareInstall(input: BodyInstall, held: LiveBody | undefined) {
+    const remoteUpdates = input.remoteUpdates ?? [];
+    // Prepare against a detached seed so a decode or replay failure leaves
+    // the old editor and its local document intact.
+    const doc = new Y.Doc();
+    let commitCarry: ((installedDoc: Y.Doc) => void) | undefined;
+    try {
+      if (
+        held !== undefined &&
+        held.docGuid === input.docGuid &&
+        input.seedMode === "delta-against-offer"
+      ) {
+        Y.applyUpdate(
+          doc,
+          Y.encodeStateAsUpdate(held.doc),
+          MAIN_BODY_REMOTE_ORIGIN,
+        );
+      }
+      Y.applyUpdate(doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
+      // The replacement observer may have received peer updates after the
+      // seed was encoded. Placement and deduplication need that newer view.
+      for (const update of remoteUpdates) {
+        Y.applyUpdate(doc, update, MAIN_BODY_REMOTE_ORIGIN);
+      }
+      input.stage?.(doc);
+      if (input.docGuid !== null) {
+        commitCarry = sinks.prepareCarry?.(input.docKey, input.docGuid, doc);
+      }
+      if (input.stage !== undefined || commitCarry !== undefined) {
+        assertOwedBodyCandidateCanInstall(input.docKey, doc);
+      }
+    } catch (cause: unknown) {
+      doc.destroy();
+      throw cause;
+    }
+    return { doc, commitCarry };
+  }
+
+  function reusableBodySeed(
+    input: BodyInstall,
+    carriesWork: boolean,
+  ): Uint8Array | undefined {
+    return input.docGuid !== null &&
+      input.seedMode === "full" &&
+      input.stage === undefined &&
+      !carriesWork &&
+      (input.remoteUpdates?.length ?? 0) === 0
+      ? input.update
+      : undefined;
+  }
+
   return {
     install(input): void {
       const held = bodies.get(input.docKey);
-      if (held !== undefined) {
-        // A second install for a RESIDENT key does not happen: the lease
-        // bridge revives an existing entry (`findByArtifact`, and the `raced`
-        // check for `@1`, where the key is a room id) instead of materializing
-        // again. Kept as a total function rather than a throw, and the pin for
-        // that invariant lives with the bridge.
-        //
-        // Same lineage: apply. Yjs merges an update from the same ancestry
-        // idempotently, so a re-delivered snapshot is a no-op rather than a
-        // duplication - which is why `seedMode` does not need to branch here.
-        // A guid-less FULL seed REPLACES. `null === null` is not evidence of
-        // shared lineage - it is two bodies both declining to state one, and
-        // the `@1` arm declines by design. Reading it as "same lineage" made
-        // every re-seed a merge, so a body the tier had DISCARDED (a viewer
-        // downgrade clearing unsent edits, fail-closed) came back with those
-        // edits still in main's copy: the discard happened worker-side and
-        // main never heard it.
-        //
-        // Safe to replace precisely because this arm relays: every `@1` edit
-        // is posted through `body/update` when it is made, so a full snapshot
-        // from the tier already contains anything main legitimately holds.
-        // What it does NOT contain is what the tier deliberately threw away,
-        // which is the whole point.
-        //
-        // A DELTA still applies - it describes a change to what is held, not a
-        // replacement for it - so this is scoped to `"full"` rather than to
-        // guid-lessness alone.
-        if (
-          held.docGuid === null &&
-          input.docGuid === null &&
-          input.seedMode === "full"
-        ) {
-          destroy(held);
-          bodies.delete(input.docKey);
-          sinks.onDocRetired(input.docKey);
-        } else if (held.docGuid === input.docGuid) {
-          // Origin-stamped: this is the worker's copy of the body arriving,
-          // not something the editor typed. See MAIN_BODY_REMOTE_ORIGIN.
-          Y.applyUpdate(held.doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
-          held.hostStateVector = input.hostStateVector;
-          return;
-        } else {
-          // DIFFERENT lineage. Replace, never splice - see this module's
-          // header. The old doc is destroyed rather than left for the GC
-          // because its awareness holds a listener on it and because any
-          // editor still bound to it must fail loudly rather than keep editing
-          // a document nothing will ever demote.
-          destroy(held);
-          bodies.delete(input.docKey);
-          sinks.onDocRetired(input.docKey);
+      const remoteUpdates = input.remoteUpdates ?? [];
+      // A GUID-less full seed provides no lineage and replaces the held
+      // document. A same-lineage update can be applied to it in place.
+      if (
+        input.stage === undefined &&
+        held !== undefined &&
+        held.docGuid === input.docGuid &&
+        (input.docGuid !== null || input.seedMode === "delta-against-offer")
+      ) {
+        Y.applyUpdate(held.doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
+        for (const update of remoteUpdates) {
+          Y.applyUpdate(held.doc, update, MAIN_BODY_REMOTE_ORIGIN);
         }
+        held.hostStateVector = input.hostStateVector;
+        return;
       }
-      const doc = new Y.Doc();
-      const tracked = track(input.docKey, doc, new Awareness(doc));
-      // Observers are attached BEFORE the seed, and the seed is origin-stamped
-      // so they do not report it as a local edit. Attaching afterwards instead
-      // would look equivalent and quietly lose any update that lands between
-      // the two statements.
-      Y.applyUpdate(doc, input.update, MAIN_BODY_REMOTE_ORIGIN);
+
+      const { doc, commitCarry } = prepareInstall(input, held);
+      // A guarded seed can still continue the mounted document. For a named
+      // lineage, the validated candidate must contain every resident struct
+      // and deletion because an in-place Yjs merge cannot remove either.
+      if (
+        held !== undefined &&
+        input.docGuid !== null &&
+        held.docGuid === input.docGuid &&
+        Y.snapshotContainsUpdate(
+          Y.snapshot(doc),
+          Y.encodeStateAsUpdate(held.doc),
+        )
+      ) {
+        const update = Y.encodeStateAsUpdate(
+          doc,
+          Y.encodeStateVector(held.doc),
+        );
+        doc.destroy();
+        held.hostStateVector = input.hostStateVector;
+        Y.applyUpdate(held.doc, update, MAIN_BODY_REMOTE_ORIGIN);
+        if (bodies.get(input.docKey) === held) commitCarry?.(held.doc);
+        return;
+      }
+
+      if (held !== undefined) {
+        bodies.delete(input.docKey);
+        destroy(held);
+        sinks.onDocRetired(input.docKey);
+      }
+      const tracked = track(
+        input.docKey,
+        doc,
+        new Awareness(doc),
+        reusableBodySeed(input, commitCarry !== undefined),
+      );
       tracked.docGuid = input.docGuid;
       tracked.hostStateVector = input.hostStateVector;
       bodies.set(input.docKey, tracked);
-      sinks.onResidencyChange();
+      commitCarry?.(doc);
+      sinks.onResidencyChange(input.docKey);
     },
 
     applyRemote(docKey, update): void {
@@ -303,6 +440,10 @@ export function createMainThreadBodyDocStore(
       // still holds the authoritative copy, so nothing is lost by ignoring it.
       if (held === undefined) return;
       Y.applyUpdate(held.doc, update, MAIN_BODY_REMOTE_ORIGIN);
+    },
+
+    settleCutBasis(docKey, allCovered): void {
+      bodies.get(docKey)?.settleCutBasis(allCovered);
     },
 
     applyRemoteAwareness(docKey, frame): void {
@@ -328,7 +469,7 @@ export function createMainThreadBodyDocStore(
       bodies.delete(docKey);
       destroy(held);
       sinks.onDocRetired(docKey);
-      sinks.onResidencyChange();
+      sinks.onResidencyChange(null);
     },
 
     has(docKey): boolean {
@@ -345,6 +486,12 @@ export function createMainThreadBodyDocStore(
       return bodies.get(docKey)?.awareness ?? null;
     },
 
+    isResidentDoc: (docKey, doc) => bodies.get(docKey)?.doc === doc,
+
+    docGuid(docKey): string | null {
+      return bodies.get(docKey)?.docGuid ?? null;
+    },
+
     residentDocKeys(): readonly string[] {
       return [...bodies.keys()];
     },
@@ -358,7 +505,7 @@ export function createMainThreadBodyDocStore(
         destroy(body);
         sinks.onDocRetired(docKey);
       }
-      if (held.length > 0) sinks.onResidencyChange();
+      if (held.length > 0) sinks.onResidencyChange(null);
     },
   };
 }

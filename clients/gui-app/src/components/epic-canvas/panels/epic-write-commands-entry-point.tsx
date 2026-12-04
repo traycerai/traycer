@@ -14,9 +14,8 @@ import { cn } from "@/lib/utils";
  * Deliberately NOT folded into the sync pill. The pill answers "can this window
  * claim your work is safe" and must stay one light with at most one label; this
  * answers "which change, and what do I do about it", which is a list and two
- * buttons. They read the same rows - the pill's input (v) is a fold of exactly
- * this queue - so they can never disagree about whether something is
- * outstanding, only about how much detail they show.
+ * buttons. The list includes locally failed moves that survived a session
+ * replacement, alongside the worker's outstanding commands.
  */
 export function EpicWriteCommandsEntryPoint(): ReactNode {
   return (

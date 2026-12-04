@@ -401,6 +401,11 @@ export interface LifecycleObserverInput {
     readonly adopted: boolean;
     readonly lastPresence: ObservedDesktopPresence | null;
   }) => Promise<void>;
+  /**
+   * Put this run's records back when its names no longer hold them
+   * (`republishSupervisorRecords`), before each tick reads. Never throws.
+   */
+  readonly republishOwnRecords: () => Promise<void>;
   readonly teardown: LifecycleTeardown;
   /**
    * Called once, after the tick that completed the teardown has returned and
@@ -632,6 +637,7 @@ export function startLifecycleObserver(
 
   const tickOnce = async (): Promise<void> => {
     armWatcher();
+    await input.republishOwnRecords();
     // Committed: the host has been told to stop and the supervisor owes the
     // rest of the sequence whatever the records now say.
     if (input.teardown.committed()) {

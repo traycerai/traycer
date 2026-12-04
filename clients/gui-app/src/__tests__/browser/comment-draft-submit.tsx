@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
+import * as Y from "yjs";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -151,6 +152,7 @@ const artifactEditor = new Editor({
     ],
   },
 });
+const bodyDoc = new Y.Doc();
 artifactEditor.on("transaction", notify);
 useCommentThreadsStore.subscribe(notify);
 
@@ -161,6 +163,7 @@ function openDraftOn(text: string): void {
     draftId: `draft-${String(draftSequence)}`,
     tileId: TILE_ID,
     artifactId: ARTIFACT_ID,
+    bodyDoc,
     from,
     to: from + text.length,
     quotedText: text,

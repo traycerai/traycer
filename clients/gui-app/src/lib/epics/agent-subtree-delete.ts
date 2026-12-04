@@ -9,6 +9,7 @@ import { getEpicAgentActivity } from "@/stores/agent-activity-store";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
 import { displayTitle } from "@/lib/display-title";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
 export interface AgentDeleteTarget {
   readonly id: string;
@@ -62,6 +63,8 @@ export function agentSubtreeDeleteBlockedReason(
       false;
     if (running !== false)
       return `“${target.name}” is working. You can still delete only the selected agent.`;
+    if (isProvisionalRecordRow(state, target.id))
+      return `“${target.name}” is still loading.`;
     if (
       resolveChatWriteRoute({
         chatsById: state.chats.byId,

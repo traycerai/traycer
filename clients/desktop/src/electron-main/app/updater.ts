@@ -62,6 +62,7 @@ import {
   discardStagingUpdateToken,
   cancelResponseBody,
   fetchStagingGitHubRelease,
+  fetchDesktopReleaseObject,
   prepareStagingUpdateToken,
   isRateLimited,
   stagingAuthLogMessage,
@@ -2403,7 +2404,7 @@ async function fetchDesktopReleaseManifest(
   const fetchManifest =
     new URL(request.url).hostname === "api.github.com"
       ? fetchStagingGitHubRelease
-      : fetch;
+      : fetchDesktopReleaseObject;
   const response = await fetchManifest(request.url, {
     headers: request.headers,
     signal,

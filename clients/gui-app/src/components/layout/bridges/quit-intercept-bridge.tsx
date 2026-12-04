@@ -16,6 +16,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { UnsyncedCloseDialog } from "@/components/layout/dialogs/unsynced-close-dialog";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { UnsyncedExitRow } from "@/stores/epics/open-epic/session-registry";
 import {
   useRegistryUnsyncedEdits,
   type UnsyncedEditsEntry,
@@ -194,7 +195,17 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     const onGet = appLifecycle.onGetFreshUnsyncedSnapshot;
     const respond = appLifecycle.respondFreshUnsyncedSnapshot;
     if (onGet === undefined || respond === undefined) return;
-    const fences = new Set<string>();
+    // Each held fence with the work it was answered with. Main acts on that
+    // answer until it lets go: an edit that lands meanwhile is held, not new
+    // work under the same seal.
+    const fences = new Map<string, ReadonlyArray<UnsyncedExitRow> | null>();
+    const exitSnapshot = (fenceId: string | undefined) => {
+      const sealed = fenceId === undefined ? null : fences.get(fenceId);
+      const snapshot = sealed ?? registry.getUnsyncedExitSnapshot();
+      if (fenceId !== undefined && fences.has(fenceId))
+        fences.set(fenceId, snapshot);
+      return snapshot;
+    };
     const releaseSubscription = appLifecycle.onReleaseUnsyncedExitFence?.(
       (id) => {
         fences.delete(id);
@@ -204,7 +215,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     const subscription = onGet((request) => {
       if (request.fenceId !== undefined && releaseSubscription !== undefined) {
         holdUnsyncedExitFence(request.fenceId);
-        fences.add(request.fenceId);
+        if (!fences.has(request.fenceId)) fences.set(request.fenceId, null);
       }
       cancelAmbientPushRef.current();
       const reply = (): Promise<void> =>
@@ -219,7 +230,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
           snapshot:
             releaseSubscription === undefined
               ? registry.getUnsyncedEdits()
-              : registry.getUnsyncedExitSnapshot(),
+              : exitSnapshot(request.fenceId),
         });
       if (request.reviewOnly === true) {
         const settled =
@@ -257,7 +268,7 @@ export function QuitInterceptBridge(): null | React.ReactElement {
     return () => {
       subscription.dispose();
       releaseSubscription?.dispose();
-      for (const id of fences) releaseUnsyncedExitFence(id);
+      for (const id of fences.keys()) releaseUnsyncedExitFence(id);
     };
   }, [appLifecycle, registry]);
 
