@@ -25,7 +25,10 @@ import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-
 /** Whether each render asked for the chat's session. */
 const session = vi.hoisted(() => ({ asked: [] as boolean[] }));
 
-vi.mock("@/lib/registries/chat-session-registry", () => ({
+vi.mock("@/lib/registries/chat-session-registry", async (importActual) => ({
+  ...(await importActual<
+    typeof import("@/lib/registries/chat-session-registry")
+  >()),
   useChatSessionHandle: (
     _chatId: string,
     _hostId: string,

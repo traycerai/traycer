@@ -40,6 +40,8 @@ vi.mock("@/lib/epics/epic-parking", () => ({
 vi.mock("@/lib/registries/chat-session-registry", async () => {
   const React = await import("react");
   return {
+    // No session is warm here for a set-aside chat to end.
+    getChatSessionRegistry: () => ({ forceRelease: () => undefined }),
     useChatSessionHandle: (
       chatId: string,
       _hostId: string,
