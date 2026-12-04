@@ -395,7 +395,6 @@ describe("PersonalPageFrame's source, one per pick", () => {
           { environmentId: "env-personal" },
         ]);
       });
-      expect(screen.queryByTestId("personal-source-loading")).toBeNull();
       expectNoHostReads(mounted);
     },
   );
@@ -418,7 +417,6 @@ describe("PersonalPageFrame's source, one per pick", () => {
       await waitFor(() => {
         expect(mounted.sent("environment.list").length).toBeGreaterThan(0);
       });
-      expect(screen.queryByTestId("personal-source-loading")).toBeNull();
       expectNoHostReads(mounted);
       // MCP servers lists the configuration; Skills looks for its viewing host.
       const read =

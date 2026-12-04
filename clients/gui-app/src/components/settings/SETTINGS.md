@@ -1093,8 +1093,8 @@ paragraph says so and names the team. While that reader list is loading the
 notice is withheld.
 
 MCP servers (`mcp-servers`) and Skills (`skills`) are pages of the
-configuration, read from the cloud on Personal and on a team alike, whatever the
-window's host runs (`CLOUD_ONLY_SECTIONS` in `PersonalPageFrame`). In a pool
+configuration, read from the cloud on Personal and on a team alike, as every
+Personal and team page is (`PersonalPageFrame`). In a pool
 build, configuration read families use the pool requester's readiness,
 capabilities and cache identity even with no selected computer. This includes
 running computers, items, MCP servers, plans, secrets and member dialogs;
@@ -1153,8 +1153,8 @@ text.
 
 Variables and shells, on Personal and on a team (`team-text-items.tsx`),
 keeps a saved row as the name, the value, and Remove. The value is labelled
-"Value for {name}" and commits on blur. A saved name does not rename: a change
-to it snaps back to the stored name. **Add a variable** reveals a row whose
+"Value for {name}" and commits on blur. A saved name is read-only: a saved row
+does not rename. **Add a variable** reveals a row whose
 value is labelled "New variable value", with Apply and Discard. A Local host's
 own variables (`EnvOverrideEditor`) stay the name, Set or Unset, the value, and
 a trash control. Shell path and arguments stay editable

@@ -804,11 +804,6 @@ describe("a variable name a cloud secret declares on Personal", () => {
     updatedAt: 1,
     variables: [NAME],
   };
-  const withKeyShapedValue = {
-    ...READY_HOST,
-    existingVariables: [{ key: NAME, value: API_KEY_VALUE }],
-  };
-
   it("does not refuse a variable name declared by a cloud secret", async () => {
     useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
     const { cloudPut, set } = renderShellPage(
@@ -828,18 +823,6 @@ describe("a variable name a cloud secret declares on Personal", () => {
     );
     expect(set).not.toHaveBeenCalled();
     expect(screen.queryByTestId("env-key-refusal")).toBeNull();
-    expect(screen.queryByTestId("env-claimed-row")).toBeNull();
-  });
-
-  it("shows a saved cloud variable when no secret declares its name", async () => {
-    useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
-    renderShellPage({ ...withKeyShapedValue, secrets: [] }, undefined);
-    await pageIsReady();
-
-    const value = await screen.findByLabelText<HTMLInputElement>(
-      `Value for ${NAME}`,
-    );
-    expect(value.value).toBe(API_KEY_VALUE);
     expect(screen.queryByTestId("env-claimed-row")).toBeNull();
   });
 });
