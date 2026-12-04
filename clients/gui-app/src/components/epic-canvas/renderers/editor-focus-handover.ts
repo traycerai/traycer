@@ -98,9 +98,10 @@ export function createEditorFocusScope(): EditorFocusScope {
 
   function remember(tile: string, binding: Binding): void {
     const { view } = binding;
+    const document = view.dom.ownerDocument;
+    if (!document.hasFocus()) return;
     if (owner?.tile !== tile) {
       clear();
-      const document = view.dom.ownerDocument;
       owner = {
         tile,
         document,
@@ -116,13 +117,15 @@ export function createEditorFocusScope(): EditorFocusScope {
         const dom = owner?.binding?.view.dom;
         if (dom === undefined || dom === document.activeElement) return;
         if (
-          records.some((record) =>
-            record.type === "childList"
-              ? Array.from(record.addedNodes).some((node) => node.contains(dom))
-              : record.attributeName === "contenteditable"
-                ? record.target === dom
-                : record.target !== dom && record.target.contains(dom),
-          )
+          records.some((record) => {
+            if (record.type === "childList")
+              return Array.from(record.addedNodes).some((node) =>
+                node.contains(dom),
+              );
+            if (record.attributeName === "contenteditable")
+              return record.target === dom;
+            return record.target !== dom && record.target.contains(dom);
+          })
         )
           restore();
       });
@@ -193,10 +196,13 @@ export function createEditorFocusScope(): EditorFocusScope {
         capture: (editor) => {
           if (
             binding?.editor === editor &&
+            owner?.binding === binding &&
             !binding.view.isDestroyed &&
             binding.view.root.activeElement === binding.view.dom
-          )
-            remember(tile, binding);
+          ) {
+            owner.doc = binding.view.state.doc;
+            owner.selection = readSelection(binding.view);
+          }
         },
         restore: (editor) => {
           if (binding?.editor === editor && owner?.binding === binding)
