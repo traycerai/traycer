@@ -38,6 +38,11 @@ import {
   seededOpenerPaneId,
 } from "@/stores/epics/canvas/tile-tree";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_CHAT_MIGRATION_SLICE,
+  type ChatMigrationResult,
+  type ChatMigrationSlice,
+} from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import {
@@ -151,6 +156,7 @@ interface TestState {
       readonly byId: object;
       readonly allIds: string[];
     };
+    readonly chatMigration: ChatMigrationSlice;
   };
 }
 
@@ -198,6 +204,12 @@ const testState = vi.hoisted<TestState>(() => ({
     chats: { byId: {}, allIds: [] },
     artifacts: { byId: {}, allIds: [] },
     deletedArtifacts: { byId: {}, allIds: [] },
+    chatMigration: {
+      generation: null,
+      seq: null,
+      result: null,
+      lastFinished: null,
+    },
   },
 }));
 
@@ -560,6 +572,7 @@ function resetStores(): void {
   testState.openEpicState = {
     ...testState.openEpicState,
     chats: { byId: {}, allIds: [] },
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
   };
   useTabRecoveryHistory.setState({ entries: [], ready: true });
 }
@@ -750,6 +763,35 @@ function holdTaskChats(chats: ReadonlyArray<ChatProjection>): void {
       allIds: chats.map((chat) => chat.id),
     },
   };
+}
+
+/** The chat migration's result on the session host's status lane. */
+function holdMigrationResult(result: Partial<ChatMigrationResult>): void {
+  testState.openEpicState = {
+    ...testState.openEpicState,
+    chatMigration: {
+      ...EMPTY_CHAT_MIGRATION_SLICE,
+      generation: "generation-1",
+      seq: 1,
+      result: {
+        runId: 1,
+        quiet: false,
+        outcome: "done",
+        reason: null,
+        kindlessAreUpdating: false,
+        exemptChatIds: [],
+        uncheckedChatIds: [],
+        setAsideChatIds: [],
+        counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
+        ...result,
+      },
+    },
+  };
+}
+
+/** A top-level chat of this host with no kind, as an old bot is. */
+function kindlessBotChat(id: string): ChatProjection {
+  return { ...settledBotChat(id), chatKind: undefined };
 }
 
 /** The chats open in the tab's bots pane, or `null` when it has none. */
@@ -1966,6 +2008,121 @@ describe("useEpicRouteSynchronization", () => {
         ]);
       },
     );
+  });
+
+  describe("chats that carry a migration reason", () => {
+    /**
+     * Lands on a task whose `chats` arrive with their records, `result`
+     * and, with `cloudListed`, the cloud's rows for the same chats. A `later`
+     * result then arrives, and the records move again, before `check`.
+     */
+    async function landWith(args: {
+      readonly chats: ReadonlyArray<ChatProjection>;
+      readonly result: Partial<ChatMigrationResult> | null;
+      readonly cloudListed: boolean;
+      readonly later: Partial<ChatMigrationResult> | null;
+      readonly check: (botsPane: ReadonlyArray<string> | null) => void;
+    }): Promise<void> {
+      await withRealCanvas("Updated task", async ({ store, tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.records = [];
+        act(() => {
+          store.getState().ensureEmptyPaneInTab(tabId);
+        });
+        const seededPaneId = activePaneIdOf(store, tabId);
+        const intent = routeIntent(tabId, seededPaneId, undefined);
+        const hook = mount(intent);
+        await act(async () => {
+          await Promise.resolve();
+        });
+
+        holdTaskChats(args.chats);
+        if (args.result !== null) holdMigrationResult(args.result);
+        testState.records = args.chats.map((chat) =>
+          landingRecord(chat.id, "chat"),
+        );
+        if (args.cloudListed) {
+          testState.cloudChatIds = new Set(args.chats.map((chat) => chat.id));
+        }
+        hook.rerender(intent);
+        await act(async () => {
+          await Promise.resolve();
+        });
+        if (args.later !== null) {
+          holdMigrationResult(args.later);
+          testState.records = [...testState.records];
+          hook.rerender(intent);
+          await act(async () => {
+            await Promise.resolve();
+          });
+        }
+        args.check(botsPaneChatIds(store, tabId));
+      });
+    }
+
+    it("opens no chat of a task whose chats all carry one, by the bot seeding, the single-target opener or the cloud", async () => {
+      await landWith({
+        chats: [
+          { ...kindlessBotChat("bot-updating"), updatedAt: 2 },
+          { ...settledBotChat("bot-set-aside"), updatedAt: 1 },
+        ],
+        result: {
+          kindlessAreUpdating: true,
+          setAsideChatIds: [{ ownerUserId: "user-1", chatId: "bot-set-aside" }],
+        },
+        cloudListed: true,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toBeNull();
+          expect(openedTileIds()).toEqual([]);
+        },
+      });
+    });
+
+    it("passes over the newest bot while it carries one, and opens the newest that does not", async () => {
+      await landWith({
+        chats: [
+          { ...kindlessBotChat("bot-new"), updatedAt: 3 },
+          { ...settledBotChat("bot-old"), updatedAt: 1 },
+        ],
+        result: {
+          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "bot-new" }],
+        },
+        cloudListed: false,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toEqual(["bot-old"]);
+        },
+      });
+    });
+
+    it("opens a bot with no kind made while the task's chats are being updated", async () => {
+      await landWith({
+        chats: [{ ...kindlessBotChat("bot-made-now"), updatedAt: 3 }],
+        result: {
+          kindlessAreUpdating: true,
+          exemptChatIds: [{ ownerUserId: "user-1", chatId: "bot-made-now" }],
+        },
+        cloudListed: false,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toEqual(["bot-made-now"]);
+        },
+      });
+    });
+
+    it("keeps a landing made before the reason arrived", async () => {
+      await landWith({
+        chats: [{ ...kindlessBotChat("bot-1"), updatedAt: 1 }],
+        result: null,
+        cloudListed: false,
+        later: { kindlessAreUpdating: true },
+        check: (botsPane) => {
+          expect(botsPane).toEqual(["bot-1"]);
+          expect(openedTileIds()).toEqual([]);
+        },
+      });
+    });
   });
 
   // The seeded pane is restored from storage, so a task reloaded before its

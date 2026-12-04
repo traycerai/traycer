@@ -120,6 +120,7 @@ import {
   landingBotTiles,
   legacyTaskPaneRoles,
 } from "@/lib/bots-in-tasks/bot-tabs";
+import { chatPowersIn } from "@/lib/bots-in-tasks/use-chat-powers";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -201,7 +202,12 @@ export function useEpicRouteSynchronization(
     );
     const armRows = filterDeletedCloudChats(armChats, chatDeletions);
     const epicState = handle.store.getState();
-    const candidates = autoOpenCandidates(records, false, epicState);
+    const candidates = autoOpenCandidates(
+      records,
+      false,
+      epicState,
+      sessionHostId,
+    );
     return {
       chats: uniteTaskChats(poolRows, armRows),
       // The viewer's own pool chat ends the wait for the arm only when the
@@ -226,6 +232,7 @@ export function useEpicRouteSynchronization(
     chatDeletions,
     records,
     handle,
+    sessionHostId,
   ]);
   // The cloud chats a landing chooses among: the pool's own and the arm's
   // while the pool serves the task, the session host's cloud list otherwise.
@@ -249,7 +256,12 @@ export function useEpicRouteSynchronization(
   // token rate.
   const landingChatsAnswered = areLandingChatsAnswered({
     chatRecordListAuthoritative,
-    records: autoOpenCandidates(records, false, handle.store.getState()),
+    records: autoOpenCandidates(
+      records,
+      false,
+      handle.store.getState(),
+      sessionHostId,
+    ),
     cloudChats,
     poolLandingAnswered: poolLanding?.answered,
   });
@@ -701,7 +713,12 @@ export function useEpicRouteSynchronization(
     // projection carries no agent rows yields an empty map - the resolver's
     // "no recency available" input.
     const epicState = handle.store.getState();
-    const candidates = autoOpenCandidates(records, hasExplicitFocus, epicState);
+    const candidates = autoOpenCandidates(
+      records,
+      hasExplicitFocus,
+      epicState,
+      sessionHostId,
+    );
     const landing = resolveAutoOpenTarget(
       candidates,
       requestedArtifactId ?? null,
@@ -1038,12 +1055,15 @@ function replaceNestedFocusRoute(
  * them; a landing leaves out the chats only the task panes open: a thread
  * opens beside its bot, and a bot's agents have no tab. It also leaves out a
  * bot that is not settled, as the bot-tab seeding does: its parent has not
- * arrived and may make it an agent.
+ * arrived and may make it an agent. And it leaves out a chat that carries a
+ * migration reason on the status lane's host (`laneHostId`) as it chooses; a
+ * reason that arrives later does not undo a landing already made.
  */
 function autoOpenCandidates(
   records: ReadonlyArray<AutoOpenRecord>,
   hasExplicitFocus: boolean,
   epicState: OpenEpicState,
+  laneHostId: string | null,
 ): ReadonlyArray<AutoOpenRecord> {
   if (hasExplicitFocus) return records;
   const chats = epicState.chats.byId;
@@ -1055,6 +1075,7 @@ function autoOpenCandidates(
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
     }
+    if (chatPowersIn(epicState, laneHostId, record.id) !== "full") return false;
     const role = settledTaskChatRole(
       classifiableChat(chats[record.id]),
       census,
@@ -1118,7 +1139,7 @@ function holdForLandingBotTabs(args: {
   // its published copy while its owner is not live here.
   const nodes = landingBotTiles({
     taskId: args.epicId,
-    chats: epicState.chats,
+    chats: chatsWithoutReason(epicState, args.session.sessionHostId),
     artifactIds: taskArtifactIds(epicState),
     sessionHostId: args.handle.hostId,
   }).map(
@@ -1140,6 +1161,24 @@ function holdForLandingBotTabs(args: {
   if (before === after) return false;
   args.spendKey();
   return true;
+}
+
+/**
+ * The task's chats with every chat that carries a migration reason left out,
+ * so the bot-tab seeding chooses among the rest, as `autoOpenCandidates`
+ * does. A chat under one of them then has no parent here, which keeps it
+ * unsettled and out of the seeding, as it was as that chat's agent or thread.
+ */
+function chatsWithoutReason(
+  epicState: OpenEpicState,
+  laneHostId: string | null,
+): OpenEpicState["chats"] {
+  const allIds = epicState.chats.allIds.filter(
+    (id) => chatPowersIn(epicState, laneHostId, id) === "full",
+  );
+  return allIds.length === epicState.chats.allIds.length
+    ? epicState.chats
+    : { ...epicState.chats, allIds };
 }
 
 /**
