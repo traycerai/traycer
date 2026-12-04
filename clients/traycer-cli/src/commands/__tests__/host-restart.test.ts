@@ -26,6 +26,7 @@ import {
 } from "vitest";
 import { writeAttemptRecordForEnvironment } from "./attempt-record-test-support";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
+import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { ProgressInfo } from "../../runner/output";
 
@@ -2508,7 +2509,7 @@ describe("buildHostRestartCommand", () => {
         JSON.stringify({
           pid: published.pid,
           hostId: "host-b",
-          version: "1.9.0",
+          version: MINIMUM_HOST_VERSION,
           websocketUrl: `ws://127.0.0.1:${String(published.pid)}/rpc`,
           startedAt: "2026-09-01T00:00:00.000Z",
           processStartIdentity: published.identity,
