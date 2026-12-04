@@ -381,7 +381,7 @@ describe("<CloudRecoveryDoorbellMount /> following the cache's current entry", (
     await waitFor(() => expect(liveDoorbellsOf(B)).toHaveLength(0));
   });
 
-  it("holds a subscription to a computer the selection authority awaits, and releases it when it is no longer awaited", async () => {
+  it("does not open a cloud subscription for an awaited computer", async () => {
     const authority = mountTestSelectionAuthority({
       hosts: [fleetHost(A, "remote"), fleetHost(B, "remote")],
       savedPick: A,
@@ -393,7 +393,7 @@ describe("<CloudRecoveryDoorbellMount /> following the cache's current entry", (
     expect(authority.snapshot().effectiveHostId).toBe(B);
     expect(authority.snapshot().awaitedHostIds).toEqual([A]);
     mount();
-    await waitFor(() => expect(liveDoorbellsOf(A)).toHaveLength(1));
+    expect(doorbellsOf(A)).toHaveLength(0);
     expect(doorbellsOf(B)).toHaveLength(0);
 
     await act(async () => {

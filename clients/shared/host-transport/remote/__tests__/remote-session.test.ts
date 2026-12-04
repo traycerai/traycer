@@ -74,6 +74,16 @@ import {
   wasRequestNotSent,
   wasUpdateRestartRefusedBeforeEntry,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+  fleetHost,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import {
+  EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
+  RETURN_TO_TARGET_STABILITY_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import { processReleasedHosts } from "../../released-sign-on";
 import {
@@ -113,6 +123,8 @@ import {
 } from "@traycer/protocol/host-transport/chunking";
 import {
   acquireRemoteSession,
+  tryRetainExistingRemoteSession,
+  retireAllRemoteSessions,
   type RemoteSessionIdentity,
 } from "../active-remote-sessions";
 import {
@@ -2926,6 +2938,207 @@ describe("RemoteSession reconnect ladder accounting", () => {
         session.close();
         infoSpy.mockRestore();
         setTimeoutSpy.mockRestore();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("passively retained relay session", () => {
+  it(
+    "keeps the parked leg and reports a real reattachment without a subscription",
+    async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const relay = new FakeRelayHost();
+      const dial = vi.spyOn(relay.factory, "create");
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const evidence = new RecordingEvidence();
+      const authorityClock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [fleetHost("host-1", "remote"), fleetHost("host-2", "remote")],
+        },
+        initialIdentityKey: "test-account",
+        seedPreferred: "host-1",
+        clock: authorityClock,
+        poolConfigured: false,
+      });
+      const attach = authority.engine.attach("window", {
+        attachSeq: authority.engine.allocateAttachSeq("window"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      if (!attach.ok) throw new Error("attach refused");
+      authority.engine.ingestEvidence("window", attach.incarnationId, {
+        kind: "session",
+        hostId: "host-2",
+        sessionId: "fallback",
+        transition: "established",
+        transportKind: "remote-relay",
+        at: 0,
+      });
+      const reporter: TransportEvidenceReporter = {
+        ...NO_TRANSPORT_EVIDENCE,
+        sessionEstablished: (
+          hostId,
+          sessionId,
+          transportKind,
+          hostInstanceId,
+        ) => {
+          evidence.sessionEstablished(
+            hostId,
+            sessionId,
+            transportKind,
+            hostInstanceId,
+          );
+          authority.engine.ingestEvidence("window", attach.incarnationId, {
+            kind: "session",
+            hostId,
+            sessionId,
+            transition: "established",
+            transportKind,
+            hostInstanceId,
+            at: authorityClock.now(),
+          });
+        },
+        sessionLost: (hostId, sessionId, transportKind) => {
+          evidence.sessionLost(hostId, sessionId, transportKind);
+          authority.engine.ingestEvidence("window", attach.incarnationId, {
+            kind: "session",
+            hostId,
+            sessionId,
+            transition: "lost",
+            transportKind,
+            at: authorityClock.now(),
+          });
+        },
+      };
+      const identity: RemoteSessionIdentity = {
+        hostId: "host-1",
+        userId: "user-1",
+        hostPublicKey: "key",
+        relayAttachUrl: "wss://relay.test/attach",
+        authRecovery: "revalidate",
+        authEpoch: "passive-test",
+        openAuth: "session-grant-or-sign-in",
+      };
+      const actual = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        evidence: reporter,
+      });
+      const owner = acquireRemoteSession(
+        identity,
+        { proactiveWakeEligible: true },
+        () => actual,
+      );
+      let release: (() => void) | null = null;
+      try {
+        owner.start();
+        await vi.waitFor(() => expect(actual.isReady()).toBe(true), WAIT);
+        release = tryRetainExistingRemoteSession(identity);
+        expect(release).not.toBeNull();
+        relay.sendHostAttachment("host_detached");
+        owner.close();
+        authorityClock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+        expect(authority.engine.snapshot().effectiveHostId).toBe("host-2");
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(actual.isClosed()).toBe(false);
+        expect(dial).toHaveBeenCalledTimes(1);
+        expect(relay.subscribeParams).toHaveLength(0);
+        relay.sendHostAttachment("host_attached");
+        await vi.waitFor(
+          () =>
+            expect(evidence.callsNamed("sessionEstablished")).toHaveLength(2),
+          WAIT,
+        );
+        expect(actual.isReady()).toBe(true);
+        expect(authority.engine.snapshot().effectiveHostId).toBe("host-2");
+        authorityClock.advance(RETURN_TO_TARGET_STABILITY_MS);
+        expect(authority.engine.snapshot().effectiveHostId).toBe("host-1");
+        expect(relay.subscribeParams).toHaveLength(0);
+      } finally {
+        authority.dispose();
+        release?.();
+        retireAllRemoteSessions();
+        dial.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("relay recovery ownership parity", () => {
+  it(
+    "uses the same reconnect ladder with a passive hold as with an ordinary owner",
+    async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const random = vi.spyOn(Math, "random").mockReturnValue(1);
+      const run = async (
+        passive: boolean,
+      ): Promise<{ dials: number; delays: number[] }> => {
+        const relay = new FakeRelayHost();
+        const dial = vi.spyOn(relay.factory, "create");
+        const lease = new MutableBearerLease("token", "user-1");
+        const identity: RemoteSessionIdentity = {
+          hostId: "host-1",
+          userId: "user-1",
+          hostPublicKey: "key",
+          relayAttachUrl: "wss://relay.test/attach",
+          authRecovery: "revalidate",
+          authEpoch: passive ? "passive-parity" : "active-parity",
+          openAuth: "session-grant-or-sign-in",
+        };
+        const actual = buildSession(relay, lease, null);
+        const owner = acquireRemoteSession(
+          identity,
+          { proactiveWakeEligible: true },
+          () => actual,
+        );
+        let release: (() => void) | null = null;
+        try {
+          owner.start();
+          await vi.waitFor(() => expect(actual.isReady()).toBe(true), WAIT);
+          relay.sendHostAttachment("host_detached");
+          if (passive) {
+            release = tryRetainExistingRemoteSession(identity);
+            expect(release).not.toBeNull();
+            owner.close();
+          }
+          const timers = vi.spyOn(globalThis, "setTimeout");
+          for (let loss = 0; loss < 3; loss += 1) {
+            relay.dropCurrentConnection();
+            await vi.waitFor(() => expect(actual.isReady()).toBe(true), WAIT);
+            relay.sendHostAttachment("host_detached");
+            expect(actual.isReady()).toBe(false);
+          }
+          const delays = timers.mock.calls
+            .map((call) => Number(call[1]))
+            .filter(
+              (ms) =>
+                ms >= RECONNECT_INITIAL_BACKOFF_MS &&
+                ms <= RECONNECT_MAX_BACKOFF_MS,
+            );
+          timers.mockRestore();
+          return { dials: dial.mock.calls.length, delays };
+        } finally {
+          release?.();
+          owner.close();
+          retireAllRemoteSessions();
+          dial.mockRestore();
+        }
+      };
+      try {
+        const ordinary = await run(false);
+        const passive = await run(true);
+        expect(ordinary.dials).toBe(4);
+        expect(ordinary.delays.length).toBeGreaterThan(0);
+        expect(passive).toEqual(ordinary);
+      } finally {
+        random.mockRestore();
+        vi.useRealTimers();
       }
     },
     TEST_BUDGET_MS,

@@ -1,0 +1,205 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import {
+  EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
+  RETURN_TO_TARGET_STABILITY_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
+
+const state = vi.hoisted(() => ({
+  credentials: { identity: { userId: "user-a" }, isReleased: false },
+  release: vi.fn(),
+  retain: vi.fn(),
+  notify: new Set<() => void>(),
+  readiness: new Set<() => void>(),
+}));
+vi.mock("@/lib/host/runtime", () => ({
+  useHostBinding: () => ({
+    hostClient: {
+      onChange: (callback: () => void) => {
+        state.notify.add(callback);
+        return () => state.notify.delete(callback);
+      },
+      getRequestContext: () => ({ credentials: state.credentials }),
+    },
+  }),
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string) => ({
+    hostId,
+    kind: "remote",
+    publicKey: "key",
+    websocketUrl: "wss://relay.invalid",
+    remoteStatus: {},
+  }),
+}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/index",
+  async (original) => ({
+    ...(await original<
+      typeof import("@traycer-clients/shared/host-transport/remote/index")
+    >()),
+    retainExistingRemoteHostSession: state.retain,
+    subscribeRemoteSessionReadiness: (callback: () => void) => {
+      state.readiness.add(callback);
+      return () => state.readiness.delete(callback);
+    },
+  }),
+);
+import { CloudRecoveryDoorbellMount } from "@/providers/cloud-recovery-doorbell-mount";
+
+afterEach(() => {
+  cleanup();
+  useSelectionAuthorityStore.getState().reset();
+  state.notify.clear();
+  state.readiness.clear();
+  state.retain.mockReset();
+  state.release.mockReset();
+  state.credentials = { identity: { userId: "user-a" }, isReleased: false };
+});
+
+function depart() {
+  const authority = mountTestSelectionAuthority({
+    hosts: [fleetHost("alpha", "remote"), fleetHost("beta", "remote")],
+    savedPick: "alpha",
+    readyComputers: ["alpha", "beta"],
+    pool: "disabled",
+  });
+  authority.loseSession("alpha");
+  authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+  return authority;
+}
+
+describe("awaited session ownership", () => {
+  it("releases its existing-session hold on return", () => {
+    const authority = depart();
+    state.retain.mockReturnValue(
+      Object.assign(state.release, { isActive: () => true }),
+    );
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    expect(state.retain).toHaveBeenCalledTimes(1);
+    expect(state.retain).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostId: "alpha",
+        userId: "user-a",
+        hostPublicKey: "key",
+        relayAttachUrl: "wss://relay.invalid",
+      }),
+    );
+    act(() => {
+      authority.connectComputer("alpha");
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+    });
+    expect(state.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("reacquires an existing successor after the held session closes", () => {
+    depart();
+    let active = true;
+    const stale = Object.assign(vi.fn(), { isActive: () => active });
+    const fresh = Object.assign(vi.fn(), { isActive: () => true });
+    state.retain
+      .mockReturnValueOnce(stale)
+      .mockReturnValueOnce(null)
+      .mockReturnValueOnce(fresh);
+    const mounted = render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    act(() => {
+      active = false;
+      for (const callback of state.readiness) callback();
+    });
+    expect(stale).toHaveBeenCalledTimes(1);
+    act(() => {
+      for (const callback of state.readiness) callback();
+    });
+    expect(state.retain).toHaveBeenCalledTimes(3);
+    mounted.unmount();
+    expect(fresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases when the computer leaves the fleet", () => {
+    const authority = depart();
+    state.retain.mockReturnValue(
+      Object.assign(state.release, { isActive: () => true }),
+    );
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    act(() => {
+      authority.publishFleet([fleetHost("beta", "remote")], null);
+    });
+    expect(state.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases when the host becomes incompatible", () => {
+    const authority = depart();
+    state.retain.mockReturnValue(
+      Object.assign(state.release, { isActive: () => true }),
+    );
+    render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    act(() => {
+      authority.reportIncompatible("alpha", {
+        code: "protocol-major-behind",
+        hostVersion: "1.0.0",
+        minSupportedVersion: "2.0.0",
+        clientCompatibility: null,
+      });
+    });
+    expect(state.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases on window close", () => {
+    depart();
+    state.retain.mockReturnValue(
+      Object.assign(state.release, { isActive: () => true }),
+    );
+    const mounted = render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    mounted.unmount();
+    expect(state.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases on identity change and makes no hold when the cache misses", () => {
+    depart();
+    state.retain
+      .mockReturnValueOnce(
+        Object.assign(state.release, { isActive: () => true }),
+      )
+      .mockReturnValue(null);
+    const mounted = render(
+      <QueryClientProvider client={createAppQueryClient()}>
+        <CloudRecoveryDoorbellMount />
+      </QueryClientProvider>,
+    );
+    act(() => {
+      state.credentials = { identity: { userId: "user-b" }, isReleased: false };
+      for (const callback of state.notify) callback();
+    });
+    expect(state.release).toHaveBeenCalledTimes(1);
+    expect(state.retain).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: "user-b" }),
+    );
+    mounted.unmount();
+    expect(state.release).toHaveBeenCalledTimes(1);
+  });
+});

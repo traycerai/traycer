@@ -47,8 +47,10 @@ import { decodeHostPublicKey } from "./noise-channel";
 import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
+  tryRetainExistingRemoteSession,
   readReadyPoolSessionHandshake,
   type RemoteSessionIdentity,
+  type PassiveRemoteSessionRelease,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
 import type { PoolHostDirectoryEntry } from "../../host-client/host-directory";
@@ -723,6 +725,32 @@ function poolSessionIdentity(input: {
     authEpoch: input.authEpoch,
     openAuth: "pool-bearer",
   };
+}
+
+/** Retains only a session already created for this exact host and auth context. */
+export function retainExistingRemoteHostSession(input: {
+  readonly hostId: string;
+  readonly userId: string;
+  readonly hostPublicKey: string;
+  readonly relayAttachUrl: string;
+  readonly bearerSource: OpenFrameBearerSource;
+}): PassiveRemoteSessionRelease | null {
+  const authEpoch = authEpochLabels.get(input.bearerSource);
+  if (
+    authEpoch === undefined ||
+    input.bearerSource.identity.userId !== input.userId ||
+    !canProvideBearer(input.bearerSource)
+  )
+    return null;
+  return tryRetainExistingRemoteSession({
+    hostId: input.hostId,
+    userId: input.userId,
+    hostPublicKey: input.hostPublicKey,
+    relayAttachUrl: input.relayAttachUrl,
+    authRecovery: "revalidate",
+    authEpoch,
+    openAuth: "session-grant-or-sign-in",
+  });
 }
 
 /** The ready handshake a durable pool transport would acquire now. */

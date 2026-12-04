@@ -133,6 +133,1022 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
   return { kind: "computer", hostId };
 }
 
+describe("return admission during other decisions", () => {
+  it("does not treat an unrelated offline activation as admission", async () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.refuse("c");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    expect(s.effective()).toBe("b");
+    await s.engine.activate(WINDOW, s.incarnationId, "c");
+    expect(s.effective()).toBe("b");
+    s.clock.advance(RETURN_MS - 1);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(1);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("keeps the return pending when the offline activation precedes the answer", async () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.refuse("c");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    await s.engine.activate(WINDOW, s.incarnationId, "c");
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    expect(s.effective()).toBe("b");
+    s.clock.advance(RETURN_MS - 1);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(1);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("drops sessionless return credit on a confirmed refusal", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    const dial = (
+      attemptId: string,
+      outcome: "success" | "confirmed-refusal",
+    ) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId,
+        outcome,
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+    dial("first-success", "success");
+    expect(s.effective()).toBe("b");
+    s.clock.advance(1_000);
+    dial("refusal", "confirmed-refusal");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("b");
+    dial("second-success", "success");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("cancels the departed host deadline when a ready Activate replaces it", async () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.answer("c");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.answer("a");
+    expect(s.clock.pendingTimerCount()).toBeGreaterThan(0);
+    await s.engine.activate(WINDOW, s.incarnationId, "c");
+    expect(s.effective()).toBe("c");
+    expect(s.clock.pendingTimerCount()).toBe(0);
+    s.authority.dispose();
+  });
+
+  it("does not credit elapsed time before the returning host answers", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    expect(s.effective()).toBe("b");
+    s.clock.advance(RETURN_MS - 1);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(1);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it.each(["fleet-first", "timer-first"] as const)(
+    "reports the due return as recovery in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      s.answer("a");
+      expect(s.effective()).toBe("b");
+      s.clock.elapseWithoutFiring(RETURN_MS);
+      const republish = () =>
+        s.authority.fleet.publish(0, null, [
+          fleetHost("a", "remote"),
+          fleetHost("b", "remote"),
+        ]);
+      if (order === "fleet-first") republish();
+      else s.clock.advance(0);
+      expect(s.effective()).toBe("a");
+      const change = selectionChanges(s.authority).at(-1);
+      expect(change?.cause).toBe("recovery");
+      if (order === "fleet-first") s.clock.advance(0);
+      else republish();
+      expect(s.effective()).toBe("a");
+      expect(
+        selectionChanges(s.authority).filter(
+          (c) => c.previousEffectiveHostId === "b" && c.effectiveHostId === "a",
+        ),
+      ).toHaveLength(1);
+      s.authority.dispose();
+    },
+  );
+
+  it("does not restart proof when a window reattaches the same live sessions", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.answer("a");
+    s.clock.advance(RETURN_MS - 1);
+    expect(s.effective()).toBe("b");
+    const seq = s.engine.allocateAttachSeq(WINDOW);
+    const attached = s.engine.attach(WINDOW, {
+      attachSeq: seq,
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [
+        { hostId: "a", sessionId: "a-2", transportKind: "remote-relay" },
+        { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
+      ],
+    });
+    expect(attached.ok).toBe(true);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(1);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it.each(["reattach-first", "timer-first"] as const)(
+    "preserves a due return in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      s.answer("a");
+      expect(s.effective()).toBe("b");
+      s.clock.elapseWithoutFiring(RETURN_MS);
+      const reattach = () => {
+        const seq = s.engine.allocateAttachSeq(WINDOW);
+        expect(
+          s.engine.attach(WINDOW, {
+            attachSeq: seq,
+            callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+            liveSessions: [
+              { hostId: "a", sessionId: "a-2", transportKind: "remote-relay" },
+              { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
+            ],
+          }).ok,
+        ).toBe(true);
+      };
+      if (order === "reattach-first") reattach();
+      else s.clock.advance(0);
+      expect(s.effective()).toBe("a");
+      if (order === "reattach-first") s.clock.advance(0);
+      else reattach();
+      expect(s.effective()).toBe("a");
+      expect(
+        selectionChanges(s.authority)
+          .filter(
+            (c) =>
+              c.previousEffectiveHostId === "b" && c.effectiveHostId === "a",
+          )
+          .map((c) => c.cause),
+      ).toEqual(["recovery"]);
+      s.authority.dispose();
+    },
+  );
+
+  it.each([
+    ["answer", "fleet"],
+    ["fleet", "answer"],
+    ["answer", "reattach"],
+    ["reattach", "answer"],
+    ["fleet", "reattach"],
+    ["reattach", "fleet"],
+  ] as const)(
+    "keeps the same admission through %s then %s",
+    (first, second) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      expect(s.effective()).toBe("b");
+      const seq = s.engine.allocateAttachSeq("second-window");
+      expect(
+        s.engine.attach("second-window", {
+          attachSeq: seq,
+          callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+          liveSessions: [],
+        }).ok,
+      ).toBe(true);
+      const before = selectionChanges(s.authority).filter(
+        (c) => c.previousEffectiveHostId !== c.effectiveHostId,
+      ).length;
+      const apply = (event: "answer" | "fleet" | "reattach") => {
+        if (event === "answer") s.answer("a");
+        if (event === "fleet")
+          s.authority.fleet.publish(0, null, [
+            fleetHost("a", "remote"),
+            fleetHost("b", "remote"),
+          ]);
+        if (event === "reattach") {
+          const next = s.engine.allocateAttachSeq("second-window");
+          expect(
+            s.engine.attach("second-window", {
+              attachSeq: next,
+              callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+              liveSessions: [],
+            }).ok,
+          ).toBe(true);
+        }
+        expect(s.effective()).toBe("b");
+        expect(s.servingPeer()).toEqual(computer("b"));
+        expect(
+          selectionChanges(s.authority).filter(
+            (c) => c.previousEffectiveHostId !== c.effectiveHostId,
+          ),
+        ).toHaveLength(before);
+      };
+      apply(first);
+      apply(second);
+      if (first !== "answer" && second !== "answer") s.answer("a");
+      expect(s.effective()).toBe("b");
+      s.clock.advance(RETURN_MS);
+      expect(s.effective()).toBe("a");
+      expect(selectionChanges(s.authority).at(-1)?.cause).toBe("recovery");
+      s.authority.dispose();
+    },
+  );
+
+  it.each([
+    ["answer-first", false],
+    ["gone-first", false],
+    ["answer-first", true],
+    ["gone-first", true],
+  ] as const)(
+    "follows usable fallback facts for %s with ready C=%s",
+    (order, withFallback) => {
+      const s = scene({
+        hostIds: withFallback ? ["a", "b", "c"] : ["a", "b"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      if (withFallback) s.answer("c");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      expect(s.effective()).toBe("b");
+      const gone = () => {
+        s.drop("b");
+        s.refuse("b");
+      };
+      if (order === "answer-first") {
+        s.answer("a");
+        expect(s.effective()).toBe("b");
+        gone();
+        expect(s.effective()).toBe(withFallback ? "c" : "a");
+      } else {
+        gone();
+        expect(s.effective()).toBe(withFallback ? "c" : null);
+        s.answer("a");
+        expect(s.effective()).toBe(withFallback ? "c" : "a");
+      }
+      s.clock.advance(RETURN_MS);
+      expect(s.effective()).toBe("a");
+      s.authority.dispose();
+    },
+  );
+
+  it.each(["gone-first", "deadline-first"] as const)(
+    "narrates only actual switches when %s",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.answer("c");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      s.answer("a");
+      s.clock.advance(RETURN_MS - 1);
+      expect(s.effective()).toBe("b");
+      const prior = selectionChanges(s.authority).length;
+      if (order === "gone-first") {
+        s.drop("b");
+        s.refuse("b");
+        expect(s.effective()).toBe("c");
+        s.clock.advance(1);
+      } else {
+        s.clock.advance(1);
+        expect(s.effective()).toBe("a");
+        s.drop("b");
+        s.refuse("b");
+      }
+      expect(s.effective()).toBe("a");
+      const moves = selectionChanges(s.authority)
+        .slice(prior)
+        .filter((c) => c.effectiveHostId !== c.previousEffectiveHostId)
+        .map((c) => [c.previousEffectiveHostId, c.effectiveHostId, c.cause]);
+      expect(moves).toEqual(
+        order === "gone-first"
+          ? [
+              ["b", "c", "failover"],
+              ["c", "a", "recovery"],
+            ]
+          : [["b", "a", "recovery"]],
+      );
+      s.authority.dispose();
+    },
+  );
+
+  it.each([
+    ["gone", "fleet"],
+    ["fleet", "gone"],
+    ["gone", "reattach"],
+    ["reattach", "gone"],
+  ] as const)(
+    "preserves the gone verdict through %s then %s",
+    (first, second) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.answer("c");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      expect(s.effective()).toBe("b");
+      const attachSecond = () => {
+        const seq = s.engine.allocateAttachSeq("second-window");
+        expect(
+          s.engine.attach("second-window", {
+            attachSeq: seq,
+            callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+            liveSessions: [],
+          }).ok,
+        ).toBe(true);
+      };
+      attachSecond();
+      const before = selectionChanges(s.authority).length;
+      const apply = (
+        event: "gone" | "fleet" | "reattach",
+        expectHost: string,
+      ) => {
+        if (event === "gone") {
+          s.drop("b");
+          s.refuse("b");
+        }
+        if (event === "fleet")
+          s.authority.fleet.publish(0, null, [
+            fleetHost("a", "remote"),
+            fleetHost("b", "remote"),
+            fleetHost("c", "remote"),
+          ]);
+        if (event === "reattach") attachSecond();
+        expect(s.effective()).toBe(expectHost);
+        expect(s.servingPeer()).toEqual(computer(expectHost));
+      };
+      apply(first, first === "gone" ? "c" : "b");
+      apply(second, "c");
+      const moves = selectionChanges(s.authority)
+        .slice(before)
+        .filter((c) => c.effectiveHostId !== c.previousEffectiveHostId);
+      expect(
+        moves.map((c) => [
+          c.previousEffectiveHostId,
+          c.effectiveHostId,
+          c.cause,
+        ]),
+      ).toEqual([["b", "c", "failover"]]);
+      s.authority.dispose();
+    },
+  );
+
+  it.each([
+    ["deadline", "act-first"],
+    ["deadline", "arrival-first"],
+    ["gone", "act-first"],
+    ["gone", "arrival-first"],
+    ["fleet", "act-first"],
+    ["fleet", "arrival-first"],
+    ["reattach", "act-first"],
+    ["reattach", "arrival-first"],
+  ] as const)(
+    "honors Activate around %s in %s order",
+    async (arrival, order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.answer("c");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      s.answer("a");
+      expect(s.effective()).toBe("b");
+      const before = selectionChanges(s.authority).length;
+      const activate = async () => {
+        await s.engine.activate(WINDOW, s.incarnationId, "c");
+        expect(s.effective()).toBe("c");
+      };
+      const arrive = () => {
+        if (arrival === "deadline") s.clock.advance(RETURN_MS);
+        if (arrival === "gone") {
+          s.drop("b");
+          s.refuse("b");
+        }
+        if (arrival === "fleet")
+          s.authority.fleet.publish(0, null, [
+            fleetHost("a", "remote"),
+            fleetHost("b", "remote"),
+            fleetHost("c", "remote"),
+          ]);
+        if (arrival === "reattach") {
+          const seq = s.engine.allocateAttachSeq("other");
+          expect(
+            s.engine.attach("other", {
+              attachSeq: seq,
+              callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+              liveSessions: [],
+            }).ok,
+          ).toBe(true);
+        }
+      };
+      if (order === "act-first") {
+        await activate();
+        arrive();
+        expect(s.effective()).toBe("c");
+      } else {
+        arrive();
+        expect(s.effective()).toBe(
+          arrival === "deadline" ? "a" : arrival === "gone" ? "c" : "b",
+        );
+        await activate();
+      }
+      const automaticMoves = selectionChanges(s.authority)
+        .slice(before)
+        .filter(
+          (c) =>
+            c.effectiveHostId !== c.previousEffectiveHostId &&
+            c.cause !== "activate",
+        )
+        .map((c) => [c.previousEffectiveHostId, c.effectiveHostId]);
+      expect(automaticMoves).toEqual(
+        order === "arrival-first" && arrival === "deadline"
+          ? [["b", "a"]]
+          : order === "arrival-first" && arrival === "gone"
+            ? [["b", "c"]]
+            : [],
+      );
+      s.authority.dispose();
+    },
+  );
+
+  it.each(["activate-first", "return-first"] as const)(
+    "keeps pool serving usable through offline Activate in %s order",
+    async (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.refuse("c");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      expect(s.effective()).toBe("b");
+      expect(s.servingPeer()).toEqual(computer("b"));
+      s.answer("a");
+      expect(s.effective()).toBe("b");
+      expect(s.servingPeer()).toEqual(computer("a"));
+      if (order === "activate-first") {
+        await s.engine.activate(WINDOW, s.incarnationId, "c");
+        expect(s.effective()).toBe("b");
+        s.clock.advance(RETURN_MS);
+        expect(s.servingPeer()).toEqual(computer("b"));
+      } else {
+        s.clock.advance(RETURN_MS);
+        expect(s.effective()).toBe("a");
+        await s.engine.activate(WINDOW, s.incarnationId, "c");
+        expect(s.servingPeer()).toEqual(computer("a"));
+      }
+      expect(s.effective()).toBe("a");
+      s.clock.advance(60_000);
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(
+        computer(order === "activate-first" ? "b" : "a"),
+      );
+      s.authority.dispose();
+    },
+  );
+
+  it.each(["fleet-first", "timer-first"] as const)(
+    "narrates a gone verdict in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      expect(s.effective()).toBe("a");
+      s.clock.elapseWithoutFiring(CEILING_MS);
+      const publish = () =>
+        s.authority.fleet.publish(0, null, [
+          fleetHost("a", "remote"),
+          fleetHost("b", "remote"),
+        ]);
+      if (order === "fleet-first") publish();
+      else s.clock.advance(0);
+      expect(s.effective()).toBe("b");
+      expect(selectionChanges(s.authority).at(-1)?.cause).toBe("failover");
+      if (order === "fleet-first") s.clock.advance(0);
+      else publish();
+      expect(s.effective()).toBe("b");
+      expect(
+        selectionChanges(s.authority).filter(
+          (c) => c.previousEffectiveHostId === "a" && c.effectiveHostId === "b",
+        ),
+      ).toHaveLength(1);
+      s.authority.dispose();
+    },
+  );
+
+  it("does not re-add a lower departure when returning to an older host", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.answer("a");
+    s.drop("b");
+    s.refuse("b");
+    expect(s.effective()).toBe("a");
+    expect(s.engine.snapshot().awaitedHostIds).toEqual([]);
+    s.answer("b");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("uses main ordering when two computers answer an empty window together", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.drop("b");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBeNull();
+    const seq = s.engine.allocateAttachSeq(WINDOW);
+    expect(
+      s.engine.attach(WINDOW, {
+        attachSeq: seq,
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          { hostId: "a", sessionId: "a-new", transportKind: "remote-relay" },
+          { hostId: "b", sessionId: "b-new", transportKind: "remote-relay" },
+        ],
+      }).ok,
+    ).toBe(true);
+    expect(s.effective()).toBe("b");
+    s.authority.dispose();
+  });
+
+  it("immediately activates an already-preferred returning computer", async () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: "a",
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.answer("a");
+    expect(s.effective()).toBe("b");
+    await s.engine.activate(WINDOW, s.incarnationId, "a");
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("activates a ready computer during the incumbent's announced restart", async () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.answer("c");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "restart-intent",
+      hostId: "b",
+      tombstoneId: "restart-b",
+      expiresAt: null,
+      at: s.clock.now(),
+    });
+    s.drop("b");
+    expect(s.effective()).toBe("b");
+    await s.engine.activate(WINDOW, s.incarnationId, "c");
+    expect(s.effective()).toBe("c");
+    s.authority.dispose();
+  });
+
+  it("does not preserve proof across a reattach with a different host incarnation", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "session",
+      hostId: "a",
+      sessionId: "return",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "old",
+      at: s.clock.now(),
+    });
+    s.clock.advance(RETURN_MS - 1);
+    const seq = s.engine.allocateAttachSeq(WINDOW);
+    expect(
+      s.engine.attach(WINDOW, {
+        attachSeq: seq,
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          {
+            hostId: "a",
+            sessionId: "return",
+            transportKind: "remote-relay",
+            hostInstanceId: "new",
+          },
+          { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
+        ],
+      }).ok,
+    ).toBe(true);
+    s.clock.advance(1);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(RETURN_MS - 1);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("does not preserve credit when a reattach retains only a stopped session", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    const report = (e: SelectionEvidenceReport) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, e);
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "stopped",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "old",
+      at: s.clock.now(),
+    });
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "live",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "new",
+      at: s.clock.now(),
+    });
+    report({
+      kind: "final-stop",
+      hostId: "a",
+      hostInstanceId: "old",
+      at: s.clock.now(),
+    });
+    s.clock.advance(RETURN_MS - 1);
+    const seq = s.engine.allocateAttachSeq(WINDOW);
+    expect(
+      s.engine.attach(WINDOW, {
+        attachSeq: seq,
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          {
+            hostId: "a",
+            sessionId: "stopped",
+            transportKind: "remote-relay",
+            hostInstanceId: "old",
+          },
+          { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
+        ],
+      }).ok,
+    ).toBe(true);
+    s.clock.advance(1);
+    expect(s.effective()).toBe("b");
+    s.authority.dispose();
+  });
+
+  it("clears return proof when a malformed reattach retires its only session", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.answer("a");
+    s.clock.advance(RETURN_MS - 1);
+    const malformed = s.engine.allocateAttachSeq(WINDOW);
+    expect(s.engine.refuseMalformedAttach(WINDOW, malformed)).toBe(true);
+    const seq = s.engine.allocateAttachSeq(WINDOW);
+    expect(
+      s.engine.attach(WINDOW, {
+        attachSeq: seq,
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          { hostId: "b", sessionId: "b-1", transportKind: "remote-relay" },
+        ],
+      }).ok,
+    ).toBe(true);
+    s.clock.advance(1);
+    expect(s.effective()).toBe("b");
+    s.authority.dispose();
+  });
+
+  it("does not bank a departure while its host belongs to a team", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.elapseWithoutFiring(CEILING_MS);
+    s.authority.fleet.publish(0, null, [
+      { ...fleetHost("a", "remote"), teamOwned: true },
+      fleetHost("b", "remote"),
+    ]);
+    expect(s.effective()).toBe("b");
+    expect(s.engine.snapshot().awaitedHostIds).toEqual([]);
+    s.answer("a");
+    s.clock.advance(RETURN_MS - 1);
+    s.authority.fleet.publish(0, null, [
+      fleetHost("a", "remote"),
+      fleetHost("b", "remote"),
+    ]);
+    s.clock.advance(1);
+    expect(s.effective()).toBe("b");
+    expect(s.engine.snapshot().awaitedHostIds).toEqual([]);
+    s.authority.dispose();
+  });
+
+  it("retires departure credit when compatibility is lost", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    s.answer("a");
+    s.clock.advance(1_000);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "compat",
+      hostId: "a",
+      probedOnSessionId: "a-2",
+      hostVersion: "1",
+      verdict: "incompatible",
+      incompatibility: {
+        code: "old",
+        hostVersion: "1",
+        minSupportedVersion: "2",
+        clientCompatibility: null,
+      },
+      at: s.clock.now(),
+    });
+    expect(s.engine.snapshot().awaitedHostIds).toEqual([]);
+    s.clock.advance(RETURN_MS);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "compat",
+      hostId: "a",
+      probedOnSessionId: "a-2",
+      hostVersion: "2",
+      verdict: "compatible",
+      incompatibility: null,
+      at: s.clock.now(),
+    });
+    expect(s.effective()).toBe("b");
+    s.authority.dispose();
+  });
+
+  it("preserves continuous proof when a replacement session precedes the old stop", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    const report = (e: SelectionEvidenceReport) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, e);
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "old",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "old-instance",
+      at: s.clock.now(),
+    });
+    s.clock.advance(1_000);
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "new",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "new-instance",
+      at: s.clock.now(),
+    });
+    report({
+      kind: "final-stop",
+      hostId: "a",
+      hostInstanceId: "old-instance",
+      at: s.clock.now(),
+    });
+    s.clock.advance(RETURN_MS - 1_000);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("does not credit a stopped incarnation or a raw dial during final stop", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    const report = (e: SelectionEvidenceReport) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, e);
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "old",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "old-instance",
+      at: s.clock.now(),
+    });
+    s.clock.advance(1_000);
+    report({
+      kind: "final-stop",
+      hostId: "a",
+      hostInstanceId: "old-instance",
+      at: s.clock.now(),
+    });
+    report({
+      kind: "dial",
+      hostId: "a",
+      attemptId: "raw",
+      outcome: "success",
+      absentParkId: null,
+      transportKind: "remote-relay",
+      at: s.clock.now(),
+    });
+    s.clock.advance(18_000);
+    report({
+      kind: "session",
+      hostId: "a",
+      sessionId: "new",
+      transition: "established",
+      transportKind: "remote-relay",
+      hostInstanceId: "new-instance",
+      at: s.clock.now(),
+    });
+    s.clock.advance(1_000);
+    expect(s.effective()).toBe("b");
+    s.clock.advance(19_000);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+
+  it("chooses a ready fallback when a returning computer loses proof before the incumbent is gone", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.answer("c");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    s.answer("a");
+    s.clock.advance(1_000);
+    s.drop("a");
+    expect(s.effective()).toBe("b");
+    s.drop("b");
+    s.refuse("b");
+    expect(s.effective()).toBe("c");
+    s.authority.dispose();
+  });
+});
+
 describe("SelectionAuthorityEngineImpl - return to a computer the app left", () => {
   it.each([
     {
@@ -342,7 +1358,7 @@ describe("SelectionAuthorityEngineImpl - pool head and the awaited list", () => 
     s.authority.dispose();
   });
 
-  it("publishes a change that only adds an awaited computer without moving the app or the serving peer", () => {
+  it("does not await an offline computer the app never left", () => {
     const s = scene({
       hostIds: ["b", "c"],
       preferred: null,
@@ -357,13 +1373,8 @@ describe("SelectionAuthorityEngineImpl - pool head and the awaited list", () => 
     s.refuse("c");
 
     const added = selectionChanges(s.authority).slice(before);
-    expect(added).toHaveLength(1);
-    expect(added[0]).toMatchObject({
-      effectiveHostId: "b",
-      previousEffectiveHostId: "b",
-      servingPeer: computer("b"),
-      awaitedHostIds: ["c"],
-    });
+    expect(added).toHaveLength(0);
+    expect(s.engine.snapshot().awaitedHostIds).toEqual([]);
     expect(s.effective()).toBe("b");
     expect(s.servingPeer()).toEqual(computer("b"));
     s.authority.dispose();

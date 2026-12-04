@@ -938,7 +938,7 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to target");
   });
 
-  it("narrates nothing for a change that only adds an awaited computer", async () => {
+  it("narrates nothing when a computer the window never left goes offline", async () => {
     const authority = buildAuthority({
       localHostId: null,
       hosts: [
@@ -1006,14 +1006,9 @@ describe("mountSelectionAuthorityBridge", () => {
     await flushMicrotasks();
 
     const added = selectionEvents.slice(settledEvents);
-    expect(added).toHaveLength(1);
-    expect(added[0].change).toMatchObject({
-      effectiveHostId: "second",
-      previousEffectiveHostId: "second",
-      awaitedHostIds: ["third"],
-    });
+    expect(added).toHaveLength(0);
     const store = useSelectionAuthorityStore.getState();
-    expect(store.awaitedHostIds).toEqual(["third"]);
+    expect(store.awaitedHostIds).toEqual([]);
     expect(store.effectiveHostId).toBe("second");
     expect(store.servingPeer).toEqual({ kind: "computer", hostId: "second" });
     expect(toastSpy).not.toHaveBeenCalled();

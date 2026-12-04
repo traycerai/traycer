@@ -41,6 +41,7 @@ interface FakeTimer {
 /** {@link AuthorityClock} plus test-only controls over its fake time. */
 export interface FakeAuthorityClock extends AuthorityClock {
   advance(ms: number): void;
+  elapseWithoutFiring(ms: number): void;
   pendingTimerCount(): number;
 }
 
@@ -86,6 +87,9 @@ export function createFakeAuthorityClock(startAt: number): FakeAuthorityClock {
     advance: (ms: number) => {
       current += ms;
       fireDue();
+    },
+    elapseWithoutFiring: (ms: number) => {
+      current += ms;
     },
     pendingTimerCount: () => timers.size,
   };
