@@ -89,6 +89,11 @@ export type ScreencastKeyboardInput = Omit<
   "armEpoch" | "seq" | "hasBinaryPayload"
 >;
 
+export type ScreencastCompositionInput = Omit<
+  Extract<BrowserScreencastClientFrame, { readonly kind: "composition" }>,
+  "armEpoch" | "seq" | "hasBinaryPayload"
+>;
+
 type ScreencastInsertTextInput = Omit<
   Extract<BrowserScreencastClientFrame, { readonly kind: "insertText" }>,
   "armEpoch" | "seq" | "hasBinaryPayload"
@@ -110,6 +115,7 @@ export type ScreencastNavInput = StripInputEnvelope<
 export type ScreencastInputFrame =
   | ScreencastPointerInput
   | ScreencastKeyboardInput
+  | ScreencastCompositionInput
   | ScreencastInsertTextInput
   | ScreencastNavInput;
 
