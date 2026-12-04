@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { shallow } from "zustand/shallow";
+import { observeEditorHandoff } from "./editor-handoff-events";
 import {
   mountedEditorView,
   observeMountedEditorView,
@@ -249,8 +250,12 @@ export function useEditorOverlayState<T>(
       observeEditorOverlay(editor, (attachment) => {
         refresh();
         const stop = attachment.on("transaction", refresh);
+        const stopHandoff = observeEditorHandoff(editor, (documents) => {
+          if (documents?.failed !== true) refresh();
+        });
         return () => {
           stop();
+          stopHandoff();
           setSelection(null);
         };
       }),

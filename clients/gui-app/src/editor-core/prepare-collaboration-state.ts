@@ -16,6 +16,11 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { carrySelection } from "./carry-selection";
+import { carryDraftQuote } from "@/lib/comments/draft-body-projection";
+import {
+  commentDecorationsPluginKey,
+  setCommentDecorationSnapshot,
+} from "./extensions/comment-decorations-extension";
 import { readArtifactDocument } from "./read-artifact-document";
 import { readEditorSelection } from "./read-editor-selection";
 import type { CollabUser } from "./awareness/derive-collab-user";
@@ -53,6 +58,40 @@ function fillEmptyProjection(projection: ProseMirrorNode): ProseMirrorNode {
   return projection.childCount === 0
     ? (projection.type.createAndFill() ?? projection)
     : projection;
+}
+
+function carryCommentPresentation(
+  previous: EditorState,
+  prepared: EditorState,
+): EditorState {
+  const doc = prepared.doc;
+  const oldComment = commentDecorationsPluginKey.getState(previous);
+  if (
+    oldComment !== undefined &&
+    (oldComment.snapshot.draftRange !== null ||
+      oldComment.snapshot.activeThreadId !== null ||
+      oldComment.snapshot.hoverThreadId !== null ||
+      oldComment.snapshot.flashThreadId !== null ||
+      oldComment.snapshot.resolvedThreadIds.size > 0 ||
+      oldComment.snapshot.liveThreadIds !== null)
+  ) {
+    const oldRange = oldComment.snapshot.draftRange;
+    const quotedText =
+      oldRange === null
+        ? ""
+        : previous.doc.textBetween(oldRange.from, oldRange.to, " ");
+    const draftRange =
+      oldRange === null
+        ? null
+        : carryDraftQuote(previous.doc, doc, { ...oldRange, quotedText });
+    return prepared.apply(
+      setCommentDecorationSnapshot(prepared.tr, {
+        ...oldComment.snapshot,
+        draftRange,
+      }),
+    );
+  }
+  return prepared;
 }
 
 /** Prepare the successor from its own Yjs history, without writing either doc. */
@@ -182,6 +221,7 @@ export function prepareCollaborationState(
       storedMarks: previous.storedMarks,
       plugins,
     });
+    prepared = carryCommentPresentation(previous, prepared);
     const find = getArtifactFindState(editor);
     if (find.query !== "") {
       const current =

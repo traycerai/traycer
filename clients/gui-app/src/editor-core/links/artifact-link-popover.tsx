@@ -1151,6 +1151,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         | import("@/editor-core/editor-handoff-events").EditorHandoffDocuments
         | undefined,
     ): void => {
+      cancelShow();
       expectedCaretPositionRef.current = null;
       const current = targetRef.current;
       if (
@@ -1170,6 +1171,13 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         editor.state.doc,
       );
       const range = { from: mapped.from, to: mapped.to };
+      if (
+        editor.state.doc.textBetween(range.from, range.to) !==
+        current.identityText
+      ) {
+        close();
+        return;
+      }
       const anchor = clampToRange(mapped.head, range);
       const refreshed =
         current.mode === "create"
@@ -1183,6 +1191,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         ...refreshed,
         yBookmark: createYBookmark(editor, range, anchor),
       });
+      if (!hrefDirtyRef.current) setHref(refreshed.href);
+      if (!textDirtyRef.current) setDisplayText(refreshed.text);
     },
   );
 

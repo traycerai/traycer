@@ -144,10 +144,10 @@ function rebuildEditor(
   editor: Editor,
   prepared: PreparedCollaborationState | null,
   recreate: () => void,
-  reportFault: boolean,
+  options: { reportFault: boolean; afterDestroy: () => void },
 ): void {
   try {
-    if (reportFault)
+    if (options.reportFault)
       captureReportIssueError({
         error: new Error("Editor installation failed"),
         componentStack: null,
@@ -159,9 +159,13 @@ function rebuildEditor(
       editor.destroy();
     } finally {
       try {
-        prepared?.dispose();
+        options.afterDestroy();
       } finally {
-        recreate();
+        try {
+          prepared?.dispose();
+        } finally {
+          recreate();
+        }
       }
     }
   }
@@ -398,11 +402,13 @@ export function useCollabTileEditor(
     };
     root.addEventListener("compositionstart", start);
     root.addEventListener("compositionend", end);
+    root.addEventListener("dragend", wake);
     editor.on("transaction", transaction);
     const stopChildChanges = observeEditorChildChanges(editor, wake);
     return () => {
       root.removeEventListener("compositionstart", start);
       root.removeEventListener("compositionend", end);
+      root.removeEventListener("dragend", wake);
       editor.off("transaction", transaction);
       stopChildChanges();
       composing.current = false;
@@ -454,6 +460,7 @@ export function useCollabTileEditor(
         install: () => {
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
+          editor.view.dragging = null;
           focusHandover?.capture(editor);
           withCleanup(() => {
             withHandoffGuard(editor, () => {
@@ -478,6 +485,8 @@ export function useCollabTileEditor(
                       editor.view.coordsAtPos(anchor.position).top -
                       anchor.top;
               }
+              if (mutations !== 0)
+                throw new Error("Successor changed during handoff");
             });
           }, stopObserving);
           notifyEditorHandoff(
@@ -498,19 +507,23 @@ export function useCollabTileEditor(
           status = "failed";
           stopObserving();
           setFallbackBinding(binding);
-          if (outgoing !== undefined)
-            notifyEditorHandoff(editor, {
-              previous,
-              outgoing,
-              successor: binding.doc,
-              failed: true,
-            });
           void error;
           rebuildEditor(
             editor,
             prepared,
             () => setGeneration((value) => value + 1),
-            true,
+            {
+              reportFault: true,
+              afterDestroy: () => {
+                if (outgoing !== undefined)
+                  notifyEditorHandoff(editor, {
+                    previous,
+                    outgoing,
+                    successor: binding.doc,
+                    failed: true,
+                  });
+              },
+            },
           );
         },
       };
@@ -523,6 +536,7 @@ export function useCollabTileEditor(
       editor !== null &&
       !composing.current &&
       !editor.view.composing &&
+      editor.view.dragging === null &&
       flushEditorDOM(editor.view) &&
       artifactImagesSettled(editor) &&
       drainEditorInput(editor),
@@ -593,7 +607,7 @@ export function useCollabTileEditor(
         setFallbackBinding({ doc, fragment, awareness });
         setGeneration((value) => value + 1);
       },
-      false,
+      { reportFault: false, afterDestroy: () => {} },
     );
   }, [editor, doc, fragment, awareness, focusHandover, ownsBinding]);
   return editor;

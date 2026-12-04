@@ -200,8 +200,8 @@ it("preserves a block inserted after preparation even if a handoff subscriber se
   };
   first.awareness.on("update", onAwareness);
   let notified = false;
-  const stop = observeEditorHandoff(editor, () => {
-    notified = true;
+  const stop = observeEditorHandoff(editor, (documents) => {
+    notified = documents?.failed !== true;
     editor.commands.setTextSelection(2);
   });
   try {

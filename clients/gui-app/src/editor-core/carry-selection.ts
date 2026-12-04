@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection, type Selection } from "@tiptap/pm/state";
+import { CellSelection } from "@tiptap/pm/tables";
 import { StepMap } from "@tiptap/pm/transform";
 import { diffChars, diffWordsWithSpace } from "diff";
 
@@ -178,6 +179,26 @@ export function carrySelection(
   from: ProseMirrorNode,
   to: ProseMirrorNode,
 ): Selection {
+  if (selection instanceof CellSelection) {
+    const locate = (position: number): number | null => {
+      const mapped = carrySelection(
+        TextSelection.create(from, position + 2),
+        from,
+        to,
+      );
+      const resolved = mapped.$head;
+      for (let depth = resolved.depth; depth > 0; depth -= 1) {
+        const role: unknown = resolved.node(depth).type.spec.tableRole;
+        if (role === "cell" || role === "header_cell")
+          return resolved.before(depth);
+      }
+      return null;
+    };
+    const anchor = locate(selection.$anchorCell.pos);
+    const head = locate(selection.$headCell.pos);
+    if (anchor !== null && head !== null)
+      return CellSelection.create(to, anchor, head);
+  }
   const before = flatten(from);
   const after = flatten(to);
   const mapping: SelectionMapping = { selection, fallback: null };

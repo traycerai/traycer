@@ -4,6 +4,7 @@ import type { EditorView } from "@tiptap/pm/view";
 /** Read the browser range when it is ahead of ProseMirror's selection event. */
 export function readEditorSelection(view: EditorView): Selection {
   const { doc, selection } = view.state;
+  if (!(selection instanceof TextSelection)) return selection;
   const dom = view.dom.ownerDocument.getSelection();
   if (
     dom === null ||

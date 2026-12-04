@@ -78,6 +78,10 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
     props;
   const floatingRef = useRef<HTMLDivElement | null>(null);
   const [range, setRange] = useState({ from: snapshot.from, to: snapshot.to });
+  const rangeRef = useRef(range);
+  const quoteRef = useRef(
+    editor.state.doc.textBetween(snapshot.from, snapshot.to, " "),
+  );
   const paneContainer = usePanePortalContainer();
   const attachment = useEditorOverlayAttachment(editor);
   const [positionedEditor, setPositionedEditor] = useState<Editor | null>(null);
@@ -89,13 +93,15 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   const handleTransaction = useEffectEvent(
     (event: { transaction: Transaction }) => {
       if (!event.transaction.docChanged) return;
-      const from = event.transaction.mapping.map(range.from, 1);
-      const to = event.transaction.mapping.map(range.to, -1);
+      const current = rangeRef.current;
+      const from = event.transaction.mapping.map(current.from, 1);
+      const to = event.transaction.mapping.map(current.to, -1);
       if (from >= to) {
         onDone();
         return;
       }
-      if (from === range.from && to === range.to) return;
+      if (from === current.from && to === current.to) return;
+      rangeRef.current = { from, to };
       setRange({ from, to });
     },
   );
@@ -113,19 +119,16 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
         | undefined,
     ) => {
       if (documents === undefined || documents.failed === true) return;
-      const quotedText = documents.previous.textBetween(
-        range.from,
-        range.to,
-        " ",
-      );
+      const quotedText = quoteRef.current;
       const mapped = carryDraftQuote(documents.previous, editor.state.doc, {
-        ...range,
+        ...rangeRef.current,
         quotedText,
       });
       if (mapped === null) {
         onDone();
         return;
       }
+      rangeRef.current = mapped;
       setRange(mapped);
     },
   );
