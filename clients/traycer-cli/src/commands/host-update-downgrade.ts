@@ -179,6 +179,7 @@ export async function installHostDowngradeInSegment(
         await input.onBeforeCommit();
         const handle = createServiceInstallLifecycle({
           environment: input.environment,
+          command: "host update",
           bootstrap: null,
           force: input.force,
           ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),

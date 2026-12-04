@@ -2005,8 +2005,11 @@ describe("local stream while authn cannot mint", () => {
     const owner = { kind: "user", id: USER_A } as const;
     const sibling = openClient(hostId, source, owner);
     await vi.waitFor(() => expect(mints.asked()).toBeGreaterThanOrEqual(1));
+    await socketAt(1);
     mints.answerAll({ kind: "not-admitted" });
-    await settle();
+    await vi.waitFor(() =>
+      expect(hostDoorStateFor(hostId)?.kind).toBe("not-admitted"),
+    );
 
     // A new client of the same process: authn's answer to the sibling is its own.
     const second = openClient(hostId, source, owner);

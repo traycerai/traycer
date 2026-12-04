@@ -1,5 +1,10 @@
 import { platform as osPlatform } from "node:os";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import {
+  OS_HOME_PROBE,
+  runsAnotherHome,
+  serviceManagerRunsThisHome,
+} from "./home-binding";
 import type { ServiceLabel } from "./label";
 import { verifyServiceMutationAuthority } from "./mutation-authority";
 import { runAtStopTargetEdge } from "./stop-target";
@@ -43,6 +48,21 @@ export interface ServiceDefinitionRefresher {
 type ProcessRunner = typeof runCommand;
 
 /**
+ * A refresh writes the definition the installer writes, HOME pin included,
+ * so a home the service does not run is refused as an install is.
+ */
+function homeBoundRefresh(
+  refresh: (label: ServiceLabel) => Promise<ServiceDefinitionRefresh>,
+): (label: ServiceLabel) => Promise<ServiceDefinitionRefresh> {
+  return async (label) => {
+    if (!serviceManagerRunsThisHome(OS_HOME_PROBE)) {
+      throw runsAnotherHome("service refresh", label);
+    }
+    return refresh(label);
+  };
+}
+
+/**
  * `runner` is the test seam (`null` selects the real `runCommand`), wrapped,
  * like every controller's, so each service-manager call re-checks the
  * caller's mutation authority first.
@@ -59,19 +79,23 @@ export function createServiceDefinitionRefresher(
   if (platform === "darwin") {
     return {
       inspect: inspectMacosServiceDefinition,
-      refresh: refreshMacosServiceDefinition,
+      refresh: homeBoundRefresh(refreshMacosServiceDefinition),
     };
   }
   if (platform === "linux") {
     return {
       inspect: inspectLinuxServiceDefinition,
-      refresh: (label) => refreshLinuxServiceDefinition(label, run),
+      refresh: homeBoundRefresh((label) =>
+        refreshLinuxServiceDefinition(label, run),
+      ),
     };
   }
   if (platform === "win32") {
     return {
       inspect: inspectWindowsServiceDefinition,
-      refresh: (label) => refreshWindowsServiceDefinition(label, run),
+      refresh: homeBoundRefresh((label) =>
+        refreshWindowsServiceDefinition(label, run),
+      ),
     };
   }
   throw cliError({

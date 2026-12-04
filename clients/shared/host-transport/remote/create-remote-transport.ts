@@ -30,6 +30,7 @@ import {
 import type { HostDoorObserver } from "../host-door-state";
 import type { RowConfirmationAttach } from "../row-confirmation";
 import {
+  hostTokenOpenConflict,
   isIssuedHostTokenEra,
   type HostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
@@ -327,14 +328,8 @@ export function createRemoteHostTransport<
       type Held = {
         readonly token: HostToken | null;
         readonly era: number;
-        readonly order: number;
       };
-      let assigned = 0;
       let latest: Held | null = null;
-      // The latest a store announce assigned: an attach's OPEN takes it over
-      // its own token only if it came after that token, and never another
-      // attach's mint, which a different dial or a relay reauth bought.
-      let announced: Held | null = null;
       const presentable = (held: Held | null): string | null => {
         // Read first: reading the era can retire it, announced or not, and a
         // value from before is none.
@@ -374,12 +369,17 @@ export function createRemoteHostTransport<
         );
         if (!current()) return null;
         if (outcome.kind !== "ok" || !stillAsked()) return outcome;
-        assigned += 1;
-        const own: Held = { token: outcome.hostToken, era, order: assigned };
+        const own: Held = { token: outcome.hostToken, era };
         latest = own;
         openingTokens.set(outcome.grant, {
           own,
-          current: () => !sessionClosed && current(),
+          current: () =>
+            !sessionClosed &&
+            current() &&
+            hostTokenOpenConflict(
+              outcome.hostToken,
+              options.hostTokens.current(options.userId, options.hostId),
+            ) === null,
         });
         created.notifyBearerRotated();
         await options.hostTokens
@@ -450,11 +450,30 @@ export function createRemoteHostTransport<
             detail: "the attach was retired before the relay pass was minted",
             context: "",
           };
-        const first = await mintInEra(signIn, era, stillAsked);
-        const minted =
-          first?.kind === "sign-in-rejected" && stillAsked()
-            ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
-            : first;
+        const recoverRefusal = (outcome: RelayPassMintOutcome | null) =>
+          outcome?.kind === "sign-in-rejected" && stillAsked()
+            ? mintAfterSignInRefresh(outcome, era, sequence, stillAsked)
+            : outcome;
+        let minted = await mintInEra(signIn, era, stillAsked).then(
+          recoverRefusal,
+        );
+        if (
+          attempt.leg === "dial" &&
+          minted?.kind === "ok" &&
+          stillAsked() &&
+          hostTokenOpenConflict(
+            minted.hostToken,
+            options.hostTokens.current(options.userId, options.hostId),
+          ) === "shorter"
+        ) {
+          const currentSignIn = signInNow();
+          minted =
+            currentSignIn === null
+              ? null
+              : await mintInEra(currentSignIn, era, stillAsked).then(
+                  recoverRefusal,
+                );
+        }
         if (minted === null)
           return {
             kind: "unavailable",
@@ -479,11 +498,7 @@ export function createRemoteHostTransport<
           const opening = openingTokens.get(grant) ?? null;
           openingTokens.delete(grant);
           if (opening === null) return null;
-          const token = presentable(
-            announced !== null && announced.order > opening.own.order
-              ? announced
-              : opening.own,
-          );
+          const token = presentable(opening.own);
           return token === null ? null : { token, current: opening.current };
         },
         hostToken: () => presentable(latest),
@@ -540,13 +555,10 @@ export function createRemoteHostTransport<
           // The era first: reading it can drop the person's tokens, and a token
           // read before that would be stamped with the era that retired it.
           const era = options.hostTokens.era(options.userId);
-          assigned += 1;
-          announced = {
+          latest = {
             token: options.hostTokens.current(options.userId, options.hostId),
             era,
-            order: assigned,
           };
-          latest = announced;
           created.notifyBearerRotated();
         }
       });

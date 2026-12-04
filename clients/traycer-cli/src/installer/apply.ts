@@ -52,6 +52,8 @@ import { readExtractedStoreFormats } from "./version-sidecar";
 
 export interface ApplyHostOptions {
   readonly environment: Environment;
+  /** The command a home the service does not run is refused as. */
+  readonly command: "host apply" | "host update";
   // Desktop receives this from its off-lane registry eligibility pass. The
   // value is checked after reconcile, while the caller holds cli-lock.
   // Null means "no fingerprint pin" - callers state that explicitly.
@@ -427,6 +429,7 @@ export async function applyHost(
     ? null
     : createServiceInstallLifecycle({
         environment: opts.environment,
+        command: opts.command,
         bootstrap: null,
         // Threaded through to the pre-swap stop, not just the busy
         // pre-check above: without it, a busy Desktop-managed host still
