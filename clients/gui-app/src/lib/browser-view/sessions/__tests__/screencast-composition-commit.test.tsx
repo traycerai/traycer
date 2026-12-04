@@ -244,6 +244,30 @@ describe("marked text on an authorized route", () => {
     },
   );
 
+  it("keeps the IME blurred when a mouse press names a stale JPEG", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    imeInput.focus();
+    advertiseCompositionTarget(controller);
+    const run = controller.noteFrameArrived(7, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 7, run });
+    compose(imeInput, "cat");
+    imeInput.blur();
+    controller.noteFrameArrived(8, { ...FRAME_METADATA, scrollOffsetY: 40 });
+
+    fireEvent.pointerDown(overlay, {
+      pointerId: 2,
+      pointerType: "mouse",
+      ...PRESS_POINT,
+      button: 0,
+      buttons: 1,
+    });
+
+    expect(document.activeElement).toBe(document.body);
+    expect(aimedAt(sent)).toEqual([["down", 7, null]]);
+  });
+
   it.each(["native", "press"] as const)(
     "cancels an empty mark on %s with a handoff only for the press",
     (ending) => {

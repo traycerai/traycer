@@ -2028,7 +2028,7 @@ export function createScreencastController(options: {
     chorded: boolean,
   ): void => {
     let focusIme: PressImeFocus = null;
-    let aimed = false;
+    let surface: PressSurface | null = null;
     if (!chorded) {
       event.preventDefault();
       focusIme = commitCompositionForPress();
@@ -2055,14 +2055,14 @@ export function createScreencastController(options: {
       if (!chorded) capturePointer(event);
       const press = pointerPress(event);
       const unaimed = namesNoSurface(frame);
-      aimed = !unaimed;
+      surface = unaimed ? unaimedSurface() : currentSurface();
       if (activeArmEpoch === null) {
         const gesture: HeldPointer = {
           kind: "held",
           pointerId: event.pointerId,
           pointerType: event.pointerType,
           frame,
-          surface: unaimed ? unaimedSurface() : currentSurface(),
+          surface,
           press,
           moveCount: 0,
         };
@@ -2080,7 +2080,7 @@ export function createScreencastController(options: {
         if (unaimed) noteLostPress();
       }
     }
-    focusImeAfterPress(focusIme, aimed);
+    focusImeAfterPress(focusIme, surface !== null && pressStillAimed(surface));
   };
 
   // A mouse reports button changes inside a chord as pointer moves. Send
