@@ -616,14 +616,18 @@ export function useCollabTileEditor(
     prepareInstall,
     registerHandoff,
   ]);
-  const previousBodyProps = useRef({ doc, fragment });
+  const previousBodyProps = useRef({ doc, fragment, awareness });
   useLayoutEffect(() => {
     const previous = previousBodyProps.current;
-    previousBodyProps.current = { doc, fragment };
-    if (previous.doc === doc && previous.fragment === fragment) return;
+    previousBodyProps.current = { doc, fragment, awareness };
+    if (
+      previous.doc === doc &&
+      previous.fragment === fragment &&
+      previous.awareness === awareness
+    )
+      return;
     if (editor === null || editor.isDestroyed) return;
-    const current = editorYjsBinding(editor);
-    if (current?.doc === doc && current.type === fragment) return;
+    if (ownsBinding({ doc, fragment, awareness })) return;
     focusHandover?.capture(editor);
     rebuildEditor(
       editor,
@@ -634,6 +638,6 @@ export function useCollabTileEditor(
       },
       false,
     );
-  }, [editor, doc, fragment, awareness, focusHandover]);
+  }, [editor, doc, fragment, awareness, focusHandover, ownsBinding]);
   return editor;
 }

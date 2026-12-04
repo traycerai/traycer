@@ -5,6 +5,7 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { registerEditorInputDrain } from "@/editor-core/editor-input-drain";
 import { beginArtifactImageSettlement } from "@/hooks/artifacts/artifact-image-settlement-barrier";
+import { artifactCaretAwarenessKey } from "@/editor-core/extensions/build-artifact-extensions";
 import {
   useCollabTileEditor,
   type EditorHandoff,
@@ -139,9 +140,19 @@ describe("collaborative tile editor handoff", () => {
     hook.rerender({ binding: second });
     await waitFor(() => expect(hook.result.current).not.toBe(previous));
     expect(hook.result.current?.state.doc.textContent).toBe("Alpha two");
+    const oldSuccessor = hook.result.current;
+    const replacementAwareness = new Awareness(second.doc);
+    hook.rerender({ binding: { ...second, awareness: replacementAwareness } });
+    await waitFor(() => expect(hook.result.current).not.toBe(oldSuccessor));
+    const rebuilt = hook.result.current;
+    if (rebuilt === null) throw new Error("Expected rebuilt editor");
+    expect(artifactCaretAwarenessKey.getState(rebuilt.state)).toBe(
+      replacementAwareness,
+    );
     hook.unmount();
     first.awareness.destroy();
     second.awareness.destroy();
+    replacementAwareness.destroy();
     first.doc.destroy();
     second.doc.destroy();
   });
