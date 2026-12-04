@@ -130,6 +130,8 @@ interface App {
   readonly chatTabIds: () => string[];
   /** Every chat the task's store shows, pending creations included. */
   readonly taskChatIds: () => string[];
+  /** Whether the task's store holds the chat, not archived. */
+  readonly isLiveChat: (chatId: string) => boolean;
   /** Opens a chat in the task's bots pane, as a restored bot opens. */
   readonly openBotsPaneTab: (chatId: string) => void;
   /** The person closes the task's tab. */
@@ -178,7 +180,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     { CHAT_STORE_TEST_ENVIRONMENT },
     { recordChatGreeting },
     { createHostQueryInvalidator },
-    { ClosedChatTabsWatcher },
+    { ChatGreetingWatcher },
     snapshotLoading,
     { HostRpcError: HostRpcErrorClass },
   ] = await Promise.all([
@@ -201,7 +203,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     import("@/stores/chats/test-support/chat-store-test-environment"),
     import("@/stores/task-bots/chat-greeting-store"),
     import("@/lib/host/query-invalidator"),
-    import("@/components/task-bots/closed-chat-tabs"),
+    import("@/components/task-bots/chat-greeting-watcher"),
     import("@/components/epic-canvas/snapshots/snapshot-loading-context-value"),
     import("@traycer-clients/shared/host-transport/host-messenger"),
   ]);
@@ -418,6 +420,10 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
       };
     },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),
+    isLiveChat: (chatId) => {
+      const chats = epic.store.getState().chats.byId;
+      return Object.hasOwn(chats, chatId) && chats[chatId].archivedAt === null;
+    },
     chatTabIds: () => {
       const tabCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
       if (tabCanvas === undefined) return [];
@@ -488,7 +494,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
             ),
           ),
         );
-      render(createElement(ClosedChatTabsWatcher, { epicId: TASK_ID, tabId }), {
+      render(createElement(ChatGreetingWatcher, { epicId: TASK_ID, tabId }), {
         wrapper,
       });
     },
@@ -545,6 +551,38 @@ describe("the thread plus", () => {
     session.loadEmpty();
     await settle();
     expect(app.chatTabIds()).toEqual([threadId]);
+  });
+
+  it("a fresh thread whose tab is closed unused is kept, and the next thread plus makes a new one", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.mountWatcher();
+    app.startFreshThread();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(1);
+    const threadId = app.createChatRequests[0].chatId;
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) =>
+        chatRow(
+          threadId,
+          { parentChatId: BOT_ID, threadOf: BOT_ID, chatKind: "thread" },
+          hostId,
+        ),
+    ]);
+    app.acquireSession(threadId).loadEmpty();
+    await settle();
+
+    app.closeChatTab(threadId);
+    await settle();
+
+    expect(app.archiveRequests).toEqual([]);
+    expect(app.isLiveChat(threadId)).toBe(true);
+
+    app.startFreshThread();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(2);
+    expect(app.createChatRequests[1].chatId).not.toBe(threadId);
   });
 });
 
@@ -698,7 +736,7 @@ describe("createTaskBot (Add a bot)", () => {
     expect(app.botsPaneFrontChatId()).toBe(newBotId);
   });
 
-  it("a new bot left waiting in a closed task is reused when the task is reopened, and archived when its tab is closed unused", async () => {
+  it("a new bot left waiting in a closed task is reused when the task is reopened, and is kept when its tab is closed unused", async () => {
     const app = await boot("held");
     app.openBotsPaneTab("chat-bot-a");
     app.createTaskBot();
@@ -724,8 +762,11 @@ describe("createTaskBot (Add a bot)", () => {
     app.closeChatTab(newBotId);
     await settle();
 
-    expect(app.archiveRequests).toHaveLength(1);
-    expect(app.archiveRequests[0].chatId).toBe(newBotId);
-    expect(app.archiveRequests[0].archived).toBe(true);
+    expect(app.archiveRequests).toEqual([]);
+    expect(app.isLiveChat(newBotId)).toBe(true);
+
+    app.createTaskBot();
+    await settle();
+    expect(app.createChatRequests).toHaveLength(2);
   });
 });
