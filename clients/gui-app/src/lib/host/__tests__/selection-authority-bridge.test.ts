@@ -938,6 +938,89 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to target");
   });
 
+  it("narrates nothing for a change that only adds an awaited computer", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: [
+        {
+          hostId: "second",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        {
+          hostId: "third",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      identityKey: "acct-awaited-only",
+      poolConfigured: true,
+    });
+    const kernel = await startKernel(authority.client);
+    const bridge = mountBridge({ client: authority.client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
+    const onReset = vi.fn<FollowingSurfaceResetListener>();
+    const unsubscribeResets = subscribeFollowingSurfaceReset(onReset);
+    const selectionEvents: SelectionRevisioned<SelectionChange>[] = [];
+    const eventSubscription = authority.client.onSelectionChanged((event) => {
+      selectionEvents.push(event);
+    });
+    onTestFinished(() => {
+      eventSubscription.dispose();
+      unsubscribeResets();
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    });
+    const session = async (
+      hostId: string,
+      transition: "established" | "lost",
+    ): Promise<void> => {
+      await authority.client.reportEvidence({
+        kind: "session",
+        hostId,
+        sessionId: `${hostId}-s`,
+        transition,
+        transportKind: hostId === POOL_HOST_ID ? "pool-direct" : "remote-relay",
+        at: 0,
+      });
+    };
+    await session(POOL_HOST_ID, "established");
+    await session("second", "established");
+    await session("third", "established");
+    await flushMicrotasks();
+    expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+      "second",
+    );
+    await session("third", "lost");
+    await flushMicrotasks();
+    const settledEvents = selectionEvents.length;
+    toastSpy.mockClear();
+    trackSpy.mockClear();
+    onReset.mockClear();
+
+    killHost(authority.engine, "third");
+    await flushMicrotasks();
+
+    const added = selectionEvents.slice(settledEvents);
+    expect(added).toHaveLength(1);
+    expect(added[0].change).toMatchObject({
+      effectiveHostId: "second",
+      previousEffectiveHostId: "second",
+      awaitedHostIds: ["third"],
+    });
+    const store = useSelectionAuthorityStore.getState();
+    expect(store.awaitedHostIds).toEqual(["third"]);
+    expect(store.effectiveHostId).toBe("second");
+    expect(store.servingPeer).toEqual({ kind: "computer", hostId: "second" });
+    expect(toastSpy).not.toHaveBeenCalled();
+    expect(onReset).not.toHaveBeenCalled();
+    expect(trackSpy).not.toHaveBeenCalled();
+  });
+
   it("(f) dispose unsubscribes and resets the store", async () => {
     const authority = buildAuthority({
       localHostId: "L",

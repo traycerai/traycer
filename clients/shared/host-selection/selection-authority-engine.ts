@@ -1624,7 +1624,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * had a session with this host, and re-arming on a second loss would let a
    * host that flaps between brief sessions outrun it for ever.
    *
-   *
    * Any host other than the effective one that loses its last session is
    * also recorded in {@link lostSinceLastAnswer}, whether or not it serves:
    * that record times the window's return and touches no lease.

@@ -979,3 +979,91 @@ describe("SelectionEvidenceKernel - C3: nothing publishes after dispose", () => 
     expect(kernel.snapshot().attached).toBe(false);
   });
 });
+
+describe("SelectionEvidenceKernel - awaited computers", () => {
+  it("a selection change and a fresher attach snapshot each carry the awaited computers", async () => {
+    const client = new FakeAuthorityClient();
+    const resolvers: Array<(result: SelectionAttachResult) => void> = [];
+    client.attachImpl = () =>
+      new Promise<SelectionAttachResult>((resolve) => {
+        resolvers.push(resolve);
+      });
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    const startPromise = kernel.start();
+    resolvers[0](okAttach(0));
+    await startPromise;
+    expect(kernel.snapshot().awaitedHostIds).toEqual([]);
+
+    client.emitSelection({
+      revision: 1,
+      change: {
+        preferredHostId: null,
+        targetHostId: "H",
+        effectiveHostId: "G",
+        servingPeer: { kind: "computer", hostId: "G" },
+        noPeerPresentation: null,
+        awaitedHostIds: ["H"],
+        previousEffectiveHostId: null,
+        cause: "failover",
+      },
+    });
+    expect(kernel.snapshot().awaitedHostIds).toEqual(["H"]);
+
+    client.emitReattach({ revision: 2 });
+    resolvers[1]({
+      ok: true,
+      incarnationId: "inc-2",
+      snapshot: {
+        contractVersion: 1,
+        revision: 5,
+        preferredHostId: null,
+        targetHostId: "H",
+        effectiveHostId: "G",
+        servingPeer: { kind: "computer", hostId: "G" },
+        noPeerPresentation: null,
+        awaitedHostIds: ["F", "H"],
+        leases: [],
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(kernel.snapshot().awaitedHostIds).toEqual(["F", "H"]);
+  });
+
+  it("an attach snapshot older than the applied change keeps the change's awaited computers", async () => {
+    const client = new FakeAuthorityClient();
+    let resolveAttach: (result: SelectionAttachResult) => void = () =>
+      undefined;
+    client.attachImpl = () =>
+      new Promise<SelectionAttachResult>((resolve) => {
+        resolveAttach = resolve;
+      });
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    const startPromise = kernel.start();
+    client.emitSelection({
+      revision: 9,
+      change: {
+        preferredHostId: null,
+        targetHostId: null,
+        effectiveHostId: "G",
+        servingPeer: { kind: "computer", hostId: "G" },
+        noPeerPresentation: null,
+        awaitedHostIds: ["H"],
+        previousEffectiveHostId: null,
+        cause: "failover",
+      },
+    });
+    resolveAttach(okAttach(4));
+    await startPromise;
+
+    expect(kernel.snapshot().awaitedHostIds).toEqual(["H"]);
+  });
+});
