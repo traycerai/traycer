@@ -2529,6 +2529,15 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         path: ["target"],
         message: "An unsupported route cannot advertise a composition target.",
       }),
+    z
+      .object({
+        kind: z.literal("compositionEnded"),
+        ...textFrameFields,
+        armEpoch: z.number().int().nonnegative(),
+        compositionId: z.number().int().nonnegative(),
+        targetToken: browserCompositionTargetFields.targetToken,
+      })
+      .strict(),
   ]),
 );
 export type BrowserScreencastServerFrame = z.infer<

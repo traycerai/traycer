@@ -14,6 +14,10 @@ import {
   type BrowserScreencastMetadata,
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
+import {
+  BROWSER_COMPOSITION_TEXT_LIMIT,
+  type BrowserCompositionOperation,
+} from "@traycer/protocol/host/browser/composition";
 import { appLogger } from "@/lib/logger";
 import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import {
@@ -30,6 +34,7 @@ import {
   pointerButton,
   type PointerClickCount,
   type PointerLike,
+  type ScreencastCompositionInput,
   type ScreencastFrameSize,
   type ScreencastInputFrame,
   type ScreencastKeyboardInput,
@@ -240,6 +245,8 @@ export interface ScreencastController {
    * losing an open one drops everything local.
    */
   readonly noteStreamLost: (redials: boolean) => void;
+  readonly noteCompositionCapability: (frame: CompositionCapability) => void;
+  readonly noteCompositionEnded: (frame: CompositionEnded) => void;
   readonly noteArmed: (armEpoch: number) => void;
   /**
    * The host refused a pre-arm (another viewer is driving). Latches hover
@@ -429,6 +436,41 @@ interface LivePointer extends PressPointer {
 
 const MAX_HELD_POINTER_MOVES = 120;
 
+type CompositionCapability = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "compositionCapability" }
+>;
+type CompositionEnded = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "compositionEnded" }
+>;
+
+interface MirroredComposition {
+  readonly armEpoch: number;
+  readonly compositionId: number;
+  readonly target: NonNullable<CompositionCapability["target"]>;
+  phase: "empty" | "marked" | "retired";
+}
+
+interface LocalComposition {
+  readonly input: HTMLInputElement;
+  readonly heldBefore: string;
+  readonly mirror: MirroredComposition | null;
+  nativeEndRequested: boolean;
+}
+
+function localCompositionValue({ input, heldBefore }: LocalComposition): {
+  readonly text: string;
+  readonly prefixLength: number;
+} {
+  const value = input.value;
+  if (!value.startsWith(heldBefore)) return { text: value, prefixLength: 0 };
+  return {
+    text: value.slice(heldBefore.length),
+    prefixLength: heldBefore.length,
+  };
+}
+
 /** Steps keep their place in the queue even when a gesture spans other input. */
 type PendingInput =
   | {
@@ -457,6 +499,11 @@ type PendingInput =
   | { readonly kind: "lostPress" }
   | { readonly kind: "claim" }
   | { readonly kind: "text"; readonly text: string; readonly stamp: TypedStamp }
+  | {
+      readonly kind: "composition";
+      readonly armEpoch: number;
+      readonly frame: ScreencastCompositionInput;
+    }
   | {
       readonly kind: "key";
       readonly identity: string;
@@ -634,11 +681,9 @@ export function createScreencastController(options: {
    * started, which is not part of it. Unlike `composing`, a lost arm does not
    * clear it: nothing here ended the keyboard's composition.
    */
-  let openComposition: {
-    readonly input: HTMLInputElement;
-    readonly heldBefore: string;
-    nativeEndRequested: boolean;
-  } | null = null;
+  let openComposition: LocalComposition | null = null;
+  let compositionCapability: CompositionCapability | null = null;
+  let nextCompositionId = 0;
   /** Which hidden input typing goes to: the one of the two that last took focus. */
   let spareInputHasKeys = false;
   let frameSize: ScreencastFrameSize | null = null;
@@ -938,7 +983,14 @@ export function createScreencastController(options: {
     sendInput({ ...up, clickCount });
   };
 
+  const retireMirroredComposition = (): void => {
+    const mirror = openComposition?.mirror;
+    if (mirror) mirror.phase = "retired";
+    pendingInput = pendingInput.filter((entry) => entry.kind !== "composition");
+  };
+
   const invalidateTextTarget = (by: CompositionVoid): void => {
+    if (openComposition?.mirror) retireMirroredComposition();
     setPendingKey(null);
     // A composition already displaced is cancelled for good: a navigation
     // after it must not have its commit take control.
@@ -1153,6 +1205,15 @@ export function createScreencastController(options: {
           sendInput({ kind: "insertText", text: entry.text, ...entry.stamp });
         }
         break;
+      case "composition":
+        if (
+          activeArmEpoch === entry.armEpoch &&
+          !textTargetLost &&
+          compositionCapability?.target?.targetToken === entry.frame.targetToken
+        ) {
+          sendInput(entry.frame);
+        }
+        break;
       case "key":
       case "keyUp":
         replayHeldKey(entry);
@@ -1261,6 +1322,8 @@ export function createScreencastController(options: {
         case "claim":
           claimControl();
           break;
+        case "composition":
+          break;
         case "wheel":
           if (judged) pendingInput.push({ ...entry, navigated: true });
           break;
@@ -1353,13 +1416,155 @@ export function createScreencastController(options: {
     (target === refs.imeInputRef.current ||
       target === refs.imeSpareInputRef.current);
 
+  const startMirroredComposition = (): MirroredComposition | null => {
+    const target = compositionCapability?.target;
+    const armEpoch = activeArmEpoch ?? desiredArmEpoch;
+    if (
+      target === null ||
+      target === undefined ||
+      armEpoch === null ||
+      !gestureArmed ||
+      textTargetLost ||
+      navLoading ||
+      activeDialog !== null
+    )
+      return null;
+    const surface = currentSurface();
+    const aim = target.aim;
+    if (
+      aim.kind !== surface.plane ||
+      surface.token !==
+        (aim.kind === "jpeg" ? aim.castSequence : aim.viewportEpoch)
+    )
+      return null;
+    nextCompositionId += 1;
+    return {
+      armEpoch,
+      compositionId: nextCompositionId,
+      target,
+      phase: "empty",
+    };
+  };
+
+  const sendCompositionOperation = (
+    mirror: MirroredComposition,
+    operation: BrowserCompositionOperation,
+  ): boolean => {
+    if (
+      mirror.phase === "retired" ||
+      compositionCapability?.target?.targetToken !==
+        mirror.target.targetToken ||
+      textTargetLost ||
+      navLoading ||
+      activeDialog !== null ||
+      compositionVoidedBy !== null
+    )
+      return false;
+    const frame: ScreencastCompositionInput = {
+      kind: "composition",
+      ...mirror.target,
+      compositionId: mirror.compositionId,
+      operation,
+    };
+    if (activeArmEpoch === mirror.armEpoch) {
+      sendInput(frame);
+      return true;
+    }
+    if (
+      activeArmEpoch !== null ||
+      desiredArmEpoch !== mirror.armEpoch ||
+      !gestureArmed
+    )
+      return false;
+    const previous = pendingInput.at(-1);
+    if (
+      operation.kind === "update" &&
+      previous?.kind === "composition" &&
+      previous.frame.compositionId === mirror.compositionId &&
+      previous.frame.operation.kind === "update"
+    )
+      pendingInput.pop();
+    pendingInput.push({
+      kind: "composition",
+      armEpoch: mirror.armEpoch,
+      frame,
+    });
+    return true;
+  };
+
+  const updateMirroredComposition = (composition: LocalComposition): void => {
+    const mirror = composition.mirror;
+    if (mirror === null || mirror.phase === "retired") return;
+    const { text, prefixLength } = localCompositionValue(composition);
+    if (text.length > BROWSER_COMPOSITION_TEXT_LIMIT) {
+      if (mirror.phase === "marked")
+        sendCompositionOperation(mirror, { kind: "cancel" });
+      mirror.phase = "retired";
+      return;
+    }
+    if (mirror.phase === "empty" && text.length === 0) return;
+    const start =
+      (composition.input.selectionStart ?? composition.input.value.length) -
+      prefixLength;
+    const end =
+      (composition.input.selectionEnd ?? composition.input.value.length) -
+      prefixLength;
+    const selectionStart = Math.max(0, Math.min(start, text.length));
+    const selectionEnd = Math.max(selectionStart, Math.min(end, text.length));
+    if (
+      sendCompositionOperation(mirror, {
+        kind: "update",
+        text,
+        selectionStart,
+        selectionEnd,
+      })
+    )
+      mirror.phase = "marked";
+  };
+
+  const finishMirroredComposition = (
+    mirror: MirroredComposition,
+    text: string,
+  ): void => {
+    if (mirror.phase === "retired") return;
+    if (text.length === 0 || text.length > BROWSER_COMPOSITION_TEXT_LIMIT) {
+      if (mirror.phase === "marked")
+        sendCompositionOperation(mirror, { kind: "cancel" });
+    } else {
+      if (
+        mirror.phase === "empty" &&
+        !sendCompositionOperation(mirror, {
+          kind: "update",
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        })
+      ) {
+        mirror.phase = "retired";
+        return;
+      }
+      sendCompositionOperation(mirror, { kind: "commit", text });
+    }
+    mirror.phase = "retired";
+  };
+
   /**
-   * Commit the added text before the press changes its target. Moving to a
-   * different input lets Blink end the composition and restart Android's
-   * keyboard input. If the move leaves the composition open, the iOS shell
-   * needs focus back on the composing input before it can confirm the text.
+   * Remote input still commits before the press. The focus handoff ends only
+   * the legacy local composition, where the input shift can restart Gboard
+   * and the native fallback confirms marked text on iOS.
    */
   const commitCompositionForPress = (): void => {
+    const open = openComposition;
+    if (open !== null && open.mirror !== null) {
+      if (composing) {
+        setPendingKey(null);
+        finishMirroredComposition(
+          open.mirror,
+          localCompositionValue(open).text,
+        );
+      }
+      return;
+    }
     if (composing && compositionVoidedBy === null) {
       setPendingKey(null);
       const value = openComposition?.input.value ?? "";
@@ -2267,7 +2472,10 @@ export function createScreencastController(options: {
       // A page dialog refuses presses from here on: a key not yet forwarded
       // and a composition under way are dropped. A key already forwarded is
       // still owed its up, which the host holds until the dialog closes.
-      if (dialog !== null) invalidateTextTarget("displaced");
+      if (dialog !== null) {
+        retireMirroredComposition();
+        invalidateTextTarget("displaced");
+      }
       activeDialog = dialog;
     },
     notePresentedFrame: (frame) => {
@@ -2283,6 +2491,7 @@ export function createScreencastController(options: {
     captureMode: () => captureMode,
     setCaptureMode: (mode) => {
       if (mode === captureMode) return;
+      retireMirroredComposition();
       captureMode = mode;
       // The frame painted before the switch belongs to a cast that stopped or
       // has not restarted.
@@ -2315,7 +2524,32 @@ export function createScreencastController(options: {
       if (desiredArmEpoch === null) return null;
       return newArmRequest(pendingArmIsPreArm ? "preArm" : "arm");
     },
+    noteCompositionCapability: (frame) => {
+      if (
+        compositionCapability?.target?.targetToken !== frame.target?.targetToken
+      )
+        retireMirroredComposition();
+      compositionCapability = frame;
+    },
+    noteCompositionEnded: (frame) => {
+      pendingInput = pendingInput.filter(
+        (entry) =>
+          entry.kind !== "composition" ||
+          entry.armEpoch !== frame.armEpoch ||
+          entry.frame.compositionId !== frame.compositionId ||
+          entry.frame.targetToken !== frame.targetToken,
+      );
+      const mirror = openComposition?.mirror;
+      if (
+        mirror?.armEpoch === frame.armEpoch &&
+        mirror.compositionId === frame.compositionId &&
+        mirror.target.targetToken === frame.targetToken
+      )
+        mirror.phase = "retired";
+    },
     noteStreamLost: (redials) => {
+      compositionCapability = null;
+      retireMirroredComposition();
       navUrl = null;
       navLoading = false;
       if (!streamOpen && redials) return;
@@ -2596,6 +2830,7 @@ export function createScreencastController(options: {
         openComposition = {
           input: event.currentTarget,
           heldBefore: event.currentTarget.value,
+          mirror: startMirroredComposition(),
           nativeEndRequested: false,
         };
         compositionCommitted = null;
@@ -2606,6 +2841,8 @@ export function createScreencastController(options: {
           compositionVoidedBy = "navigated";
         }
         listeners.onComposingChange(true);
+        // A route that supports marking must already have a deliberate arm.
+        if (compositionCapability?.supported) return;
         // Composing is typing into the tab: ask for control now, so the grant
         // is usually back before the text is committed.
         if (activeArmEpoch === null) armForGesture();
@@ -2618,6 +2855,8 @@ export function createScreencastController(options: {
         // the keyboard's own composition. Its eventual end, however the
         // keyboard finalizes it, belongs to the control that is gone, and
         // must neither be typed nor ask the new owner for control.
+        const open = openComposition;
+        if (open?.mirror && event.currentTarget !== open.input) return;
         const ownComposition = composing;
         composing = false;
         listeners.onComposingChange(false);
@@ -2628,6 +2867,10 @@ export function createScreencastController(options: {
         openComposition = null;
         event.currentTarget.value = "";
         if (!ownComposition) return;
+        if (open?.mirror) {
+          finishMirroredComposition(open.mirror, event.data);
+          return;
+        }
         const added = addedToComposition(event.data);
         if (added === "") return;
         if (compositionVoidedBy === null) commitText(added, typedStamp());
@@ -2635,6 +2878,12 @@ export function createScreencastController(options: {
       },
       onInput: (event) => {
         if (composing) {
+          const open = openComposition;
+          if (open?.mirror) {
+            if (event.currentTarget === open.input)
+              updateMirroredComposition(open);
+            return;
+          }
           updateCommittedCompositionPrefix(
             event.currentTarget,
             event.nativeEvent,
