@@ -960,7 +960,10 @@ let applyingDesktopProjection = false;
 /** Whether the desktop snapshot being applied was changed by the canvas write rule. */
 let desktopProjectionOwed = false;
 // Declared before the store is created: its first hydration may merge.
-let canvasWriteRule: CanvasWriteRule | null = null;
+let canvasWriteRule: {
+  readonly rule: CanvasWriteRule;
+  readonly retired: Set<string>;
+} | null = null;
 /** The ruling a hydration merged in, run once the hydration is published. */
 let hydrationRulingOwed: (() => void) | null = null;
 const serializedCanvasByReference = new WeakMap<
@@ -1623,17 +1626,18 @@ function withMembersClosedInOnePane(
 }
 
 /**
- * `state` with every tile in `members` off the task's canvases and its
- * Back/Forward payloads discarded, as one state.
+ * `state` with every tile in `members` and its Back/Forward payloads removed.
+ * A null epic filters all canvases by the globally unique instance IDs.
  */
 function withoutRetiredMembers(
   state: EpicCanvasStore,
-  epicId: string,
+  epicId: string | null,
   members: ReadonlySet<string>,
 ): EpicCanvasStore {
   let next = state;
   for (const [tabId, tab] of Object.entries(state.tabsById)) {
-    if (tab?.epicId !== epicId) continue;
+    if (tab === undefined || (epicId !== null && tab.epicId !== epicId))
+      continue;
     let closed = withMembersClosedInOnePane(next, tabId, members);
     while (closed !== null) {
       next = closed;
@@ -3155,6 +3159,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           flushChatTabViewportHandoff(
             emptiedPaneHandoffTargets(before, epicId, members),
           );
+          members.forEach((id) => canvasWriteRule?.retired.add(id));
           set((state) => withoutRetiredMembers(state, epicId, members));
           pruneRecoveryTiles(
             (tile, ownerEpicId) =>
@@ -3918,14 +3923,18 @@ type CanvasWriteRule = (
  * snapshot, a hydration, a tab's epic identity), to `rule` before it is
  * published. One rule: the chat open expectations'.
  */
-export function ruleCanvasWritesWith(rule: CanvasWriteRule): void {
-  canvasWriteRule = rule;
+export function ruleCanvasWritesWith(
+  rule: CanvasWriteRule,
+  retired: Set<string>,
+): void {
+  canvasWriteRule = { rule, retired };
 }
 
 /**
  * The accepted write `resolved` as the canvas rule leaves it, with what to run
- * once it is published, or `null` when the rule closes nothing. A write that
- * changes no tab or canvas is not put to it. Retired tiles are marked
+ * once it is published, or `null` when the rule changes nothing. Reject any
+ * previously retired instance before running the rule on the incoming state.
+ * A write that changes no tab or canvas is not put to it. Retired tiles are marked
  * unrestorable first and leave every canvas without a Back/Forward capture in
  * this one write; their reopen entries are pruned and their marks forgotten
  * after it is published, as {@link EpicCanvasStore.retireRefusedChatTiles}
@@ -3946,9 +3955,29 @@ function ruledCanvasWrite(
   ) {
     return null;
   }
-  const ruling = canvasWriteRule(state, { canvasByTabId, tabsById });
-  if (ruling === null) return null;
-  const candidate: EpicCanvasStore = { ...state, ...resolved };
+  let filtered: EpicCanvasStore | null = null;
+  if (
+    canvasWriteRule.retired.size > 0 &&
+    canvasByTabId !== state.canvasByTabId
+  ) {
+    const incoming = { ...state, ...resolved };
+    const withoutRetired = withoutRetiredMembers(
+      incoming,
+      null,
+      canvasWriteRule.retired,
+    );
+    if (withoutRetired !== incoming) filtered = withoutRetired;
+  }
+  const ruling = canvasWriteRule.rule(
+    state,
+    filtered ?? { canvasByTabId, tabsById },
+  );
+  if (ruling === null) {
+    return filtered === null
+      ? null
+      : { next: filtered, afterPublish: () => {} };
+  }
+  const candidate = filtered ?? { ...state, ...resolved };
   let next = candidate;
   for (const { epicId, members } of ruling.retire) {
     markTileInstancesUnrestorable(members);

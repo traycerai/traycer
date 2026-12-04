@@ -14,6 +14,7 @@ import { AGENT_NOT_CHECKED_NOTICE } from "@/lib/chats/address-open-notices";
 import {
   __resetChatOpenExpectationsForTests,
   CHAT_OPEN_EXPECTATION_REFUSED,
+  discardUnplacedChatOpenExpectation,
   installChatOpenExpectation,
   placeChatOpenTile,
   markChatOpenExpectationChecked,
@@ -22,6 +23,7 @@ import {
   sealRefusedChatOpenExpectation,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
+import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
 import { appLogger } from "@/lib/logger";
@@ -470,6 +472,146 @@ describe("the write that brings A", () => {
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
     expect(toastError).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("an incoming layout that still holds a retired tile", () => {
+  it.each(["forfeit", "refusal", "unchecked close"])(
+    "does not publish B from a newer desktop snapshot after %s",
+    async (retirement) => {
+      vi.useFakeTimers();
+      const update = vi.fn<
+        (patch: DesktopPerWindowStatePatch) => Promise<void>
+      >(() => Promise.resolve());
+      const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+        { update },
+        100,
+      );
+      try {
+        openB();
+        const token = fileB(false);
+        const before = echoSnapshot();
+        const staleCanvas = before.canvasByTabId[TAB];
+        setEpicCanvasDesktopProjectionBridge(bridge);
+        applyEpicCanvasDesktopProjection({ ...before, revision: 15 });
+
+        if (retirement === "forfeit") {
+          useEpicCanvasStore
+            .getState()
+            .openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));
+        } else if (retirement === "refusal") {
+          const sealed = sealRefusedChatOpenExpectation(ADDRESS, token, B);
+          if (sealed === null) throw new Error("the refusal was not sealed");
+          useEpicCanvasStore
+            .getState()
+            .retireRefusedChatTiles(ADDRESS.epicId, sealed.members, TAB);
+          sealed.announce();
+        } else {
+          closeTile(TAB, B);
+        }
+        expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+        expect(openChatInstances()).not.toContain(B);
+        expect(update).not.toHaveBeenCalled();
+
+        observer.active = true;
+        const latest = retirement === "forfeit" ? echoSnapshot() : before;
+        applyEpicCanvasDesktopProjection({
+          ...latest,
+          revision: 16,
+          activeTabId: OTHER_TAB,
+          canvasByTabId: { ...latest.canvasByTabId, [TAB]: staleCanvas },
+        });
+
+        expect(observer.seen.length).toBeGreaterThan(0);
+        expect(
+          observer.seen.every(
+            ({ chatInstances }) => !chatInstances.includes(B),
+          ),
+        ).toBe(true);
+        expect(openChatInstances()).toEqual(
+          retirement === "forfeit" ? [A] : [],
+        );
+        expect(useEpicCanvasStore.getState().activeTabId).toBe(OTHER_TAB);
+        expect(update).not.toHaveBeenCalled();
+        await bridge.flush();
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(
+          JSON.stringify(update.mock.calls[0]?.[0].canvasByTabId),
+        ).not.toContain(B);
+      } finally {
+        bridge.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("filters B from persisted hydration while applying an unrelated tab change", async () => {
+    openB();
+    const token = fileB(false);
+    useEpicCanvasStore.getState().setActiveTab(OTHER_TAB);
+    const stale = window.localStorage.getItem(epicCanvasKey(null));
+    if (stale === null) throw new Error("no persisted canvas");
+    const sealed = sealRefusedChatOpenExpectation(ADDRESS, token, B);
+    if (sealed === null) throw new Error("the refusal was not sealed");
+    useEpicCanvasStore
+      .getState()
+      .retireRefusedChatTiles(ADDRESS.epicId, sealed.members, TAB);
+    sealed.announce();
+    useEpicCanvasStore.getState().setActiveTab(TAB);
+
+    observer.active = true;
+    window.localStorage.setItem(epicCanvasKey(null), stale);
+    await useEpicCanvasStore.persist.rehydrate();
+
+    expect(observer.seen.length).toBeGreaterThan(0);
+    expect(
+      observer.seen.every(({ chatInstances }) => !chatInstances.includes(B)),
+    ).toBe(true);
+    expect(openChatInstances()).toEqual([]);
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(OTHER_TAB);
+  });
+
+  it("applies a canvas snapshot with no retirements without scanning tabs for retired ids", () => {
+    openB();
+    fileB(false);
+    const snapshot = echoSnapshot();
+    const entries = vi.spyOn(Object, "entries");
+    try {
+      applyEpicCanvasDesktopProjection({
+        ...snapshot,
+        revision: 16,
+        activeTabId: TAB,
+      });
+      const state = useEpicCanvasStore.getState();
+      expect(state.activeTabId).toBe(TAB);
+      expect(projectCanvasByTabIdForDesktop(state)).toEqual(
+        snapshot.canvasByTabId,
+      );
+      expect(
+        entries.mock.calls.some(([value]) => value === state.tabsById),
+      ).toBe(false);
+    } finally {
+      entries.mockRestore();
+    }
+  });
+});
+
+it("discards an unplaced filing when the only tile at the address is foreign", () => {
+  useEpicCanvasStore.getState().openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));
+  const foreignOnly = useEpicCanvasStore.getState();
+  resetBaseline();
+  const install = installChatOpenExpectation(ADDRESS, EXPECTED, "agt-public-1");
+  expect(install.kind).toBe("filed");
+  // Isolate the discard decision from the canvas rule, which would already
+  // forfeit the filing if this foreign canvas were published.
+  const read = vi
+    .spyOn(useEpicCanvasStore, "getState")
+    .mockReturnValueOnce(foreignOnly);
+  try {
+    discardUnplacedChatOpenExpectation(install, TILE_NOT_PLACED);
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+  } finally {
+    read.mockRestore();
+  }
 });
 
 describe("filing an open beside a tile tagged with another owner", () => {

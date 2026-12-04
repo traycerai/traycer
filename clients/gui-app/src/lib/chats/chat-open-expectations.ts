@@ -63,6 +63,9 @@ export interface ChatOpenAddress {
 }
 
 const entries = new Map<string, ChatOpenExpectationEntry>();
+// Desktop layout writes do not acknowledge a particular canvas revision to
+// this store. Keep retired, never-reused instance IDs for this renderer.
+const retiredInstances = new Set<string>();
 /**
  * The tile instances under each held entry, from the fitting tiles at its
  * address when it was filed on: while unchecked, every fitting one seen there
@@ -178,8 +181,8 @@ export function placeChatOpenTile<
  * open created no tile the entry it filed is taken back, since the canvas never
  * gains a tile at the address and the close watcher would never drop it. Only
  * the entry this open filed (its token still held), and only while no tile at
- * the address is open: an entry the open found held, or one a tile now stands
- * on, is never touched. A background creation is a tile.
+ * the address fits the expectation. An entry the open found held or a fitting
+ * tile now stands on stays held. A background creation is a tile.
  */
 export function discardUnplacedChatOpenExpectation(
   install: ChatOpenExpectationInstall,
@@ -189,8 +192,10 @@ export function discardUnplacedChatOpenExpectation(
   endPlacing(install);
   const key = keyOf(install.address);
   if (placement.kind === "created") return;
-  if (entries.get(key)?.token !== install.token) return;
-  if (openChatTiles(useEpicCanvasStore.getState()).has(key)) return;
+  const held = entries.get(key);
+  if (held?.token !== install.token) return;
+  const atAddress = openChatTiles(useEpicCanvasStore.getState()).get(key);
+  if (fittingIds(atAddress, held.expected).length > 0) return;
   entries.delete(key);
   instancesUnder.delete(key);
   notify();
@@ -301,6 +306,7 @@ function retireUncheckedInstances(
   epicId: string,
   instanceIds: ReadonlySet<string>,
 ): void {
+  instanceIds.forEach((id) => retiredInstances.add(id));
   markTileInstancesUnrestorable(instanceIds);
   queueMicrotask(() => {
     useEpicCanvasStore.getState().retireChatTileInstances(epicId, instanceIds);
@@ -387,6 +393,9 @@ function forfeitOnForeignArrival(
     if (placed.size > 0) retire.push({ epicId: now.epicId, members: placed });
   }
   if (retire.length === 0) return null;
+  for (const { members } of retire) {
+    members.forEach((id) => retiredInstances.add(id));
+  }
   return { retire, afterPublish: () => announceForfeits(forfeited) };
 }
 
@@ -452,7 +461,7 @@ let watchingCanvas = false;
 function watchCanvasOnce(): void {
   if (watchingCanvas) return;
   watchingCanvas = true;
-  ruleCanvasWritesWith(forfeitOnForeignArrival);
+  ruleCanvasWritesWith(forfeitOnForeignArrival, retiredInstances);
   useEpicCanvasStore.subscribe((state, previous) => {
     if (
       entries.size === 0 ||
@@ -590,6 +599,7 @@ export function __resetChatOpenExpectationsForTests(): void {
   entries.clear();
   instancesUnder.clear();
   placing.clear();
+  retiredInstances.clear();
   nextToken = 0;
   notify();
 }

@@ -14,7 +14,7 @@ import {
   renderHook,
   waitFor,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -63,6 +63,7 @@ import {
   useChatOpenExpectation,
   reissueCheckedChatOpenExpectation,
   installChatOpenExpectation,
+  placeChatOpenTile,
 } from "@/lib/chats/chat-open-expectations";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -255,7 +256,14 @@ import { __resetCrossWindowEpicVisibilityForTests } from "@/lib/epics/cross-wind
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  applyEpicCanvasDesktopProjection,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+import {
+  projectCanvasByTabIdForDesktop,
+  projectTabsForDesktop,
+} from "@/stores/epics/canvas/canvas-desktop-projection";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -1735,6 +1743,110 @@ describe("a tile holding an open expectation follows the line of the peer servin
   }
 
   const checked = () => readChatOpenExpectation(ADDRESS)?.checked;
+
+  it.each(["forfeit", "refusal"])(
+    "never remounts a tile or opens another session when desktop replays it after %s",
+    async (retirement) => {
+      const tabId = "replayed-tab";
+      const instanceId = "replayed-tile";
+      const mounted = vi.fn();
+      const opened = serveFromAMachine();
+      const install = installChatOpenExpectation(
+        ADDRESS,
+        EXPECTED,
+        "agt-public-1",
+      );
+      placeChatOpenTile(install, () => {
+        openAddressTile(tabId, instanceId);
+        return { placement: { kind: "created", instanceId } } as const;
+      });
+
+      function Tile() {
+        useEffect(() => {
+          mounted();
+        }, []);
+        useChatSessionHandle(CHAT_ID, OWNER_HOST_ID, true);
+        const expectation = useChatOpenExpectation(ADDRESS);
+        const fatalClose = useExistingChatSessionFatalClose(
+          ADDRESS.epicId,
+          CHAT_ID,
+          OWNER_HOST_ID,
+          expectation,
+        );
+        useCloseRefusedAddressOpen({
+          address: ADDRESS,
+          instanceId,
+          expectation,
+          fatalClose,
+          retire: (members) => {
+            useEpicCanvasStore
+              .getState()
+              .retireRefusedChatTiles(ADDRESS.epicId, members, tabId);
+          },
+        });
+        return null;
+      }
+
+      function Canvas() {
+        const tile = useEpicCanvasStore(
+          (state) => state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId],
+        );
+        return tile === undefined ? null : <Tile />;
+      }
+
+      render(<Canvas />, { wrapper });
+      await waitFor(() => expect(opened).toHaveLength(1));
+      expect(states(opened[0])).toBe("expected");
+      expect(checked()).toBe(false);
+      const before = useEpicCanvasStore.getState();
+      const epicTabs = projectTabsForDesktop(before);
+      const canvasByTabId = projectCanvasByTabIdForDesktop(before);
+      if (epicTabs === undefined || canvasByTabId === undefined) {
+        throw new Error("expected a complete desktop projection");
+      }
+      const stale = {
+        epicTabs,
+        canvasByTabId,
+        activeTabId: before.activeTabId,
+        landingDrafts: [],
+        activeLandingDraftId: null,
+      };
+      act(() => {
+        applyEpicCanvasDesktopProjection({ ...stale, revision: 15 });
+        if (retirement === "forfeit") {
+          const store = useEpicCanvasStore.getState();
+          store.openEpicTabWithId("foreign-tab", ADDRESS.epicId, "Task");
+          store.openTileInTab("foreign-tab", {
+            ...makeOpenableNodeRef({
+              id: CHAT_ID,
+              instanceId: "foreign-tile",
+              type: "chat",
+              name: "Foreign chat",
+              hostId: OWNER_HOST_ID,
+            }),
+            ownerUserId: "other-owner",
+          });
+        } else {
+          opened[0]?.session.emitFatalWithCode(
+            CHAT_EXPECTATION_MISMATCH_CODE,
+            "refused",
+          );
+        }
+      });
+      expect(addressTiles()).not.toContain(instanceId);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+
+      await act(() => {
+        applyEpicCanvasDesktopProjection({ ...stale, revision: 16 });
+        return Promise.resolve();
+      });
+      expect({
+        visible: addressTiles().includes(instanceId),
+        mounts: mounted.mock.calls.length,
+        subscribes: opened.length,
+      }).toEqual({ visible: false, mounts: 1, subscribes: 1 });
+    },
+  );
 
   it("pins the first open to the expectation's minor, and the first frame of a 1.49 peer marks it checked, without resubscribing", async () => {
     const { opened, serve } = await openExpectingTile();
