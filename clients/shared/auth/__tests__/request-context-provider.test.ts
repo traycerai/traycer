@@ -810,3 +810,44 @@ describe("RequestContextProvider - provider contract is raw-token-free (static g
     expect(_exact).toBe(true);
   });
 });
+
+/** `announceBearerRenewalDelayed()` / `onBearerRenewalDelayed(...)`: driven only by the auth boundary. */
+describe("DefaultRequestContextProvider - bearer renewal delayed announcement", () => {
+  function signedInProvider(): DefaultRequestContextProvider {
+    const provider = createProvider();
+    provider.setSignedIn({
+      user: createAuthenticatedUserFixture({}),
+      bearerToken: "bearer-1",
+      operationId: undefined,
+      externalAbortSignal: undefined,
+    });
+    return provider;
+  }
+
+  it("invokes a registered listener when announced, and not after its disposer ran", () => {
+    const provider = signedInProvider();
+    let callCount = 0;
+    const dispose = provider.onBearerRenewalDelayed(() => {
+      callCount += 1;
+    });
+
+    provider.announceBearerRenewalDelayed();
+    expect(callCount).toBe(1);
+
+    dispose();
+    provider.announceBearerRenewalDelayed();
+    expect(callCount).toBe(1);
+  });
+
+  it("is a no-op while signed out", () => {
+    const provider = createProvider();
+    let called = false;
+    provider.onBearerRenewalDelayed(() => {
+      called = true;
+    });
+
+    provider.announceBearerRenewalDelayed();
+
+    expect(called).toBe(false);
+  });
+});

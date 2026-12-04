@@ -634,6 +634,7 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
         }),
         readLiveness: undefined,
         readLiveSupervisorPid: () => Promise.resolve(null),
+        terminalRunHolds: () => Promise.resolve(false),
         onHostUnresponsive: () => undefined,
       });
 

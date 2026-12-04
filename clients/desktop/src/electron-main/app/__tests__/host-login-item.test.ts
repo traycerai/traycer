@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import electronLog from "electron-log";
+import { spawn } from "node:child_process";
 import { LAUNCHCTL_BOOTOUT_WAIT_TIMEOUT_MS } from "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds";
 import type { ProbeCommandResult } from "@traycer-clients/shared/host-lifecycle";
 import {
@@ -225,6 +226,7 @@ function makeFakeChild(): FakeChildHandle {
 // Imported AFTER the mocks so module-init evaluates against them.
 const {
   registerHostLoginItem,
+  readHostLaunchdJobTarget,
   readHostLaunchdJobs,
   readHostLoginItemStatus,
   readParkedRegistrationTakeover,
@@ -3147,5 +3149,109 @@ describe("registerHostLoginItem / unregisterHostLoginItemGuarded - launchctl boo
     expect(
       readJob.mock.calls.map(([target]) => target.split("/").at(-1)),
     ).toEqual(["ai.traycer.host.agent", "ai.traycer.host"]);
+  });
+});
+
+describe("readHostLaunchdJobTarget", () => {
+  function printResult(
+    exitCode: number,
+    stdout: string,
+    stderr: string,
+  ): ProbeCommandResult {
+    return {
+      exitCode,
+      stdout,
+      stderr,
+      timedOut: false,
+      spawnFailed: false,
+      signal: null,
+    };
+  }
+
+  function jobPrint(fields: readonly string[]): ProbeCommandResult {
+    return printResult(
+      0,
+      [
+        "gui/501/ai.traycer.host.agent = {",
+        ...fields.map((field) => `\t${field}`),
+        "}",
+        "",
+      ].join("\n"),
+      "",
+    );
+  }
+
+  async function exitedPid(): Promise<number> {
+    const child = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", () => resolve());
+    });
+    if (child.pid === undefined) throw new Error("test fixture: no pid");
+    return child.pid;
+  }
+
+  afterEach(() => {
+    overrideAgentPrintRunnerForTests(null);
+  });
+
+  it.each([
+    [
+      "launchd has no such job",
+      () => printResult(113, "", "Could not find specified service\n"),
+    ],
+    [
+      "the job is idle",
+      () => jobPrint(["state = waiting", "path = /some/path"]),
+    ],
+  ] as const)("is absent when %s", async (_label, print) => {
+    overrideAgentPrintRunnerForTests(async () => print());
+
+    await expect(readHostLaunchdJobTarget()).resolves.toEqual({
+      kind: "absent",
+    });
+  });
+
+  it.each([
+    [
+      "launchctl could not be run",
+      async (): Promise<ProbeCommandResult> => ({
+        ...printResult(-1, "", ""),
+        spawnFailed: true,
+      }),
+    ],
+    [
+      "launchctl timed out",
+      async (): Promise<ProbeCommandResult> => ({
+        ...printResult(-1, "", ""),
+        timedOut: true,
+      }),
+    ],
+    [
+      "the job runs but launchd printed no pid",
+      async () => jobPrint(["state = running", "path = /some/path"]),
+    ],
+    [
+      "the job's pid has no readable start identity",
+      async () => jobPrint(["state = running", `pid = ${await exitedPid()}`]),
+    ],
+  ] as const)("is unreadable when %s", async (_label, print) => {
+    overrideAgentPrintRunnerForTests(print);
+
+    await expect(readHostLaunchdJobTarget()).resolves.toEqual({
+      kind: "unreadable",
+    });
+  });
+
+  it("publishes a running job's pid and start identity", async () => {
+    overrideAgentPrintRunnerForTests(async () =>
+      jobPrint(["state = running", `pid = ${process.pid}`]),
+    );
+
+    await expect(readHostLaunchdJobTarget()).resolves.toMatchObject({
+      kind: "published",
+      pid: process.pid,
+      startIdentity: expect.any(String),
+    });
   });
 });
