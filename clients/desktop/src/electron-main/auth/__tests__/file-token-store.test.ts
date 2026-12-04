@@ -1522,11 +1522,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       const dropText = "outgoing-account-only-text";
       const failed = undeliveredSendRecordKey(
         initial,
-        `${IDENTITY.id}epic-failed`,
+        `${IDENTITY.id}\u001fepic-failed`,
       );
       const active = undeliveredSendRecordKey(
         initial,
-        `${IDENTITY.id}epic-pending`,
+        `${IDENTITY.id}\u001fepic-pending`,
       );
       const send = undeliveredSendRecordKey(pending, "owned-send");
       const stage = undeliveredSendRecordKey(staged, "pending-send:owned-send");
@@ -1547,7 +1547,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         staged,
         "retry-request:pending-send:owned-send",
       );
-      const keep = undeliveredSendRecordKey(initial, `${other}epic-keep`);
+      const keep = undeliveredSendRecordKey(initial, `${other}\u001fepic-keep`);
       const writer = { windowId: "w1", liveWindowIds: ["w1"] };
       const token = "outgoing-token";
       const auth = makeStore();
@@ -1711,7 +1711,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           "utf8",
         );
         expect(file).not.toContain(dropText);
-        expect(file).not.toContain(encodeURIComponent(IDENTITY.id + ""));
+        expect(file).not.toContain(encodeURIComponent(IDENTITY.id + "\u001f"));
         expect(file).not.toContain("connected-stage");
         expect(file).not.toContain("legacy-orphan-pick");
         expect(file).not.toContain("owned-orphan-pick");

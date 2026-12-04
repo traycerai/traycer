@@ -501,21 +501,22 @@ function stampShown(window: SendWindow, draftId: string): boolean {
 }
 
 /**
- * Wait for `work`, which waits on main's window file: its writes go out in
- * batches on a timer, and land on the real disk.
+ * Drain main's write batches directly. Time spent waiting for disk must
+ * never spend any of a Send's deadline.
  */
 async function landed<T>(work: Promise<T>): Promise<T> {
   const state = { done: false };
-  const tracked = work.finally(() => {
+  const finish = (): void => {
     state.done = true;
-  });
+  };
+  void work.then(finish, finish);
   while (!state.done) {
-    await vi.advanceTimersByTimeAsync(100);
+    await Promise.allSettled(mains.map(({ disk }) => disk.flush()));
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
   }
-  return tracked;
+  return work;
 }
 
 /** Let the windows' reads, locks and timers run, `ms` of fake time. */
@@ -640,6 +641,26 @@ function stageLandingPick(main: LandingSendsTestMain, workspacePath: string) {
 }
 
 describe("a landing Send on the desktop", () => {
+  it("persists a window draft without advancing the send clock", async () => {
+    const main = await startMain(null);
+    const window = await openWindow(main, {
+      id: "w1",
+      userId: ALICE,
+      host: new FakeHost(),
+    });
+    const beforeWrite = Date.now();
+    await writeDraft(window, DRAFT, "ship it");
+    expect(Date.now()).toBe(beforeWrite);
+    const saved: unknown = JSON.parse(
+      await readFile(join(main.directory, "desktop-windows.json"), "utf8"),
+    );
+    expect(saved).toMatchObject({
+      windows: {
+        w1: { landingDrafts: [{ id: DRAFT, content: doc("ship it") }] },
+      },
+    });
+  });
+
   it("consumes an already confirmed Chromium receipt with its original timestamp", async () => {
     const main = await startMain(null);
     const key = landingDraftRetirementKey(DRAFT);
@@ -1442,6 +1463,7 @@ describe("a landing Send on the desktop", () => {
     expect(heard).toEqual([
       {
         coverage: "complete",
+        displacedDraftRevision: 1,
         stamps: {},
         clearedStamps: {},
         retiredDraftIds: [],
