@@ -183,10 +183,21 @@ describe("the bridge vocabulary and its version", () => {
     // 14 since incremental replica-data settlements and provisional root
     // updates. The worker now reports retained task-row bytes separately, so
     // an older worker would leave that managed data invisible to main.
-    // 15 since the worker dispatches `expire-pending-chat-creation-for-cloud-row`.
-    // A v14 worker would drop that command, leaving a team host's stand-in in
-    // place after the environment arm serves the chat.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(15);
+    // 16 since replacement write custody and GUID-scoped body traffic.
+    // 17 sends a pinned body cut and settles carried edits on the target.
+    // 18 carries artifact-scoped seed requirements and body completeness.
+    // 19 publishes exact renderer cut coverage on the body return leg.
+    // 20 reads an outgoing session's pending chat creations and carries them
+    // to its successor.
+    // 21 carries the rows an outgoing session showed into its successor until
+    // the successor's first list answer.
+    // 22 says when a body batch is unanswered.
+    // 23 pauses the sending of body batches.
+    // 24 since every chat record row carries `pendingMove` and the worker takes
+    // no terminal-agent record commands. A v23 worker would project a row the
+    // host is still converting as an openable chat.
+    // 25 states and clears a candidate body's published-position demand.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(25);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -212,6 +223,8 @@ describe("the bridge vocabulary and its version", () => {
       "accounting/books",
       "accounting/settle",
       "body/doc-in",
+      "body/cuts-covered",
+      "body/offered",
       "body/awareness-in",
     ]);
     // CALLS too, which this pin did not cover until `mutation/apply` was added
@@ -231,9 +244,15 @@ describe("the bridge vocabulary and its version", () => {
       // that the shared suite gets run.
       "body/release",
       "body/demote",
+      "body/accept-carry",
+      "body/takeover-seed",
+      "body/read-carry",
+      "body/pause-sending",
       "body/update",
       "mutation/apply",
       "command/enqueue",
+      "command/adopt-replacement",
+      "chat-creations/read",
       "root/encode",
       "root/apply",
       "attachment/await",

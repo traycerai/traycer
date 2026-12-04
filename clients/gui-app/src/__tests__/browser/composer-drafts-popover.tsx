@@ -62,7 +62,6 @@ function landingTab(id: string, index: number): LandingDraftTab {
     selection: null,
     lastTouchedAt: Date.now() - (index + 1) * 60_000,
     settings: null,
-    composerMode: "chat",
     workspace: { folders: [], folderInfoByPath: {}, primaryPath: null },
     adoption: { state: "unadopted" },
     hostRevision: 0,

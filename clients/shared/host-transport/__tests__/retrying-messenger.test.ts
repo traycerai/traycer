@@ -16,6 +16,12 @@ import {
   type IHostMessenger,
 } from "../host-messenger";
 import {
+  markNeverSent,
+  markUpdateRestartRefusedBeforeEntry,
+  mayHaveReachedHost,
+  wasUpdateRestartRefusedBeforeEntry,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
   createDoorAwareRetryingMessenger,
   createRetryingMessenger,
   earlierRefusalOf,
@@ -30,11 +36,6 @@ import {
   recordLocalShutdownOpenRefusal,
 } from "../local-shutdown-refusal";
 import { jitteredBackoffFor } from "../backoff";
-import {
-  markUpdateRestartRefusedBeforeEntry,
-  mayHaveReachedHost,
-  wasUpdateRestartRefusedBeforeEntry,
-} from "@traycer/protocol/host-transport/remote/rpc-types";
 import type {
   FatalErrorDetails,
   HostResponseFrame,
@@ -66,6 +67,19 @@ function retryableError(): RetryableTransportError {
     method: "host.echo",
     fatalDetails: null,
   });
+}
+
+/** A session its caller closed before this attempt's frame was written. */
+function callerClosedBeforeSend(): HostTransportFailureError {
+  const error = new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "Remote session is closed",
+    requestId: "req",
+    method: "host.echo",
+    fatalDetails: null,
+  });
+  markNeverSent(error);
+  return error;
 }
 
 /**
@@ -127,7 +141,11 @@ function correlatedUpdateRestartResponse(): RetryableTransportError {
       },
     },
   };
-  const refusal = localShutdownResponseRefusal(response, "host.echo");
+  const refusal = localShutdownResponseRefusal(
+    response,
+    response.requestId,
+    "host.echo",
+  );
   if (refusal === null) throw new Error("expected a correlated refusal");
   return refusal;
 }
@@ -1114,6 +1132,60 @@ describe("createRetryingMessenger", () => {
     if (!(failure instanceof HostTransportFailureError)) return;
     expect(failure.fatalDetails).toBeNull();
     expect(failure.method).toBe("host.echo");
+  });
+
+  it("passes on a session closed before the only attempt left, and it reads as not reached", async () => {
+    const closed = callerClosedBeforeSend();
+    const { messenger } = fakeInner([closed]);
+    const { policy } = makeRecordingPolicy(2, 100, 1_000, () => 0.5);
+
+    const failure = await createRetryingMessenger(messenger, policy)
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: "k-1",
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    expect(failure).toBe(closed);
+    expect(mayHaveReachedHost(failure)).toBe(false);
+  });
+
+  it("keeps an earlier sent-and-lost attempt when a later one was closed before it left", async () => {
+    const closed = callerClosedBeforeSend();
+    const { messenger } = fakeInner([keyEarnedRetryableError(), closed]);
+    const { policy } = makeRecordingPolicy(1, 0, 0, () => 0);
+
+    const failure = await createRetryingMessenger(messenger, policy)
+      .request(
+        "host.echo",
+        { message: "hi" },
+        {
+          idempotencyKey: "k-1",
+          authority: authority(),
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+        },
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    expect(failure).toBeInstanceOf(HostTransportFailureError);
+    expect(failure).toMatchObject({
+      message: closed.message,
+      fatalDetails: null,
+    });
+    expect(mayHaveReachedHost(failure)).toBe(true);
   });
 
   it("a superseded auth recovery with no earlier send is passed on as it is", async () => {

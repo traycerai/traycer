@@ -12,11 +12,7 @@ import type { ConfirmDestructiveDialogProps } from "@/components/ui/confirm-dest
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 const dialogRuntime = vi.hoisted(() => {
-  const node = (
-    id: string,
-    type: "chat" | "terminal-agent",
-    parentId: string | null,
-  ) => ({
+  const node = (id: string, type: "chat", parentId: string | null) => ({
     id,
     parentId,
     title: id,
@@ -28,7 +24,6 @@ const dialogRuntime = vi.hoisted(() => {
   return {
     state: {
       chatRecordListAuthoritative: true,
-      tuiAgentRecordListAuthoritative: true,
       tree: {
         rootIds: ["agent-root"],
         childrenByParent: {
@@ -38,11 +33,7 @@ const dialogRuntime = vi.hoisted(() => {
         nodeById: {
           "agent-root": node("agent-root", "chat", null),
           "nested-chat": node("nested-chat", "chat", "agent-root"),
-          "nested-terminal": node(
-            "nested-terminal",
-            "terminal-agent",
-            "nested-chat",
-          ),
+          "nested-terminal": node("nested-terminal", "chat", "nested-chat"),
         },
       },
     },
@@ -58,12 +49,7 @@ const dialogRuntime = vi.hoisted(() => {
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(
     selector: (
-      state: Pick<
-        OpenEpicState,
-        | "tree"
-        | "chatRecordListAuthoritative"
-        | "tuiAgentRecordListAuthoritative"
-      >,
+      state: Pick<OpenEpicState, "tree" | "chatRecordListAuthoritative">,
     ) => T,
   ): T => selector(dialogRuntime.state),
 }));
@@ -92,8 +78,7 @@ vi.mock("@/hooks/epic/use-epic-delete-agent-subtree", () => ({
 vi.mock("@/hooks/epic/use-agent-subtree-delete-blocker", () => ({
   useAgentSubtreeDeleteBlocker: () =>
     dialogRuntime.blockedReason ??
-    (!dialogRuntime.state.chatRecordListAuthoritative ||
-    !dialogRuntime.state.tuiAgentRecordListAuthoritative
+    (!dialogRuntime.state.chatRecordListAuthoritative
       ? "Nested agents are still loading."
       : null),
 }));
@@ -125,7 +110,6 @@ describe("AgentDeleteConfirmDialog", () => {
 
   beforeEach(() => {
     dialogRuntime.state.chatRecordListAuthoritative = true;
-    dialogRuntime.state.tuiAgentRecordListAuthoritative = true;
     dialogRuntime.blockedReason = null;
     dialogRuntime.deleteSubtree.mockReset();
     dialogRuntime.deleteSubtree.mockResolvedValue(true);
@@ -196,8 +180,8 @@ describe("AgentDeleteConfirmDialog", () => {
     expect(props.onOpenChange).not.toHaveBeenCalledWith(false);
   });
 
-  it("does not claim a descendant count while either record list is still unknown", () => {
-    dialogRuntime.state.tuiAgentRecordListAuthoritative = false;
+  it("does not claim a descendant count while the chat record list is still unknown", () => {
+    dialogRuntime.state.chatRecordListAuthoritative = false;
     const props = dialogProps({});
     render(<AgentDeleteConfirmDialog {...props} />);
 

@@ -81,11 +81,12 @@ import {
 } from "../host/lifecycle-admission";
 import {
   probeDesktopPresenceLiveness,
-  readDesktopPresence,
+  readDesktopPresenceProvingAbsence,
   markSupervisorRunOwed,
   readHostLifecyclePolicy,
   readInheritableRunOwnership,
   removeSupervisorRecords,
+  republishSupervisorRecords,
   writeSupervisorRecords,
   type InheritedRunOwnership,
   type ObservedDesktopPresence,
@@ -642,6 +643,8 @@ export interface SupervisorLifecycleDeps extends Omit<
     environment: Environment,
     records: SupervisorRecords,
   ) => Promise<void>;
+  /** `republishSupervisorRecords`; never throws. */
+  readonly republishRecords: (environment: Environment) => Promise<void>;
   readonly removeRecords: (
     environment: Environment,
     supervisorPid: number,
@@ -1046,7 +1049,10 @@ const defaultRunDeps: RunHostStartDeps = {
     ),
   lifecycle: {
     readPolicy: readHostLifecyclePolicy,
-    readPresence: readDesktopPresence,
+    // A presence claimed aside reads `unreadable`: admission parks on it as
+    // on `absent`, and the observer holds its stop clock.
+    readPresence: (environment) =>
+      readDesktopPresenceProvingAbsence(environment),
     probePresence: probeDesktopPresenceLiveness,
     // These two are resolved at call time, not at module load: `index.ts`
     // imports this module, and a suite that mocks `host/host-start-adoption`
@@ -1055,6 +1061,7 @@ const defaultRunDeps: RunHostStartDeps = {
     consumeAdoption: (environment, serviceLabel, adoptionNonce) =>
       consumeHostStartAdoption(environment, serviceLabel, adoptionNonce),
     writeRecords: writeSupervisorRecords,
+    republishRecords: republishSupervisorRecords,
     // An exit that owes a successor marks the run state it keeps: that mark,
     // not the file's mere survival, is what lets a successor inherit it. A
     // SIGKILL, power loss or session end leaves the file too, unmarked.
@@ -2909,6 +2916,8 @@ export async function runHostStart(
           adopted: published.runState.adopted,
           lastPresence: published.runState.lastPresence,
         },
+        republishOwnRecords: () =>
+          deps.lifecycle.republishRecords(opts.environment),
         publishRunState: (facts) =>
           writeSupervisorRunStateBestEffort({
             deps,

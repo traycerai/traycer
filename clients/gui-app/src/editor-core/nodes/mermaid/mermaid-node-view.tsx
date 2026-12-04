@@ -13,6 +13,7 @@ import {
   useState,
 } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { appLogger, describeLogErrorSummary } from "@/lib/logger";
@@ -55,7 +56,7 @@ interface RenderState {
 }
 
 export function MermaidNodeView(props: NodeViewProps) {
-  const { node, updateAttributes, selected, editor } = props;
+  const { node, updateAttributes, selected, editor, getPos } = props;
   const rawCode = (node.attrs as { code?: string }).code ?? "";
 
   const editable = editor.isEditable;
@@ -88,9 +89,31 @@ export function MermaidNodeView(props: NodeViewProps) {
   const activeCode = editing ? draft : rawCode;
 
   const draftRef = useRef(draft);
+  const draftEdited = useRef(false);
+  const handleDraftChange = useCallback((code: string) => {
+    draftEdited.current = true;
+    setDraft(code);
+  }, []);
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
+
+  const commitDraft = useCallback(
+    (code: string) => {
+      if (draftEdited.current || code !== EMPTY_PLACEHOLDER) {
+        updateAttributes({ code });
+        return;
+      }
+      editor.commands.command(({ tr }) => {
+        const pos = getPos();
+        if (typeof pos !== "number") return false;
+        tr.setNodeMarkup(pos, undefined, { ...node.attrs, code });
+        tr.setMeta(AUTOMATIC_BODY_EDIT_META, true);
+        return true;
+      });
+    },
+    [editor, getPos, node.attrs, updateAttributes],
+  );
 
   // Debounced attribute commit - writes flow to Yjs at most every 300ms.
   const attrTimerRef = useRef<number | null>(null);
@@ -101,7 +124,7 @@ export function MermaidNodeView(props: NodeViewProps) {
       window.clearTimeout(attrTimerRef.current);
     attrTimerRef.current = window.setTimeout(() => {
       attrTimerRef.current = null;
-      updateAttributes({ code: draftRef.current });
+      commitDraft(draftRef.current);
     }, ATTR_DEBOUNCE_MS);
     return () => {
       if (attrTimerRef.current !== null) {
@@ -109,7 +132,7 @@ export function MermaidNodeView(props: NodeViewProps) {
         attrTimerRef.current = null;
       }
     };
-  }, [draft, editing, rawCode, updateAttributes]);
+  }, [draft, editing, rawCode, commitDraft]);
 
   // Debounced render - avoids reparsing on every keystroke.
   const renderTimerRef = useRef<number | null>(null);
@@ -196,15 +219,16 @@ export function MermaidNodeView(props: NodeViewProps) {
           attrTimerRef.current = null;
         }
         if (draftRef.current !== rawCode) {
-          updateAttributes({ code: draftRef.current });
+          commitDraft(draftRef.current);
         }
         return false;
       }
       // Opening - seed draft from current code (empty case handled above).
+      draftEdited.current = false;
       setDraft(rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER);
       return true;
     });
-  }, [rawCode, updateAttributes]);
+  }, [rawCode, commitDraft]);
 
   const ariaLabel = useMemo(
     () => deriveMermaidAriaLabel(activeCode),
@@ -310,7 +334,7 @@ export function MermaidNodeView(props: NodeViewProps) {
             >
               <MermaidCodeEditor
                 value={draft}
-                onChange={setDraft}
+                onChange={handleDraftChange}
                 onCommit={handleToggleEdit}
                 onCancel={handleToggleEdit}
                 focusOnMount

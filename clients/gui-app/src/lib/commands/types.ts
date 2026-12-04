@@ -116,6 +116,8 @@ export interface CommandItem {
    * Prevent selection in cmdk while retaining the row as contextual feedback.
    */
   readonly disabled?: boolean;
+  /** Recheck dispatch-time availability for an item backed by live evidence. */
+  readonly readDisabled?: () => boolean;
   /** Keep the current picker mounted for an inline action such as Retry. */
   readonly keepOpen?: boolean;
   /** Agent-tree presentation metadata used by the unified Agents opener. */
@@ -124,7 +126,6 @@ export interface CommandItem {
     readonly depth: number;
     readonly ancestorIds: ReadonlyArray<string>;
     readonly hasChildren: boolean;
-    readonly interface: "chat" | "terminal";
     readonly activity: "turn" | "background" | "idle";
   };
   /** Artifact-tree presentation metadata used by the Artifacts opener. */

@@ -1,15 +1,27 @@
 import type { ReactNode } from "react";
+import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   render,
   renderHook,
+  screen,
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { voiceQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type {
+  AuthEra,
+  RequestContextListener,
+  RequestContextProvider,
+} from "@traycer-clients/shared/auth/request-context-provider";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import { ComposerCallButton } from "@/components/layout/voice/composer-call";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { VoiceAvailabilityLifecycleBridge } from "@/providers/voice-availability-lifecycle-bridge";
 import { useVoiceAvailabilityQuery } from "../use-voice-availability-query";
 
@@ -25,15 +37,43 @@ type Availability =
 
 const fake = vi.hoisted(() => ({
   getVoiceAvailability: vi.fn<() => Promise<Availability>>(),
+  era: { identity: "u1", credentialGeneration: 1 } as AuthEra,
+  changes: new Set<RequestContextListener>(),
+  bearerRotations: new Set<() => void>(),
+  sessionVerifications: new Set<(nextEra: AuthEra) => void>(),
+  requestContextProvider: null as Pick<
+    RequestContextProvider,
+    "onChange" | "onBearerRotated" | "onSessionVerified"
+  > | null,
   binding: null as {
     readonly hostId: string;
     readonly auth: {
       readonly generation: number;
       readonly getVoiceAvailability: () => Promise<Availability>;
+      readonly currentAuthEra: () => AuthEra;
+      readonly getRequestContextProvider: () => Pick<
+        RequestContextProvider,
+        "onChange" | "onBearerRotated" | "onSessionVerified"
+      >;
     };
   } | null,
   generation: 0,
 }));
+
+fake.requestContextProvider = {
+  onChange: (listener) => {
+    fake.changes.add(listener);
+    return () => fake.changes.delete(listener);
+  },
+  onBearerRotated: (listener) => {
+    fake.bearerRotations.add(listener);
+    return () => fake.bearerRotations.delete(listener);
+  },
+  onSessionVerified: (listener) => {
+    fake.sessionVerifications.add(listener);
+    return () => fake.sessionVerifications.delete(listener);
+  },
+};
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => fake.binding,
@@ -50,22 +90,63 @@ function bindFreshAuth(hostId: string): void {
     auth: {
       generation: fake.generation,
       getVoiceAvailability: fake.getVoiceAvailability,
+      currentAuthEra: () => fake.era,
+      getRequestContextProvider: () => {
+        if (fake.requestContextProvider === null)
+          throw new Error("The request context provider is unavailable");
+        return fake.requestContextProvider;
+      },
     },
   };
 }
 
 let queryClient = new QueryClient();
+let stopReasking: (() => void) | null = null;
 
 function wrapper(props: { readonly children: ReactNode }): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
-      {props.children}
+      <TooltipProvider>{props.children}</TooltipProvider>
     </QueryClientProvider>
   );
 }
 
+function rotateBearer(): void {
+  fake.era = {
+    ...fake.era,
+    credentialGeneration: fake.era.credentialGeneration + 1,
+  };
+  for (const listener of [...fake.bearerRotations]) listener();
+}
+
+function VoiceCallAvailabilityHarness(): ReactNode {
+  const availability = useVoiceAvailabilityQuery(true);
+  const isAvailable = availability.data?.available;
+  useEffect(() => {
+    if (isAvailable === undefined) return;
+    useVoiceSessionStore
+      .getState()
+      .setAvailability(isAvailable ? "live" : "dormant");
+  }, [isAvailable]);
+  return (
+    <ComposerCallButton
+      target={{ botId: "bot-1", threadId: null }}
+      botTitle="Tracy"
+      testId="voice"
+    />
+  );
+}
+
 beforeEach(() => {
-  queryClient = new QueryClient();
+  queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retry: false },
+    },
+  });
+  fake.changes.clear();
+  fake.bearerRotations.clear();
+  fake.sessionVerifications.clear();
+  fake.era = { identity: "u1", credentialGeneration: 1 };
   fake.getVoiceAvailability.mockReset();
   fake.getVoiceAvailability.mockResolvedValue({
     kind: "ok",
@@ -82,7 +163,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopReasking?.();
+  stopReasking = null;
   queryClient.clear();
+  useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -170,6 +254,36 @@ describe("useVoiceAvailabilityQuery", () => {
     });
 
     await waitFor(() => expect(result.current.data?.available).toBe(false));
+    expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-asks a refused availability read after same-user rotation and shows Call", async () => {
+    fake.getVoiceAvailability
+      .mockRejectedValueOnce(new Error("refused under the old bearer"))
+      .mockResolvedValueOnce({
+        kind: "ok",
+        available: true,
+        voiceSelection: null,
+      });
+    const auth = fake.binding?.auth;
+    if (auth === undefined)
+      throw new Error("Voice auth binding is unavailable");
+    stopReasking = subscribeSignInReadsReask({ auth, queryClient });
+    useVoiceSessionStore.setState({
+      availability: "unknown",
+      driver: { start: vi.fn(), end: vi.fn(), setMuted: vi.fn() },
+    });
+    render(<VoiceCallAvailabilityHarness />, { wrapper });
+
+    await waitFor(() =>
+      expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(1),
+    );
+    expect(screen.queryByRole("button", { name: "Call Tracy" })).toBeNull();
+    act(rotateBearer);
+
+    expect(
+      await screen.findByRole("button", { name: "Call Tracy" }),
+    ).toBeTruthy();
     expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(2);
   });
 });

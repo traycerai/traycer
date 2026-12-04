@@ -172,7 +172,6 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
           seedKey,
           values,
           onSettingsChange: null,
-          tuiOnly: scope.tuiOnly,
           hostId: scope.hostId,
           chatLineCarriesAutoMode: scope.chatLineCarriesAutoMode,
           ultracodeCarried: scope.ultracodeCarried,

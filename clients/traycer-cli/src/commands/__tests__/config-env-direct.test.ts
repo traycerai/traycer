@@ -89,7 +89,7 @@ import { buildConfigShellRevertArgsCommand } from "../config-shell-revert-args";
 import { configShellGetCommand } from "../config-shell-get";
 import { configShellResetCommand } from "../config-shell-reset";
 import { buildConfigShellSetCommand } from "../config-shell-set";
-import { makeCtx } from "./hook-test-helpers";
+import { makeCtx } from "./command-test-helpers";
 
 interface FetchCall {
   readonly method: string;

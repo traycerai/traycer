@@ -414,6 +414,28 @@ export function hostTokenBearer(
 }
 
 /**
+ * `WsRpcClientOptions.heldHostBearerFor`: the host-only token held now, only
+ * while it is usable and not refused, read from the stored tokens alone. It
+ * never starts a mint.
+ */
+export function heldHostTokenBearerFor(
+  tokens: TrackedHostTokens,
+): (
+  hostId: string,
+  signIn: OpenFrameBearerSource,
+) => OpenFrameBearerSource | null {
+  return (hostId, signIn) => {
+    const userId = signIn.identity.userId;
+    if (!tokens.loaded() || !presentsHeldAsIs(tokens, userId, hostId))
+      return null;
+    return {
+      identity: { userId },
+      getBearerToken: () => tokens.current(userId, hostId)?.token ?? "",
+    };
+  };
+}
+
+/**
  * `WsRpcClientOptions.hostBearerFor` for a local door. A usable token goes at
  * once. With `waitForMint` false (before any dial) so does a held one of any
  * age while authn has not answered, with the mint in the background, and the

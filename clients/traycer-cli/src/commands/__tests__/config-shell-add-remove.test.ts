@@ -47,7 +47,7 @@ import { buildConfigShellAddCommand } from "../config-shell-add";
 import { buildConfigShellRemoveCommand } from "../config-shell-remove";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { readCliConfig, setShell } from "../../store/config-store";
-import { makeCtx } from "./hook-test-helpers";
+import { makeCtx } from "./command-test-helpers";
 
 // `fs.access(X_OK)` collapses to a plain existence check on Windows, so a
 // non-executable fixture reads as executable there. Only the case that hinges on

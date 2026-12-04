@@ -47,7 +47,6 @@ export function ActiveAgentsPanel(props: {
       viewTabId={props.viewTabId}
       self={props.self}
       descendants={props.descendants}
-      surface="composer-panel"
     />
   );
 

@@ -57,7 +57,6 @@ function harness(id: "codex" | "claude"): HarnessOption {
 function renderRail(args: {
   readonly leaderState: LeaderState;
   readonly harnesses: ReadonlyArray<HarnessOption>;
-  readonly lockedHarnessId: GuiHarnessId | null;
   readonly degradedHarnessIds: ReadonlySet<GuiHarnessId>;
 }): void {
   render(
@@ -71,7 +70,6 @@ function renderRail(args: {
         removedProfilesByHarnessId={EMPTY_REMOVED_PROFILES_BY_HARNESS_ID}
         activeProviderId={args.harnesses[0].id}
         activeProfileIdByHarnessId={new Map<GuiHarnessId, string | null>()}
-        lockedHarnessId={args.lockedHarnessId}
         degradedHarnessIds={args.degradedHarnessIds}
         preparingByHarnessId={new Map<GuiHarnessId, ProviderPackPreparing>()}
         pending={false}
@@ -93,7 +91,6 @@ describe("<ProviderRail /> leader-hint accessible name", () => {
     renderRail({
       leaderState: MOD_HELD_BY_PICKER,
       harnesses: [harness("codex")],
-      lockedHarnessId: null,
       degradedHarnessIds: new Set(),
     });
 
@@ -112,7 +109,6 @@ describe("<ProviderRail /> leader-hint accessible name", () => {
     renderRail({
       leaderState: MOD_NOT_HELD,
       harnesses: [harness("codex")],
-      lockedHarnessId: null,
       degradedHarnessIds: new Set(),
     });
 
@@ -128,34 +124,12 @@ describe("<ProviderRail /> leader-hint accessible name", () => {
     renderRail({
       leaderState: MOD_HELD_BY_PICKER,
       harnesses: [harness("codex")],
-      lockedHarnessId: null,
       degradedHarnessIds: new Set(["codex"]),
     });
 
     expect(
       screen.getByRole("tab", {
         name: "Codex. Press Control+1 to browse Codex",
-      }),
-    ).not.toBeNull();
-  });
-
-  it("gates a harness locked out by an in-progress fork - no badge, no leader hint on its name", () => {
-    renderRail({
-      leaderState: MOD_HELD_BY_PICKER,
-      harnesses: [harness("codex"), harness("claude")],
-      lockedHarnessId: "claude",
-      degradedHarnessIds: new Set(),
-    });
-
-    // Codex is locked out (a different harness is locked), so its badge is
-    // suppressed and its accessible name carries no leader hint at all.
-    expect(screen.getByRole("tab", { name: "Codex" })).not.toBeNull();
-    expect(screen.queryByTestId("model-provider-digit-1")).toBeNull();
-
-    // The locked-TO harness itself stays selectable and keeps its hint.
-    expect(
-      screen.getByRole("tab", {
-        name: "Claude Code. Press Control+2 to switch Claude Code",
       }),
     ).not.toBeNull();
   });

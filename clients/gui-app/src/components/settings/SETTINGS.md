@@ -1810,7 +1810,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       either portalled list is not leaving. A value outside `bounds` shows an
       inline error and writes nothing, and a commit that matches the shown
       threshold sends nothing. "Include chats I started" (`includeUserCreated`, off by
-      default; terminal agent chats count as the user's) is the second line.
+      default) is the second line.
       Under the group, a footnote: "Archived when a host next opens the task.
       A new message brings a chat back." A never-saved account shows 3600
       clamped into `bounds`, which is also what the switches write. Every
@@ -2821,8 +2821,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       `home` slice is read past rather than migrated and the next write to any
       layout preference drops it, exactly as the older `home.view` was.
     - **Nesting is task → chat → the chat's own work, and stops there.** Level
-      one under a task is its CHATS - chat agents and terminal agents alike,
-      each with its own status cell. Level two is what that chat owns: the
+      one under a task is its CHATS, each with its own status cell. Level two is what that chat owns: the
       prompts raised in it, the background jobs whose `chatId` is it, and the
       browser tabs it is driving. A chat agent's id IS its chat id, which is
       what lets all three be looked up in one map of agent ids. The third level
@@ -2943,9 +2942,8 @@ browsers` is omitted at zero for a sharper reason still: that plane is
       stay.
     - **Icon vocabulary is row-level only; section headings stay text**, which
       is what keeps the screen-reader heading outline a list of names rather
-      than of glyphs. Agents read off `EPIC_NODE_ICONS` (chat `MessageSquare`,
-      terminal agent `Bot`) - a terminal agent is deliberately NOT `Terminal`,
-      which means "a shell" everywhere else on the page. A managed command is
+      than of glyphs. Agents read off `EPIC_NODE_ICONS` (chat
+      `MessageSquare`). `Terminal` means "a shell", so a managed command is
       `Terminal`; a background item uses the chat Background panel's own
       per-kind map, shared through `lib/chat/background-kind-icon.ts` rather
       than restated, so a sub-agent is a `Bot` in both places. Prompts keep the
@@ -3388,7 +3386,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     `navigateToSettingsSection`, never a router `Link`; the Fallback panel's
     profile-step hint is the same crossing in the other direction.
   - **Provider environment variables.** Each provider detail pane (last, below
-    the CLI picker and terminal-agent args) has an _Environment variables_ card
+    the CLI picker) has an _Environment variables_ card
     holding the per-provider env applied when the host spawns that harness
     (`getProviderSpawnEnv` layers it over the host-process env). Rows set a
     value, explicitly unset a variable inherited from the user's shell, rename a
@@ -3399,21 +3397,6 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     carried in `providers.list`'s `envOverrides`), persisted host-side in
     `provider-overrides.json` so it follows the host picker. Rendered with the
     shared `EnvOverrideEditor` component (also used by Settings → Shell).
-  - **Terminal interface CLI arguments.** A `TerminalAgentArgsSection` text input (saved
-    on blur/Enter) captures extra CLI args spliced into the spawned argv when the
-    provider is launched as a terminal agent. The field re-syncs to the saved
-    value if it changes underneath (refetch / another window) and stays editable
-    while a save is in flight (writes are serialized host-side). Shown only for
-    terminal-agent-capable providers - it checks `useGuiHarnessesQuery` for the
-    mapped harness (`HARNESS_ICON_ID`) advertising the `tui` `mode`, so GUI-only
-    providers do not show it. Persisted as `terminalAgentArgs` in
-    `provider-overrides.json` via `providers.setTerminalAgentArgs`
-    (`useProvidersSetTerminalAgentArgs`, invalidates only `providers.list`). In
-    `agent.tui.prepareLaunch` the host tokenizes the string and each harness
-    adapter splices it where its CLI parses it as top-level flags (appended for
-    Claude/OpenCode, but BEFORE Codex's `resume` subcommand). The launch picker
-    pre-fills this value as a cosmetic default; an untouched pre-fill launches
-    with `null` so the host resolves the current saved value itself.
   - **Native subagents** (`provider-native-subagents-group.tsx`), one switch,
     "Allow native subagents", on by default. When off, the host turns the
     provider's own built-in subagent tool off for that provider's sessions
@@ -3434,7 +3417,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     makes the host turn the provider's AUTOMATIC memory off for the sessions
     Traycer launches, both the recall of existing memories and the writing of
     new ones: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in Claude Code's spawn
-    environment (GUI turns and terminal-agent PTYs alike, launch and resume),
+    environment (launch and resume),
     and `features.memories=false` plus `memories.use_memories=false` and
     `memories.generate_memories=false` on Codex's launch config args (the
     app-server and the `--remote` client both). Saved memory files are kept,
@@ -3484,6 +3467,26 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     turns so the next one relaunches with the new config. Holds a local echo
     of a flip until the host's read-back lands, like the switch above.
 
+  - **Claude artifacts** (`claude-artifacts-group.tsx`), in CLI & Args, Claude
+    Code only: one switch, "Allow Claude artifacts", off by default. On gives
+    agents Claude's own artifacts on top of Traycer's, never in place of them;
+    off leaves them Traycer artifacts only. Traycer launches Claude with the
+    `traycer-agents` entrypoint, which turns Claude's artifacts on. Off removes
+    them by name from every Claude Code chat session the host starts: the
+    built-in `Artifact`, `ArtifactComments` and `ArtifactData` tools and the
+    `claude-artifacts` MCP server through `disallowedTools`, and the
+    `artifact-design`, `artifact-diagramming`, `artifact-capabilities`,
+    `slides` and `whiteboard` skills through `skillOverrides`. Everything else
+    in the session stays, the scratchpad included, which is why this is not
+    `CLAUDE_CODE_DISABLE_ARTIFACT`: that variable takes the scratchpad too. On
+    removes nothing. The auto-mode judge needs no switch: it already runs with
+    no tools and no MCP servers. Persisted as `claudeArtifacts` on the
+    `claude-code` row of `provider-overrides.json` over
+    `providers.claudeArtifacts.get` / `set` (optional methods; a host without
+    them draws nothing). The switch shows the person's flip while the write is
+    in flight and settles on `set`'s echo. A change applies from the chat's
+    next message: the deny list and settings are part of the options
+    signature, so the next turn restarts the kept-alive query.
   - **Chats started by agents** (Claude Code only). Use memories in chats
     started by agents defaults off and applies when provider memories are on.
     Use a shorter skill list defaults on and shows fewer skill descriptions
@@ -3609,9 +3612,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       selector whose every write fails.
     - Otherwise, a two-option `Select`: Traycer's judge, or this provider's
       classifier. It is written through `providers.setAutoJudge` and persisted
-      as `autoJudge` in `provider-overrides.json`, beside `terminalAgentArgs`,
-      so it takes that neighbour's scoping and invalidation (`providers.list`
-      only; a judge choice cannot change availability).
+      as `autoJudge` in `provider-overrides.json`, and invalidates `providers.list`
+      only (a judge choice cannot change availability).
       Under it, whatever is selected, one line says what the classifier costs:
       "Faster and free, but your rules don't apply to it, and it replaces
       Traycer's judge for this provider's conversations." Only this rendering
@@ -5668,14 +5670,12 @@ wrap`). Each row names the account its first usable match runs on, the
     - **unknown** - the request went out and no answer came back. The host may
       have committed and lost the reply, so nothing may be claimed. The draft
       stands and a **read-back** settles it.
-      The line is drawn on the transport's own error classes, not on
-      `isTransientHostRpcFailure` - which merges the first and third (and folds in
-      a host-ANSWERED fatal marked `retryable`, so it used to print "couldn't
-      reach this host" about a host that had just answered).
-      `RetryableTransportError` carries an explicit "the host never dispatched
-      this request" guarantee, so "nothing was saved" is true and the revert is
-      right; any other `HostTransportFailureError` is the ambiguous post-send
-      case. At its worst the old copy told a user automatic fallback was off while
+      The line is drawn by `mayHaveReachedHost`, not by the error's class and not
+      by `isTransientHostRpcFailure` - which merges the first and third (and folds
+      in a host-ANSWERED fatal marked `retryable`, so it used to print "couldn't
+      reach this host" about a host that had just answered). False means the
+      request never ran, so "nothing was saved" is true and the revert is right;
+      true is the ambiguous post-send case. At its worst the old copy told a user automatic fallback was off while
       the host had it on.
       The read-back is the **only** action that installs a policy this editor did
       not send, and it is gated twice: it must name the request that went
@@ -5721,8 +5721,8 @@ wrap`). Each row names the account its first usable match runs on, the
     as two accounts. Duplicate labels get a bracketed id prefix; an id that
     cannot be resolved degrades to its 8-character prefix rather than vanishing,
     because a row describing an account still has to name it. `profileId: null`
-    omits the clause entirely - distinct from the chat cards, where `null` is a
-    terminal agent and is NAMED "Terminal account".
+    omits the clause entirely - distinct from the chat cards, where `null` is
+    the ambient account and is NAMED "Terminal account".
     **A FAILED preview is not an absent one, and the editor now says which
     (follow-up FC9).** `preview` is data-or-null and a null renders no line, so a
     failed check looked exactly like a host that had never been asked: no
@@ -6063,8 +6063,8 @@ wrap`). Each row names the account its first usable match runs on, the
         `setTeamChatAutoArchive` and `hooks/chat-auto-archive/
 use-team-chat-auto-archive.ts`). The same controls as the account
         row under General ▸ Agents (`ChatAutoArchiveRowView`), with the
-        include line reading "Include chats members started" / "Terminal
-        agent chats count as started by a member", and the threshold bounded
+        include line reading "Include chats members started", and the
+        threshold bounded
         to 1 second to 365 days, so no value outside the route is sent. A
         team that never saved one shows it off. Anyone the configuration
         gate does not let change it (`mayChangeConfiguration`) sees the value
@@ -8349,8 +8349,8 @@ whether this was saved" clause with it: that clause said the same thing as this
 table's next row, one sentence earlier and in the wrong noun for two of the
 three columns.
 
-`RetryableTransportError` (the host's own "never dispatched" guarantee) and a
-non-`HostRpcError` throw carry the operation too — "Couldn't reach this host, so
+A transport failure that proves the request never ran (`mayHaveReachedHost` is
+false) and a non-`HostRpcError` throw carry the operation too — "Couldn't reach this host, so
 nothing was reset", "Couldn't restore the default groups." Those are not on this
 axis because they are not host ANSWERS: the axis is what the host said, and
 those two are what the transport said.

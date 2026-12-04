@@ -22,21 +22,43 @@ import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runt
  * copy.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
-import type { ChatRecordSummaryV11 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
-import type { TuiAgentRecordSummaryV13 } from "@traycer/protocol/host/epic/tui-agent-records";
-import type {
-  ChatRecordDelta,
-  TuiAgentRecordDelta,
-} from "@traycer-clients/shared/host-transport/chat-records-stream-client";
+import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { ArtifactRoomColdState } from "../artifact-room-tier";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
+  RetainedChatCreation,
 } from "../../pending-chat-creations";
-import type { RuntimeCommand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  EMPTY_CHATS_SLICE,
+  EMPTY_RECORD_STAND_INS,
+  type ChatsSlice,
+  type RecordStandIns,
+} from "../../types";
+import type {
+  Admission,
+  AttachmentId,
+  BodyTarget,
+  CompletionId,
+  HoldId,
+  OwedSource,
+  RuntimeWorkerCallRequest,
+  RuntimeWorkerCallResponse,
+  SettledBodyCompletion,
+  WriteBinding,
+  ArtifactBodyCarryManifest,
+  ArtifactPublishedSeqDemand,
+  ArtifactBodyTakeoverSeed,
+  ArtifactBodyReplaySource,
+  RuntimeCommand,
+  RuntimeWriteAdoptionRequest,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { bodyReplayClaim } from "@traycer-clients/shared/replica-runtime/worker/body-replay-claim";
 import type { EpicWriteCommandIntent } from "../epic-write-command";
 import type { EpicRuntimeCorePorts } from "./epic-runtime-core";
+import type { ArtifactBodyMaterialization } from "./epic-runtime-worker-host";
 
 export interface EpicRuntimeCorePortSource {
   /** Synchronous and local: whether the root replica holds these bytes now. */
@@ -61,6 +83,31 @@ export interface EpicRuntimeCorePortSource {
   acquireBodyLease(artifactId: string): () => void;
   bodyDocKey(artifactId: string): string | null;
   encodeColdState(docKey: string): ArtifactRoomColdState | null;
+  bodyAttachment?(docKey: string): AttachmentId | null;
+  noteOfferedAttachment?(docKey: string, attachment: AttachmentId): void;
+  cancelBodyCarryAvailability?(docKey: string): void;
+  bodyWriteEpoch?(): number;
+  dirtyProjectionRevision?(): number;
+  readOwedSources?(docKey: string): readonly OwedSource[];
+  admitBodyUpdate?(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Admission["kind"];
+  readBodyTakeoverSeed?(
+    input: RuntimeWorkerCallRequest<"body/takeover-seed">,
+  ): Promise<ArtifactBodyTakeoverSeed | null>;
+  acceptBodyCarry?(
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+    isCurrentTarget: () => boolean,
+  ): Promise<boolean>;
+  readBodyCarryManifest?(
+    input: RuntimeWorkerCallRequest<"body/read-carry">,
+  ): ArtifactBodyCarryManifest;
+  pauseBodySending?(paused: boolean): void;
+  readBodyReplaySource(
+    docKey: string,
+    sourceDocGuid: string | null,
+    targetDocGuid: string,
+  ): ArtifactBodyReplaySource | null;
   /** Live bytes for a room that states no identity. See the runtime member. */
   encodeForwardOnly(docKey: string): Uint8Array | null;
   /**
@@ -89,6 +136,7 @@ export interface EpicRuntimeCorePortSource {
     docKey: string,
     frame: Uint8Array,
     localClientId: number,
+    docGuid: string | null,
   ): void;
   /** Tier-state pins for one body - divergence or presence, never the lease. */
   isBodyPinned(docKey: string): boolean;
@@ -118,7 +166,12 @@ export interface EpicRuntimeCorePortSource {
         /** WHY. Crosses the bridge so the seam stays readable - see the call. */
         readonly reason: "not-held" | "newer-generation" | "pinned";
       };
-  sendBodyUpdate(docKey: string, update: Uint8Array): SendOutcome;
+  sendBodyUpdate(input: RuntimeWorkerCallRequest<"body/update">): SendOutcome;
+  retryArtifactBody(artifactId: string): void;
+  setArtifactPublishedSeqDemand(
+    artifactId: string,
+    need: ArtifactPublishedSeqDemand | null,
+  ): void;
   renameArtifact(artifactId: string, nextTitle: string): boolean;
   deleteArtifact(artifactId: string): boolean;
   /** MAY THROW for an illegal move - the caller turns that into an error result. */
@@ -139,6 +192,7 @@ export interface EpicRuntimeCorePortSource {
    * id and recorded nothing - and is not an error.
    */
   enqueueWriteCommand(intent: EpicWriteCommandIntent): string | null;
+  adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
   /**
    * Narrow the wire form of an intent, or `null` if it is not one.
    *
@@ -150,23 +204,19 @@ export interface EpicRuntimeCorePortSource {
    */
   readWriteCommandIntent(intent: unknown): EpicWriteCommandIntent | null;
   applyChatRecords(
-    records: readonly ChatRecordSummaryV11[],
+    records: readonly ChatRecordSummaryV17[],
     issuedAtSeq: number | null,
   ): void;
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDelta(delta: ChatRecordDelta): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
-  applyTuiAgentRecords(
-    records: readonly TuiAgentRecordSummaryV13[],
-    issuedAtSeq: number | null,
-  ): void;
-  applyTuiAgentRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
-  applyTuiAgentRecordDelta(delta: TuiAgentRecordDelta): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
-  markTuiAgentRecordListAuthoritative(): void;
-  markTuiAgentRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
+  carryPendingChatCreations(creations: readonly RetainedChatCreation[]): void;
+  readPendingChatCreations(): readonly RetainedChatCreation[];
+  carryProvisionalRecords(chats: ChatsSlice, standIns: RecordStandIns): void;
+  retireProvisionalRecords(): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
   republishRecordsForCurrentUser(): void;
@@ -210,6 +260,70 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
 }
 
 /**
+ * The narrowing for `carry-pending-chat-creations`' payload, one creation at
+ * a time: a creation that does not narrow is dropped and the rest are carried.
+ * A carried creation was retained under an owner, so a `null` owner is foreign.
+ */
+function readRetainedChatCreations(value: unknown): RetainedChatCreation[] {
+  if (!Array.isArray(value)) return [];
+  const entries: readonly unknown[] = value;
+  const creations: RetainedChatCreation[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const pending = readPendingChatCreation(Reflect.get(entry, "pending"));
+    const ownerUserId: unknown = Reflect.get(entry, "ownerUserId");
+    const createdAt: unknown = Reflect.get(entry, "createdAt");
+    if (pending === null || pending.ownerUserId === null) continue;
+    if (ownerUserId !== pending.ownerUserId) continue;
+    if (typeof createdAt !== "number") continue;
+    creations.push({ pending, ownerUserId: pending.ownerUserId, createdAt });
+  }
+  return creations;
+}
+
+/**
+ * The narrowing for `carry-provisional-records`' chats: the envelope only, as
+ * for a projection patch. Main sends them from its own projected store.
+ */
+function isChatsSlice(value: unknown): value is ChatsSlice {
+  if (typeof value !== "object" || value === null) return false;
+  const byId: unknown = Reflect.get(value, "byId");
+  const allIds: unknown = Reflect.get(value, "allIds");
+  return (
+    typeof byId === "object" &&
+    byId !== null &&
+    Array.isArray(allIds) &&
+    allIds.every((id) => typeof id === "string" && Object.hasOwn(byId, id))
+  );
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) && value.every((entry) => typeof entry === "string")
+  );
+}
+
+/**
+ * The narrowing for `carry-provisional-records`' stand-ins, whole: carrying a
+ * pending creation as a provisional row is what a wrong answer here would do,
+ * so a foreign payload carries nothing rather than everything.
+ */
+function readRecordStandIns(value: unknown): RecordStandIns | null {
+  if (typeof value !== "object" || value === null) return null;
+  const pendingChatIds: unknown = Reflect.get(value, "pendingChatIds");
+  const sourceHosts: unknown = Reflect.get(value, "provisionalChatSourceHosts");
+  if (!isStringArray(pendingChatIds)) return null;
+  if (typeof sourceHosts !== "object" || sourceHosts === null) return null;
+  const provisionalChatSourceHosts: Record<string, string | null> = {};
+  for (const chatId of Object.keys(sourceHosts)) {
+    const hostId: unknown = Reflect.get(sourceHosts, chatId);
+    if (hostId !== null && typeof hostId !== "string") return null;
+    provisionalChatSourceHosts[chatId] = hostId;
+  }
+  return { pendingChatIds, provisionalChatSourceHosts };
+}
+
+/**
  * Where a resident body's return traffic goes: `body/doc-in` to main's live
  * doc, `body/awareness-in` to main's `Awareness`.
  *
@@ -220,8 +334,18 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
  * type that catches that; a field name is.
  */
 export interface EpicRuntimeBodyReturnLeg {
-  readonly onDocUpdate: (docKey: string, update: Uint8Array) => void;
-  readonly onAwareness: (docKey: string, frame: Uint8Array) => void;
+  readonly onDocUpdate: (
+    docKey: string,
+    update: Uint8Array,
+    docGuid: string | null,
+    attachment: AttachmentId | undefined,
+  ) => void;
+  readonly onAwareness: (
+    docKey: string,
+    frame: Uint8Array,
+    docGuid: string | null,
+    attachment: AttachmentId | undefined,
+  ) => void;
 }
 
 export function buildEpicRuntimeCorePorts(
@@ -236,6 +360,224 @@ export function buildEpicRuntimeCorePorts(
    * list.
    */
   const heldLeases = new Map<string, () => void>();
+
+  interface ReplayReceipt {
+    readonly claim: string;
+    readonly admission: SettledBodyCompletion["admission"];
+  }
+
+  interface NamedHold {
+    readonly id: HoldId;
+    readonly attachment: AttachmentId | null;
+    readonly docGuid: string | null;
+    readonly receipts: Map<CompletionId, ReplayReceipt>;
+  }
+
+  const namedHolds = new Map<string, NamedHold>();
+  const retiredBindings = new Set<WriteBinding>();
+  let binding: WriteBinding | undefined;
+  let writeEpoch = source.bodyWriteEpoch?.() ?? 0;
+
+  function releaseBodyDemand(docKey: string): void {
+    detachBodyObserver(docKey);
+    const release = heldLeases.get(docKey) ?? awaitingDemand.get(docKey);
+    heldLeases.delete(docKey);
+    awaitingDemand.delete(docKey);
+    if (namedHolds.delete(docKey)) source.cancelBodyCarryAvailability?.(docKey);
+    release?.();
+  }
+
+  function refreshWriteBinding(): void {
+    const currentEpoch = source.bodyWriteEpoch?.() ?? 0;
+    if (currentEpoch === writeEpoch) return;
+    writeEpoch = currentEpoch;
+    if (binding !== undefined) retiredBindings.add(binding);
+    binding = undefined;
+    for (const docKey of namedHolds.keys()) releaseBodyDemand(docKey);
+  }
+
+  function matchesBodyBinding(expected: WriteBinding): boolean {
+    refreshWriteBinding();
+    return expected === binding;
+  }
+
+  function establishBodyBinding(requested: WriteBinding): boolean {
+    refreshWriteBinding();
+    if (binding !== undefined) return requested === binding;
+    if (retiredBindings.has(requested)) return false;
+    binding = requested;
+    return true;
+  }
+
+  function matchesBodyTarget(
+    docKey: string,
+    expected: WriteBinding,
+    target: BodyTarget,
+  ): boolean {
+    if (!matchesBodyBinding(expected)) return false;
+    const held = namedHolds.get(docKey);
+    return (
+      held?.id === target.hold &&
+      held.docGuid === target.docGuid &&
+      held.attachment === target.attachment &&
+      source.bodyAttachment?.(docKey) === target.attachment
+    );
+  }
+
+  function grantNamedHold(
+    docKey: string,
+    docGuid: string | null,
+    attachment: AttachmentId | null,
+    pendingCompletionIds: readonly CompletionId[] | undefined,
+  ): Pick<ArtifactBodyMaterialization, "hold" | "settledCompletions"> {
+    const hold = crypto.randomUUID();
+    const previous = namedHolds.get(docKey);
+    const receipts = new Map<CompletionId, ReplayReceipt>();
+    const settledCompletions: SettledBodyCompletion[] = [];
+    for (const id of pendingCompletionIds ?? []) {
+      const receipt = previous?.receipts.get(id);
+      if (receipt === undefined) continue;
+      receipts.set(id, receipt);
+      settledCompletions.push({ id, admission: receipt.admission });
+    }
+    // Materialize supersedes the old hold in worker order and retains only
+    // the same room's receipts that the caller says it still needs.
+    namedHolds.set(docKey, { id: hold, docGuid, attachment, receipts });
+    if (previous !== undefined) source.cancelBodyCarryAvailability?.(docKey);
+    if (attachment !== null) source.noteOfferedAttachment?.(docKey, attachment);
+    return settledCompletions.length === 0
+      ? { hold }
+      : { hold, settledCompletions };
+  }
+
+  function endHoldRefusal(
+    docKey: string,
+    expectedBinding: WriteBinding | undefined,
+    hold: HoldId | undefined,
+  ): "not-held" | "newer-generation" | null {
+    const held = namedHolds.get(docKey);
+    if (expectedBinding === undefined)
+      return held === undefined ? null : "newer-generation";
+    if (!matchesBodyBinding(expectedBinding)) return "newer-generation";
+    if (held === undefined) return "not-held";
+    return held.id === hold ? null : "newer-generation";
+  }
+
+  function discardBodyBinding(
+    payload: RuntimeCommand & { kind: "discard-unsynced-edits" },
+  ): void {
+    const { previousBinding, nextBinding } = payload.payload;
+    if (previousBinding === undefined && nextBinding === undefined) {
+      refreshWriteBinding();
+      if (binding === undefined) source.discardUnsyncedEdits();
+      return;
+    }
+    if (
+      typeof previousBinding !== "string" ||
+      previousBinding.length === 0 ||
+      typeof nextBinding !== "string" ||
+      nextBinding.length === 0 ||
+      previousBinding === nextBinding ||
+      retiredBindings.has(nextBinding) ||
+      !establishBodyBinding(previousBinding)
+    ) {
+      return;
+    }
+    retiredBindings.add(previousBinding);
+    binding = nextBinding;
+    // The new binding can end the old demand or claim it with a fresh
+    // materialization. Old write, settlement and receipt proofs end here.
+    for (const [docKey, held] of namedHolds) {
+      detachBodyObserver(docKey);
+      namedHolds.set(docKey, {
+        id: held.id,
+        docGuid: null,
+        attachment: null,
+        receipts: new Map(),
+      });
+    }
+    source.discardUnsyncedEdits();
+    writeEpoch = source.bodyWriteEpoch?.() ?? 0;
+  }
+
+  function refuseUpdate(
+    reason: string,
+  ): RuntimeWorkerCallResponse<"body/update"> {
+    return {
+      outcome: { kind: "dropped", reason },
+      admission: { kind: "refused" },
+    };
+  }
+
+  function acceptUpdate(
+    admission: Exclude<Admission, { kind: "refused" }>,
+  ): RuntimeWorkerCallResponse<"body/update"> {
+    return { outcome: { kind: "sent" }, admission };
+  }
+
+  function matchesLocalEdit(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): boolean {
+    if (input.binding === undefined || !matchesBodyBinding(input.binding))
+      return false;
+    const held = namedHolds.get(input.docKey);
+    return (
+      input.docGuid !== null &&
+      input.attachment !== undefined &&
+      held?.docGuid === input.docGuid &&
+      held.attachment === input.attachment
+    );
+  }
+
+  function admitBodyUpdate(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): RuntimeWorkerCallResponse<"body/update"> {
+    const { binding: expected, completion, docKey } = input;
+    if (expected === undefined) {
+      return namedHolds.has(docKey)
+        ? refuseUpdate("artifact body update is missing its write binding")
+        : { outcome: source.sendBodyUpdate(input) };
+    }
+    if (
+      completion === undefined
+        ? !matchesLocalEdit(input)
+        : !matchesBodyTarget(docKey, expected, completion.target)
+    ) {
+      return refuseUpdate("artifact body grant was superseded");
+    }
+    const receipts = namedHolds.get(docKey)?.receipts;
+    const claim =
+      completion === undefined
+        ? undefined
+        : bodyReplayClaim(completion, input.update);
+    const previous =
+      completion === undefined ? undefined : receipts?.get(completion.id);
+    if (previous !== undefined) {
+      return previous.claim === claim
+        ? acceptUpdate(previous.admission)
+        : refuseUpdate("artifact body completion names a different cut");
+    }
+    const admission = admitNamedEdit(input);
+    if (admission.kind === "refused") {
+      return refuseUpdate("artifact body update could not be admitted");
+    }
+    if (completion !== undefined && claim !== undefined) {
+      receipts?.set(completion.id, { claim, admission });
+    }
+    return acceptUpdate(admission);
+  }
+
+  function admitNamedEdit(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): Admission {
+    const ownership = source.admitBodyUpdate?.(input);
+    if (ownership === "authority-covered") return { kind: ownership };
+    if (ownership !== "worker-owned") return { kind: "refused" };
+    const dirtyRevision = source.dirtyProjectionRevision?.() ?? 0;
+    return dirtyRevision > 0
+      ? { kind: ownership, dirtyRevision }
+      : { kind: "refused" };
+  }
 
   /**
    * The return-leg observers per resident docKey - doc AND presence, behind
@@ -299,9 +641,15 @@ export function buildEpicRuntimeCorePorts(
    * cannot miss an update in between - Yjs emits synchronously - and costs a
    * no-op swap when the doc did not change.
    */
-  function attachBodyObserver(docKey: string): void {
+  function attachBodyObserver(
+    docKey: string,
+    docGuid: string | null,
+    attachment: AttachmentId | undefined,
+  ): void {
     detachBodyObserver(docKey);
+    let attached = true;
     const detachDoc = source.observeBodyDoc(docKey, (update) => {
+      if (!attached) return;
       // COPIED, because we do not own these bytes.
       //
       // Yjs delivers ONE freshly-encoded array to every `update` listener, and
@@ -316,12 +664,14 @@ export function buildEpicRuntimeCorePorts(
       // The copy belongs HERE and not inside `takeBytesForTransfer`: this is
       // the point where non-ownership is known, and teaching the helper to
       // copy always would tax every legitimate transfer to pay for this one.
-      returnLeg.onDocUpdate(docKey, update.slice());
+      returnLeg.onDocUpdate(docKey, update.slice(), docGuid, attachment);
     });
     const detachAwareness = source.observeBodyAwareness(docKey, (frame) => {
-      returnLeg.onAwareness(docKey, frame);
+      if (!attached) return;
+      returnLeg.onAwareness(docKey, frame, docGuid, attachment);
     });
     bodyObservers.set(docKey, () => {
+      attached = false;
       detachDoc();
       detachAwareness();
     });
@@ -383,6 +733,109 @@ export function buildEpicRuntimeCorePorts(
       return;
     }
     heldLeases.set(docKey, release);
+  }
+
+  function materializeBody(
+    request: RuntimeWorkerCallRequest<"body/materialize">,
+  ): ArtifactBodyMaterialization | null {
+    const { artifactId, binding: expectedBinding } = request;
+    if (
+      expectedBinding !== undefined &&
+      (source.bodyDocKey(artifactId) === null ||
+        !establishBodyBinding(expectedBinding))
+    ) {
+      return null;
+    }
+    // The lease materializes a held body or establishes demand for its seed.
+    const release = source.acquireBodyLease(artifactId);
+    const docKey = source.bodyDocKey(artifactId);
+    if (docKey === null) {
+      release();
+      return null;
+    }
+    const attachment =
+      expectedBinding === undefined
+        ? null
+        : (source.bodyAttachment?.(docKey) ?? null);
+    const cold =
+      expectedBinding === undefined || attachment !== null
+        ? source.encodeColdState(docKey)
+        : null;
+    if (cold === null)
+      return materializeWithoutNamedSeed(docKey, release, request);
+
+    attachBodyObserver(docKey, cold.docGuid, attachment ?? undefined);
+    holdResidentLease(docKey, release);
+    const { workerOwesBodyWork, ...seed } = cold;
+    return {
+      docKey,
+      ...seed,
+      ...(attachment !== null && workerOwesBodyWork === true
+        ? { workerOwesBodyWork }
+        : {}),
+      awarenessFrames: source.encodeBodyPeerAwareness(docKey),
+      ...materializationEvidence(docKey, cold.docGuid, request, attachment),
+    };
+  }
+
+  function materializeWithoutNamedSeed(
+    docKey: string,
+    release: () => void,
+    request: RuntimeWorkerCallRequest<"body/materialize">,
+  ): ArtifactBodyMaterialization {
+    const forwardOnly = source.encodeForwardOnly(docKey);
+    if (forwardOnly !== null) {
+      namedHolds.delete(docKey);
+      attachBodyObserver(docKey, null, undefined);
+      holdResidentLease(docKey, release);
+      return {
+        docKey,
+        update: forwardOnly,
+        docGuid: null,
+        seedMode: "full",
+        hostStateVector: null,
+        awarenessFrames: source.encodeBodyPeerAwareness(docKey),
+      };
+    }
+    holdAwaitingDemand(docKey, release);
+    if (request.binding !== undefined) detachBodyObserver(docKey);
+    const grant =
+      request.binding === undefined
+        ? {}
+        : grantNamedHold(docKey, null, null, request.pendingCompletionIds);
+    return {
+      docKey,
+      ...grant,
+      update: null,
+      docGuid: null,
+      seedMode: "full",
+      hostStateVector: null,
+      awarenessFrames: [],
+    };
+  }
+
+  function materializationEvidence(
+    docKey: string,
+    docGuid: string,
+    request: RuntimeWorkerCallRequest<"body/materialize">,
+    attachment: AttachmentId | null,
+  ): Pick<
+    ArtifactBodyMaterialization,
+    "hold" | "attachment" | "sources" | "replay" | "settledCompletions"
+  > {
+    const { sourceDocGuid, pendingCompletionIds } = request;
+    if (attachment !== null) {
+      return {
+        attachment,
+        ...grantNamedHold(docKey, docGuid, attachment, pendingCompletionIds),
+        sources: source.readOwedSources?.(docKey) ?? [],
+      };
+    }
+    const replay =
+      sourceDocGuid === docGuid
+        ? null
+        : source.readBodyReplaySource(docKey, sourceDocGuid, docGuid);
+    return replay === null ? {} : { replay };
   }
 
   /** Cancellable waits, by the caller's id. Closure state, not module state. */
@@ -448,96 +901,55 @@ export function buildEpicRuntimeCorePorts(
           : Promise.resolve(null),
     },
     bodies: {
-      materialize: (artifactId) => {
-        // LEASE FIRST. Everything below reads state that only exists because
-        // of it - see `acquireBodyLease`.
-        const release = source.acquireBodyLease(artifactId);
-        const docKey = source.bodyDocKey(artifactId);
-        if (docKey === null) {
-          release();
-          return Promise.resolve(null);
+      readTakeoverSeed: (input) =>
+        source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),
+      acceptCarry: (input) => {
+        const { artifactId, binding: expected, target, docGuid } = input;
+        if (!matchesBodyBinding(expected) || target.docGuid !== docGuid) {
+          return Promise.resolve(false);
         }
-        const cold = source.encodeColdState(docKey);
-        if (cold === null) {
-          // No COLD state, but the room may still be materialized with no
-          // stated identity - the `@1` arm, whose snapshots claim none by
-          // design. Serve those FORWARD-ONLY: real bytes, `docGuid: null`, and
-          // the lease bridge never posts a demote for them. Refusing here
-          // instead would take the whole `@1` arm dark, since its bodies
-          // reached editors by reference before the relocation and have no
-          // other way across now.
-          const live = source.encodeForwardOnly(docKey);
-          if (live !== null) {
-            attachBodyObserver(docKey);
-            holdResidentLease(docKey, release);
-            return Promise.resolve({
-              docKey,
-              update: live,
-              docGuid: null,
-              seedMode: "full" as const,
-              hostStateVector: null,
-              awarenessFrames: source.encodeBodyPeerAwareness(docKey),
-            });
-          }
+        return (
+          source.acceptBodyCarry?.(input, () =>
+            matchesBodyTarget(artifactId, expected, target),
+          ) ?? Promise.resolve(false)
+        );
+      },
+      readCarryManifest: (input) =>
+        source.readBodyCarryManifest?.(input) ?? {
+          bodies: [],
+          complete: false,
+        },
+      pauseSending: (paused) => source.pauseBodySending?.(paused),
+      materialize: (request) => Promise.resolve(materializeBody(request)),
+      settle: (input) => {
+        const { docKey, binding: expectedBinding, hold } = input;
+        const reason = endHoldRefusal(docKey, expectedBinding, hold);
+        if (reason !== null) {
+          return Promise.resolve({ accepted: false, settledBytes: 0, reason });
         }
-        // No bytes on either path. This is AWAITING SEED, not not-held, and the
-        // difference is the whole defect: on the lane arm the lease taken above
-        // IS the `artifact.subscribe` open, so releasing here closes the
-        // subscription that was about to deliver these bytes - and nothing ever
-        // retries, because the tile's effect keys on a docKey that does not
-        // move. Every body on that arm was unreachable.
-        //
-        // The demand is RETAINED instead, and main re-calls when the
-        // projection says this artifact is ready
-        // (`retryAwaitingBodies`). `null` is still not empty bytes: a
-        // zero-length update applies cleanly and yields an empty document, so
-        // the answer states no bytes rather than handing over none.
-        if (cold === null) {
-          holdAwaitingDemand(docKey, release);
+        const held = namedHolds.get(docKey);
+        if (
+          held !== undefined &&
+          (held.docGuid !== input.docGuid ||
+            held.attachment === null ||
+            held.attachment !== source.bodyAttachment?.(docKey))
+        ) {
           return Promise.resolve({
-            docKey,
-            update: null,
-            docGuid: null,
-            seedMode: "full" as const,
-            hostStateVector: null,
-            awarenessFrames: [],
+            accepted: false,
+            settledBytes: 0,
+            reason: "newer-generation",
           });
         }
-        attachBodyObserver(docKey);
-        holdResidentLease(docKey, release);
-        return Promise.resolve({
-          docKey,
-          update: cold.update,
-          docGuid: cold.docGuid,
-          seedMode: cold.seedMode,
-          hostStateVector: cold.hostStateVector,
-          // The room's peers ride the response, so main installs the doc and
-          // applies presence in one step - see the protocol's field.
-          awarenessFrames: source.encodeBodyPeerAwareness(docKey),
-        });
-      },
-      settle: (input) => {
         const settlement = source.settleColdState(
           input.docKey,
           input.update,
           input.docGuid,
         );
-        // The refusal REASON now CROSSES. It stopped here while every refusal
-        // meant the same thing to main; `pinned` does not - it says the room
-        // is still in use and will settle later, where `newer-generation` says
-        // these bytes belong to a body that has been replaced. Main's
-        // behaviour is still identical for all three, so nothing branches on
-        // it; it crosses so the seam is readable when one arrives where
-        // another was expected.
-        if (settlement.accepted) {
-          detachBodyObserver(input.docKey);
-          // Released ONLY on acceptance, and that asymmetry is the contract: a
-          // refusal means the main thread KEEPS its live doc, so the demand and
-          // the tier lease that doc stands on are still in use. Releasing on a
-          // refusal would unsubscribe a body the user still has open.
-          heldLeases.get(input.docKey)?.();
-          heldLeases.delete(input.docKey);
-        }
+        // The refusal REASON crosses because the reasons differ: `pinned` says
+        // the room is still in use and will settle later, so main keeps the
+        // named room following its proof, where `newer-generation` says these
+        // bytes belong to a body that has been replaced.
+        if (settlement.accepted) releaseBodyDemand(docKey);
         return Promise.resolve(
           settlement.accepted
             ? {
@@ -553,47 +965,20 @@ export function buildEpicRuntimeCorePorts(
         );
       },
       heldDocKeys: () => [...heldLeases.keys()],
-      release: (docKey) => {
-        // REFUSED while the tier still pins this room. A forward-only body has
-        // no settle to be refused, so this is the only channel its pins have -
-        // and without it main releases a room the tier considers occupied.
+      release: (docKey, expectedBinding, hold) => {
+        const reason = endHoldRefusal(docKey, expectedBinding, hold);
+        if (reason !== null) return { released: false, reason };
         if (source.isBodyPinned(docKey)) {
-          return { released: false, reason: "pinned" as const };
+          return { released: false, reason: "pinned" };
         }
-        // The FORWARD-ONLY lifecycle's terminator, and the twin of the
-        // `settlement.accepted` branch above rather than a second way into it.
-        //
-        // It deliberately touches NOTHING that path touches beyond these two
-        // maps: no settlement is recorded, no bytes are read, no generation is
-        // compared. A body has exactly one of the two lifecycles - identity-
-        // named bodies settle their bytes back, forward-only bodies release
-        // their hold - decided by whether its seed stated an identity, and the
-        // two must not learn about each other.
-        //
-        // IDEMPOTENT: `Map.get` on an absent key is `undefined` and both
-        // deletes are no-ops, so a release that races a re-acquire or arrives
-        // twice after a reconnect costs nothing. That is load-bearing rather
-        // than defensive - this is a fire-and-forget event, so the sender has
-        // no answer to deduplicate on.
-        detachBodyObserver(docKey);
-        heldLeases.get(docKey)?.();
-        heldLeases.delete(docKey);
-        // The AWAITING half of the same terminator. A consumer that unmounts
-        // while its body is still waiting for a seed sends this release like
-        // any other, and the demand retained for it is the only thing holding
-        // that subscription open - so it comes off here or it never does, and
-        // the tab stays subscribed to a body nobody is looking at for the rest
-        // of the session. Disjoint from `heldLeases` by construction, so at
-        // most one of these two lines does anything.
-        awaitingDemand.get(docKey)?.();
-        awaitingDemand.delete(docKey);
+        releaseBodyDemand(docKey);
         return { released: true, reason: null };
       },
-      applyAwareness: (docKey, frame, localClientId) => {
-        source.applyBodyAwareness(docKey, frame, localClientId);
+      applyAwareness: (docKey, frame, localClientId, docGuid) => {
+        source.applyBodyAwareness(docKey, frame, localClientId, docGuid);
       },
-      sendUpdate: (input) =>
-        Promise.resolve(source.sendBodyUpdate(input.docKey, input.update)),
+      sendUpdate: (input) => Promise.resolve(source.sendBodyUpdate(input)),
+      admitUpdate: admitBodyUpdate,
     },
     mutations: {
       /**
@@ -687,6 +1072,7 @@ export function buildEpicRuntimeCorePorts(
       },
     },
     commands: {
+      adoptReplacement: (request) => source.adoptReplacementWrites(request),
       enqueueWrite: (intent) => {
         const narrowed = source.readWriteCommandIntent(intent);
         if (narrowed === null) return { outcome: "refused" };
@@ -713,6 +1099,10 @@ export function buildEpicRuntimeCorePorts(
           applyRecordPlaneCommand(source, command);
           return;
         }
+        if (command.kind === "discard-unsynced-edits") {
+          discardBodyBinding(command);
+          return;
+        }
         if (isControlCommand(command)) {
           applyControlCommand(source, command);
           return;
@@ -721,19 +1111,11 @@ export function buildEpicRuntimeCorePorts(
       },
     },
     releaseAllBodyHolds: () => {
-      const detachers = [...bodyObservers.values()];
-      // Cleared BEFORE detaching, so a detach that re-enters cannot see a
-      // half-emptied map - the same ordering `cancelAll` uses.
-      bodyObservers.clear();
-      for (const detach of detachers) detach();
-      // Retained demand is the OTHER thing a teardown leaves behind, and it is
-      // invisible to the loop above: an awaiting body has no observer to
-      // detach, by design, so a corner that only walked `bodyObservers` would
-      // skip exactly the entries this map exists to hold. Same order, same
-      // reason.
-      const awaited = [...awaitingDemand.values()];
-      awaitingDemand.clear();
-      for (const release of awaited) release();
+      const held = [...heldLeases.keys(), ...awaitingDemand.keys()];
+      for (const docKey of held) releaseBodyDemand(docKey);
+    },
+    chatCreations: {
+      read: () => source.readPendingChatCreations(),
     },
     root: {
       encode: () => source.encodeRootState(),
@@ -765,13 +1147,8 @@ type RecordPlaneCommand = Extract<
       | "apply-chat-record-touches"
       | "apply-chat-record-delta"
       | "apply-confirmed-chat-mutation"
-      | "apply-tui-agent-records"
-      | "apply-tui-agent-record-touches"
-      | "apply-tui-agent-record-delta"
       | "mark-chat-records-authoritative"
-      | "mark-chat-records-not-authoritative"
-      | "mark-tui-agent-records-authoritative"
-      | "mark-tui-agent-records-not-authoritative";
+      | "mark-chat-records-not-authoritative";
   }
 >;
 
@@ -782,7 +1159,6 @@ type ControlCommand = Extract<
     kind:
       | "republish-records-for-current-user"
       | "reproject-for-viewer-change"
-      | "discard-unsynced-edits"
       | "request-fresh-snapshot"
       | "retry-migration";
   }
@@ -791,7 +1167,7 @@ type ControlCommand = Extract<
 /** Whatever the two families above do not claim. */
 type ArgumentCommand = Exclude<
   RuntimeCommand,
-  RecordPlaneCommand | ControlCommand
+  RecordPlaneCommand | ControlCommand | { kind: "discard-unsynced-edits" }
 >;
 
 /**
@@ -811,13 +1187,8 @@ function isRecordPlaneCommand(
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
     case "apply-chat-record-delta":
-    case "apply-tui-agent-records":
-    case "apply-tui-agent-record-touches":
-    case "apply-tui-agent-record-delta":
     case "mark-chat-records-authoritative":
     case "mark-chat-records-not-authoritative":
-    case "mark-tui-agent-records-authoritative":
-    case "mark-tui-agent-records-not-authoritative":
       return true;
     default:
       return false;
@@ -828,7 +1199,6 @@ function isControlCommand(command: RuntimeCommand): command is ControlCommand {
   switch (command.kind) {
     case "republish-records-for-current-user":
     case "reproject-for-viewer-change":
-    case "discard-unsynced-edits":
     case "request-fresh-snapshot":
     case "retry-migration":
       return true;
@@ -857,29 +1227,11 @@ function applyRecordPlaneCommand(
     case "apply-chat-record-delta":
       source.applyChatRecordDelta(command.payload.delta);
       return;
-    case "apply-tui-agent-records":
-      source.applyTuiAgentRecords(
-        command.payload.records,
-        command.payload.issuedAtSeq,
-      );
-      return;
-    case "apply-tui-agent-record-touches":
-      source.applyTuiAgentRecordTouches(command.payload.touched);
-      return;
-    case "apply-tui-agent-record-delta":
-      source.applyTuiAgentRecordDelta(command.payload.delta);
-      return;
     case "mark-chat-records-authoritative":
       source.markChatRecordListAuthoritative();
       return;
     case "mark-chat-records-not-authoritative":
       source.markChatRecordListNotAuthoritative();
-      return;
-    case "mark-tui-agent-records-authoritative":
-      source.markTuiAgentRecordListAuthoritative();
-      return;
-    case "mark-tui-agent-records-not-authoritative":
-      source.markTuiAgentRecordListNotAuthoritative();
       return;
   }
 }
@@ -894,9 +1246,6 @@ function applyControlCommand(
       return;
     case "reproject-for-viewer-change":
       source.reprojectForViewerChange();
-      return;
-    case "discard-unsynced-edits":
-      source.discardUnsyncedEdits();
       return;
     case "request-fresh-snapshot":
       source.requestFreshSnapshot();
@@ -919,11 +1268,45 @@ function applyArgumentCommand(
       if (pending !== null) source.beginPendingChatCreation(pending);
       return;
     }
+    case "carry-pending-chat-creations":
+      source.carryPendingChatCreations(
+        readRetainedChatCreations(command.payload.creations),
+      );
+      return;
+    case "carry-provisional-records": {
+      const standIns = readRecordStandIns(command.payload.standIns);
+      if (standIns === null) {
+        source.carryProvisionalRecords(
+          EMPTY_CHATS_SLICE,
+          EMPTY_RECORD_STAND_INS,
+        );
+        return;
+      }
+      source.carryProvisionalRecords(
+        isChatsSlice(command.payload.chats)
+          ? command.payload.chats
+          : EMPTY_CHATS_SLICE,
+        standIns,
+      );
+      return;
+    }
+    case "retire-provisional-records":
+      source.retireProvisionalRecords();
+      return;
     case "clear-pending-chat-creation":
       source.clearPendingChatCreation(command.payload.chatId);
       return;
     case "expire-pending-chat-creation-for-cloud-row":
       source.expirePendingChatCreationForCloudRow(command.payload);
+      return;
+    case "retry-artifact-body":
+      source.retryArtifactBody(command.payload.artifactId);
+      return;
+    case "artifact-published-seq-demand":
+      source.setArtifactPublishedSeqDemand(
+        command.payload.artifactId,
+        command.payload.need,
+      );
       return;
     case "retry-write-command":
       source.retryWriteCommand(command.payload.commandId);

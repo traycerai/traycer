@@ -3,12 +3,20 @@ import { link, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
+  getPublishedProcessIdentityVerdict,
   probeProcessExistenceWithoutSpawn,
   verifyProcessIdentityAsync,
   type ProcessIdentityVerdict,
 } from "@traycer-clients/shared/host-lock/process-identity";
-import { readRegularFileNoFollow } from "@traycer-clients/shared/host-update";
+import {
+  readRegularFileNoFollow,
+  type RegularFileNoFollowRead,
+} from "@traycer-clients/shared/host-update";
 import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs";
+import {
+  holderProvablyDead,
+  queryPidStartFingerprintAsync,
+} from "@traycer/protocol/config/credentials-lock";
 import {
   desktopPresencePath,
   parseDesktopPresenceText,
@@ -24,6 +32,13 @@ import {
   type HostLifecycleMode,
   type HostLifecyclePolicy,
 } from "@traycer/protocol/config/host-lifecycle-policy";
+import {
+  readRecordProvingAbsence,
+  recordClaimPath,
+  removeStaleRecordClaims,
+  republishOwnRecord,
+  unreadableRecordVerdict,
+} from "@traycer/protocol/config/record-claim";
 import {
   parseSupervisorRecordText,
   SUPERVISOR_CAPABILITY_LIFECYCLE_POLICY_V1,
@@ -152,6 +167,11 @@ export class HostLifecyclePolicyStore {
    * `supervisorRecordIsStale`.
    */
   private supervisorVerdict: SupervisorVerdictMemo | null = null;
+  /**
+   * The text of this process's latest presence write: what
+   * `republishOwnPresence` puts back. `null` once the presence is given up.
+   */
+  private latestPresenceText: string | null = null;
 
   constructor(options: HostLifecyclePolicyStoreOptions) {
     this.policyPath = hostLifecyclePolicyPath(options.hostHomeDir);
@@ -228,7 +248,92 @@ export class HostLifecyclePolicyStore {
    * too for a record written before the field existed. Never throws.
    */
   async readSupervisorRun(): Promise<SupervisorRunRead> {
-    const record = await this.readLiveSupervisorRecord();
+    return this.supervisorRunOf(await readTextOrNull(this.supervisorPath));
+  }
+
+  /**
+   * `readSupervisorRun` for a decision that acts on finding no terminal run:
+   * `supervisor.json` is read with the proving read, and that one read is
+   * what is classified. `in-motion` when a writer has the record in hand -
+   * it appeared at the read, or a supervisor has claimed it aside to check
+   * whose it is (`unreadableRecordVerdict`). A record unreadable for a
+   * lasting reason is classified as no record, as `readSupervisorRun` does.
+   */
+  async readSupervisorRunProvingAbsence(): Promise<
+    SupervisorRunRead | "in-motion"
+  > {
+    const read = await this.readSupervisorProvingAbsence();
+    if (
+      read.kind === "unreadable" &&
+      unreadableRecordVerdict(read.cause) === "in-motion"
+    ) {
+      return "in-motion";
+    }
+    return this.supervisorRunOf(read.kind === "text" ? read.text : null);
+  }
+
+  /**
+   * Whether the terminal run a health-monitor hold was keyed on, by its
+   * supervisor's pid, may still be running. It has ended on a proven absence
+   * of `supervisor.json`, on a record naming another live supervisor or none
+   * (`readIdentifiedSupervisorPid`), and on `heldPid` provably dead by the
+   * store lock's rule (`holderProvablyDead`); a record that cannot be read
+   * keeps the hold until then.
+   */
+  async terminalRunHolds(heldPid: number): Promise<boolean> {
+    const read = await this.readSupervisorProvingAbsence();
+    if (read.kind === "unreadable") {
+      return !(await holderProvablyDead(heldPid, null));
+    }
+    const record = await this.liveSupervisorRecordOf(
+      read.kind === "text" ? read.text : null,
+    );
+    return (
+      record !== null && record.startIdentity !== null && record.pid === heldPid
+    );
+  }
+
+  /**
+   * The terminal run an observation follows, given the supervisor pid it
+   * followed last (`null` for none). `terminal` names a live supervisor
+   * admitted `foreground`. Anything else has ended (`none`) only on a
+   * proven absence of `supervisor.json`, a record naming no live terminal
+   * run, or the followed pid provably dead by the store lock's rule
+   * (`holderProvablyDead`); a record that cannot be read while that pid
+   * may live is `unknown`, and the run is still followed.
+   */
+  async readTerminalRun(
+    followedPid: number | null,
+  ): Promise<
+    | { readonly kind: "terminal"; readonly supervisorPid: number }
+    | { readonly kind: "none" | "unknown" }
+  > {
+    const read = await this.readSupervisorProvingAbsence();
+    if (read.kind === "unreadable") {
+      return followedPid !== null &&
+        !(await holderProvablyDead(followedPid, null))
+        ? { kind: "unknown" }
+        : { kind: "none" };
+    }
+    const run = await this.supervisorRunOf(
+      read.kind === "text" ? read.text : null,
+    );
+    return run.admittedAs === "foreground" && run.supervisorPid !== null
+      ? { kind: "terminal", supervisorPid: run.supervisorPid }
+      : { kind: "none" };
+  }
+
+  private readSupervisorProvingAbsence(): Promise<RegularFileNoFollowRead> {
+    return readRecordProvingAbsence(this.supervisorPath, async (text) => {
+      const record = parseSupervisorRecordText(text);
+      return record === null || (await this.supervisorRecordIsStale(record));
+    });
+  }
+
+  private async supervisorRunOf(
+    text: string | null,
+  ): Promise<SupervisorRunRead> {
+    const record = await this.liveSupervisorRecordOf(text);
     if (record !== null) {
       return {
         state: "enforcing",
@@ -271,7 +376,14 @@ export class HostLifecyclePolicyStore {
    * supervisor as enforcing and never bring the host up.
    */
   private async readLiveSupervisorRecord(): Promise<SupervisorRecord | null> {
-    const text = await readTextOrNull(this.supervisorPath);
+    return this.liveSupervisorRecordOf(
+      await readTextOrNull(this.supervisorPath),
+    );
+  }
+
+  private async liveSupervisorRecordOf(
+    text: string | null,
+  ): Promise<SupervisorRecord | null> {
     const record = text === null ? null : parseSupervisorRecordText(text);
     if (
       record === null ||
@@ -360,50 +472,97 @@ export class HostLifecyclePolicyStore {
       policyRev,
       writtenAt: this.now().toISOString(),
     };
-    await writeTextAtomically(
-      this.presencePath,
-      serializeDesktopPresence(presence),
+    const text = serializeDesktopPresence(presence);
+    await writeTextAtomically(this.presencePath, text);
+    this.latestPresenceText = text;
+    // The owner's write is where a claim its claimer died holding goes.
+    await removeStaleRecordClaims(this.presencePath, (text) =>
+      this.presenceSuperseded(text),
     );
     log.info("[host-lifecycle] presence written", { onExit, rev: policyRev });
     return "written";
   }
 
   /**
+   * Put this process's presence back when its name no longer holds it
+   * (`republishOwnRecord`): another desktop published over it and is gone, or
+   * renamed it aside on its way out and was killed. Another desktop's that
+   * may still run is left. Called on every observation, so the supervisor's
+   * stop clock never runs out on a presence lost that way. Never throws.
+   */
+  async republishOwnPresence(): Promise<void> {
+    if (this.latestPresenceText === null) return;
+    await republishOwnRecord({
+      path: this.presencePath,
+      latest: this.latestPresenceText,
+      isSuperseded: (text) => this.presenceSuperseded(text),
+      replace: writeTextAtomically,
+    }).catch(() => undefined);
+  }
+
+  /**
+   * `RecordIsSuperseded` for a presence: no record, one naming this process's
+   * pid (an older write of its own, or of a dead process that had the pid
+   * before it), or a desktop that is provably gone.
+   */
+  private async presenceSuperseded(text: string): Promise<boolean> {
+    const presence = parseDesktopPresenceText(text);
+    if (presence === null || presence.pid === this.ownPid) return true;
+    const verdict = await getPublishedProcessIdentityVerdict(
+      presence.pid,
+      presence.processStartIdentity,
+    );
+    return verdict === "dead" || verdict === "mismatch";
+  }
+
+  /**
    * Remove the presence record, only while it still names THIS process.
    * A record another desktop instance wrote is its own and is left alone.
    *
-   * The one-winner claim `removeSupervisorRecords` uses: rename to a private
-   * name, check the owner, and put back a record that is not ours only while
-   * the canonical name is still vacant, so a record written in between is
-   * never overwritten. Best-effort: a failure leaves our record, which the
-   * supervisor reads by pid + identity once this process is gone.
+   * The one-winner claim `removeSupervisorRecords` uses, after a read that
+   * leaves a record that is not ours where it is: rename ours to a private
+   * name, check the owner again, and put back a record that is not ours - one
+   * that replaced ours between the read and the rename - only while the
+   * canonical name is still vacant, so a record written in between is never
+   * overwritten. A reader that acts on `absent` counts the claim as the
+   * record while it is aside. Best-effort: a failure leaves our record, which
+   * the supervisor reads by pid + identity once this process is gone.
    */
   async removeOwnPresence(): Promise<void> {
+    this.latestPresenceText = null;
     const identity = await this.readOwnStartIdentity();
-    const claimed = `${this.presencePath}.${this.ownPid}.${randomUUID()}.release`;
+    if (identity === null) return;
+    const ours = (text: string | null): boolean => {
+      const presence = text === null ? null : parseDesktopPresenceText(text);
+      return (
+        presence !== null &&
+        presence.pid === this.ownPid &&
+        presence.processStartIdentity === identity
+      );
+    };
+    if (!ours(await readTextOrNull(this.presencePath))) return;
+    const claimed = recordClaimPath(this.presencePath, "release", {
+      pid: this.ownPid,
+      fingerprint: await queryPidStartFingerprintAsync(this.ownPid),
+    });
     try {
       await rename(this.presencePath, claimed);
     } catch {
       return;
     }
     const text = await readTextOrNull(claimed);
-    const presence = text === null ? null : parseDesktopPresenceText(text);
-    if (
-      presence !== null &&
-      presence.pid === this.ownPid &&
-      identity !== null &&
-      presence.processStartIdentity === identity
-    ) {
+    if (ours(text)) {
       await rm(claimed, { force: true }).catch(() => undefined);
       log.info("[host-lifecycle] presence removed", {
-        rev: presence.policyRev,
+        rev: text === null ? null : parseDesktopPresenceText(text)?.policyRev,
       });
       return;
     }
     try {
       await link(claimed, this.presencePath);
     } catch {
-      // The canonical name was taken in between: that newer record wins.
+      // The name was taken in between: that record keeps it, and the claimed
+      // presence's desktop puts its own back if it is still running.
     }
     await rm(claimed, { force: true }).catch(() => undefined);
   }

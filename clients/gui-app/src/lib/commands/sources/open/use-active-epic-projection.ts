@@ -1,6 +1,5 @@
 /**
- * Reads the active epic's live Y.Doc projection (chats / tui-agents /
- * artifacts) for the opener category sub-pages.
+ * Reads the active epic's live Y.Doc projection (chats / artifacts) for the opener category sub-pages.
  *
  * Why the registry instead of `useEpicChatRecords` & friends: those list
  * hooks call `useOpenEpicHandle()`, which only resolves inside
@@ -37,7 +36,7 @@ import type {
  * store. The next registry `emit()` refreshes the snapshot exactly once and
  * then goes quiet, because the registry's own subscription is
  * eligibility-keyed and deliberately does not fire on ordinary projection
- * mutations. The palette's chats/artifacts/files/TUI lists would freeze at
+ * mutations. The palette's chats/artifacts/files lists would freeze at
  * that one snapshot until the sub-page remounted.
  *
  * `peek` rather than `get`: these are passive projections, and `getSnapshot`

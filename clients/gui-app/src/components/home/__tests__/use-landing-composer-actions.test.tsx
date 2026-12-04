@@ -1,4 +1,7 @@
-import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
+import {
+  useLandingComposerActions,
+  type LandingPlacementRefusal,
+} from "@/components/home/hooks/use-landing-composer-actions";
 import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 // Type-only, so it is erased before `vi.hoisted` runs and cannot re-enter the
 // module this file mocks.
@@ -26,7 +29,7 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -53,10 +56,8 @@ import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
-  clearSessionCreatedEpics,
   sessionCreatedEpicHostId,
   wasEpicCreatedRecentlyThisSession,
-  wasEpicCreatedThisSession,
 } from "@/lib/epics/session-created-epics";
 import {
   clearEpicCreateSeedPending,
@@ -79,7 +80,23 @@ interface CapturedNavigation {
 
 const landingMocks = vi.hoisted(() => ({
   request: vi.fn<(method: string, payload: unknown) => Promise<unknown>>(),
-  createTerminalAgent: vi.fn<(input: unknown) => Promise<void>>(),
+  ambientRequests: new Array<{
+    readonly hostId: string;
+    readonly method: string;
+  }>(),
+  namedRequests: new Array<{
+    readonly hostId: string;
+    readonly method: string;
+  }>(),
+  namedTargetHostId: null as string | null,
+  namedTargetHost: null as {
+    readonly hostId: string;
+    readonly label: string;
+    readonly kind: "local";
+    readonly websocketUrl: string;
+    readonly version: string;
+    readonly transportDialability: "dialable";
+  } | null,
   navigate: vi.fn<(options: CapturedNavigation) => void>(),
   getActiveHostId: vi.fn(() => "host-landing"),
   getRequestContextUserId: vi.fn<() => string | null>(() => "user-landing"),
@@ -88,6 +105,7 @@ const landingMocks = vi.hoisted(() => ({
   // created on) so a suite that reads both from the same constant can't
   // pass by coincidence.
   getLocalHostId: vi.fn<() => string | null>(() => "host-local-typing"),
+  namedHostDead: false,
   floorsRequested: new Array<unknown>(),
   dispatchOptions: new Array<{
     readonly method: string;
@@ -120,47 +138,66 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
-  useHostClient: () => ({
-    request: landingMocks.request,
-    // An UNVERIFIED create dispatches here instead: the floor that decides
-    // whether this host creates locally rides on the request now, answered by
-    // the transport from its own handshake. Delegating to the same `request`
-    // spy is what a host MEETING the floor does, which is the second half of
-    // the case below; the floor is recorded so the admitted dispatch is
-    // distinguishable from an authorized one.
-    requestWithSignalRequiringHostMethodVersion: (
-      method: string,
-      payload: unknown,
-      _signal: AbortSignal | undefined,
-      requiredHostMethodVersion: unknown,
-    ): Promise<unknown> => {
-      landingMocks.floorsRequested.push(requiredHostMethodVersion);
-      return landingMocks.request(method, payload);
-    },
-    // A KEYED dispatch takes this entry point instead - it is the only one
-    // that can carry the idempotency key and the version floor at once, so
-    // `epic.create` reaches it whatever the auth verdict is. The floor is
-    // pushed to the SAME array the narrow entry point above uses, so a case
-    // asserting "this create paid a floor" stays true wherever it was decided,
-    // and the whole option bag is recorded beside it for the key.
-    requestWithOptions: (
-      method: string,
-      payload: unknown,
-      options: {
-        readonly idempotencyKey: string | null;
-        readonly requiredHostMethodVersion: unknown;
-      },
-    ): Promise<unknown> => {
-      landingMocks.dispatchOptions.push({ method, options });
-      if (options.requiredHostMethodVersion !== null) {
-        landingMocks.floorsRequested.push(options.requiredHostMethodVersion);
-      }
-      return landingMocks.request(method, payload);
-    },
-    getActiveHostId: landingMocks.getActiveHostId,
-    getActiveHost: landingMocks.getActiveHost,
-    getRequestContextUserId: landingMocks.getRequestContextUserId,
-  }),
+  useHostClient: () => {
+    const createRequester = (
+      readHostId: () => string,
+      requests: Array<{ readonly hostId: string; readonly method: string }>,
+    ) => {
+      const requestFromClient = (
+        method: string,
+        payload: unknown,
+      ): Promise<unknown> => {
+        requests.push({ hostId: readHostId(), method });
+        return landingMocks.request(method, payload);
+      };
+      return {
+        request: requestFromClient,
+        requestWithSignalRequiringHostMethodVersion: (
+          method: string,
+          payload: unknown,
+          _signal: AbortSignal | undefined,
+          requiredHostMethodVersion: unknown,
+        ): Promise<unknown> => {
+          landingMocks.floorsRequested.push(requiredHostMethodVersion);
+          return requestFromClient(method, payload);
+        },
+        requestWithOptions: (
+          method: string,
+          payload: unknown,
+          options: {
+            readonly idempotencyKey: string | null;
+            readonly requiredHostMethodVersion: unknown;
+          },
+        ): Promise<unknown> => {
+          landingMocks.dispatchOptions.push({ method, options });
+          if (options.requiredHostMethodVersion !== null) {
+            landingMocks.floorsRequested.push(
+              options.requiredHostMethodVersion,
+            );
+          }
+          return requestFromClient(method, payload);
+        },
+        getActiveHostId: readHostId,
+        getActiveHost: () => {
+          const hostId = readHostId();
+          if (hostId === landingMocks.namedTargetHostId) {
+            return landingMocks.namedTargetHost;
+          }
+          if (hostId === landingMocks.getActiveHostId()) {
+            return landingMocks.getActiveHost();
+          }
+          return null;
+        },
+        getRequestContextUserId: landingMocks.getRequestContextUserId,
+        createRequesterForHostId: (namedHostId: string) =>
+          createRequester(() => namedHostId, landingMocks.namedRequests),
+      };
+    };
+    return createRequester(
+      landingMocks.getActiveHostId,
+      landingMocks.ambientRequests,
+    );
+  },
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
@@ -173,25 +210,34 @@ vi.mock("@/lib/host/runtime", () => ({
   }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: landingMocks.createTerminalAgent,
-    isPending: false,
-  }),
-}));
-
 /**
  * The composer's resolved placement. These tests exercise the
  * READY arm - `resolveLandingPlacement`'s own refusals have their own unit
  * suite - so the target names the same host the mocked client addresses.
  */
 function useTestPlacementTarget(): LandingPlacementTarget {
+  return useTestPlacementTargetFor(undefined);
+}
+
+function useNamedTestPlacementTarget(
+  namedHostId: string,
+): LandingPlacementTarget {
+  return useTestPlacementTargetFor(namedHostId);
+}
+
+function useTestPlacementTargetFor(
+  namedHostId: string | undefined,
+): LandingPlacementTarget {
+  const ambientClient = useHostClient();
   return {
-    resolvedHostId: landingMocks.getActiveHostId(),
-    client: useHostClient(),
+    resolvedHostId: namedHostId ?? ambientClient.getActiveHostId(),
+    client:
+      namedHostId === undefined
+        ? ambientClient
+        : ambientClient.createRequesterForHostId(namedHostId),
     hostLabel: "Local",
     isPinned: false,
-    namedHostDead: false,
+    namedHostDead: landingMocks.namedHostDead,
   };
 }
 
@@ -303,8 +349,7 @@ function foldedChatIdFromCreateEpicPayload(payload: unknown): string | null {
 }
 
 // Same structural-narrowing shape as the chat-id reader above, for the
-// epic's own id - present on both flows' `epic.create` payload (`chat` is
-// `null` on the terminal-agent flow, but `epic.id` always rides along).
+// epic's own id on the `epic.create` payload.
 function deferWorktreeProvisioningFromCreateEpicPayload(
   payload: unknown,
 ): boolean | "absent" {
@@ -392,7 +437,11 @@ describe("useLandingComposerActions", () => {
       );
     fixFileMocks.prepare.mockReset();
     landingMocks.request.mockReset();
-    landingMocks.createTerminalAgent.mockReset();
+    landingMocks.ambientRequests.length = 0;
+    landingMocks.namedRequests.length = 0;
+    landingMocks.namedTargetHostId = null;
+    landingMocks.namedTargetHost = null;
+    landingMocks.namedHostDead = false;
     landingMocks.navigate.mockReset();
     // Beside its siblings, for the same reason as the popover's recorder: this
     // one lives in the SAME object as the mocks reset here and was the single
@@ -418,7 +467,6 @@ describe("useLandingComposerActions", () => {
     // failure that has nothing to do with that later case's own behavior.
     landingMocks.dispatchOptions.length = 0;
     landingMocks.request.mockResolvedValue({ roomInfo: null });
-    landingMocks.createTerminalAgent.mockResolvedValue(undefined);
     landingMocks.getActiveHostId.mockReset();
     landingMocks.getActiveHostId.mockReturnValue("host-landing");
     landingMocks.getLocalHostId.mockReset();
@@ -468,9 +516,17 @@ describe("useLandingComposerActions", () => {
     });
     // Pre-created drafts read the real composer host snapshot. Match the
     // mocked client's host so they inherit the workspace/settings fixtures.
-    useSelectionAuthorityStore.setState({
-      attached: true,
-      effectiveHostId: TEST_HOST_ID,
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: TEST_HOST_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      readyComputers: [TEST_HOST_ID],
+      pool: "disabled",
     });
   });
 
@@ -500,10 +556,6 @@ describe("useLandingComposerActions", () => {
       openTabOrder: [],
       activeTabId: null,
       mostRecentTabIdByEpicId: {},
-    });
-    useSelectionAuthorityStore.setState({
-      attached: false,
-      effectiveHostId: null,
     });
   });
 
@@ -618,6 +670,70 @@ describe("useLandingComposerActions", () => {
       expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
     });
     expect(toast.error).not.toHaveBeenCalled();
+
+    queryClient.clear();
+  });
+
+  it("refuses an offline named landing target, then creates on that computer when it is ready", async () => {
+    const namedHostId = "named-landing-computer";
+    landingMocks.namedTargetHostId = namedHostId;
+    landingMocks.namedTargetHost = {
+      hostId: namedHostId,
+      label: "Named Workstation",
+      kind: "local",
+      websocketUrl: "ws://127.0.0.1:4917/rpc",
+      version: "0.0.0-test",
+      transportDialability: "dialable",
+    };
+    landingMocks.namedHostDead = true;
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result, rerender } = renderHook(
+      () => useLandingComposerActions(useNamedTestPlacementTarget(namedHostId)),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+    const submitArgs = {
+      draftId: null,
+      editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+      slashCatalog: null,
+      owner: null,
+      teamSandboxHarnessBlocked: false,
+      settled: null,
+      toolbar: defaultToolbar(),
+    } as const;
+
+    let refusal: LandingPlacementRefusal | null = null;
+    act(() => {
+      refusal = result.current.submit(submitArgs);
+    });
+    expect(refusal).toEqual({
+      message:
+        "Local is offline. Start this from another device, or try again once it's back.",
+    });
+    expect(landingMocks.request).not.toHaveBeenCalled();
+    expect(landingMocks.getActiveHostId()).toBe("host-landing");
+
+    landingMocks.namedHostDead = false;
+    rerender();
+    act(() => {
+      refusal = result.current.submit(submitArgs);
+    });
+
+    await waitFor(() => {
+      expect(landingMocks.namedRequests).toContainEqual({
+        hostId: namedHostId,
+        method: "epic.create",
+      });
+    });
+    expect(refusal).toBeNull();
+    expect(landingMocks.namedRequests).toEqual([
+      { hostId: namedHostId, method: "epic.create" },
+    ]);
+    expect(landingMocks.ambientRequests).not.toContainEqual({
+      hostId: "host-landing",
+      method: "epic.create",
+    });
 
     queryClient.clear();
   });
@@ -1034,99 +1150,6 @@ describe("useLandingComposerActions", () => {
       useComposerRunSettingsStore.getState().getGlobalRunSettings(TEST_HOST_ID)
         ?.profileId,
     ).toBe("work-profile");
-
-    queryClient.clear();
-  });
-
-  it("creates a folderless terminal-agent epic without a selected workspace folder", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      {
-        wrapper: queryClientWrapper(queryClient),
-      },
-    );
-
-    act(() => {
-      result.current.selectTerminalAgent({
-        launch: {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: "",
-          profileId: null,
-        },
-        draftId: null,
-        owner: null,
-        teamSandboxHarnessBlocked: false,
-        settled: null,
-      });
-    });
-
-    await waitFor(() => {
-      expect(
-        landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
-      ).toBe(true);
-    });
-    await waitFor(() => {
-      expect(landingMocks.createTerminalAgent).toHaveBeenCalledTimes(1);
-    });
-
-    const createEpicCall = landingMocks.request.mock.calls.find(
-      (c) => c[0] === "epic.create",
-    );
-    expect(createEpicCall?.[1]).toMatchObject({
-      repoIdentifiers: [],
-      workspaces: [],
-      chat: null,
-    });
-    expect(landingMocks.createTerminalAgent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceMode: "folderless",
-        worktreeIntent: null,
-      }),
-    );
-    expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
-    expect(toast.error).not.toHaveBeenCalled();
-
-    queryClient.clear();
-  });
-
-  it("threads a non-ambient profileId into the terminal-agent create call", async () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      {
-        wrapper: queryClientWrapper(queryClient),
-      },
-    );
-
-    act(() => {
-      result.current.selectTerminalAgent({
-        launch: {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: "",
-          profileId: "work-profile",
-        },
-        draftId: null,
-        owner: null,
-        teamSandboxHarnessBlocked: false,
-        settled: null,
-      });
-    });
-
-    await waitFor(() => {
-      expect(landingMocks.createTerminalAgent).toHaveBeenCalledTimes(1);
-    });
-    expect(landingMocks.createTerminalAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ profileId: "work-profile" }),
-    );
 
     queryClient.clear();
   });
@@ -3184,114 +3207,6 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
-  it("uses the caller's terminal-agent draft in an A/B split, not the active sibling", async () => {
-    setWorkspace("/tmp/terminal-a", "terminal-a");
-    const draftA = useLandingDraftStore
-      .getState()
-      .createDraftWithId("terminal-a", null);
-    setWorkspace("/tmp/terminal-b", "terminal-b");
-    const draftB = useLandingDraftStore
-      .getState()
-      .createDraftWithId("terminal-b", null);
-    const refA = { kind: "draft" as const, id: draftA };
-    const refB = { kind: "draft" as const, id: draftB };
-    useTabsStore.setState({
-      items: [splitItem("terminal-split", refA, refB, "right")],
-      activeItemId: "terminal-split",
-      systemTabs: { history: null, settings: null },
-      stripOrder: [refA, refB],
-    });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      {
-        wrapper: queryClientWrapper(queryClient),
-      },
-    );
-
-    act(() => {
-      result.current.selectTerminalAgent({
-        launch: {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: "",
-          profileId: null,
-        },
-        draftId: draftA,
-        owner: null,
-        teamSandboxHarnessBlocked: false,
-        settled: null,
-      });
-    });
-    await waitFor(() => {
-      expect(landingMocks.createTerminalAgent).toHaveBeenCalledTimes(1);
-    });
-    const createCall = landingMocks.request.mock.calls.find(
-      (call) => call[0] === "epic.create",
-    );
-    expect(createCall?.[1]).toMatchObject({
-      workspaces: [{ workspacePath: "/tmp/terminal-a" }],
-    });
-    expect(JSON.stringify(createCall?.[1])).not.toContain("/tmp/terminal-b");
-    expect(useTabsStore.getState().items[0]).toMatchObject({
-      kind: "split",
-      left: { kind: "tab", ref: { kind: "epic" } },
-      right: { kind: "tab", ref: refB },
-    });
-    queryClient.clear();
-  });
-
-  it("removes a terminal-agent draft that has no tab in the strip once its epic opens", async () => {
-    setWorkspace("/tmp/terminal-orphan", "terminal-orphan");
-    const draftId = useLandingDraftStore
-      .getState()
-      .createDraftWithId("terminal-orphan", null);
-    useTabsStore.setState({
-      items: [],
-      activeItemId: null,
-      systemTabs: { history: null, settings: null },
-      stripOrder: [],
-    });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      {
-        wrapper: queryClientWrapper(queryClient),
-      },
-    );
-
-    act(() => {
-      result.current.selectTerminalAgent({
-        launch: {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: "",
-          profileId: null,
-        },
-        draftId,
-        owner: null,
-        teamSandboxHarnessBlocked: false,
-        settled: null,
-      });
-    });
-    await waitFor(() => {
-      expect(landingMocks.createTerminalAgent).toHaveBeenCalledTimes(1);
-    });
-
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.some((draft) => draft.id === draftId),
-    ).toBe(false);
-    queryClient.clear();
-  });
-
   it("retains a staged intent when image preparation aborts before create", async () => {
     setSingleWorkspace();
     const stagingKey = {
@@ -3579,88 +3494,14 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
-  it("does not chain the terminal agent onto a REFUSED create", async () => {
-    // The terminal-agent flow is the dangerous half: it navigates and opens
-    // its placeholder tile BEFORE the round-trip, so the refusal cannot undo
-    // the navigation - what it must prevent is the CHAINED
-    // `agent.tui.prepareLaunch` / `epic.createTuiAgent` against an epic that
-    // does not exist, whose own error toast would report the refusal twice in
-    // two unrelated vocabularies. The marker is dropped so the existence
-    // reconciler prunes the orphan tab, exactly as on the rejection arm.
-    landingMocks.request.mockImplementation((method) =>
-      method === "epic.create"
-        ? Promise.resolve({
-            roomInfo: null,
-            refusal: {
-              kind: "local-store-unavailable",
-              message: "Traycer can't open this device's local store.",
-              remedy: "Quit the other Traycer on this machine, then rebind.",
-            },
-          })
-        : Promise.resolve({}),
-    );
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 } },
-    });
-    const { result } = renderHook(
-      () => useLandingComposerActions(useTestPlacementTarget()),
-      {
-        wrapper: queryClientWrapper(queryClient),
-      },
-    );
-
-    act(() => {
-      result.current.selectTerminalAgent({
-        launch: {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: "",
-          profileId: null,
-        },
-        draftId: null,
-        owner: null,
-        teamSandboxHarnessBlocked: false,
-        settled: null,
-      });
-    });
-    await waitFor(() => {
-      expect(
-        landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
-      ).toBe(true);
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(landingMocks.createTerminalAgent).not.toHaveBeenCalled();
-    const createCall = landingMocks.request.mock.calls.find(
-      (c) => c[0] === "epic.create",
-    );
-    const refusedEpicId = (
-      createCall?.[1] as { readonly epic: { readonly id: string } } | undefined
-    )?.epic.id;
-    // Read from the payload rather than asserted against a literal: the id is
-    // generated, and a `toBe(false)` on an id that was never marked would pass
-    // for the wrong reason.
-    expect(typeof refusedEpicId).toBe("string");
-    expect(wasEpicCreatedThisSession(refusedEpicId ?? "")).toBe(false);
-    queryClient.clear();
-  });
-
   /**
-   * `isPending`, the field `landing-composer.tsx`'s `isSubmitting` now reads
-   * (`runtimeState.isSubmitting || actions.isPending`). Before that change
-   * the composer built its OWN `useEpicCreateForClient` /
-   * `useCreateTuiAgentForClient` pair and read `isPending` off THOSE - two
-   * observers nobody ever called `.mutate()` on, so the read was permanently
-   * `false` no matter what a create in flight was actually doing. These pins
-   * are on the hook that now backs it, exercising the REAL
+   * `isPending`, the field `landing-composer.tsx`'s `isSubmitting` reads
+   * (`runtimeState.isSubmitting || actions.isPending`). These pins
+   * are on the hook that backs it, exercising the REAL
    * `useEpicCreateForClient(target.client)` mutation this suite's harness
    * already wires (a deferred `landingMocks.request`, not a mocked
    * `isPending`), so a regression back to a second, uncalled observer would
-   * fail this rather than pass silently the way it did before.
+   * fail this.
    */
   describe("isPending", () => {
     it("is false before any submit", () => {
@@ -3831,150 +3672,6 @@ describe("useLandingComposerActions", () => {
       expect(sessionCreatedEpicHostId(epicId)).toBe(TEST_HOST_ID);
       expect(wasEpicCreatedRecentlyThisSession(epicId)).toBe(true);
 
-      queryClient.clear();
-    });
-
-    it("keeps the create-race window open 90s after a terminal-agent create resolves, even though the request itself took 60s", async () => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      const createGate = deferred<unknown>();
-      landingMocks.request.mockImplementation((method) =>
-        method === "epic.create" ? createGate.promise : Promise.resolve({}),
-      );
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const { result } = renderHook(
-        () => useLandingComposerActions(useTestPlacementTarget()),
-        { wrapper: queryClientWrapper(queryClient) },
-      );
-
-      act(() => {
-        result.current.selectTerminalAgent({
-          launch: {
-            harnessId: "claude",
-            model: null,
-            reasoningEffort: null,
-            terminalAgentArgs: "",
-            profileId: null,
-          },
-          draftId: null,
-          owner: null,
-          teamSandboxHarnessBlocked: false,
-          settled: null,
-        });
-      });
-
-      await waitFor(() => {
-        expect(
-          landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
-        ).toBe(true);
-      });
-      const createEpicCall = landingMocks.request.mock.calls.find(
-        (c) => c[0] === "epic.create",
-      );
-      const epicId = epicIdFromCreateEpicPayload(createEpicCall?.[1]);
-      if (epicId === null) throw new Error("expected an epic id");
-
-      // The request is still pending - advance 60s before it resolves.
-      vi.advanceTimersByTime(60_000);
-
-      await act(async () => {
-        createGate.resolve({ roomInfo: null });
-        await createGate.promise;
-      });
-      await waitFor(() => {
-        expect(landingMocks.createTerminalAgent).toHaveBeenCalledTimes(1);
-      });
-
-      // 90s after completion - 150s after the request, past the 2-minute
-      // window if it were still anchored there. Only the success handler's
-      // re-anchor keeps this seed alive.
-      vi.advanceTimersByTime(90_000);
-
-      expect(sessionCreatedEpicHostId(epicId)).toBe(TEST_HOST_ID);
-      expect(wasEpicCreatedRecentlyThisSession(epicId)).toBe(true);
-
-      queryClient.clear();
-    });
-
-    it("does not restore the create marker when the identity changed while the create was in flight", async () => {
-      useAuthStore.getState().setSignedIn(
-        {
-          userId: "user-initial",
-          userName: "Initial User",
-          email: "initial@example.com",
-        },
-        { userId: "user-initial", username: "initial" },
-        [],
-      );
-      const createGate = deferred<unknown>();
-      landingMocks.request.mockImplementation((method) =>
-        method === "epic.create" ? createGate.promise : Promise.resolve({}),
-      );
-      const queryClient = new QueryClient({
-        defaultOptions: { queries: { retry: false, gcTime: 0 } },
-      });
-      const { result } = renderHook(
-        () => useLandingComposerActions(useTestPlacementTarget()),
-        { wrapper: queryClientWrapper(queryClient) },
-      );
-
-      act(() => {
-        result.current.selectTerminalAgent({
-          launch: {
-            harnessId: "claude",
-            model: null,
-            reasoningEffort: null,
-            terminalAgentArgs: "",
-            profileId: null,
-          },
-          draftId: null,
-          owner: null,
-          teamSandboxHarnessBlocked: false,
-          settled: null,
-        });
-      });
-
-      await waitFor(() => {
-        expect(
-          landingMocks.request.mock.calls.some((c) => c[0] === "epic.create"),
-        ).toBe(true);
-      });
-      const createEpicCall = landingMocks.request.mock.calls.find(
-        (c) => c[0] === "epic.create",
-      );
-      const epicId = epicIdFromCreateEpicPayload(createEpicCall?.[1]);
-      if (epicId === null) throw new Error("expected an epic id");
-
-      // The identity transition `auth-lifecycle-bridge` performs on
-      // sign-out / user-switch: swap in a DIFFERENT user and clear the
-      // session-created-epics markers, while the create is still in flight.
-      useAuthStore.getState().setSignedIn(
-        {
-          userId: "user-different",
-          userName: "Different User",
-          email: "different@example.com",
-        },
-        { userId: "user-different", username: "different" },
-        [],
-      );
-      clearSessionCreatedEpics();
-
-      await act(async () => {
-        createGate.resolve({ roomInfo: null });
-        await createGate.promise;
-      });
-      await waitFor(() => {
-        expect(landingMocks.createTerminalAgent).toHaveBeenCalledTimes(1);
-      });
-
-      // The completion re-anchor must not restore the marker for the
-      // OUTGOING account: the dispatching identity no longer matches the
-      // identity live at completion.
-      expect(sessionCreatedEpicHostId(epicId)).toBeNull();
-      expect(wasEpicCreatedThisSession(epicId)).toBe(false);
-
-      useAuthStore.getState().setSignedOut();
       queryClient.clear();
     });
   });

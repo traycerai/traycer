@@ -10,7 +10,7 @@
  *
  * The fallback aborts with a `DOMException` named `TimeoutError`, which is
  * what the native signal's `reason` is and what callers map
- * (`isAbortOrTimeout` in `auth/auth-validation.ts`, `describeFetchFailure` in
+ * (`abortCauseOf` in `auth/request-abort.ts`, `describeFetchFailure` in
  * `host-transport/remote/grant-client.ts`). Nothing else can abort it, so the
  * only timer is the one that fires it; it is unref'd where the runtime has
  * that, so a Node-hosted caller on a runtime without the native API is never

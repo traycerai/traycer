@@ -365,8 +365,10 @@ async function openDraftInNewWindow(
     });
   } catch (err) {
     if (destination.windowId !== null) {
-      bridge.perWindowState.clear(destination.windowId);
-      await bridge.windowRegistry.forceCloseById(destination.windowId);
+      const windowId = destination.windowId;
+      await bridge.windowRegistry.forceCloseById(windowId, () => {
+        bridge.perWindowState.clear(windowId);
+      });
     }
     throw err;
   }
@@ -413,13 +415,14 @@ async function rollbackFailedEpicMove(
   destinationWindowId: string | null,
 ): Promise<void> {
   if (destinationWindowId === null) return;
-  if (bridge.ownership.getOwner(tabId) === destinationWindowId) {
-    if (previousOwner === sourceWindowId) {
-      bridge.ownership.transfer(tabId, destinationWindowId, sourceWindowId);
-    } else {
-      bridge.ownership.release(tabId, destinationWindowId);
+  await bridge.windowRegistry.forceCloseById(destinationWindowId, () => {
+    if (bridge.ownership.getOwner(tabId) === destinationWindowId) {
+      if (previousOwner === sourceWindowId) {
+        bridge.ownership.transfer(tabId, destinationWindowId, sourceWindowId);
+      } else {
+        bridge.ownership.release(tabId, destinationWindowId);
+      }
     }
-  }
-  bridge.perWindowState.clear(destinationWindowId);
-  await bridge.windowRegistry.forceCloseById(destinationWindowId);
+    bridge.perWindowState.clear(destinationWindowId);
+  });
 }

@@ -46,7 +46,7 @@ const STARTED_AT = Date.now() - 75_000;
 const localHost = {
   hostId: HOST_ID,
   websocketUrl: "ws://127.0.0.1:9/rpc",
-  version: "1.2.3",
+  version: "2.0.0",
   pid: 4546,
   systemHostName: "replying-strip-fixture",
   displayName: "replying-strip-fixture",
@@ -66,7 +66,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "host.status": () => ({
         ready: true,
-        hostVersion: "1.2.3",
+        hostVersion: "2.0.0",
         protocolVersion: { major: 1, minor: 2 },
         busy: false,
         busySessionCount: 0,

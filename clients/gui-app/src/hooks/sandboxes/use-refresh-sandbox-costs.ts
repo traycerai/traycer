@@ -155,10 +155,11 @@ export function useSandboxBalancePoll(): void {
   const isOwner = useIsOwner(pollOwners, "sandbox-balance-poll");
   const auth = useAuthService();
   const signedIn = useAuthStore((s) => s.status === "signed-in");
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
   const costsQuery = useSandboxCosts();
   const costsUnavailable = useSandboxControlUnavailableReason() !== null;
   useQuery({
-    ...authUserQueryOptions(auth, signedIn && isOwner),
+    ...authUserQueryOptions(auth, signedIn && isOwner, userId),
     refetchInterval: sandboxCostsRefetchInterval(
       costsQuery.data ?? null,
       costsQuery.isError && !costsUnavailable,

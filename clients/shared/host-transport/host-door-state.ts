@@ -1,5 +1,8 @@
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
-import type { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  markTargetAnswer,
+  type HostRpcError,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   readDoorReason,
   type HostDoorReason,
@@ -232,6 +235,7 @@ const DOOR_REASON_STATES: Readonly<
   session_revoked: null,
   // Answered by the owner's sign-in on the next dial.
   owner_sign_in: null,
+  registering: null,
   // Raised only from a computer's remote door: a host names this reason there
   // only to an open that declares CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1, which no
   // local open does, and the probe reports to no door.
@@ -261,6 +265,7 @@ export function asHostAnswer(
   error: HostRpcError,
   wireCode: string,
 ): HostRpcError {
+  markTargetAnswer(error);
   if (!OLDER_HOST_TOKEN_REFUSALS.has(wireCode))
     Object.defineProperty(error, HOST_ANSWER, { value: true });
   return error;

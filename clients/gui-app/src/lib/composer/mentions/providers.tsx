@@ -4,7 +4,7 @@ import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
 import type {
   BotMentionEntry,
   BrowserTabMentionEntry,
-  EpicAgentMentionEntry,
+  EpicChatMentionEntry,
   EpicMentionEntry,
   EpicTerminalMentionEntry,
   MentionAttachment,
@@ -288,8 +288,8 @@ export interface ComposerMentionProviderContext {
   readonly workspaceEntries: ReadonlyArray<WorkspaceEntry>;
   readonly epicEntries: ReadonlyArray<EpicMentionEntry>;
   readonly currentEpicId: string | null;
-  /** Every referenceable Agent in the open Task, both interfaces. */
-  readonly agentEntries: ReadonlyArray<EpicAgentMentionEntry>;
+  /** Every referenceable Agent in the open Task. */
+  readonly agentEntries: ReadonlyArray<EpicChatMentionEntry>;
   /** Every plain terminal the open Task's Terminals panel lists. */
   readonly terminalEntries: ReadonlyArray<EpicTerminalMentionEntry>;
   /**
@@ -837,11 +837,9 @@ class EpicMentionProvider extends ComposerMentionProvider {
 }
 
 /**
- * The one Agent category. Lists every Agent the current Task can reference,
- * whichever interface it uses - GUI chat-interface Agents and eligible TUI
- * terminal-interface Agents alike. The provider id stays `"chat"`: it is an
- * internal step/registry identifier on the compatibility boundary, not product
- * copy, and renaming it would churn persisted picker steps for no user benefit.
+ * The one Agent category. Lists every Agent the current Task can reference.
+ * The provider id stays `"chat"`: it is an internal step/registry identifier
+ * on the compatibility boundary, not product copy.
  */
 class AgentMentionProvider extends ComposerMentionProvider {
   readonly id = "chat" as const;
@@ -1551,8 +1549,7 @@ function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
   // Agents get no time either: the record clock is bumped by the archive
   // write itself (and other metadata writes), so it would always claim the
   // archive action as "activity" - the badge alone tells their story.
-  const isAgent =
-    entry.kind === "epic-chat" || entry.kind === "epic-terminal-agent";
+  const isAgent = entry.kind === "epic-chat";
   return [
     {
       id: entry.id,
@@ -1738,18 +1735,14 @@ function scoreBrowserTabEntry(
  * archived rows. Their menu rows show no time label for the same reason.
  */
 function rankAgentEntries(
-  entries: ReadonlyArray<EpicAgentMentionEntry>,
+  entries: ReadonlyArray<EpicChatMentionEntry>,
   query: string,
   limit: number,
-): ReadonlyArray<EpicAgentMentionEntry> {
+): ReadonlyArray<EpicChatMentionEntry> {
   const normalizedQuery = query.trim().toLowerCase();
   return entries
     .flatMap((entry) => {
-      const score = scoreLabelAndId(
-        entry.label,
-        agentEntryRecordId(entry),
-        normalizedQuery,
-      );
+      const score = scoreLabelAndId(entry.label, entry.chatId, normalizedQuery);
       if (score === null) return [];
       return [{ entry, score }];
     })
@@ -1762,11 +1755,6 @@ function rankAgentEntries(
     })
     .map((item) => item.entry)
     .slice(0, limit);
-}
-
-/** The Agent's durable record id, whichever interface it uses. */
-function agentEntryRecordId(entry: EpicAgentMentionEntry): string {
-  return entry.kind === "epic-chat" ? entry.chatId : entry.terminalAgentId;
 }
 
 interface RankableMentionEntry {

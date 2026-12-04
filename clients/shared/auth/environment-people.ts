@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { composeRequestAbort, untilAborted } from "./request-abort";
+import {
+  abortCauseOf,
+  composeRequestAbort,
+  untilAborted,
+} from "./request-abort";
 
 // authn's person read also answers for a member who has left the environment.
 const environmentPersonSchema = z.strictObject({
@@ -45,10 +49,15 @@ export async function fetchEnvironmentPerson(
     if (response.status !== 200) {
       throw new Error(`environment person read answered ${response.status}`);
     }
+    // A read stopped by the deadline or the caller surfaces as itself, as a
+    // stopped request does; only a body that arrived is judged unreadable.
     const body: unknown = await untilAborted(
       response.json(),
       abort.signal,
-    ).catch(() => null);
+    ).catch((error: unknown) => {
+      if (abortCauseOf(error) !== null) throw error;
+      return null;
+    });
     const parsed = environmentPersonSchema.safeParse(body);
     if (!parsed.success || parsed.data.userId !== userId) {
       throw new Error("environment person read answered an unreadable body");

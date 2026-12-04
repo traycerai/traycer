@@ -854,7 +854,7 @@ describe("useStagedSandboxSend's setup line", () => {
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept("fix the login bug", null);
+      latestSend?.intercept(null);
       store.begin(SURFACE, false, Date.now() - 8_000, false);
     });
 
@@ -875,7 +875,7 @@ describe("useStagedSandboxSend's setup line", () => {
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept("fix the login bug", null);
+      latestSend?.intercept(null);
     });
 
     expect(mocks.runStagedSandbox).toHaveBeenCalledWith(
@@ -1504,7 +1504,7 @@ describe("useStagedSandboxSend's handoff", () => {
     );
 
     act(() => {
-      sendA?.intercept("fix the login bug", null);
+      sendA?.intercept(null);
       useStagedSandboxStore.getState().report(SURFACE, {
         createdHostId: NEW_HOST,
         phase: "handoff",
@@ -1552,27 +1552,19 @@ describe("useStagedSandboxSend's handoff", () => {
     );
 
     act(() => {
-      sendA?.intercept("fix the login bug", null);
+      sendA?.intercept(null);
       // Phase 1 is under way.
       useStagedSandboxStore.getState().begin(SURFACE, false, Date.now(), false);
     });
     let takenFromB = false;
     act(() => {
-      takenFromB =
-        sendB?.intercept("terminal", {
-          harnessId: "claude",
-          model: null,
-          reasoningEffort: null,
-          terminalAgentArgs: null,
-          profileId: null,
-        }) ?? false;
+      takenFromB = sendB?.intercept(null) ?? false;
     });
 
     // B's Start runs nowhere, and the stage still holds A's send.
     expect(takenFromB).toBe(true);
     expect(readStagedSandbox(SURFACE)).toMatchObject({
       ownerId: "draft-a",
-      terminalLaunch: null,
     });
 
     act(() => {
@@ -1615,7 +1607,7 @@ describe("useStagedSandboxSend on a boot a terminal ask started", () => {
 
     let taken = false;
     act(() => {
-      taken = send?.intercept("fix the login bug", null) ?? false;
+      taken = send?.intercept(null) ?? false;
     });
     expect(taken).toBe(true);
     expect(mocks.runStagedSandbox).not.toHaveBeenCalled();
@@ -1677,7 +1669,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
     );
 
     act(() => {
-      send?.intercept("fix the login bug", null);
+      send?.intercept(null);
       useStagedSandboxStore.getState().report(SURFACE, {
         createdSandboxId: "sbx-1",
         createdHostId: NEW_HOST,
@@ -1698,7 +1690,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
     // The person's next send is their own, on the host the surface is on.
     let taken = true;
     act(() => {
-      taken = send?.intercept("fix the login bug", null) ?? true;
+      taken = send?.intercept(null) ?? true;
     });
     expect(taken).toBe(false);
     expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
@@ -1740,7 +1732,7 @@ async function sendAgainAfter(
   mount(vi.fn());
 
   act(() => {
-    latestSend?.intercept("first", null);
+    latestSend?.intercept(null);
   });
   await waitFor(() => {
     expect(readStagedSandbox(SURFACE)?.failure).not.toBeNull();
@@ -1748,7 +1740,7 @@ async function sendAgainAfter(
   if (retryAgain) {
     let intercepted = false;
     act(() => {
-      intercepted = latestSend?.intercept("second", null) ?? false;
+      intercepted = latestSend?.intercept(null) ?? false;
     });
     await waitFor(() => {
       expect(mocks.createSandbox).toHaveBeenCalledTimes(2);
@@ -1831,7 +1823,7 @@ describe("useStagedSandboxSend's send after a failed create", () => {
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept("second", null);
+      latestSend?.intercept(null);
     });
 
     expect(failed).toBeDefined();
@@ -1856,7 +1848,7 @@ describe("useStagedSandboxSend's send after a failed create", () => {
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept("second", null);
+      latestSend?.intercept(null);
     });
 
     expect(accepted).toBeDefined();
@@ -2212,7 +2204,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
     mount(vi.fn());
 
     act(() => {
-      latestSend?.intercept("start", null);
+      latestSend?.intercept(null);
     });
 
     await waitFor(() => expect(mocks.createSandbox).toHaveBeenCalledOnce());
@@ -2297,7 +2289,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
     );
 
     act(() => {
-      sends.a?.intercept("fix the login bug", null);
+      sends.a?.intercept(null);
     });
     await waitFor(() => {
       expect(readStagedSandbox(SURFACE)?.failure?.kind).toBe("unverified");
@@ -2319,7 +2311,7 @@ describe("useStagedSandboxSend after the start page draft that sent is closed", 
     const typing = vi.fn(() => true);
     view.rerender(draftB(typing));
     await afterCommit();
-    expect(sends.b?.intercept("half a thought", null)).toBe(false);
+    expect(sends.b?.intercept(null)).toBe(false);
     expect(submitA).not.toHaveBeenCalled();
     expect(submitB).not.toHaveBeenCalled();
     expect(typing).not.toHaveBeenCalled();

@@ -299,13 +299,6 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ state: { location: { pathname: "/" } } }),
 }));
 
-vi.mock("@/hooks/agent/use-create-tui-agent", () => ({
-  useCreateTuiAgentForClient: () => ({
-    create: () => Promise.resolve(),
-    isPending: false,
-  }),
-}));
-
 vi.mock("@/lib/composer/landing-image-store", () => ({
   onLandingImagesDeleted: vi.fn(),
   sessionImageBytes: () => null,

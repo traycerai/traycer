@@ -103,6 +103,10 @@ class FakeServiceController implements ServiceController {
     return Promise.resolve(unslottedDev ? RUNNING : NOT_RUNNING);
   }
 
+  relaunchRegistration(): Promise<{ kind: "registered" }> {
+    return Promise.resolve({ kind: "registered" });
+  }
+
   stop(label: ServiceLabel, options: StopServiceOptions): Promise<void> {
     this.stops.push(this.observe(label, options));
     return Promise.resolve();

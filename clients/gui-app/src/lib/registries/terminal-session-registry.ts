@@ -4,6 +4,7 @@ import { TerminalStreamClient } from "@traycer-clients/shared/host-transport/ter
 import { useHostClient } from "@/lib/host";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
@@ -18,7 +19,6 @@ import {
 import { TerminalSessionRegistry } from "@/stores/terminals/terminal-session-registry";
 import type {
   ListTerminalsResponseV23,
-  TerminalSessionKind,
   TerminalScope,
 } from "@traycer/protocol/host/terminal/unary-schemas";
 import type { TerminalSubscribeViewer } from "@traycer/protocol/host/terminal/subscribe";
@@ -63,13 +63,19 @@ export function disposeAllTerminalSessions(): void {
   registry.disposeAll();
 }
 
+/** A session whose stream ended, so acquiring it again opens a fresh one. */
+function isRevivedOnAcquire(handle: TerminalSessionStoreHandle): boolean {
+  const { status } = handle.store.getState();
+  return status === "lost" || status === "reaped";
+}
+
 export interface UseTerminalSessionHandleArgs {
   readonly hostId: string;
   readonly scope: TerminalScope;
   readonly sessionId: string;
   /**
    * Per-tab instance id this handle is registered under. Keying by
-   * `instanceId` (not `sessionId`) lets two tab instances of the same PTY/TUI
+   * `instanceId` (not `sessionId`) lets two tab instances of the same
    * session each hold their own handle + stream client subscribing to the
    * shared `sessionId`.
    */
@@ -77,7 +83,6 @@ export interface UseTerminalSessionHandleArgs {
   readonly cols: number;
   readonly rows: number;
   readonly reattachMode: TerminalReattachMode;
-  readonly kind: TerminalSessionKind;
   /** Set false until the host-side session is known to exist (post-create or post-list-hit). */
   readonly enabled: boolean;
   /**
@@ -98,8 +103,8 @@ export function useTerminalSessionHandle(
   const requestContextUserId = useRequestContextUserId(globalClient);
   // Terminal is a DURABLE per-tab stream: its `WsStreamClient` is OWNED by the
   // session store for the session's warm lifetime (live sessions are kept warm
-  // across tile unmount - agents indefinitely, plain terminals for the
-  // release-linger window), NOT by this tile - so closing then reopening
+  // across tile unmount for the release-linger window), NOT by this tile -
+  // so closing then reopening
   // the tab no longer hands the revived warm session a socket the unmounting
   // tile already closed. The opener wires the shared "durable stream = auth +
   // wake" recovery; the returned handle's `close()` tears it down on dispose.
@@ -137,6 +142,11 @@ export function useTerminalSessionHandle(
       next: TerminalSessionStoreHandle | null,
     ) => next,
     null,
+  );
+
+  const hostUpdateRetries = useRetryOnHostUpdate(
+    args.hostId,
+    () => handle !== null && isRevivedOnAcquire(handle),
   );
 
   // The previous acquire effect's cleanup runs AFTER this commit's layout
@@ -190,12 +200,10 @@ export function useTerminalSessionHandle(
       const existingHostId = handleHostIds.get(existing) ?? null;
       const existingOwnerIdentityKey =
         handleOwnerIdentityKeys.get(existing) ?? null;
-      const existingStatus = existing.store.getState().status;
       if (
         existingHostId !== args.hostId ||
         existingOwnerIdentityKey !== ownerIdentityKey ||
-        existingStatus === "lost" ||
-        existingStatus === "reaped"
+        isRevivedOnAcquire(existing)
       ) {
         registry.forceRelease(args.instanceId);
       }
@@ -206,7 +214,7 @@ export function useTerminalSessionHandle(
         return streamClientFactoryOverride(streamArgs);
       }
       // The session OWNS this transport (built here, torn down by `close()`), so
-      // it survives tile unmount for warm terminal-agent sessions instead of
+      // it survives tile unmount while the session is warm instead of
       // being closed with the tile. `openOwnedDurableStreamClient` composes the
       // close and closes the half-built transport if `new TerminalStreamClient`
       // (it subscribes on the socket) throws synchronously, so no socket or wake
@@ -246,7 +254,6 @@ export function useTerminalSessionHandle(
           cols: creationConfig.cols,
           rows: creationConfig.rows,
           reattachMode: creationConfig.reattachMode,
-          kind: args.kind,
           viewer: creationConfig.viewer,
           streamClientFactory: factory,
         });
@@ -264,17 +271,18 @@ export function useTerminalSessionHandle(
     // `openTransport` is referentially stable and reads its deps live;
     // `transportKey` already encodes user + host + endpoint identity;
     // `ownerIdentityKey` additionally discriminates a remote host's
-    // public-key rotation (R-1).
+    // public-key rotation (R-1); `hostUpdateRetries` replaces a dead session
+    // once its host reports another version.
   }, [
     args.hostId,
     args.enabled,
     scope,
     args.sessionId,
     args.instanceId,
-    args.kind,
     transportKey,
     ownerIdentityKey,
     openTransport,
+    hostUpdateRetries,
   ]);
 
   // The tile coming on or going off screen while it keeps its lease: restated

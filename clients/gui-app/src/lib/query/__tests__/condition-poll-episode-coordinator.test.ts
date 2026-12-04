@@ -43,6 +43,18 @@ const allAvailable = (n: number): HarnessData => ({
   harnesses: [{ available: true, availabilityPending: false, n }],
 });
 
+const providersPendingResponse = {
+  providers: [
+    {
+      enabled: true,
+      authPending: true,
+      availabilityPending: false,
+      candidates: [],
+      profiles: [],
+    },
+  ],
+};
+
 describe("condition-poll episode coordinator", () => {
   let client: QueryClient;
   let coordinator: ConditionPollEpisodeCoordinator;
@@ -596,45 +608,63 @@ describe("condition-poll episode coordinator", () => {
     stop();
   });
 
-  it("starts active data at its initial delay after cold-error attempts", async () => {
-    vi.setSystemTime(0);
-    const method = "speech.getModelStatus" as const;
-    const fetchTimes: number[] = [];
-    const outcomes = [
-      () => Promise.reject(new Error("cold one")),
-      () => Promise.reject(new Error("cold two")),
-      () => Promise.resolve({ downloadState: "downloading" }),
-      () => Promise.resolve({ downloadState: "downloading" }),
-    ];
-    let outcomeIndex = 0;
-    const observer = new QueryObserver(client, {
-      queryKey: ["host", "test-host", method, "cold-error-data"],
-      queryFn: () => {
-        fetchTimes.push(Date.now());
-        const outcome = outcomes[outcomeIndex];
-        outcomeIndex += 1;
-        return outcome();
-      },
-      meta: stampHostRpcMethod(undefined, method),
-      retry: false,
-      refetchInterval: coordinator.refetchIntervalFor(method),
-      refetchIntervalInBackground: true,
-      staleTime: Infinity,
-      gcTime: Infinity,
-    });
-    const stop = observer.subscribe(() => undefined);
+  it.each([
+    {
+      method: "speech.getModelStatus" as const,
+      queryKeySuffix: "speech-cold-error-data",
+      elapsed: [1_500, 1_500, 1_500, 1_500],
+      expectedTimes: [0, 1_500, 4_500, 6_000],
+      outcomes: [
+        () => Promise.reject(new Error("cold one")),
+        () => Promise.reject(new Error("cold two")),
+        () => Promise.resolve({ downloadState: "downloading" }),
+        () => Promise.resolve({ downloadState: "downloading" }),
+      ],
+    },
+    {
+      method: PROVIDERS_METHOD,
+      queryKeySuffix: "providers-cold-error-data",
+      elapsed: [800, 1_600, 800],
+      expectedTimes: [0, 800, 2_400, 3_200],
+      outcomes: [
+        () => Promise.reject(new Error("providers cold one")),
+        () => Promise.reject(new Error("providers cold two")),
+        () => Promise.resolve(providersPendingResponse),
+        () => Promise.resolve(providersPendingResponse),
+      ],
+    },
+  ])(
+    "starts active $method data at its initial delay after cold errors",
+    async ({ method, queryKeySuffix, elapsed, expectedTimes, outcomes }) => {
+      vi.setSystemTime(0);
+      const fetchTimes: number[] = [];
+      let outcomeIndex = 0;
+      const observer = new QueryObserver(client, {
+        queryKey: ["host", "test-host", method, queryKeySuffix],
+        queryFn: () => {
+          fetchTimes.push(Date.now());
+          const outcome = outcomes[outcomeIndex];
+          outcomeIndex += 1;
+          return outcome();
+        },
+        meta: stampHostRpcMethod(undefined, method),
+        retry: false,
+        refetchInterval: coordinator.refetchIntervalFor(method),
+        refetchIntervalInBackground: true,
+        staleTime: Infinity,
+        gcTime: Infinity,
+      });
+      const stop = observer.subscribe(() => undefined);
 
-    await vi.advanceTimersByTimeAsync(0);
-    await vi.advanceTimersByTimeAsync(1_500);
-    await vi.advanceTimersByTimeAsync(1_500);
-    await vi.advanceTimersByTimeAsync(1_500);
-    await vi.advanceTimersByTimeAsync(1_500);
+      await vi.advanceTimersByTimeAsync(0);
+      for (const duration of elapsed) {
+        await vi.advanceTimersByTimeAsync(duration);
+      }
 
-    // The two initial errors consume their own error-lane exponent. The first
-    // active result must still schedule from the data lane's 1.5s base.
-    expect(fetchTimes).toEqual([0, 1_500, 4_500, 6_000]);
-    stop();
-  });
+      expect(fetchTimes).toEqual(expectedTimes);
+      stop();
+    },
+  );
 
   it("does not let a stale-data error advance the active-data exponent", async () => {
     vi.setSystemTime(0);

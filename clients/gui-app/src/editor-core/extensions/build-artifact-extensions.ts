@@ -1,10 +1,22 @@
-import type { AnyExtension, Editor } from "@tiptap/core";
-import Collaboration from "@tiptap/extension-collaboration";
+import {
+  Extension,
+  type AnyExtension,
+  type Editor,
+  type NodeViewRenderer,
+} from "@tiptap/core";
+import { ReactNodeViewRenderer } from "@tiptap/react";
+import { Plugin } from "@tiptap/pm/state";
+import {
+  canApplyBodyEdit,
+  isUnsyncedExitFenceHeld,
+} from "@/lib/windows/unsynced-exit-fence";
+import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import { Placeholder } from "@tiptap/extensions";
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import type { CollabUser } from "../awareness/derive-collab-user";
+import { holdEditorPresence } from "../awareness/editor-presence";
 import { FencePromotionExtension } from "../nodes/shared/fence-promotion-extension";
 import {
   artifactDocumentBundle,
@@ -14,6 +26,57 @@ import { CommentDecorationsExtension } from "./comment-decorations-extension";
 import { CommentShortcutExtension } from "./comment-shortcut-extension";
 import { MarkdownClipboard } from "./markdown-clipboard-extension";
 import { ArtifactFindExtension } from "./artifact-find-extension";
+import { MermaidNodeView } from "../nodes/mermaid/mermaid-node-view";
+import { WireframeNodeView } from "../nodes/wireframe/wireframe-node-view";
+import { ArtifactImageNodeView } from "../nodes/image/artifact-image-node-view";
+import { ArtifactCodeBlockNodeView } from "../nodes/code-block/artifact-code-block-node-view";
+
+const artifactNodeViews = new Map<string, () => NodeViewRenderer>([
+  [
+    "mermaidBlock",
+    () =>
+      ReactNodeViewRenderer(MermaidNodeView, {
+        // The embedded source editor owns events and DOM updates inside the atom.
+        stopEvent: () => true,
+        ignoreMutation: () => true,
+      }),
+  ],
+  [
+    "uiPreviewBlock",
+    () =>
+      ReactNodeViewRenderer(WireframeNodeView, {
+        stopEvent: () => true,
+        ignoreMutation: () => true,
+      }),
+  ],
+  ["image", () => ReactNodeViewRenderer(ArtifactImageNodeView)],
+  ["codeBlock", () => ReactNodeViewRenderer(ArtifactCodeBlockNodeView)],
+]);
+
+const ArtifactCollaboration = Collaboration.extend({
+  addCommands() {
+    const commands = this.parent?.();
+    // Collaborative history mutates Yjs directly, before a PM transaction.
+    return {
+      ...commands,
+      undo: () => (props) =>
+        !isUnsyncedExitFenceHeld() && (commands?.undo?.()(props) ?? false),
+      redo: () => (props) =>
+        !isUnsyncedExitFenceHeld() && (commands?.redo?.()(props) ?? false),
+    };
+  },
+  addProseMirrorPlugins() {
+    return [
+      ...(this.parent?.() ?? []),
+      new Plugin({
+        filterTransaction: (transaction) =>
+          !transaction.docChanged ||
+          isChangeOrigin(transaction) ||
+          canApplyBodyEdit(),
+      }),
+    ];
+  },
+});
 
 /**
  * `@tiptap/extension-collaboration-caret` only reads `provider.awareness` off
@@ -97,6 +160,22 @@ export function buildArtifactExtensions(
     titlePlaceholderText,
   } = params;
   const provider: ArtifactAwarenessProvider = { awareness };
+  let releasePresence: (() => void) | null = null;
+  // The caret publishes `user` but never withdraws it; this editor's share of
+  // the body's presence ends when it is destroyed.
+  const EditorPresence = Extension.create({
+    name: "editorPresence",
+    onBeforeCreate() {
+      releasePresence = holdEditorPresence(awareness, {
+        name: user.name,
+        color: user.color,
+      });
+    },
+    onDestroy() {
+      releasePresence?.();
+      releasePresence = null;
+    },
+  });
 
   const editorOnlyExtensions: AnyExtension[] = [
     // Cmd+C / Cmd+X -> Markdown (via the `Markdown` manager above) instead of
@@ -104,11 +183,12 @@ export function buildArtifactExtensions(
     // and double-spaces every block. Registered right after `Markdown` so the
     // manager its serializer reads is already in storage.
     MarkdownClipboard,
-    Collaboration.configure({ document: doc, fragment }),
+    ArtifactCollaboration.configure({ document: doc, fragment }),
     CollaborationCaret.configure({
       provider,
       user: { name: user.name, color: user.color },
     }),
+    EditorPresence,
     // Promotion plugin watches for `codeBlock(language=mermaid|wireframe)`
     // (from live typing, paste, or streamed content) and swaps each into
     // the corresponding rich atom after a ~400ms idle window.
@@ -142,11 +222,17 @@ export function buildArtifactExtensions(
   // private `marked`: this function runs once per editor, so each editor's
   // tokenizer registrations live and die with it instead of accumulating on
   // the module singleton (see `createArtifactMarkdownExtension`).
-  return artifactDocumentBundle.extensions.flatMap((extension) =>
-    extension.name === "markdown"
-      ? [createArtifactMarkdownExtension(), ...editorOnlyExtensions]
-      : [extension],
-  );
+  return artifactDocumentBundle.extensions.flatMap((extension) => {
+    if (extension.name === "markdown") {
+      return [createArtifactMarkdownExtension(), ...editorOnlyExtensions];
+    }
+    // Body replay uses the same document schema without loading the
+    // interactive node views or their application dependencies.
+    const addNodeView = artifactNodeViews.get(extension.name);
+    return [
+      addNodeView === undefined ? extension : extension.extend({ addNodeView }),
+    ];
+  });
 }
 
 /**

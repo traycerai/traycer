@@ -305,6 +305,7 @@ function controllerWhoseInstall(
       listenUrl: null,
       pid: null,
     }),
+    relaunchRegistration: async () => ({ kind: "registered" as const }),
     install: async () => {
       calls.push("install");
       await install();

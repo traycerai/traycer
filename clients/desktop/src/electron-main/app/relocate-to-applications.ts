@@ -53,6 +53,16 @@ export function isUpdateBlockedByLocation(): boolean {
 }
 
 let relocationRelaunchPending = false;
+let relocationExitGate: (() => Promise<boolean>) | null = null;
+
+export function registerRelocationExitGate(
+  gate: () => Promise<boolean>,
+): () => void {
+  relocationExitGate = gate;
+  return () => {
+    if (relocationExitGate === gate) relocationExitGate = null;
+  };
+}
 
 /**
  * True from the moment an accepted move to `/Applications` is attempted until
@@ -98,6 +108,7 @@ export async function maybePromptRelocateToApplications(): Promise<void> {
     rememberRelocationDeclined();
     return;
   }
+  if (relocationExitGate !== null && !(await relocationExitGate())) return;
 
   // Boundary: `moveToApplicationsFolder` performs native filesystem work and can
   // throw (permission denied, locked target). Handle it here so a failed move

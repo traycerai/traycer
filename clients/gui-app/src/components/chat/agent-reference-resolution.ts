@@ -2,7 +2,7 @@ import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { EpicTreeRecord } from "@/lib/epic-selectors";
 
 export type AgentTreeRecord = EpicTreeRecord & {
-  readonly type: "chat" | "terminal-agent";
+  readonly type: "chat";
 };
 
 type AgentReferenceCandidate =
@@ -35,8 +35,7 @@ export function resolveAgentReference(args: {
   readonly roleClaimsByAgentId: Readonly<Record<string, readonly RoleClaim[]>>;
 }): AgentReferenceResolution | null {
   const agents = args.records.filter(
-    (record): record is AgentTreeRecord =>
-      record.type === "chat" || record.type === "terminal-agent",
+    (record): record is AgentTreeRecord => record.type === "chat",
   );
   const candidates: AgentReferenceCandidate[] = agents.flatMap((agent) => [
     { kind: "agent", agent, referenceId: agent.id },

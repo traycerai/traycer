@@ -1,6 +1,7 @@
 import { useLayoutEffect } from "react";
 import { create } from "zustand";
 import type { PaneSurfaceActivity } from "@/components/epic-tabs/pane-visibility-context";
+import type { PaneActivationOwnership } from "@/components/epic-canvas/pane-activation";
 
 /**
  * The pane context an anchor sits in, captured at the anchor's React position
@@ -10,6 +11,8 @@ export interface LandingPanePresentation {
   readonly activity: PaneSurfaceActivity;
   readonly portalContainer: HTMLElement | null;
   readonly isPaneFocusedNow: () => boolean;
+  /** The hosting top-level surface's activation; `null` outside one. */
+  readonly surfaceActivation: PaneActivationOwnership | null;
 }
 
 /**
@@ -85,7 +88,8 @@ export const useLandingPaneAnchorStore = create<LandingPaneAnchorState>()(
           current.activity.visible === presentation.activity.visible &&
           current.activity.focused === presentation.activity.focused &&
           current.portalContainer === presentation.portalContainer &&
-          current.isPaneFocusedNow === presentation.isPaneFocusedNow
+          current.isPaneFocusedNow === presentation.isPaneFocusedNow &&
+          current.surfaceActivation === presentation.surfaceActivation
         ) {
           return state;
         }

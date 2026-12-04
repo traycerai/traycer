@@ -18,6 +18,7 @@ import type { TeamComputersResult } from "../host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "../host-client/team-computer-install";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxArtifactBridge } from "./sandbox-artifacts";
+import type { HostPageViewBridge } from "./host-page-view";
 import type {
   NotificationFeedDeliveryResult,
   NotificationFeedOccurrence,
@@ -264,6 +265,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
 
   /** Serves mounted artifact files to sandbox frames, or null without a native scheme. */
   readonly sandboxArtifacts: SandboxArtifactBridge | null;
+
+  /** Opens a host's loopback page in a web view of this device's own, or null on shells without one. */
+  readonly hostPageView: HostPageViewBridge | null;
 
   /**
    * Browser-safe sign-in URL the shell wants `gui-app` to open when the
@@ -1068,6 +1072,25 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * what happened.
    */
   refreshHostFleet(): Promise<FleetRefreshOutcome>;
+
+  /**
+   * Whether the selection authority's fleet already stands on THIS listing:
+   * the very response object this runner host's own `listRegisteredHosts`
+   * resolved with, adopted for the identity generation that is still current.
+   * The host directory reads it as the fleet refresh that listing would
+   * otherwise ask for, so a listing the person can see is not reported as
+   * "Couldn't load your hosts" because a second read of the same registry
+   * failed.
+   *
+   * The proof is per listing and never outlives its identity: any other
+   * response object, including a later listing or a structured clone of this
+   * one, answers `false`, as does every listing once the identity generation
+   * moves. A shell whose listing crosses a process boundary (desktop: Electron
+   * main fetches, the renderer receives a clone) cannot adopt the object it
+   * returns and answers `false`, which keeps the directory on
+   * `refreshHostFleet` exactly as before.
+   */
+  fleetHoldsListing(listing: HostListResponse): boolean;
 
   /**
    * Subscribes to the shell's own registry reads, when the shell OWNS the

@@ -43,7 +43,6 @@ import type { EpicReplicaRuntime } from "../epic-replica-runtime";
  */
 const DOC_ARM_BEFORE_MANIFEST: EpicDocRecordArms = {
   chats: true,
-  tuiAgents: true,
 };
 
 /**
@@ -123,12 +122,33 @@ export function epicRuntimeCorePortSourceOf(
       runtime.acquireArtifactBodyLease(artifactId),
     bodyDocKey: (artifactId) => runtime.getArtifactBodyDocKey(artifactId),
     encodeColdState: (docKey) => runtime.encodeArtifactBodyColdState(docKey),
+    bodyAttachment: (docKey) => runtime.getArtifactBodyAttachment(docKey),
+    noteOfferedAttachment: (docKey, attachment) =>
+      runtime.noteOfferedArtifactBodyAttachment(docKey, attachment),
+    bodyWriteEpoch: () => runtime.getArtifactBodyWriteEpoch(),
+    admitBodyUpdate: (input) => runtime.admitArtifactBodyUpdate(input),
+    readOwedSources: (docKey) => runtime.readArtifactBodyOwedSources(docKey),
+    readBodyTakeoverSeed: (input) =>
+      runtime.readArtifactBodyTakeoverSeed(input),
+    acceptBodyCarry: (input, currentTarget) =>
+      runtime.acceptArtifactBodyCarry(input, currentTarget),
+    cancelBodyCarryAvailability: (docKey) =>
+      runtime.cancelArtifactBodyCarryAvailability(docKey),
+    readBodyCarryManifest: (input) =>
+      runtime.readArtifactBodyCarryManifest(input),
+    pauseBodySending: (paused) => runtime.pauseArtifactBodySending(paused),
+    readBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>
+      runtime.readArtifactBodyReplaySource(
+        docKey,
+        sourceDocGuid,
+        targetDocGuid,
+      ),
     encodeForwardOnly: (docKey) =>
       runtime.encodeArtifactBodyForwardOnly(docKey),
     observeBodyDoc: (docKey, onUpdate) =>
       runtime.observeArtifactBodyDoc(docKey, onUpdate),
-    applyBodyAwareness: (docKey, frame, localClientId) => {
-      runtime.sendArtifactBodyAwareness(docKey, frame, localClientId);
+    applyBodyAwareness: (docKey, frame, localClientId, docGuid) => {
+      runtime.sendArtifactBodyAwareness(docKey, frame, localClientId, docGuid);
     },
     observeBodyAwareness: (docKey, onFrame) =>
       runtime.observeArtifactBodyAwareness(docKey, onFrame),
@@ -137,8 +157,12 @@ export function epicRuntimeCorePortSourceOf(
       runtime.encodeArtifactBodyPeerAwareness(docKey),
     settleColdState: (docKey, update, expectedDocGuid) =>
       runtime.settleArtifactBodyColdState(docKey, update, expectedDocGuid),
-    sendBodyUpdate: (docKey, update) =>
-      runtime.sendArtifactBodyUpdate(docKey, update),
+    sendBodyUpdate: (input) => runtime.sendArtifactBodyUpdate(input),
+    retryArtifactBody: (artifactId) => {
+      runtime.retryArtifactBody(artifactId);
+    },
+    setArtifactPublishedSeqDemand: (artifactId, need) =>
+      runtime.setArtifactPublishedSeqDemand(artifactId, need),
     renameArtifact: (artifactId, nextTitle) =>
       runtime.renameArtifact(artifactId, nextTitle),
     deleteArtifact: (artifactId) => runtime.deleteArtifact(artifactId),
@@ -156,6 +180,8 @@ export function epicRuntimeCorePortSourceOf(
       runtime.isLatestRenameStamp(nodeId, requestId),
     enqueueWriteCommand: (intent) =>
       runtime.enqueueWriteCommand(intent)?.commandId ?? null,
+    adoptReplacementWrites: (request) =>
+      runtime.adoptReplacementWrites(request),
     readWriteCommandIntent: (intent) => readWriteCommandIntent(intent),
     applyChatRecords: (records, issuedAtSeq) =>
       runtime.applyChatRecords(records, issuedAtSeq),
@@ -164,22 +190,18 @@ export function epicRuntimeCorePortSourceOf(
     applyChatRecordDelta: (delta) => runtime.applyChatRecordDelta(delta),
     applyConfirmedChatMutation: (mutation) =>
       runtime.applyConfirmedChatMutation(mutation),
-    applyTuiAgentRecords: (records, issuedAtSeq) =>
-      runtime.applyTuiAgentRecords(records, issuedAtSeq),
-    applyTuiAgentRecordTouches: (patches) =>
-      runtime.applyTuiAgentRecordTouches(patches),
-    applyTuiAgentRecordDelta: (delta) =>
-      runtime.applyTuiAgentRecordDelta(delta),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
     markChatRecordListNotAuthoritative: () =>
       runtime.markChatRecordListNotAuthoritative(),
-    markTuiAgentRecordListAuthoritative: () =>
-      runtime.markTuiAgentRecordListAuthoritative(),
-    markTuiAgentRecordListNotAuthoritative: () =>
-      runtime.markTuiAgentRecordListNotAuthoritative(),
     beginPendingChatCreation: (pending) =>
       runtime.beginPendingChatCreation(pending),
+    carryPendingChatCreations: (creations) =>
+      runtime.carryPendingChatCreations(creations),
+    readPendingChatCreations: () => runtime.readPendingChatCreations(),
+    carryProvisionalRecords: (chats, standIns) =>
+      runtime.carryProvisionalRecords(chats, standIns),
+    retireProvisionalRecords: () => runtime.retireProvisionalRecords(),
     clearPendingChatCreation: (chatId) =>
       runtime.clearPendingChatCreation(chatId),
     expirePendingChatCreationForCloudRow: (row) =>
@@ -232,6 +254,8 @@ export function installEpicRuntimeCore(
       epicId: facts.epicId,
       environment: host.environment,
       factories,
+      onBodyCutCoverage: (coverage) => host.publishBodyCutCoverage?.(coverage),
+      onBodyOffered: (offered) => host.publishBodyOffered?.(offered),
       delivery: createBatchingDelivery((patch) => {
         host.publishProjection(patch);
       }),
@@ -271,7 +295,8 @@ export function installEpicRuntimeCore(
           if (!outcome.ok) {
             throw new RelayedWriteCommandFailureError(outcome.failure);
           }
-          return { hostId: outcome.hostId };
+          const { ok: _ok, ...receipt } = outcome;
+          return receipt;
         },
       },
       accounting: host.accounting,
@@ -279,19 +304,26 @@ export function installEpicRuntimeCore(
 
     host.installCore(
       createEpicRuntimeWorkerCore(
-        buildEpicRuntimeCorePorts(epicRuntimeCorePortSourceOf(runtime), {
-          onDocUpdate: (docKey, update) => {
-            // The return leg: a resident body's updates go to main's live
-            // doc. No origin filter on this side - see `observeBodyDoc`.
-            host.publishBodyDocUpdate(docKey, update);
+        buildEpicRuntimeCorePorts(
+          {
+            ...epicRuntimeCorePortSourceOf(runtime),
+            dirtyProjectionRevision: () =>
+              host.dirtyProjectionRevision?.() ?? 0,
           },
-          onAwareness: (docKey, frame) => {
-            // Presence's return leg. The filter that matters here already
-            // ran at the source (`observeBodyAwareness` drops what main
-            // relayed in), so this is a straight forward.
-            host.publishBodyAwareness(docKey, frame);
+          {
+            onDocUpdate: (docKey, update, docGuid, attachment) => {
+              // The return leg: a resident body's updates go to main's live
+              // doc. No origin filter on this side - see `observeBodyDoc`.
+              host.publishBodyDocUpdate(docKey, update, docGuid, attachment);
+            },
+            onAwareness: (docKey, frame, docGuid, attachment) => {
+              // Presence's return leg. The filter that matters here already
+              // ran at the source (`observeBodyAwareness` drops what main
+              // relayed in), so this is a straight forward.
+              host.publishBodyAwareness(docKey, frame, docGuid, attachment);
+            },
           },
-        }),
+        ),
       ),
     );
 
@@ -325,7 +357,6 @@ function readDocArm(value: unknown): EpicDocRecordArms {
   }
   return {
     chats: readArm(value, "chats"),
-    tuiAgents: readArm(value, "tuiAgents"),
   };
 }
 

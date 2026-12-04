@@ -1,5 +1,6 @@
 import { browserDesktopControlServerFrameSchema } from "@traycer/protocol/host/browser/desktop-control";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { DesktopLocalHostSnapshot } from "../../ipc-contracts/host-types";
 import type { BrowserSessionsRegistryDeps } from "./browser-sessions-owner";
 import type { BrowserSessionsHostTransport } from "./browser-sessions-transport";
 
@@ -7,6 +8,8 @@ type PreparedBrowserScope = {
   readonly windowId: string;
   readonly release: () => void;
 };
+
+type LocalHostProcess = Pick<DesktopLocalHostSnapshot, "pid" | "websocketUrl">;
 
 export type BrowserDesktopControlDeps = Pick<
   BrowserSessionsRegistryDeps,
@@ -17,6 +20,8 @@ export type BrowserDesktopControlDeps = Pick<
   | "subscribeLocalHostChange"
   | "subscribeBearerRotation"
 > & {
+  /** The local host's process and address; null while there is none. */
+  readonly localHostProcess: () => LocalHostProcess | null;
   readonly prepare: (
     epicId: string,
     onUnavailable: () => void,
@@ -30,6 +35,7 @@ export class BrowserDesktopControl {
   private generation = 0;
   private hostId: string | null = null;
   private userId: string | null = null;
+  private hostProcess: LocalHostProcess | null;
   private terminal = false;
   private disposed = false;
   private readonly holds = new Map<string, () => void>();
@@ -37,8 +43,22 @@ export class BrowserDesktopControl {
   private readonly unsubscribeAuth: () => void;
 
   constructor(private readonly deps: BrowserDesktopControlDeps) {
+    this.hostProcess = deps.localHostProcess();
     this.unsubscribeHost = deps.subscribeLocalHostChange(() => {
+      const hostProcess = deps.localHostProcess();
+      const moved =
+        hostProcess?.pid !== this.hostProcess?.pid ||
+        hostProcess?.websocketUrl !== this.hostProcess?.websocketUrl;
+      this.hostProcess = hostProcess;
       this.refresh();
+      if (!moved) {
+        // The same process answering better or worse: its stream, and every
+        // scope prepared over it, stays. One waiting to redial goes now.
+        this.transport?.wsStreamClient.noteHostMayHaveRestarted?.(
+          "local-host-changed",
+        );
+        return;
+      }
       this.transport?.wsStreamClient.reconnectAll("local-host-changed", {
         probeFirst: false,
         wakeProbe: null,

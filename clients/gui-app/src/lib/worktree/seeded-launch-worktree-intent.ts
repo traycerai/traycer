@@ -12,8 +12,7 @@ import { readSeededWorkspaceSnapshot } from "@/stores/worktree/seeded-workspace-
 import { effectiveWorktreeIntent } from "./effective-worktree-intent";
 
 /**
- * The single read-back for a seeded launcher - the fork dialogs and the
- * terminal-agent launcher all call this at submit time.
+ * The single read-back for a seeded launcher, called at submit time.
  *
  * Reads back the LIVE seeded-workspace snapshot (falling back to the seed the
  * launcher was opened with, if the picker never mounted/edited it) and

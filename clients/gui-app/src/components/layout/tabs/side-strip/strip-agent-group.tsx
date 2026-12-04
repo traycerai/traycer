@@ -179,7 +179,6 @@ function OpenAgentRow(props: {
     epicId,
     nodeId: agent.id,
     nodeName: agent.title ?? "",
-    openableType: live?.kind ?? "chat",
     ownerHostId: live?.hostId ?? null,
     ownerUserId: live?.userId ?? null,
     sessionHostId,

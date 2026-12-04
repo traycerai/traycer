@@ -140,7 +140,6 @@ import type {
 import type {
   EnvironmentApiKeyReplaceRequest,
   EnvironmentApiKeyReplaceResult,
-  EnvironmentProvidersFetchResult,
   SandboxGrantsFetchResult,
   TeamEnvironmentFetchResult,
   SecretRequestDecideFetchResult,
@@ -421,6 +420,18 @@ class VoiceCallAuthority {
   }
 }
 export type { VoiceCallAuthority };
+
+/**
+ * Where a call's sign-in stands now, for a send of its words:
+ * - `live`: the session the call was started under (the same identity
+ *   generation, user and credentials) is signed in with a bearer.
+ * - `suspended`: that session is still the one held, but holds no verified
+ *   bearer (unverified, while it recovers): no send is admitted under it yet.
+ * - `retired`: it is gone for good. A new identity generation (a sign-out
+ *   started, even one whose delete then fails; a sign-in started), another
+ *   user, replaced credentials, or this service disposed.
+ */
+export type VoiceCallStanding = "live" | "suspended" | "retired";
 
 /**
  * A call's request that was not sent: its account is no longer the one
@@ -772,6 +783,15 @@ export class AuthService
   private suppressCloudAuthorizationRevokedFanOut = false;
   private readonly sessionSnapshotListeners =
     new Set<AuthSessionSnapshotListener>();
+  /**
+   * Each registration of the voice-call standing signal, with its own
+   * auth-store unsubscribe. One entry per registration, so a listener
+   * registered twice is removed once per handle.
+   */
+  private readonly voiceCallStandingRegistrations = new Set<{
+    readonly listener: () => void;
+    readonly unsubscribe: () => void;
+  }>();
   private readonly authStoreUnsubscribe: () => void;
   private lastEmittedStatus: AuthStatus;
   /**
@@ -2370,7 +2390,7 @@ export class AuthService
     if (this.disposed) {
       return;
     }
-    this.identityGeneration += 1;
+    this.advanceIdentityGeneration();
     // Explicit user intent replaces the automatic loop: a pending recovery
     // tick would only race the attempt (it stands down, but its timer would
     // fire a stale no-op). A failed attempt re-arms recovery (applyFailure);
@@ -2444,14 +2464,23 @@ export class AuthService
     });
   }
 
-  async signOut(): Promise<boolean> {
+  signOut(): Promise<boolean> {
+    return this.finishSignOut(true);
+  }
+
+  /** Session management already revoked this family (and its dependants). */
+  signOutAfterRevocation(): Promise<boolean> {
+    return this.finishSignOut(false);
+  }
+
+  private async finishSignOut(endServerSession: boolean): Promise<boolean> {
     if (this.isDisposed()) {
       return false;
     }
     // Invalidate any sign-in finalization that already passed its epoch fence
     // and is now awaiting its token save - the sign-out wins.
     const priorStatus = useAuthStore.getState().status;
-    this.identityGeneration += 1;
+    this.advanceIdentityGeneration();
     // Stop the proactive refresh timer up front so a timer firing during the
     // delete can't race a `rotate` against the credential removal; the
     // recovery loop stands down for the same reason (explicit intent settles
@@ -2463,12 +2492,14 @@ export class AuthService
     // device poll so no ~10-minute poll leaks.
     this.discardActiveAttempt();
     // The single file-destroying path in the app (the other is `traycer logout`).
-    // `delete()` rejects if the delete cannot land; a failed sign-out must stay
-    // signed in and surface, never falsely report signed-out.
-    const deleteError = await this.tokenStore.delete().then(
-      () => null,
-      (error: unknown) => error ?? new Error("sign-out delete rejected"),
-    );
+    // A failed delete must surface: server revocation may have succeeded,
+    // but the credentials are still on disk and local cleanup is unfinished.
+    const deleteError = await this.tokenStore
+      .delete(endServerSession ? this.runnerHost.authnBaseUrl : null)
+      .then(
+        () => null,
+        (error: unknown) => error ?? new Error("sign-out delete rejected"),
+      );
     // dispose() may have landed during the delete await — re-read fresh.
     if (this.isDisposed()) {
       return false;
@@ -2491,7 +2522,7 @@ export class AuthService
         }
         return false;
       }
-      // The session is still live - re-arm the proactive refresh we paused.
+      // Resume refresh so it can observe the server verdict after a failed delete.
       this.refreshScheduler.start();
       return false;
     }
@@ -3609,10 +3640,9 @@ export class AuthService
    * is not the one signed in. Read with no await before the dispatch.
    */
   private voiceCallBearer(handle: VoiceCallAuthority): string | null {
-    if (this.disposed || !this.hasVerifiedSession()) return null;
-    const captured = VoiceCallAuthority.capturedBy(handle, this);
-    if (captured === null) return null;
-    return this.captureUpdatedSessionAuthority(captured)?.bearer ?? null;
+    return this.voiceCallStanding(handle) === "live"
+      ? this.currentBearer
+      : null;
   }
 
   /**
@@ -3622,6 +3652,79 @@ export class AuthService
    */
   isVoiceCallAuthorityLive(authority: VoiceCallAuthority): boolean {
     return this.voiceCallBearer(authority) !== null;
+  }
+
+  /**
+   * Where a call's sign-in stands now (see {@link VoiceCallStanding}), read
+   * with no await before the requester admits a send of the call's words.
+   * The one decider: a call's
+   * mint and end take their bearer only while it reads `live`
+   * ({@link voiceCallBearer}), and the live pump also tells the two ways of not
+   * being live apart.
+   */
+  voiceCallStanding(authority: VoiceCallAuthority): VoiceCallStanding {
+    if (this.disposed) return "retired";
+    const captured = VoiceCallAuthority.capturedBy(authority, this);
+    if (captured === null) return "retired";
+    const ctx = this.contextProvider.current();
+    if (
+      ctx === null ||
+      ctx.credentials.isReleased ||
+      this.identityGeneration !== captured.generation ||
+      ctx.identity.userId !== captured.userId ||
+      ctx.credentials !== captured.credentials
+    ) {
+      return "retired";
+    }
+    return this.hasVerifiedSession() ? "live" : "suspended";
+  }
+
+  /**
+   * The one change signal for {@link voiceCallStanding}: `listener` runs
+   * after every write to the auth store, and after the two changes the store
+   * does not see, a new identity generation and this service's disposal. The
+   * standing read inside it is already the new one.
+   */
+  onVoiceCallStandingChange(listener: () => void): Disposable {
+    if (this.disposed) return { dispose: () => undefined };
+    const registration = {
+      listener,
+      unsubscribe: useAuthStore.subscribe(() => {
+        AuthService.notifyVoiceCallStanding(listener);
+      }),
+    };
+    this.voiceCallStandingRegistrations.add(registration);
+    return {
+      dispose: () => {
+        if (this.voiceCallStandingRegistrations.delete(registration)) {
+          registration.unsubscribe();
+        }
+      },
+    };
+  }
+
+  private static notifyVoiceCallStanding(listener: () => void): void {
+    try {
+      listener();
+    } catch (error) {
+      appLogger.warn("[auth] voice call standing listener failed", {
+        error: describeLogError(error),
+      });
+    }
+  }
+
+  /**
+   * A new identity generation: whatever was captured under the old one (a
+   * call's sign-in among it) no longer stands, and the voice-call standing
+   * signal says so, since no store write marks it.
+   */
+  private advanceIdentityGeneration(): void {
+    this.identityGeneration += 1;
+    for (const { listener } of Array.from(
+      this.voiceCallStandingRegistrations,
+    )) {
+      AuthService.notifyVoiceCallStanding(listener);
+    }
   }
 
   /**
@@ -3984,17 +4087,6 @@ export class AuthService
     }
   }
 
-  /** An environment's provider counts: its API keys and linked plans. */
-  async getEnvironmentProviders(
-    environmentId: string,
-  ): Promise<EnvironmentProvidersFetchResult> {
-    const bearer = this.cloudBearer();
-    if (bearer === null) {
-      return { kind: "unauthorized" };
-    }
-    return this.runnerHost.getEnvironmentProviders(bearer, environmentId);
-  }
-
   /** The person's own provider-key change, sent only on a verified session. */
   async changeProviderKeyRecord(
     target: EnvironmentWriteTarget,
@@ -4319,8 +4411,7 @@ export class AuthService
     }
     const result = this.applyLiveRotateOutcome(
       rotated,
-      userId,
-      generation,
+      { userId, bearer: currentToken, generation },
       "reactive",
     );
     if (result.status === "rotated") {
@@ -4423,8 +4514,7 @@ export class AuthService
    */
   private applyLiveRotateOutcome(
     rotated: TokenRotateResult,
-    userId: string,
-    generation: number,
+    attempted: Pick<LiveSessionAuthority, "userId" | "bearer" | "generation">,
     trigger: string,
   ): SameUserRotateResult {
     appLogger.info("[auth] live rotate outcome", {
@@ -4442,8 +4532,8 @@ export class AuthService
         // whose age we cannot bound reads as an offset we did not measure.
         const applied = this.adoptRotatedPairIntoLiveSession(
           rotated.pair,
-          userId,
-          generation,
+          attempted.userId,
+          attempted.generation,
         );
         if (applied.status === "rotated") {
           recordRotatedBearer(applied.token);
@@ -4458,8 +4548,8 @@ export class AuthService
         // either mismatch (→ transient, no session/UI change).
         return this.adoptRotatedPairIntoLiveSession(
           rotated.pair,
-          userId,
-          generation,
+          attempted.userId,
+          attempted.generation,
         );
       case "user-mismatch":
       case "deleted":
@@ -4474,13 +4564,35 @@ export class AuthService
           rotated.rejection,
           trigger,
         );
+      case "refresh-network":
+        // Only while the refresh scheduler retries it every minute: what is
+        // announced ends at the retry that succeeds.
+        if (this.isLiveRenewalDue(attempted.bearer)) {
+          this.contextProvider.announceBearerRenewalDelayed();
+        }
+        return { status: "transient" };
       case "lock-busy":
       case "spend-pending":
       case "disk-full":
-      case "refresh-network":
         // Transient; the access token in hand stays valid for its TTL.
         return { status: "transient" };
     }
+  }
+
+  /**
+   * Whether the refresh scheduler is retrying `bearer`'s renewal: it runs for a
+   * confirmed session only, and inside its lead window. `bearer` must still be
+   * the live one, which an adoption or an account switch can replace while its
+   * renewal is in flight.
+   */
+  private isLiveRenewalDue(bearer: string): boolean {
+    if (useAuthStore.getState().status !== "signed-in") return false;
+    if (this.currentBearer !== bearer) return false;
+    const expiresAtMs = readAccessTokenExpiryMs(bearer);
+    return (
+      expiresAtMs !== null &&
+      expiresAtMs - Date.now() <= DEFAULT_REFRESH_LEAD_MS
+    );
   }
 
   /**
@@ -4901,12 +5013,7 @@ export class AuthService
     // expiry and DEMOTES to `unverified` rather than clearing, so the local
     // plane survives a mid-session expiry; transient outcomes leave the bearer
     // for the reactive path. Identical handling to the reactive rotate.
-    this.applyLiveRotateOutcome(
-      rotated,
-      expected.userId,
-      expected.generation,
-      "proactive",
-    );
+    this.applyLiveRotateOutcome(rotated, expected, "proactive");
   }
 
   /**
@@ -5202,7 +5309,7 @@ export class AuthService
     if (this.disposed) {
       return { kind: "superseded" };
     }
-    this.identityGeneration += 1;
+    this.advanceIdentityGeneration();
     this.settleSessionRecovery("interactive-attempt");
     this.setLastError(null);
     const attempt = this.beginAttempt();
@@ -5519,7 +5626,7 @@ export class AuthService
       return;
     }
     this.disposed = true;
-    this.identityGeneration += 1;
+    this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
     if (this.sessionRecoveryTimer !== null) {
       AuthService.cancelTimeout(this.sessionRecoveryTimer);
@@ -5556,6 +5663,10 @@ export class AuthService
     this.listeners.clear();
     this.errorListeners.clear();
     this.sessionSnapshotListeners.clear();
+    for (const { unsubscribe } of this.voiceCallStandingRegistrations) {
+      unsubscribe();
+    }
+    this.voiceCallStandingRegistrations.clear();
     this.deviceProgressListeners.clear();
     this.linkLoginProgressListeners.clear();
   }

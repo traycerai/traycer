@@ -1,3 +1,7 @@
+import {
+  useSelectionAuthorityStore,
+  type SelectionAuthorityStoreState,
+} from "@/stores/host/selection-authority-store";
 import { isCommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 /**
@@ -159,7 +163,6 @@ import {
   useRootIds,
   type EpicArtifactProjection,
   type EpicChatProjection,
-  type EpicTuiAgentProjection,
   type EpicTreeRecord,
 } from "@/lib/epic-selectors";
 import {
@@ -167,6 +170,7 @@ import {
   selectNestedAgentsKnown,
 } from "@/lib/epic-tree-cascade";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import {
@@ -192,10 +196,13 @@ import { getNegotiatedHostMethods } from "@traycer-clients/shared/host-transport
 import { subscribeRecordWriteRouting } from "@/lib/host/owner-gone-write-routing";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import {
+  ExpiredEpicWriteOutcomeError,
+  PoolReplacementAbandonedWriteError,
+} from "@/lib/local-epic-write-outcome";
+import {
   useEpicCreateArtifact,
   useEpicDeleteArtifactInBatch,
 } from "@/hooks/epic/use-epic-node-mutations";
-import { useEpicDeleteTuiAgentInBatch } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import {
   DEFAULT_EPIC_NODE_NAMES,
   isCreatableArtifactKind,
@@ -260,6 +267,7 @@ import {
   SidebarBulkSelectionProvider,
   useSidebarBulkSelection,
   type SidebarBulkSelectionPanelId,
+  type SidebarBulkSelectionValue,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import { SidebarPanelEmptyState } from "@/components/epic-canvas/sidebar/sidebar-panel-empty-state";
 import { useUnreadArtifactReadTargets } from "@/components/epic-canvas/sidebar/epic-sidebar-panel-filters";
@@ -1506,12 +1514,11 @@ function SharingPanelBody(props: LeftPanelBodyProps) {
   return <SharingPanel epicId={props.epicId} />;
 }
 
-// Display title for a projection: artifacts carry a `kind`; every Agent
-// projection (Chat- or Terminal-interface) falls back to "Untitled agent" -
-// the durable Agent identity - when its stored title is empty, never
-// "Untitled chat" or the harness label.
+// Display title for a projection: artifacts carry a `kind`; an Agent
+// projection falls back to "Untitled agent" - the durable Agent identity -
+// when its stored title is empty, never "Untitled chat".
 function epicArtifactRecordDisplayTitle(
-  record: EpicArtifactProjection | EpicChatProjection | EpicTuiAgentProjection,
+  record: EpicArtifactProjection | EpicChatProjection,
 ): string {
   if ("kind" in record) return displayTitle(record.title, record.kind);
   return displayTitle(record.title, "agent");
@@ -1532,7 +1539,7 @@ function CommentsPanelSubtitle(props: LeftPanelSlotProps) {
 // (derived from ADDABLE_TYPES in add-node-dropdown), so root and child menus
 // can't drift.
 
-type SidebarDeleteTargetKind = "artifact" | "chat" | "terminal-agent";
+type SidebarDeleteTargetKind = "artifact" | "chat";
 
 interface SidebarDeleteTarget {
   readonly id: string;
@@ -1562,7 +1569,6 @@ function SidebarBulkDeleteController(props: {
   // The batch reports its agents' failures once, below, so a selection
   // spanning several unreachable hosts reads as that and not as one host.
   const deleteChat = useEpicDeleteChatInBatch();
-  const deleteTerminalAgent = useEpicDeleteTuiAgentInBatch();
   const sessionHostId = useEpicSessionHostId();
   const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
   const chatsById = useChatsByIdForWriteRoute();
@@ -1579,6 +1585,8 @@ function SidebarBulkDeleteController(props: {
     clearSelectedIds,
     cancelSelection,
   } = selection;
+  const { unavailable: deleteUnavailable, readUnavailable } =
+    useBulkDeleteUnavailable(pendingDeleteIds, recordById);
 
   // The bulk path dispatches `epic.deleteChat` per row, so it needs the same
   // gate the per-row menus have. It REFUSES AS A WHOLE rather than deleting
@@ -1605,11 +1613,14 @@ function SidebarBulkDeleteController(props: {
     return describeBlockedChatWrites(blockedTitles);
   }, [chatsById, pendingDeleteIds, recordById, sessionHostId, tree]);
 
+  const confirmedArtifacts = useEpicStore((state) =>
+    pendingDeleteIds !== null ? state.artifacts : null,
+  );
   const handleConfirmDelete = useCallback(() => {
     if (pendingDeleteIds === null || deletePending) return;
     // The dialog's confirm is already disabled while this is non-null; the
     // check is here too because a keyboard submit is not the button.
-    if (blockedDeleteReason !== null) return;
+    if (blockedDeleteReason !== null || readUnavailable()) return;
     const deleteIds = sidebarBulkDeleteIds({
       ids: pendingDeleteIds,
       tree,
@@ -1636,7 +1647,7 @@ function SidebarBulkDeleteController(props: {
       return;
     }
     targets.forEach((target) => {
-      if (target.kind !== "terminal-agent") markArtifactSelfDeleted(target.id);
+      markArtifactSelfDeleted(target.id);
     });
     setDeletePending(true);
     const agentHostId = (target: (typeof targets)[number]): string | null =>
@@ -1650,17 +1661,16 @@ function SidebarBulkDeleteController(props: {
             return deleteArtifact.mutateAsync({
               epicId: props.epicId,
               artifactId: target.id,
+              ...captureDeleteConfirmation({
+                taskId: props.epicId,
+                artifactId: target.id,
+                artifacts: confirmedArtifacts,
+              }),
             });
           case "chat":
             return deleteChat.mutateAsync({
               epicId: props.epicId,
               chatId: target.id,
-              hostId: agentHostId(target),
-            });
-          case "terminal-agent":
-            return deleteTerminalAgent.mutateAsync({
-              epicId: props.epicId,
-              tuiAgentId: target.id,
               hostId: agentHostId(target),
             });
         }
@@ -1687,28 +1697,39 @@ function SidebarBulkDeleteController(props: {
           (sum, target) => sum + (selectedRows.get(target.id) ?? 1),
           0,
         );
+        let unknownRows = 0;
         toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
           targets
-            .map((target, index) => {
+            .flatMap((target, index) => {
               const result = results[index];
+              const rowCount = selectedRows.get(target.id) ?? 1;
+              let error: OwnerHostBatchWriteOutcome["error"] = null;
+              if (result.status === "rejected") {
+                const reason: unknown = result.reason;
+                if (reason instanceof ExpiredEpicWriteOutcomeError) {
+                  unknownRows += rowCount;
+                  return [];
+                }
+                error =
+                  reason instanceof PoolReplacementAbandonedWriteError
+                    ? reason
+                    : toHostRpcError(reason, sidebarDeleteMethod(target.kind));
+              }
               const isArtifact = target.kind === "artifact";
               const outcome: OwnerHostBatchWriteOutcome = {
                 kind: isArtifact ? "artifact" : "agent",
                 hostId: isArtifact ? sessionHostId : agentHostId(target),
-                selectedRows: selectedRows.get(target.id) ?? 1,
-                error:
-                  result.status === "rejected"
-                    ? toHostRpcError(
-                        result.reason,
-                        sidebarDeleteMethod(target.kind),
-                      )
-                    : null,
+                selectedRows: rowCount,
+                error,
               };
-              return { position: selectionPosition(index), outcome };
+              return [{ position: selectionPosition(index), outcome }];
             })
             .sort((left, right) => left.position - right.position)
             .map(({ outcome }) => outcome),
-          Math.max(0, confirmedRows - representedRows),
+          {
+            beforeDispatch: Math.max(0, confirmedRows - representedRows),
+            afterDispatch: unknownRows,
+          },
           sidebarBulkDeleteCopy(targets),
         );
         const successfulIds = targets.flatMap((target, index) =>
@@ -1718,11 +1739,10 @@ function SidebarBulkDeleteController(props: {
           (tile, epicId) =>
             epicId === props.epicId &&
             tile.type !== "chat" &&
-            tile.type !== "terminal-agent" &&
             successfulIds.includes(tile.id),
         );
-        const failedIds = targets.flatMap((target, index) =>
-          results[index].status === "rejected" ? [target.id] : [],
+        const hasUnresolvedSelection = results.some(
+          (result) => result.status === "rejected",
         );
         // Closing several tabs is one focus-relevant change, not N: closing
         // each through its own `prepareCloseCanvasTabFocusTarget` call would
@@ -1757,15 +1777,12 @@ function SidebarBulkDeleteController(props: {
           );
         }
         targets.forEach((target, index) => {
-          if (
-            target.kind !== "terminal-agent" &&
-            results[index].status === "rejected"
-          ) {
+          if (results[index].status === "rejected") {
             unmarkArtifactSelfDeleted(target.id);
           }
         });
         clearSelectedIds(successfulIds);
-        if (failedIds.length === 0) {
+        if (!hasUnresolvedSelection) {
           cancelSelection();
         } else {
           closeDeleteDialog();
@@ -1777,6 +1794,7 @@ function SidebarBulkDeleteController(props: {
   }, [
     blockedDeleteReason,
     chatsById,
+    confirmedArtifacts,
     sessionHostId,
     cancelSelection,
     clearSelectedIds,
@@ -1785,12 +1803,12 @@ function SidebarBulkDeleteController(props: {
     deleteArtifact,
     deleteChat,
     deletePending,
-    deleteTerminalAgent,
     markArtifactSelfDeleted,
     navigateNested,
     pendingDeleteIds,
     props.epicId,
     props.tabId,
+    readUnavailable,
     recordById,
     setDeletePending,
     tree,
@@ -1825,7 +1843,7 @@ function SidebarBulkDeleteController(props: {
 
   return (
     <ConfirmDestructiveDialog
-      blockedReason={blockedDeleteReason}
+      blockedReason={blockedDeleteReason ?? (deleteUnavailable ? "" : null)}
       open={pendingDeleteIds !== null}
       onOpenChange={(open) => {
         if (!open) closeDeleteDialog();
@@ -1846,28 +1864,18 @@ function SidebarBulkDeleteController(props: {
 }
 
 function isAgentRecord(record: EpicTreeRecord | undefined): boolean {
-  return (
-    record !== undefined &&
-    (record.type === "chat" || record.type === "terminal-agent")
-  );
+  return record !== undefined && record.type === "chat";
 }
 
 function sidebarDeleteMethod(
-  kind: "artifact" | "chat" | "terminal-agent",
-): "epic.deleteArtifact" | "epic.deleteChat" | "epic.deleteTuiAgent" {
-  switch (kind) {
-    case "artifact":
-      return "epic.deleteArtifact";
-    case "chat":
-      return "epic.deleteChat";
-    case "terminal-agent":
-      return "epic.deleteTuiAgent";
-  }
+  kind: SidebarDeleteTargetKind,
+): "epic.deleteArtifact" | "epic.deleteChat" {
+  return kind === "artifact" ? "epic.deleteArtifact" : "epic.deleteChat";
 }
 
 /** The bulk delete's one notice, named for what the selection holds. */
 function sidebarBulkDeleteCopy(
-  targets: readonly { readonly kind: "artifact" | "chat" | "terminal-agent" }[],
+  targets: readonly { readonly kind: SidebarDeleteTargetKind }[],
 ): OwnerHostBatchWriteCopy {
   const hasArtifacts = targets.some((target) => target.kind === "artifact");
   const hasAgents = targets.some((target) => target.kind !== "artifact");
@@ -1897,9 +1905,6 @@ function sidebarDeleteTargetForRecord(
   if (record === undefined) return null;
   if (record.type === "chat") {
     return { id: record.id, kind: "chat" };
-  }
-  if (record.type === "terminal-agent") {
-    return { id: record.id, kind: "terminal-agent" };
   }
   return { id: record.id, kind: "artifact" };
 }
@@ -2082,23 +2087,18 @@ function usePanelRootIds(panelId: LeftPanelId): ReadonlyArray<string> {
   return useMemo(() => {
     const treeFilter =
       panelId === "chats"
-        ? (type: string | null | undefined) =>
-            type === "chat" || type === "terminal-agent"
+        ? (type: string | null | undefined) => type === "chat"
         : (type: string | null | undefined) =>
             type !== null &&
             type !== undefined &&
             type !== "chat" &&
-            type !== "terminal" &&
-            type !== "terminal-agent";
+            type !== "terminal";
     const recordById = new Map(
       liveRecords.map((record) => [record.id, record]),
     );
     // Both panels derive root order from `yDocRootIds` (the projector's
-    // `rootIds`, already sorted by `createdAt`). For chats this keeps GUI
-    // chats and terminal-agents interleaved by time; iterating the record
-    // list instead would surface the slice order (all chats, then all
-    // terminal-agents). `yDocRootIds` only holds parentless nodes, so
-    // nested child agents are excluded for free.
+    // `rootIds`, already sorted). `yDocRootIds` only holds parentless nodes,
+    // so nested child agents are excluded for free.
     return yDocRootIds.filter((rootId) =>
       treeFilter(recordById.get(rootId)?.type),
     );
@@ -2338,17 +2338,9 @@ function TreePanelActions(props: TreePanelActionsProps) {
       open={artifactMenuOpen}
       onOpenChange={handleArtifactMenuOpenChange}
       menuPlacement="header"
-      epicId={props.epicId}
       menuTestId={props.menuTestId}
       itemTestId={props.itemTestId}
       onAdd={addRoot}
-      onAddTerminalAgent={undefined}
-      terminalAgentWorkspaceSeed={null}
-      terminalAgentHostScope={undefined}
-      // Root create keeps the epic-scoped default launcher slot; only chat /
-      // agent ROWS override with a per-parent key.
-      terminalAgentStagingKey={undefined}
-      tuiAgentPending={undefined}
       excludeTypes={props.excludeTypes}
       disabledTypes={undefined}
       disabled={artifactsAddDisabled}
@@ -2666,6 +2658,45 @@ function SidebarSelectedChatArchiveButton(props: {
     </TooltipWrapper>
   );
 }
+function useBulkDeleteUnavailable(
+  ids: readonly string[] | null,
+  recordById: ReadonlyMap<string, EpicTreeRecord>,
+) {
+  const sessionHostId = useEpicSessionHostId();
+  const tree = useEpicTreeIndex();
+  const chatsById = useChatsByIdForWriteRoute();
+  const deleteIds = useMemo(() => {
+    if (ids === null || ids.length === 0) return [];
+    return sidebarBulkDeleteIds({
+      ids,
+      tree,
+      isAgentId: (id) => isAgentRecord(recordById.get(id)),
+    });
+  }, [ids, recordById, tree]);
+  const isUnavailable = useCallback(
+    ({ servingPeer }: SelectionAuthorityStoreState) =>
+      servingPeer?.kind === "pool" &&
+      deleteIds.some(
+        (id) =>
+          resolveChatWriteRoute({
+            chatsById,
+            isChatRow: isAgentRecord(recordById.get(id)),
+            nodeId: id,
+            sessionHostId,
+          }) === "unavailable",
+      ),
+    [chatsById, deleteIds, recordById, sessionHostId],
+  );
+  const unavailable = useSelectionAuthorityStore(isUnavailable);
+  return {
+    unavailable,
+    readUnavailable: useCallback(
+      () => isUnavailable(useSelectionAuthorityStore.getState()),
+      [isUnavailable],
+    ),
+  };
+}
+
 function SidebarBulkSelectionActions() {
   const placement = useColumnOverlayPlacement("row") ?? {
     side: undefined,
@@ -2684,6 +2715,8 @@ function SidebarBulkSelectionActions() {
     () => new Map(records.map((record) => [record.id, record])),
     [records],
   );
+  const { unavailable: deleteUnavailable, readUnavailable } =
+    useBulkDeleteUnavailable(selection.selectedVisibleIds, recordById);
   const selectedArtifacts = selection.selectedVisibleIds.flatMap((id) => {
     const record = recordById.get(id);
     // Bulk document export requires Markdown bodies.
@@ -2792,27 +2825,43 @@ function SidebarBulkSelectionActions() {
         canMutate={canMutate}
         action={chatArchive}
       />
-      <Button
-        type="button"
-        variant="destructive-ghost"
-        size="icon-sm"
-        aria-label={
-          selection.selectedCount > 0
-            ? `Delete ${selection.selectedCount} selected ${panelRowNoun(selection.panelId, selection.selectedCount)}`
-            : `Delete selected ${panelRowNoun(selection.panelId, 0)}`
-        }
-        data-testid={`epic-sidebar-delete-selected-${selection.panelId}`}
-        disabled={
-          selection.selectedCount === 0 ||
-          !canMutate ||
-          selection.deletePending ||
-          chatArchive.pending
-        }
-        onClick={selection.requestDeleteSelected}
-      >
-        <Trash2 className="size-4" />
-      </Button>
+      <SidebarBulkDeleteButton
+        selection={selection}
+        disabled={!canMutate || deleteUnavailable || chatArchive.pending}
+        readUnavailable={readUnavailable}
+      />
     </div>
+  );
+}
+
+function SidebarBulkDeleteButton(props: {
+  readonly selection: SidebarBulkSelectionValue;
+  readonly disabled: boolean;
+  readonly readUnavailable: () => boolean;
+}) {
+  const { selection } = props;
+  return (
+    <Button
+      type="button"
+      variant="destructive-ghost"
+      size="icon-sm"
+      aria-label={
+        selection.selectedCount > 0
+          ? `Delete ${selection.selectedCount} selected ${panelRowNoun(selection.panelId, selection.selectedCount)}`
+          : `Delete selected ${panelRowNoun(selection.panelId, 0)}`
+      }
+      data-testid={`epic-sidebar-delete-selected-${selection.panelId}`}
+      disabled={
+        selection.selectedCount === 0 ||
+        selection.deletePending ||
+        props.disabled
+      }
+      onClick={() => {
+        if (!props.readUnavailable()) selection.requestDeleteSelected();
+      }}
+    >
+      <Trash2 className="size-4" />
+    </Button>
   );
 }
 

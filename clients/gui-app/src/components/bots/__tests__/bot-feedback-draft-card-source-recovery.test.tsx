@@ -203,7 +203,7 @@ describe("<BotFeedbackDraftCard /> when its source host leaves and returns", () 
     expect(requests.decide).toHaveLength(0);
     expect(requests.preview).toHaveLength(0);
 
-    world.entry = { ...mockLocalHostEntry, version: "0.0.1-mock" };
+    world.entry = { ...mockLocalHostEntry, version: "2.0.1" };
     view.rerender(PENDING_WITH_DIAGNOSTICS);
     await until(() => expect(actionsOffered()).toBe(true));
 
@@ -243,7 +243,7 @@ describe("<BotFeedbackDraftCard /> when its source host leaves and returns", () 
 
       // The source reconnects: a new incarnation of the same host.
       world.decideMode = "settles";
-      world.entry = { ...mockLocalHostEntry, version: "0.0.1-mock" };
+      world.entry = { ...mockLocalHostEntry, version: "2.0.1" };
       view.rerender(PENDING_WITH_DIAGNOSTICS);
       await until(() =>
         expect(screen.getByRole("button", { name: "Retry Send" })).toBeTruthy(),
@@ -286,7 +286,7 @@ describe("<BotFeedbackDraftCard /> when its source host leaves and returns", () 
       ).toBeTruthy(),
     );
     world.decideMode = "settles";
-    world.entry = { ...mockLocalHostEntry, version: "0.0.1-mock" };
+    world.entry = { ...mockLocalHostEntry, version: "2.0.1" };
     view.rerender(PENDING_WITH_DIAGNOSTICS);
     return view;
   }

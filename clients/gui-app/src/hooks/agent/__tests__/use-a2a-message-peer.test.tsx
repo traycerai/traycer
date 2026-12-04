@@ -22,7 +22,6 @@ interface LocalNode {
   readonly id: string;
   readonly title: string;
   readonly hostId: string | null;
-  readonly harnessId?: string;
 }
 
 type PeerResponse = { readonly peer: AgentMessagePeer | null } | undefined;
@@ -138,22 +137,23 @@ describe("useA2AMessagePeer", () => {
     expect(inherited.options.enabled).toBe(false);
   });
 
-  it("falls back to the tab host for an optimistic node, and maps a terminal agent and empty title", () => {
+  it("falls back to the tab host for an optimistic node, and maps an empty title", () => {
     mocks.local = {
-      id: "agent-tui-1",
+      id: "agent-optimistic-1",
       title: "",
       hostId: null,
-      harnessId: "claude",
     };
 
-    const { result } = renderHook(() => useA2AMessagePeer("agent-tui-1", null));
+    const { result } = renderHook(() =>
+      useA2AMessagePeer("agent-optimistic-1", null),
+    );
 
     expect(result.current).toEqual({
       epicId: "epic-current",
-      agentId: "agent-tui-1",
+      agentId: "agent-optimistic-1",
       hostId: "tab-host",
       title: null,
-      surface: "tui",
+      surface: "gui",
       bot: null,
     });
   });

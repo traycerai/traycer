@@ -28,7 +28,11 @@ import {
 import { containsFileAttachments } from "@/lib/composer/file-attachments";
 import { NO_HOST_HELD_HASHES } from "@/lib/composer/host-held-image-hashes";
 import { submitHostHeldImageHashes } from "@/lib/composer/submit-host-held-image-hashes";
-import { captureComposerSubmitGeneration } from "@/lib/composer/composer-submit-generation";
+import {
+  captureComposerSubmitGeneration,
+  submitAccountChangedOnHost,
+  type ComposerSubmitAccount,
+} from "@/lib/composer/composer-submit-generation";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import {
@@ -120,9 +124,9 @@ interface UseChatComposerSubmitArgs {
   readonly hasPendingApprovals: boolean;
   readonly sendDisabled: boolean | undefined;
   /**
-   * The composer's own reason for `sendDisabled`, the same text its tooltip
-   * and status line carry. A submit refused because send is disabled says it
-   * once, so Enter is never silent. `null` when there is nothing to say.
+   * The reason shown in the composer's tooltip or status line. An attempted
+   * send blocked by `sendDisabled` or `workspaceBlocked` shows it once.
+   * `null` when there is no hint.
    */
   readonly sendDisabledHint: string | null;
   /**
@@ -268,21 +272,22 @@ export function useChatComposerSubmit(
     connectionStatus,
     sendDisabled,
     sendDisabledHint,
+    workspaceBlocked,
   });
   useLayoutEffect(() => {
     liveSendBlockRef.current = {
       connectionStatus,
       sendDisabled,
       sendDisabledHint,
+      workspaceBlocked,
     };
-  }, [connectionStatus, sendDisabled, sendDisabledHint]);
+  }, [connectionStatus, sendDisabled, sendDisabledHint, workspaceBlocked]);
   // When the last refused-submit line was written, for the window above.
   const lastRefusedSubmitLogAt = useRef<number | null>(null);
-  // Whether a refusal now would write a line: send is disabled and the window
-  // from the last line has passed. Asked BEFORE any work done for the log's
-  // sake, so a refused submit that would not log reads nothing.
+  // Check the live block and throttle before reading the draft for a refusal.
   const refusedSubmitLogDue = useCallback((): boolean => {
-    if (liveSendBlockRef.current.sendDisabled !== true) return false;
+    const { sendDisabled, workspaceBlocked } = liveSendBlockRef.current;
+    if (sendDisabled !== true && !workspaceBlocked) return false;
     const last = lastRefusedSubmitLogAt.current;
     return last === null || Date.now() - last >= REFUSED_SUBMIT_LOG_WINDOW_MS;
   }, []);
@@ -291,8 +296,6 @@ export function useChatComposerSubmit(
       if (!refusedSubmitLogDue()) return;
       lastRefusedSubmitLogAt.current = Date.now();
       const live = liveSendBlockRef.current;
-      // `sendDisabled` folds viewer role, profile and stream state, so the
-      // message is neutral and `connectionStatus` + `reason` discriminate.
       // Ids and a status only - never the draft, and no account identifier.
       appLogger.info("[composer] submit refused: send disabled", {
         chatId: taskId,
@@ -393,7 +396,10 @@ export function useChatComposerSubmit(
    * what the ref was for. The tick is consumed by a ref rather than cleared,
    * because clearing state inside an effect body is its own rule.
    */
-  const submitReentrySource = useRef<ChatComposerSubmitSource | null>(null);
+  const submitReentry = useRef<{
+    readonly source: ChatComposerSubmitSource;
+    readonly account: ComposerSubmitAccount | null;
+  } | null>(null);
   const [submitReentryTick, setSubmitReentryTick] = useState(0);
   const handledSubmitReentryTick = useRef(0);
 
@@ -513,9 +519,7 @@ export function useChatComposerSubmit(
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       // The checks that decide whether there is a message to send at all. A
-      // blocked submit runs them too, for the log's sake only: a refusal is
-      // worth a line when a sendable message was refused, not when Enter was
-      // pressed on an empty composer.
+      // blocked submit runs them too, so an empty composer raises no notice.
       //
       // Split from the model gate below: an unresolved model slug (catalog
       // not answered yet, which a fresh tab on a reconnecting host is) says
@@ -614,13 +618,7 @@ export function useChatComposerSubmit(
         // lets `appendImageAttachmentAtoms` pair each record with its crop.
         const { annotationRecords: liveAnnotationRecords } =
           readDraftSidecars(draftAddress);
-        const settings = buildChatRunSettings({
-          selection: toolbar.selection,
-          permission: toolbar.permission,
-          reasoning: toolbar.reasoning,
-          serviceTier: toolbar.serviceTier,
-          ultracode: toolbar.ultracode,
-        });
+        const settings = buildChatRunSettings(toolbar);
         const submittedContent = appendImageAttachmentAtoms(
           buildSubmittedChatJSONContent(
             sendableContent,
@@ -872,6 +870,10 @@ export function useChatComposerSubmit(
         return;
       }
 
+      const submittedAccount =
+        toolbar.catalog.defaultsSignedOutAccount === true
+          ? { ...toolbar.selection, hostId: targetHostId }
+          : null;
       annotationPrepFlight.current = true;
       setAnnotationPreparationPending(true);
       // The captured document is the only thing still naming these bytes if the
@@ -1006,7 +1008,7 @@ export function useChatComposerSubmit(
             // is written down: it holds by ARGUMENT about today's control flow,
             // not by construction, and the argument dies the day someone adds
             // an await to the fast path.
-            if (submitReentrySource.current === null) {
+            if (submitReentry.current === null) {
               submitReentryAttempt.current = 0;
             }
             return;
@@ -1029,7 +1031,7 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentrySource.current = source;
+          submitReentry.current = { source, account: submittedAccount };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1102,11 +1104,21 @@ export function useChatComposerSubmit(
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
     handledSubmitReentryTick.current = submitReentryTick;
-    const source = submitReentrySource.current;
-    if (source === null) return;
-    submitReentrySource.current = null;
-    submitDraft(source);
-  }, [submitReentryTick, submitDraft]);
+    const reentry = submitReentry.current;
+    if (reentry === null) return;
+    submitReentry.current = null;
+    if (
+      reentry.account !== null &&
+      submitAccountChangedOnHost(reentry.account, {
+        ...toolbarStore.getState().selection,
+        hostId: targetHostId,
+      })
+    ) {
+      submitReentryAttempt.current = 0;
+      return;
+    }
+    submitDraft(reentry.source);
+  }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
 
   const restartStagedConflict = useCallback(
     (pendingConflict: PendingSteerConflict): void => {

@@ -56,29 +56,6 @@ describe("<ChatFilterMenu />", () => {
     expect(screen.queryByRole("button", { name: "Filter chats" })).toBeNull();
   });
 
-  it("offers the interface axis: All / Chat / Terminal", () => {
-    open(false);
-    const menu = screen.getByTestId("epic-sidebar-agent-view-menu");
-    expect(menu.getAttribute("data-side")).toBe("right");
-    expect(menu.className).toContain(
-      "w-[var(--radix-dropdown-menu-content-available-width)]",
-    );
-    expect(menu.className).toContain("max-w-64");
-    expect(menu.className).not.toContain("min-w-64");
-    fireEvent.click(screen.getByText("Interface"));
-    const options = screen
-      .getAllByRole("menuitemradio")
-      .map((item) => item.textContent);
-    // Agents narrowed by interface - never "Chats" / "Terminal Agents" as
-    // sibling entity collections.
-    expect(options).toContain("All");
-    expect(options).toContain("Chat");
-    expect(options).toContain("Terminal");
-    expect(options).not.toContain("Chats");
-    expect(options).not.toContain("Terminal Agents");
-    expect(screen.queryByText("Collapse all")).toBeNull();
-  });
-
   it("offers the ownership axis: All / Mine / Others", () => {
     open(false);
     fireEvent.click(screen.getByText("Ownership"));
@@ -135,48 +112,33 @@ describe("<ChatFilterMenu />", () => {
     });
     open(false);
 
-    const interfaceRow = screen
-      .getByText("Interface")
+    const ownershipRow = screen
+      .getByText("Ownership")
       .closest('[role="menuitem"]');
-    expect(interfaceRow?.className).toContain(
+    expect(ownershipRow?.className).toContain(
       "grid-cols-[minmax(0,1fr)_auto_1rem]",
     );
     expect(
-      interfaceRow?.querySelector("span:nth-child(2)")?.className,
+      ownershipRow?.querySelector("span:nth-child(2)")?.className,
     ).toContain("text-right");
 
-    fireEvent.click(screen.getByText("Interface"));
+    fireEvent.click(screen.getByText("Ownership"));
 
     expect(screen.getByText("Back")).toBeTruthy();
-    expect(screen.getByText("Interface")).toBeTruthy();
+    expect(screen.getByText("Ownership")).toBeTruthy();
     expect(
       screen.getAllByRole("menuitemradio").map((item) => item.textContent),
-    ).toEqual(expect.arrayContaining(["All", "Chat", "Terminal"]));
+    ).toEqual(expect.arrayContaining(["All", "Mine", "Others"]));
   });
 
-  it("labels the group as the interface axis", () => {
+  it("labels the group as the ownership axis", () => {
     open(false);
-    expect(screen.getByText("Interface")).toBeTruthy();
+    expect(screen.getByText("Ownership")).toBeTruthy();
     expect(screen.queryByText("Show")).toBeNull();
   });
 
-  it("persists the internal filter value, not the label, when an interface is picked", () => {
-    open(false);
-    fireEvent.click(screen.getByText("Interface"));
-    const terminal = screen
-      .getAllByRole("menuitemradio")
-      .find((item) => item.textContent === "Terminal");
-    if (terminal === undefined) throw new Error("no Terminal interface option");
-    fireEvent.click(terminal);
-    // `tui` is a compatibility value in persisted panel state; only the copy moved.
-    expect(
-      useLeftPanelStore.getState().chatFilterByEpicId[EPIC_ID].origin,
-    ).toBe("tui");
-  });
-
-  it("counts interface and ownership as independent filters", () => {
+  it("counts an ownership filter", () => {
     const store = useLeftPanelStore.getState();
-    store.setChatOrigin(EPIC_ID, "gui");
     store.setChatOwnership(EPIC_ID, "mine");
 
     render(
@@ -185,9 +147,9 @@ describe("<ChatFilterMenu />", () => {
 
     expect(
       screen.getByRole("button", {
-        name: "Filter agents, 2 filters active",
+        name: "Filter agents, 1 filter active",
       }).textContent,
-    ).toBe("2");
+    ).toBe("1");
   });
 
   it("omits archive visibility when the host lacks archive support (B4)", () => {

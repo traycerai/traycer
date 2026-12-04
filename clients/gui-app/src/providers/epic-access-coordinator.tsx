@@ -1,6 +1,6 @@
 import { use, useEffect, useRef } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { QueryClientContext } from "@tanstack/react-query";
+import { matchMutation, QueryClientContext } from "@tanstack/react-query";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import {
   recheckTaskContextAnswers,
@@ -23,6 +23,8 @@ import {
 } from "@/lib/epics/session-created-epics";
 import { liveEpicTitleFromHandle } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
+import { readPendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { LANDING_ROUTE, readActiveEpicIdFromPath } from "@/lib/routes";
 import {
@@ -33,7 +35,11 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 
 /**
  * App-level coordinator that force-closes an epic tab when the user loses
@@ -86,7 +92,13 @@ export function EpicAccessCoordinator() {
 
   useEffect(() => {
     const registry = getOpenEpicRegistry();
-    const perHandleUnsub = new Map<string, () => void>();
+    // The session each open epic is watched through. The session controller
+    // can mount a successor for the same epic in place (`replaceMounted`), and
+    // only the mounted session reports access loss or deletion from then on.
+    const watchedSessions = new Map<
+      string,
+      { readonly handle: OpenEpicStoreHandle; readonly unsubscribe: () => void }
+    >();
     const handled = new Set<string>();
     // Set by the effect's cleanup. `evaluate` defers its verdict to a
     // microtask, so a signal that lands just before unmount can fire that
@@ -175,10 +187,6 @@ export function EpicAccessCoordinator() {
         disarmForbiddenRecovery(epicId);
       }
     };
-    // Last resident-set signature reconcile acted on, so the per-keystroke
-    // eligibility emits the registry fires (which don't change membership)
-    // short-circuit instead of re-walking every open session.
-    let lastResidentSignature: string | null = null;
 
     // Toast only - no layout/source mutation, and no settings: each caller
     // clears a deleted epic's composer settings in its deletion's scope.
@@ -291,7 +299,7 @@ export function EpicAccessCoordinator() {
         if (activeEpicIdRef.current === epicId) anyWasActive = true;
         announceEpicLoss(epicId, {
           kind: "deleted",
-          attribution: null,
+          attribution: deleterOfOwnNotification(notification),
           title: readEpicTitle(epicTitlesById, epicId),
         });
       }
@@ -330,6 +338,20 @@ export function EpicAccessCoordinator() {
           currentState === null ? null : deadEpicReason(currentState);
         const stillOpen = collectOpenEpicIds().includes(epicId);
         if (reason === null || !stillOpen) {
+          handled.delete(epicId);
+          return;
+        }
+        // This window's own delete closes the tab from its answer, with its
+        // own toast and navigation. A host that this app's transports told
+        // `CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1` also tells every window of
+        // the task, this one included, so acting here would close it twice. The
+        // delete settling re-evaluates, so a deletion it did not close (its
+        // answer lost) still closes here.
+        if (
+          reason.kind === "deleted" &&
+          queryClient !== undefined &&
+          readPendingDeleteEpicIds(queryClient).has(epicId)
+        ) {
           handled.delete(epicId);
           return;
         }
@@ -403,19 +425,15 @@ export function EpicAccessCoordinator() {
     const reconcile = (): void => {
       const openEpicIds = collectOpenEpicIds();
       const openSet = new Set(openEpicIds);
-      // Sorted so a pure tab reorder (same membership) is a no-op.
-      const signature = openEpicIds
-        .filter((epicId) => registry.peek(epicId) !== null)
-        .slice()
-        .sort()
-        .join("|");
-      if (signature === lastResidentSignature) return;
-      lastResidentSignature = signature;
 
+      // The registry also emits on every keystroke's eligibility change; an
+      // epic still watched through its mounted session costs one lookup.
       for (const epicId of openEpicIds) {
-        if (perHandleUnsub.has(epicId)) continue;
         const handle = registry.peek(epicId);
         if (handle === null) continue;
+        const watched = watchedSessions.get(epicId);
+        if (watched?.handle === handle) continue;
+        watched?.unsubscribe();
         const unsubscribe = handle.store.subscribe((state, prev) => {
           // Only the three "epic is gone" signals matter; skip the per-edit
           // store churn so `evaluate` isn't re-run on every keystroke.
@@ -429,16 +447,16 @@ export function EpicAccessCoordinator() {
           syncForbiddenRecovery(epicId, state);
           evaluate(epicId);
         });
-        perHandleUnsub.set(epicId, unsubscribe);
+        watchedSessions.set(epicId, { handle, unsubscribe });
         // Catch a session already dead at subscribe time (signal landed before
         // this coordinator observed the session).
         syncForbiddenRecovery(epicId, handle.store.getState());
         evaluate(epicId);
       }
-      for (const [epicId, unsubscribe] of [...perHandleUnsub.entries()]) {
+      for (const [epicId, watched] of [...watchedSessions.entries()]) {
         if (openSet.has(epicId) && registry.peek(epicId) !== null) continue;
-        unsubscribe();
-        perHandleUnsub.delete(epicId);
+        watched.unsubscribe();
+        watchedSessions.delete(epicId);
         // Allow a reopened (e.g. re-granted) epic to be evaluated afresh.
         handled.delete(epicId);
         // A departed tab's pending grace retry must not re-dial a session the
@@ -456,6 +474,22 @@ export function EpicAccessCoordinator() {
       if (next.openTabOrder === prev.openTabOrder) return;
       reconcile();
     });
+    const unsubscribeOwnDeletes =
+      queryClient === undefined
+        ? () => undefined
+        : queryClient.getMutationCache().subscribe((event) => {
+            if (
+              event.type !== "updated" ||
+              event.mutation.state.status === "pending" ||
+              !matchMutation(
+                { mutationKey: epicMutationKeys.batchDelete() },
+                event.mutation,
+              )
+            ) {
+              return;
+            }
+            for (const epicId of collectOpenEpicIds()) evaluate(epicId);
+          });
     const unsubscribeDeletedEpicNotifications =
       subscribeDeletedEpicNotifications((notification) => {
         const currentUserId =
@@ -470,9 +504,10 @@ export function EpicAccessCoordinator() {
       disposed = true;
       unsubscribeRegistry();
       unsubscribeCanvas();
+      unsubscribeOwnDeletes();
       unsubscribeDeletedEpicNotifications();
-      for (const unsubscribe of perHandleUnsub.values()) unsubscribe();
-      perHandleUnsub.clear();
+      for (const watched of watchedSessions.values()) watched.unsubscribe();
+      watchedSessions.clear();
       for (const timer of createGraceTimers.values()) {
         window.clearTimeout(timer);
       }
@@ -483,6 +518,32 @@ export function EpicAccessCoordinator() {
   }, [navigate, queryClient]);
 
   return null;
+}
+
+const EMAIL_SHAPED = /^\S+@\S+$/;
+
+/**
+ * Who deleted the epics of a notification this app's own windows sent: the
+ * account signed in here, which is the only one whose notifications are
+ * applied. Named as a computer names the deleter of its own delete, by the
+ * profile's name (the account's name, else its provider handle), so this
+ * window reads the same words whichever of the two closes it first. Never by
+ * an email, which a profile without a name can fall back to, or the id.
+ */
+function deleterOfOwnNotification(
+  notification: DeletedEpicNotification,
+): EpicDeletedAttribution {
+  const profile = useAuthStore.getState().profile;
+  const own = profile?.userId === notification.userId ? profile : null;
+  const name = own?.userName.trim() ?? "";
+  const unnamed =
+    name.length === 0 ||
+    name === notification.userId ||
+    EMAIL_SHAPED.test(name);
+  return {
+    deletedByTraycerUserId: notification.userId,
+    deletedByDisplayName: unnamed ? null : name,
+  };
 }
 
 type DeadEpicReason =
@@ -515,13 +576,12 @@ function deadEpicReason(state: OpenEpicState): DeadEpicReason | null {
 /**
  * Whether the replica holds local work that has not reached the host -
  * offline-buffered ops (`unsyncedQueueSize`) or an un-flushed dirty signal
- * over the root doc or any artifact room (`isDirty`). Both are exactly what
- * `requestFreshSnapshot` throws away, so the create-race grace refuses to run
- * while either is set. `null` (no live handle) holds nothing by definition.
+ * over the root doc or any artifact room. A fresh snapshot replaces only
+ * the live handle's replica, so detached predecessors stay in the registry.
  */
 function holdsUnsyncedWork(state: OpenEpicState | null): boolean {
   if (state === null) return false;
-  return state.isDirty || state.unsyncedQueueSize > 0;
+  return liveHandleHasUnsyncedEdits(state) || state.unsyncedQueueSize > 0;
 }
 
 const CHAT_RECORDS_METHOD = "epic.listChatRecords";

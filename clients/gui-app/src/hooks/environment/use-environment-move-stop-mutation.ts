@@ -1,8 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  hostRpcServingTierHostId,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
@@ -52,12 +49,7 @@ export function useEnvironmentMoveStopMutation(
       if (!refreshProviders || hostId === null) return;
       void queryClient.invalidateQueries({
         queryKey: hostQueryKeys.methodScope(
-          hostRpcServingTierHostId(
-            "providers.list",
-            hostId,
-            readProcessHostRpcTierPlan(),
-            null,
-          ),
+          readServingTierHostId("providers.list", hostId, null, null),
           "providers.list",
         ),
       });

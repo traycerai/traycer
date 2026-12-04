@@ -142,6 +142,7 @@ vi.mock("../../app/updater", () => ({
 vi.mock("../../app/relocate-to-applications", () => ({
   isUpdateBlockedByLocation: () => false,
   maybePromptRelocateToApplications: () => Promise.resolve(),
+  registerRelocationExitGate: () => () => undefined,
   UPDATE_BLOCKED_LOCATION_REASON: "blocked",
 }));
 vi.mock("../../windows/desktop-state-store", () => ({

@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostServiceDeregisterResponse,
@@ -11,6 +10,7 @@ import type { HostBusyBreakdown } from "@traycer/protocol/host/status/index";
 import type { OsServiceSectionProps } from "@/components/settings/panels/host-overview-os-service-section";
 import type { OverviewDegradeReason } from "@/components/settings/panels/host-overview-model";
 import {
+  isDispatchOutcomeUnknown,
   useHostServiceDeregister,
   useHostServiceRegister,
 } from "@/components/settings/panels/host-overview-rpc";
@@ -130,7 +130,7 @@ export function useOverviewOsService(input: {
         // expected disconnect is branched on HERE, as information rather than
         // failure; everything else keeps the generic mapping.
         onError: (error) => {
-          if (error instanceof HostTransportFailureError) {
+          if (isDispatchOutcomeUnknown(error)) {
             // Probable success mid-restart. The latch was armed at DISPATCH
             // (hook level, host-keyed store) and this settle deliberately
             // does not release it - the page stays locked until the scope
@@ -164,7 +164,7 @@ export function useOverviewOsService(input: {
         // reached the host kills that host, so the dropped connection is the
         // PROBABLE shape of success, not a failure to report as one.
         onError: (error) => {
-          if (error instanceof HostTransportFailureError) {
+          if (isDispatchOutcomeUnknown(error)) {
             toast.info(
               `Lost contact with ${hostName} while deregistering — it is probably shutting down.`,
             );

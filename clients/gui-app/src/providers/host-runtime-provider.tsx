@@ -35,6 +35,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
 import { HostRequestCoordinator } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import type { RpcSchedulingPolicy } from "@traycer-clients/shared/host-client/rpc-scheduling-policy";
+import type { CredentialRenewalProbe } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
@@ -47,6 +48,7 @@ import {
   type RuntimeHostMessengerBinding,
 } from "@/lib/host/host-messenger";
 import { subscribeTaskHostRefusalReset } from "@/hooks/epic/use-task-hosts-query";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
 import { acquireRendererSelectionKernel } from "@/lib/host/renderer-selection-kernel";
@@ -58,6 +60,7 @@ import { createSessionRetirementSweep } from "@/lib/host/session-retirement";
 import { buildHostKeyRotationSweep } from "@/lib/host/host-key-rotation-sweep";
 import { buildRuntimeChangeScopeHandler } from "@/lib/host/runtime-change-scope";
 import { appLogger } from "@/lib/logger";
+import { readHostServingDecision } from "@/lib/host/serving-decision";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { authQueryKeys } from "@/lib/query-keys";
 import { refreshHostListOnSandboxFrozen } from "@/lib/sandboxes/sandbox-frozen-terminal";
@@ -188,6 +191,7 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
 export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
   runtimeState: HostRuntimeState<Registry>,
+  credentialRenewalProbe: CredentialRenewalProbe<Registry> | null,
 ): TypedHostRuntime<Registry> {
   const {
     context,
@@ -333,6 +337,15 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
               auth: createStreamAuthRevalidator(auth),
               authnBaseUrl: runnerHost.authnBaseUrl,
               hostTokens: runnerHost.hostTokens,
+              credentialRenewal:
+                credentialRenewalProbe === null
+                  ? null
+                  : {
+                      probe: credentialRenewalProbe,
+                      signIn: () =>
+                        auth.getRequestContextProvider().current()
+                          ?.credentials ?? null,
+                    },
               requestId,
               // Un-strands queries that errored while this binding's remote
               // session was still dialing (a Settings host-picker selection
@@ -455,6 +468,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         // input devices are served by (`selected-host` in the routing table).
         selectedHostId: () =>
           useSelectionAuthorityStore.getState().effectiveHostId,
+        // Where an account-wide call goes: the serving peer when it negotiated
+        // the method and may answer it for this caller, the pool otherwise.
+        servingDecision: () =>
+          readHostServingDecision((hostId) => directory.findById(hostId)),
         // The window's connection-registry wiring.
         // Both halves are READ PORTS: the registry keeps no copy of a row or
         // a lease, so there is still exactly one directory and exactly one
@@ -513,6 +530,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       // clears it; see `subscribeTaskHostRefusalReset`.
       const taskHostRefusalResetSubscription = subscribeTaskHostRefusalReset({
         requestContextProvider,
+        queryClient,
+      });
+      const signInReadsReaskSubscription = subscribeSignInReadsReask({
+        auth,
         queryClient,
       });
       // R-1: a remote host whose public key rotated under its OWN id was
@@ -623,6 +644,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           runtimeMessenger?.dispose();
           runtimeTransportUnsubscribe();
           taskHostRefusalResetSubscription();
+          signInReadsReaskSubscription();
           rotationSweepSubscription.dispose();
           thawedVerdictSubscription.dispose();
           auth.dispose();
@@ -650,6 +672,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         runtimeMessenger?.dispose();
         runtimeTransportUnsubscribe();
         taskHostRefusalResetSubscription();
+        signInReadsReaskSubscription();
         rotationSweepSubscription.dispose();
         thawedVerdictSubscription.dispose();
         activeRuntime.dispose();

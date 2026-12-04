@@ -25,6 +25,7 @@ import { hostPidMetadataPath } from "../../store/paths";
 import { probeHostHealth } from "../health-probe";
 import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
 import {
+  releasedHostUpdateShutdown,
   requireCooperativeShutdown,
   updateShutdownDeferred,
 } from "./required-cooperative-stop";
@@ -79,6 +80,7 @@ import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import {
   forceStopHostProcess,
   forceStopHostProcessReporting,
+  ReleasedHostShutdownIdentityError,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
   type CooperativeShutdownOutcome,
@@ -105,6 +107,7 @@ import type {
   CompetingRegistrationRetirement,
   DesktopRegistrationTakeover,
   InstallServiceOptions,
+  RelaunchRegistration,
   RestartStop,
   ServiceController,
   ServiceStatus,
@@ -203,6 +206,7 @@ export function createMacosController(
       stopServiceForRestart(label, run, options),
     relaunchAfterRestart: (label, stop) =>
       relaunchServiceAfterRestart(label, stop, run),
+    relaunchRegistration: (label) => relaunchRegistration(label, run),
     retireCompetingRegistration: (label) =>
       retireCompetingRegistration(label, run),
     takeoverDesktopRegistration: (label) =>
@@ -393,11 +397,7 @@ async function takeoverDesktopRegistration(
   // CLI label holding the only process, the stand-down below makes the claim.
   const claimHere = !(cliProbe.kind === "loaded" && cliProbe.running);
   const outcome: CooperativeShutdownOutcome | null = claimHere
-    ? await requestCooperativeShutdown(
-        label.environment,
-        "takeover",
-        "shutdown",
-      )
+    ? await requestDesktopTakeoverShutdown(label, agentProbe.running)
     : null;
   if (outcome !== null && outcome.kind === "busy") {
     throw cliError({
@@ -427,6 +427,13 @@ async function takeoverDesktopRegistration(
       outcome.kind,
       null,
     );
+  }
+  if (
+    claimHere &&
+    agentProbe.running &&
+    (await releasedHostUpdateShutdown(label.environment)) !== undefined
+  ) {
+    throw updateShutdownDeferred();
   }
   const logger = createCliLogger(label.environment);
   if (
@@ -587,6 +594,27 @@ async function takeoverDesktopRegistration(
             ? "no-host"
             : "skipped-unreachable",
   };
+}
+
+async function requestDesktopTakeoverShutdown(
+  label: ServiceLabel,
+  agentRunning: boolean,
+): Promise<CooperativeShutdownOutcome> {
+  try {
+    return await requestCooperativeShutdown(
+      label.environment,
+      "takeover",
+      "shutdown",
+    );
+  } catch (error) {
+    if (agentRunning || !(error instanceof ReleasedHostShutdownIdentityError)) {
+      throw error;
+    }
+    // An idle label may be unloaded if the unstamped publication is stale.
+    // The liveness probe does not claim or stop the process it names.
+    await refuseIfPublishedHostAlive(label, null);
+    return { kind: "no-metadata" };
+  }
 }
 
 // Rule 3 of `takeoverDesktopRegistration`: the positive gate before the
@@ -833,19 +861,47 @@ export async function macosServiceIsStartable(
 // `ai.traycer.host` missing on a machine that only ever ran
 // `ai.traycer.host.agent` (in-app report rpt_d761e0b00e2c400482ece24821a20920).
 //
-// So a definite absence of BOTH refuses, naming both. Anything short of that
-// goes on exactly as before: this runs ahead of every CLI-managed start, and an
-// unanswerable probe must never block one. Called only once the Desktop agent
-// probe came back empty, so it costs a CLI-managed machine one more `launchctl
-// print` and asks about the agent label only when the CLI label is absent.
+// So the relaunch's target is chosen as the relaunch chooses it: Desktop's
+// agent when `probeDesktopAgentOwnership` positively finds its SMAppService
+// registration, otherwise the CLI label. Only a definite absence of that
+// target refuses; an unanswerable probe never blocks a start. A job loaded at
+// the agent label that is not Desktop's registration is not a target: the
+// relaunch kickstarts the CLI label then.
+async function relaunchRegistration(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<RelaunchRegistration> {
+  if ((await probeDesktopAgentOwnership(label, run)) !== null) {
+    return { kind: "registered" };
+  }
+  return cliLabelRegistration(label, run);
+}
+
+/**
+ * The CLI label as the relaunch's target, once no Desktop agent owns it. A
+ * definitely absent CLI label is `none` unless the agent label's own state
+ * could not be read: then the target is uncertain, not absent.
+ */
+async function cliLabelRegistration(
+  label: ServiceLabel,
+  run: ProcessRunner,
+): Promise<RelaunchRegistration> {
+  if ((await probeLabelLoaded(label.id, run)) !== "absent") {
+    return { kind: "registered" };
+  }
+  return (await probeLabelLoaded(smAppServiceAgentLabelId(label), run)) ===
+    "indeterminate"
+    ? { kind: "registered" }
+    : { kind: "none" };
+}
+
 async function refuseWhenNeitherLabelIsLoaded(
   label: ServiceLabel,
   operation: "start" | "restart",
   run: ProcessRunner,
 ): Promise<void> {
-  if ((await probeLabelLoaded(label.id, run)) !== "absent") return;
+  if ((await cliLabelRegistration(label, run)).kind === "registered") return;
   const agentLabelId = smAppServiceAgentLabelId(label);
-  if ((await probeLabelLoaded(agentLabelId, run)) !== "absent") return;
   throw cliError({
     code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
     message: `Cannot ${operation} the host: launchd has no job loaded under either host label - neither '${agentLabelId}' (registered by the Traycer app) nor '${label.id}' (registered by 'traycer host service install') - so there is nothing to ${operation}. Quit and reopen the Traycer app, which registers its agent again, or run 'traycer host service install' to register the CLI's own.`,
@@ -1002,6 +1058,9 @@ async function standDownLiveCliLabelHost(
     );
     await unloadCliLabelJob(label, cliProbe, run, retiredAgentLabelId);
     return { kind: "cli-host-stopped", cooperativeStop: "no-host" };
+  }
+  if ((await releasedHostUpdateShutdown(label.environment)) !== undefined) {
+    throw updateShutdownDeferred();
   }
   const outcome = await requestCooperativeShutdown(
     label.environment,
@@ -3164,6 +3223,11 @@ async function stopServiceForRestart(
   options: StopServiceOptions,
 ): Promise<RestartStop> {
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
+  // The relaunch asks this before it acts; asked here, before anything is
+  // stopped, a host nothing would start again is never taken down.
+  if (desktopAgent === null) {
+    await refuseWhenNeitherLabelIsLoaded(label, "restart", run);
+  }
   const { force } = options;
   if (!force && options.shutdownMode === "require-cooperative") {
     const stopped = await requireCooperativeShutdown(

@@ -1,3 +1,8 @@
+import {
+  readWriteFieldBusy,
+  useWriteFieldBusy,
+} from "@/hooks/epic/use-write-field-busy";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactById } from "@/lib/epic-selectors";
 import { useCallback, useState, type ReactElement } from "react";
@@ -27,10 +32,10 @@ import {
   selectNestedAgentsKnown,
 } from "@/lib/epic-tree-cascade";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { CHAT_NOT_ADOPTED_COPY } from "@/stores/epics/open-epic/chat-write-routing";
-import { useEpicDeleteTuiAgent } from "@/hooks/epic/use-epic-tui-agent-mutations";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
@@ -51,14 +56,13 @@ interface SwitcherRowActionsProps {
   readonly epicId: string;
   readonly tabId: string;
   readonly kind: SwitcherRowKind;
-  /** Content id: the node id for agents/artifacts, the session id for a PTY. */
+  /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
 }
 
 const RENAME_TITLE: Record<SwitcherRowKind, string> = {
   chat: "Rename agent",
-  "terminal-agent": "Rename agent",
   artifact: "Rename artifact",
   terminal: "Rename terminal",
 };
@@ -78,6 +82,7 @@ interface RowMenuInput {
   readonly kind: SwitcherRowKind;
   readonly canMutate: boolean;
   readonly chatWriteUnavailable: boolean;
+  readonly renameBusy: boolean;
   readonly canExport: boolean;
   readonly canExportNested: boolean;
   readonly exportPending: boolean;
@@ -134,7 +139,7 @@ function rowMenuEntries(
       id: "rename",
       label: "Rename",
       icon: <Pencil className="size-3.5" />,
-      disabled: !canMutate || chatWriteUnavailable,
+      disabled: !canMutate || chatWriteUnavailable || input.renameBusy,
       disabledTooltip,
       variant: "default",
       testIds: {
@@ -264,7 +269,9 @@ function SwitcherRowActionsBody(
   const sessionHostId = useEpicSessionHostId();
   const mutationHostId = ownerHostId ?? sessionHostId;
   const rename = useSwitcherRename(epicId, mutationHostId);
-  const deleteTuiAgent = useEpicDeleteTuiAgent();
+  const epicHandle = useOpenEpicHandle();
+  const artifactRenameId = kind === "artifact" ? nodeId : null;
+  const renameBusy = useWriteFieldBusy(epicHandle, "rename", artifactRenameId);
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const exportArtifacts = useEpicExportArtifacts();
   const artifact = useArtifactById(nodeId);
@@ -273,8 +280,8 @@ function SwitcherRowActionsBody(
   // its ANSWER as the sidebar rows are. `useShallow` is required, not
   // decorative: the selector mints a fresh object each call.
   const deleteDisclosure = useEpicStore(
-    useShallow((state: OpenEpicState) =>
-      kind === "artifact"
+    useShallow((state: OpenEpicState) => ({
+      ...(kind === "artifact"
         ? describeTreeDeleteDisclosure({
             tree: state.tree,
             kind: "artifact",
@@ -287,9 +294,12 @@ function SwitcherRowActionsBody(
             includeNestedAgents: false,
             nodeIds: [nodeId],
             nestedAgentsKnown: selectNestedAgentsKnown(state),
-          }),
-    ),
+          })),
+      confirmedArtifacts:
+        confirmOpen && kind === "artifact" ? state.artifacts : null,
+    })),
   );
+  const { confirmedArtifacts } = deleteDisclosure;
   // Document export requires a Markdown body.
   const canExport =
     kind === "artifact" && isMarkdownArtifactKind(artifact?.kind);
@@ -341,32 +351,35 @@ function SwitcherRowActionsBody(
 
   const submitRename = useCallback(
     (title: string) => {
+      if (readWriteFieldBusy(epicHandle, "rename", artifactRenameId)) return;
       rename(kind, nodeId, title);
       setRenameOpen(false);
     },
-    [kind, nodeId, rename],
+    [artifactRenameId, epicHandle, kind, nodeId, rename],
   );
 
   const confirmDelete = useCallback(() => {
     if (kind === "chat")
       deleteChat.mutate({ epicId, chatId: nodeId, hostId: mutationHostId });
-    else if (kind === "terminal-agent")
-      deleteTuiAgent.mutate({
-        epicId,
-        tuiAgentId: nodeId,
-        hostId: mutationHostId,
-      });
     else if (kind === "artifact")
       deleteArtifact.mutate(
-        { epicId, artifactId: nodeId },
+        {
+          epicId,
+          artifactId: nodeId,
+          ...captureDeleteConfirmation({
+            taskId: epicId,
+            artifactId: nodeId,
+            artifacts: confirmedArtifacts,
+          }),
+        },
         { onSuccess: closeOpenTile },
       );
     setConfirmOpen(false);
   }, [
     closeOpenTile,
+    confirmedArtifacts,
     deleteArtifact,
     deleteChat,
-    deleteTuiAgent,
     epicId,
     kind,
     nodeId,
@@ -382,16 +395,14 @@ function SwitcherRowActionsBody(
   }, [closeOpenTile, killTerminal, nodeId]);
 
   const isTerminal = kind === "terminal";
-  const deletePending =
-    deleteChat.isPending ||
-    deleteTuiAgent.isPending ||
-    deleteArtifact.isPending;
+  const deletePending = deleteChat.isPending || deleteArtifact.isPending;
 
   const entries = rowMenuEntries({
     nodeId,
     kind,
     canMutate,
     chatWriteUnavailable,
+    renameBusy,
     canExport,
     canExportNested,
     exportPending: exportArtifacts.isPending,
@@ -404,7 +415,11 @@ function SwitcherRowActionsBody(
         archiveTitle: includeNested ? name : null,
         includeNested,
       }),
-    onRename: () => setRenameOpen(true),
+    onRename: () => {
+      if (!readWriteFieldBusy(epicHandle, "rename", artifactRenameId)) {
+        setRenameOpen(true);
+      }
+    },
     onDelete: isTerminal ? closeTerminal : () => setConfirmOpen(true),
   });
 
@@ -423,6 +438,7 @@ function SwitcherRowActionsBody(
         initialValue={name}
         nodeId={nodeId}
         onSubmit={submitRename}
+        submitDisabled={renameBusy}
       />
       {isTerminal ? null : (
         <ConfirmDestructiveDialog

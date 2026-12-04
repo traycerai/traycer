@@ -580,6 +580,12 @@ function identityOf(state: AuthState): AuthIdentity {
  * switch of account is never missed and the shell's unmount, the call
  * controller's own switch handling and a late answer to a dial are all judged
  * against the sign-in already current.
+ *
+ * It is subscribed at import and never unsubscribed. The call controller
+ * imports this module and subscribes its own auth-store listener (through
+ * the auth service) only when it mounts, so in every notification the
+ * sign-in has moved before the controller looks. A new identity generation
+ * in the auth service writes no auth store and moves nothing here.
  */
 let compareAgainst = classifyAuthIdentity(
   null,

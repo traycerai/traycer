@@ -95,7 +95,12 @@ const MOCKS = vi.hoisted(() => ({
 // pid. This is a WHOLE-MODULE factory - every export of
 // `desktop-agent-shutdown` used by `macos.ts` must be listed here, or the
 // missing one comes back `undefined` and silently breaks the caller.
-vi.mock("../desktop-agent-shutdown", () => ({
+import { ReleasedHostShutdownIdentityError } from "../desktop-agent-shutdown";
+
+vi.mock("../desktop-agent-shutdown", async (importOriginal) => ({
+  ReleasedHostShutdownIdentityError: (
+    await importOriginal<typeof import("../desktop-agent-shutdown")>()
+  ).ReleasedHostShutdownIdentityError,
   requestCooperativeShutdown: MOCKS.requestCooperativeShutdown,
   forceStopHostProcess: MOCKS.forceStopHostProcess,
   // The `onHostAddressed` variants the stop routes call. The report itself is
@@ -176,6 +181,7 @@ vi.mock("../../../host/pid-metadata", () => ({
   // Constant rather than derived from `MOCKS.isProcessAlive`, whose call
   // counts the exit-wait tests pin; no test here asserts the report.
   publishedHostProcessGone: () => false,
+  publishedHostProcessGoneAsync: async () => false,
 }));
 
 vi.mock("../../../store/cli-lock", async (importOriginal) => {
@@ -1863,7 +1869,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
           undefined,
           undefined,
         );
-        expect(calls.map((call) => call.args[0])).toEqual(["print"]);
+        expect(calls.map((call) => call.args[0])).toEqual(["print", "print"]);
         callsNoRawStopOrRecycle(calls);
         expect(calls.some((call) => call.args[0] === "bootout")).toBe(false);
         expect(calls.some((call) => call.args[0] === "kickstart")).toBe(false);
@@ -1892,10 +1898,12 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         "print",
         "print",
         "print",
+        "print",
         "kickstart",
       ]);
       expect(calls.map((call) => call.args[1])).toEqual([
         `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
+        cliTarget,
         `gui/${process.getuid?.() ?? 0}/${label.id}.agent`,
         cliTarget,
         cliTarget,
@@ -3386,6 +3394,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
           cliOwned
             ? [
                 ["print", agentTarget],
+                ["print", cliTarget],
                 ["print", agentTarget],
                 ["print", cliTarget],
                 ["kickstart", cliTarget],
@@ -5064,6 +5073,44 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       expect(bootout?.args).toEqual(["bootout", agentTarget]);
     });
 
+    it.each([false, true])(
+      "only unloads the idle Desktop label when the unstamped released host is stale (healthy=%s)",
+      async (healthy) => {
+        const { calls, controller } = stageTakeoverRunner({
+          cliLabelOwned: false,
+          agentLoadedAfterBootout: false,
+          agentRunning: false,
+        });
+        MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+          kind: "read",
+          metadata: {
+            ...HOST_PID_METADATA,
+            version: "1.5.4",
+            processStartIdentity: null,
+          },
+        });
+        MOCKS.requestCooperativeShutdown.mockRejectedValue(
+          new ReleasedHostShutdownIdentityError(),
+        );
+        MOCKS.probeHostHealth.mockResolvedValue({ healthy, detail: "fixture" });
+
+        const takeover = controller.takeoverDesktopRegistration(label);
+
+        if (healthy) {
+          await expect(takeover).rejects.toMatchObject({
+            code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+            message: expect.stringContaining("a host answered on the endpoint"),
+          });
+        } else {
+          await expect(takeover).resolves.toMatchObject({
+            kind: "took-over",
+            cooperativeStop: "no-host",
+          });
+        }
+        expect(calls.some((call) => call.args[0] === "bootout")).toBe(!healthy);
+      },
+    );
+
     // The other half of rule 2: an idle agent beside a CLI label that DOES
     // hold a process. Here the first claim IS skipped - the CLI label is
     // the one with the process, so the stand-down asks it afterwards, with
@@ -6061,10 +6108,21 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       });
     });
 
-    it("resolves cli-host-stopped/no-host via the idle unload path (no claim) when the CLI-label job's state is explicitly not running (state = waiting, no pid)", async () => {
+    it("unloads an idle CLI job with no claim when the unstamped 1.5.4 record is stale", async () => {
       const { calls, controller } = stageStandDownRunner({
         pid: null,
         stateLine: "waiting",
+      });
+
+      const staleHost = {
+        ...HOST_PID_METADATA,
+        version: "1.5.4",
+        processStartIdentity: null,
+      };
+      MOCKS.readHostPidMetadata.mockResolvedValue(staleHost);
+      MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+        kind: "read",
+        metadata: staleHost,
       });
 
       await expect(
@@ -6073,6 +6131,7 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
         kind: "cli-host-stopped",
         cooperativeStop: "no-host",
       });
+      expect(MOCKS.probeHostHealth).toHaveBeenCalledOnce();
       expect(MOCKS.requestCooperativeShutdown).not.toHaveBeenCalled();
       const bootout = calls.find((c) => c.args[0] === "bootout");
       expect(bootout?.args).toEqual([
@@ -6590,11 +6649,9 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
       },
     );
 
-    it("still kickstarts the CLI label when the agent label is loaded but not SMAppService-managed and the CLI label is not-found", async () => {
+    it("refuses when the agent label is loaded but not SMAppService-managed and the CLI label is not-found", async () => {
       // Loaded, but as a plain LaunchAgent rather than Desktop's registration,
-      // so the ownership probe reads it as not-Desktop's and the CLI path runs.
-      // The refusal is for BOTH labels absent; a loaded agent label is a job
-      // launchd has, whoever registered it.
+      // so the relaunch would target the CLI label, which launchd does not have.
       const { calls, controller } = stageLaunchd({
         cli: notFound,
         agent: {
@@ -6605,9 +6662,12 @@ printf '%s\\n' "$@" > ${JSON.stringify(newArgs)}
 
       await expect(
         controller.relaunchAfterRestart(label, { forcedRecycle: true }),
-      ).resolves.toBeUndefined();
+      ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
+      await expect(controller.relaunchRegistration(label)).resolves.toEqual({
+        kind: "none",
+      });
 
-      expect(kickstartArgs(calls)).toEqual([["kickstart", "-k", cliTarget]]);
+      expect(kickstartArgs(calls)).toEqual([]);
     });
 
     it.each([

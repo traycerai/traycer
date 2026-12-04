@@ -20,16 +20,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type {
   ChatRecordHeadStamp,
-  ChatRecordSummaryV11,
-  ChatRecordSummaryV12,
-  ChatRecordSummaryV15,
-  ChatRecordSummaryStreamV15,
+  ChatRecordSummaryV17,
+  ChatRecordSummaryStreamV16,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { createTypedMap } from "@traycer/protocol/utils/yjs-utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -92,14 +91,14 @@ function docChatEntry(args: {
 }
 
 /**
- * An `epic.listChatRecords@1.1` row. `docResident: false` by default because
+ * An `epic.listChatRecords@1.7` row. `docResident: false` by default because
  * that is what this builder models - a row the host's chat REGISTRY answered
  * with. Doc-resident cases override it explicitly, so a fixture never inherits
  * a home it did not mean to claim.
  */
 function record(
-  overrides: Partial<ChatRecordSummaryV11>,
-): ChatRecordSummaryV11 {
+  overrides: Partial<ChatRecordSummaryV17>,
+): ChatRecordSummaryV17 {
   return {
     chatId: "chat-1",
     ownerUserId: "user-a",
@@ -116,6 +115,8 @@ function record(
     visibility: "private",
     origin: "own",
     docResident: false,
+    evicted: false,
+    pendingMove: false,
     ...overrides,
   };
 }
@@ -237,6 +238,7 @@ describe("chats.byId unions the host's records with the doc projection", () => {
       // that reaches the projection - the post-sweep steady state is exactly
       // "the store holds it and the doc does not".
       docResident: false,
+      pendingMove: false,
       settings: null,
       archivedAt: null,
     });
@@ -1472,8 +1474,8 @@ describe("chatRecordHeads merges on publishedAt, independently of revision", () 
 
   /** A `@1.2` list row - `record()` plus whatever it says about a head. */
   function published(
-    overrides: Partial<ChatRecordSummaryV12>,
-  ): ChatRecordSummaryV12 {
+    overrides: Partial<ChatRecordSummaryV17>,
+  ): ChatRecordSummaryV17 {
     const { head, ...rest } = overrides;
     return { ...record(rest), head };
   }
@@ -1611,7 +1613,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
     readonly ownerUserId: string;
     readonly revision: number;
     readonly starterUserId: string | null;
-  }): ChatRecordSummaryV12 & Pick<ChatRecordSummaryV15, "starterUserId"> {
+  }): ChatRecordSummaryV17 {
     const { starterUserId, ...overrides } = input;
     return {
       ...record(overrides),
@@ -1625,7 +1627,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
     readonly ownerUserId: string;
     readonly revision: number;
     readonly starterUserId: string;
-  }): ChatRecordSummaryStreamV15 {
+  }): ChatRecordSummaryStreamV16 {
     return {
       chatId: input.chatId,
       ownerUserId: input.ownerUserId,
@@ -1643,6 +1645,7 @@ describe("chatRecordStarters follows the served chat rows", () => {
       origin: "own",
       head: null,
       starterUserId: input.starterUserId,
+      pendingMove: false,
     };
   }
 
@@ -1751,6 +1754,75 @@ describe("chatRecordStarters follows the served chat rows", () => {
     });
 
     expect(store.getState().chatRecordStarters).toEqual({});
+    session.handle.dispose();
+  });
+});
+
+describe("chatRecordInitialPermissionModes follows the served chat rows", () => {
+  it("sets from a mode, clears on a null row, and drops on a stream removal", () => {
+    const session = newSession(seedChats([]));
+    const store = session.handle.store;
+    const chatId = "settings-less-chat";
+    const ownerUserId = "owner-a";
+    const key = chatRecordKey(ownerUserId, chatId);
+
+    store.getState().applyChatRecords(
+      [
+        record({
+          chatId,
+          ownerUserId,
+          initialPermissionMode: "full_access",
+        }),
+      ],
+      null,
+    );
+    expect(store.getState().chatRecordInitialPermissionModes).toEqual({
+      [key]: "full_access",
+    });
+
+    store
+      .getState()
+      .applyChatRecords(
+        [record({ chatId, ownerUserId, initialPermissionMode: null })],
+        null,
+      );
+    expect(store.getState().chatRecordInitialPermissionModes).toEqual({});
+
+    store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "epic-test",
+      record: {
+        chatId,
+        ownerUserId,
+        originHostId: "host-1",
+        title: "A chat",
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        createdAt: 1,
+        updatedAt: 2,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: null,
+        revision: 2,
+        visibility: "private",
+        origin: "own",
+        head: null,
+        starterUserId: ownerUserId,
+        pendingMove: false,
+        initialPermissionMode: "full_access",
+      },
+    });
+    expect(store.getState().chatRecordInitialPermissionModes).toEqual({
+      [key]: "full_access",
+    });
+
+    store.getState().applyChatRecordDelta({
+      kind: "remove",
+      epicId: "epic-test",
+      chatId,
+      reason: "deleted",
+    });
+    expect(store.getState().chatRecordInitialPermissionModes).toEqual({});
     session.handle.dispose();
   });
 });
