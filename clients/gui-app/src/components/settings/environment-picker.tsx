@@ -353,9 +353,6 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const configuration = configurationOf(pick);
   return (
     <>
-      {configuration !== null && pickHostId !== null ? (
-        <SelectedComputerPlacementLists />
-      ) : null}
       {moved === null ? null : (
         <MovedPickCarry key={moved.hostId} pick={moved} />
       )}
@@ -371,11 +368,6 @@ export function EnvironmentPickUpkeep(): ReactNode {
       ) : null}
     </>
   );
-}
-
-function SelectedComputerPlacementLists(): null {
-  useEnvironmentStatusPlacementLists(true);
-  return null;
 }
 
 /**
@@ -457,7 +449,7 @@ export function EnvironmentPicker(props: {
   readonly scope: HostScope;
 }): ReactNode {
   const queryClient = useQueryClient();
-  useEnvironmentStatusPlacementLists(true);
+  useEnvironmentStatusPlacementLists();
   const status = useEnvironmentPickerModel(props.scope);
   const running = useHostsRunningPersonal(true);
   const model: EnvironmentPickerModel = {
@@ -494,7 +486,7 @@ export function EnvironmentPicker(props: {
     <>
       <DropdownMenu
         onOpenChange={(open) => {
-          if (open) refreshEnvironmentHostLists(queryClient, true);
+          if (open) refreshEnvironmentHostLists(queryClient);
         }}
       >
         <EnvironmentPickerTrigger

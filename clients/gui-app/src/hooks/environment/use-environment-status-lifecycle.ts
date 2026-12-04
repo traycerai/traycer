@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo } from "react";
 import {
   replaceEqualDeep,
   useQueryClient,
@@ -7,8 +7,6 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type {
   HostRpcError,
   ResponseOfMethod,
@@ -29,6 +27,7 @@ import {
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { authQueryKeys, hostQueryKeys } from "@/lib/query-keys";
+import { subscribeToQueryFamily } from "@/lib/query/subscribe-to-query-family";
 import type {
   HostListItem,
   HostListResponse,
@@ -66,19 +65,18 @@ function knownFactChanged(
 }
 
 /** Settings keeps these placement sources mounted while showing their held answers. */
-export function useEnvironmentStatusPlacementLists(enabled: boolean): void {
-  const catalog = useEnvironmentListQuery(enabled);
+export function useEnvironmentStatusPlacementLists(): void {
+  const catalog = useEnvironmentListQuery(true);
   const environmentIds =
     catalog.data?.environments.map(
       (environment) => environment.environmentId,
     ) ?? [];
-  useEnvironmentHostLists(environmentIds, enabled);
+  useEnvironmentHostLists(environmentIds, true);
 }
 
 function readPlacements(
   queryClient: QueryClient,
   viewerId: string,
-  directory: HostRuntimeBinding<HostRpcRegistry>["directory"] | null,
 ): {
   readonly byHost: ReadonlyMap<string, string>;
   readonly complete: boolean;
@@ -110,8 +108,8 @@ function readPlacements(
       complete = false;
       continue;
     }
-    const ownHostId = directory?.getLocalHostId() ?? null;
-    for (const host of list.data.shown(ownHostId).hosts) {
+    const { hosts, hidden } = list.data.shown(null);
+    for (const host of [...hosts, ...hidden]) {
       byHost.set(host.hostId, environmentId);
     }
   }
@@ -124,41 +122,6 @@ function isPlacementQuery(key: readonly unknown[], viewerId: string): boolean {
     key[4] === viewerId &&
     (key[2] === LIST_METHOD || key[2] === HOST_LIST_METHOD)
   );
-}
-
-/** The account lists this computer as the viewer's and every placement list excludes it. */
-export function useUnplacedAccountComputer(
-  host: HostScopeOption | null,
-): HostScopeOption | null {
-  const queryClient = useQueryClient();
-  const directory = useHostBinding()?.directory ?? null;
-  const viewerId = useCloudChatViewerId();
-  const owner = host?.item?.owner;
-  const hostId =
-    host?.registered === true &&
-    host.item?.kind === "personal" &&
-    owner?.kind === "user" &&
-    owner.id === viewerId
-      ? host.hostId
-      : null;
-  const subscribe = useCallback(
-    (changed: () => void) => {
-      if (hostId === null) return () => undefined;
-      const cache = queryClient.getQueryCache();
-      return cache.subscribe((event) => {
-        const query = cache.get(event.query.queryHash);
-        if (query !== undefined && isPlacementQuery(query.queryKey, viewerId))
-          changed();
-      });
-    },
-    [hostId, queryClient, viewerId],
-  );
-  const read = useCallback(() => {
-    if (hostId === null) return false;
-    const placement = readPlacements(queryClient, viewerId, directory);
-    return placement.complete && !placement.byHost.has(hostId);
-  }, [directory, hostId, queryClient, viewerId]);
-  return useSyncExternalStore(subscribe, read, read) ? host : null;
 }
 
 /**
@@ -226,7 +189,7 @@ export function useEnvironmentStatusLifecycle(
         registry?.hosts.map((host) => [host.hostId, host]),
       );
       const placements = readPlacement
-        ? readPlacements(queryClient, viewerId, directory)
+        ? readPlacements(queryClient, viewerId)
         : null;
       for (const [hash, hostId] of subjectsByHash) {
         const query = cache.get(hash);
@@ -250,24 +213,11 @@ export function useEnvironmentStatusLifecycle(
         if (placement !== undefined) previous.placement = placement;
         if (changedSubject) {
           previous.attemptedEntry = entry;
-          const filters = {
-            queryKey: query.queryKey,
-            exact: true,
-            type: "active",
-          } as const;
-          // Cancel the previous subject's read before clearing the answer.
-          // Preserve the counters that Move and Stop use to recognize a new answer.
-          void queryClient.cancelQueries({
-            queryKey: query.queryKey,
-            exact: true,
-          });
-          query.setState({
-            data: undefined,
-            dataUpdatedAt: 0,
-            error: null,
-            status: "pending",
-          });
-          void queryClient.refetchQueries(filters);
+          const filters = { queryKey: query.queryKey, exact: true };
+          // Discard an in-flight read for the previous subject. Keep the
+          // answer on screen until the new read settles.
+          void queryClient.cancelQueries(filters);
+          void queryClient.invalidateQueries(filters);
         } else {
           retryUnanswered(query, previous, entry);
         }
@@ -279,15 +229,10 @@ export function useEnvironmentStatusLifecycle(
         if (event.action.type === "success") reconcile(false);
         return;
       }
-      const query = cache.get(event.query.queryHash);
-      if (query === undefined) return;
-      const { queryKey } = query;
-      if (isPlacementQuery(queryKey, viewerId)) {
-        if (event.action.type === "success") reconcile(true);
-        return;
-      }
       const hostId = subjectsByHash.get(event.query.queryHash);
       if (hostId === undefined) return;
+      const query = cache.get(event.query.queryHash);
+      if (query === undefined) return;
       const facts = readFacts.get(query);
       if (facts === undefined) return;
       const entry = directory?.findById(hostId) ?? null;
@@ -296,10 +241,20 @@ export function useEnvironmentStatusLifecycle(
         retryUnanswered(query, facts, entry);
       }
     });
+    let active = true;
+    const unsubscribePlacement = subscribeToQueryFamily(
+      queryClient,
+      (key) => isPlacementQuery(key, viewerId),
+      () => {
+        if (active) reconcile(true);
+      },
+    );
     const subscription = directory?.onChange(() => reconcile(false));
     reconcile(true);
     return () => {
+      active = false;
       unsubscribeCache();
+      unsubscribePlacement();
       subscription?.dispose();
     };
   }, [auth, directory, queryClient, subjects, viewerId]);

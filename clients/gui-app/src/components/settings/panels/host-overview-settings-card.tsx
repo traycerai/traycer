@@ -1,6 +1,3 @@
-import { useEnvironmentStatusPlacementLists } from "@/hooks/environment/use-environment-status-lifecycle";
-import { useQueryClient } from "@tanstack/react-query";
-import { refreshEnvironmentHostLists } from "@/hooks/environment/environment-host-list-key";
 import {
   configurationRoleOf,
   mayChangeConfiguration,
@@ -18,11 +15,7 @@ import {
 } from "@/components/settings/panels/team-give-copy";
 import { useMayChangeTeamConfiguration } from "@/hooks/environment/use-may-change-team-configuration";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
-import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
-import { useHostBinding } from "@/lib/host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { useEnvironmentListQuery } from "@/hooks/bots/use-environment-list-query";
 import { Button } from "@/components/ui/button";
@@ -80,10 +73,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  useEnvironmentHostReadQuery,
-  type EnvironmentHostRead,
-} from "@/hooks/bots/use-environment-host-read-query";
+import { useEnvironmentHostReadQuery } from "@/hooks/bots/use-environment-host-read-query";
 import { readsHostBindingsFromPool } from "@/hooks/bots/use-host-environment-bindings-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import {
@@ -974,7 +964,9 @@ export function HostOverviewSettingsCardSlot(props: {
     props.hostId === null ||
     status.supported === false ||
     status.isError ||
-    bindingPreventsOverview(binding, bindingSupport);
+    (bindingSupport === false && binding.kind !== "own_settings") ||
+    binding.kind === "failed" ||
+    (binding.kind === "binding" && binding.query.isError);
   const wasHidden = useRef(hidden);
   const { onReturn } = props;
   useEffect(() => {
@@ -993,61 +985,21 @@ export function HostOverviewSettingsCardSlot(props: {
     if (hostId !== null && !shownFromRow)
       railFollowOwner(railFollowRef, hostId, isLocalMachine);
   }, [hostId, shownFromRow, isLocalMachine, railFollowRef]);
+  if (hidden) return null;
   return (
-    <>
-      <OverviewPlacementRefresh hostId={props.hostId} usable={props.usable} />
-      {hidden ? null : (
-        <HostOverviewSettingsCard
-          key={JSON.stringify([props.hostId, userId])}
-          client={props.client}
-          hostId={props.hostId}
-          hostName={props.hostName}
-          status={status.data}
-          binding={
-            binding.kind === "binding" ? (binding.query.data ?? null) : null
-          }
-          owner={props.owner}
-          isLocalMachine={props.isLocalMachine}
-          receipt={props.receipt}
-          railFollowRef={railFollowRef}
-        />
-      )}
-    </>
+    <HostOverviewSettingsCard
+      key={JSON.stringify([props.hostId, userId])}
+      client={props.client}
+      hostId={props.hostId}
+      hostName={props.hostName}
+      status={status.data}
+      binding={binding.kind === "binding" ? (binding.query.data ?? null) : null}
+      owner={props.owner}
+      isLocalMachine={props.isLocalMachine}
+      receipt={props.receipt}
+      railFollowRef={railFollowRef}
+    />
   );
-}
-
-function bindingPreventsOverview(
-  binding: EnvironmentHostRead,
-  supported: boolean | null,
-): boolean {
-  if (binding.kind === "own_settings") return false;
-  return (
-    supported === false ||
-    binding.kind === "failed" ||
-    (binding.kind === "binding" && binding.query.isError)
-  );
-}
-
-function OverviewPlacementRefresh(props: {
-  readonly hostId: string | null;
-  readonly usable: boolean;
-}): ReactNode {
-  const auth = useHostBinding()?.auth ?? null;
-  const authorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  if (!props.usable || props.hostId === null || auth === null || !authorized)
-    return null;
-  return <OverviewPlacementReads key={props.hostId} />;
-}
-
-function OverviewPlacementReads(): null {
-  const queryClient = useQueryClient();
-  useEnvironmentStatusPlacementLists(true);
-  useEffect(() => {
-    refreshEnvironmentHostLists(queryClient, false);
-  }, [queryClient]);
-  return null;
 }
 
 function GiveNotFinished(props: { readonly line: string | null }): ReactNode {

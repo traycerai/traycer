@@ -1,3 +1,5 @@
+import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
+import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useSyncExternalStore } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -80,6 +82,8 @@ let fail: boolean;
 let requests: Array<(value: typeof local) => void>;
 let queryClient: QueryClient;
 let membership: boolean;
+let remoteEnabled: boolean;
+let personalCatalog: boolean;
 const environment = {
   environmentId: "env-team",
   ownerKind: "organization",
@@ -107,10 +111,23 @@ beforeEach(async () => {
   fail = false;
   requests = [];
   membership = true;
+  remoteEnabled = true;
+  personalCatalog = false;
   transport = installOwnEnvironmentTransport(
     (request) => {
       if (request.url.pathname === "/api/environments")
-        return jsonResponse(200, { environments: [environment] });
+        return jsonResponse(200, {
+          environments: [
+            personalCatalog
+              ? {
+                  ...environment,
+                  ownerKind: "user",
+                  ownerId: "user-1",
+                  kind: "personal",
+                }
+              : environment,
+          ],
+        });
       if (request.url.pathname.includes("/hosts"))
         return jsonResponse(200, {
           hosts: membership
@@ -123,6 +140,10 @@ beforeEach(async () => {
                   online: true,
                   purgePending: false,
                   items: [],
+                  remoteAccess: {
+                    enabled: remoteEnabled,
+                    epoch: remoteEnabled ? 1 : 2,
+                  },
                 },
               ]
             : [],
@@ -178,6 +199,7 @@ function PickerFromRegistry() {
   const host = hostScopeOptionFixture({
     hostId: HOST,
     name: "Example computer",
+    isLocalMachine: !personalCatalog,
     item: registryItem,
   });
   return (
@@ -425,4 +447,53 @@ it("refreshes a changed placement when a host-list answer is delivered while ope
   expect(
     await screen.findByTestId(`environment-picker-local-${HOST}`),
   ).toBeTruthy();
+});
+
+it("keeps the held status when remote access hides and reveals a Personal computer", async () => {
+  personalCatalog = true;
+  item = { ...item, owner: PERSON };
+  answer = local;
+  mount();
+  await deliver();
+  const listKey = environmentCloudQuery(
+    "environment.host.list",
+    { environmentId: environment.environmentId },
+    "user-1",
+    [],
+  ).queryKey;
+  await waitFor(() =>
+    expect(queryClient.getQueryState(listKey)?.status).toBe("success"),
+  );
+  open();
+  expect(
+    await screen.findByTestId(`environment-picker-local-${HOST}`),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(queryClient.getQueryState(listKey)?.fetchStatus).toBe("idle"),
+  );
+  vi.useFakeTimers();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  for (const enabled of [false, true]) {
+    remoteEnabled = enabled;
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: listKey, exact: true });
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    const cached = queryClient.getQueryData<ConfigurationHostAnswer>(listKey);
+    expect(cached).toBeInstanceOf(ConfigurationHostAnswer);
+    if (cached === undefined) throw new Error("Host list did not answer");
+    const shown = cached.shown(null);
+    expect(shown.hosts.map((host) => host.hostId)).toEqual(
+      enabled ? [HOST] : [],
+    );
+    expect(shown.hidden.map((host) => host.hostId)).toEqual(
+      enabled ? [] : [HOST],
+    );
+    expect(queryClient.getQueryState(statusKey)?.fetchStatus).toBe("idle");
+    expect(queryClient.getQueryData(statusKey)).toEqual(local);
+    expect(requests).toHaveLength(0);
+  }
+  vi.useRealTimers();
 });

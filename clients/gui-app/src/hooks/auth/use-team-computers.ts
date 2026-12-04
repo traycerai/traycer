@@ -46,7 +46,6 @@ export function useTeamComputers(environmentId: string) {
       meta: signInReadMeta(userId, null),
       enabled: auth !== null && userId !== null,
       retry: false,
-      refetchOnMount: "always",
       queryFn: async () => {
         if (auth === null)
           throw new Error("Sign in to view this team's computers.");

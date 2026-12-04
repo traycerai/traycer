@@ -126,15 +126,12 @@ function matchesPlacementList(queryKey: readonly unknown[]): boolean {
 }
 
 /** Re-ask placement on opening while mounted readers keep showing the answer. */
-export function refreshEnvironmentHostLists(
-  queryClient: QueryClient,
-  cancelRefetch: boolean,
-): void {
+export function refreshEnvironmentHostLists(queryClient: QueryClient): void {
   void queryClient.invalidateQueries(
     {
       predicate: (query) => matchesPlacementList(query.queryKey),
     },
-    { cancelRefetch },
+    { cancelRefetch: true },
   );
 }
 

@@ -1,11 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  act,
-  cleanup,
-  render,
-  renderHook,
-  screen,
-} from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -95,14 +89,6 @@ import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/setti
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { settingsEnvironmentPickKey } from "@/lib/persist";
 import { browserTabId } from "@/lib/browser-tab-identity";
-import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
-import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
-import {
-  environmentCloudQuery,
-  ENVIRONMENT_CLOUD_QUERY_SCOPE,
-} from "@/hooks/environment/use-environment-cloud";
-import { hostQueryKeys } from "@/lib/query-keys";
-import { sandboxHostListItemFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 function renderHookWithQueryClient<Result>(callback: () => Result) {
   const queryClient = new QueryClient({
@@ -188,111 +174,6 @@ afterEach(() => {
 });
 
 describe("Settings host scope membership", () => {
-  it("keeps a remembered person-owned computer with no placement, then shows it gone after removal", () => {
-    installHosts();
-    const hostId = "host-b";
-    const directoryEntry: HostDirectoryEntry = {
-      hostId,
-      label: "Returned computer",
-      kind: "remote",
-      websocketUrl: "wss://fixture.invalid/rpc",
-      version: "1.5.0",
-      transportDialability: "dialable",
-      owner: { kind: "user", id: "user-a" },
-    };
-    const item = {
-      ...sandboxHostListItemFixture(hostId, null, false),
-      kind: "personal" as const,
-      owner: { kind: "user" as const, id: "user-a" },
-    };
-    harness.hosts = [
-      hostScopeOptionFixture({
-        hostId,
-        name: "Returned computer",
-        isLocalMachine: false,
-        isActive: false,
-        entry: directoryEntry,
-        item,
-      }),
-    ];
-    harness.membershipHostIds = [];
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId: "user-a", username: "user-a" },
-      shareableTeams: [],
-    });
-    useSettingsHostScopeStore
-      .getState()
-      .selectHost(PERSONAL_PICK, { hostId, name: "Returned computer" });
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    const catalogKey = [
-      ...hostQueryKeys.method<HostRpcRegistry, "environment.list">(
-        ENVIRONMENT_CLOUD_QUERY_SCOPE,
-        "environment.list",
-        {},
-      ),
-      "user-a",
-      [],
-    ];
-    client.setQueryData(catalogKey, {
-      environments: [
-        {
-          environmentId: "team-one",
-          ownerKind: "organization",
-          ownerId: "team-one",
-          roomId: "room-one",
-          label: "Team",
-          effectiveRole: "owner",
-          kind: "team",
-          hostCount: 0,
-          providerHandle: null,
-        },
-      ],
-    });
-    client.setQueryData(
-      environmentCloudQuery(
-        "environment.host.list",
-        { environmentId: "team-one" },
-        "user-a",
-        [],
-      ).queryKey,
-      new ConfigurationHostAnswer([]),
-    );
-    function Content() {
-      const scope = useHostScope();
-      return (
-        <HostScopeGate scope={scope} skeleton={null}>
-          <p>Own settings for {scope.hostId}</p>
-        </HostScopeGate>
-      );
-    }
-    const view = render(
-      <QueryClientProvider client={client}>
-        <Content />
-      </QueryClientProvider>,
-    );
-    expect(screen.getByText("Own settings for host-b")).toBeTruthy();
-    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
-      kind: "local",
-      hostId,
-      hostName: "Returned computer",
-    });
-    act(() => {
-      harness.hosts = [];
-    });
-    view.rerender(
-      <QueryClientProvider client={client}>
-        <Content />
-      </QueryClientProvider>,
-    );
-    expect(screen.getByTestId("host-scope-vanished").textContent).toContain(
-      "Returned computer is no longer here.",
-    );
-    expect(screen.queryByText("Own settings for host-b")).toBeNull();
-  });
-
   it("chooses the first filtered option and remembers explicit hosts by environment", () => {
     installHosts();
     const { result, rerender } = renderHookWithQueryClient(() =>
