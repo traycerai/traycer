@@ -74,6 +74,14 @@ function withHandoffGuard(editor: Editor, install: () => void): void {
   }
 }
 
+function withCleanup(action: () => void, cleanup: () => void): void {
+  try {
+    action();
+  } finally {
+    cleanup();
+  }
+}
+
 function editableText(root: Node): string {
   const walker = root.ownerDocument?.createTreeWalker(
     root,
@@ -496,11 +504,7 @@ export function useCollabTileEditor(
       try {
         anchor = readScrollAnchor(editor, scroller, prepared);
       } catch {
-        try {
-          prepared.dispose();
-        } finally {
-          stopObserving();
-        }
+        withCleanup(() => prepared.dispose(), stopObserving);
         return null;
       }
       let status: "prepared" | "installed" | "disposed" | "failed" = "prepared";
@@ -510,7 +514,7 @@ export function useCollabTileEditor(
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
           focusHandover?.capture(editor);
-          try {
+          withCleanup(() => {
             withHandoffGuard(editor, () => {
               // Stop outgoing Yjs observers before ProseMirror retires cursor views.
               outgoingBinding?.destroy();
@@ -534,9 +538,7 @@ export function useCollabTileEditor(
               if (mutations !== 0)
                 throw new Error("Successor changed during handoff");
             });
-          } finally {
-            stopObserving();
-          }
+          }, stopObserving);
         },
         dispose: () => {
           if (status !== "prepared") return;
