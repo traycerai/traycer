@@ -2134,7 +2134,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(screen.getByTestId("editor-content").dataset.editorReady).toBe(
       "true",
     );
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("false");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
     expect(rig.outboundWrites).toHaveLength(writesBeforeMarkedSeed);
 
     const queuedParagraph = new Y.XmlElement("paragraph");
@@ -2145,7 +2145,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     const writesBeforeWritableSeed = rig.outboundWrites.length;
     await rig.seedDoc(NODE_A.id, "guid-1", false);
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("true");
+    expect(latestBodyEditor()?.isEditable).toBe(true);
     expect(rig.outboundWrites).toHaveLength(writesBeforeWritableSeed + 1);
     const visibleEditor = screen.getByTestId("editor-content");
     expect(visibleEditor.textContent).toContain("local edit");
@@ -2216,7 +2216,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(screen.getByTestId("editor-content").dataset.editorReady).toBe(
       "true",
     );
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("false");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
     expect(rig.outboundWrites).toHaveLength(writesBeforeReattach);
   });
 
@@ -2231,9 +2231,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(editorContent.dataset.editable).toBe("true");
 
     await rig.seedDoc(NODE_A.id, "guid-viewer", true);
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("false");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
     await rig.seedDoc(NODE_A.id, "guid-viewer", false);
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("true");
+    expect(latestBodyEditor()?.isEditable).toBe(true);
     expect(rig.outboundWrites).toHaveLength(0);
   });
 
@@ -2243,9 +2243,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await mountTile(rig.handle, NODE_A);
     await rig.seedDoc(NODE_A.id, "guid-owner", false);
 
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("true");
+    expect(latestBodyEditor()?.isEditable).toBe(true);
     await rig.seedDoc(NODE_A.id, "guid-owner", true);
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("false");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
     expect(rig.outboundWrites).toHaveLength(0);
   });
 
