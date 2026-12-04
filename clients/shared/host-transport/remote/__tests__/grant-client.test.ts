@@ -1,8 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  vi,
+} from "vitest";
 import {
   type AttachGrantProvision,
   createAttachGrantProvider,
   createSandboxAttachGrantProvider,
+  mintHostTokenViaHttp,
   mintRelayPassWithHostTokenViaHttp,
   mintAttachGrantViaHttp,
 } from "../grant-client";
@@ -115,7 +124,7 @@ describe("mintAttachGrantViaHttp on a fetch that ignores its signal", () => {
     });
   });
 
-  it("settles at the deadline as a network error when a 200 body never arrives", async () => {
+  function stubBodyThatNeverArrives(): MockInstance<Response["json"]> {
     const response = new Response(null, { status: 200 });
     const json = vi
       .spyOn(response, "json")
@@ -124,6 +133,11 @@ describe("mintAttachGrantViaHttp on a fetch that ignores its signal", () => {
       "fetch",
       vi.fn<typeof fetch>(async () => response),
     );
+    return json;
+  }
+
+  it("settles at the deadline as a timeout of the body read when a 200 body never arrives", async () => {
+    const json = stubBodyThatNeverArrives();
     let settled = false;
 
     const pending = mintAttachGrantViaHttp(AUTHN, HOST_ID, BEARER);
@@ -139,8 +153,39 @@ describe("mintAttachGrantViaHttp on a fetch that ignores its signal", () => {
     expect(settled).toBe(true);
     expect(await pending).toEqual({
       kind: "network-error",
-      detail: "authn answered HTTP 200 with a body that is not valid JSON",
+      detail: "authn answered HTTP 200 but its body did not arrive within 10 s",
       context: "",
+    });
+  });
+
+  it("reports a relay pass whose 200 body never arrives as a timeout of the body read", async () => {
+    stubBodyThatNeverArrives();
+
+    const pending = mintRelayPassWithHostTokenViaHttp(AUTHN, HOST_ID, BEARER);
+    await vi.advanceTimersByTimeAsync(MINT_TIMEOUT_MS);
+
+    expect(await pending).toEqual({
+      kind: "unreachable",
+      provision: {
+        kind: "unavailable",
+        detail:
+          "authn answered HTTP 200 but its body did not arrive within 10 s",
+        context: "",
+      },
+    });
+  });
+
+  it("reports a host-token mint cancelled during its body read as cancelled", async () => {
+    stubBodyThatNeverArrives();
+    const caller = new AbortController();
+
+    const pending = mintHostTokenViaHttp(AUTHN, HOST_ID, BEARER, caller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    caller.abort();
+
+    expect(await pending).toEqual({
+      kind: "unavailable",
+      detail: "the mint was cancelled before authn's HTTP 200 body arrived",
     });
   });
 
@@ -169,6 +214,38 @@ describe("mintAttachGrantViaHttp on a fetch that ignores its signal", () => {
       kind: "network-error",
       detail: "authn answered HTTP 500",
       context: "",
+    });
+  });
+});
+
+describe("a 200 whose body is not JSON", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(
+        async () => new Response("<!doctype html>", { status: 200 }),
+      ),
+    );
+  });
+
+  it("is reported as not valid JSON by the attach-grant mint", async () => {
+    expect(await mintAttachGrantViaHttp(AUTHN, HOST_ID, BEARER)).toEqual({
+      kind: "network-error",
+      detail: "authn answered HTTP 200 with a body that is not valid JSON",
+      context: "",
+    });
+  });
+
+  it("is reported as not valid JSON by the relay-pass mint", async () => {
+    expect(
+      await mintRelayPassWithHostTokenViaHttp(AUTHN, HOST_ID, BEARER),
+    ).toEqual({
+      kind: "unreachable",
+      provision: {
+        kind: "unavailable",
+        detail: "authn answered HTTP 200 with a body that is not valid JSON",
+        context: "",
+      },
     });
   });
 });

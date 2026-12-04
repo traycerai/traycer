@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { BrowserViewGuestDrawHoldApplied } from "@traycer-clients/shared/platform/browser-view";
+import type {
+  BrowserViewGuestDrawHoldApplied,
+  BrowserViewGuestFrameRehideResult,
+} from "@traycer-clients/shared/platform/browser-view";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
 
@@ -10,6 +13,18 @@ import type { BrowserViewEntry, BrowserViewSend } from "./browser-view-entry";
  * goes ahead and fares as it would have without the hold.
  */
 const DRAW_HOLD_READY_DEADLINE_MS = 1_000;
+
+/**
+ * How long main waits for the page's answer to a re-hide. The page answers at
+ * once; one that does not (reloading, wedged) re-hides nothing either.
+ */
+const FRAME_REHIDE_ANSWER_DEADLINE_MS = 1_000;
+
+interface PendingRehide {
+  readonly windowId: string;
+  readonly registrationId: string;
+  readonly resolve: (rehidden: boolean | null) => void;
+}
 
 /** One reader's claim that the guest stays drawn until it releases. */
 export interface BrowserViewDrawHold {
@@ -38,6 +53,7 @@ interface EntryHold {
  */
 export class BrowserViewDrawHolds {
   private readonly holds = new Map<BrowserViewEntry, EntryHold>();
+  private readonly rehides = new Map<string, PendingRehide>();
 
   constructor(private readonly send: BrowserViewSend) {}
 
@@ -83,6 +99,49 @@ export class BrowserViewDrawHolds {
         return;
       }
     }
+  }
+
+  /**
+   * Asks the page to re-hide the guest's frame. True once re-hidden, false
+   * when the page declined because the window is on screen again, null when
+   * no answer came.
+   */
+  rehideFrame(entry: BrowserViewEntry): Promise<boolean | null> {
+    const requestId = randomUUID();
+    const { lifecycleWindowId: windowId, registrationId } = entry.identity;
+    const { promise, resolve } = Promise.withResolvers<boolean | null>();
+    const timer = setTimeout(
+      () => settle(null),
+      FRAME_REHIDE_ANSWER_DEADLINE_MS,
+    );
+    const settle = (rehidden: boolean | null): void => {
+      if (!this.rehides.delete(requestId)) return;
+      clearTimeout(timer);
+      resolve(rehidden);
+    };
+    this.rehides.set(requestId, { windowId, registrationId, resolve: settle });
+    const sent = this.send(
+      windowId,
+      RunnerHostEvent.browserViewGuestFrameRehideRequested,
+      { requestId, registrationId },
+    );
+    if (!sent) settle(null);
+    return promise;
+  }
+
+  reportRehide(
+    windowId: string,
+    result: BrowserViewGuestFrameRehideResult,
+  ): void {
+    const pending = this.rehides.get(result.requestId);
+    if (
+      pending === undefined ||
+      pending.windowId !== windowId ||
+      pending.registrationId !== result.registrationId
+    ) {
+      return;
+    }
+    pending.resolve(result.rehidden);
   }
 
   /** The guest is gone: waiters go ahead, and no release is sent for it. */

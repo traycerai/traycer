@@ -326,6 +326,7 @@ describe("install lifecycle home binding", () => {
     const lifecycle = createBytesOnlyInstallLifecycle(
       controller,
       label,
+      false,
       NO_INSTALL_PHASE_HOOKS,
     );
 

@@ -1,3 +1,7 @@
+import {
+  recordTabReloadKey,
+  tabForReloadKey,
+} from "../../../menu/tab-reload-key";
 import { describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
 import type { Input, InputEvent, MouseInputEvent } from "electron";
@@ -18,10 +22,11 @@ import { BrowserViewDebugSessions } from "../debug-session-for";
 import type { BrowserViewEntry } from "../browser-view-entry";
 import { BrowserViewEntryRegistry } from "../browser-view-entry-registry";
 import { NativeBrowserViewLifecycle } from "../native-browser-view-lifecycle";
+import { debuggerKey, FROM_DEBUGGER, personKey } from "./input-event-fixtures";
+import { holdsAppKey } from "../../../app/held-guest-focus";
 
 const WINDOW_ID = "window-1";
 const TARGET: BrowserCdpTarget = { kind: "root" };
-const FROM_DEBUGGER = 1 << 23;
 const ENSURE_FOCUSED_FRAME = `(() => {
   const active = document.activeElement;
   if (active === null || active === document.body || active === document.documentElement) window.focus();
@@ -38,6 +43,24 @@ const PRESS = {
   deltaX: null,
   deltaY: null,
 } as const satisfies BrowserCdpInputCommand;
+const POINTER_PRESS = {
+  kind: "cdpDispatchPointerEvent",
+  type: "mousePressed",
+  x: 4,
+  y: 5,
+  button: "left",
+  buttons: 1,
+  modifiers: 0,
+  clickCount: 1,
+  deltaX: null,
+  deltaY: null,
+  frameDocument: null,
+} as const satisfies BrowserCdpInputCommand;
+const POINTER_BUTTONLESS_PRESS = {
+  ...POINTER_PRESS,
+  button: "none",
+  buttons: 0,
+} as const satisfies BrowserCdpInputCommand;
 const KEY = {
   kind: "cdpDispatchKeyEvent",
   type: "keyDown",
@@ -53,6 +76,10 @@ const KEY = {
   commands: null,
 } as const satisfies BrowserCdpInputCommand;
 const MOUSE_OK: BrowserCdpResult = { kind: "cdpDispatchMouseEvent", ok: true };
+const POINTER_OK: BrowserCdpResult = {
+  kind: "cdpDispatchPointerEvent",
+  ok: true,
+};
 const KEY_OK: BrowserCdpResult = { kind: "cdpDispatchKeyEvent", ok: true };
 const NOT_SENT_KEY: BrowserCdpResult = {
   kind: "cdpDispatchKeyEvent",
@@ -172,28 +199,6 @@ function mouseDown(button: string): MouseInputEvent {
 function mouseDownInput(button: string): InputEvent {
   const input: InputEvent = { type: "mouseDown" };
   Reflect.set(input, "button", button);
-  return input;
-}
-
-function personKey(key: string, code: string): Input {
-  return {
-    type: "keyDown",
-    key,
-    code,
-    isAutoRepeat: false,
-    isComposing: false,
-    shift: false,
-    control: false,
-    alt: false,
-    meta: false,
-    location: 0,
-    modifiers: [],
-  };
-}
-
-function debuggerKey(key: string, code: string): Input {
-  const input = personKey(key, code);
-  Reflect.set(input, "_modifiers", FROM_DEBUGGER);
   return input;
 }
 
@@ -529,6 +534,7 @@ function createEntry(
       key: tabKey,
       registrationId,
       lifecycleWindowId: WINDOW_ID,
+      ensuredOnConnectionId: null,
       lifecycle,
     },
     profile: "primary",
@@ -567,14 +573,21 @@ class FocusHarness {
   readonly commands: RecordedCommand[] = [];
   readonly attaches: RecordedAttach[] = [];
   readonly played: PlayedMouse[] = [];
+  /** For each press with a button delivered to a tile, whether it read as injected. */
+  readonly injected: boolean[] = [];
+  /** For each such press, whether it read exactly as the person's. */
+  readonly people: boolean[] = [];
   attachment = 1;
   holdDeliveries = false;
   holdMouseAnswers = false;
   refuseMouse = false;
   moveOnDelivery = true;
   failEvaluates = 0;
+  /** While set, the tab's focus emulation answers only once it resolves. */
+  focusEmulationGate: Promise<void> | null = null;
   tileFrame: FocusedFrame = TILE_FRAME;
   beforeRealPress: (() => void) | null = null;
+  isRemoteDebuggingOn = false;
   readonly focus: BrowserViewAgentFocus;
   readonly entry: BrowserViewEntry;
   readonly owner: BrowserViewEntry;
@@ -621,6 +634,7 @@ class FocusHarness {
         isOnScreen: () => false,
       }),
       getWindow: () => this.window,
+      isRemoteDebuggingOn: () => this.isRemoteDebuggingOn,
       send: (_windowId, _channel, payload) => {
         if (!isFocusSignal(payload)) return false;
         this.signals.push(payload);
@@ -637,7 +651,22 @@ class FocusHarness {
   }
 
   dispatch(command: BrowserCdpInputCommand): Promise<BrowserCdpResult> {
-    return this.focus.dispatchInput(this.entry, this.session, TARGET, command);
+    return this.dispatchChecked(command, () => null);
+  }
+
+  /** `refusal` is read as the input is sent, after any preparation. */
+  dispatchChecked(
+    command: BrowserCdpInputCommand,
+    refusal: () => string | null,
+  ): Promise<BrowserCdpResult> {
+    return this.focus.dispatchInput(
+      this.entry,
+      this.session,
+      TARGET,
+      command,
+      this.session.inputResetCount(),
+      refusal,
+    );
   }
 
   dispatchOn(
@@ -652,7 +681,14 @@ class FocusHarness {
     });
     vi.spyOn(session, "isReady").mockReturnValue(true);
     vi.spyOn(session, "attachment").mockImplementation(() => this.attachment);
-    return this.focus.dispatchInput(entry, session, TARGET, command);
+    return this.focus.dispatchInput(
+      entry,
+      session,
+      TARGET,
+      command,
+      session.inputResetCount(),
+      () => null,
+    );
   }
 
   flush(): void {
@@ -683,6 +719,18 @@ class FocusHarness {
   clearTiles(): void {
     this.setTileFrame(this.entryContents, false);
     this.setTileFrame(this.ownerContents, false);
+  }
+
+  /** Whether a press of the person's on the agent tile reads as injected. */
+  personPressesAgentTile(): boolean {
+    this.focus.handleGuestMouse(this.entry, mouseDown("left"));
+    return this.focus.takeInjectedPress(this.entry);
+  }
+
+  /** How a press of the person's on the agent tile reads. */
+  personTakesAgentTile(): { injected: boolean; person: boolean } {
+    this.focus.handleGuestMouse(this.entry, mouseDown("left"));
+    return this.focus.takePress(this.entry);
   }
 
   emitAppPress(button: string): boolean {
@@ -851,6 +899,12 @@ class FocusHarness {
     if (method === "Page.getFrameTree") {
       return Promise.resolve({ frameTree: { frame: { id: "main-frame" } } });
     }
+    if (
+      method === "Emulation.setFocusEmulationEnabled" &&
+      this.focusEmulationGate !== null
+    ) {
+      return this.focusEmulationGate.then(() => ({}));
+    }
     if (method === "Page.createIsolatedWorld") {
       this.nextContextId += 1;
       return Promise.resolve({ executionContextId: this.nextContextId });
@@ -908,6 +962,11 @@ class FocusHarness {
       );
     } else {
       dropped = this.focus.handleGuestMouse(this.tile(page), mouseDown(button));
+      if (button !== "none") {
+        const press = this.focus.takePress(this.tile(page));
+        this.injected.push(press.injected);
+        this.people.push(press.person);
+      }
     }
     let moved = false;
     if (!dropped && this.moveOnDelivery) {
@@ -1090,7 +1149,10 @@ async function expectTriggeringCharacter(): Promise<void> {
   await pending;
 }
 
-function expectPressBracket(h: FocusHarness): void {
+function expectPressBracket(
+  h: FocusHarness,
+  expectedPress: Record<string, unknown>,
+): void {
   expect(h.inputTrace()).toEqual([
     "app:mousePressed:none:",
     "app:mouseReleased:none:",
@@ -1098,13 +1160,7 @@ function expectPressBracket(h: FocusHarness): void {
     "app:mousePressed:none:",
     "app:mouseReleased:none:",
   ]);
-  expect(h.agentPress()).toEqual({
-    type: "mousePressed",
-    x: 4,
-    y: 5,
-    button: "left",
-    clickCount: 1,
-  });
+  expect(h.agentPress()).toEqual(expectedPress);
   const offView = { x: -1, y: -1, button: "none" };
   expect(h.buttonless("app")).toEqual([
     { type: "mousePressed", ...offView },
@@ -1120,10 +1176,120 @@ function expectPressBracket(h: FocusHarness): void {
 }
 
 describe("BrowserViewAgentFocus", () => {
+  it("refuses input prepared before renewal and sends input issued after it", async () => {
+    const h = new FocusHarness();
+    const lease = h.session.acquire();
+    await lease.ready();
+    h.entryContents.debugger.deferResponse("Page.getFrameTree", undefined);
+    const oldInput = h.dispatch({
+      kind: "cdpInsertText",
+      text: "old-input",
+    });
+    await vi.waitFor(() => {
+      expect(
+        h.commands.some(
+          (command) =>
+            command.page === "agent" && command.method === "Page.getFrameTree",
+        ),
+      ).toBe(true);
+    });
+    expect(
+      h.commands.some(
+        (command) =>
+          command.page === "agent" && command.method === "Input.insertText",
+      ),
+    ).toBe(false);
+
+    h.attachment += 1;
+    h.session.renewAttachment();
+    await lease.ready();
+    await expect(
+      h.dispatch({ kind: "cdpInsertText", text: "new-input" }),
+    ).resolves.toEqual({ kind: "cdpInsertText", ok: true });
+    h.entryContents.debugger.resolveResponse("Page.getFrameTree", undefined, {
+      frameTree: { frame: { id: "main-frame" } },
+    });
+
+    await expect(oldInput).resolves.toMatchObject({
+      kind: "cdpInsertText",
+      ok: false,
+      error: {
+        message: "The tab's input was reset before this was sent.",
+      },
+    });
+    expect(
+      h.commands
+        .filter(
+          (command) =>
+            command.page === "agent" && command.method === "Input.insertText",
+        )
+        .map((command) => command.params),
+    ).toEqual([{ text: "new-input" }]);
+    lease.release();
+  });
+
+  it("refuses a pointer event whose page changed while focus was being prepared, and sends the guest nothing", async () => {
+    const h = new FocusHarness();
+    let prepared!: () => void;
+    h.focusEmulationGate = new Promise<void>((resolve) => {
+      prepared = resolve;
+    });
+    let changed = false;
+    const pending = h.dispatchChecked(POINTER_PRESS, () =>
+      changed ? "the page changed" : null,
+    );
+    // Preparation is waiting on the tab's focus emulation.
+    await vi.waitFor(() =>
+      expect(
+        h.matching("agent", "Emulation.setFocusEmulationEnabled"),
+      ).toHaveLength(1),
+    );
+    expect(h.agentPress()).toBeNull();
+
+    changed = true;
+    prepared();
+
+    await expect(pending).resolves.toEqual({
+      kind: "cdpDispatchPointerEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(h.agentPress()).toBeNull();
+  });
+
+  it("hands desktop focus back after a remote pointer press", async () => {
+    const h = new FocusHarness();
+    await expect(h.dispatch(POINTER_PRESS)).resolves.toEqual(POINTER_OK);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+      buttons: 1,
+      modifiers: 0,
+    });
+  });
+
+  it("answers a buttonless remote pointer press without sending input", async () => {
+    const h = new FocusHarness();
+    await expect(h.dispatch(POINTER_BUTTONLESS_PRESS)).resolves.toEqual(
+      POINTER_OK,
+    );
+    expect(h.commands).toEqual([]);
+    expect(h.signals).toEqual([]);
+  });
+
   it("drops the marker and lets the hand-back move focus when delivery is inside the send", async () => {
     const h = new FocusHarness();
     await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
-    expectPressBracket(h);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+    });
   });
 
   it("plays the same own presses when delivery was held behind a lookup", async () => {
@@ -1136,7 +1302,133 @@ describe("BrowserViewAgentFocus", () => {
     h.flush();
     h.releaseMouseAnswers();
     await expect(pending).resolves.toEqual(MOUSE_OK);
-    expectPressBracket(h);
+    expectPressBracket(h, {
+      type: "mousePressed",
+      x: 4,
+      y: 5,
+      button: "left",
+      clickCount: 1,
+    });
+  });
+
+  it("reads the person's press on the tile as theirs while the injected one waits to be sent", async () => {
+    const h = new FocusHarness();
+    let prepared!: () => void;
+    h.focusEmulationGate = new Promise<void>((resolve) => {
+      prepared = resolve;
+    });
+    const pending = h.dispatch(POINTER_PRESS);
+    await vi.waitFor(() =>
+      expect(
+        h.matching("agent", "Emulation.setFocusEmulationEnabled"),
+      ).toHaveLength(1),
+    );
+    expect(h.personPressesAgentTile()).toBe(false);
+    expect(h.agentPress()).toBeNull();
+
+    prepared();
+    await pending;
+
+    expect(h.injected).toEqual([true]);
+  });
+
+  it("reads the person's press on the tile as theirs while the injected one is unanswered", async () => {
+    const h = new FocusHarness();
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(POINTER_PRESS);
+    await vi.waitFor(() => expect(h.injected).toEqual([true]));
+
+    expect(h.personPressesAgentTile()).toBe(false);
+    expect(h.signals).toContainEqual({
+      kind: "personPress",
+      registrationId: "agent",
+    });
+
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("leaves no press to be read as injected by one that was not sent", async () => {
+    const h = new FocusHarness();
+    await h.dispatchChecked(POINTER_PRESS, () => "the page changed");
+    await h.dispatch(POINTER_BUTTONLESS_PRESS);
+
+    expect(h.injected).toEqual([]);
+    expect(h.personPressesAgentTile()).toBe(false);
+  });
+
+  it("refuses a press into a window that runs no guard, and leaves the person's press there theirs", async () => {
+    const h = new FocusHarness();
+    h.focus.report(WINDOW_ID, { kind: "guardStopped" });
+    h.window.destroyed = true;
+
+    await expect(h.dispatch(POINTER_PRESS)).resolves.toEqual({
+      ...NOT_SENT_KEY,
+      kind: "cdpDispatchPointerEvent",
+    });
+    expect(h.personPressesAgentTile()).toBe(false);
+    expect(h.matching("agent", "Input.dispatchMouseEvent")).toEqual([]);
+    // A key carries Chromium's debugger mark, so it is still sent.
+    await expect(h.dispatch(KEY)).resolves.toEqual(KEY_OK);
+  });
+
+  it("reads every press on a tile as injected while the run has a DevTools port open", () => {
+    const h = new FocusHarness();
+    h.isRemoteDebuggingOn = true;
+    expect(h.personPressesAgentTile()).toBe(true);
+  });
+
+  it("keeps focus where an unmarked press lands while a DevTools port is open, so the person's next key goes there", async () => {
+    const h = new FocusHarness();
+    h.isRemoteDebuggingOn = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(POINTER_PRESS);
+    await vi.waitFor(() => expect(h.injected).toEqual([true]));
+
+    expect(h.focus.handleGuestMouse(h.entry, mouseDown("left"))).toBe(false);
+    h.focusTile("agent");
+    h.focus.handleGuestInput(h.entry, mouseDownInput("left"));
+
+    expect(h.signals).toContainEqual({
+      kind: "personPress",
+      registrationId: "agent",
+    });
+    expect(h.focus.redirectStrayKey(h.entry, personKey("a", "KeyA"))).toBe(
+      false,
+    );
+    h.releaseMouseAnswers();
+    await pending;
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      false,
+    );
+  });
+
+  it("reads each press exactly in a guarded window, the person's between dispatched ones", async () => {
+    const h = new FocusHarness();
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(POINTER_PRESS);
+    await vi.waitFor(() => expect(h.people).toEqual([false]));
+
+    expect(h.personTakesAgentTile()).toEqual({
+      injected: false,
+      person: true,
+    });
+    h.releaseMouseAnswers();
+    await pending;
+    await h.dispatch(POINTER_PRESS);
+
+    expect(h.injected).toEqual([true, true]);
+    expect(h.people).toEqual([false, false]);
+  });
+
+  it("reads no press as the person's for certain in a window that runs no guard", () => {
+    const h = new FocusHarness();
+    h.focus.report(WINDOW_ID, { kind: "guardStopped" });
+
+    expect(h.personTakesAgentTile()).toEqual({
+      injected: false,
+      person: false,
+    });
   });
 
   it("treats a press after the hand-back as the person's and hands the next press back there", async () => {
@@ -1363,6 +1655,54 @@ describe("BrowserViewAgentFocus", () => {
     await pending;
   });
 
+  it("notes a key a DevTools client sent the app page as an agent's, and the person's own as theirs", async () => {
+    const h = new FocusHarness();
+    await h.dispatch(PRESS);
+
+    expect(h.emitAppKey(debuggerKey("r", "KeyR"))).toBe(false);
+    expect(h.emitAppKey(personKey("s", "KeyS"))).toBe(false);
+
+    expect(h.window.menuShortcutsIgnored).toEqual([true, false]);
+  });
+
+  it("allows a held key replayed to the app page and clears the tab reload record", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    const reloadKey = { ...personKey("R", "KeyR"), control: true, shift: true };
+    recordTabReloadKey(reloadKey, h.entry.webContents.id, process.platform);
+    expect(h.focus.redirectStrayKey(h.entry, reloadKey)).toBe(true);
+    expect(h.emitAppKey(personKey("b", "KeyB"))).toBe(true);
+    const sendCommand = vi.mocked(h.window.debugger.sendCommand);
+    const answer = sendCommand.getMockImplementation();
+    if (answer === undefined) throw new Error("expected the harness's answer");
+    // Chromium hands a dispatched key-down to the page's
+    // `before-input-event` before it answers.
+    sendCommand.mockImplementation((method, params, sessionId) => {
+      if (method === "Input.dispatchKeyEvent" && params.type === "rawKeyDown") {
+        h.emitAppKey({
+          ...debuggerKey(String(params.key), String(params.code)),
+          control: (Number(params.modifiers) & 2) !== 0,
+          shift: (Number(params.modifiers) & 8) !== 0,
+        });
+      }
+      return answer(method, params, sessionId);
+    });
+
+    const beforeSendOn = h.window.menuShortcutsIgnored.length;
+    h.flush();
+
+    expect(h.window.menuShortcutsIgnored.slice(beforeSendOn)).toEqual([
+      false,
+      false,
+    ]);
+    h.releaseMouseAnswers();
+    await pending;
+    expect(tabForReloadKey("view.forceReload")).toBeUndefined();
+  });
+
   it("lets a re-park press through after a reclaim while the window is behind and the app has a frame", async () => {
     const h = new FocusHarness();
     h.window.setFocusedFrame(null);
@@ -1531,6 +1871,452 @@ describe("BrowserViewAgentFocus", () => {
     await vi.waitFor(() => {
       expect(h.detachCalls()).toBe(2);
     });
+  });
+
+  it("lifts app focus emulation before a cross-document navigation and restores it at commit", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    await vi.waitFor(() => {
+      expect(appEmulation(h)).toContainEqual({ enabled: true });
+    });
+
+    const start = appEmulation(h).length;
+    emitAppFrameStart(h, false, 1, 1);
+    expect(appEmulation(h).slice(start)).toEqual([{ enabled: false }]);
+
+    const duringNavigation = appEmulation(h).length;
+    h.emitAppPress("left");
+    expect(appEmulation(h).slice(duringNavigation)).toEqual([]);
+    emitAppFrameCommit(h, 2, 2);
+    await vi.waitFor(() => {
+      expect(appEmulation(h).slice(start)).toEqual([
+        { enabled: false },
+        { enabled: true },
+      ]);
+    });
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("restores app focus emulation when a navigation stops without committing", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    await vi.waitFor(() => {
+      expect(appEmulation(h)).toContainEqual({ enabled: true });
+    });
+
+    const start = appEmulation(h).length;
+    emitAppFrameStart(h, false, 1, 1);
+    expect(appEmulation(h).slice(start)).toEqual([{ enabled: false }]);
+    emitAppStopLoading(h);
+    await vi.waitFor(() => {
+      expect(appEmulation(h).slice(start)).toEqual([
+        { enabled: false },
+        { enabled: true },
+      ]);
+    });
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("does not lift app focus emulation for in-place or subframe starts", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    await vi.waitFor(() => {
+      expect(appEmulation(h)).toContainEqual({ enabled: true });
+    });
+    const start = appEmulation(h).length;
+
+    h.window.emit(
+      "did-start-navigation",
+      {},
+      "https://example.test/next#hash",
+      true,
+      true,
+      1,
+      1,
+    );
+    h.window.emit(
+      "did-start-navigation",
+      {},
+      "https://example.test/frame",
+      false,
+      false,
+      2,
+      2,
+    );
+    expect(appEmulation(h).slice(start)).toEqual([]);
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("lifts agent tab focus emulation during navigation and restores it only after the main frame commits", async () => {
+    const h = new FocusHarness();
+    h.entry.debugSession = h.session;
+    await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+    ]);
+
+    h.focus.navigationStarted(h.entry);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+      { enabled: false },
+    ]);
+    const inputStart = h.matching("agent", "Input.dispatchMouseEvent").length;
+    await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+      { enabled: false },
+    ]);
+    expect(
+      h.matching("agent", "Input.dispatchMouseEvent").length,
+    ).toBeGreaterThan(inputStart);
+
+    h.focus.frameCommitted(h.entry, TILE_FRAME, false);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+      { enabled: false },
+    ]);
+    h.focus.frameCommitted(h.entry, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }, { enabled: false }, { enabled: true }],
+      );
+    });
+  });
+
+  it("restores agent tab focus emulation when navigation stops without a commit", async () => {
+    const h = new FocusHarness();
+    h.entry.debugSession = h.session;
+    await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
+    h.focus.navigationStarted(h.entry);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+      { enabled: false },
+    ]);
+
+    h.focus.loadingStopped(h.entry);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }, { enabled: false }, { enabled: true }],
+      );
+    });
+  });
+
+  it("lifts owner emulation after its tile becomes agent-driven without another input", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const ownerSession = h.owner.debugSession;
+    if (ownerSession === null) {
+      throw new Error("the owner hold did not create its debug session");
+    }
+    const agentLease = ownerSession.acquire();
+    h.owner.agentCdpLease = agentLease;
+    await agentLease.ready();
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.focus.navigationStarted(h.owner);
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+  });
+
+  it("restores owner emulation after navigation commits once its bare hold releases", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const ownerSession = h.owner.debugSession;
+    if (ownerSession === null) {
+      throw new Error("the owner hold did not create its debug session");
+    }
+    const agentLease = ownerSession.acquire();
+    h.owner.agentCdpLease = agentLease;
+    await agentLease.ready();
+
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.focus.navigationStarted(h.owner);
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+
+    h.focus.frameCommitted(h.owner, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+      ).toEqual([{ enabled: false }, { enabled: true }]);
+    });
+  });
+
+  it("keeps a newer agent emulation record when an earlier enable rejects", async () => {
+    const h = new FocusHarness();
+    h.entry.debugSession = h.session;
+    let rejectFirstEnable!: (reason: Error) => void;
+    h.focusEmulationGate = new Promise<void>((_resolve, reject) => {
+      rejectFirstEnable = reject;
+    });
+    const pendingInput = h.dispatch(PRESS);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }],
+      );
+    });
+
+    h.focusEmulationGate = null;
+    h.focus.navigationStarted(h.entry);
+    h.focus.frameCommitted(h.entry, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }, { enabled: false }, { enabled: true }],
+      );
+    });
+
+    rejectFirstEnable(new Error("the earlier enable failed"));
+    await pendingInput;
+    const start = h.matching(
+      "agent",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.focus.navigationStarted(h.entry);
+    expect(
+      h.matching("agent", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+  });
+
+  it("restores agent emulation after a navigation that began before its first input", async () => {
+    const h = new FocusHarness();
+    h.entry.debugSession = h.session;
+    h.focus.navigationStarted(h.entry);
+
+    await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+      [],
+    );
+    expect(h.agentPress()).not.toBeNull();
+
+    h.focus.frameCommitted(h.entry, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }],
+      );
+    });
+  });
+
+  it("restores agent emulation at commit while its session is not ready", async () => {
+    const h = new FocusHarness();
+    h.entry.debugSession = h.session;
+    await expect(h.dispatch(PRESS)).resolves.toEqual(MOUSE_OK);
+    h.focus.navigationStarted(h.entry);
+    expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+      { enabled: false },
+    ]);
+
+    vi.spyOn(h.session, "isReady").mockReturnValue(false);
+    expect(h.entryContents.debugger.isAttached()).toBe(true);
+    h.focus.frameCommitted(h.entry, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(h.matching("agent", "Emulation.setFocusEmulationEnabled")).toEqual(
+        [{ enabled: true }, { enabled: false }, { enabled: true }],
+      );
+    });
+  });
+
+  it("restores an agent tab's emulation on its new debugger attachment", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const ownerSession = h.owner.debugSession;
+    if (ownerSession === null) {
+      throw new Error("the owner hold did not create its debug session");
+    }
+    const previousAttachment = ownerSession.attachment();
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    const agentLease = ownerSession.acquire();
+    h.ownerContents.debugger.detach();
+    expect(h.ownerContents.debugger.isAttached()).toBe(false);
+    h.ownerContents.debugger.attach("1.3");
+    await agentLease.ready();
+    expect(ownerSession.attachment()).not.toBe(previousAttachment);
+    h.owner.agentCdpLease = agentLease;
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([]);
+
+    await expect(
+      h.focus.dispatchInput(
+        h.owner,
+        ownerSession,
+        TARGET,
+        KEY,
+        ownerSession.inputResetCount(),
+        () => null,
+      ),
+    ).resolves.toEqual(KEY_OK);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+      ).toContainEqual({ enabled: true });
+    });
+  });
+
+  it("does not lift a stale focus emulation record on navigation", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const ownerSession = h.owner.debugSession;
+    if (ownerSession === null) {
+      throw new Error("the owner hold did not create its debug session");
+    }
+    const previousAttachment = ownerSession.attachment();
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.ownerContents.debugger.detach();
+    h.ownerContents.debugger.attach("1.3");
+    expect(ownerSession.attachment()).not.toBe(previousAttachment);
+    expect(h.matching("owner", "Emulation.setFocusEmulationEnabled")).toEqual([
+      { enabled: true },
+    ]);
+
+    h.focus.navigationStarted(h.owner);
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([]);
+
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("lifts owner tile focus emulation for navigation and restores it afterward", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled"),
+      ).toContainEqual({ enabled: true });
+    });
+
+    const start = h.matching(
+      "owner",
+      "Emulation.setFocusEmulationEnabled",
+    ).length;
+    h.focus.navigationStarted(h.owner);
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+    // Another tab's navigation ending syncs the window's emulation at once.
+    h.focus.navigationStarted(h.entry);
+    h.focus.loadingStopped(h.entry);
+    expect(
+      h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+    ).toEqual([{ enabled: false }]);
+    h.focus.frameCommitted(h.owner, TILE_FRAME, true);
+    await vi.waitFor(() => {
+      expect(
+        h.matching("owner", "Emulation.setFocusEmulationEnabled").slice(start),
+      ).toEqual([{ enabled: false }, { enabled: true }]);
+    });
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+  });
+
+  it("does not disable focus emulation on an attached but un-emulated tab", () => {
+    const h = new FocusHarness();
+    h.ownerContents.debugger.attach("1.3");
+    expect(h.ownerContents.debugger.isAttached()).toBe(true);
+    h.focus.navigationStarted(h.owner);
+    expect(h.matching("owner", "Emulation.setFocusEmulationEnabled")).toEqual(
+      [],
+    );
   });
 
   it("detaches when the window closes while an own press is still unanswered", async () => {
@@ -1974,18 +2760,17 @@ describe("BrowserViewAgentFocus", () => {
         ),
       ).toBe(true);
     });
-    expect(h.signals.some((signal) => signal.kind === "personPress")).toBe(
-      false,
-    );
-
     const ownerKeys = h.keyCommands("owner").length;
     const appKeys = h.keyCommands("app").length;
     const agentKeys = h.keyCommands("agent").length;
     const hands = h.buttonlessCount();
-    h.focus.personHandsFocus(h.owner);
+    h.focus.report(WINDOW_ID, {
+      kind: "appFocusesTile",
+      registrationId: "owner",
+    });
 
-    expect(h.signals.filter((signal) => signal.kind === "personPress")).toEqual(
-      [{ kind: "personPress", registrationId: "owner" }],
+    expect(h.signals.some((signal) => signal.kind === "personPress")).toBe(
+      false,
     );
     // Chromium has not moved focus yet. The tile is already the owner, so
     // the next key stays there instead of being held for the previous one.
@@ -2010,6 +2795,40 @@ describe("BrowserViewAgentFocus", () => {
     h.releaseMouseAnswers();
     await agentPending;
     await ownerPending;
+  });
+
+  it("keeps app-restored focus on the agent tile during its in-flight press", async () => {
+    const h = new FocusHarness();
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    const pending = h.dispatch(PRESS);
+    await untilQueued(h, "app");
+    const agentKeys = h.keyCommands("agent").length;
+    const appKeys = h.keyCommands("app").length;
+    const hands = h.buttonlessCount();
+
+    h.focus.report(WINDOW_ID, {
+      kind: "appFocusesTile",
+      registrationId: "agent",
+    });
+    expect(h.signals.some((signal) => signal.kind === "personPress")).toBe(
+      false,
+    );
+    h.focusTile("agent");
+    h.focus.report(WINDOW_ID, {
+      kind: "tileTookFocus",
+      registrationId: "agent",
+    });
+
+    expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
+      false,
+    );
+    h.flush();
+    h.releaseMouseAnswers();
+    await pending;
+    expect(h.buttonlessCount()).toBe(hands);
+    expect(h.keyCommands("agent")).toHaveLength(agentKeys);
+    expect(h.keyCommands("app")).toHaveLength(appKeys);
   });
 
   it("sends app keys before the hand-on press and tile keys after it lands", async () => {
@@ -2119,6 +2938,62 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.keyCommands("owner")).toEqual(strayKey("a", "KeyA"));
     expect(h.keyCommands("agent")).toEqual([]);
     expect(h.keyCommands("app")).toEqual([]);
+  });
+
+  /**
+   * Sends on the person's held Ctrl+R from the owner's focused tile, asking
+   * `takePersonsKey` about `probe` as each key-down is dispatched: Chromium
+   * hands a dispatched key-down to the page's `before-input-event` before it
+   * answers.
+   */
+  async function personsKeyWhileSending(
+    probe: Input,
+  ): Promise<{ readonly h: FocusHarness; readonly during: boolean[] }> {
+    const h = new FocusHarness();
+    await h.dispatch(PRESS);
+    await vi.waitFor(() => {
+      expect(h.detachCalls()).toBe(1);
+    });
+    h.focusTile("owner");
+    expect(h.focus.handleGuestMouse(h.owner, mouseDown("left"))).toBe(false);
+    const during: boolean[] = [];
+    const sendCommand = vi.mocked(h.ownerContents.debugger.sendCommand);
+    const answer = sendCommand.getMockImplementation();
+    if (answer === undefined) throw new Error("expected the harness's answer");
+    sendCommand.mockImplementation((method, params, sessionId) => {
+      if (method === "Input.dispatchKeyEvent" && params.type !== "char") {
+        during.push(h.focus.takePersonsKey(h.ownerContents, probe));
+      }
+      return answer(method, params, sessionId);
+    });
+    expect(
+      h.focus.redirectStrayKey(h.entry, {
+        ...personKey("r", "KeyR"),
+        control: true,
+      }),
+    ).toBe(true);
+    await nextTurn();
+    return { h, during };
+  }
+
+  const arrivingCtrlR = { ...debuggerKey("r", "KeyR"), control: true };
+
+  it("vouches for a held key of the person's while it sends it on, and no longer once its dispatch is answered", async () => {
+    const { h, during } = await personsKeyWhileSending(arrivingCtrlR);
+
+    expect(during).toEqual([true]);
+    expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
+  });
+
+  it("vouches only for the held key it sends on, and for none once its dispatch is answered untaken", async () => {
+    // Without Ctrl: Chromium drops the send, and no `before-input-event`
+    // takes the vouch.
+    const { h, during } = await personsKeyWhileSending(
+      debuggerKey("r", "KeyR"),
+    );
+
+    expect(during).toEqual([false]);
+    expect(h.focus.takePersonsKey(h.ownerContents, arrivingCtrlR)).toBe(false);
   });
 
   it("lets a key through on the app page before a take-back starts, and the answer leaves the old tile", async () => {
@@ -2365,6 +3240,13 @@ describe("BrowserViewAgentFocus", () => {
     h.window.setFocusedFrame(APP_FRAME);
     h.clearTiles();
     reportReclaimStarting(h);
+    // What the app page's other key listeners read: a person's key is held
+    // here, and its replay is not.
+    const ctrlR = { ...personKey("r", "KeyR"), control: true };
+    expect(holdsAppKey(h.window, ctrlR)).toBe(true);
+    expect(
+      holdsAppKey(h.window, { ...debuggerKey("r", "KeyR"), control: true }),
+    ).toBe(false);
     expect(h.emitAppKey(personKey("a", "KeyA"))).toBe(true);
     expect(h.keyCommands("owner")).toEqual([]);
     h.holdDeliveries = true;
@@ -2401,7 +3283,7 @@ describe("BrowserViewAgentFocus", () => {
 
   it("drops a held key after its frame commits a new document", async () => {
     const { h, pending } = await queueTileKey();
-    h.focus.frameCommitted(h.owner, TILE_FRAME);
+    h.focus.frameCommitted(h.owner, TILE_FRAME, true);
     h.flush();
     expect(h.keyCommands("owner")).toEqual([]);
     expect(h.keyCommands("app")).toEqual([]);
@@ -2412,7 +3294,7 @@ describe("BrowserViewAgentFocus", () => {
 
   it("sends a held key when a different frame commits", async () => {
     const { h, pending } = await queueTileKey();
-    h.focus.frameCommitted(h.owner, OTHER_FRAME);
+    h.focus.frameCommitted(h.owner, OTHER_FRAME, false);
     h.flush();
     expect(h.keyCommands("owner")).toEqual(strayKey("a", "KeyA"));
     expect(h.keyCommands("app")).toEqual([]);
@@ -2438,7 +3320,7 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.keyCommands("owner")).toEqual([]);
     expect(h.keyCommands("app")).toEqual([]);
     expect(h.keyCommands("agent")).toEqual([]);
-    h.focus.frameCommitted(h.owner, TILE_FRAME);
+    h.focus.frameCommitted(h.owner, TILE_FRAME, true);
     expect(h.focus.redirectStrayKey(h.entry, personKey("b", "KeyB"))).toBe(
       true,
     );

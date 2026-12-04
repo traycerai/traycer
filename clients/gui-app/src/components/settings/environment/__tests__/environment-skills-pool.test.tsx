@@ -9,19 +9,29 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  settleProcessHostRpcTierPlan,
+  type HostServingDecision,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
   HostRpcError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { accountWideManifestFixtures } from "@traycer-clients/shared/test-fixtures/account-wide-manifest";
+import type { ConnectionManifest } from "@traycer/protocol/framework/index";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { EnvironmentSkillV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   negotiateMethodsOn,
+  reachableHost,
   teamEnvironments,
 } from "./mcp-skills-test-support";
 import {
@@ -34,6 +44,25 @@ import {
   teamHostBoundary,
 } from "./team-configuration-test-support";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { queryClient as appQueryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+
+const servingFixture = vi.hoisted(() => ({
+  current: {
+    servingPeer: null,
+    servingPeerMethods: null,
+    servingPeerEnvironmentId: null,
+  } as HostServingDecision,
+}));
+
+vi.mock("@/lib/host/app-serving-decision", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/host/app-serving-decision")>();
+  return {
+    ...actual,
+    useAppServingDecision: () => servingFixture.current,
+  };
+});
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -43,6 +72,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostClient: () => requireTeamHostClient(),
   useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
+  getHostBindingSnapshot: () => teamHostBoundary.binding,
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -77,6 +107,13 @@ afterEach(() => {
   cleanup();
   resetTeamPageHarness();
   resetNegotiatedManifests();
+  appQueryClient.clear();
+  useSelectionAuthorityStore.getState().reset();
+  servingFixture.current = {
+    servingPeer: null,
+    servingPeerMethods: null,
+    servingPeerEnvironmentId: null,
+  };
   redialRemoteSessionsFor.mockReset();
 });
 
@@ -281,5 +318,69 @@ describe("The Skills page on a build with a server pool and no host running the 
     expect(redialRemoteSessionsFor.mock.calls).toEqual([
       [POOL_HOST_ID, "user-retry"],
     ]);
+  });
+});
+
+describe("The Skills page when a team computer serves the configuration", () => {
+  it("offers the serving computer's skill actions when the pool only advertises the list", async () => {
+    negotiateMethodsOn(POOL_HOST_ID, {
+      "environment.configuration.skills.list": LIST_V11,
+    });
+    const teamMethods = accountWideManifestFixtures().current;
+    expect(teamMethods.size).toBe(23);
+    const teamManifest: ConnectionManifest = Object.fromEntries(
+      [...teamMethods].map((method) => [method, LIST]),
+    );
+    recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+      ...teamManifest,
+      "environment.configuration.skills.list": LIST_V11,
+    });
+    servingFixture.current = {
+      servingPeer: {
+        ...mockLocalHostEntry,
+        owner: { kind: "team", id: "team-a", name: "Acme" },
+      },
+      servingPeerMethods: teamMethods,
+      servingPeerEnvironmentId: "env-a",
+    };
+    useSelectionAuthorityStore.setState({
+      effectiveHostId: mockLocalHostEntry.hostId,
+      servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
+    });
+    appQueryClient.setQueryData(
+      hostQueryKeys.method<HostRpcRegistry, "environment.binding.read">(
+        POOL_HOST_ID,
+        "environment.binding.read",
+        { hostId: mockLocalHostEntry.hostId },
+      ),
+      {
+        hostId: mockLocalHostEntry.hostId,
+        environment: {
+          environmentId: "env-a",
+          ownerKind: "organization",
+          ownerId: "team-a",
+          roomId: "room-a",
+          label: "Acme",
+        },
+        explicit: true,
+        enrolledByUserId: "user-me",
+        canUnbind: false,
+      },
+    );
+    const harness = mountTeamPageOnPoolBuild(poolSource("editor"), {
+      "environment.configuration.skills.list": () => ({
+        outcome: "listed" as const,
+        revision: "rev-team",
+        policyRevision: null,
+        skills: [REVIEW],
+        deletedBundled: [],
+      }),
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "environment.list": () => teamEnvironments,
+    });
+    render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
+
+    expect(await screen.findByText("review")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
   });
 });

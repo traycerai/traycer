@@ -141,7 +141,11 @@ function correlatedUpdateRestartResponse(): RetryableTransportError {
       },
     },
   };
-  const refusal = localShutdownResponseRefusal(response, "host.echo");
+  const refusal = localShutdownResponseRefusal(
+    response,
+    response.requestId,
+    "host.echo",
+  );
   if (refusal === null) throw new Error("expected a correlated refusal");
   return refusal;
 }

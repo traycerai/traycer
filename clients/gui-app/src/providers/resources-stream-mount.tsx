@@ -18,6 +18,7 @@ import {
   type ResourcesStreamClientFactory,
 } from "@/stores/resources/resources-store";
 import { getResourcesStreamClientFactoryOverride } from "@/providers/resources-stream-factory-override";
+import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
 import { useEpicResourcesLease } from "@/hooks/resources/use-epic-resources-lease";
 
 export interface ResourcesStreamMountProps {
@@ -104,8 +105,8 @@ export function GlobalResourcesStreamMount(
    * `resources.subscribe` and is then upgraded in place would keep being called
    * incapable for as long as this surface stayed mounted.
    *
-   * Driven off transport recovery, which is the only positive evidence that the
-   * host on the other end may not be the one we judged.
+   * Transport recovery can signal a host restart even without a version
+   * change.
    */
   useEffect(() => {
     if (wsStreamClient === null) return;
@@ -126,7 +127,12 @@ export function GlobalResourcesStreamMount(
     });
   }, [hostId, wsStreamClient]);
 
+  const hostUpdateRetries = useRetryOnHostUpdate(hostId, () =>
+    resourcesRegistry.hasGlobalStopped(),
+  );
+
   useEffect(() => {
+    void hostUpdateRetries;
     if (resourcesUnsupported) return;
     const override = getResourcesStreamClientFactoryOverride();
     if (override === null && wsStreamClient === null) return;
@@ -160,7 +166,13 @@ export function GlobalResourcesStreamMount(
     // rebuild the entry rather than leave the projection speaking for the wrong
     // machine. In practice it now moves WITH `wsStreamClient` (one binding, one
     // change), so this rarely fires on its own.
-  }, [hostId, reacquireToken, resourcesUnsupported, wsStreamClient]);
+  }, [
+    hostId,
+    hostUpdateRetries,
+    reacquireToken,
+    resourcesUnsupported,
+    wsStreamClient,
+  ]);
 
   // Demand is aggregated by the registry across every lease holder, so a
   // holder that unmounts while interactive (a header panel closing) drops the

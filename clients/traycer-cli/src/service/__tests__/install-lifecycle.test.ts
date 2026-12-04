@@ -1,3 +1,7 @@
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { ownProcessStartIdentityAsync } from "../../store/process-identity";
+import { hostPidMetadataPath } from "../../store/paths";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type {
   CompetingRegistrationRetirement,
@@ -1623,6 +1627,7 @@ describe("swap-lock recovery wiring", () => {
       const bytesOnly = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
       recoveries = [
@@ -1681,6 +1686,7 @@ describe("swap-lock recovery wiring", () => {
       const bytesOnly = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
       expect(serviceHandle.lifecycle.swapLockRecovery).toBeNull();
@@ -2012,7 +2018,108 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
     });
   });
 
+  it.each([false, true])(
+    "refuses to bootstrap over a live unstamped released host (explicit strict=%s)",
+    async (strict) => {
+      const pidPath = hostPidMetadataPath("production");
+      await mkdir(dirname(pidPath), { recursive: true });
+      await writeFile(
+        pidPath,
+        JSON.stringify({
+          pid: process.pid,
+          hostId: "released-host",
+          version: "1.5.4",
+          websocketUrl: "ws://127.0.0.1:55555/rpc",
+          startedAt: "2026-01-01T00:00:00.000Z",
+        }),
+      );
+      try {
+        const harness = makeController("not-installed");
+        const relaunchRegistration = vi.fn(async () => ({
+          kind: "none" as const,
+        }));
+        mocks.createServiceControllerMock.mockReturnValue({
+          ...harness.controller,
+          relaunchRegistration,
+        });
+        const { lifecycle } = createServiceInstallLifecycle({
+          environment: "production",
+          command: "host install",
+          bootstrap: { enableLinger: false, allowSelfInvocation: false },
+          force: false,
+          ...(strict
+            ? { shutdown: { shutdownMode: "require-cooperative" as const } }
+            : {}),
+          onWillStopHost: null,
+          hooks: NO_INSTALL_PHASE_HOOKS,
+        });
+
+        await expect(lifecycle.beforeSwap()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+          message: expect.stringContaining(
+            "stop it from its terminal or service manager",
+          ),
+        });
+        expect(harness.stop).not.toHaveBeenCalled();
+        expect(harness.install).not.toHaveBeenCalled();
+      } finally {
+        await rm(pidPath);
+      }
+    },
+  );
+
   describe("bytes-only lifecycle", () => {
+    it.each([false, true])(
+      "uses the cooperative Windows stop for 1.5.4 unless it was explicitly forced (force=%s)",
+      async (force) => {
+        const startIdentity = await ownProcessStartIdentityAsync();
+        if (startIdentity === null)
+          throw new Error("missing fixture process start identity");
+        const pidPath = hostPidMetadataPath("production");
+        await mkdir(dirname(pidPath), { recursive: true });
+        await writeFile(
+          pidPath,
+          JSON.stringify({
+            pid: process.pid,
+            processStartIdentity: startIdentity,
+            hostId: "released-host",
+            version: "1.5.4",
+            websocketUrl: "ws://127.0.0.1:55555/rpc",
+            startedAt: "2026-01-01T00:00:00.000Z",
+          }),
+        );
+        try {
+          const harness = makeController("running");
+          await withPlatformAsync("win32", async () => {
+            const lifecycle = createBytesOnlyInstallLifecycle(
+              harness.controller,
+              label,
+              force,
+              NO_INSTALL_PHASE_HOOKS,
+            );
+            await lifecycle.beforeSwap();
+            expect(harness.stop).toHaveBeenCalledWith(
+              label,
+              force
+                ? { force: false }
+                : {
+                    force: false,
+                    shutdownMode: "require-cooperative",
+                    expectedShutdownHost: { pid: process.pid, startIdentity },
+                  },
+            );
+            if (force) {
+              expect(lifecycle.swapLockRecovery).not.toBeNull();
+            } else {
+              expect(lifecycle.swapLockRecovery).toBeNull();
+            }
+          });
+        } finally {
+          await rm(pidPath);
+        }
+      },
+    );
+
     it("on Windows, restarts a host that was RUNNING before the handle-kill stop via a plain start - deliberately NOT relaunchAfterRestart", async () => {
       // This lifecycle only ever restores on Windows, where there is no
       // launchd supervisor and therefore no kickstart-against-a-running-job
@@ -2022,6 +2129,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const lifecycle = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
 
@@ -2046,6 +2154,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const lifecycle = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
 
@@ -2065,6 +2174,7 @@ describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
       const lifecycle = createBytesOnlyInstallLifecycle(
         harness.controller,
         label,
+        false,
         NO_INSTALL_PHASE_HOOKS,
       );
 
@@ -2136,6 +2246,7 @@ describe("InstallPhaseHooks forwarding", () => {
     const lifecycle = createBytesOnlyInstallLifecycle(
       harness.controller,
       label,
+      false,
       {
         beforeSwapCommit: async () => {
           calls.push("beforeSwapCommit");
@@ -2296,6 +2407,7 @@ describe("createBytesOnlyInstallLifecycle publishes host-start adoption on resta
     const bytesOnly = createBytesOnlyInstallLifecycle(
       harness.controller,
       label,
+      false,
       NO_INSTALL_PHASE_HOOKS,
     );
 

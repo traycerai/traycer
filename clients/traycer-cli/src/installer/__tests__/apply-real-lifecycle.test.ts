@@ -682,6 +682,7 @@ describe("createBytesOnlyInstallLifecycle forwarding, through the real commit", 
         environment: ENV,
         devSlot: null,
       },
+      false,
       {
         beforeSwapCommit: async () => {
           order.push("hooks.beforeSwapCommit");

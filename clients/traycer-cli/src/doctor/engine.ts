@@ -81,6 +81,7 @@ import {
 } from "../manifest/cli-manifest";
 import {
   effectiveUpgradeGuidance,
+  isHostBelowCompatibilityFloor,
   clientCompatibilityRecoveryHintForVector,
   resolveCompatRecovery,
   type CompatRecoveryPlan,
@@ -448,6 +449,7 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
         {
           hostId: pidMetadata.hostId,
           websocketUrl: pidMetadata.websocketUrl,
+          hostVersion: pidMetadata.version,
         },
         opts.environment,
         pidMetadata.pid,
@@ -1799,7 +1801,7 @@ async function probeHostRpc(
         err instanceof HostRpcError &&
         (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED")
       )
-        return incompatibleRpcIssue(websocketUrl, err, environment);
+        return incompatibleRpcIssue(endpoint, err, environment);
       const retryable =
         caught instanceof CliError &&
         caught.code === CLI_ERROR_CODES.HOST_UNREACHABLE;
@@ -1849,7 +1851,7 @@ async function probeHostRpc(
           : { ...issue, message: earlier.message };
       }
       if (err.code === "INCOMPATIBLE" || err.code === "DOWNGRADE_UNSUPPORTED") {
-        return incompatibleRpcIssue(websocketUrl, err, environment);
+        return incompatibleRpcIssue(endpoint, err, environment);
       }
       if (
         err instanceof HostTransportFailureError &&
@@ -1959,29 +1961,25 @@ function hostInstantText(epochMs: number | null): string | null {
 // trigger: an ordinary launch no longer auto-updates, so a genuinely-stale
 // host must be routed to an UPDATE, not an ineffective restart loop.
 async function incompatibleRpcIssue(
-  websocketUrl: string | null,
+  endpoint: HostTransportEndpoint,
   err: HostRpcError,
   environment: Environment,
 ): Promise<DoctorIssue> {
+  const { websocketUrl, hostVersion } = endpoint;
   const source = await readInstallSource(environment);
   const routing = routeIncompatibleRecovery(
     err.code,
     err.fatalDetails?.upgradeGuidance ?? null,
     source,
+    hostVersion,
   );
 
-  // AN EPOCH REJECTION WINS over the guidance-derived summary, and resolves the
-  // remedy through the install vector's own mechanism. `routing.plan.summary`
-  // answers "which side is stale" from two booleans; the host has already
-  // answered that and gone further - it named the generation it needs - so
-  // restating the vaguer answer beside it would be printing the worse of two.
-  //
-  // The `manual` vector is the only one that reaches the network here (see
-  // `clientCompatibilityRecoveryHintForVector`), and it cannot throw: an
-  // unreachable feed degrades the advice rather than replacing a compatibility
-  // rejection with a registry error.
+  // For hosts at the floor or with an unknown version, a required client
+  // epoch gives more specific advice through the CLI's install source.
   const epochHint = await clientCompatibilityRecoveryHintForVector({
-    requirement: err.fatalDetails?.clientCompatibilityRequirement ?? null,
+    requirement: isHostBelowCompatibilityFloor(hostVersion)
+      ? null
+      : (err.fatalDetails?.clientCompatibilityRequirement ?? null),
     source,
     readFeedEpoch: readCliFeedCompatibilityEpoch,
   });
@@ -2035,9 +2033,10 @@ export function routeIncompatibleRecovery(
   rpcCode: string,
   upgradeGuidance: IncompatibilityUpgradeGuidance | null,
   source: CliInstallSource,
+  hostVersion: string | null | undefined,
 ): IncompatibleRecoveryRouting {
   const plan = resolveCompatRecovery(
-    effectiveUpgradeGuidance(rpcCode, upgradeGuidance),
+    effectiveUpgradeGuidance(rpcCode, upgradeGuidance, hostVersion),
     source,
   );
 

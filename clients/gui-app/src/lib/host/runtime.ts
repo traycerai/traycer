@@ -9,6 +9,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { HOST_STATUS_CREDENTIAL_RENEWAL_PROBE } from "@/lib/host/host-messenger";
 import {
   resolveAppWideHostClient,
   resolveSubtreeHostClient,
@@ -53,6 +54,7 @@ function createStableHostRuntimeState(): AppHostRuntimeState {
 const runtime = createHostRuntime<HostRpcRegistry>(
   hostRpcSchedulingPolicy,
   createStableHostRuntimeState(),
+  HOST_STATUS_CREDENTIAL_RENEWAL_PROBE,
 );
 
 export const HostRuntimeProvider = runtime.HostRuntimeProvider;

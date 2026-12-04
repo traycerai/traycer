@@ -5,12 +5,8 @@
  * (the host's reconciliation `changed` covers it), and ONE subscription serves
  * a host however many surfaces read it, on however many clients.
  *
- * Real hook, real `useStreamMethodSupportFor`, real `QueryClient`. The only
- * fake is the stream transport: a `WsStreamClient` whose method support is a
- * settable value that notifies its listeners the way the real client's
- * `resetMethodSupport` / handshake do. Invalidation is read off the cached
- * `bot.list` queries, and counted off `invalidateQueries` where the count is
- * the claim.
+ * Invalidation is checked on the cached `bot.list` queries. The host-update
+ * case drives real WebSocket handshakes to exercise the support gate.
  */
 import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -25,6 +21,21 @@ import type {
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import {
+  completeHandshake,
+  makeStubSocketFactory,
+  makeStubSocketStreamClient,
+  subscribeFrame,
+  type StubStreamWebSocket,
+} from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
+import {
+  hostStreamRpcRegistry,
+  type HostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { MockWsStreamClient } from "@/components/epic-canvas/pr/__tests__/pr-stream-test-fixtures";
@@ -49,6 +60,7 @@ import { hostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createAppQueryClient } from "@/lib/query-client";
+import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 
 const HOST_A = "host-a";
 const HOST_B = "host-b";
@@ -96,7 +108,7 @@ type Harness = {
 
 type HookProps = {
   readonly hostId: string | null;
-  readonly client: SupportClient | null;
+  readonly client: IHostStreamClient<HostStreamRpcRegistry> | null;
   readonly enabled: boolean;
 };
 
@@ -108,6 +120,7 @@ afterEach(() => {
   for (const unsubscribe of unsubscribers.splice(0)) unsubscribe();
   for (const queryClient of queryClients.splice(0)) queryClient.clear();
   __resetBotListChangedSessionsForTesting();
+  resetHostConnectionRegistryForTest();
   resetNegotiatedManifests();
 });
 
@@ -295,12 +308,97 @@ describe("useBotListChangedSubscription support", () => {
   it("subscribes nothing until the client reports supported", () => {
     const harness = createHarness();
     const client = new SupportClient("unknown");
+    const row = { ...mockLocalHostEntry, hostId: HOST_A, version: "1.0.0" };
+    const host = installHostRow(row);
     mountSurface(harness, surface(client));
+
+    act(() => host.report({ ...row, version: "2.0.0" }));
     expect(client.subscribeCallCount).toBe(0);
 
     act(() => client.setSupport("supported"));
 
     expect(client.subscribeCallCount).toBe(1);
+  });
+
+  it("retries a refused bot list on a version change while a worktree stream stays open", async () => {
+    vi.useFakeTimers();
+    const { factory, sockets } = makeStubSocketFactory();
+    const client = makeStubSocketStreamClient(factory);
+    const { hostId } = mockLocalHostEntry;
+    const host = installHostRow({ ...mockLocalHostEntry, version: "1.0.0" });
+    const manifest = buildStreamManifest(
+      hostStreamRpcRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const olderManifest = {
+      ...manifest,
+      "bot.listChanged": { major: 99, minor: 0 },
+    };
+    const refuse = (socket: StubStreamWebSocket): void => {
+      act(() => {
+        socket.fireOpen();
+        socket.fireText({ kind: "openAck", manifest: olderManifest });
+      });
+      expect(client.getMethodSupport("bot.listChanged")).toBe("unsupported");
+    };
+    const siblingStatus = vi.fn();
+
+    try {
+      const sibling = client.subscribe("worktree.changed", {});
+      sibling.onStatusChange((status) => {
+        siblingStatus(status);
+      });
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      completeHandshake(sockets[0]);
+      expect(siblingStatus).toHaveBeenLastCalledWith("open");
+      siblingStatus.mockClear();
+      mountSurface(createHarness(), {
+        hostId,
+        client,
+        enabled: true,
+      });
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      refuse(sockets[1]);
+
+      await act(async () => {
+        client.noteHostMayHaveRestarted("host-version-change");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sockets).toHaveLength(2);
+
+      act(() => host.report({ ...mockLocalHostEntry, version: "2.0.0" }));
+      await vi.waitFor(() => expect(sockets).toHaveLength(3));
+      refuse(sockets[2]);
+
+      await act(async () => {
+        client.noteHostMayHaveRestarted("host-version-change");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sockets).toHaveLength(3);
+
+      act(() => {
+        host.report({ ...mockLocalHostEntry, version: "3.0.0" });
+      });
+      await vi.waitFor(() => expect(sockets).toHaveLength(4));
+      act(() => {
+        completeHandshake(sockets[3]);
+      });
+      expect(subscribeFrame(sockets[3])).toMatchObject({
+        kind: "subscribe",
+        method: "bot.listChanged",
+      });
+      await act(async () => {
+        host.report({ ...mockLocalHostEntry, version: "4.0.0" });
+        client.noteHostMayHaveRestarted("host-version-change");
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sockets).toHaveLength(4);
+      expect(siblingStatus).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      client.close("test-done");
+      vi.useRealTimers();
+    }
   });
 });
 

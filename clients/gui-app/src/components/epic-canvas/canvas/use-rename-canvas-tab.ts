@@ -8,6 +8,7 @@ import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-regist
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
+import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
 // Shared across panes editing the same host-bound agent; cleared on settlement.
 const snapshotRenames = new Map<string, symbol>();
@@ -74,7 +75,10 @@ export function useRenameCanvasTab(
           renameArtifact
             .mutateAsync({ epicId, artifactId: id, title: trimmed })
             .then(
-              () => renameArtifactInTab(viewTabId, id, trimmed, null),
+              (result) => {
+                if (result.updated)
+                  renameArtifactInTab(viewTabId, id, trimmed, null);
+              },
               () => {
                 // SUPERSEDED IS NOT LOST. `enqueueAndWait` throws for every
                 // non-committed terminal state, so a rename whose own
@@ -261,12 +265,13 @@ export function useRenameCanvasTab(
   // nowhere to go but the unhandled channel unless something terminates it.
   return useCallback(
     (tab: EpicCanvasTileRef, rawTitle: string): void => {
+      if (isProvisionalRecordRow(epicHandle.store.getState(), tab.id)) return;
       settleDetachedEpicMutation(
         commit(tab, rawTitle),
         "canvas tab",
         "rename commit",
       );
     },
-    [commit],
+    [commit, epicHandle],
   );
 }

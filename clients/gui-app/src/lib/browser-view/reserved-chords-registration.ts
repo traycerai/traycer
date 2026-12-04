@@ -51,8 +51,8 @@ import {
  *
  * NATIVE ONLY, and there is a second half. A tile whose pixels are STREAMED
  * (`BrowserPeekTile`) has no main process in its input path: the app's own
- * keybinding registry is skipped for every action while a tile is armed
- * (`keybinding-provider.tsx`), and everything the screencast controller does
+ * keybinding registry is skipped for every action on a key pressed inside an
+ * armed tile (`keybinding-provider.tsx`), and everything the screencast controller does
  * not claim is forwarded to the remote page. That controller is where the
  * browser-scoped rows have to be honoured for a streamed tile, and it now
  * claims every one of them: `focusAddressBar` (`mod+l`), reload (`mod+r`),
@@ -277,6 +277,16 @@ export function browserScopedChordLabel(chord: ChordString): string | null {
   return command === null ? null : BROWSER_SCOPED_CHORD_LABELS[command];
 }
 
+/** The chords last pushed to main, which its guest seam claims. */
+let registeredChords: readonly BrowserViewReservedChord[] = [];
+
+/** Whether a focused guest's `chord` is replayed into the app. */
+export function isAppForwardedChord(chord: ChordString): boolean {
+  return registeredChords.some(
+    (row) => row.command === null && row.token === chord,
+  );
+}
+
 export function browserScopedCommandForChord(
   chord: ChordString,
 ): BrowserViewReservedChord["command"] {
@@ -324,10 +334,9 @@ export function registerReservedBrowserChords(
       : [];
   // Guest key events cannot reach the menubar's renderer listener. Reuse the
   // existing app-forwarding path while preserving macOS/page Option shortcuts.
-  void browserView
-    .setReservedChords([
-      ...reservedBrowserChordsFor(bindings, surfaces),
-      ...menuChords,
-    ])
-    .catch(ignoreError);
+  registeredChords = [
+    ...reservedBrowserChordsFor(bindings, surfaces),
+    ...menuChords,
+  ];
+  void browserView.setReservedChords(registeredChords).catch(ignoreError);
 }

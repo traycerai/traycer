@@ -110,6 +110,10 @@ const PLATFORM_READ_ONLY_EXPORTS = new Set([
   "linux/linuxServiceIsStartable",
   // launchctl print and print-disabled read registration and enabled state.
   "macos/macosServiceIsStartable",
+  // Read the live publication and build options, or construct a deferred error.
+  // The separate requireCooperativeShutdown export still performs the stop.
+  "required-cooperative-stop/releasedHostUpdateShutdown",
+  "required-cooperative-stop/updateShutdownDeferred",
   // windows-task-gate.ts: a pure `error instanceof CliError && error.code ===
   // ...` predicate - no task query, no spawn.
   "windows-task-gate/isServiceTaskNotOwnedError",

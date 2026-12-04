@@ -18,11 +18,19 @@ import type {
   RuntimeEnvironment,
   RuntimeTimer,
 } from "@traycer-clients/shared/replica-runtime";
+import type { DeleteAdoptionWitness } from "./epic-write-adoption-baseline";
+import type { DeletedArtifactProjection } from "../types";
 import type {
   DeadPendingMutation,
   PendingMetadataMutation,
   PendingMetadataOverlay,
   PendingMetadataValue,
+  PendingOverlayAuthoritativeState,
+} from "../pending-metadata-overlay";
+import {
+  authoritativeValueFor,
+  mutationNodeId,
+  mutationTarget,
 } from "../pending-metadata-overlay";
 import {
   retainedValueSize,
@@ -193,10 +201,12 @@ export interface MetadataOverlaySources {
   readonly onRetainedStateChanged?: (size: RetainedValueSize) => void;
 }
 
+export type MetadataMutationSource = "queue" | "standalone";
+
 export interface MetadataOverlayStore {
   /** The map the projector folds in. Live reference, read at projection time. */
   overlay(): PendingMetadataOverlay;
-  /** All five retained collections, including rename tombstones and timers. */
+  /** Retained collections, including rename tombstones and timers. */
   retainedSize(): RetainedValueSize;
   /** Capture provenance for every retained mutation the record plane backs. */
   markRegistryBacked(): void;
@@ -211,6 +221,13 @@ export interface MetadataOverlayStore {
    */
   markUnknownOutcomeRetrying(requestId: string): boolean;
   retire(requestId: string, outcome: "landed" | "failed"): boolean;
+  beginWriteSend(requestId: string, sentTitle: string | null): void;
+  finishWriteSend(requestId: string): "held" | "transferred" | null;
+  interruptWriteSend(): void;
+  hasHeldWrite(): boolean;
+  beginDelete(commandId: string, witness: DeleteAdoptionWitness): void;
+  finishDelete(commandId: string, confirmed: boolean): void;
+  invalidateDeleteAssociations(): void;
   /**
    * The AUTHORITATIVE value a new mutation should record as its baseline.
    *
@@ -221,11 +238,15 @@ export interface MetadataOverlayStore {
    * had, that chain would have been dropped at projection time), so reusing
    * that baseline is both correct and the only reading available here. With no
    * chain, nothing is overlaid and the projected value IS authoritative.
+   *
+   * One validated queued successor can take over a held overlay entry for
+   * its field. Its baseline is the raw target already observed for that entry.
    */
   baselineFor<Value extends PendingMetadataValue>(
     kind: PendingMetadataMutation["kind"],
     nodeId: string | null,
     projected: Value,
+    source: MetadataMutationSource,
   ): Value;
   /** Record the last-stamped rename for a node. See {@link isLatestRenameStamp}. */
   recordRenameStamp(nodeId: string, requestId: string): void;
@@ -242,7 +263,10 @@ export interface MetadataOverlayStore {
    */
   isLatestRenameStamp(nodeId: string, requestId: string): boolean;
   /** The projector's `onDeadMutations` sink. */
-  collectDead(outcomes: readonly DeadPendingMutation[]): void;
+  collectDead(
+    outcomes: readonly DeadPendingMutation[],
+    state: PendingOverlayAuthoritativeState,
+  ): void;
   /**
    * Drop landed entries when the transport detaches but the replica is
    * retained. Their sweep runs inside full projections, and a detached
@@ -253,6 +277,46 @@ export interface MetadataOverlayStore {
    */
   dropLandedOnDetach(): void;
   clear(): void;
+}
+
+interface DeleteAssociation {
+  readonly deleteId: string;
+  readonly rootId: string;
+  readonly artifact: DeleteAdoptionWitness["artifact"];
+  readonly expectedParentId: string | null | undefined;
+  readonly confirmed: boolean;
+  readonly removalSeen: boolean;
+  readonly expiryDue: boolean;
+}
+
+function matchesDeletedField(
+  association: DeleteAssociation,
+  mutation: PendingMetadataMutation,
+  removed: DeletedArtifactProjection,
+): boolean {
+  if (
+    removed.kind !== association.artifact.kind ||
+    (removed.createdAt !== undefined &&
+      removed.createdAt !== association.artifact.createdAt) ||
+    (association.expectedParentId !== undefined &&
+      removed.parentId !== undefined &&
+      removed.parentId !== association.expectedParentId)
+  ) {
+    return false;
+  }
+  switch (mutation.kind) {
+    case "rename":
+      return removed.title === mutation.title;
+    case "status":
+      return removed.status === null || removed.status === mutation.status;
+    case "reparent":
+      return (
+        removed.parentId === undefined || removed.parentId === mutation.parentId
+      );
+    case "delete":
+    case "epic-title":
+      return false;
+  }
 }
 
 export function createMetadataOverlayStore(
@@ -297,6 +361,77 @@ export function createMetadataOverlayStore(
   const pending = new RetainedMap<string, PendingMetadataMutation>(
     (requestId, mutation) =>
       mapEntrySize(retainedValueSize(requestId), retainedValueSize(mutation)),
+    noteRetainedChange,
+  );
+  let writeSend: {
+    mutation: PendingMetadataMutation;
+    phase: "sending" | "held" | "transferred";
+  } | null = null;
+
+  function finishWriteSend(requestId: string): "held" | "transferred" | null {
+    if (writeSend?.mutation.requestId !== requestId) return null;
+    const { phase } = writeSend;
+    writeSend = null;
+    return phase === "sending" ? null : phase;
+  }
+
+  function interruptWriteSend(): void {
+    const sending = writeSend;
+    writeSend = null;
+    if (sending !== null && sending.phase !== "sending") {
+      onReconciled(
+        sending.mutation.requestId,
+        "superseded",
+        "authoritative-projection",
+      );
+    }
+  }
+
+  function observesWriteTarget(
+    state: PendingOverlayAuthoritativeState,
+    mutation: PendingMetadataMutation,
+  ): boolean {
+    const observed = authoritativeValueFor(
+      state,
+      mutation.kind,
+      mutationNodeId(mutation),
+      "artifacts",
+    );
+    return observed.found && observed.value === mutationTarget(mutation);
+  }
+
+  function deferWriteSupersession(
+    mutation: PendingMetadataMutation,
+    state: PendingOverlayAuthoritativeState,
+  ): boolean {
+    const sending = writeSend;
+    if (
+      sending?.mutation !== mutation ||
+      !observesWriteTarget(state, mutation)
+    ) {
+      return false;
+    }
+    const nodeId = mutationNodeId(mutation);
+    for (const entry of pending.values()) {
+      if (
+        entry !== mutation &&
+        entry.kind === mutation.kind &&
+        mutationNodeId(entry) === nodeId
+      ) {
+        return false;
+      }
+    }
+    // Only the unary can confirm this write. Retain the singleton until
+    // it answers or its authoritative observation changes.
+    sending.phase = "held";
+    return true;
+  }
+  const deleteAssociations = new RetainedMap<string, DeleteAssociation>(
+    (requestId, association) =>
+      mapEntrySize(
+        retainedValueSize(requestId),
+        retainedValueSize(association),
+      ),
     noteRetainedChange,
   );
   /** Ambiguous sends temporarily use the landed chain's echo/TTL machinery. */
@@ -359,6 +494,7 @@ export function createMetadataOverlayStore(
   const retainedSize = (): RetainedValueSize => {
     const collections = [
       pending.retainedSize(),
+      deleteAssociations.retainedSize(),
       unknownOutcomeRequestIds.retainedSize(),
       landedExpiryByRequestId.retainedSize(),
       latestRenameStampByNode.retainedSize(),
@@ -366,7 +502,7 @@ export function createMetadataOverlayStore(
     ];
     return {
       rawBytes: collections.reduce((sum, size) => sum + size.rawBytes, 0),
-      // The five collection objects and the small size-tracking closures
+      // The collection objects and the small size-tracking closures
       // remain live even when no metadata mutation is pending.
       estimatedHeapBytes:
         256 +
@@ -438,6 +574,175 @@ export function createMetadataOverlayStore(
     return recordPlaneServesNode(mutation.nodeId);
   }
 
+  function settleMutation(
+    requestId: string,
+    outcome: DeadPendingMutation["outcome"],
+    via: "authoritative-projection" | "landed-overlay-ttl",
+  ): void {
+    landedExpiryByRequestId.get(requestId)?.cancel();
+    landedExpiryByRequestId.delete(requestId);
+    onReconciled(requestId, outcome, via);
+    // A terminal queue callback can re-enter retire and arm a timer.
+    landedExpiryByRequestId.get(requestId)?.cancel();
+    landedExpiryByRequestId.delete(requestId);
+    pending.delete(requestId);
+    deleteAssociations.delete(requestId);
+    registryBackedRequestIds.delete(requestId);
+    unknownOutcomeRequestIds.delete(requestId);
+  }
+
+  function beginDelete(
+    commandId: string,
+    witness: DeleteAdoptionWitness,
+  ): void {
+    const members = new Map<
+      string,
+      {
+        readonly artifact: DeleteAdoptionWitness["artifact"];
+        readonly expectedParentId: string | null | undefined;
+      }
+    >();
+    for (const { artifact, parentId } of witness.descendants) {
+      members.set(artifact.id, { artifact, expectedParentId: parentId });
+    }
+    members.set(witness.artifact.id, {
+      artifact: witness.artifact,
+      expectedParentId: undefined,
+    });
+    // An affirmative Delete settles the person's confirmed scope even if a peer
+    // removed it during the send. The association starts at dispatch and cannot
+    // change a receipt already reconciled before that press crossed the gate.
+    for (const [requestId, mutation] of pending) {
+      if (
+        !mutation.landed ||
+        mutation.kind === "delete" ||
+        mutation.kind === "epic-title" ||
+        unknownOutcomeRequestIds.has(requestId) ||
+        registryBackedRequestIds.has(requestId) ||
+        deleteAssociations.has(requestId)
+      ) {
+        continue;
+      }
+      const member = members.get(mutation.nodeId);
+      if (member === undefined) continue;
+      deleteAssociations.set(requestId, {
+        deleteId: commandId,
+        rootId: witness.artifact.id,
+        ...member,
+        confirmed: false,
+        removalSeen: false,
+        expiryDue: false,
+      });
+    }
+  }
+
+  function finishDelete(commandId: string, confirmed: boolean): void {
+    let project = false;
+    for (const [requestId, association] of deleteAssociations) {
+      if (association.deleteId !== commandId) continue;
+      if (confirmed && association.expiryDue) {
+        settleMutation(requestId, "echo", "landed-overlay-ttl");
+        project = true;
+      } else if (confirmed) {
+        deleteAssociations.set(requestId, { ...association, confirmed: true });
+      } else {
+        deleteAssociations.delete(requestId);
+        if (association.expiryDue && !association.removalSeen) {
+          settleMutation(requestId, "superseded", "landed-overlay-ttl");
+          project = true;
+        }
+      }
+      project ||= association.removalSeen;
+    }
+    if (project) republish();
+  }
+
+  function deleteReconciliation(
+    mutation: PendingMetadataMutation,
+    state: PendingOverlayAuthoritativeState,
+  ): "ordinary" | "defer" | "preserve" {
+    const association = deleteAssociations.get(mutation.requestId);
+    if (association === undefined) return "ordinary";
+    const id = association.artifact.id;
+    const deletedById = state.deletedArtifacts?.byId;
+    if (
+      Object.hasOwn(state.artifacts.byId, id) ||
+      deletedById === undefined ||
+      !Object.hasOwn(deletedById, id) ||
+      !matchesDeletedField(association, mutation, deletedById[id])
+    ) {
+      return "ordinary";
+    }
+    if (association.confirmed) return "preserve";
+    deleteAssociations.set(mutation.requestId, {
+      ...association,
+      removalSeen: true,
+    });
+    return "defer";
+  }
+
+  function reconcileDeadMutation(
+    outcome: DeadPendingMutation,
+    mutation: PendingMetadataMutation,
+    state: PendingOverlayAuthoritativeState,
+    rootFresh: boolean,
+  ): DeadPendingMutation | null {
+    if (!rootFresh || outcome.outcome !== "superseded") return outcome;
+    if (deferWriteSupersession(mutation, state)) return null;
+    switch (deleteReconciliation(mutation, state)) {
+      case "ordinary":
+        return outcome;
+      case "defer":
+        return null;
+      case "preserve":
+        return { requestId: outcome.requestId, outcome: "echo" };
+    }
+  }
+
+  function releaseSurvivingDeleteMembers(
+    state: PendingOverlayAuthoritativeState,
+  ): void {
+    const deletedById = state.deletedArtifacts?.byId;
+    for (const [requestId, association] of deleteAssociations) {
+      const { id, kind, createdAt } = association.artifact;
+      if (!Object.hasOwn(state.artifacts.byId, id)) continue;
+      const row = state.artifacts.byId[id];
+      const rootGone =
+        !Object.hasOwn(state.artifacts.byId, association.rootId) &&
+        deletedById !== undefined &&
+        Object.hasOwn(deletedById, association.rootId);
+      if (
+        !association.removalSeen &&
+        !rootGone &&
+        row.kind === kind &&
+        row.createdAt === createdAt
+      ) {
+        continue;
+      }
+      // A cascade publishes its removals together. A member still live after
+      // the root was removed can no longer qualify under this Delete.
+      deleteAssociations.delete(requestId);
+      if (association.expiryDue) {
+        settleMutation(requestId, "superseded", "landed-overlay-ttl");
+      }
+    }
+  }
+
+  function expireLandedMutation(requestId: string): void {
+    const association = deleteAssociations.get(requestId);
+    if (association !== undefined && !association.confirmed) {
+      landedExpiryByRequestId.get(requestId)?.cancel();
+      landedExpiryByRequestId.delete(requestId);
+      deleteAssociations.set(requestId, { ...association, expiryDue: true });
+      return;
+    }
+    settleMutation(
+      requestId,
+      association === undefined ? "superseded" : "echo",
+      "landed-overlay-ttl",
+    );
+  }
+
   /**
    * Arm (or re-arm) the bounded landed-entry expiry. See the landed arm of
    * {@link retire} for why landed entries expire at all; the CHAIN-SCOPED half
@@ -488,18 +793,7 @@ export function createMetadataOverlayStore(
           return;
         }
         for (const id of chainRequestIds) {
-          landedExpiryByRequestId.get(id)?.cancel();
-          landedExpiryByRequestId.delete(id);
-          onReconciled(id, "superseded", "landed-overlay-ttl");
-          // Reconciliation may synchronously resolve the queue, whose terminal
-          // callback calls `retire` and arms a fresh timer before control returns
-          // here. This sweep is already deleting the entry, so cancel that
-          // re-entrant timer too.
-          landedExpiryByRequestId.get(id)?.cancel();
-          landedExpiryByRequestId.delete(id);
-          pending.delete(id);
-          registryBackedRequestIds.delete(id);
-          unknownOutcomeRequestIds.delete(id);
+          expireLandedMutation(id);
         }
         republish();
       },
@@ -509,6 +803,31 @@ export function createMetadataOverlayStore(
   }
 
   return {
+    beginWriteSend(requestId, sentTitle) {
+      const mutation = pending.get(requestId);
+      // A title can only hold if its normalized stamp and wire intent agree.
+      // The projection still has to match that same value before we defer.
+      writeSend =
+        mutation !== undefined &&
+        !mutation.landed &&
+        (sentTitle === null || mutationTarget(mutation) === sentTitle)
+          ? { mutation, phase: "sending" }
+          : null;
+    },
+
+    finishWriteSend,
+    beginDelete,
+    finishDelete,
+    invalidateDeleteAssociations() {
+      for (const [requestId, association] of deleteAssociations) {
+        if (association.expiryDue) {
+          settleMutation(requestId, "superseded", "landed-overlay-ttl");
+        }
+      }
+      deleteAssociations.clear();
+    },
+    interruptWriteSend,
+    hasHeldWrite: () => writeSend !== null && writeSend.phase !== "sending",
     overlay: () => pending,
     retainedSize,
 
@@ -525,6 +844,13 @@ export function createMetadataOverlayStore(
     },
 
     markUnknownOutcome(requestId) {
+      if (finishWriteSend(requestId) === "transferred") {
+        // The transfer removed the predecessor's stamp but retained its
+        // matching raw observation. collectDead and control events invalidate
+        // that hold if the observation stops matching or loses authority.
+        onReconciled(requestId, "echo", "authoritative-projection");
+        return true;
+      }
       const entry = pending.get(requestId);
       if (entry === undefined || entry.landed) return false;
       // This is NOT an ACK. The target becomes a provisional causal anchor so
@@ -582,6 +908,7 @@ export function createMetadataOverlayStore(
         landedExpiryByRequestId.get(requestId)?.cancel();
         landedExpiryByRequestId.delete(requestId);
         pending.delete(requestId);
+        deleteAssociations.delete(requestId);
         registryBackedRequestIds.delete(requestId);
       } else {
         pending.set(requestId, { ...entry, landed: true });
@@ -607,11 +934,32 @@ export function createMetadataOverlayStore(
       kind: PendingMetadataMutation["kind"],
       nodeId: string | null,
       projected: Value,
+      source: MetadataMutationSource,
     ): Value {
+      const sending = writeSend;
+      if (
+        sending !== null &&
+        sending.phase !== "sending" &&
+        sending.mutation.kind === kind &&
+        mutationNodeId(sending.mutation) === nodeId
+      ) {
+        if (
+          sending.phase === "held" &&
+          source === "queue" &&
+          pending.delete(sending.mutation.requestId)
+        ) {
+          registryBackedRequestIds.delete(sending.mutation.requestId);
+          // The raw observation already covers this entry. The send still
+          // owns its outcome even after the successor takes its baseline.
+          sending.phase = "transferred";
+          return mutationTarget(sending.mutation) as Value;
+        }
+        // A standalone write or a second successor ends this transfer.
+        interruptWriteSend();
+      }
       for (const mutation of pending.values()) {
         if (mutation.kind !== kind) continue;
-        const id = mutation.kind === "epic-title" ? null : mutation.nodeId;
-        if (id !== nodeId) continue;
+        if (mutationNodeId(mutation) !== nodeId) continue;
         return mutation.baseline as Value;
       }
       return projected;
@@ -658,37 +1006,42 @@ export function createMetadataOverlayStore(
      * and suppressing the rest, leaving a remainder whose baseline no longer
      * means anything.
      */
-    collectDead(outcomes) {
+    collectDead(outcomes, state) {
+      const rootFresh = hasFreshRootSnapshotForOpenCycle();
+      if (
+        writeSend !== null &&
+        writeSend.phase !== "sending" &&
+        (!rootFresh || !observesWriteTarget(state, writeSend.mutation))
+      ) {
+        interruptWriteSend();
+      }
       const honored: DeadPendingMutation[] = [];
       for (const outcome of outcomes) {
         const mutation = pending.get(outcome.requestId);
         if (mutation === undefined) continue;
-        if (
-          !hasFreshRootSnapshotForOpenCycle() &&
-          !isRegistryBackedMutation(mutation)
-        ) {
+        if (!rootFresh && !isRegistryBackedMutation(mutation)) {
           continue;
         }
-        honored.push(outcome);
+        const reconciled = reconcileDeadMutation(
+          outcome,
+          mutation,
+          state,
+          rootFresh,
+        );
+        if (reconciled !== null) honored.push(reconciled);
       }
       for (const outcome of honored) {
-        landedExpiryByRequestId.get(outcome.requestId)?.cancel();
-        landedExpiryByRequestId.delete(outcome.requestId);
-        onReconciled(
+        settleMutation(
           outcome.requestId,
           outcome.outcome,
           "authoritative-projection",
         );
-        // See the TTL sweep's matching post-callback cancellation above.
-        landedExpiryByRequestId.get(outcome.requestId)?.cancel();
-        landedExpiryByRequestId.delete(outcome.requestId);
-        pending.delete(outcome.requestId);
-        registryBackedRequestIds.delete(outcome.requestId);
-        unknownOutcomeRequestIds.delete(outcome.requestId);
       }
+      if (rootFresh) releaseSurvivingDeleteMembers(state);
     },
 
     dropLandedOnDetach() {
+      deleteAssociations.clear();
       for (const [requestId, entry] of pending) {
         if (entry.landed && !unknownOutcomeRequestIds.has(requestId)) {
           landedExpiryByRequestId.get(requestId)?.cancel();
@@ -700,6 +1053,8 @@ export function createMetadataOverlayStore(
     },
 
     clear() {
+      writeSend = null;
+      deleteAssociations.clear();
       for (const timer of landedExpiryByRequestId.values()) timer.cancel();
       landedExpiryByRequestId.clear();
       pending.clear();
