@@ -1036,7 +1036,9 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
 /**
  * What takes the composer's place: the chat's state line (with the pool's
  * actions under it when they apply), the pool's actions alone, or a viewer's
- * surface; `null` when the composer itself draws.
+ * surface; `null` when the composer itself draws. A chat that takes no
+ * person's message says why above the pool's actions, as it does where the
+ * composer would be.
  */
 function composerStandIn(
   model: ComposerSurfaceModel,
@@ -1056,10 +1058,19 @@ function composerStandIn(
     );
   }
   if (showPoolActions) {
+    const explained = !model.access.messageInput && !model.access.isViewer;
     return (
-      <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-        <PoolChatActions model={model} />
-      </ComposerSlotShell>
+      <>
+        {explained ? (
+          <AgentChatNotice topSpacing={layout.topSpacing} turn={model.turn} />
+        ) : null}
+        <ComposerSlotShell
+          topSpacing={explained ? "connected" : layout.topSpacing}
+          bottomSpacing="normal"
+        >
+          <PoolChatActions model={model} />
+        </ComposerSlotShell>
+      </>
     );
   }
   if (model.access.isViewer) {
