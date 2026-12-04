@@ -3374,7 +3374,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     where the provider's CLI or SDK has a switch for it (Claude, Codex,
     OpenCode and its derivatives, Kilo, Copilot, Cursor, Droid, Grok, Qwen,
     Antigravity) and, for every provider, tells the agent in its system prompt
-    to delegate through Traycer agents instead. Persisted as `nativeSubagents`
+    to delegate through Traycer agents instead. For Antigravity, turning this
+    off applies only to accounts added in Traycer. Persisted as `nativeSubagents`
     in `provider-overrides.json` via `providers.setNativeSubagents`
     (`useProvidersSetNativeSubagents`, invalidates only `providers.list`),
     read back as the row's `nativeSubagents` from `providers.list@10.5`. Drawn
