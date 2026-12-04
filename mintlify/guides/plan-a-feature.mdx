@@ -15,14 +15,14 @@ Use this guide when a feature is big enough that you want to agree on what to bu
 
 <Steps>
   <Step title="Frame the feature">
-    In the composer, type `$` or `/`, pick `traycer-epic-brief`, and describe the feature. The agent asks about anything unclear and writes a short brief once you agree on the framing.
+    In the composer, type `$` or `/`, pick `traycer-epic-brief`, and describe the feature. The agent asks about anything unclear and writes a short brief.
 
     ```text
     $traycer-epic-brief We want the mobile app to work offline. Frame the initiative.
     ```
   </Step>
   <Step title="Map the flows and the technical plan">
-    Run `$traycer-core-flows` to settle what users do and see, then `$traycer-tech-plan` to work through the architecture. Answer the agent's questions as they come; see [Agent questions](/panels/agents/agent-questions). Before it drafts the tech plan, the agent tells you what is still open and waits for you to confirm.
+    Run `$traycer-core-flows` to settle what users do and see, then `$traycer-tech-plan` to work through the architecture. Answer the agent's questions as they come; see [Agent questions](/panels/agents/agent-questions). The agent writes the tech plan once you have agreed the approach.
   </Step>
   <Step title="Read the artifacts">
     Open each one from the **Artifacts** panel. A bar beside a row marks an artifact that changed since you last opened it. You can edit the text directly; edits save as you type. See [Editing artifacts](/panels/artifacts/editing).
@@ -40,10 +40,10 @@ Use this guide when a feature is big enough that you want to agree on what to bu
     The agent updates the artifact and resolves the threads it handled. The **Open** tab of the Comments panel shows what is left.
   </Step>
   <Step title="Pressure-test the plan (optional)">
-    Run `$traycer-artifact-critique` on the plan. It writes a **review** artifact with gaps, contradictions, and risks. Comment on it, or ask the agent to fold the findings into the plan.
+    Run `$traycer-artifact-critique` on the plan. It reports gaps, contradictions, and risks. Ask the agent to fold the findings into the plan.
   </Step>
   <Step title="Break the plan into tickets">
-    Run `$traycer-ticket-breakdown`. The agent writes one **ticket** per piece of work, with its dependencies, under a `tickets` folder, and revises the set until you approve it.
+    Run `$traycer-ticket-breakdown`. The agent writes one **ticket** per piece of work, with its dependencies, under a `tickets` folder.
   </Step>
   <Step title="Build from the tickets">
     Run `$traycer-execute`. It orders the tickets into batches by dependency and starts a child agent for each ticket; the children appear under it in the **Agents** panel. It reviews each batch against the plan, marks the tickets that pass **Done**, and stops to ask you when the work drifts from the product plan. To follow progress, open **Filter artifacts** in the Artifacts panel and set **Type** to **Ticket**.
