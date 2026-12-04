@@ -919,6 +919,9 @@ describe("quit verdicts", () => {
     expect(await presenceVerdict(harness.store)).toBe("handoff");
 
     harness.service.startObserving();
+    await vi.waitFor(() => {
+      expect(harness.views.at(-1)?.desired.rev).toBe(0);
+    });
     await writeCliPolicy(harness.store, 1, "linked");
     harness.records.fire();
     await vi.waitFor(() => {
@@ -1272,7 +1275,7 @@ describe("presence retry", () => {
     };
   }
 
-  /** Wait for one more observation tick to complete, via a fired watcher edge. */
+  /** Start another observation and wait for its presence write to be called. */
   async function fireOneTick(
     harness: Harness,
     writeSpy: MockInstance<HostLifecyclePolicyStore["writePresence"]>,
@@ -1300,14 +1303,14 @@ describe("presence retry", () => {
     const infoCallsBefore = vi.mocked(log.info).mock.calls.length;
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 2);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("keep");
-    expect(presence?.policyRev).toBe(2);
-    const infoCalls = vi.mocked(log.info).mock.calls.slice(infoCallsBefore);
-    expect(infoCalls).toContainEqual([
-      "[host-lifecycle] presence written after retry",
-      { onExit: "keep", rev: 2, attempts: 2 },
-    ]);
+    await waitForPresence(harness.store, "keep", 2);
+    await vi.waitFor(() => {
+      const infoCalls = vi.mocked(log.info).mock.calls.slice(infoCallsBefore);
+      expect(infoCalls).toContainEqual([
+        "[host-lifecycle] presence written after retry",
+        { onExit: "keep", rev: 2, attempts: 2 },
+      ]);
+    });
 
     // The write already landed: a further tick does not call it again.
     harness.records.fire();
@@ -1331,24 +1334,26 @@ describe("presence retry", () => {
     await fireOneTick(harness, writeSpy, 2);
     await fireOneTick(harness, writeSpy, 3);
 
-    const warnCalls = vi
-      .mocked(log.warn)
-      .mock.calls.slice(warnCallsBefore)
-      .filter(
-        ([message]) => message === "[host-lifecycle] presence not written",
-      );
-    const debugCalls = vi
-      .mocked(log.debug)
-      .mock.calls.slice(debugCallsBefore)
-      .filter(
-        ([message]) => message === "[host-lifecycle] presence not written",
-      );
-    expect(warnCalls.length).toBe(1);
-    expect(warnCalls[0]?.[1]).toMatchObject({ attempt: 1 });
-    expect(debugCalls.length).toBe(2);
-    expect(
-      debugCalls.map(([, fields]) => (fields as { attempt: number }).attempt),
-    ).toEqual([2, 3]);
+    await vi.waitFor(() => {
+      const warnCalls = vi
+        .mocked(log.warn)
+        .mock.calls.slice(warnCallsBefore)
+        .filter(
+          ([message]) => message === "[host-lifecycle] presence not written",
+        );
+      const debugCalls = vi
+        .mocked(log.debug)
+        .mock.calls.slice(debugCallsBefore)
+        .filter(
+          ([message]) => message === "[host-lifecycle] presence not written",
+        );
+      expect(warnCalls.length).toBe(1);
+      expect(warnCalls[0]?.[1]).toMatchObject({ attempt: 1 });
+      expect(debugCalls.length).toBe(2);
+      expect(
+        debugCalls.map(([, fields]) => (fields as { attempt: number }).attempt),
+      ).toEqual([2, 3]);
+    });
   });
 
   it("a quit verdict held through a failed identity probe is what the retry publishes, not the mode's verdict", async () => {
@@ -1369,8 +1374,7 @@ describe("presence retry", () => {
     const writeSpy = vi.spyOn(harness.store, "writePresence");
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 1);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
+    await waitForPresence(harness.store, "stop", 1);
   });
 
   it("booted with the none capability, observation ticks never call writePresence", async () => {
@@ -1426,9 +1430,7 @@ describe("presence retry", () => {
     writeSpy.mockImplementation(realWritePresence);
     harness.service.startObserving();
     await fireOneTick(harness, writeSpy, 2);
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("keep");
-    expect(presence?.policyRev).toBe(3);
+    await waitForPresence(harness.store, "keep", 3);
   });
 });
 
@@ -1449,19 +1451,13 @@ describe("change detection keys on (rev, mode), not rev", () => {
     expect(await presenceVerdict(harness.store)).toBe("keep");
     expect((await harness.store.readPresence())?.policyRev).toBe(5);
 
-    const writeSpy = vi.spyOn(harness.store, "writePresence");
     // Equal rev, different mode: the CLI and this desktop's own write raced
     // onto the same rev number.
     await writeCliPolicy(harness.store, 5, "linked");
     harness.service.startObserving();
     harness.records.fire();
 
-    await vi.waitFor(() => {
-      expect(writeSpy).toHaveBeenCalledWith("stop", 5);
-    });
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
-    expect(presence?.policyRev).toBe(5);
+    await waitForPresence(harness.store, "stop", 5);
   });
 
   it("GREEN control: an unequal-rev CLI write (rev 6, linked) also republishes stop", async () => {
@@ -1478,9 +1474,7 @@ describe("change detection keys on (rev, mode), not rev", () => {
     await vi.waitFor(() => {
       expect(harness.views.at(-1)?.desired.rev).toBe(6);
     });
-    const presence = await harness.store.readPresence();
-    expect(presence?.onExit).toBe("stop");
-    expect(presence?.policyRev).toBe(6);
+    await waitForPresence(harness.store, "stop", 6);
   });
 });
 
