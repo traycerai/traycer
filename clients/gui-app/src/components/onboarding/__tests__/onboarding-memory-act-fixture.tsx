@@ -862,8 +862,7 @@ export async function settled(): Promise<void> {
 const skipAnimationsBefore = MotionGlobalConfig.skipAnimations;
 
 /**
- * Every read the page starts is answered by the fixture, so a request that
- * reaches `fetch` is one it missed: it is refused at once and fails the test.
+ * Refuse network requests outside the fixture and fail the test that sent them.
  */
 const unansweredRequests: string[] = [];
 let fetchGuard: MockInstance<typeof fetch> | null = null;
@@ -909,12 +908,23 @@ export function resetMemoryActFixture(): void {
   recordNegotiatedHostManifest(HOST_ID, FULL_MANIFEST);
   useOnboardingStore.setState({ completedAt: null, step: 0 });
   unansweredRequests.length = 0;
-  fetchGuard = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-    unansweredRequests.push(requestUrl(input));
-    return Promise.reject(
-      new TypeError("the Memory act fixture answers no network request"),
-    );
-  });
+  fetchGuard = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((input, init) => {
+      const url = requestUrl(input);
+      const method =
+        init?.method ?? (input instanceof Request ? input.method : "GET");
+      if (
+        url === "http://127.0.0.1:9/api/v3/auth/sign-out" &&
+        method === "POST"
+      ) {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      unansweredRequests.push(url);
+      return Promise.reject(
+        new TypeError("the Memory act fixture answers no network request"),
+      );
+    });
 }
 
 /** Every test file's afterEach. */

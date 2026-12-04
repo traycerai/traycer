@@ -31,6 +31,7 @@ import { isConversationRequestMessageId } from "@traycer/protocol/persistence/ep
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import {
   botHostUpdateError,
+  botStreamHostFloorRefusal,
   findBot,
   type BotStreamClient,
   listBots,
@@ -549,6 +550,14 @@ class ReplyFollower {
         reason.kind !== "fatalError"
       )
         return;
+      const floorError = botStreamHostFloorRefusal(
+        this.input.client,
+        reason.details.code,
+      );
+      if (floorError !== null) {
+        this.fail(floorError);
+        return;
+      }
       if (
         this.input.client.getMethodSupport("chat.subscribe") ===
           "unsupported" ||

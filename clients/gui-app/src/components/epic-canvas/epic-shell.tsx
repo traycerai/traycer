@@ -35,7 +35,7 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import { useOpenHostUpdate } from "@/components/epic-canvas/renderers/use-chat-tile-host-update";
+import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
@@ -363,7 +363,6 @@ function EpicOlderHostCard(props: {
   readonly hostId: string;
   readonly presentation: EpicSessionPresentation;
 }) {
-  const openHostUpdate = useOpenHostUpdate(props.hostId);
   const originalHostId = props.presentation.originalHostId;
   return (
     <div
@@ -372,9 +371,11 @@ function EpicOlderHostCard(props: {
     >
       <p className="text-ui-sm font-medium">{HOST_UPDATE_SKEW_COPY.title}</p>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" onClick={openHostUpdate}>
-          {HOST_UPDATE_SKEW_COPY.action}
-        </Button>
+        <HostUpdateAction
+          key={props.hostId}
+          hostId={props.hostId}
+          testId="epic-host-update"
+        />
         {originalHostId !== null && originalHostId !== props.hostId ? (
           <Button
             size="sm"

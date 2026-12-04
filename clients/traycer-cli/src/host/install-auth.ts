@@ -72,6 +72,7 @@ import {
 import type { CommandContext } from "../runner/runner";
 import { config } from "../config";
 import { probeHostHealth } from "../service/health-probe";
+import { HOST_UPDATE_COMPATIBILITY_HINT } from "./compat-recovery";
 
 // Install, ensure and service-install share the sign-in pre-flight and the post-start credential
 // probe, run only when a host was started. Explicit starts and service cycles probe on the stored
@@ -453,6 +454,8 @@ export function formatCredentialProvisionNote(
       return `host authorization not confirmed (the host did not respond in time) - ${nextStep}`;
     case "unsupported":
       return "host authorization not confirmed - update the Traycer CLI using your install method, run `traycer host update`, then `traycer login`";
+    case "host-update-required":
+      return HOST_UPDATE_COMPATIBILITY_HINT;
     case "mint-unavailable":
       return `host authorization not confirmed (the authorization did not complete) - ${nextStep}`;
     case "not-adopted":
