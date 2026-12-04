@@ -178,6 +178,7 @@ import {
   rangeSeatsActiveTurn,
   recordSharingOrdinals,
   refreshSeatedRows,
+  skeletonOrdinalByRowId,
   streamWindowMessage,
   touchTranscriptRange,
   updateWindowMessage,
@@ -5160,43 +5161,76 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
-    let resumedQueueDeadlineTimer: number | null = null;
-    const queueRecoveryReady = (take: ChatDraftTakeProjection): boolean => {
-      const remaining = take.queueRecoveryReadyAt - Date.now();
+    let resumedDraftDeadlineTimer: number | null = null;
+    const resumedDraftDeadlinePassed = (
+      take: ChatDraftTakeProjection,
+    ): boolean => {
+      const remaining = take.resumedRecoveryReadyAt - Date.now();
       if (remaining <= 0) return true;
-      resumedQueueDeadlineTimer ??= window.setTimeout(() => {
-        resumedQueueDeadlineTimer = null;
-        reviewResumedQueueEdits();
+      resumedDraftDeadlineTimer ??= window.setTimeout(() => {
+        resumedDraftDeadlineTimer = null;
+        reviewResumedDraftTakes();
       }, remaining);
       return false;
     };
 
-    const reviewResumedQueueEdits = (): void => {
+    const settleResumedDraftTake = (
+      state: ChatSessionState,
+      take: ChatDraftTakeProjection,
+    ): void => {
+      const { scope, queueEditProof: proof } = take;
+      if (proof !== undefined) {
+        settleDesktopQueueEditDraft(
+          scope,
+          take.actionId,
+          resumedQueueEditMatches(state, proof),
+        );
+        return;
+      }
+      if (resumedSendMatches(state, take.messageId)) {
+        observeDesktopChatDraftSends(scope, [take.messageId]);
+        return;
+      }
+      if (
+        returnDesktopDraftTake(scope, take.messageId, {
+          clientActionId: take.actionId,
+          fromChat: true,
+        }) === "slot"
+      ) {
+        set((current) => ({
+          errorNotices: appendErrorNotice(
+            current.errorNotices,
+            {
+              code: SEND_RESTORED_NOTICE_CODE,
+              message:
+                "Message was not confirmed after reconnect. Your draft was restored.",
+              severity: "warning",
+              clientActionId: take.actionId,
+            },
+            current.deliveredNoticeActionIds,
+          ),
+        }));
+      }
+    };
+
+    const reviewResumedDraftTakes = (): void => {
       const state = get();
       const scope = chatDraftScope;
       if (
         disposed ||
         scope === null ||
         !desktopLandingSends() ||
-        !state.snapshotLoaded ||
-        state.transcriptBaselineEpoch !== connectionEpoch ||
-        state.connectionStatus !== "open" ||
-        state.access?.canAct !== true ||
-        (isWindowedTranscript(state) &&
-          (!state.transcriptWindow.skeletonComplete ||
-            state.transcriptWindow.invalidated))
+        !hasCompleteLiveTranscript(state, connectionEpoch)
       )
         return;
       const takes = readDesktopChatDraftTakes(scope.accountId);
       if (takes === null) return;
       for (const take of takes) {
-        const proof = resumedQueueEditProof(take, scope);
-        if (proof === undefined || !queueRecoveryReady(take)) continue;
-        settleDesktopQueueEditDraft(
-          take.scope,
-          take.actionId,
-          resumedQueueEditMatches(state, proof),
-        );
+        if (!matchesResumedDraftTake(take, scope)) continue;
+        const proof = take.queueEditProof;
+        if (take.queueEdit && proof === undefined) continue;
+        if (!resumedDraftDeadlinePassed(take)) continue;
+        settleResumedDraftTake(state, take);
       }
     };
 
@@ -5211,14 +5245,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         pendingDraftTakeRunSettings(options.hostId);
       const lifetime = captureAccountWriteLifetime();
       const resumedSends = takes.filter(
-        ({ scope, initialCreate, queueEdit, returned, resumed }) =>
-          resumed &&
-          !returned &&
-          !initialCreate &&
-          !queueEdit &&
-          scope.hostId === chatDraftScope.hostId &&
-          scope.epicId === chatDraftScope.epicId &&
-          scope.chatId === chatDraftScope.chatId,
+        (take) =>
+          !take.queueEdit && matchesResumedDraftTake(take, chatDraftScope),
       );
       const obsolete = Object.values(state.pendingActions).filter(
         (action) =>
@@ -5343,7 +5371,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             if (!disposed && get().snapshotLoaded) {
               restoreDisplacedChatDrafts();
               restorePendingDraftTakes();
-              reviewResumedQueueEdits();
+              reviewResumedDraftTakes();
             }
           });
         })
@@ -5898,7 +5926,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         };
       });
       if (opening) restorePendingDraftTakes();
-      reviewResumedQueueEdits();
+      reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
       returnReconciledQueueEdits(queueEditSettlement.settlements);
       // The retransmit itself, after the records are re-stamped. The same
@@ -7391,7 +7419,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         !window.invalidated &&
         (!previousWindow.skeletonComplete || previousWindow.invalidated)
       )
-        reviewResumedQueueEdits();
+        reviewResumedDraftTakes();
     };
 
     memory.chatWindows.attach({
@@ -10349,7 +10377,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           sendWouldQueue: frame.sendWouldQueue ?? held.sendWouldQueue,
         }));
         reviewUnconfirmedQueueEdits();
-        reviewResumedQueueEdits();
+        reviewResumedDraftTakes();
       },
       onTurnStateChanged: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
@@ -13534,8 +13562,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       dispose: () => {
         if (disposed) return;
         stopDisplacedRecovery?.();
-        if (resumedQueueDeadlineTimer !== null)
-          window.clearTimeout(resumedQueueDeadlineTimer);
+        if (resumedDraftDeadlineTimer !== null)
+          window.clearTimeout(resumedDraftDeadlineTimer);
         unsubscribeSendTimings?.();
         sendTimings.clear();
         // BEFORE `disposed = true` and before the store leaves
@@ -14660,19 +14688,49 @@ function setupFailedQueueRowRestore(
 /** See the identically-named constant in the seed-hold driver. */
 const EMPTY_SETUP_CARD_WINDOWS: ReadonlyArray<SetupCardWindowIdentity> = [];
 
-function resumedQueueEditProof(
+function hasCompleteLiveTranscript(
+  state: ChatSessionState,
+  connectionEpoch: number,
+): boolean {
+  return (
+    state.snapshotLoaded &&
+    state.transcriptBaselineEpoch === connectionEpoch &&
+    state.connectionStatus === "open" &&
+    state.access?.canAct === true &&
+    (!isWindowedTranscript(state) ||
+      (state.transcriptWindow.skeletonComplete &&
+        !state.transcriptWindow.invalidated))
+  );
+}
+
+function matchesResumedDraftTake(
   take: ChatDraftTakeProjection,
   scope: ChatDraftTakeProjection["scope"],
-): QueueEditDraftProof | undefined {
-  return take.resumed &&
-    take.queueEdit &&
+): boolean {
+  return (
+    take.resumed &&
     !take.returned &&
+    !take.initialCreate &&
     take.scope.accountId === scope.accountId &&
     take.scope.hostId === scope.hostId &&
     take.scope.epicId === scope.epicId &&
     take.scope.chatId === scope.chatId
-    ? take.queueEditProof
-    : undefined;
+  );
+}
+
+function resumedSendMatches(
+  state: ChatSessionState,
+  messageId: string,
+): boolean {
+  if (isWindowedTranscript(state)) {
+    const { skeleton } = state.transcriptWindow;
+    const ordinal = skeletonOrdinalByRowId(skeleton).get(messageId);
+    if (ordinal !== undefined && skeleton[ordinal]?.role === "user")
+      return true;
+  }
+  return state.messages.some(
+    (message) => message.role === "user" && message.messageId === messageId,
+  );
 }
 
 function resumedQueueEditMatches(

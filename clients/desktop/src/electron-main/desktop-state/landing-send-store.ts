@@ -289,7 +289,7 @@ export class LandingSendStore {
   private inMemoryDeliveryRevision = 0;
   /** Prevent the launch driver from judging a request this main is still dispatching. */
   private readonly originatedChatTakes = new Set<string>();
-  private readonly queueRecoveryReadyAt: number;
+  private readonly resumedRecoveryReadyAt: number;
   private knownChatSends: readonly TrackedChatSend[] = [];
   private readonly pendingRetirements = new Map<string, PendingRetirement>();
   /** Scoped delete revisions stay valid when the ledger saves the retirement. */
@@ -360,7 +360,7 @@ export class LandingSendStore {
       readonly ledger: LandingSendsLedger;
     },
   ) {
-    this.queueRecoveryReadyAt =
+    this.resumedRecoveryReadyAt =
       options.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
     this.path = join(options.directory, LANDING_SENDS_FILE_NAME);
     this.tmpPath = join(options.directory, TMP_FILE_NAME);
@@ -1444,7 +1444,7 @@ export class LandingSendStore {
                       sourceChatId !== send.chatId)),
                 queueEdit: send.queueEdit === true,
                 queueEditProof: send.queueEditProof,
-                queueRecoveryReadyAt: this.queueRecoveryReadyAt,
+                resumedRecoveryReadyAt: this.resumedRecoveryReadyAt,
                 clearRevision:
                   this.options.ledger.clearFence()?.revision ??
                   take.clearRevision,
@@ -1692,6 +1692,9 @@ export class LandingSendStore {
   ): "awaiting-account" | "slot" | "displaced" {
     if (cleared) return "displaced";
     if (!accountAvailable) return "awaiting-account";
+    // Submitting an opening closes the modal and removes its mirror route.
+    // The saved-draft path can finish the hand-back without that editor.
+    if (take.address.kind === "new-chat") return "displaced";
     return this.options.ledger.canRestoreChatDraftTake?.(take, false) === true
       ? "slot"
       : "displaced";
@@ -2168,11 +2171,15 @@ export class LandingSendStore {
             retry = true;
             continue;
           }
+          // An existing chat's composer is a durable destination even
+          // while no window has an editor mounted to publish its new ID.
+          const composerReturn =
+            send.returned === "slot" && take.address.kind === "chat-composer";
           if (
             (send.returned === "slot" || take.kept !== null) &&
             this.options.ledger.keptChatDraftIsSafe?.(
               take,
-              hadHostCopy ? target.hostId : undefined,
+              hadHostCopy && !composerReturn ? target.hostId : undefined,
             ) === false
           ) {
             retry ||= mayRestore || send.returned === "saved";

@@ -39,6 +39,7 @@ export function createMirroredDraftDeliveryHarness() {
     cleanup,
     openRenderer,
     openRendererBeforeSnapshot,
+    alignRendererLaunchTime,
     start,
   };
   afterEach(async () => {
@@ -48,6 +49,12 @@ export function createMirroredDraftDeliveryHarness() {
     harness.retirements = null;
     harness.preferences = null;
   });
+
+  function alignRendererLaunchTime(clock: ManualSendsClock): void {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(clock.now());
+    cleanup.push(() => vi.useRealTimers());
+  }
 
   async function openRenderer(
     main: DesktopStateTestMain,

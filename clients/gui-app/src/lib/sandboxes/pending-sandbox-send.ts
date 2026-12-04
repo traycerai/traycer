@@ -3,6 +3,7 @@ import {
   buildUnrecordedPromptHandoff,
 } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
+import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import {
   deadSendAccountClauses,
@@ -62,6 +63,7 @@ import {
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  desktopLandingSends,
   finishDesktopSandboxDraftReturn,
   prepareDesktopSandboxDraftReturn,
   reserveDesktopSandboxDraft,
@@ -1161,7 +1163,8 @@ function restorePendingMessage(
     saveInDrafts ||
     send.sandboxSetupFixFile !== undefined ||
     !send.epicConfirmed ||
-    isNewConversationDraftOccupied(draft);
+    isNewConversationDraftOccupied(draft) ||
+    (desktopLandingSends() && newChatBoundHostId(send.epicId) === null);
   const prepared = prepareDesktopSandboxDraftReturn(
     send.id,
     send.userId,

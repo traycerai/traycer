@@ -20,7 +20,6 @@ import {
 } from "@/lib/epics/held-landing-sends";
 import {
   observeDesktopChatDraftSends,
-  observeDesktopQueueEditDrafts,
   readDesktopChatDraftTakes,
   returnDesktopDraftTake,
   useLandingSendStamps,
@@ -37,7 +36,6 @@ import {
   type InitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { flushLandingDraftProjection } from "@/stores/home/landing-draft-store";
-import { queueEditHostContentFingerprint } from "@/stores/chats/queue-edit-custody";
 
 type HeldChatDraftTakesDeps = Pick<
   HeldLandingSendsDeps,
@@ -49,7 +47,7 @@ function localDraftAccount(): string | null {
   return admitsLocalPlane(auth.status) ? (auth.profile?.userId ?? null) : null;
 }
 
-/** Resume just the takes main read off disk and materialize durable hand-backs. */
+/** Decide interrupted openings and materialize durable hand-backs. */
 export function startHeldChatDraftTakes(
   deps: HeldChatDraftTakesDeps,
 ): () => void {
@@ -85,17 +83,16 @@ export function startHeldChatDraftTakes(
       };
       if (
         !take.returned &&
-        (requested.has(key) || (!take.resumed && !take.initialCreate))
+        (requested.has(key) || !take.initialCreate || take.queueEdit)
       )
         continue;
       inFlight.add(key);
       if (!take.returned) requested.add(key);
       const run = async (): Promise<void> => {
         // An older or replaced handoff cannot prove the original time.
-        const openingSentAt =
-          take.initialCreate && !take.queueEdit && !take.returned
-            ? (initialHandoffFor(take)?.createdAt ?? startedAt)
-            : null;
+        const openingSentAt = take.returned
+          ? null
+          : (initialHandoffFor(take)?.createdAt ?? startedAt);
         const readyBy =
           openingSentAt === null
             ? null
@@ -107,30 +104,24 @@ export function startHeldChatDraftTakes(
           await waitForLandingSendDeadline(openingSentAt, driver.signal);
         const task = async (): Promise<number | undefined> => {
           if (!current()) return;
-          if (take.returned) {
+          if (readyBy === null) {
             await saveDisplacedTake(take, current);
             return;
           }
-          if (readyBy !== null) {
-            const decision = await decideAtDeadline(
-              { ...take.scope, lookupBudget: "transport" },
-              deps,
-              readyBy,
-            );
-            if (!current()) return;
-            if (decision === "awaiting-readiness") return readyBy;
-            if (decision === "landed") {
-              const client = deps.clientFor(take.scope.hostId);
-              if (
-                client !== null &&
-                !(await checkRecordedSend(take, client, current))
-              )
-                return;
-            }
-          } else {
+          const decision = await decideAtDeadline(
+            { ...take.scope, lookupBudget: "transport" },
+            deps,
+            readyBy,
+          );
+          if (!current()) return;
+          if (decision === "awaiting-readiness") return readyBy;
+          if (decision === "landed") {
             const client = deps.clientFor(take.scope.hostId);
-            if (client !== null) await checkRecordedSend(take, client, current);
-            return;
+            if (
+              client !== null &&
+              (await confirmOpeningMessage(take, client, current))
+            )
+              return;
           }
           // Keep the decision under the take lock until main accepts it.
           // A sibling acquiring the lock early would ask the host again.
@@ -294,61 +285,27 @@ function returnAbsentOpening(take: ChatDraftTakeProjection): boolean {
   return false;
 }
 
-async function checkRecordedSend(
+async function confirmOpeningMessage(
   take: ChatDraftTakeProjection,
   client: HeldLandingSendClient,
   current: () => boolean,
 ): Promise<boolean> {
   const { epicId, chatId, accountId, hostId } = take.scope;
-  const waitingForOpening = take.initialCreate && !take.queueEdit;
   const read = await client
     .request("epic.chatReplicaRead", { epicId, chatId })
     .catch(() => null);
-  if (!current()) return false;
-  if (read === null) return waitingForOpening;
+  if (!current() || read === null) return false;
   const { outcome } = read;
-  if (outcome.status === "absent") return waitingForOpening;
   if (
+    outcome.status === "absent" ||
     outcome.chat.chatId !== chatId ||
     outcome.chat.userId !== accountId ||
-    (waitingForOpening && outcome.chat.hostId !== hostId)
-  )
-    return waitingForOpening;
-  if (take.queueEdit) {
-    noteRecordedQueueEdit(take, outcome.messages);
-    return false;
-  }
-  if (
-    outcome.messages.some(
+    outcome.chat.hostId !== hostId ||
+    !outcome.messages.some(
       (entry) => entry.role === "user" && entry.messageId === take.messageId,
     )
-  ) {
-    observeDesktopChatDraftSends(take.scope, [take.messageId]);
+  )
     return false;
-  }
-  return waitingForOpening;
-}
-
-function noteRecordedQueueEdit(
-  take: ChatDraftTakeProjection,
-  messages: readonly Record<string, unknown>[],
-): void {
-  const proof = take.queueEditProof;
-  if (proof === undefined) return;
-  const row = messages.find(
-    (entry) => entry.role === "user" && entry.messageId === proof.messageId,
-  );
-  const message = row?.message;
-  if (
-    typeof message !== "object" ||
-    message === null ||
-    !("content" in message)
-  )
-    return;
-  const content = jsonContentRecordV100.schema.safeParse(message.content);
-  if (
-    content.success &&
-    queueEditHostContentFingerprint(content.data) === proof.fingerprint
-  )
-    observeDesktopQueueEditDrafts(take.scope, [proof]);
+  observeDesktopChatDraftSends(take.scope, [take.messageId]);
+  return true;
 }

@@ -145,7 +145,7 @@ export interface ChatDraftTakeProjection {
   readonly initialCreate: boolean;
   readonly queueEdit: boolean;
   readonly queueEditProof: QueueEditDraftProof | undefined;
-  readonly queueRecoveryReadyAt: number;
+  readonly resumedRecoveryReadyAt: number;
   readonly clearRevision: number;
 }
 
