@@ -62,7 +62,10 @@ import {
   useChatSessionHandle,
   usePoolChatLeaseTakenOver,
 } from "@/lib/registries/chat-session-registry";
-import { usePublishedChatSetAside } from "@/lib/bots-in-tasks/use-chat-powers";
+import {
+  useChatPowers,
+  usePublishedChatSetAside,
+} from "@/lib/bots-in-tasks/use-chat-powers";
 import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import {
@@ -1266,6 +1269,7 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     poolHandle,
   });
   const { handshake, context } = useReadyPoolChatHandshake(readsPool, viewer);
+  const setAside = useChatPowers(activeTab.id, hostId) === "set-aside";
   const { episode, replacementOpened } = selectPoolCopyEpisode({
     readsPool,
     prior: prior?.episode ?? null,
@@ -1299,6 +1303,7 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     epicId,
     setSaved,
     mayProbeOwner,
+    setAside,
   });
 }
 
@@ -1318,6 +1323,8 @@ function usePoolCopyPresentation(args: {
   readonly epicId: string;
   readonly setSaved: Dispatch<SetStateAction<PoolFallbackState | null>>;
   readonly mayProbeOwner: boolean;
+  /** A chat set aside reads nothing: its refused pool reader is not reopened. */
+  readonly setAside: boolean;
 }): PoolCopyPresentation {
   const {
     next,
@@ -1327,6 +1334,7 @@ function usePoolCopyPresentation(args: {
     epicId,
     setSaved,
     mayProbeOwner,
+    setAside,
   } = args;
   const episode = next?.episode ?? null;
   const live = next?.live ?? null;
@@ -1344,7 +1352,10 @@ function usePoolCopyPresentation(args: {
       ? handshake
       : null;
   const parked = useEpicParked(attempt === null ? null : epicId);
-  useRetryPoolChatOnFreshHandshake(poolHandle, parked ? null : attempt);
+  useRetryPoolChatOnFreshHandshake(
+    poolHandle,
+    parked || setAside ? null : attempt,
+  );
   return {
     episode,
     handoff,

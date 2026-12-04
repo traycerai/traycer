@@ -10,7 +10,10 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import * as cloudChatReader from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
-import { chatSubscribeV17 } from "@traycer/protocol/host/agent/gui/contracts";
+import {
+  chatSubscribeV17,
+  chatSubscribeV18,
+} from "@traycer/protocol/host/agent/gui/contracts";
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -448,6 +451,52 @@ describe("TabGroupView with the live and published chat renderers", () => {
     expect(canvas.canvasStreamCallbacks).toHaveLength(
       callbacksBeforeOwnerReturns,
     );
+  });
+
+  it("reopens no refused pool reader of a chat set aside when the pool answers a new handshake", async () => {
+    createCanvasAuthority("dead");
+    await clearChatPartCache(undefined);
+    const node = { ...OWNER_NODE, instanceId: "pool-handshake-set-aside" };
+    openCanvasChat(node);
+    renderCanvas();
+    await advanceLegendListTime(0);
+    const poolHandle = await waitForCanvasHandle(node, "pool");
+    const poolCallbacks = canvas.canvasStreamCallbacks.at(0);
+    const poolHandshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
+    const onPoolStreamHandshake = poolCallbacks?.onPoolStreamHandshake;
+    if (
+      poolCallbacks === undefined ||
+      poolHandshake === null ||
+      poolHandshake === undefined ||
+      onPoolStreamHandshake === undefined
+    ) {
+      throw new Error("expected the pool stream and its handshake");
+    }
+    act(() => {
+      onPoolStreamHandshake(poolHandshake);
+      poolCallbacks.onConnectionStatus("open", null, null, null);
+      poolCallbacks.onConnectionStatus(
+        "closed",
+        FATAL_INDEX_UNAVAILABLE,
+        null,
+        null,
+      );
+    });
+    expect(poolHandle.store.getState().poolCopyRefusal).not.toBeNull();
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+
+    act(() => markCanvasChatSetAside());
+    expect(
+      await screen.findByText(
+        "This chat couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.",
+      ),
+    ).not.toBeNull();
+    const callbacksBeforeHandshake = canvas.canvasStreamCallbacks.length;
+
+    await renegotiateCurrentPoolSession(chatSubscribeV18.schemaVersion);
+    await advanceLegendListTime(0);
+
+    expect(canvas.canvasStreamCallbacks).toHaveLength(callbacksBeforeHandshake);
   });
 
   it.each([
