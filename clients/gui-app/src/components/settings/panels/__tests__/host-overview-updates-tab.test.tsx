@@ -86,6 +86,7 @@ vi.mock("@/hooks/auth/use-update-host-version-mutation", () => ({
   useUpdateHostVersionPolicy: () => ({
     mutate: mutateSpy,
     isPending: false,
+    error: null,
   }),
 }));
 

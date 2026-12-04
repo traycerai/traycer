@@ -52,6 +52,14 @@
 	     in place rather than only copy them out. -->
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- Local networking only: a page a host serves on its own loopback
+		     opens at its exact http://localhost origin
+		     (HostPageViewPlugin.swift). The public internet stays held to ATS. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Traycer uses the camera to scan the sign-in QR code shown on your desktop.</string>
 	<key>NSMicrophoneUsageDescription</key>

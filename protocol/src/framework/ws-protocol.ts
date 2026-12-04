@@ -106,6 +106,9 @@ export const UNARY_CAPABILITY_IDEMPOTENCY_KEY = "unary.idempotencyKey";
 export const UNARY_CAPABILITY_PERSISTENT_SESSION = "unary.persistentSession";
 export const UNARY_CAPABILITY_SHUTDOWN_REFUSAL = "unary.shutdownRefusal";
 
+/** Negotiated local unary notice and client-initiated graceful close. */
+export const UNARY_CAPABILITY_GRACEFUL_SHUTDOWN = "unary.gracefulShutdown.v1";
+
 /**
  * The invariant fragment of the sentence the host writes when its idempotency
  * cache refuses a reused key (`keyReuseConflict` in the host's
@@ -419,6 +422,12 @@ export type HostFatalErrorFrame = {
   readonly details: FatalErrorDetails;
 };
 
+/** Fence new requests and identify unresolved calls already accepted for dispatch or replay. */
+export type HostShutdownNoticeFrame = {
+  readonly kind: "shutdownNotice";
+  readonly unresolvedRequestIds: readonly string[];
+};
+
 /**
  * Discriminated union of every frame the host may emit over the life of a
  * connection.
@@ -426,7 +435,8 @@ export type HostFatalErrorFrame = {
 export type HostFrame =
   | HostOpenAckFrame
   | HostResponseFrame
-  | HostFatalErrorFrame;
+  | HostFatalErrorFrame
+  | HostShutdownNoticeFrame;
 
 // ---- Canonical Zod schemas -------------------------------------------- //
 
@@ -634,6 +644,11 @@ export const hostFatalErrorFrameSchema = z.object({
   details: fatalErrorDetailsSchema,
 });
 
+export const hostShutdownNoticeFrameSchema = z.object({
+  kind: z.literal("shutdownNotice"),
+  unresolvedRequestIds: z.array(z.string().min(1)),
+});
+
 /**
  * Discriminated-union schema covering every frame the host may emit. Use
  * this from the client side to parse an inbound text frame directly into the
@@ -643,4 +658,5 @@ export const hostFrameSchema = z.discriminatedUnion("kind", [
   hostOpenAckFrameSchema,
   hostResponseFrameSchema,
   hostFatalErrorFrameSchema,
+  hostShutdownNoticeFrameSchema,
 ]);

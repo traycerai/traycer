@@ -90,12 +90,12 @@ vi.mock("../pid-metadata", async () => {
 });
 
 // The running leg's healthy-host proof is a real WebSocket RPC call in
-// production (`callHostRpcAtEndpoint("host.status", ...)`). Its own
+// production (`callHostUpdateRpcAtEndpoint("host.status", ...)`). Its own
 // transport/auth machinery is out of scope here - this test-only module
 // boundary mock is the same convention as the process-identity mock above,
 // not a new production hook.
 vi.mock("../../internal/host-rpc", () => ({
-  callHostRpcAtEndpoint: mocks.callHostRpcMock,
+  callHostUpdateRpcAtEndpoint: mocks.callHostRpcMock,
   // No call here is ended by the gate: the mocked call throws the host's own.
   hostRpcGateEndingOf: () => null,
 }));
@@ -649,7 +649,12 @@ describe("observeAttemptRecoveryEvidence - running evidence: owner-bound vs dead
     expect(callHostRpcMock).toHaveBeenCalledWith(
       "host.status",
       {},
-      { hostId: "host-1", websocketUrl: "ws://127.0.0.1:58036/rpc" },
+      {
+        hostId: "host-1",
+        websocketUrl: "ws://127.0.0.1:58036/rpc",
+        hostVersion: "1.2.3",
+      },
+      null,
     );
   });
 

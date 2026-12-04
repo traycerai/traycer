@@ -40,6 +40,28 @@ import { exitedChildPid } from "./child-pid-test-support";
 // and written to a real temp `$HOME/.traycer` tree per test, so state
 // derivation and the desktop lock are genuinely exercised, not simulated.
 
+const compatibilityFloor = vi.hoisted(() => ({ useReleaseFloor: false }));
+
+vi.mock(
+  "@traycer/protocol/host/minimum-host-version",
+  async (importOriginal) => {
+    const protocol =
+      await importOriginal<
+        typeof import("@traycer/protocol/host/minimum-host-version")
+      >();
+    return {
+      ...protocol,
+      // The existing fixtures use 1.x stand-ins for current hosts. The
+      // released-host cases below use the actual protocol floor.
+      get MINIMUM_HOST_VERSION() {
+        return compatibilityFloor.useReleaseFloor
+          ? protocol.MINIMUM_HOST_VERSION
+          : "1.6.0";
+      },
+    };
+  },
+);
+
 vi.mock("electron", () => ({
   app: {
     getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
@@ -507,6 +529,7 @@ const SUPERVISOR_RUN_PORT = {
 };
 
 beforeEach(() => {
+  compatibilityFloor.useReleaseFloor = false;
   attemptReadHook.afterRead = null;
   attemptOpenGap.path = null;
   attemptOpenGap.step = null;
@@ -4654,6 +4677,110 @@ describe("platform matrix", () => {
     expect(waitForHostReady).not.toHaveBeenCalled();
     expect(lifecycle.notifyRespawningCalls).toEqual([]);
   }
+
+  it.each([
+    { apply: "applied", handoffOutcome: "unsupported" },
+    { apply: "applied", handoffOutcome: "activated" },
+    { apply: "no-op", handoffOutcome: "unsupported" },
+    { apply: "no-op", handoffOutcome: "activated" },
+  ])(
+    "uses the strict macOS handoff from 1.5.4 after apply returns $apply and the handoff returns $handoffOutcome",
+    async ({ apply, handoffOutcome }) => {
+      compatibilityFloor.useReleaseFloor = true;
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      writeInstallRecord("production", {
+        version: "1.5.4",
+        runtimeVersion: "1.5.4",
+      });
+      writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+      writeStagedRecord("production", "2.0.0", "2.0.0");
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+        availableSnapshotFixture("2.0.0", ["2.0.0"]),
+      );
+      const generation = encodeInstallGeneration({
+        installId: "install-1",
+        version: "2.0.0",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        archiveSha256: "a".repeat(64),
+      });
+      const activate = vi.fn(() => {
+        writePidMetadata("production", { version: "2.0.0", pid: process.pid });
+        return { data: { outcome: "activated" } };
+      });
+      const handoff = vi.fn(() =>
+        handoffOutcome === "activated"
+          ? activate()
+          : { data: { outcome: handoffOutcome } },
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args[1] === "activation-handoff") return handoff();
+          if (opts.args[1] !== "apply") return { data: {} };
+          rmSync(getHostFsLayout("production").stagedRecordFile);
+          writeInstallRecord("production", {
+            version: "2.0.0",
+            runtimeVersion: "2.0.0",
+          });
+          if (apply === "no-op") {
+            return { data: { outcome: "no-op", installedVersion: "2.0.0" } };
+          }
+          return {
+            data: {
+              outcome: "applied",
+              record: { version: "2.0.0", runtimeVersion: "2.0.0" },
+              runningActivated: false,
+              installGeneration: generation,
+            },
+          };
+        },
+      );
+      const lifecycle = fakeHostLifecycle();
+      const controller = newControllerWithLifecycle(
+        lifecycle,
+        async () => true,
+      );
+
+      const result = await controller.applyStaged("manual", false);
+
+      expect(result).toMatchObject(
+        handoffOutcome === "activated"
+          ? {
+              kind: "ok",
+              value: { applied: apply === "applied", runningActivated: true },
+            }
+          : { kind: "deferred" },
+      );
+      expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: expect.arrayContaining([
+            "host",
+            "activation-handoff",
+            "--target-version",
+            "2.0.0",
+            "--expected-install-generation",
+            generation,
+            "--require-cooperative-stop",
+          ]),
+        }),
+      );
+      if (apply === "applied" && handoffOutcome === "unsupported") {
+        await expect(
+          controller.applyStaged("manual", false),
+        ).resolves.toMatchObject({
+          kind: "deferred",
+        });
+        handoff.mockImplementationOnce(activate);
+        await expect(
+          controller.applyStaged("manual", false),
+        ).resolves.toMatchObject({
+          kind: "ok",
+          value: { applied: false, runningActivated: true },
+        });
+        expect(handoff).toHaveBeenCalledTimes(3);
+      }
+      expectNoNativeActivation(lifecycle);
+    },
+  );
 
   it("uses one strict activation handoff after an automatic apply with an attested generation", async () => {
     const handoffResponse = vi.fn(async () => ({

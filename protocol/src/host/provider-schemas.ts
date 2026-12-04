@@ -5710,6 +5710,30 @@ export type ProvidersClaudeAgentLaunchResponse = z.infer<
   typeof providersClaudeAgentLaunchResponseSchema
 >;
 
+// ── Claude artifacts ───────────────────────────────────────────────────────
+//
+// Whether every Claude Code session this host starts may use Claude's own
+// artifact feature. Claude Code only, so a pair of its own rather than a
+// field on every `providers.list` row. Both are new names at `@1.0` on the
+// optional-capability channel: a host that predates them refuses per call,
+// and the client draws no switch. `set` echoes the stored value so the
+// settings row can settle on it.
+export const providersClaudeArtifactsGetRequestSchema = lazySchema(() =>
+  z.object({}),
+);
+export const providersClaudeArtifactsSetRequestSchema = lazySchema(() =>
+  z.object({ allowed: z.boolean() }),
+);
+export const providersClaudeArtifactsResponseSchema = lazySchema(() =>
+  z.object({ allowed: z.boolean() }),
+);
+export type ProvidersClaudeArtifactsSetRequest = z.infer<
+  typeof providersClaudeArtifactsSetRequestSchema
+>;
+export type ProvidersClaudeArtifactsResponse = z.infer<
+  typeof providersClaudeArtifactsResponseSchema
+>;
+
 // ── Hidden model providers ─────────────────────────────────────────────────
 //
 // `providers.setModelProviderHidden` shows or hides ONE upstream model

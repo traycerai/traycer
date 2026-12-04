@@ -33,7 +33,7 @@ const hostRpcMock = vi.hoisted(() => ({ fn: vi.fn() }));
 vi.mock("../../internal/host-rpc", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../internal/host-rpc")>();
-  return { ...actual, callHostRpcAtEndpoint: hostRpcMock.fn };
+  return { ...actual, callHostUpdateRpcAtEndpoint: hostRpcMock.fn };
 });
 
 const pidMetadataMock = vi.hoisted(() => ({ fn: vi.fn() }));

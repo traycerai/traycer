@@ -27,6 +27,7 @@ import {
   subscribeBrowserTabId,
 } from "@/lib/browser-tab-identity";
 import { useDesktopWindowId } from "@/lib/windows/desktop-window-id";
+import { isWindowBackWithoutInput } from "@/lib/browser-view/tiles/window-focus-restore";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
 import {
@@ -202,7 +203,12 @@ export function useBrowserViewport(input: {
           tabId: input.tabId,
           viewerId,
           geometry,
-          claim: activationPending.current && document.hasFocus(),
+          // A window coming back is not an activation: nobody opened the
+          // tile, whatever focus the window hands around on its return.
+          claim:
+            activationPending.current &&
+            document.hasFocus() &&
+            !isWindowBackWithoutInput(),
         });
         activationPending.current = false;
       }

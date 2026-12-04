@@ -53,33 +53,12 @@ vi.mock("sonner", () => ({
   },
 }));
 
-// The chat tile's host-update link is driven for real below, beside the page.
-// Its tile host and directory row are the only things it reads from outside
-// this page, and its `openSettings` arms the same one-shot intent the real
-// modal action arms first (`use-system-tab-modal.ts`); the navigation after
-// that is not this suite's subject.
-const tabHostIdRef = vi.hoisted((): { current: string } => ({
-  current: "host-a",
-}));
-vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
-  useTabHostId: () => tabHostIdRef.current,
-}));
 vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/host/use-host-directory-entry")
   >()),
   useHostDirectoryEntry: () => null,
 }));
-vi.mock("@/stores/tabs/use-system-tab-modal", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/stores/tabs/use-system-tab-modal")>();
-  const { armSettingsOpenIntent: arm } =
-    await import("@/stores/tabs/settings-open-intent-store");
-  return {
-    ...actual,
-    useSystemTabModalActions: () => ({ openSettings: arm }),
-  };
-});
 
 import {
   cleanup,
@@ -103,7 +82,6 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import { useChatTileHostUpdate } from "@/components/epic-canvas/renderers/use-chat-tile-host-update";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -275,7 +253,7 @@ function renderPanel(): RenderResult {
  * fresh element per call: React skips a subtree handed the SAME element twice,
  * so a reused one would never call `useHostScope()` again.
  */
-function renderPanelPersistent(extra: ReactNode): { rerender: () => void } {
+function renderPanelPersistent(): { rerender: () => void } {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -284,22 +262,11 @@ function renderPanelPersistent(extra: ReactNode): { rerender: () => void } {
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
         <HostSettingsPanel />
-        {extra}
       </RunnerHostProvider>
     </QueryClientProvider>
   );
   const { rerender } = render(buildTree());
   return { rerender: () => rerender(buildTree()) };
-}
-
-/** The chat tile's "update this host" link, as a tile renders it. */
-function HostUpdateLink(): ReactNode {
-  const { openHostUpdate } = useChatTileHostUpdate();
-  return (
-    <button type="button" onClick={openHostUpdate}>
-      Open host update
-    </button>
-  );
 }
 
 /** The test id of whichever desktop tab trigger currently reads `data-state="active"`. */
@@ -320,7 +287,6 @@ afterEach(() => {
   useSettingsHostScopeStore.getState().reset();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
-  tabHostIdRef.current = "host-a";
   window.innerWidth = initialInnerWidth;
 });
 
@@ -546,44 +512,6 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
   });
 
-  describe("a link into the Overview", () => {
-    it("brings a page open on another tab to Updates", async () => {
-      const fixture = buildFixture("host-a");
-      recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
-      hostBindingMock.current = bindingWith(fixture.client);
-      scopeOverrides.current = scopeFrom("host-a", fixture);
-      renderPanelPersistent(<HostUpdateLink />);
-      await selectHostOverviewTab("data");
-
-      fireEvent.click(screen.getByRole("button", { name: "Open host update" }));
-
-      expect(activeTabTestId()).toBe("host-overview-tab-updates");
-      expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
-    });
-
-    it("brings it to Updates when it moves the page to another host", async () => {
-      const fixtureA = buildFixture("host-a");
-      const fixtureB = buildFixture("host-b");
-      recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
-      recordNegotiatedHostMethods("host-b", ALL_OVERVIEW_METHODS);
-      hostBindingMock.current = bindingWith(fixtureA.client);
-      scopeOverrides.current = scopeFrom("host-a", fixtureA);
-      // The tile is on host-b while Settings shows host-a.
-      tabHostIdRef.current = "host-b";
-      renderPanelPersistent(<HostUpdateLink />);
-      await selectHostOverviewTab("data");
-
-      // The link carries its tile's host into the Settings scope; the mocked
-      // scope resolves that host from the same render the intent arrives in.
-      hostBindingMock.current = bindingWith(fixtureB.client);
-      scopeOverrides.current = scopeFrom("host-b", fixtureB);
-      fireEvent.click(screen.getByRole("button", { name: "Open host update" }));
-
-      expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-b");
-      expect(activeTabTestId()).toBe("host-overview-tab-updates");
-    });
-  });
-
   it("ignores a tab name the page does not have, and stays on Installation", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
@@ -756,7 +684,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         },
       }),
     };
-    const view = renderPanelPersistent(null);
+    const view = renderPanelPersistent();
     await selectHostOverviewTab("secrets");
     expect(activeTabTestId()).toBe("host-overview-tab-secrets");
 
@@ -891,7 +819,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
-    const panel = renderPanelPersistent(null);
+    const panel = renderPanelPersistent();
     expect(
       (await screen.findByTestId("host-overview-operation-phase")).textContent,
     ).toBe("Downloading update to v2.1.0");

@@ -76,6 +76,10 @@ import {
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
+import {
+  isHostVersionBelow,
+  MINIMUM_HOST_VERSION,
+} from "@traycer/protocol/host/minimum-host-version";
 import { readHostServiceOwner } from "./host-owner";
 import {
   runDesktopActivationSegment,
@@ -236,6 +240,10 @@ export const DESKTOP_LOCK_WAIT_MS = 30_000;
 export const DESKTOP_LOCK_POLL_INTERVAL_MS = 100;
 const CLI_LOCK_BUSY_CODE = "E_CLI_LOCK_BUSY";
 const HOST_BUSY_CODE = "E_HOST_BUSY";
+const HOST_UPDATE_SHUTDOWN_DEFERRED = {
+  kind: "deferred",
+  message: "The host isn't ready to restart. The update is still waiting.",
+} as const;
 const HOST_UPDATE_ATTEMPT_ACTIVE_CODE = "E_HOST_UPDATE_ATTEMPT_ACTIVE";
 const HOST_NOT_SERVICE_RUN_CODE = "E_HOST_NOT_SERVICE_RUN";
 const HOST_RUN_UNCONFIRMED_CODE = "E_HOST_RUN_UNCONFIRMED";
@@ -2595,12 +2603,17 @@ export class HostController {
         : null;
     let targetChanged = false;
     const confirmTarget =
-      target === null
+      force && target === null
         ? null
         : async (): Promise<boolean> => {
-            const current = await this.restartTargetIsCurrent(target);
-            if (!current) targetChanged = true;
-            return current;
+            if (
+              target !== null &&
+              !(await this.restartTargetIsCurrent(target))
+            ) {
+              targetChanged = true;
+              return false;
+            }
+            return force || !(await this.hasPublishedBelowFloorHost());
           };
     const registerResult: RegisterHostLoginItemResult = publishStartGrant
       ? await registerHostLoginItemWithStartGrant(
@@ -2686,6 +2699,21 @@ export class HostController {
     };
   }
 
+  private async hasPublishedBelowFloorHost(): Promise<boolean> {
+    const published = await readPidMetadataState(this.layout.pidMetadataFile);
+    if (
+      published.kind !== "parsed" ||
+      !isHostVersionBelow(published.snapshot.version, MINIMUM_HOST_VERSION)
+    ) {
+      return false;
+    }
+    const verdict = await getPublishedProcessIdentityVerdict(
+      published.snapshot.pid,
+      published.startIdentity,
+    );
+    return verdict !== "dead" && verdict !== "mismatch";
+  }
+
   private async runLockedMacActivationCycle(
     force: boolean,
     postCommitContinuation: BusyContinuation,
@@ -2694,6 +2722,16 @@ export class HostController {
     /** The host process a force restart was confirmed for, or null. */
     target: RestartTargetHost | null,
   ): Promise<MutationOutcome<{ readonly activated: boolean }>> {
+    if (
+      !force &&
+      target === null &&
+      (await this.hasPublishedBelowFloorHost())
+    ) {
+      const installed = await readDesktopHostInstallRecord(this.layout);
+      return installed === null
+        ? HOST_UPDATE_SHUTDOWN_DEFERRED
+        : this.activatePackagedMacFromReleasedHost(installed);
+    }
     const first = await this.runLockedMacActivationCycleOnce(
       force,
       postCommitContinuation,
@@ -3419,7 +3457,9 @@ export class HostController {
       this.layout,
       this.reachabilityProbe,
     );
-    if (currentVersion === null) return null;
+    if (currentVersion === null || (await this.hasPublishedBelowFloorHost())) {
+      return null;
+    }
     const cause = await this.owedLaunchAgentRefresh();
     if (cause === null) return null;
     if ((await probeHostBusyVerdict(this.layout)) !== "idle") {
@@ -3616,7 +3656,7 @@ export class HostController {
           capability,
           this.layout.rootDir,
           async () => (await probeHostBusyVerdict(this.layout)) === "idle",
-          null,
+          async () => !(await this.hasPublishedBelowFloorHost()),
         );
         return {
           status,
@@ -4351,7 +4391,11 @@ export class HostController {
     // override "already reachable"; otherwise drive the same locked
     // register cycle `activateInstalled` uses so SMAppService (re-)starts
     // it and picks up the plist revision.
-    if (result.action === "noop" && !force) {
+    if (
+      result.action === "noop" &&
+      !force &&
+      !(await this.hasPublishedBelowFloorHost())
+    ) {
       const runningRuntimeVersion = await readRunningRuntimeVersion(
         this.layout,
         this.reachabilityProbe,
@@ -5012,6 +5056,33 @@ export class HostController {
           }
           if (eligibleStage === null) {
             if (staged === null) {
+              if (
+                trigger === "manual" &&
+                !force &&
+                installed !== null &&
+                !isHostVersionBelow(installed.version, MINIMUM_HOST_VERSION) &&
+                (await this.isPackagedMacOwned()) &&
+                (await this.hasPublishedBelowFloorHost())
+              ) {
+                // A previous apply placed the bytes and deferred the stop.
+                // Retry activation even though there is no stage to apply now.
+                const activation = await this.activateInstalled(false, false);
+                if (activation.kind !== "ok") return activation;
+                if (
+                  !activation.value.activated &&
+                  (await this.hasPublishedBelowFloorHost())
+                ) {
+                  return HOST_UPDATE_SHUTDOWN_DEFERRED;
+                }
+                return {
+                  kind: "ok",
+                  value: {
+                    appliedVersion: installed.version,
+                    runningActivated: activation.value.activated,
+                    applied: false,
+                  },
+                };
+              }
               return this.noOpApplyOutcome(installed?.version ?? "");
             }
             return {
@@ -5080,7 +5151,7 @@ export class HostController {
     let outcome: StagedApplyCommandOutcome;
     try {
       outcome = (await this.isPackagedMacOwned())
-        ? await this.applyStagedPackagedMac(stage, respectHold)
+        ? await this.applyStagedPackagedMac(force, stage, respectHold)
         : await this.applyStagedCliOwned(force, stage, respectHold);
     } catch (err) {
       // The lane turns this into `failed` only after it has left here.
@@ -5321,6 +5392,7 @@ export class HostController {
   }
 
   private async applyStagedPackagedMac(
+    force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
   ): Promise<StagedApplyCommandOutcome> {
@@ -5349,6 +5421,39 @@ export class HostController {
       };
     }
     if (result.outcome === "no-op") {
+      if (!force && !respectHold && (await this.hasPublishedBelowFloorHost())) {
+        // The stage may have been consumed while the child waited for its lock.
+        // The old host answering a probe does not activate the placed bytes.
+        const installed = await readDesktopHostInstallRecord(this.layout);
+        if (
+          installed !== null &&
+          !isHostVersionBelow(installed.version, MINIMUM_HOST_VERSION)
+        ) {
+          const activation =
+            await this.activatePackagedMacFromReleasedHost(installed);
+          if (activation.kind !== "ok") return activation;
+          if (
+            waitingApply(
+              await readHostUpdateLastAttempt(this.layout.rootDir),
+              installed.version,
+            ) !== null
+          ) {
+            await this.concludeLastAttempt(
+              installed.version,
+              activation,
+              activation.value.activated,
+            );
+          }
+          return {
+            kind: "ok",
+            value: {
+              appliedVersion: installed.version,
+              applied: false,
+              runningActivated: activation.value.activated,
+            },
+          };
+        }
+      }
       return this.noOpApplyOutcome(result.installedVersion ?? "");
     }
     if (isPlainObject(raw)) {
@@ -5613,6 +5718,21 @@ export class HostController {
         );
       },
     ).then((result) => (result === unsupported ? null : result));
+  }
+
+  private async activatePackagedMacFromReleasedHost(
+    installed: DesktopHostInstallRecord,
+  ): Promise<IdleHandoffOutcome> {
+    // The handoff takes the mutation lock and owns the stop through relaunch.
+    // A refused handoff leaves launchd alone.
+    const handoff = await this.activatePackagedMacUnattended(
+      installed.version,
+      attestedInstallGenerationFromDisk(installed),
+    );
+    return handoff !== null &&
+      (handoff.kind !== "ok" || handoff.value.activated)
+      ? handoff
+      : HOST_UPDATE_SHUTDOWN_DEFERRED;
   }
 
   private async activatePackagedMacUnattended(
@@ -6220,7 +6340,7 @@ export class HostController {
             capability,
             this.layout.rootDir,
             async () => true,
-            null,
+            async () => !(await this.hasPublishedBelowFloorHost()),
           );
           return {
             status,
@@ -6240,6 +6360,9 @@ export class HostController {
           message: "No host installed.",
           errorCode: null,
         };
+      }
+      if (registration.status === "deferred-busy") {
+        return this.hostBusyOutcome<ServiceRegistrationOk>("activate");
       }
       if (registration.status === "requires-approval") {
         return {

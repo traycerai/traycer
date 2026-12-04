@@ -25,6 +25,7 @@ import type { BrowserSessionsHostTransport } from "../browser-sessions-transport
 import type {
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
+  BrowserViewOrphanTabRelease,
 } from "../../browser-view/browser-view-port";
 
 export interface JarRecorder {
@@ -245,6 +246,12 @@ export interface TabRecorder {
   }>;
   readonly accepted: BrowserViewNativeTabCapability[];
   readonly released: BrowserViewNativeTabCapability[];
+  readonly orphanReleases: Array<{
+    readonly windowId: string;
+    readonly input: BrowserViewOrphanTabRelease;
+  }>;
+  /** What `releaseOrphanTab` answers: the registration it closed, or null. */
+  orphanAnswer: string | null;
   readonly cdp: Array<{ readonly tabId: string }>;
   emitStatus: (change: BrowserViewNativeTabStatusChange) => void;
   emitTransferred: (transfer: BrowserViewNativeTabTransfer) => void;
@@ -262,6 +269,8 @@ export function createTabRecorder(): TabRecorder {
     ensured: [],
     accepted: [],
     released: [],
+    orphanReleases: [],
+    orphanAnswer: null,
     cdp: [],
     emitStatus: (change) => {
       for (const listener of statusListeners) listener(change);
@@ -286,6 +295,10 @@ export function createTabRecorder(): TabRecorder {
       releaseTab: (input) => {
         recorder.released.push(input);
         return Promise.resolve(true);
+      },
+      releaseOrphanTab: (windowId, input) => {
+        recorder.orphanReleases.push({ windowId, input });
+        return Promise.resolve(recorder.orphanAnswer);
       },
       dispatchElectronTabCdp: (input) => {
         recorder.cdp.push({ tabId: input.tabId });
@@ -355,7 +368,7 @@ export function hostListResultForOwner(
 }
 
 export interface RegistryHarness {
-  readonly deps: BrowserSessionsRegistryDeps;
+  deps: BrowserSessionsRegistryDeps;
   rotateBearer: () => void;
   /** This machine's host id, as main reads it; null before a host publishes. */
   localHostId: string | null;
@@ -481,6 +494,8 @@ export function createRegistryHarness(): RegistryHarness {
       openTransport,
       jar: jar.port,
       tabs: tabs.port,
+      nativeCapture: null,
+      readDevToolsPort: async () => null,
       userId: () => harness.userId,
       localHostId: () => harness.localHostId,
       subscribeLocalHostChange: (listener) => {

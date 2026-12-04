@@ -2,6 +2,7 @@ import type {
   FirstPartyClientIdentity,
   VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
+import type { AttachGrant } from "@traycer/protocol/host-transport/remote/grant";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   bearerSourceForUser,
@@ -80,10 +81,10 @@ export interface CreateRemoteTransportOptions<
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   /**
-   * The person's host-only tokens. `OPEN` presents this host's, in `authz` v2
-   * with an empty bearer, for every host kind; a renewed one goes out as a
-   * `CREDENTIAL_UPDATE`. The sign-in token buys them at authn, and reaches a
-   * host only as {@link opensReleasedWay} allows.
+   * The person's table of host-only tokens for live credential updates. Each
+   * `OPEN` carries the host token bought for its attach, in `authz` v2 with
+   * an empty bearer. The sign-in reaches a host only as
+   * {@link opensReleasedWay} allows.
    */
   readonly hostTokens: HostTokenSource;
   /**
@@ -301,25 +302,48 @@ export function createRemoteHostTransport<
       // through an existing, tested path rather than inventing a failure
       // mode. See `cloudAuthorized` for why the check lives in here and not
       // at build time.
-      const signInNow = (): string | null =>
-        cloudAuthorized() ? deriveBearerToken(bearer) : null;
+      const signInNow = () => {
+        const source = cloudAuthorized() ? bearer() : null;
+        if (source === null) return null;
+        const token = deriveBearerToken(source);
+        return token === null ? null : { source, token };
+      };
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
+      // A claim dial can turn into a fresh OPEN too. Bind the host token to
+      // its relay grant so a different dial or a relay reauth cannot lend it.
+      const openingTokens = new WeakMap<
+        AttachGrant,
+        { readonly token: string; readonly current: () => boolean }
+      >();
       const onState: HostTokenStateSink = (stateHostId, kind) => {
         if (!sessionClosed) options.onState(stateHostId, kind);
       };
       // `null` when the person signed out or was replaced while authn answered.
       const mintInEra = async (
-        signInToken: string,
+        {
+          source,
+          token,
+        }: { readonly source: OpenFrameBearerSource; readonly token: string },
         era: number,
       ): Promise<RelayPassMintOutcome | null> => {
+        const current = (): boolean =>
+          options.hostTokens.era(options.userId) === era &&
+          bearer() !== null &&
+          canProvideBearer(source);
         const outcome = await mintRelayPassWithHostTokenViaHttp(
           options.authnBaseUrl,
           options.hostId,
-          signInToken,
+          token,
         );
-        return options.hostTokens.era(options.userId) === era ? outcome : null;
+        if (!current()) return null;
+        if (outcome.kind === "ok")
+          openingTokens.set(outcome.grant, {
+            token: outcome.hostToken.token,
+            current: () => !sessionClosed && current(),
+          });
+        return outcome;
       };
       // authn refused the sign-in: refresh, unless the dial sequence this
       // attach belongs to has spent its one or the attach is past, and mint
@@ -351,8 +375,8 @@ export function createRemoteHostTransport<
         // or for a closed session, spends, mints, stores and reports nothing.
         // The attempt is false once its sequence's owner is no longer current.
         const stillAsked = (): boolean => !sessionClosed && attempt.current();
-        const signInToken = signInNow();
-        if (signInToken === null)
+        const signIn = signInNow();
+        if (signIn === null)
           return {
             kind: "unavailable",
             detail: "no user bearer available (signed out?)",
@@ -373,7 +397,7 @@ export function createRemoteHostTransport<
             detail: "the attach was retired before the relay pass was minted",
             context: "",
           };
-        const first = await mintInEra(signInToken, era);
+        const first = await mintInEra(signIn, era);
         const minted =
           first?.kind === "sign-in-rejected" && stillAsked()
             ? await mintAfterSignInRefresh(first, era, sequence, stillAsked)
@@ -410,6 +434,11 @@ export function createRemoteHostTransport<
         attachBaseUrl: options.relayAttachUrl,
         hostStaticPublicKey,
         grantProvider,
+        takeOpenHostToken: (grant) => {
+          const opening = openingTokens.get(grant) ?? null;
+          openingTokens.delete(grant);
+          return opening;
+        },
         hostToken: () =>
           options.hostTokens.current(options.userId, options.hostId)?.token ??
           null,
@@ -639,11 +668,7 @@ function canProvideBearer(source: OpenFrameBearerSource): boolean {
   }
 }
 
-function deriveBearerToken(bearer: BearerSourceProvider): string | null {
-  const source = bearer();
-  if (source === null) {
-    return null;
-  }
+function deriveBearerToken(source: OpenFrameBearerSource): string | null {
   try {
     const token = source.getBearerToken();
     return token.length === 0 ? null : token;

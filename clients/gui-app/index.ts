@@ -12,6 +12,7 @@ export {
   type RetentionProfile,
 } from "@/stores/replica-memory/retention-profile";
 export { setNativeKeyboardState } from "@/lib/native-keyboard";
+export { setNativeCompositionEnd } from "@/lib/native-composition";
 export {
   hostRpcRegistry,
   type HostRpcRegistry,

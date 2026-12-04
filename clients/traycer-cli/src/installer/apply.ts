@@ -26,6 +26,7 @@ import {
 } from "../host/store-format-floor";
 import type { ServiceState, UpdateShutdownOptions } from "../service";
 import { createServiceInstallLifecycle } from "../service/install-lifecycle";
+import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import { reconcileHostStageWithAttempt } from "./stage-reconcile";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
@@ -417,6 +418,11 @@ export async function applyHost(
   // already-registered install (guaranteed by the `HOST_NOT_INSTALLED`
   // check above), never a first registration; mirrors `host update`'s
   // existing lifecycle construction.
+  const shutdown =
+    opts.shutdown ??
+    (opts.noService || opts.force
+      ? undefined
+      : await releasedHostUpdateShutdown(opts.environment));
   const lifecycleHandle = opts.noService
     ? null
     : createServiceInstallLifecycle({
@@ -427,7 +433,7 @@ export async function applyHost(
         // denied the cooperative shutdown claim and `--force` aborted
         // anyway.
         force: opts.force,
-        ...(opts.shutdown === undefined ? {} : { shutdown: opts.shutdown }),
+        ...(shutdown === undefined ? {} : { shutdown }),
         ...(opts.reportPostSwapDeferralInResult === true
           ? { reportPostSwapDeferralInResult: true }
           : {}),
