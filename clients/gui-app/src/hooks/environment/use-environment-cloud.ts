@@ -32,9 +32,15 @@ import {
   environmentCloudHostError,
   type EnvironmentCloudMethod,
   type EnvironmentCloudSend,
+  type EnvironmentHandOver,
 } from "@/lib/environment/environment-cloud-calls";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
+import {
+  resolveNamedHostClient,
+  resolveSubtreeHostClient,
+} from "@/lib/host/binding-host-client";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -125,14 +131,49 @@ function readOnOperation<T>(
   });
 }
 
+/**
+ * Where a write the app made is handed over: the host this surface is scoped
+ * to and, when it is another computer, the app's active one, the computer a
+ * person launches on next. Each answers once a read it began after the call
+ * is applied, at once when it serves another environment, and a host that is
+ * older, unreachable or out of time leaves the write as today.
+ */
+export function useEnvironmentHandOver(): EnvironmentHandOver {
+  const binding = useHostBinding();
+  const activeHostId = useEffectiveHostId();
+  return useCallback(
+    async (environmentId) => {
+      const scoped = resolveSubtreeHostClient(binding, activeHostId);
+      const scopedHostId =
+        typeof binding?.hostId === "string" ? binding.hostId : activeHostId;
+      const active =
+        activeHostId === null || activeHostId === scopedHostId
+          ? null
+          : resolveNamedHostClient(binding, activeHostId);
+      await Promise.all(
+        [scoped, active].map(async (client) => {
+          if (client === null) return;
+          try {
+            await client.request("environment.readNow", { environmentId });
+          } catch {
+            // The write stands; the host's bell brings it.
+          }
+        }),
+      );
+    },
+    [binding, activeHostId],
+  );
+}
+
 /** Call it once at the operation's start and send every request of the operation through its answer. */
 export function beginEnvironmentCloudOperation(
   source: EnvironmentCloudSource | null,
+  handOver: EnvironmentHandOver,
 ): EnvironmentCloudSend {
   const cloud = source === null ? null : source();
   return (method, request) =>
     readOnOperation(cloud, method, (bound) =>
-      callEnvironmentCloud(bound, method, request),
+      callEnvironmentCloud(bound, method, request, handOver),
     );
 }
 
@@ -174,7 +215,11 @@ export function useEnvironmentCloudAnswers(): () => EnvironmentCloudAnswers {
 
 export function useEnvironmentCloudOperation(): () => EnvironmentCloudSend {
   const source = useEnvironmentCloud();
-  return useCallback(() => beginEnvironmentCloudOperation(source), [source]);
+  const handOver = useEnvironmentHandOver();
+  return useCallback(
+    () => beginEnvironmentCloudOperation(source, handOver),
+    [source, handOver],
+  );
 }
 
 interface UseEnvironmentCloudQueryArgs<
@@ -305,6 +350,7 @@ export function useEnvironmentCloudMutation<
 > {
   const { method } = args;
   const begin = useEnvironmentCloudOperation();
+  const handOver = useEnvironmentHandOver();
   const queryClient = useQueryClient();
   return useMutation<
     ResponseOfMethod<HostRpcRegistry, Method>,
@@ -318,7 +364,7 @@ export function useEnvironmentCloudMutation<
       const send =
         origin === null
           ? begin()
-          : beginEnvironmentCloudOperation(() => origin);
+          : beginEnvironmentCloudOperation(() => origin, handOver);
       return send(method, request);
     },
     onMutate: (variables) => ({
