@@ -272,6 +272,26 @@ async function askAcrossHostAway(
   }
 }
 
+interface PendingAmbientAwait {
+  timer: number | null;
+}
+const pendingAmbientAwaits = new WeakMap<AbortSignal, PendingAmbientAwait>();
+
+/** Keep an already-dispatched banner wait alive for at most one response budget. */
+export function retainPendingAmbientAwait(
+  controller: AbortController,
+): boolean {
+  const pending = pendingAmbientAwaits.get(controller.signal);
+  if (pending === undefined || controller.signal.aborted) return false;
+  if (pending.timer === null) {
+    pending.timer = window.setTimeout(
+      () => controller.abort(),
+      PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+    );
+  }
+  return true;
+}
+
 // Only a response from a dispatch that enforced the 6.1 host capability can
 // prove the Antigravity ambient await used the fixed completion contract.
 const guardedAmbientAnswers = new WeakSet<AwaitLoginAnswer>();
@@ -485,6 +505,12 @@ function useProvidersAwaitLoginCore(
             hostClientUnavailableError("providers.awaitLogin"),
           );
         }
+        const retainable =
+          ambientReconnect &&
+          variables.request.providerId === "antigravity" &&
+          variables.request.profileId === null;
+        if (retainable)
+          pendingAmbientAwaits.set(variables.signal, { timer: null });
         return awaitWithRecording(client, variables, recordSignInRequest, {
           targeted,
           ambientReconnect,
@@ -600,6 +626,12 @@ function useProvidersAwaitLoginCore(
         await queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(context.hostId, "providers.list"),
         });
+      },
+      onSettled: (_data, _error, variables) => {
+        const pending = pendingAmbientAwaits.get(variables.signal);
+        if (pending?.timer !== null && pending?.timer !== undefined)
+          window.clearTimeout(pending.timer);
+        pendingAmbientAwaits.delete(variables.signal);
       },
       onError: (error, variables) => {
         // A wait the caller itself dropped is not a failure to confirm

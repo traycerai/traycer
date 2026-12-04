@@ -22,6 +22,7 @@ import {
   providersBeginApiKeyChangeResponseSchema,
   providersSettleApiKeyChangeResponseSchema,
   providersAwaitLoginResponseSchema,
+  PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   type ProvidersAwaitLoginResponse,
   type ProviderCliState,
   type ProviderLoginCapability,
@@ -30,6 +31,7 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 import {
   recordNegotiatedHostMethods,
+  recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostV115MutationV20Fixtures } from "@traycer/protocol/host/__tests__/__fixtures__/host-v1.1.5-mutation-v20";
@@ -50,6 +52,13 @@ import {
   teamProviderKeyHttpBoundary,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { z } from "zod";
+import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
+import { hostQueryKeys, providersListQueryKey } from "@/lib/query-keys";
+import {
+  buildProviderRateLimitEnvelopeFromSnapshot,
+  type ProviderRateLimitEnvelope,
+} from "@/lib/rate-limits/rate-limit-envelope";
+import { fetchProviderRateLimits } from "@/lib/rate-limits/provider-rate-limit-fetch";
 
 // The banner shows only for web-login providers; it receives live provider
 // `state` as a prop (from the composer's re-auth gate). Reconnect methods are
@@ -1441,6 +1450,157 @@ describe("<ProviderReauthBanner />", () => {
     expect(awaitVariables.signal).toBeInstanceOf(AbortSignal);
     expect(awaitVariables.readsProfileOutcome).toBe(false);
     expect(typeof awaitOptions.onSuccess).toBe("function");
+  });
+
+  it("retires old usage when authentication unmounts the banner before the guarded answer", async () => {
+    mocks.useRealAwaitLogin = true;
+    mockStartLoginAlwaysSucceeds();
+    const initial = antigravityState(CLAUDE_CAP);
+    let finish: (answer: ProvidersAwaitLoginResponse) => void = () => {
+      throw new Error("await not started");
+    };
+    const { client, spine, messenger } = buildEnvironmentClient({
+      hostId: "host-1",
+      handlers: {
+        "providers.list": () => ({ providers: [initial], native: null }),
+        "providers.awaitLogin": () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      },
+    });
+    realKeyChangeRigs.push({ spine });
+    mocks.realAwaitClient = client;
+    recordNegotiatedHostManifest("host-1", {
+      "host.getRateLimitUsage": { major: 6, minor: 1 },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    renderedClients.push(queryClient);
+    const listKey = providersListQueryKey("host-1");
+    const usageKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "host.getRateLimitUsage"
+    >("host-1", "host.getRateLimitUsage", {
+      accountContext: DEFAULT_ACCOUNT_CONTEXT,
+      providerId: "antigravity",
+      profileId: null,
+    });
+    queryClient.setQueryData(listKey, { providers: [initial], native: null });
+    queryClient.setQueryData(
+      usageKey,
+      buildProviderRateLimitEnvelopeFromSnapshot(
+        undefined,
+        {
+          provider: "antigravity",
+          available: true,
+          planName: "old",
+          groups: [],
+        },
+        1,
+      ),
+    );
+    function LiveGate() {
+      const state = useProvidersListForClient(client, {
+        enabled: true,
+        subscribed: true,
+      }).data?.providers.find((item) => item.providerId === "antigravity");
+      if (state?.auth.status === "authenticated") return null;
+      return (
+        <ProviderReauthBanner
+          epicId={null}
+          viewTabId={null}
+          providerId="antigravity"
+          state={state ?? initial}
+          reason="provider_unauthenticated"
+          profileId={null}
+          profileLabel={null}
+          onContinueOnAmbient={null}
+        />
+      );
+    }
+    baseRender(
+      <QueryClientProvider client={queryClient}>
+        <LiveGate />
+      </QueryClientProvider>,
+    );
+    await clickAuthenticate();
+    await waitFor(() =>
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "providers.awaitLogin",
+        ),
+      ).toHaveLength(1),
+    );
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    const authenticated = {
+      ...initial,
+      auth: { ...initial.auth, status: "authenticated" as const },
+    };
+    act(() => {
+      queryClient.setQueryData(listKey, {
+        providers: [authenticated],
+        native: null,
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByText(/Approve sign-in in your browser/)).toBeNull(),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const timerIndex = setTimeoutSpy.mock.calls.findIndex(
+      (call) => call[1] === PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
+    );
+    expect(timerIndex).toBeGreaterThanOrEqual(0);
+    const timerId: unknown = setTimeoutSpy.mock.results[timerIndex]?.value;
+    expect(timerId).toBeDefined();
+    act(() =>
+      finish(
+        providersAwaitLoginResponseSchema.parse({
+          state: authenticated,
+          existingProfileId: null,
+          codeRejected: false,
+          refusal: null,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryData(usageKey)).toBeUndefined(),
+    );
+    await waitFor(() => expect(clearTimeoutSpy).toHaveBeenCalledWith(timerId));
+    setTimeoutSpy.mockRestore();
+    clearTimeoutSpy.mockRestore();
+    await fetchProviderRateLimits(
+      {
+        hostId: "host-1",
+        queryClient,
+        request: () =>
+          Promise.resolve({
+            totalTokens: 0,
+            remainingTokens: 0,
+            providerRateLimits: {
+              provider: "antigravity",
+              available: false,
+              reason: "timeout",
+            },
+          }),
+      },
+      {
+        providerId: "antigravity",
+        accountContext: DEFAULT_ACCOUNT_CONTEXT,
+        profileId: null,
+      },
+      { force: true },
+    );
+    expect(
+      queryClient.getQueryData<ProviderRateLimitEnvelope>(usageKey)?.lastGood,
+    ).toBeNull();
   });
 
   it("does not re-read providers.list for a named completion on the real reauth await path", async () => {
