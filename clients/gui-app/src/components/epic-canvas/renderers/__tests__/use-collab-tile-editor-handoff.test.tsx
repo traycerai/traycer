@@ -61,10 +61,17 @@ describe("collaborative tile editor handoff", () => {
     if (handoff.current === null)
       throw new Error("Expected handoff registration");
     const activeHandoff: EditorHandoff = handoff.current;
+    expect(activeHandoff.ownsBinding(first)).toBe(true);
+    expect(activeHandoff.ownsBinding(second)).toBe(false);
+    expect(
+      activeHandoff.ownsBinding({ ...first, awareness: second.awareness }),
+    ).toBe(false);
     expect(activeHandoff.drain()).toBe(true);
     const prepared = activeHandoff.prepareInstall(second);
     if (prepared === null) throw new Error("Expected prepared handoff");
     act(() => prepared.install());
+    expect(activeHandoff.ownsBinding(first)).toBe(false);
+    expect(activeHandoff.ownsBinding(second)).toBe(true);
     expect(hook.result.current).toBe(editor);
     expect(editor.view).toBe(view);
     expect(view.dom).toBe(dom);
