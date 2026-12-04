@@ -1661,12 +1661,12 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
           newerToken,
         );
 
-        heldWrite.release();
-        await vi.waitFor(
-          () => expect(pending.built.session.isReady()).toBe(true),
-          WAIT,
+        const savedUpdate = relay.received.next(
+          credentialUpdateOf(newerToken.token),
         );
-        expect(relay.openGrants[0]).toBe(newerToken.token);
+        heldWrite.release();
+        await savedUpdate;
+        expect(relay.openGrants).toEqual(["older-unsaved-host-token"]);
         expect(relay.errors).toEqual([]);
       } finally {
         heldWrite.release();
@@ -1814,7 +1814,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
   );
 
   it(
-    "opens with a later token announced by another-host persistence",
+    "opens with its mint and pushes the token announced by another-host persistence after admission",
     async () => {
       const hostId = "era-unreadable-adopt-unannounced-change";
       const otherHostId = `${hostId}-other`;
@@ -1845,6 +1845,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       };
       const heldWrite = holdFirstWriteThenFail(backing);
       const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
       const pending = await startPendingRelayMint(
         hostId,
         heldWrite.persistence,
@@ -1875,10 +1876,13 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         const openReceived = relay.received.next(
           (message) => message.type === MuxFrameType.OPEN,
         );
+        const announcedUpdate = relay.received.next(
+          credentialUpdateOf(laterToken.token),
+        );
         heldWrite.release();
-        await openReceived;
+        await Promise.all([openReceived, announcedUpdate]);
 
-        expect(relay.openGrants).toEqual([laterToken.token]);
+        expect(relay.openGrants).toEqual([ownToken.token]);
       } finally {
         heldWrite.release();
         closeAndRetire(pending.built.session);

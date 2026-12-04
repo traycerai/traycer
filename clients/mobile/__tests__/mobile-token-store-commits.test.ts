@@ -140,7 +140,7 @@ describe("MobileTokenStore commit feed", () => {
       { token: accessToken("family-a"), refreshToken: "refresh-a" },
       identity("user-a"),
     );
-    await tokenStore.delete();
+    await tokenStore.delete(undefined);
 
     expect(commits).toHaveLength(2);
     expect(commits[0]).toMatchObject({
@@ -210,7 +210,7 @@ describe("MobileTokenStore destructive-change hook", () => {
       { token: accessToken("family-d"), refreshToken: "refresh-d" },
       identity("user-c"),
     );
-    await tokenStore.delete();
+    await tokenStore.delete(undefined);
 
     expect(
       outgoing.map(({ user, token }) => ({ user: user.id, token })),
@@ -235,7 +235,7 @@ describe("MobileTokenStore destructive-change hook", () => {
       throw new Error("native store unavailable");
     });
 
-    await tokenStore.delete();
+    await tokenStore.delete(undefined);
 
     await expect(tokenStore.get()).resolves.toBeNull();
     expect(warning).toHaveBeenCalledOnce();
@@ -272,7 +272,7 @@ describe("MobileTokenStore guarded network writes", () => {
 
     const rotation = tokenStore.rotate({ userId: "user-a", token: bearer });
     await vi.waitFor(() => expect(authMocks.refresh).toHaveBeenCalledOnce());
-    await tokenStore.delete();
+    await tokenStore.delete(undefined);
     refreshControl.finish({
       kind: "refreshed",
       token: accessToken("family-a"),
@@ -321,7 +321,7 @@ describe("MobileTokenStore guarded network writes", () => {
       { token: accessToken("new-family"), refreshToken: "new-refresh" },
       identity("new-user"),
     );
-    await tokenStore.delete();
+    await tokenStore.delete(undefined);
     probeControl.finish();
 
     await expect(migration).resolves.toBe("file-wins");
@@ -363,7 +363,7 @@ describe("MobileTokenStore guarded network writes", () => {
       refreshToken: "legacy-refresh",
     });
     await vi.waitFor(() => expect(authMocks.probe).toHaveBeenCalledOnce());
-    await tokenStore.delete();
+    await tokenStore.delete(undefined);
     probeControl.finish();
 
     await expect(migration).resolves.toBe("file-wins");

@@ -302,8 +302,10 @@ describe("desktop host-token source eras", () => {
     expect(tokens.lastFailureOf(USER_ID, owner)).toBeNull();
   });
 
-  it("empties the copy immediately and ignores a pre-forget event", async () => {
-    const { bridge, emit } = bridgeFixture();
+  it("retires the copied token only when main delivers the newer-era change", async () => {
+    const forgetAnswer = deferred<{ era: number }>();
+    const { bridge, emit, setEra } = bridgeFixture();
+    Reflect.set(bridge, "forgetUser", () => forgetAnswer.promise);
     const tokens = createDesktopHostTokenSource(bridge);
 
     await expect(
@@ -315,7 +317,7 @@ describe("desktop host-token source eras", () => {
     expect(tokens.current(USER_ID, HOST_ID)).toEqual(HOST_TOKEN);
 
     const forgetting = tokens.forgetUser(USER_ID);
-    expect(tokens.current(USER_ID, HOST_ID)).toBeNull();
+    expect(tokens.current(USER_ID, HOST_ID)).toEqual(HOST_TOKEN);
     emit({
       userId: USER_ID,
       hostId: HOST_ID,
@@ -323,13 +325,26 @@ describe("desktop host-token source eras", () => {
       era: 0,
       replaced: null,
     });
+
+    expect(tokens.current(USER_ID, HOST_ID)).toEqual(HOST_TOKEN);
+    setEra(1);
+    emit({
+      userId: USER_ID,
+      hostId: HOST_ID,
+      token: null,
+      era: 1,
+      replaced: null,
+    });
     expect(tokens.current(USER_ID, HOST_ID)).toBeNull();
+    expect(tokens.era(USER_ID)).toBe(1);
+
+    forgetAnswer.resolve({ era: 1 });
     await forgetting;
   });
 
-  it("announces each copied host when forgetting begins before main answers", async () => {
+  it("announces copied hosts when a targeted newer-era change retires the person", async () => {
     const forgetAnswer = deferred<{ era: number }>();
-    const { bridge, setEra } = bridgeFixture();
+    const { bridge, emit, setEra } = bridgeFixture();
     Reflect.set(bridge, "forgetUser", () => forgetAnswer.promise);
     const tokens = createDesktopHostTokenSource(bridge);
     const otherHostId = "computer-b";
@@ -345,14 +360,28 @@ describe("desktop host-token source eras", () => {
     );
 
     const forgetting = tokens.forgetUser(USER_ID);
+    expect(changes).toEqual([]);
+    expect(tokens.current(USER_ID, HOST_ID)).toEqual(HOST_TOKEN);
+    expect(tokens.current(USER_ID, otherHostId)).toEqual(HOST_TOKEN);
+
+    setEra(1);
+    emit({
+      userId: USER_ID,
+      hostId: HOST_ID,
+      token: null,
+      era: 1,
+      replaced: null,
+    });
     expect(changes).toEqual([
       { userId: USER_ID, hostId: HOST_ID },
       { userId: USER_ID, hostId: otherHostId },
     ]);
+    expect(tokens.current(USER_ID, HOST_ID)).toBeNull();
+    expect(tokens.current(USER_ID, otherHostId)).toBeNull();
 
-    setEra(1);
     forgetAnswer.resolve({ era: 1 });
     await forgetting;
+    expect(changes).toHaveLength(2);
     unsubscribe();
   });
 

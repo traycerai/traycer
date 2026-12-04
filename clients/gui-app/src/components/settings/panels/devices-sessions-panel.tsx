@@ -247,11 +247,14 @@ export function DevicesSessionsPanel() {
       session: UserSessionListItem,
       mutation: SessionMutation,
     ): Promise<void> => {
-      if (activeSessionFamilyId !== null) {
+      if (activeSessionFamilyId !== null || binding === null) {
         return;
       }
       setActionError(null);
       setActiveSessionFamilyId(session.familyId);
+      const revocation = binding.auth.prepareSessionRevocation(
+        session.familyId,
+      );
       try {
         await runStepUpProtectedAction({
           getCredential: () => stepUpCredentialRef.current,
@@ -263,14 +266,14 @@ export function DevicesSessionsPanel() {
             mutation.mutateAsync({
               familyId: session.familyId,
               useStepUpCredential,
+              isCurrent: revocation.isCurrent,
             }),
           nowMs: () => Date.now(),
         });
-        if (session.current && binding !== null) {
+        if (session.current)
           await useSignOutConfirmStore
             .getState()
-            .signOut(queryClient, binding.auth, "signOutAfterRevocation");
-        }
+            .signOut(queryClient, revocation.finishSignOut);
       } catch (error) {
         setActionError(actionErrorFromStepUpError(error));
       } finally {
@@ -285,20 +288,21 @@ export function DevicesSessionsPanel() {
       return;
     }
     setActionError(null);
+    const revocation = binding.auth.prepareSessionRevocation(null);
     try {
       await requestStepUpCredential("global-revoke");
       try {
-        await revokeAllSessions.mutateAsync(undefined);
+        await revokeAllSessions.mutateAsync(revocation.isCurrent);
       } catch (error) {
         if (!isStepUpRequiredError(error)) {
           throw error;
         }
         await requestStepUpCredential("global-revoke");
-        await revokeAllSessions.mutateAsync(undefined);
+        await revokeAllSessions.mutateAsync(revocation.isCurrent);
       }
       await useSignOutConfirmStore
         .getState()
-        .signOut(queryClient, binding.auth, "signOutAfterRevocation");
+        .signOut(queryClient, revocation.finishSignOut);
     } catch (error) {
       setActionError(actionErrorFromStepUpError(error));
     }

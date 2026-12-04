@@ -39,7 +39,7 @@ const fake = vi.hoisted(() => ({
   getVoiceAvailability: vi.fn<() => Promise<Availability>>(),
   era: { identity: "u1", credentialGeneration: 1 } as AuthEra,
   changes: new Set<RequestContextListener>(),
-  bearerRotations: new Set<() => void>(),
+  bearerRotations: new Set<(bearerChanged: boolean) => void>(),
   sessionVerifications: new Set<(nextEra: AuthEra) => void>(),
   requestContextProvider: null as Pick<
     RequestContextProvider,
@@ -116,7 +116,7 @@ function rotateBearer(): void {
     ...fake.era,
     credentialGeneration: fake.era.credentialGeneration + 1,
   };
-  for (const listener of [...fake.bearerRotations]) listener();
+  for (const listener of [...fake.bearerRotations]) listener(true);
 }
 
 function VoiceCallAvailabilityHarness(): ReactNode {

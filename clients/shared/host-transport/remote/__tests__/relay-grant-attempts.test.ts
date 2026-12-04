@@ -33,6 +33,7 @@ import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { emptyStreamRegistry, FakeRelayHost } from "./fake-relay-host";
 import { advanceFeedingHost } from "./reauth-test-support";
+import { unsignedJwt } from "../../../test-fixtures/unsigned-jwt";
 
 const HOST_ID = "relay-grant-attempts-host";
 const USER_ID = "user-relay-grant-attempts";
@@ -65,7 +66,11 @@ const PLAIN_TRANSPORT: TransportSettings = {
 };
 const emptyRpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
 
-type MintAnswer = "ok" | "unauthorized" | "not-admitted";
+type MintAnswer =
+  | "ok"
+  | "unauthorized"
+  | "not-admitted"
+  | { readonly kind: "ok"; readonly hostToken: string };
 
 /**
  * authn's attach-grant endpoint. Request `n` answers with relay pass
@@ -93,12 +98,14 @@ function scriptedAuthn(): ScriptedAuthn {
         Promise.resolve(scripted.get(own) ?? "ok"));
       if (answer === "unauthorized") return new Response("", { status: 401 });
       if (answer === "not-admitted") return new Response("", { status: 404 });
+      const hostToken =
+        typeof answer === "object" ? answer.hostToken : `host-token-${own}`;
       return new Response(
         JSON.stringify({
           grant: `relay-pass-${own}`,
           role: "client",
           expires_in: 300,
-          session_grant: `host-token-${own}`,
+          session_grant: hostToken,
           session_grant_expires_in: 3_600,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -329,6 +336,72 @@ describe("a relay session's grant mints, each for the attempt that asked", () =>
     await advance(0);
 
     expect(authn.calls()).toBe(1);
+  });
+
+  async function scriptShortPair(request: number): Promise<void> {
+    const now = Math.floor(Date.now() / 1_000);
+    await tokens.adopt(
+      USER_ID,
+      HOST_ID,
+      {
+        token: unsignedJwt({ iat: now, exp: now + 3_600 }),
+        expiresAtMs: (now + 3_600) * 1_000,
+      },
+      tokens.era(USER_ID),
+      () => true,
+    );
+    authn.script(request, {
+      kind: "ok",
+      hostToken: unsignedJwt({ iat: now + 2, exp: now + 120 }),
+    });
+  }
+
+  it("uses the dial's sign-in refresh for a refused replacement and opens with the recovered pair", async () => {
+    await scriptShortPair(1);
+    authn.script(2, "unauthorized");
+
+    const { session } = openTransport(PLAIN_TRANSPORT);
+    session.start();
+    await advanceUntil(() => session.isReady(), 10_000);
+
+    expect(revalidations).toBe(1);
+    expect(authn.calls()).toBe(3);
+    expect(relay.attachGrants).toEqual(["relay-pass-3"]);
+    expect(relay.openGrants).toEqual(["host-token-3"]);
+  });
+
+  it("keeps the dial's refresh spent when its replacement is also refused", async () => {
+    authn.script(1, "unauthorized");
+    await scriptShortPair(2);
+    const refuseReplacement = authn.hold(3);
+
+    const { session } = openTransport(PLAIN_TRANSPORT);
+    session.start();
+    await advanceUntil(() => authn.calls() === 3, 10_000);
+    await untilAnswerTaken(() => refuseReplacement("unauthorized"));
+
+    expect(revalidations).toBe(1);
+    expect(authn.calls()).toBe(3);
+    expect(relay.attachGrants).toEqual([]);
+    expect(relay.openGrants).toEqual([]);
+  });
+
+  it("drops the replacement refresh when the dial retires before it answers", async () => {
+    await scriptShortPair(1);
+    authn.script(2, "unauthorized");
+    const refresh = heldRefresh();
+    const { session } = openTransport(PLAIN_TRANSPORT);
+    session.start();
+    await advanceUntil(() => revalidations === 1, 10_000);
+
+    session.close();
+    retireAllRemoteSessions();
+    refresh.answer("rotated");
+    await advance(0);
+
+    expect(authn.calls()).toBe(2);
+    expect(relay.attachGrants).toEqual([]);
+    expect(relay.openGrants).toEqual([]);
   });
 
   it("keeps the held host-only token when an adopted token's write is released after its attempt was retired", async () => {
