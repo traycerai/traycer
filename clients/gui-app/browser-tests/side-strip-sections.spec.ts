@@ -121,6 +121,43 @@ test("cuts every title short before its trailing cell at 192px, the close inside
       cellBox.x + 0.5,
     );
   }
+  // The longest title's words, set on one line in its font, are wider than
+  // its box here, so what keeps them out of the trailing cell is the title's
+  // own clip: one line, cut at the box's edge.
+  const clipped = await title(page, "staging").evaluate((node) => {
+    const style = getComputedStyle(node);
+    const words = document.createElement("span");
+    words.textContent = node.textContent;
+    words.style.position = "absolute";
+    words.style.visibility = "hidden";
+    words.style.whiteSpace = "nowrap";
+    words.style.font = style.font;
+    words.style.letterSpacing = style.letterSpacing;
+    document.body.append(words);
+    const wordsWidth = words.getBoundingClientRect().width;
+    words.remove();
+    const box = node.getBoundingClientRect();
+    return {
+      wordsWidth,
+      boxWidth: box.width,
+      height: box.height,
+      lineHeight: parseFloat(style.lineHeight),
+      overflowX: style.overflowX,
+      whiteSpace: style.whiteSpace,
+    };
+  });
+  expect(
+    clipped.wordsWidth,
+    "the title's words are wider than its box at 192px",
+  ).toBeGreaterThan(clipped.boxWidth);
+  expect(["hidden", "clip"], "the title clips what overflows it").toContain(
+    clipped.overflowX,
+  );
+  expect(clipped.whiteSpace, "the title stays on one line").toBe("nowrap");
+  expect(clipped.height, "the title is one line tall").toBeCloseTo(
+    clipped.lineHeight,
+    0,
+  );
   const staging = row(page, "staging");
   const rowBox = await boxOf(shell(page, "staging"));
   await staging.hover();
@@ -207,4 +244,211 @@ test("signing in, pads the code panel's foot as much as its head", async ({
   expect(box.y + box.height - (field.y + field.height)).toBe(
     label.y - box.y - border,
   );
+});
+
+// The phone shell's strip keeps the open tabs' rows (`form=expanded`), always
+// at its default width: the Activity view's two-line rows under their section
+// headers, a waiting task's request and time on its second line, and a
+// working task's meter.
+test.describe("the phone strip's open tabs", () => {
+  const PHONE_STRIP = `${STRIP}&form=expanded`;
+
+  async function openPhoneStrip(page: Page, query: string): Promise<void> {
+    await page.goto(`${PHONE_STRIP}${query}`);
+    await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+    await nextFrames(page, 4);
+  }
+
+  /** The row's title text, the box its clip and fade apply to. */
+  const titleText = (page: Page, id: string): Locator =>
+    row(page, id).getByTestId("side-tab-title").locator(".header-tab-title-text");
+
+  test("draws Needs you and To review rows 52px tall and Working and Idle rows 32px tall", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "");
+
+    for (const id of ["staging", "onboarding", "release", "migration"]) {
+      expect((await boxOf(row(page, id))).height, id).toBe(52);
+    }
+    for (const id of ["gui", "cookie", "host", "layout", "launch", "react"]) {
+      expect((await boxOf(row(page, id))).height, id).toBe(32);
+    }
+  });
+
+  test("draws an expanded Needs you task whose agent says the request as a 32px row, the agent right below it", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "&agents=waiting");
+    const staging = row(page, "staging");
+    expect((await boxOf(staging)).height).toBe(52);
+
+    // The chevron takes its room on hover.
+    await staging.hover();
+    await staging.getByTestId("side-tab-disclosure").click();
+
+    const agent = page.getByTestId("strip-agent-fixture-staging-chat");
+    await expect(agent).toBeVisible();
+    const rowBox = await boxOf(staging);
+    const agentBox = await boxOf(agent);
+    expect(rowBox.height).toBe(32);
+    expect(agentBox.y).toBeGreaterThanOrEqual(rowBox.y + rowBox.height);
+    expect((await boxOf(row(page, "onboarding"))).y).toBeGreaterThanOrEqual(
+      agentBox.y + agentBox.height,
+    );
+  });
+
+  test("colours only the Needs you header amber", async ({ page }) => {
+    await openPhoneStrip(page, "");
+
+    const colourOf = (section: string): Promise<string> =>
+      page
+        .getByTestId(`side-strip-section-${section}`)
+        .evaluate((node) => getComputedStyle(node).color);
+    const needsYou = await colourOf("needs-you");
+    const others = await Promise.all(
+      ["to-review", "working", "idle"].map(colourOf),
+    );
+
+    expect(new Set(others).size).toBe(1);
+    expect(others[0]).not.toBe(needsYou);
+  });
+
+  test("keeps a two-line row's time on hover, and the close joins after it on the title's line", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "");
+    const staging = row(page, "staging");
+    const time = staging.getByTestId("side-tab-section-time");
+    const close = closeWrapper(page, "staging");
+    await expect(close).toHaveCSS("opacity", "0");
+    const timeAtRest = await boxOf(time);
+
+    await staging.hover();
+
+    await expect(close).toHaveCSS("opacity", "1");
+    await expect(time).toHaveCSS("opacity", "1");
+    const timeHovered = await boxOf(time);
+    const closeBox = await boxOf(
+      staging.getByTestId("tab-close-epic-fixture-staging"),
+    );
+    // The time steps aside for the close, which sits on the title's line.
+    expect(closeBox.x).toBeGreaterThanOrEqual(timeHovered.x + timeHovered.width);
+    expect(timeAtRest.x - timeHovered.x).toBeCloseTo(20, 0);
+    const titleBox = await boxOf(titleText(page, "staging"));
+    expect(closeBox.y + closeBox.height / 2).toBeCloseTo(
+      titleBox.y + titleBox.height / 2,
+      0,
+    );
+  });
+
+  test("has a one-line row's meter fade out where the close fades in, and the title does not move", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "");
+    const cookie = row(page, "cookie");
+    const meter = cookie.getByTestId("side-tab-meter");
+    const close = closeWrapper(page, "cookie");
+    await expect(meter).toBeVisible();
+    await expect(close).toHaveCSS("opacity", "0");
+    const titleAtRest = await boxOf(titleText(page, "cookie"));
+
+    await cookie.hover();
+
+    await expect(close).toHaveCSS("opacity", "1");
+    await expect(meter.locator("xpath=..")).toHaveCSS("opacity", "0");
+    const titleHovered = await boxOf(titleText(page, "cookie"));
+    expect(titleHovered.x).toBeCloseTo(titleAtRest.x, 1);
+    expect(titleHovered.width).toBeCloseTo(titleAtRest.width, 1);
+  });
+
+  test("draws a row's meter pips as 6px dots, never as two tall bars", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "");
+    const pips = await row(page, "cookie")
+      .getByTestId("side-tab-meter")
+      .locator("[data-pip]")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const box = node.getBoundingClientRect();
+          return {
+            width: box.width,
+            height: box.height,
+            radius: getComputedStyle(node).borderRadius,
+          };
+        }),
+      );
+    expect(pips.length).toBeGreaterThan(1);
+    for (const pip of pips) {
+      expect([pip.width, pip.height]).toEqual([6, 6]);
+      expect(parseFloat(pip.radius)).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  test("cuts a long title short before the time and the close, inside the row", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "&titles=long");
+    // The phone strip is always this wide, the width its rows are measured at.
+    expect((await boxOf(page.getByTestId("side-tab-strip"))).width).toBe(240);
+    const staging = row(page, "staging");
+    const time = staging.getByTestId("side-tab-section-time");
+
+    expect(
+      await titleText(page, "staging").evaluate(
+        (node) => node.scrollWidth > node.clientWidth,
+      ),
+      "the title is wider than its box",
+    ).toBe(true);
+    expect(
+      await time.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      "the time is whole",
+    ).toBe(true);
+    const rowBox = await boxOf(staging);
+
+    await staging.hover();
+    await nextFrames(page, 2);
+
+    const closeBox = await boxOf(
+      staging.getByTestId("tab-close-epic-fixture-staging"),
+    );
+    const timeBox = await boxOf(time);
+    expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(closeBox.x + 0.5);
+    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(
+      rowBox.x + rowBox.width,
+    );
+    // The second line gives way at its own edge and does not overflow the row.
+    const detailBox = await boxOf(
+      staging.getByTestId("side-tab-section-detail"),
+    );
+    expect(detailBox.x + detailBox.width).toBeLessThanOrEqual(
+      rowBox.x + rowBox.width,
+    );
+  });
+
+  test("fades a long second line at the edge, as the title does, instead of ending in an ellipsis", async ({
+    page,
+  }) => {
+    await openPhoneStrip(page, "&titles=long");
+    const staging = row(page, "staging");
+    // The request's words, after the detail's dot.
+    const detailText = staging
+      .getByTestId("side-tab-section-detail")
+      .locator(":scope > span:not([aria-hidden])")
+      .first();
+    const faded = (locator: Locator) =>
+      locator.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return { mask: style.maskImage, overflow: style.textOverflow };
+      });
+
+    expect(
+      await detailText.evaluate((node) => node.scrollWidth > node.clientWidth),
+      "the second line is wider than its box",
+    ).toBe(true);
+    expect(await faded(detailText)).toEqual(await faded(titleText(page, "staging")));
+    expect((await faded(detailText)).mask).toContain("linear-gradient");
+    expect((await faded(detailText)).overflow).toBe("clip");
+  });
 });

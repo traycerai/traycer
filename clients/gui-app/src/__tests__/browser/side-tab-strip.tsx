@@ -100,6 +100,9 @@ import "@/index.css";
  * `&agents=waiting` names the agent behind each waiting prompt (sections and
  * pairs), so a Needs you task can expand to the agent that asks.
  *
+ * `&titles=long` gives the sections scene's Staging a title and a request
+ * longer than an expanded strip's row, so their clip and fade have work to do.
+ *
  * `&rail=1` collapses the strip to the rail, which in the sections scene runs
  * the same tasks as tiles in the same sections.
  *
@@ -151,6 +154,8 @@ const PAIRS =
   new URLSearchParams(window.location.search).get("tasks") === "pairs";
 const WAITING_AGENTS =
   new URLSearchParams(window.location.search).get("agents") === "waiting";
+const LONG_TITLES =
+  new URLSearchParams(window.location.search).get("titles") === "long";
 /** `?drawer=1`: the list as the phone's drawer draws it, each row's mark in its card opener. */
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
@@ -183,7 +188,7 @@ function seedScene(): void {
   else if (PAIRS) seedSideStripPairs();
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
-  else seedSideStripSections();
+  else seedSideStripSections(LONG_TITLES);
 }
 const detachRequests: string[] = [];
 

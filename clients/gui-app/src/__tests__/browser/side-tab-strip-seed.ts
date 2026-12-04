@@ -237,10 +237,15 @@ function feedRow(input: {
  * icon and a colour of its own, and the group's colour is the one it draws.
  * Written through the product's own stores, as `seedSideStripTabs` is: the
  * strip draws all of it, reading the cloud feed, so the fixture mounts it in
- * the `cloud` feed mode.
+ * the `cloud` feed mode. With `longTitles`, Staging's title and the agent its
+ * request names are longer than an expanded strip's row.
  */
-export function seedSideStripSections(): void {
-  const staging = epicRef("Staging CDP verification");
+export function seedSideStripSections(longTitles: boolean): void {
+  const staging = epicRef(
+    longTitles
+      ? "Staging CDP verification across every regional cluster"
+      : "Staging CDP verification",
+  );
   const onboarding = epicRef("Onboarding copy");
   const release = epicRef("Release checklist");
   const migration = epicRef("Migration dry run");
@@ -316,7 +321,12 @@ export function seedSideStripSections(): void {
       feedRow({
         epicId: "fixture-staging",
         minutesAgo: 2,
-        kind: { prompt: "approval", agentTitle: "CDP verification pass" },
+        kind: {
+          prompt: "approval",
+          agentTitle: longTitles
+            ? "CDP verification pass for every regional cluster"
+            : "CDP verification pass",
+        },
       }),
       feedRow({
         epicId: "fixture-onboarding",
