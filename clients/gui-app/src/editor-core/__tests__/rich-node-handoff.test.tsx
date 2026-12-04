@@ -89,10 +89,13 @@ describe("rich node handoff", () => {
       await screen.findByRole("button", { name: "Open Synthetic image" }),
     );
     const dialog = await screen.findByRole("dialog");
+    dialog.focus();
+    expect(document.activeElement).toBe(dialog);
     const thirdState = prepareCollaborationState(first.editor, third, user);
     if (thirdState === null) throw new Error("Expected successor");
     act(() => first.editor.view.updateState(thirdState.state));
     expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(document.activeElement).toBe(dialog);
     first.editor.destroy();
     for (const item of [first, second, third]) {
       item.awareness.destroy();
