@@ -6919,7 +6919,14 @@ set-state-in-effect` forbids the effect form, and an effect would also
        The settings source (`panels/host-overview-settings-card.tsx`) uses the
        existing personal/local choices, move sheet and stop-sharing confirmation.
        Progress replaces the description while a move runs or has stopped, with
-       the select disabled. Details retains dates and the sharing history. A team
+       the select disabled. A give to a team does the same in every window
+       that shows the computer: "Giving this computer to <team>", from
+       `status.move`'s target and the environment list's name for it. One that
+       stopped leaves the row as it was, with "Giving this computer to <team>
+       was not finished." under it until the status shows another attempt. A
+       give dialog open in a window that did not start the give is replaced by
+       `GiveUnderWayDialog`, which closes by itself once an owner read names
+       the team. Details retains dates and the sharing history. A team
        source stays visible in the disabled select and the row says "Runs <label>", the same label the select shows, as "Runs Personal" does. Transfer choices appear only
        when a host supports them. A sandbox retains its known source in the same
        disabled control while its host is unreachable, with "Runs <label>" when the source is a team.
