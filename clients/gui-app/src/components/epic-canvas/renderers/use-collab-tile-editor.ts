@@ -6,8 +6,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Extension } from "@tiptap/core";
-import { Plugin, TextSelection } from "@tiptap/pm/state";
+import { TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import {
   absolutePositionToRelativePosition,
@@ -34,6 +33,7 @@ import {
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { notifyEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { carrySelection } from "@/editor-core/carry-selection";
+import { readEditorSelection } from "@/editor-core/read-editor-selection";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import {
   artifactCaretAwarenessKey,
@@ -124,7 +124,6 @@ function destroyFailedEditor(
 }
 
 function createEditorCallbackBridge(initial: {
-  readonly isWriteSealed: (() => boolean) | undefined;
   readonly onCommentShortcut: ((editor: Editor) => boolean) | null;
   readonly placeholderText: string;
   readonly titlePlaceholderText: string;
@@ -134,7 +133,6 @@ function createEditorCallbackBridge(initial: {
     update: (next: typeof initial) => {
       current = next;
     },
-    isWriteSealed: () => current.isWriteSealed?.() === true,
     comment: (editor: Editor) => current.onCommentShortcut?.(editor) ?? false,
     placeholder: () => current.placeholderText,
     titlePlaceholder: () => current.titlePlaceholderText,
@@ -146,7 +144,6 @@ interface UseCollabTileEditorParams {
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
   readonly editable: boolean;
-  readonly isWriteSealed?: () => boolean;
   /**
    * Caret identity for CollaborationCaret. Resolved by the consumer from
    * the auth store so two tabs on the same machine logged into different
@@ -202,7 +199,6 @@ export function useCollabTileEditor(
     fragment,
     awareness,
     editable,
-    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope,
@@ -214,7 +210,6 @@ export function useCollabTileEditor(
   } = params;
   const [latest] = useState(() =>
     createEditorCallbackBridge({
-      isWriteSealed,
       onCommentShortcut,
       placeholderText,
       titlePlaceholderText,
@@ -222,18 +217,11 @@ export function useCollabTileEditor(
   );
   useLayoutEffect(() => {
     latest.update({
-      isWriteSealed,
       onCommentShortcut,
       placeholderText,
       titlePlaceholderText,
     });
-  }, [
-    isWriteSealed,
-    latest,
-    onCommentShortcut,
-    placeholderText,
-    titlePlaceholderText,
-  ]);
+  }, [latest, onCommentShortcut, placeholderText, titlePlaceholderText]);
   const [generation, setGeneration] = useState(0);
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
@@ -254,26 +242,6 @@ export function useCollabTileEditor(
           onCommentShortcut: latest.comment,
           placeholderText: latest.placeholder,
           titlePlaceholderText: latest.titlePlaceholder,
-        }),
-        Extension.create({
-          name: "artifactBodyWriteSeal",
-          addProseMirrorPlugins() {
-            return [
-              new Plugin({
-                filterTransaction(transaction) {
-                  if (!transaction.docChanged || !latest.isWriteSealed())
-                    return true;
-                  const sync: unknown = transaction.getMeta(ySyncPluginKey);
-                  return (
-                    typeof sync === "object" &&
-                    sync !== null &&
-                    "isChangeOrigin" in sync &&
-                    sync.isChangeOrigin === true
-                  );
-                },
-              }),
-            ];
-          },
         }),
         ...(anchorScope === null
           ? []
@@ -297,14 +265,21 @@ export function useCollabTileEditor(
     },
     // `user.name` / `user.color` intentionally not in deps - caret identity
     // is advertised through awareness without a full editor rebuild.
-    // The shortcut and seal callbacks read their current values from refs.
+    // The shortcut callback reads its current value from the bridge.
     [generation, anchorScope?.epicId, anchorScope?.artifactId],
   );
 
   useLayoutEffect(() => {
-    if (editor !== null && !editor.isDestroyed)
-      setArtifactEditorEditable(editor, editable && !latest.isWriteSealed());
-  }, [editor, editable, latest]);
+    if (editor === null || editor.isDestroyed || editor.isEditable === editable)
+      return;
+    const selection = editor.view.hasFocus()
+      ? readEditorSelection(editor.view)
+      : null;
+    setArtifactEditorEditable(editor, editable);
+    if (selection !== null && !selection.eq(editor.state.selection)) {
+      editor.view.dispatch(editor.state.tr.setSelection(selection));
+    }
+  }, [editor, editable]);
 
   useLayoutEffect(() => {
     if (editor === null || editor.isDestroyed) return undefined;

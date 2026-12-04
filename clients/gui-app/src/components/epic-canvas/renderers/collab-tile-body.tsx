@@ -1,5 +1,4 @@
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
-import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { observeEditorHandoff } from "@/editor-core/editor-handoff-events";
 import { useStore } from "zustand";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -98,7 +97,6 @@ import { EditorContent } from "@tiptap/react";
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -833,11 +831,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   }, [canDraftComment, doc, epicId, viewTabId, tileId, node.id, setDraft]);
 
   const hasChildren = useChildIdsOf(node.id).length > 0;
-  const isBodyWriterSealed = bodyHandle.isBodyWriterSealed;
-  const isWriteSealed = useCallback(
-    () => isBodyWriterSealed?.(node.id) === true,
-    [isBodyWriterSealed, node.id],
-  );
   const installHandle: OpenEpicStoreHandle & {
     readonly registerBodyEditorInstall?: (
       artifactId: string,
@@ -854,7 +847,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     fragment,
     awareness,
     editable,
-    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope:
@@ -866,19 +858,14 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     registerHandoff,
   });
   const focusAvailable = useEditorFocusAvailable(editable);
-  const canRestoreFocus = useEffectEvent(() => focusAvailable);
   useLayoutEffect(() => {
     if (editor === null) return undefined;
     return observeArtifactBodyEditorMount(node.id, activeHandle, heldSource);
   }, [activeHandle, editor, heldSource, node.id]);
   useLayoutEffect(() => {
     if (!editable || editor === null) return undefined;
-    return bodyHandle.registerBodyWriter?.(node.id, (suspended) => {
-      if (suspended && canRestoreFocus()) focusHandover.capture(editor);
-      setArtifactEditorEditable(editor, !suspended);
-      if (!suspended && canRestoreFocus()) focusHandover.restore(editor);
-    });
-  }, [bodyHandle, doc, editable, editor, focusHandover, node.id]);
+    return bodyHandle.registerBodyWriter?.(node.id, () => {});
+  }, [bodyHandle, doc, editable, editor, node.id]);
   const { ownedDraftRange, canShowDraft } = useOwnedDraftForBody({
     epicId,
     tileId,
@@ -1167,7 +1154,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                     editor={editor}
                     handover={focusHandover}
                     available={focusAvailable}
-                    isWriteSealed={isWriteSealed}
                   >
                     <EditorContent editor={editor} />
                   </EditorFocusBoundary>
