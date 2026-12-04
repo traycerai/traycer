@@ -378,6 +378,89 @@ describe("collaborative tile editor handoff", () => {
     second.doc.destroy();
   });
 
+  it("does not settle on an interim composing transaction before the final input", async () => {
+    const first = body("Alpha");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor");
+    const active = handoff.current;
+    const settled = vi.fn();
+    const stop = active.onInputSettled(settled);
+    act(() => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionstart", { bubbles: true }),
+      );
+      editor.view.dom.dispatchEvent(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          isComposing: true,
+          inputType: "insertCompositionText",
+        }),
+      );
+      editor.view.dom.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          isComposing: true,
+          inputType: "insertCompositionText",
+        }),
+      );
+      editor.view.dispatch(editor.view.state.tr.insertText("x", 2));
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true, data: "x" }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(active.drain()).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    act(() => {
+      editor.view.dom.dispatchEvent(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          inputType: "insertFromComposition",
+        }),
+      );
+      editor.view.dom.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertFromComposition",
+        }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(active.drain()).toBe(false);
+    act(() => editor.view.dispatch(editor.view.state.tr.insertText("y", 3)));
+    await waitFor(() => expect(settled).toHaveBeenCalledOnce());
+    expect(first.fragment.toJSON()).toContain("xy");
+    stop();
+    hook.unmount();
+    first.awareness.destroy();
+    first.doc.destroy();
+  });
+
   it("waits for the final composition transaction before notifying a waiting handoff", async () => {
     const first = body("Alpha");
     const user = { name: "Synthetic", color: "#112233" };
