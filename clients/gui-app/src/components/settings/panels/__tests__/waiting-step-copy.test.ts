@@ -77,7 +77,7 @@ describe("waitingStepCopy", () => {
     });
   });
 
-  it("asks for the page code or URL when the sign-in needs it", () => {
+  it("asks for the code shown after approval", () => {
     expect(
       waitingStepCopy({
         phase: "idle",
@@ -89,7 +89,7 @@ describe("waitingStepCopy", () => {
       }),
     ).toEqual({
       title: "Approve sign-in in your browser",
-      guidance: "Paste the code or page URL below.",
+      guidance: "Paste the code shown after approval.",
     });
   });
 

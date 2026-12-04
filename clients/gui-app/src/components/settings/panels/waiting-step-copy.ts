@@ -65,7 +65,7 @@ export function waitingStepCopy(args: {
   return {
     title: "Approve sign-in in your browser",
     guidance: args.manualCode
-      ? "Paste the code or page URL below."
+      ? "Paste the code shown after approval."
       : "We opened the sign-in page in your browser. We'll continue automatically after you approve.",
   };
 }
