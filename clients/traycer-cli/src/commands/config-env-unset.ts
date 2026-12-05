@@ -29,6 +29,7 @@ export function buildConfigEnvUnsetCommand(
       });
     }
     await saveConfig<boolean>({
+      refuseWhenPlacementUnread: true,
       inEnvironment: async (target) => {
         const variables = await listEnvironmentVariables(target);
         if (variables.has(args.key)) {

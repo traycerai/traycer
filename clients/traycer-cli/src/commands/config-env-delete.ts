@@ -41,6 +41,7 @@ export function buildConfigEnvDeleteCommand(
 ): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     const removed = await saveConfig({
+      refuseWhenPlacementUnread: false,
       inEnvironment: async (target) => {
         const deleted = await deleteEnvironmentVariable(target, args.key);
         return deleted || (await deleteEnvOverride(args.key));

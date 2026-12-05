@@ -443,6 +443,21 @@ function lastCall(method: string, path: string): FetchCall | undefined {
 }
 
 describe("config env direct environment storage", () => {
+  it("refuses unset when placement is unreadable even if a host answers", async () => {
+    await signInAndEnroll();
+    failFetch();
+    runHost("host-test-1", {
+      "config.env.set": { key: "SHARED", value: null },
+    });
+    const before = await configFileContents();
+    const error = await buildConfigEnvUnsetCommand({ key: "SHARED" })(
+      makeCtx(),
+    ).catch((value: unknown) => value);
+    expect(error).toMatchObject({ code: CLI_ERROR_CODES.CLOUD_UNREACHABLE });
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+    expect(await configFileContents()).toBe(before);
+  });
+
   it("refuses to mask a variable supplied by the environment", async () => {
     await signInAndEnroll();
     variableRows = [
@@ -2561,6 +2576,51 @@ describe("config shell direct environment storage", () => {
     },
   );
 
+  it("reports the local selection after removing the environment shell", async () => {
+    await signInAndEnroll();
+    await setShell("/file/shell", ["--file"]);
+    shellRows = [
+      {
+        key: "shell",
+        os: null,
+        value: { path: "/environment/shell", args: [] },
+        revision: 1,
+      },
+    ];
+    const result = await buildConfigShellRemoveCommand({
+      path: "/environment/shell",
+    })(makeCtx());
+    expect(result.data).toEqual({ removed: true, path: "/file/shell" });
+    expect((await configShellGetCommand(makeCtx())).data).toMatchObject({
+      path: "/file/shell",
+    });
+  });
+
+  it("removes only rows naming the requested shell and reports the fallback", async () => {
+    await signInAndEnroll();
+    const os = hostOsOfPlatform(process.platform);
+    if (os === null) throw new Error("test platform has no environment OS");
+    shellRows = [
+      { key: "shell", os, value: { path: "/shell/a", args: [] }, revision: 1 },
+      {
+        key: "shell",
+        os: "any",
+        value: { path: "/shell/b", args: [] },
+        revision: 2,
+      },
+    ];
+    const result = await buildConfigShellRemoveCommand({ path: "/shell/a" })(
+      makeCtx(),
+    );
+    expect(result.data).toEqual({ removed: true, path: "/shell/b" });
+    expect(shellRows).toMatchObject([
+      { os: "any", value: { path: "/shell/b" } },
+    ]);
+    expect((await configShellGetCommand(makeCtx())).data).toMatchObject({
+      path: "/shell/b",
+    });
+  });
+
   it("forgets the local selection while an environment shell remains in force", async () => {
     await signInAndEnroll();
     const path = "/file/shell";
@@ -2923,6 +2983,10 @@ describe("config shell direct environment storage", () => {
           ? "all operating systems was not deleted"
           : "all operating systems could not be confirmed deleted",
       );
+      expect(error.message).toContain(
+        status === 409 ? "Run the command again" : "Check the environment",
+      );
+      expect(hostMethodsAsked()).toEqual(["environment.readNow"]);
       expect(variableRows).toMatchObject([{ os: "any" }]);
       expect(
         calls
@@ -2941,6 +3005,67 @@ describe("config shell direct environment storage", () => {
       expect(await configFileContents()).toBe(before);
       await buildConfigEnvDeleteCommand({ key: "PARTIAL_DELETE" })(makeCtx());
       expect(variableRows).toEqual([]);
+    },
+  );
+
+  it.each(["variable", "shell"] as const)(
+    "does not direct a blind retry when the last %s delete commits without a reply",
+    async (kind) => {
+      await signInAndEnroll();
+      const os = hostOsOfPlatform(process.platform);
+      if (os === null) throw new Error("test platform has no environment OS");
+      await setEnvOverride("LOST_REPLY", "local");
+      await setShell("/file/shell", ["--file"]);
+      if (kind === "variable")
+        variableRows = [
+          { key: "LOST_REPLY", os, value: { value: "os" }, revision: 1 },
+          {
+            key: "LOST_REPLY",
+            os: "any",
+            value: { value: "any" },
+            revision: 2,
+          },
+        ];
+      else
+        shellRows = [
+          {
+            key: "shell",
+            os,
+            value: { path: "/env/shell", args: [] },
+            revision: 1,
+          },
+          {
+            key: "shell",
+            os: "any",
+            value: { path: "/env/shell", args: [] },
+            revision: 2,
+          },
+        ];
+      const realFetch = globalThis.fetch;
+      let deletes = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+            const result = await realFetch(input, init);
+            if (init?.method === "DELETE" && ++deletes === 2)
+              throw new Error("response lost");
+            return result;
+          },
+        ),
+      );
+      const error = await (
+        kind === "variable"
+          ? buildConfigEnvDeleteCommand({ key: "LOST_REPLY" })(makeCtx())
+          : configShellResetCommand(makeCtx())
+      ).catch((value: unknown) => value);
+      expect(error).toMatchObject({
+        exitCode: 1,
+        message: expect.stringContaining("Check the environment"),
+      });
+      expect(kind === "variable" ? variableRows : shellRows).toEqual([]);
+      expect(await getEnvOverride("LOST_REPLY")).toBe("local");
+      expect((await readCliConfig()).shell.path).toBe("/file/shell");
     },
   );
 

@@ -62,6 +62,7 @@ function saveShell(args: ConfigShellSetArgs): Promise<{
 }> {
   const requestArgs = args.args === null ? null : [...args.args];
   return saveConfig({
+    refuseWhenPlacementUnread: false,
     inEnvironment: (target) =>
       saveEnvironmentShell(target, {
         op: "set",

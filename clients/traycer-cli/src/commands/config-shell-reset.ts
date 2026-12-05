@@ -15,6 +15,7 @@ export const configShellResetCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
   const selection = await saveConfig<{ readonly path: string | null }>({
+    refuseWhenPlacementUnread: false,
     inEnvironment: (target) => saveEnvironmentShell(target, { op: "reset" }),
     viaHost: async (signIn) => {
       const answer = await writeConfigViaRunningHost(

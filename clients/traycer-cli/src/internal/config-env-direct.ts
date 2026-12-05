@@ -511,6 +511,7 @@ async function handOver(signIn: SignIn, environmentId: string): Promise<void> {
  * running, the unreachable error stands and the shared file is not written.
  */
 export async function saveConfig<T>(save: {
+  readonly refuseWhenPlacementUnread: boolean;
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
   readonly viaHost: (signIn: HostAuth | null) => Promise<T | null>;
   readonly toFile: () => Promise<T>;
@@ -544,7 +545,8 @@ export async function saveConfig<T>(save: {
         return inEnvironment({ ...placement, environmentId });
     } else {
       if (!unreachableBeforeChange.has(error)) throw error;
-      if (placement?.kind === "environment") throw error;
+      if (placement?.kind === "environment" || save.refuseWhenPlacementUnread)
+        throw error;
       const answered = await placedByHost(
         () => save.viaHost(askedWhilePlacementUnread(pinnedHostAuth(signIn))),
         error,
@@ -748,7 +750,7 @@ async function deleteItem(
       const failure = cliError({
         code:
           error instanceof CliError ? error.code : CLI_ERROR_CODES.UNEXPECTED,
-        message: `Deleted ${kind} ${key} for ${scope(deleted)}; ${kind} ${key} for ${scope(row)} ${status}. Run the command again to finish.`,
+        message: `Deleted ${kind} ${key} for ${scope(deleted)}; ${kind} ${key} for ${scope(row)} ${status}. ${status === "was not deleted" ? "Run the command again to finish." : "Check the environment before running the command again."}`,
         details: { key, kind, deletedOs: deleted.os, remainingOs: row.os },
         exitCode: 1,
       });
@@ -1052,18 +1054,33 @@ export async function saveEnvironmentShellEntry(
   const next = moved === null || sameSelection(moved, inForce) ? null : moved;
   if (environment === null && (next === null || next.path === null))
     return null;
+  let remainingRows = rows;
   if (next !== null) {
-    if (next.path === null) await deleteItem(target, rows, "shell", SHELL_KEY);
-    else
+    if (next.path === null) {
+      const matching = rows.filter((row) => {
+        const parsed = shellValueSchema.safeParse(row.value);
+        return (
+          row.key === SHELL_KEY &&
+          parsed.success &&
+          shellPathsEqual(parsed.data.path, operation.path)
+        );
+      });
+      await deleteItem(target, matching, "shell", SHELL_KEY);
+      const here = rowsHere(matching, SHELL_KEY);
+      remainingRows = rows.filter(
+        (row) => row !== here.own && row !== here.any,
+      );
+    } else
       await putItem(target, rows, "shell", SHELL_KEY, {
         path: next.path,
         args: [...(next.args ?? [])],
       });
   }
   const { entries, changed } = await changeShellEntries(operation);
-  return {
-    selection: next ?? inForce,
-    entries,
-    entryChanged: changed || next !== null,
-  };
+  const selection =
+    next?.path === null
+      ? (rowsInForce(remainingRows, shellValueSchema).get(SHELL_KEY) ??
+        (await readCliConfig()).shell)
+      : (next ?? inForce);
+  return { selection, entries, entryChanged: changed || next !== null };
 }

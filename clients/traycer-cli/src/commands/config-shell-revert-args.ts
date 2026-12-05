@@ -28,6 +28,7 @@ export function buildConfigShellRevertArgsCommand(args: {
       });
     }
     const next = await saveConfig({
+      refuseWhenPlacementUnread: false,
       inEnvironment: async (target) => {
         const effect = await saveEnvironmentShellEntry(target, {
           op: "revertArgs",
