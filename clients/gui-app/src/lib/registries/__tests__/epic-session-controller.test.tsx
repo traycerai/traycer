@@ -7625,6 +7625,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const TAB_ID = `tab-${host}-body-${String(dirty)}-${nextGuid}`;
       const ARTIFACT_ID = "spec-pool-body";
       const EPOCH = "body-epoch-1";
+      resetAuth("signed-in", "synthetic-user");
       const controller = getEpicSessionController();
       const registry = __getOpenEpicRegistryForTests();
       const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
@@ -7657,6 +7658,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       });
       const originalHandle = registry.peek(EPIC_ID);
       assertTestFixture(originalHandle, "expected pool task handle");
+      expect(originalHandle.userId).toBe("synthetic-user");
       const releaseBody = originalHandle.store
         .getState()
         .acquireArtifactBodyLease(ARTIFACT_ID);
@@ -9677,15 +9679,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
-  // Held from the swap with no seed served, the display retries a terminally
-  // unavailable successor body only on editor remount. Until the accepted seed
-  // arrives it is held; then a word typed into it is carried once, and a clean
-  // display is released at once with nothing to carry.
+  // A held editor gets one automatic retry after the first terminal refusal,
+  // then parks through unmount until a genuine remount. At the accepted seed,
+  // a typed word is carried once and a clean display is released without carry.
   it.each([
     { caseName: "a word typed into the held body", typeWord: true },
     { caseName: "nothing typed", typeWord: false },
   ])(
-    "retries a terminally unavailable held body only on editor remount, then carries or releases it at the accepted seed ($caseName)",
+    "allows one automatic retry, then parks until remount and carries or releases at the accepted seed ($caseName)",
     async ({ typeWord }) => {
       const EPIC_ID = "epic-held-terminal-body-retry";
       const TAB_ID = "tab-held-terminal-body-retry";
@@ -9766,7 +9767,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getState()
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(outgoingFragment, "expected outgoing editor body");
-      const handoff = registerRecordingBodyEditorHandoff(
+      let handoff = registerRecordingBodyEditorHandoff(
         sourceHandle,
         ARTIFACT_ID,
         () => true,
@@ -9862,28 +9863,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           ],
         ).toBe("unavailable"),
       );
-      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
-      expect(outgoingFragment.toJSON()).toContain("host revision");
-      expect(outgoingFragment.toJSON().includes("post-hold edit")).toBe(
-        typeWord,
-      );
-      expect(observerStop).toBeDefined();
-      const firstMountedStop = observerStop;
-      assertTestFixture(firstMountedStop, "expected mounted observer cleanup");
-      firstMountedStop();
-      observerStop = undefined;
-      expect(successorSession.bodyLanes).toHaveLength(1);
-
-      observerStop = observeArtifactBodyEditorMount(
-        ARTIFACT_ID,
-        successorHandle,
-        sourceHandle,
-      );
-      assertTestFixture(observerStop, "expected remounted body observer");
       await waitFor(() => expect(successorSession.bodyLanes).toHaveLength(2));
       const secondLane = successorSession.bodyLanes.at(1);
-      assertTestFixture(secondLane, "expected the one remount retry lane");
+      assertTestFixture(
+        secondLane,
+        "expected the held editor's automatic retry lane",
+      );
       reportTerminalBodyUnavailable(secondLane, SUCCESSOR_EPOCH);
+      await act(async () => {
+        await successorWorker.flush();
+      });
       await waitFor(() =>
         expect(
           successorHandle.store.getState().artifactRooms.stateByArtifactId[
@@ -9897,10 +9886,18 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         typeWord,
       );
       expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
-      const secondMountedStop = observerStop;
-      assertTestFixture(secondMountedStop, "expected second observer cleanup");
-      secondMountedStop();
+      expect(successorSession.bodyLanes).toHaveLength(2);
+      expect(observerStop).toBeDefined();
+      const firstMountedStop = observerStop;
+      assertTestFixture(firstMountedStop, "expected mounted observer cleanup");
+      firstMountedStop();
       observerStop = undefined;
+      handoff.unregister();
+      await act(async () => {
+        await sourceWorker.flush();
+        await successorWorker.flush();
+      });
+      expect(sourceHandle.mountedBodyIds?.()).not.toContain(ARTIFACT_ID);
       expect(successorSession.bodyLanes).toHaveLength(2);
 
       observerStop = observeArtifactBodyEditorMount(
@@ -9908,10 +9905,20 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         successorHandle,
         sourceHandle,
       );
-      assertTestFixture(observerStop, "expected observer after second refusal");
+      assertTestFixture(observerStop, "expected remounted body observer");
+      handoff = registerRecordingBodyEditorHandoff(
+        sourceHandle,
+        ARTIFACT_ID,
+        () => true,
+      );
       await waitFor(() => expect(successorSession.bodyLanes).toHaveLength(3));
       const acceptedLane = successorSession.bodyLanes.at(2);
-      assertTestFixture(acceptedLane, "expected accepted-seed body lane");
+      assertTestFixture(acceptedLane, "expected the remount retry lane");
+      const secondMountedStop = observerStop;
+      assertTestFixture(secondMountedStop, "expected second observer cleanup");
+      secondMountedStop();
+      observerStop = undefined;
+      expect(successorSession.bodyLanes).toHaveLength(3);
       const acceptedSeed = new Y.Doc();
       docs.push(acceptedSeed);
       Y.applyUpdate(acceptedSeed, Y.encodeStateAsUpdate(sourceSeed));
