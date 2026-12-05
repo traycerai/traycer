@@ -88,6 +88,34 @@ describe("createKeyedSeenStore", () => {
     }
   });
 
+  it("keeps a mark taken in the same millisecond as the held one when storage refuses the write", () => {
+    vi.mocked(Date.now).mockReturnValue(5000);
+    const store = createKeyedSeenStore(STORAGE_KEY, 1);
+    store.getState().markSeen("v", "older");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+
+    store.getState().markSeen("v", "newer");
+
+    expect(keyedSeen(store.getState().seen, "v", "newer")).toBe(true);
+    expect(keyedSeen(store.getState().seen, "v", "older")).toBe(false);
+  });
+
+  it("keeps the newer of two same-millisecond marks in the store and after a reopen", () => {
+    vi.mocked(Date.now).mockReturnValue(5000);
+    const store = createKeyedSeenStore(STORAGE_KEY, 1);
+    store.getState().markSeen("v", "older");
+    store.getState().markSeen("v", "newer");
+
+    const reopened = createKeyedSeenStore(STORAGE_KEY, 1);
+
+    for (const { seen } of [store.getState(), reopened.getState()]) {
+      expect(keyedSeen(seen, "v", "newer")).toBe(true);
+      expect(keyedSeen(seen, "v", "older")).toBe(false);
+    }
+  });
+
   it("keeps the newest persisted mark when the clock moves backward", () => {
     const store = createKeyedSeenStore(STORAGE_KEY, 1);
     store.getState().markSeen("v", "newest");
