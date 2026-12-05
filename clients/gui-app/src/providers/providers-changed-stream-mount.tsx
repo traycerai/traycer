@@ -57,6 +57,7 @@ function ProvidersChangedHostStream(props: {
 function ProvidersChangedSubscription(): ReactNode {
   const wsStreamClient = useWsStreamClient();
   const support = useStreamMethodSupport("providers.changed");
+  const unsupported = support === "unsupported";
   const hostId = useStreamHostId();
   const queryClient = useQueryClient();
 
@@ -64,7 +65,7 @@ function ProvidersChangedSubscription(): ReactNode {
     if (
       wsStreamClient === null ||
       hostId === null ||
-      support === "unsupported"
+      unsupported
     ) {
       return;
     }
@@ -99,7 +100,7 @@ function ProvidersChangedSubscription(): ReactNode {
         // read sent after it. The refetch is not fenced by `disposed`: the
         // cancel has already dropped that first fetch, and only it replaces it.
         void queryClient
-          .cancelQueries({ queryKey })
+          .cancelQueries({ queryKey, type: "active" })
           .then(() => queryClient.invalidateQueries({ queryKey }));
       }
     };
@@ -145,7 +146,7 @@ function ProvidersChangedSubscription(): ReactNode {
       currentClient = null;
       hostConnection.release();
     };
-  }, [hostId, queryClient, support, wsStreamClient]);
+  }, [hostId, queryClient, unsupported, wsStreamClient]);
 
   return null;
 }
