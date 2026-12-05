@@ -666,8 +666,14 @@ export class DesktopHostFleetSource implements HostFleetSource {
         if (admitted[scope] !== null) continue;
         const incoming = scoped[scope];
         if (incoming === null) continue;
+        const otherScope = scope === "personal" ? "team" : "personal";
+        // The winner may have moved a host between scopes. Prefer its row in
+        // this scope when both scopes name it, and otherwise consult the other.
         const currentRows = new Map(
-          this.rows[scope].map((row) => [row.hostId, row]),
+          [...this.rows[otherScope], ...this.rows[scope]].map((row) => [
+            row.hostId,
+            row,
+          ]),
         );
         const candidates = incoming.flatMap((row) => {
           if (row.pqPublicKey == null) return [];
@@ -678,10 +684,10 @@ export class DesktopHostFleetSource implements HostFleetSource {
             return [];
           }
           const currentRow = currentRows.get(row.hostId);
-          return currentRow !== undefined &&
-            sameHostStaticKey(row.hostId, row.publicKey, currentRow.publicKey)
+          if (currentRow === undefined) return [row];
+          return sameHostStaticKey(row.hostId, row.publicKey, currentRow.publicKey)
             ? [{ ...row, publicKey: currentRow.publicKey }]
-            : [row];
+            : [];
         });
         if (candidates.length === 0) continue;
         const observed = await applyHostKeyPinsDeferred(candidates);

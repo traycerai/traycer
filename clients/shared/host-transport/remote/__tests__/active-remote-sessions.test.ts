@@ -2279,14 +2279,25 @@ describe("negotiated suite and key observation (rule 4)", () => {
       );
     const stream = view.subscribe("s" as never, {} as never);
     const closes: StreamCloseReason[] = [];
-    stream.onStatusChange((_status, reason) => {
-      if (reason !== null) closes.push(reason);
+    const statuses: string[] = [];
+    const closeNotified = new Promise<void>((resolve) => {
+      stream.onStatusChange((status, reason) => {
+        statuses.push(status);
+        if (reason !== null) closes.push(reason);
+        resolve();
+      });
     });
-    await Promise.resolve();
+    await closeNotified;
 
     expect(afterDispatch).toBeInstanceOf(HostTransportFailureError);
     expect(afterDispatch).toMatchObject({ message: "Remote session is closed" });
+    // Public classification only: a failure with no fatal details and no
+    // not-sent mark is read as possibly dispatched. The not-sent mark itself
+    // is independent and absent here, while it is present before dispatch.
     expect(mayHaveReachedHost(afterDispatch)).toBe(true);
+    expect(
+      afterDispatch instanceof HostTransportFailureError && wasRequestNotSent(afterDispatch),
+    ).toBe(false);
     expect(beforeDispatch).toBeInstanceOf(HostTransportFailureError);
     expect(beforeDispatch).toMatchObject({ message: "Remote session is closed" });
     expect(mayHaveReachedHost(beforeDispatch)).toBe(false);
@@ -2294,8 +2305,14 @@ describe("negotiated suite and key observation (rule 4)", () => {
       beforeDispatch instanceof HostTransportFailureError && wasRequestNotSent(beforeDispatch),
     ).toBe(true);
     expect(closes).toHaveLength(1);
-    expect(JSON.stringify(closes[0])).not.toContain("superseded");
-    expect(closes[0]).toMatchObject({ kind: "fatalError", details: { code: "CLIENT_CLOSED" } });
+    expect(statuses).toEqual(["closed"]);
+    expect(closes[0]).toMatchObject({
+      kind: "fatalError",
+      details: {
+        code: "CLIENT_CLOSED",
+        reason: "stream client was already closed (unknown)",
+      },
+    });
 
     view.close();
   });

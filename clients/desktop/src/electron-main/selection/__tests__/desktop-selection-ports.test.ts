@@ -111,9 +111,15 @@ vi.mock("../../host/local-host-identity", async (importOriginal) => {
   };
 });
 
+/** Every line the fleet source logs, at any level, message and detail together. */
+const loggedLines: string[] = [];
 const silentLog: AuthorityLog = {
-  debug: () => undefined,
-  warn: () => undefined,
+  debug: (message, detail) => {
+    loggedLines.push(`${message} ${JSON.stringify(detail)}`);
+  },
+  warn: (message, detail) => {
+    loggedLines.push(`${message} ${JSON.stringify(detail)}`);
+  },
 };
 
 function signedInSnapshot(
@@ -2797,7 +2803,9 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       pqPublicKey: pq,
     });
 
-    async function withPinsAndNewerPush(): Promise<{
+    async function withPinsAndNewerPush(
+      winner: "personal-push" | "team-listing",
+    ): Promise<{
       readonly fleet: DesktopHostFleetSource;
       readonly pins: Map<string, string>;
       readonly pqPins: Map<string, string>;
@@ -2805,6 +2813,8 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       readonly setNow: (value: number) => void;
       readonly rawPoll: { rows: HostListItem[] };
       readonly published: RegisteredHostsPush[];
+      readonly pinCalls: string[];
+      readonly pinPqCalls: string[];
     }> {
       const dir = await makeTempDir();
       const authSession = new DesktopAuthSession();
@@ -2815,15 +2825,19 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       const pins = new Map<string, string>();
       const pqPins = new Map<string, string>();
       const mismatches: HostKeyPinMismatchError[] = [];
+      const pinCalls: string[] = [];
+      const pinPqCalls: string[] = [];
       installHostKeyPinStore({
         store: {
           read: async (hostId) => pins.get(hostId) ?? null,
           pin: async (hostId, key) => {
+            pinCalls.push(`${hostId}:${key}`);
             if (!pins.has(hostId)) pins.set(hostId, key);
             return pins.get(hostId) ?? key;
           },
           readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
-          pinPq: async (hostId, _publicKey, key) => {
+          pinPq: async (hostId, publicKey, key) => {
+            pinPqCalls.push(`${hostId}:${publicKey}:${key}`);
             if (!pqPins.has(hostId)) {
               pqPins.set(hostId, key);
             }
@@ -2844,31 +2858,61 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
           response: { hosts: rawPoll.rows },
         }),
       });
-      // The newer read: a push at 300 that first-sight pins S and K.
       setNow(300);
-      await fleet.acceptPushedRows({
-        response: { hosts: [keyed(C1S_NEW_S, pqKeyWire("pq-NEW"))] },
-        readAtMs: 300,
-        openedAtGeneration: 0,
-      });
+      if (winner === "personal-push") {
+        // The newer read: a push at 300 that first-sight pins S and K.
+        await fleet.acceptPushedRows({
+          response: { hosts: [keyed(C1S_NEW_S, pqKeyWire("pq-NEW"))] },
+          readAtMs: 300,
+          openedAtGeneration: 0,
+        });
+      } else {
+        // A newer full bearer listing replaces both scopes: the host is a team row.
+        rawPoll.rows = [
+          {
+            ...buildTeamHostListItem("remote-host"),
+            publicKey: C1S_NEW_S,
+            pqPublicKey: pqKeyWire("pq-NEW"),
+          },
+        ];
+        await fleet.refresh();
+      }
       expect(pins.get("remote-host")).toBe(C1S_NEW_S);
       expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
-      return { fleet, pins, pqPins, mismatches, setNow, rawPoll, published };
+      return {
+        fleet,
+        pins,
+        pqPins,
+        mismatches,
+        setNow,
+        rawPoll,
+        published,
+        pinCalls,
+        pinPqCalls,
+      };
     }
 
-    /** One existing S mismatch (pinned = the new S, offered = the old), and the published rows are still the winner's. */
-    function expectOneSMismatchAndWinnerRow(
-      mismatches: readonly HostKeyPinMismatchError[],
+    /** Only the scope-level ordering diagnostic may follow a losing read: nothing names the host, either S, a K or a mismatch. */
+    function expectNoRowLogged(logsBefore: number): void {
+      for (const line of loggedLines.slice(logsBefore)) {
+        expect(line).toContain("dropped an older registry read");
+        for (const forbidden of [
+          "remote-host",
+          C1S_OLD_S,
+          C1S_NEW_S,
+          pqKeyWire("pq-NEW"),
+          pqKeyWire("pq-OLD"),
+          "mismatch",
+        ]) {
+          expect(line).not.toContain(forbidden);
+        }
+      }
+    }
+
+    /** The winner's row is what stays published, and no row ever carried the old S. */
+    function expectWinnerRowOnly(
       published: readonly RegisteredHostsPush[],
     ): void {
-      expect(mismatches).toHaveLength(1);
-      expect(mismatches[0]).toMatchObject({
-        hostId: "remote-host",
-        pinnedKey: C1S_NEW_S,
-        offeredKey: C1S_OLD_S,
-      });
-      // The winner's row is what stays published, with its own metadata and
-      // keys, not the stale read's.
       const final = published
         .at(-1)
         ?.response.hosts.find((host) => host.hostId === "remote-host");
@@ -2876,7 +2920,6 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         hostId: "remote-host",
         publicKey: C1S_NEW_S,
         pqPublicKey: pqKeyWire("pq-NEW"),
-        status: keyed(C1S_NEW_S, pqKeyWire("pq-NEW")).status,
       });
       expect(
         published.some((push) =>
@@ -2886,7 +2929,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     }
 
     it("an older pushed listing with no K is dropped without a mismatch and leaves the pins as the newer read set them", async () => {
-      const { fleet, pins, pqPins, mismatches } = await withPinsAndNewerPush();
+      const { fleet, pins, pqPins, mismatches } = await withPinsAndNewerPush("personal-push");
       try {
         await fleet.acceptPushedRows({
           response: { hosts: [keyed(C1S_NEW_S, null)] },
@@ -2903,17 +2946,56 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       }
     });
 
-    it("an older pushed listing with a different valid S for the pinned host is refused by the existing S pin check, reported once, and leaves the pins as the newer read set them", async () => {
-      const { fleet, pins, pqPins, mismatches, published } =
-        await withPinsAndNewerPush();
+    it("an older pushed listing with a different valid S for a host in the winning fleet is excluded entirely: no pin call, no mismatch, no row-level log, no stale row", async () => {
+      const { fleet, pins, pqPins, mismatches, published, pinCalls, pinPqCalls } =
+        await withPinsAndNewerPush("personal-push");
       try {
+        const pinsBefore = pinCalls.length;
+        const pinPqsBefore = pinPqCalls.length;
+        const logsBefore = loggedLines.length;
         await fleet.acceptPushedRows({
           response: { hosts: [keyed(C1S_OLD_S, pqKeyWire("pq-NEW"))] },
           readAtMs: 100,
           openedAtGeneration: 0,
         });
 
-        expectOneSMismatchAndWinnerRow(mismatches, published);
+        expect(pinCalls).toHaveLength(pinsBefore);
+        expect(pinPqCalls).toHaveLength(pinPqsBefore);
+        expectNoRowLogged(logsBefore);
+        expect(mismatches).toEqual([]);
+        expectWinnerRowOnly(published);
+        expect(pins.get("remote-host")).toBe(C1S_NEW_S);
+        expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
+      } finally {
+        fleet.dispose();
+        clearHostKeyPinStore();
+      }
+    });
+
+    it("a late personal push of the old S, after a newer bearer listing moved the host to a team row with the new S, is excluded: no pin, no mismatch, no held K for the old S, and the team winner stays published", async () => {
+      const { fleet, pins, pqPins, mismatches, published, pinCalls, pinPqCalls } =
+        await withPinsAndNewerPush("team-listing");
+      try {
+        const pinsBefore = pinCalls.length;
+        const pinPqsBefore = pinPqCalls.length;
+        const logsBefore = loggedLines.length;
+        await fleet.acceptPushedRows({
+          response: { hosts: [keyed(C1S_OLD_S, pqKeyWire("pq-OLD"))] },
+          readAtMs: 100,
+          openedAtGeneration: 0,
+        });
+
+        expect(pinCalls).toHaveLength(pinsBefore);
+        expect(pinPqCalls).toHaveLength(pinPqsBefore);
+        expect(resolveHeldHostPqKey("remote-host", C1S_OLD_S, null)).toBeNull();
+        expectNoRowLogged(logsBefore);
+        expect(mismatches).toEqual([]);
+        expectWinnerRowOnly(published);
+        expect(
+          published
+            .at(-1)
+            ?.response.hosts.find((row) => row.hostId === "remote-host")?.owner,
+        ).toMatchObject({ kind: "team" });
         expect(pins.get("remote-host")).toBe(C1S_NEW_S);
         expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
       } finally {
@@ -2923,7 +3005,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     });
 
     it("an older pushed listing with a different valid K for the same host and S is reported once as a changed key and leaves the pins as the newer read set them", async () => {
-      const { fleet, pins, pqPins, mismatches } = await withPinsAndNewerPush();
+      const { fleet, pins, pqPins, mismatches } = await withPinsAndNewerPush("personal-push");
       try {
         await fleet.acceptPushedRows({
           response: { hosts: [keyed(C1S_NEW_S, pqKeyWire("pq-OLD"))] },
@@ -2942,15 +3024,31 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       }
     });
 
-    it("an older polled listing with the previous S and K is refused by the existing S pin check, reported once, and changes no pin", async () => {
-      const { fleet, pins, pqPins, mismatches, setNow, rawPoll, published } =
-        await withPinsAndNewerPush();
+    it("an older polled listing with the previous S and K for a host in the winning fleet is excluded entirely and changes no pin", async () => {
+      const {
+        fleet,
+        pins,
+        pqPins,
+        mismatches,
+        setNow,
+        rawPoll,
+        published,
+        pinCalls,
+        pinPqCalls,
+      } = await withPinsAndNewerPush("personal-push");
       try {
+        const pinsBefore = pinCalls.length;
+        const pinPqsBefore = pinPqCalls.length;
+        const logsBefore = loggedLines.length;
         rawPoll.rows = [keyed(C1S_OLD_S, pqKeyWire("pq-OLD"))];
         setNow(100);
         await fleet.refresh();
 
-        expectOneSMismatchAndWinnerRow(mismatches, published);
+        expect(pinCalls).toHaveLength(pinsBefore);
+        expect(pinPqCalls).toHaveLength(pinPqsBefore);
+        expectNoRowLogged(logsBefore);
+        expect(mismatches).toEqual([]);
+        expectWinnerRowOnly(published);
         expect(pins.get("remote-host")).toBe(C1S_NEW_S);
         expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
       } finally {
@@ -3056,7 +3154,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     });
 
     it("a newer listing that really does change K is still refused", async () => {
-      const { fleet, mismatches, pqPins } = await withPinsAndNewerPush();
+      const { fleet, mismatches, pqPins } = await withPinsAndNewerPush("personal-push");
       try {
         await fleet.acceptPushedRows({
           response: { hosts: [keyed(C1S_NEW_S, pqKeyWire("pq-IMPOSTER"))] },

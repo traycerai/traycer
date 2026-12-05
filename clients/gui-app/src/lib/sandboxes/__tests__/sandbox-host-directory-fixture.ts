@@ -5,6 +5,10 @@ import {
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 
 /**
  * A sandbox host's directory row: a remote row carrying sandbox facts. `team`
@@ -30,12 +34,12 @@ export function sandboxHostEntry(
       appVersion: null,
       lastSeenAt: null,
     },
-    publicKey: `pubkey-${hostId}`,
+    publicKey: staticKeyHex(hostId),
     owner:
       team === null
         ? { kind: "user", id: AUTHENTICATED_USER_FIXTURE_ID }
         : { kind: "team", id: team.id, name: team.name },
-    pqPublicKey: null,
+    pqPublicKey: pqKeyWire(hostId),
     relayFuseGrace: false,
     sandbox: {
       state: "awake",
