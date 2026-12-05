@@ -897,6 +897,7 @@ export async function provisionInstalledHostCredential(
           sawSilentOpen = true;
           consecutiveSilentOpens += 1;
           if (
+            !recoveryPending &&
             consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS &&
             isHostBelowCompatibilityFloor(acknowledgedHostVersion())
           ) {
@@ -947,7 +948,10 @@ export async function provisionInstalledHostCredential(
         case "timeout":
           return await settleAfterRecovery();
       }
-      if (consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS) {
+      if (
+        !recoveryPending &&
+        consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS
+      ) {
         break;
       }
       // Pace the re-dial. Without this the loop is bounded only by the
