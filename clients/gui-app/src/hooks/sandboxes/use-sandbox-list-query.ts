@@ -42,7 +42,7 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    queryFn: async ({ client }) => {
+    queryFn: async ({ client, signal }) => {
       if (signedInUserId() !== userId)
         throw new Error("Sandbox account changed");
       const sentAt = Date.now();
@@ -58,6 +58,7 @@ export function sandboxListQueryOptions(
       }
       if (account.changed || signedInUserId() !== userId)
         throw new Error("Sandbox account changed");
+      if (signal.aborted) throw new Error("Sandbox list cancelled");
       if (result.kind === "ok") {
         listReadStarts.set(result.response, sentAt);
         observeAwakeResumes(client, result.response.sandboxes, sentAt, userId);

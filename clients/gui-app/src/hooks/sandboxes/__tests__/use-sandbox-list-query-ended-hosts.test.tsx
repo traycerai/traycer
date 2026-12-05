@@ -36,8 +36,10 @@ import {
   useSandboxList,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
+  usePendingSandboxResume,
   useSandboxControlOperation,
   useSandboxOperation,
+  resumeActionBlocked,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -280,6 +282,89 @@ describe("the sandbox list query", () => {
     clock.mockRestore();
   });
 
+  it("does not let a cancelled awake response complete Resume after a suspended answer was accepted", async () => {
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(1_000);
+    const row = sandboxSummaryFixture({
+      id: "sbx-cancelled-awake",
+      state: "suspended",
+    });
+    state.binding?.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [row] },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useSandboxControlOperation(row.id), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+
+    const response = Promise.withResolvers<void>();
+    const mutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: sandboxMutationKeys.verb(row.id),
+      mutationFn: () => response.promise,
+      onMutate: () => ({ userId: "u-me" }),
+    });
+    clock.mockReturnValue(2_000);
+    let completion = Promise.resolve();
+    act(() => {
+      completion = mutation.execute("resume");
+    });
+    await waitFor(() => expect(result.current?.kind).toBe("pending"));
+
+    const cancelledResponse = Promise.withResolvers<{
+      kind: "ok";
+      response: { sandboxes: (typeof row)[] };
+    }>();
+    state.binding?.auth.listSandboxes.mockImplementationOnce(
+      () => cancelledResponse.promise,
+    );
+    const options = sandboxListQueryOptions(
+      state.binding?.auth ?? null,
+      "u-me",
+      true,
+    );
+    const read = options.queryFn;
+    if (read === undefined) throw new Error("sandbox list query has no reader");
+    const controller = new AbortController();
+    clock.mockReturnValue(3_000);
+    const oldRead = read({
+      client: queryClient,
+      queryKey: options.queryKey,
+      signal: controller.signal,
+      meta: options.meta,
+    });
+    await waitFor(() =>
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(2),
+    );
+
+    controller.abort();
+    cancelledResponse.resolve({
+      kind: "ok",
+      response: {
+        sandboxes: [sandboxSummaryFixture({ id: row.id, state: "awake" })],
+      },
+    });
+    await expect(oldRead).rejects.toThrow("Sandbox list cancelled");
+    expect(result.current).toMatchObject({ kind: "pending", verb: "resume" });
+    expect(queryClient.getQueryData(options.queryKey)).toEqual({
+      sandboxes: [row],
+    });
+
+    await act(async () => {
+      response.resolve();
+      await completion;
+    });
+    clock.mockRestore();
+  });
+
   it("retains an observed Resume failure after a newer operation succeeds", async () => {
     const clock = vi.spyOn(Date, "now");
     clock.mockReturnValue(1_000);
@@ -372,6 +457,82 @@ describe("the sandbox list query", () => {
         verb: "resume",
       }),
     );
+    clock.mockRestore();
+  });
+
+  it("keeps a late Resume failure after Stop but marks it ineligible for Retry", async () => {
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(1_000);
+    const row = sandboxSummaryFixture({
+      id: "sbx-resume-then-stop",
+      state: "suspended",
+    });
+    state.binding?.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [row] },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => ({
+        operation: useSandboxControlOperation(row.id),
+        verb: useSandboxVerb(row.id),
+      }),
+      { wrapper },
+    );
+    await waitFor(() =>
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+
+    const resumeResponse =
+      Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    state.binding?.auth.runSandboxVerb.mockImplementation((_id, verb) =>
+      verb === "resume"
+        ? resumeResponse.promise
+        : Promise.resolve({ kind: "ok", settled: true, state: "stopped" }),
+    );
+    clock.mockReturnValue(2_000);
+    let resumeCompletion: Promise<unknown> = Promise.resolve();
+    act(() => {
+      resumeCompletion = result.current.verb.mutateAsync("resume");
+    });
+    await waitFor(() => expect(result.current.operation?.kind).toBe("pending"));
+
+    const awake = sandboxSummaryFixture({ id: row.id, state: "awake" });
+    state.binding?.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [awake] },
+    });
+    clock.mockReturnValue(3_000);
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(result.current.operation).toBeNull());
+
+    await act(async () => {
+      await result.current.verb.mutateAsync("stop");
+    });
+    expect(result.current.operation).toBeNull();
+
+    await act(async () => {
+      resumeResponse.resolve({
+        kind: "network-error",
+        detail: "resume failed after stop",
+      });
+      await resumeCompletion.catch(() => undefined);
+    });
+    await waitFor(() =>
+      expect(result.current.operation).toMatchObject({
+        kind: "failed",
+        verb: "resume",
+        superseded: true,
+      }),
+    );
+    expect(state.toastError).toHaveBeenCalledTimes(1);
     clock.mockRestore();
   });
 
@@ -522,5 +683,63 @@ describe("the sandbox list query", () => {
       await completion;
     });
     clock.mockRestore();
+  });
+
+  it("keeps an older pending Resume guarded while a newer operation is pending", async () => {
+    const row = sandboxSummaryFixture({
+      id: "sbx-older-resume",
+      state: "awake",
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        mutations: { retry: false },
+        queries: { retry: false },
+      },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => ({
+        pendingResume: usePendingSandboxResume(row.id),
+        operation: useSandboxOperation(row.id),
+        verb: useSandboxVerb(row.id),
+      }),
+      { wrapper },
+    );
+    const resumeResponse =
+      Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    const stopResponse =
+      Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
+    state.binding?.auth.runSandboxVerb.mockImplementation((_id, verb) =>
+      verb === "resume" ? resumeResponse.promise : stopResponse.promise,
+    );
+
+    let resumeCompletion: Promise<unknown> = Promise.resolve();
+    act(() => {
+      resumeCompletion = result.current.verb.mutateAsync("resume");
+    });
+    await waitFor(() => expect(result.current.pendingResume).toBe(true));
+    let stopCompletion: Promise<unknown> = Promise.resolve();
+    act(() => {
+      stopCompletion = result.current.verb.mutateAsync("stop");
+    });
+    await waitFor(() =>
+      expect(result.current.operation).toMatchObject({
+        kind: "pending",
+        verb: "stop",
+      }),
+    );
+
+    expect(result.current.pendingResume).toBe(true);
+    expect(resumeActionBlocked("resume", result.current.pendingResume)).toBe(
+      true,
+    );
+
+    await act(async () => {
+      stopResponse.resolve({ kind: "ok", settled: true, state: "stopped" });
+      resumeResponse.resolve({ kind: "ok", settled: true, state: "awake" });
+      await Promise.all([stopCompletion, resumeCompletion]);
+    });
   });
 });

@@ -32,7 +32,7 @@ export function observeAwakeResumes(
   userId: string | null,
 ): void {
   for (const sandbox of sandboxes) {
-    if (sandbox.state !== "awake") continue;
+    if (sandbox.state !== "awake" || sandbox.frozen) continue;
     const key = hashKey(sandboxMutationKeys.verb(sandbox.id));
     for (const mutation of client.getMutationCache().getAll()) {
       const context = mutation.state.context;

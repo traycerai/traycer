@@ -6,7 +6,12 @@ import {
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useSandboxControlOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import {
+  resumeActionBlocked,
+  sandboxRetryHandler,
+  usePendingSandboxResume,
+  useSandboxControlOperation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type {
   ChatSandboxLine,
@@ -62,6 +67,7 @@ function FrozenSandboxFooter(props: {
   const { sandbox, configuration } = props.state;
   const verb = useSandboxVerb(sandbox.id);
   const operation = useSandboxControlOperation(sandbox.id);
+  const pendingResume = usePendingSandboxResume(sandbox.id);
   const pending = operation?.kind === "pending";
   const retryVerb =
     configuration.kind === "team" &&
@@ -92,7 +98,13 @@ function FrozenSandboxFooter(props: {
           type="button"
           size="sm"
           variant="ghost"
-          disabled={pending}
+          disabled={
+            pending ||
+            resumeActionBlocked(
+              sandbox.state === "stopped" ? "start" : "resume",
+              pendingResume,
+            )
+          }
           onClick={() =>
             verb.mutate(sandbox.state === "stopped" ? "start" : "resume")
           }
@@ -121,8 +133,16 @@ function FrozenSandboxFooter(props: {
         name={sandbox.displayName}
         configuration={configuration}
         operation={retryVerb === null ? null : operation}
-        busy={pending}
-        onRetry={retryVerb === null ? null : () => verb.mutate(retryVerb)}
+        busy={pending || (retryVerb === "resume" && pendingResume)}
+        onRetry={sandboxRetryHandler(
+          operation,
+          (action) =>
+            action === retryVerb &&
+            action === (sandbox.state === "stopped" ? "start" : "resume"),
+          (action) => {
+            if (action !== "destroy") verb.mutate(action);
+          },
+        )}
       />
     </div>
   );

@@ -6,7 +6,10 @@ import {
   type SandboxLifecycleVerb,
 } from "@traycer/protocol/host/sandbox-control";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
+import {
+  useIsMutatingOf,
+  useMutationStateOf,
+} from "@/hooks/use-mutation-state-of";
 import {
   SandboxDestroySkippedError,
   type SandboxDestroyRequest,
@@ -36,27 +39,74 @@ export type SandboxRowOperation =
       readonly code: string | null;
       readonly reference: string;
       readonly destroyRequest: SandboxDestroyRequest;
+      readonly superseded?: boolean;
     };
 
-export function isPendingResume(
-  operation: SandboxRowOperation | null,
-): boolean {
-  return operation?.kind === "pending" && operation.verb === "resume";
+export function usePendingSandboxResume(sandboxId: string): boolean {
+  const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  const predicate = useCallback(
+    (mutation: Mutation) => {
+      const context = mutation.state.context;
+      return (
+        mutation.state.variables === "resume" &&
+        typeof context === "object" &&
+        context !== null &&
+        "userId" in context &&
+        context.userId === userId
+      );
+    },
+    [userId],
+  );
+  return (
+    useIsMutatingOf({
+      mutationKey: sandboxMutationKeys.verb(sandboxId),
+      exact: true,
+      status: "pending",
+      predicate,
+    }) > 0
+  );
 }
 
 export function resumeActionBlocked(
   action: string | null,
-  operation: SandboxRowOperation | null,
+  pendingResume: boolean,
 ): boolean {
-  return action === "resume" && isPendingResume(operation);
+  return action === "resume" && pendingResume;
 }
 
 export function controlActionBusy(
   pendingVerb: SandboxRowVerb | null,
   action: string | null,
-  operation: SandboxRowOperation | null,
+  pendingResume: boolean,
 ): boolean {
-  return pendingVerb !== null || resumeActionBlocked(action, operation);
+  return pendingVerb !== null || resumeActionBlocked(action, pendingResume);
+}
+
+export function canRetrySandboxOperation(
+  operation: SandboxRowOperation | null,
+  offered: (verb: SandboxRowVerb) => boolean,
+): boolean {
+  return operation?.kind === "failed" && offered(operation.verb);
+}
+
+export function sandboxFailureBusy(
+  busy: boolean,
+  operation: SandboxRowOperation | null,
+  pendingResume: boolean,
+): boolean {
+  return (
+    busy ||
+    (operation?.kind === "failed" &&
+      resumeActionBlocked(operation.verb, pendingResume))
+  );
+}
+
+export function sandboxRetryHandler(
+  operation: SandboxRowOperation | null,
+  offered: (verb: SandboxRowVerb) => boolean,
+  retry: (verb: SandboxRowVerb) => void,
+): ((verb: SandboxRowVerb) => void) | null {
+  return canRetrySandboxOperation(operation, offered) ? retry : null;
 }
 
 interface OperationEntry {
@@ -64,6 +114,10 @@ interface OperationEntry {
   readonly verb: unknown;
   readonly status: string;
   readonly failureCutoff: number | null;
+  readonly variables: unknown;
+  readonly submittedAt: number;
+  readonly error: Error | null;
+  readonly observedAwake: boolean;
 }
 
 function retainedFailure<T extends OperationEntry>(
@@ -141,12 +195,32 @@ function useOperation(
     [destroyKey, observation],
   );
   const operations = useMutationStateOf({ predicate }, select);
-  let latest = operations.reduce<(typeof operations)[number] | null>(
+  return selectOperation(operations, control);
+}
+
+function newestOperation(operations: OperationEntry[]): OperationEntry | null {
+  return operations.reduce<OperationEntry | null>(
     (newest, entry) =>
       newest === null || entry.order > newest.order ? entry : newest,
     null,
   );
-  if (latest !== null) latest = retainedFailure(operations, latest);
+}
+
+function operationWithRetainedFailure(
+  operations: OperationEntry[],
+): [OperationEntry | null, number | undefined] {
+  const newest = newestOperation(operations);
+  return [
+    newest === null ? null : retainedFailure(operations, newest),
+    newest?.order,
+  ];
+}
+
+function selectOperation(
+  operations: OperationEntry[],
+  control: boolean,
+): SandboxRowOperation | null {
+  const [latest, newestOrder] = operationWithRetainedFailure(operations);
   if (latest === null || !isRowVerb(latest.verb)) return null;
   if (latest.status === "pending") {
     if (control && latest.verb === "resume" && latest.observedAwake)
@@ -176,6 +250,7 @@ function useOperation(
     code,
     reference,
     destroyRequest: destroyRetryRequest(latest.variables),
+    superseded: latest.order !== newestOrder,
   };
 }
 

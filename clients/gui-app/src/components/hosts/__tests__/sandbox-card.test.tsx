@@ -796,6 +796,8 @@ describe("the header Resume action", () => {
     );
 
     const resume = screen.queryByTestId("sandbox-card-resume");
+    expect(resume).not.toBeNull();
+    expect(resume?.querySelector('[role="status"]')).toBeNull();
     if (resume !== null) fireEvent.click(resume);
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     await act(async () => {
