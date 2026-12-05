@@ -52,7 +52,7 @@ export async function saveOwnExecutables(
       ? client.request("environment.agentDefinitions.list", {})
       : null,
   ]);
-  for (const row of rows) {
+  const resolved = rows.map((row) => {
     const text =
       row.kind === "setup_script"
         ? setup?.scripts.find((script) => script.os === row.os)?.text
@@ -61,6 +61,9 @@ export async function saveOwnExecutables(
           )?.text;
     if (text === undefined)
       throw new Error("A moving setting is no longer on this computer");
+    return { row, text };
+  });
+  for (const { row, text } of resolved) {
     const answer = await cloud.send("environment.configuration.items.put", {
       environmentId,
       kind: row.kind,
