@@ -2,10 +2,27 @@ import {
   traycerDataRoot,
   withDataRootPaths,
 } from "@traycer/protocol/config/data-root";
-import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  mkdtemp,
+  mkdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  desktopPresencePath,
+  serializeDesktopPresence,
+} from "@traycer/protocol/config/desktop-presence";
+import {
+  hostLifecyclePolicyPath,
+  serializeHostLifecyclePolicy,
+  type HostLifecycleMode,
+} from "@traycer/protocol/config/host-lifecycle-policy";
+import { formatDarwinProcessStartIdentity } from "@traycer/protocol/host/lifecycle/process-start-identity";
 import type { SpawnEvidenceBaseline } from "../../host/spawn-evidence";
 import type { RunResult } from "../process-runner";
 
@@ -39,6 +56,45 @@ vi.mock("../process-runner", async (importOriginal) => {
     runCommand: (command: string, args: readonly string[]) => {
       if (scheduler.run === null) throw new Error("no scheduler installed");
       return scheduler.run(command, args);
+    },
+  };
+});
+
+/** The desktop a presence record names, and what reading and probing it saw. */
+const desktop = vi.hoisted(() => ({
+  pid: 424_242,
+  verdict: "dead" as "alive-same" | "dead",
+  probed: [] as number[],
+  /** The data folder in force at each presence read. */
+  reads: [] as string[],
+}));
+vi.mock("../../store/process-identity", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../store/process-identity")>();
+  return {
+    ...actual,
+    verifyProcessIdentityAsync: (
+      token: Parameters<typeof actual.verifyProcessIdentityAsync>[0],
+    ) => {
+      if (token.pid !== desktop.pid)
+        return actual.verifyProcessIdentityAsync(token);
+      desktop.probed.push(token.pid);
+      return Promise.resolve(desktop.verdict);
+    },
+  };
+});
+vi.mock("../../host/lifecycle-files", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/lifecycle-files")>();
+  const { traycerDataRoot } =
+    await import("@traycer/protocol/config/data-root");
+  return {
+    ...actual,
+    readDesktopPresence: (
+      environment: Parameters<typeof actual.readDesktopPresence>[0],
+    ) => {
+      desktop.reads.push(traycerDataRoot());
+      return actual.readDesktopPresence(environment);
     },
   };
 });
@@ -157,6 +213,9 @@ function installScheduler(onDemand: () => Promise<void>): void {
 beforeEach(() => {
   demands = [];
   baselines.length = 0;
+  desktop.verdict = "dead";
+  desktop.probed.length = 0;
+  desktop.reads.length = 0;
   setWindowsTaskUserSidReaderForTests(() => SID);
   setWindowsAccountSidResolverForTests(async () => null);
   setWindowsTaskHiddenProbeForTests(async () => false);
@@ -286,3 +345,209 @@ describe.skipIf(process.platform === "win32").each([
     expect(traycerDataRoot()).toBe(pinned);
   });
 });
+
+async function writePolicy(
+  root: string,
+  mode: HostLifecycleMode,
+): Promise<void> {
+  await mkdir(hostHome(root), { recursive: true });
+  await writeFile(
+    hostLifecyclePolicyPath(hostHome(root)),
+    serializeHostLifecyclePolicy({
+      v: 1,
+      rev: 1,
+      mode,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      updatedBy: "cli",
+    }),
+  );
+}
+
+async function writePresence(root: string): Promise<void> {
+  const identity = formatDarwinProcessStartIdentity("Sun Jul 6 12:00:00 2026");
+  if (identity === null) throw new Error("the fixture identity did not parse");
+  await writeFile(
+    desktopPresencePath(hostHome(root)),
+    serializeDesktopPresence({
+      v: 1,
+      pid: desktop.pid,
+      processStartIdentity: identity,
+      onExit: "keep",
+      policyRev: 1,
+      writtenAt: "2026-01-01T00:00:00.000Z",
+    }),
+  );
+}
+
+describe.skipIf(process.platform === "win32")(
+  "the relocated start under the passed folder's lifecycle policy",
+  () => {
+    /** `mode` under the passed folder, `pinnedMode` under the process's own. */
+    async function arrange(
+      mode: HostLifecycleMode,
+      pinnedMode: HostLifecycleMode,
+      recorded: boolean,
+    ): Promise<Folders> {
+      const folders = await activationFolders();
+      installBootTask(folders.passed);
+      await writePolicy(folders.passed, mode);
+      await writePolicy(folders.pinned, pinnedMode);
+      if (recorded) await writePresence(folders.passed);
+      installScheduler(() => publishPid(folders.passed));
+      return folders;
+    }
+
+    it.each<{
+      readonly mode: HostLifecycleMode;
+      readonly presence: string;
+      readonly recorded: boolean;
+    }>([
+      { mode: "linked", presence: "no desktop record", recorded: false },
+      { mode: "ask", presence: "no desktop record", recorded: false },
+      { mode: "stop-if-idle", presence: "no desktop record", recorded: false },
+      { mode: "none", presence: "no desktop record", recorded: false },
+      { mode: "linked", presence: "a dead desktop", recorded: true },
+    ])(
+      "parks under $mode with $presence: no demand, no error, not running",
+      async ({ mode, recorded }) => {
+        const { passed } = await arrange(mode, "background", recorded);
+
+        await expect(
+          startRelocatedHost(label, passed, () => undefined),
+        ).resolves.toBe(false);
+        expect(demands).toEqual([]);
+        expect(desktop.reads).toEqual([passed]);
+        expect(desktop.probed).toEqual(recorded ? [desktop.pid] : []);
+      },
+    );
+
+    it("starts under a non-background mode while the desktop is alive", async () => {
+      const { passed } = await arrange("linked", "background", true);
+      desktop.verdict = "alive-same";
+
+      await expect(
+        startRelocatedHost(label, passed, () => undefined),
+      ).resolves.toBe(true);
+      expect(demands).toEqual([["/Run", "/TN", taskName]]);
+      expect(desktop.reads).toEqual([passed]);
+      expect(desktop.probed).toEqual([desktop.pid]);
+    });
+
+    it.each([
+      { presence: "no desktop record", recorded: false },
+      { presence: "a dead desktop", recorded: true },
+    ])(
+      "starts under background with $presence, never reading or probing it",
+      async ({ recorded }) => {
+        const { passed } = await arrange("background", "linked", recorded);
+
+        await expect(
+          startRelocatedHost(label, passed, () => undefined),
+        ).resolves.toBe(true);
+        expect(demands).toEqual([["/Run", "/TN", taskName]]);
+        expect(desktop.reads).toEqual([]);
+        expect(desktop.probed).toEqual([]);
+      },
+    );
+  },
+);
+
+/** A marker the supervisor appends to the host log under `root`. */
+async function appendMarker(root: string, phase: string): Promise<void> {
+  await mkdir(hostHome(root), { recursive: true });
+  await appendFile(
+    join(hostHome(root), "host.log"),
+    `[2026-01-01T00:00:00.000Z] phase=${phase} writer=supervisor\n`,
+  );
+}
+
+describe.skipIf(process.platform === "win32")(
+  "a relocated start the status does not read as running",
+  () => {
+    it.each(["exited", "crashed", "killed", "failed-to-spawn"])(
+      "is a failed start when the host left a %s marker while starting",
+      async (phase) => {
+        const { passed } = await activationFolders();
+        installBootTask(passed);
+        installScheduler(() => appendMarker(passed, phase));
+
+        await expect(
+          startRelocatedHost(label, passed, () => undefined),
+        ).rejects.toThrow("The relocated host failed to start");
+        expect(demands).toEqual([["/Run", "/TN", taskName]]);
+      },
+    );
+
+    it.each<{
+      readonly left: string;
+      readonly before: (folders: Folders) => Promise<void>;
+      readonly onDemand: (folders: Folders) => Promise<void>;
+    }>([
+      {
+        left: "a starting marker",
+        before: () => Promise.resolve(),
+        onDemand: ({ passed }) => appendMarker(passed, "starting"),
+      },
+      {
+        left: "pid evidence of a process already gone",
+        before: () => Promise.resolve(),
+        onDemand: async ({ passed }) => {
+          await mkdir(hostHome(passed), { recursive: true });
+          await writeFile(
+            join(hostHome(passed), "pid.json"),
+            JSON.stringify({
+              pid: 999_999_999,
+              hostId: "host-1",
+              version: "1.0.0",
+              websocketUrl: "ws://127.0.0.1:1",
+              startedAt: "2026-01-01T00:00:00.000Z",
+            }),
+          );
+        },
+      },
+      {
+        left: "terminal markers only from before the demand or in the pinned folder",
+        before: ({ passed }) => appendMarker(passed, "crashed"),
+        onDemand: async ({ pinned, passed }) => {
+          await appendMarker(pinned, "crashed");
+          await appendMarker(passed, "starting");
+        },
+      },
+    ])(
+      "stays unconfirmed without an error after $left",
+      async ({ before, onDemand }) => {
+        const folders = await activationFolders();
+        installBootTask(folders.passed);
+        await before(folders);
+        installScheduler(() => onDemand(folders));
+
+        await expect(
+          startRelocatedHost(label, folders.passed, () => undefined),
+        ).resolves.toBe(false);
+        expect(demands).toEqual([["/Run", "/TN", taskName]]);
+      },
+    );
+
+    it("stays unconfirmed without an error when the status after the start cannot be read", async () => {
+      const { passed } = await activationFolders();
+      installBootTask(passed);
+      let unreadable = false;
+      scheduler.run = async (command, args) => {
+        if (unreadable && args[0] === "/Query")
+          throw new Error("the Scheduler stopped answering");
+        if (command === "schtasks" && args[0] === "/Run") {
+          demands.push([...args]);
+          // Would fail the start, were the evidence consulted.
+          await appendMarker(passed, "crashed");
+          unreadable = true;
+        }
+        return { stdout: "", stderr: "", exitCode: 0 };
+      };
+
+      await expect(
+        startRelocatedHost(label, passed, () => undefined),
+      ).resolves.toBe(false);
+      expect(demands).toEqual([["/Run", "/TN", taskName]]);
+    });
+  },
+);

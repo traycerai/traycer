@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -218,10 +218,19 @@ export function crashAtCheckpoint(input: {
 /** A pid the fake probe proves exited. */
 const DEAD_COORDINATOR_PID = 999_990;
 
+/** The stop-reason records in `bootstrapDir`, by file name. */
+function reasonRecords(bootstrapDir: string): ReadonlyMap<string, Buffer> {
+  return new Map(
+    readdirSync(bootstrapDir)
+      .filter((name) => name.startsWith("move-reason-"))
+      .map((name) => [name, readFileSync(join(bootstrapDir, name))]),
+  );
+}
+
 /**
  * Runs a coordinator into `crash` and leaves what its death would: the durable
- * state of that checkpoint, no stop reason, and a coordinator lock whose holder
- * the probe proves exited.
+ * state of that checkpoint, the stop reasons as they stood there, and a
+ * coordinator lock whose holder the probe proves exited.
  */
 export async function expectCrash(
   harness: EngineHarness,
@@ -234,10 +243,15 @@ export async function expectCrash(
     if (!(error instanceof CrashError)) throw error;
   }
   if (!crash.fired()) throw new Error("the injected crash was never reached");
-  for (const name of await readdir(harness.bootstrapDir)) {
-    if (name.startsWith("move-reason-"))
-      await rm(join(harness.bootstrapDir, name));
-  }
+  const kept = harness.reasonsAtCrash;
+  if (kept === null)
+    throw new Error("the crash did not pass through this harness's deps");
+  harness.reasonsAtCrash = null;
+  // The engine catches the injected error and can still write a reason.
+  for (const name of reasonRecords(harness.bootstrapDir).keys())
+    await rm(join(harness.bootstrapDir, name));
+  for (const [name, bytes] of kept)
+    await writeFile(join(harness.bootstrapDir, name), bytes, { mode: 0o600 });
   await harness.writeCoordinatorLock(DEAD_COORDINATOR_PID);
 }
 
@@ -1010,7 +1024,56 @@ export class EngineHarness {
       drain: { waitMs: 50, pollMs: 5 },
       copyProgressEvery: 2,
     };
-    return { ...base, ...overrides };
+    return this.mortal({ ...base, ...overrides });
+  }
+
+  /** The stop reasons as they stood when an injected crash last fired. */
+  reasonsAtCrash: ReadonlyMap<string, Buffer> | null = null;
+
+  /**
+   * Once a CrashError passes the checkpoint, this coordinator is dead: the
+   * engine catches the error, but its host starts and task removals refuse
+   * with the same crash instead of reaching the fakes.
+   */
+  private mortal(deps: MigrationEngineDeps): MigrationEngineDeps {
+    let death: CrashError | null = null;
+    const whileAlive = <T>(act: () => Promise<T>): Promise<T> =>
+      death === null ? act() : Promise.reject(death);
+    const { services, moveTask } = deps;
+    return {
+      ...deps,
+      checkpoint: async (point) => {
+        try {
+          await deps.checkpoint(point);
+        } catch (error) {
+          if (death === null && error instanceof CrashError) {
+            death = error;
+            this.reasonsAtCrash = reasonRecords(this.bootstrapDir);
+          }
+          throw error;
+        }
+      },
+      services: {
+        planQuiesce: (roots) => services.planQuiesce(roots),
+        planRelocation: (roots, ledger) =>
+          services.planRelocation(roots, ledger),
+        stopRunningHosts: (roots) => services.stopRunningHosts(roots),
+        startHosts: (root, actions, verify, confirmRunning) =>
+          whileAlive(() =>
+            services.startHosts(root, actions, verify, confirmRunning),
+          ),
+      },
+      moveTask:
+        moveTask === null
+          ? null
+          : {
+              arm: (lock, id, actions, placement) =>
+                moveTask.arm(lock, id, actions, placement),
+              exists: (id, bootstrapDir) => moveTask.exists(id, bootstrapDir),
+              remove: (lock, id, bootstrapDir) =>
+                whileAlive(() => moveTask.remove(lock, id, bootstrapDir)),
+            },
+    };
   }
 
   /** Deps for a command run from the destination (cleanup). */

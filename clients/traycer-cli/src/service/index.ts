@@ -2,6 +2,13 @@ import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { platform as osPlatform } from "node:os";
 import { config } from "../config";
+import { decideUnattendedStart } from "../host/lifecycle-admission";
+import {
+  effectiveModeOf,
+  probeDesktopPresenceLiveness,
+  readDesktopPresence,
+  readHostLifecyclePolicy,
+} from "../host/lifecycle-files";
 import { createCliLogger } from "../logger";
 import {
   verifyServiceMutationAuthority,
@@ -44,7 +51,11 @@ import {
   type StopIntentIdentity,
 } from "../host/stop-intent";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
-import type { SpawnEvidenceBaseline } from "../host/spawn-evidence";
+import {
+  captureSpawnEvidenceBaseline,
+  collectSpawnEvidence,
+  type SpawnEvidenceBaseline,
+} from "../host/spawn-evidence";
 import type { ForegroundHostRun } from "../host/foreground-host-run";
 import { hostHomeDir } from "../store/paths";
 import { guardedHostStop } from "./guarded-host-stop";
@@ -944,7 +955,7 @@ export function createServiceController():
   });
 }
 
-/** Demand a start while the migration still owns the verified data location. */
+/** Demand an unattended start while the migration owns the verified data location. */
 export async function startRelocatedHost(
   label: ServiceLabel,
   dataRoot: string,
@@ -961,9 +972,38 @@ export async function startRelocatedHost(
         const status = await controller.status(label).catch(() => null);
         await verifyServiceMutationAuthority();
         if (status?.state === "running") return true;
+        const mode = effectiveModeOf(
+          await readHostLifecyclePolicy(label.environment),
+        );
+        const presence =
+          mode === "background"
+            ? null
+            : await readDesktopPresence(label.environment);
+        const liveness =
+          presence?.kind === "valid"
+            ? await probeDesktopPresenceLiveness(presence.record)
+            : null;
+        if (decideUnattendedStart(mode, liveness) === "park") {
+          await verifyServiceMutationAuthority();
+          return false;
+        }
+        const baseline =
+          osPlatform() === "win32"
+            ? await captureSpawnEvidenceBaseline(label.environment)
+            : null;
         await controller.start(label, dataRoot);
         const started = await controller.status(label).catch(() => null);
-        return started?.state === "running";
+        if (started === null) return false;
+        if (started.state === "running") return true;
+        const evidence =
+          baseline === null
+            ? null
+            : await collectSpawnEvidence(baseline, label.environment).catch(
+                () => null,
+              );
+        if (evidence?.kind === "terminal-marker")
+          throw new Error("The relocated host failed to start");
+        return false;
       },
     ),
   );

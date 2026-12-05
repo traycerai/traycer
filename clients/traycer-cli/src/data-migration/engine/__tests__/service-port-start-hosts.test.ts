@@ -1,12 +1,17 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { ExternalAction } from "@traycer/protocol/config/data-migration-contracts";
+import { withDataRootPaths } from "@traycer/protocol/config/data-root";
+import { serializeHostLifecyclePolicy } from "@traycer/protocol/config/host-lifecycle-policy";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { hostLifecyclePolicyFilePath } from "../../../host/lifecycle-files";
 import type * as HomeBindingModule from "../../../service/home-binding";
 import { serviceLabelFor, type ServiceLabel } from "../../../service/label";
 import { verifyServiceMutationAuthority } from "../../../service/mutation-authority";
 import type * as LinuxModule from "../../../service/platforms/linux";
 import type * as MacosModule from "../../../service/platforms/macos";
+import { DATA_ROOT_AVAILABILITY } from "../../commands/data-availability";
+import { dataStatus } from "../../commands/data-status";
 import { planFileImageAction } from "../../external-actions/file-image-action";
 import { WINDOWS_TASK_DEFINITION_ADAPTER } from "../../external-actions/windows-task-actions";
 import { startMigration } from "../migration-engine";
@@ -241,6 +246,101 @@ describe.skipIf(process.platform === "win32")(
         expect(confirmations).toBe(confirmed);
       },
     );
+
+    it("gives no blocker and confirms nothing when the folder's lifecycle policy parks the start", async () => {
+      const h = await scope.create();
+      const policy = withDataRootPaths(h.sourceRoot, () =>
+        hostLifecyclePolicyFilePath("production"),
+      );
+      await mkdir(dirname(policy), { recursive: true });
+      await writeFile(
+        policy,
+        serializeHostLifecyclePolicy({
+          v: 1,
+          rev: 1,
+          mode: "linked",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          updatedBy: "cli",
+        }),
+      );
+      scheduler.comesUp.add(PRODUCTION.id);
+      let confirmations = 0;
+
+      const blockers = await windowsServiceRelocationPort().startHosts(
+        h.sourceRoot,
+        [taskAction(PRODUCTION, "quiesce")],
+        () => undefined,
+        () => {
+          confirmations += 1;
+        },
+      );
+
+      expect(blockers).toEqual([]);
+      expect(scheduler.demands).toEqual([]);
+      expect(confirmations).toBe(0);
+    });
+
+    it("finishes a move whose host died on its first start with that reason in status and its task removed", async () => {
+      const h = await scope.create();
+      const moveTask = new FakeMoveTask(h.services);
+      scheduler.atEdge = async () => {
+        throw new Error("The relocated host failed to start");
+      };
+      const port = windowsServiceRelocationPort();
+      h.services.startHosts = (root, _actions, verify, confirmRunning) =>
+        port.startHosts(
+          root,
+          [taskAction(PRODUCTION, "quiesce")],
+          verify,
+          confirmRunning,
+        );
+
+      const result = assertStopped(
+        await startMigration(h.makeDeps({ moveTask }), {
+          destination: h.destinationRoot,
+          acceptedSessionImpactDigest: null,
+          reviewImpact: false,
+        }),
+      );
+      const status = await dataStatus({
+        homeDir: h.home,
+        platform: "posix",
+        env: {},
+        availability: DATA_ROOT_AVAILABILITY,
+        probe: h.probe,
+        engine: () => h.makeDeps({}),
+        signal: new AbortController().signal,
+        io: {
+          json: false,
+          interactive: false,
+          note: () => undefined,
+          progress: () => undefined,
+          confirm: () => Promise.resolve(false),
+        },
+      });
+
+      const journal = readActiveJournal(h.bootstrapDir);
+      const reason = {
+        code: "host-start-failed",
+        message:
+          "Traycer could not confirm the host started. Run `traycer host service start` to try again.",
+        digest: null,
+      };
+      expect(journal.phase).toBe("complete");
+      expect(result.blockers).toEqual([
+        {
+          code: reason.code,
+          object: PRODUCTION.id,
+          message: reason.message,
+        },
+      ]);
+      if (status.status !== "ok") throw new Error(status.message);
+      expect(status.data.migrations).toEqual([
+        expect.objectContaining({ id: journal.id, stopReason: reason }),
+      ]);
+      expect(status.text).toContain(`  ${reason.message}`);
+      expect([...moveTask.armed]).toEqual([]);
+    });
 
     /** Selects a third folder, as an outside edit of the location record would. */
     async function selectAnotherFolder(h: EngineHarness): Promise<void> {

@@ -17,6 +17,7 @@ import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   acquireMigrationCoordinatorLock,
+  type MigrationCoordinatorLock,
   MIGRATION_COORDINATOR_LOCK_FILENAME,
 } from "@traycer/protocol/config/data-migration-admission";
 import {
@@ -2169,6 +2170,37 @@ describe.skipIf(process.platform === "win32")(
       });
     });
 
+    describe("a landing whose host is left parked", () => {
+      it.each([
+        { landing: "a finished move", rolledBack: false },
+        { landing: "a rollback", rolledBack: true },
+      ])(
+        "removes the move's task after $landing, claiming no running host",
+        async ({ rolledBack }) => {
+          const h = await scope.create();
+          h.services.confirmsRunning = false;
+          const moveTask = new FakeMoveTask(h.services);
+
+          const result = await start(h, {
+            moveTask,
+            checkpoint: (point) =>
+              rolledBack && point === "after-journal:copying"
+                ? Promise.reject(new Error("the copy could not begin"))
+                : Promise.resolve(),
+          });
+
+          const journal = readActiveJournal(h.bootstrapDir);
+          expect(journal.phase).toBe(rolledBack ? "rolled-back" : "complete");
+          expect(result.kind).toBe(rolledBack ? "stopped" : "done");
+          expect(result.hostRunning).toBeUndefined();
+          expect(moveTask.removals).toEqual([
+            { id: journal.id, startsBefore: 1 },
+          ]);
+          expect([...moveTask.armed]).toEqual([]);
+        },
+      );
+    });
+
     describe("a fatal abort against a cancel", () => {
       /** What forward I/O throws once the signal is aborted. */
       const ioCancelled = (): Error =>
@@ -2435,35 +2467,19 @@ describe.skipIf(process.platform === "win32")(
           occurrence: 1,
           normalize: h.normalizeCheckpoint,
         });
-        const reasonPath = (): string =>
-          join(
-            h.bootstrapDir,
-            `move-reason-${readActiveJournal(h.bootstrapDir).id}.json`,
-          );
-        const written: Buffer[] = [];
-        const run = start(h, {
-          checkpoint: async (point) => {
-            if (point === "after-journal:rollback-requested")
-              written.push(await readFile(reasonPath()));
-            await crash.checkpoint(point);
-          },
-        });
-        await expectCrash(h, run, crash);
-        const [recorded] = written;
-        if (recorded === undefined)
-          throw new Error("no reason preceded the rollback request");
-        // A dead coordinator's reason stays; `expectCrash` clears every one.
-        await writeFile(reasonPath(), recorded);
+        await expectCrash(h, start(h, { checkpoint: crash.checkpoint }), crash);
         const { id } = readActiveJournal(h.bootstrapDir);
-
-        const journal = assertDone(await recoverAutomatic(h.makeDeps({}), id));
-        expect(journal.phase).toBe("rolled-back");
-        expect(readMoveReason(h.bootstrapDir, id)).toEqual({
+        const changed = {
           code: "session-impact-changed",
           message:
             "The sessions affected by the move changed while Traycer was stopping.",
           digest: digestOf(quiesced, h),
-        });
+        };
+        expect(readMoveReason(h.bootstrapDir, id)).toEqual(changed);
+
+        const journal = assertDone(await recoverAutomatic(h.makeDeps({}), id));
+        expect(journal.phase).toBe("rolled-back");
+        expect(readMoveReason(h.bootstrapDir, id)).toEqual(changed);
       });
 
       it.each([
@@ -2669,22 +2685,25 @@ describe.skipIf(process.platform === "win32")(
         await rm(h.sourceRoot, { recursive: true });
         const phaseAtRemoval: MigrationPhase[] = [];
         class RecordingMoveTask extends FakeMoveTask {
-          override remove(): Promise<void> {
+          override remove(
+            lock: MigrationCoordinatorLock,
+            removed: MigrationId,
+          ): Promise<void> {
             phaseAtRemoval.push(readActiveJournal(h.bootstrapDir).phase);
-            return Promise.resolve();
+            return super.remove(lock, removed);
           }
         }
+        const moveTask = new RecordingMoveTask(h.services);
+        moveTask.armed.add(id);
 
         const journal = assertDone(
-          await cleanupSource(
-            h.makeDestinationDeps({
-              moveTask: new RecordingMoveTask(h.services),
-            }),
-            { migrationId: id },
-          ),
+          await cleanupSource(h.makeDestinationDeps({ moveTask }), {
+            migrationId: id,
+          }),
         );
         expect(journal.phase).toBe("complete");
         expect(phaseAtRemoval).toEqual(["cleaning"]);
+        expect([...moveTask.armed]).toEqual([]);
       });
     });
 

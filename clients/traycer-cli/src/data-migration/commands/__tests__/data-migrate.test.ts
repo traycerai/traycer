@@ -450,6 +450,35 @@ describe.skipIf(process.platform === "win32")(
         ]);
       });
 
+      it("names only the data folder when the undone move leaves the host parked", async () => {
+        const harness = await scope.create();
+        harness.services.confirmsRunning = false;
+        harness.maintenance.blockers = {
+          "repair-copy": [
+            {
+              code: "busy-source",
+              storeKey: "host/db",
+              message: "a store is busy",
+            },
+          ],
+        };
+
+        const outcome = errorOf(
+          await dataMigrate(
+            depsFor(harness, ENABLED, new ScriptedIo(false, [])),
+            { ...START, to: harness.destinationRoot, yes: true },
+          ),
+        );
+
+        expect(outcome.message).toBe(
+          `The move was undone. Traycer's data is in ${harness.sourceRoot}.`,
+        );
+        expect(outcome.details).toMatchObject({
+          phase: "rolled-back",
+          blockers: [{ code: "busy-source" }],
+        });
+      });
+
       it.each(["host-start-failed", "pointer-conflict"])(
         "reports the undone move and the refused start after a rollback (%s)",
         async (code) => {
