@@ -182,8 +182,9 @@ export function sameBodyContent(
 
 /**
  * Recover the offered prefix from local history after the successor's receipt
- * has proved it was saved. The served body also has to match the recovered
- * prefix: history after a deletion may no longer retain the old content.
+ * has proved it was saved. A fully covered cut already carries its endpoint.
+ * For a partial cut, verify reconstructed content against the served body:
+ * history after a deletion may no longer retain the old content.
  */
 export function readReceiptedReplayBase(
   artifactId: string,
@@ -202,10 +203,16 @@ export function readReceiptedReplayBase(
     if (
       local.store.pendingStructs !== null ||
       local.store.pendingDs !== null ||
-      !snapshotContainsSnapshot(Y.snapshot(local), snapshot) ||
       !snapshotContainsBodyUpdate(snapshot, source.baseUpdate)
     )
       return null;
+    const endpoint = Y.snapshot(local);
+    if (snapshotContainsSnapshot(snapshot, endpoint)) {
+      return snapshotContainsBodyUpdate(endpoint, source.baseUpdate)
+        ? source.localUpdate
+        : null;
+    }
+    if (!snapshotContainsSnapshot(endpoint, snapshot)) return null;
     Y.createDocFromSnapshot(local, snapshot, prefix);
     const base = Y.encodeStateAsUpdate(prefix);
     return Y.equalSnapshots(Y.snapshot(prefix), snapshot) &&

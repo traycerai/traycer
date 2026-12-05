@@ -39,6 +39,12 @@ function blockId(block: Y.XmlElement): Y.ID {
   return id;
 }
 
+function textId(text: Y.XmlText): Y.ID {
+  const id = Y.createRelativePositionFromTypeIndex(text, 0, -1).type;
+  if (id === null) throw new Error("expected text identity");
+  return id;
+}
+
 describe("staging edits to two changed seed paragraphs", () => {
   it("preserves both block identities and a concurrent key on the second paragraph", () => {
     const source = createDoc(881);
@@ -80,7 +86,7 @@ describe("staging edits to two changed seed paragraphs", () => {
       throw new Error("expected staged paragraphs");
     expect([
       blockId(paragraph(seed, 0).block),
-      blockId(paragraph(seed, 1).block),
+      blockId(paragraph(seed, 2).block),
     ]).toEqual(ids);
 
     const left = createDoc(884);
@@ -94,7 +100,7 @@ describe("staging edits to two changed seed paragraphs", () => {
     for (const doc of [left, right]) {
       expect([
         blockId(paragraph(doc, 0).block),
-        blockId(paragraph(doc, 1).block),
+        blockId(paragraph(doc, 2).block),
       ]).toEqual(ids);
       expect([
         paragraph(doc, 0).text.toString(),
@@ -103,10 +109,91 @@ describe("staging edits to two changed seed paragraphs", () => {
         paragraph(doc, 3).text.toString(),
       ]).toEqual([
         "alpha peer",
-        "key bravo peer",
         "alpha local",
+        "key bravo peer",
         "bravo local",
       ]);
     }
   });
+});
+
+it("keeps the split successor and peer key before the authored hard-break paragraph", () => {
+  const source = createDoc(886);
+  const sourceBlock = new Y.XmlElement("paragraph");
+  sourceBlock.insert(0, [new Y.XmlText("a"), new Y.XmlText("bc")]);
+  source.getXmlFragment(BODY).push([sourceBlock]);
+  const baseUpdate = Y.encodeStateAsUpdate(source);
+  sourceBlock.insert(1, [new Y.XmlElement("hardBreak")]);
+  const localUpdate = Y.encodeStateAsUpdate(source);
+
+  const seed = createDoc(887);
+  const seedBlock = new Y.XmlElement("paragraph");
+  seedBlock.insert(0, [new Y.XmlText("ab"), new Y.XmlText("c")]);
+  seed.getXmlFragment(BODY).push([seedBlock]);
+  const baseSeed = Y.encodeStateAsUpdate(seed);
+  const successorBlockId = blockId(seedBlock);
+  const successorLeaf = seedBlock.get(0);
+  const trailingLeaf = seedBlock.get(1);
+  if (
+    !(successorLeaf instanceof Y.XmlText) ||
+    !(trailingLeaf instanceof Y.XmlText)
+  )
+    throw new Error("expected the split successor leaves");
+  const successorLeafId = textId(successorLeaf);
+  const trailingLeafId = textId(trailingLeaf);
+
+  const peer = createDoc(888);
+  Y.applyUpdate(peer, baseSeed);
+  const peerVector = Y.encodeStateVector(peer);
+  const peerBlock = paragraph(peer, 0).block;
+  const peerLeaf = peerBlock.get(0);
+  if (!(peerLeaf instanceof Y.XmlText))
+    throw new Error("expected peer text leaf");
+  peerLeaf.insert(2, "!");
+  const peerUpdate = Y.encodeStateAsUpdate(peer, peerVector);
+  const staged = stageArtifactBodyReplay(
+    ARTIFACT_ID,
+    seed,
+    {
+      sourceDocGuid: "hard-break-split-source",
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence: 1,
+    },
+    [],
+  );
+  if (staged.kind !== "placed" || staged.update === null)
+    throw new Error("expected split hard-break placement");
+
+  for (const [index, updates] of [
+    [staged.update, peerUpdate],
+    [peerUpdate, staged.update],
+  ].entries()) {
+    const recipient = createDoc(889 + index);
+    Y.applyUpdate(recipient, baseSeed);
+    for (const update of updates) Y.applyUpdate(recipient, update);
+    const fragment = recipient.getXmlFragment(BODY);
+    expect(fragment.length).toBe(2);
+    const carried = paragraph(recipient, 0);
+    expect(blockId(carried.block)).toEqual(successorBlockId);
+    const carriedLeaves = [carried.block.get(0), carried.block.get(1)];
+    expect(
+      carriedLeaves.map((leaf): unknown =>
+        leaf instanceof Y.XmlText ? leaf.toString() : null,
+      ),
+    ).toEqual(["ab!", "c"]);
+    if (
+      !(carriedLeaves[0] instanceof Y.XmlText) ||
+      !(carriedLeaves[1] instanceof Y.XmlText)
+    )
+      throw new Error("expected retained successor text leaves");
+    expect(textId(carriedLeaves[0])).toEqual(successorLeafId);
+    expect(textId(carriedLeaves[1])).toEqual(trailingLeafId);
+
+    const authored = paragraph(recipient, 1).block;
+    expect(authored.length).toBe(3);
+    expect(authored.get(0).toJSON()).toBe("a");
+    expect(authored.get(1)).toMatchObject({ nodeName: "hardBreak" });
+    expect(authored.get(2).toJSON()).toBe("bc");
+  }
 });

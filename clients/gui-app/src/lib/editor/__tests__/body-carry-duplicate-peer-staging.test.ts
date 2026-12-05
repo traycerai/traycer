@@ -37,6 +37,12 @@ function blockId(block: Y.XmlElement): Y.ID {
   return id;
 }
 
+function textId(text: Y.XmlText): Y.ID {
+  const id = Y.createRelativePositionFromTypeIndex(text, 0, -1).type;
+  if (id === null) throw new Error("expected text identity");
+  return id;
+}
+
 it("preserves both duplicate seed blocks and a peer key on the second", () => {
   const base = ["alpha middle bravo", "dup", "dup", "charlie middle delta"];
   const source = makeDoc(911, base);
@@ -76,8 +82,8 @@ it("preserves both duplicate seed blocks and a peer key on the second", () => {
   if (staged.kind !== "placed" || staged.update === null)
     throw new Error("expected staged placement");
   expect([
-    blockId(paragraph(seed, 1).block),
     blockId(paragraph(seed, 2).block),
+    blockId(paragraph(seed, 3).block),
   ]).toEqual(ids);
   for (const order of ["carry-first", "peer-first"] as const) {
     const recipient = makeDoc(order === "carry-first" ? 914 : 915, []);
@@ -88,22 +94,178 @@ it("preserves both duplicate seed blocks and a peer key on the second", () => {
         : [peerUpdate, staged.update];
     for (const update of updates) Y.applyUpdate(recipient, update);
     expect([
-      blockId(paragraph(recipient, 1).block),
       blockId(paragraph(recipient, 2).block),
+      blockId(paragraph(recipient, 3).block),
     ]).toEqual(ids);
     expect(paragraph(recipient, 0).text.toString()).toBe(
       "alpha middle bravo seed",
     );
-    expect(paragraph(recipient, 4).text.toString()).toBe(
+    expect(paragraph(recipient, 1).text.toString()).toBe(
       "local alpha middle bravo",
     );
     expect(paragraph(recipient, 5).text.toString()).toBe(
       "local charlie middle delta",
     );
-    expect(paragraph(recipient, 1).text.toString()).toBe("dup");
-    expect(paragraph(recipient, 2).text.toString()).toBe("dPEERup");
-    expect(paragraph(recipient, 3).text.toString()).toBe(
+    expect(paragraph(recipient, 2).text.toString()).toBe("dup");
+    expect(paragraph(recipient, 3).text.toString()).toBe("dPEERup");
+    expect(paragraph(recipient, 4).text.toString()).toBe(
       "charlie middle delta seed",
     );
+  }
+});
+
+it.each([0, 1])(
+  "keeps a peer edit on duplicate slot %i beside the person's changed twin",
+  (peerIndex) => {
+    const source = makeDoc(916, ["same", "same"]);
+    const baseUpdate = Y.encodeStateAsUpdate(source);
+    paragraph(source, 1).text.insert(4, " local");
+    const localUpdate = Y.encodeStateAsUpdate(source);
+    const seed = makeDoc(917, ["same", "same"]);
+    const baseSeed = Y.encodeStateAsUpdate(seed);
+    const peer = makeDoc(918, []);
+    Y.applyUpdate(peer, baseSeed);
+    const vector = Y.encodeStateVector(peer);
+    paragraph(peer, peerIndex).text.insert(4, " peer");
+    const peerUpdate = Y.encodeStateAsUpdate(peer, vector);
+    Y.applyUpdate(seed, peerUpdate);
+    const peerBlock = blockId(paragraph(seed, peerIndex).block);
+
+    const staged = stageArtifactBodyReplay(
+      ARTIFACT_ID,
+      seed,
+      {
+        sourceDocGuid: "duplicate-edit-source",
+        baseUpdate,
+        localUpdate,
+        includedLocalSequence: 1,
+      },
+      [],
+    );
+    if (staged.kind !== "placed" || staged.update === null)
+      throw new Error("expected duplicate edit placement");
+    const expected =
+      peerIndex === 0
+        ? ["same peer", "same local"]
+        : ["same", "same peer", "same local"];
+    for (const [index, updates] of [
+      [staged.update, peerUpdate],
+      [peerUpdate, staged.update],
+    ].entries()) {
+      const recipient = makeDoc(919 + index, []);
+      Y.applyUpdate(recipient, baseSeed);
+      for (const update of updates) Y.applyUpdate(recipient, update);
+      expect(blockId(paragraph(recipient, peerIndex).block)).toEqual(peerBlock);
+      expect(
+        Array.from({ length: expected.length }, (_, blockIndex): unknown =>
+          paragraph(recipient, blockIndex).text.toString(),
+        ),
+      ).toEqual(expected);
+    }
+  },
+);
+
+it("keeps a changed following paragraph beside the peer version after deleting its predecessor", () => {
+  const source = makeDoc(920, ["A", "B"]);
+  const baseUpdate = Y.encodeStateAsUpdate(source);
+  source.getXmlFragment(BODY).delete(0, 1);
+  paragraph(source, 0).text.insert(1, " local");
+  const localUpdate = Y.encodeStateAsUpdate(source);
+  const seed = makeDoc(921, ["A", "B"]);
+  const baseSeed = Y.encodeStateAsUpdate(seed);
+  const peer = makeDoc(922, []);
+  Y.applyUpdate(peer, baseSeed);
+  const vector = Y.encodeStateVector(peer);
+  paragraph(peer, 1).text.insert(1, " peer");
+  const peerUpdate = Y.encodeStateAsUpdate(peer, vector);
+  Y.applyUpdate(seed, peerUpdate);
+  const peerBlock = blockId(paragraph(seed, 1).block);
+  const staged = stageArtifactBodyReplay(
+    ARTIFACT_ID,
+    seed,
+    {
+      sourceDocGuid: "delete-predecessor-source",
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence: 1,
+    },
+    [],
+  );
+  if (staged.kind !== "placed" || staged.update === null)
+    throw new Error("expected predecessor deletion placement");
+
+  for (const [index, updates] of [
+    [staged.update, peerUpdate],
+    [peerUpdate, staged.update],
+  ].entries()) {
+    const recipient = makeDoc(923 + index, []);
+    Y.applyUpdate(recipient, baseSeed);
+    for (const update of updates) Y.applyUpdate(recipient, update);
+    expect(blockId(paragraph(recipient, 0).block)).toEqual(peerBlock);
+    expect(
+      [0, 1].map((blockIndex): unknown =>
+        paragraph(recipient, blockIndex).text.toString(),
+      ),
+    ).toEqual(["B peer", "B local"]);
+  }
+});
+
+it("preserves a peer insertion in a split leaf while deleting from another leaf", () => {
+  const source = makeDoc(924, []);
+  const sourceText = new Y.XmlElement("paragraph");
+  sourceText.insert(0, [new Y.XmlText("a"), new Y.XmlText("bc")]);
+  source.getXmlFragment(BODY).push([sourceText]);
+  const baseUpdate = Y.encodeStateAsUpdate(source);
+  const sourceLeaf = sourceText.get(1);
+  if (!(sourceLeaf instanceof Y.XmlText))
+    throw new Error("expected source leaf");
+  sourceLeaf.delete(0, 1);
+  const localUpdate = Y.encodeStateAsUpdate(source);
+
+  const seed = makeDoc(925, []);
+  const seedText = new Y.XmlElement("paragraph");
+  seedText.insert(0, [new Y.XmlText("ab"), new Y.XmlText("c")]);
+  seed.getXmlFragment(BODY).push([seedText]);
+  const baseSeed = Y.encodeStateAsUpdate(seed);
+  const peer = makeDoc(926, []);
+  Y.applyUpdate(peer, baseSeed);
+  const peerLeaf = paragraph(peer, 0).block.get(1);
+  if (!(peerLeaf instanceof Y.XmlText)) throw new Error("expected peer leaf");
+  const vector = Y.encodeStateVector(peer);
+  peerLeaf.insert(1, " peer");
+  const peerUpdate = Y.encodeStateAsUpdate(peer, vector);
+  const peerLeafId = textId(peerLeaf);
+
+  const staged = stageArtifactBodyReplay(
+    ARTIFACT_ID,
+    seed,
+    {
+      sourceDocGuid: "split-leaf-source",
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence: 1,
+    },
+    [],
+  );
+  if (staged.kind !== "placed" || staged.update === null)
+    throw new Error("expected split-leaf deletion placement");
+  for (const [index, updates] of [
+    [staged.update, peerUpdate],
+    [peerUpdate, staged.update],
+  ].entries()) {
+    const recipient = makeDoc(927 + index, []);
+    Y.applyUpdate(recipient, baseSeed);
+    for (const update of updates) Y.applyUpdate(recipient, update);
+    const block = paragraph(recipient, 0).block;
+    const leaves = [block.get(0), block.get(1)];
+    expect(
+      leaves.map((leaf): unknown =>
+        leaf instanceof Y.XmlText ? leaf.toString() : null,
+      ),
+    ).toEqual(["a", "c peer"]);
+    const secondLeaf = paragraph(recipient, 0).block.get(1);
+    if (!(secondLeaf instanceof Y.XmlText))
+      throw new Error("expected second leaf");
+    expect(textId(secondLeaf)).toEqual(peerLeafId);
   }
 });

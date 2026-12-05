@@ -22123,8 +22123,8 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       expectTranslatedOrderAndIdentity(rig, served, [
         PUBLISHED,
         "tk1",
-        "tk2",
         "other window",
+        "tk2",
       ]);
     });
 
@@ -22274,8 +22274,8 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         expectTranslatedOrderAndIdentity(rig, served, [
           PUBLISHED,
           "tk1",
-          word,
           "other window",
+          word,
         ]);
       },
     );

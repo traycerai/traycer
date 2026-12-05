@@ -15,6 +15,10 @@ import {
 } from "../artifact-seed-coverage";
 import type { AcknowledgedBodyCarry } from "../worker/named-body-obligations";
 
+import { ruleOnOutgoingBody, rebaseSavedBodyOffer } from "../held-window-rule";
+import { BodyCarryAttempt, OwedBodyWork } from "../worker/owed-body-work";
+import { stageBodyCarries } from "../worker/stage-body-carries";
+
 function paragraphDoc(
   artifactId: string,
   text: string,
@@ -39,6 +43,118 @@ function coverage(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
 }
 
 describe("outgoing body seed coverage", () => {
+  it("recovers an unanswered saved offer when a peer revises another paragraph", () => {
+    const source = paragraphDoc("spec", "Notes", 490);
+    const baseUpdate = Y.encodeStateAsUpdate(source);
+    const conclusion = new Y.XmlElement("paragraph");
+    conclusion.insert(0, [new Y.XmlText("Draft conclusion")]);
+    source
+      .getXmlFragment(artifactBodyFragmentName("spec"))
+      .insert(1, [conclusion]);
+    const localUpdate = Y.encodeStateAsUpdate(source);
+    const receipt = coverage("source-guid", source);
+    const sourceCut = {
+      sourceDocGuid: "source-guid",
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence: 1,
+    };
+    const successor = paragraphDoc("spec", "Notes", 491);
+    const work = new OwedBodyWork();
+    const detached = new Y.Doc({ guid: successor.guid });
+    try {
+      Y.applyUpdate(detached, Y.encodeStateAsUpdate(successor));
+      const prepared = stageBodyCarries(
+        "spec",
+        {
+          candidate: detached,
+          authority: Y.snapshot(successor),
+          attempt: new BodyCarryAttempt(),
+        },
+        [{ source: sourceCut, work, sourceBinding: "pool" }],
+      );
+      expect(prepared.placedCarries).toHaveLength(1);
+      expect(prepared.update).not.toBeNull();
+      expect(work.isOutstanding("pool", "spec", 1)).toBe(true);
+    } finally {
+      detached.destroy();
+    }
+    const notes = successor
+      .getXmlFragment(artifactBodyFragmentName("spec"))
+      .get(0);
+    if (!(notes instanceof Y.XmlElement))
+      throw new Error("Missing Notes paragraph");
+    const text = notes.get(0);
+    if (!(text instanceof Y.XmlText)) throw new Error("Missing Notes text");
+    text.insert(5, " revised");
+    const savedConclusion = new Y.XmlElement("paragraph");
+    savedConclusion.insert(0, [new Y.XmlText("Draft conclusion")]);
+    successor
+      .getXmlFragment(artifactBodyFragmentName("spec"))
+      .insert(1, [savedConclusion]);
+    try {
+      const ruling = ruleOnOutgoingBody({
+        artifactId: "spec",
+        onChain: true,
+        outgoing: {
+          hostId: "pool",
+          confirmed: [],
+          requirement: {
+            artifactId: "spec",
+            sourceDocGuid: sourceCut.sourceDocGuid,
+            publishedSeq: 1,
+            offered: true,
+            coveredUpdate: baseUpdate,
+            receipt,
+          },
+        },
+        copy: {
+          hostId: "computer",
+          documentMinor: 2,
+          publishedSeq: 3,
+          receipt,
+          update: Y.encodeStateAsUpdate(successor),
+        },
+      });
+      expect(ruling.kind).toBe("unanswered");
+      const carry = {
+        work,
+        sourceBinding: "pool",
+        source: rebaseSavedBodyOffer("spec", sourceCut, ruling),
+      };
+      const staged = stageBodyCarries(
+        "spec",
+        {
+          candidate: successor,
+          authority: Y.snapshot(successor),
+          attempt: new BodyCarryAttempt(),
+        },
+        [carry],
+      );
+      expect(work.isOutstanding("pool", "spec", 1)).toBe(true);
+      expect(staged.placedCarries).toEqual([carry]);
+      expect(staged.update).toBeNull();
+      expect(
+        successor.getXmlFragment(artifactBodyFragmentName("spec")).toJSON(),
+      ).toBe(
+        "<paragraph>Notes revised</paragraph><paragraph>Draft conclusion</paragraph>",
+      );
+
+      // A deletion after the offer advances only the delete set.
+      source.getXmlFragment(artifactBodyFragmentName("spec")).delete(0, 1);
+      const withDeletion = {
+        ...sourceCut,
+        localUpdate: Y.encodeStateAsUpdate(source),
+      };
+      expect(
+        rebaseSavedBodyOffer("spec", withDeletion, ruling).baseUpdate,
+      ).not.toEqual(withDeletion.localUpdate);
+    } finally {
+      source.destroy();
+      successor.destroy();
+    }
+  });
+
   it("does not infer coverage from equal Markdown when a comparable receipt is insufficient", () => {
     const source = paragraphDoc("spec", "same rendered words", 501);
     const independentlyWrittenSeed = paragraphDoc(

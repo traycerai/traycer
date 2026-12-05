@@ -33,7 +33,7 @@ function stage(base: Uint8Array, local: Y.Doc, seed: Y.Doc) {
   );
 }
 
-it("places attribute edits on their unique targets in peer-reordered seed order", () => {
+it("keeps both peer heading identities in peer order and preserves the unmatched authored variant", () => {
   const local = documentWithHeadings("a", "b");
   const base = Y.encodeStateAsUpdate(local.doc);
   local.headings[0].setAttribute("level", "2");
@@ -41,10 +41,11 @@ it("places attribute edits on their unique targets in peer-reordered seed order"
   const seed = documentWithHeadings("b", "a");
   expect(stage(base, local.doc, seed.doc).kind).toBe("placed");
   const fragment = seed.doc.getXmlFragment(body);
-  for (const [index, level] of ["3", "2"].entries()) {
-    expect(fragment.get(index)).toBe(seed.headings[index]);
-    expect(seed.headings[index].getAttribute("level")).toBe(level);
-  }
+  expect(fragment.toJSON()).toBe(
+    '<heading level="2">a</heading><heading level="3">b</heading><heading level="1">a</heading>',
+  );
+  expect(fragment.get(1)).toBe(seed.headings[0]);
+  expect(fragment.get(2)).toBe(seed.headings[1]);
 });
 
 it("holds a cut whose independently readable local history omits the base", () => {

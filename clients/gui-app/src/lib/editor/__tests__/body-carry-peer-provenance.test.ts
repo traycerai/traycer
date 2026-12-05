@@ -389,6 +389,33 @@ it("keeps a peer edit on the second duplicate when production replay edits the f
   }
 });
 
+it.each([0, 1])(
+  "replays a detached whole-paragraph deletion of duplicate %i onto a newer Notes successor",
+  (deletedIndex) => {
+    const local = root(701, ["Draft", "Draft", "Notes"].map(paragraph));
+    const base = snapshot(local);
+    const seed = root(702, ["Draft", "Draft", "Notes"].map(paragraph));
+    const baseSeed = snapshot(seed);
+    const peer = peerInsert(baseSeed, (copy) =>
+      leafAt(blockAt(copy, 2), 0).insert(5, " revised"),
+    );
+    Y.applyUpdate(documentOf(seed), peer);
+    const draftIds = [0, 1].map((index) => itemId(blockAt(seed, index)));
+    local.delete(deletedIndex, 1);
+
+    const carry = stage(seed, base, local, "held");
+    for (const replica of applyInBothOrders(baseSeed, carry, peer)) {
+      expect(replica.toJSON()).toBe(
+        "<paragraph>Draft</paragraph><paragraph>Notes revised</paragraph>",
+      );
+      expect(draftIds.map((id) => deleted(snapshot(replica), id))).toEqual([
+        deletedIndex === 0,
+        deletedIndex === 1,
+      ]);
+    }
+  },
+);
+
 function paragraphIds(block: Y.XmlElement): { block: Y.ID; leaf: Y.ID } {
   return { block: itemId(block), leaf: itemId(leafAt(block, 0)) };
 }
