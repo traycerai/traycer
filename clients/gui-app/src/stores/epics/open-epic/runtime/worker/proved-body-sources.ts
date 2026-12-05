@@ -1,6 +1,10 @@
 import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
 import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
+import {
+  snapshotContainsBodyUpdate,
+  snapshotContainsSnapshot,
+} from "../body-update-coverage";
 
 /** One document that an outgoing session served. */
 export interface BodySource {
@@ -82,6 +86,67 @@ export function notePlacedBodyEdits(
   recordOf(succession).placed.set(succession.successorDocGuid, placed);
 }
 
+/** Earlier translated writes present in this authority seed need no replay. */
+export function readEditsCoveredBySeed(
+  succession: BodySuccession,
+  snapshot: Y.Snapshot,
+): Uint8Array | null {
+  const covered: Uint8Array[] = [];
+  for (const [docGuid, placed] of recordOf(succession).placed) {
+    if (
+      docGuid !== succession.successorDocGuid &&
+      placed.update !== null &&
+      snapshotContainsBodyUpdate(snapshot, placed.update)
+    )
+      covered.push(placed.localUpdate);
+  }
+  return covered.length === 0 ? null : Y.mergeUpdates(covered);
+}
+
+/** The seed has the exact authored basis and none of its later local work. */
+export function seedProvesUnseenBodyEdits(
+  seed: Y.Snapshot,
+  source: ArtifactBodyReplaySource,
+): boolean {
+  const base = new Y.Doc();
+  const local = new Y.Doc();
+  try {
+    Y.applyUpdate(base, source.baseUpdate);
+    Y.applyUpdate(local, source.localUpdate);
+    if (
+      base.store.pendingStructs !== null ||
+      base.store.pendingDs !== null ||
+      local.store.pendingStructs !== null ||
+      local.store.pendingDs !== null
+    )
+      return false;
+    const before = Y.snapshot(base);
+    const after = Y.snapshot(local);
+    if (
+      !snapshotContainsSnapshot(seed, before) ||
+      !snapshotContainsSnapshot(after, before)
+    )
+      return false;
+    if (
+      !Y.equalSnapshots(
+        { sv: new Map(), ds: before.ds },
+        { sv: new Map(), ds: seed.ds },
+      )
+    )
+      return false;
+    for (const [client, clock] of after.sv) {
+      const prior = before.sv.get(client) ?? 0;
+      if (clock > prior && (seed.sv.get(client) ?? 0) > prior) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    base.destroy();
+    local.destroy();
+  }
+}
+
 /** Records that a later server confirmed every edit in `localUpdate`. */
 export function noteSettledBodyEdits(
   source: BodySource,
@@ -105,6 +170,7 @@ export function readUnplacedBodyEdits(
   succession: BodySuccession,
   capture: ArtifactBodyReplaySource,
   includeSettled: boolean,
+  coveredBySeed: Uint8Array | null,
 ): {
   readonly source: ArtifactBodyReplaySource;
   readonly written: Uint8Array | null;
@@ -112,7 +178,10 @@ export function readUnplacedBodyEdits(
 } {
   const { placed, settledUpdate } = recordOf(succession);
   const here = placed.get(succession.successorDocGuid);
-  const handled = here?.localUpdate ?? (includeSettled ? settledUpdate : null);
+  const prior = here?.localUpdate ?? (includeSettled ? settledUpdate : null);
+  let handled = prior ?? coveredBySeed;
+  if (prior !== null && coveredBySeed !== null)
+    handled = Y.mergeUpdates([prior, coveredBySeed]);
   if (handled === null)
     return { source: capture, written: null, placedUnanswered: false };
   return {

@@ -3,10 +3,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Extension } from "@tiptap/core";
 import { Plugin } from "@tiptap/pm/state";
 import * as Y from "yjs";
-import {
-  absolutePositionToRelativePosition,
-  ySyncPluginKey,
-} from "@tiptap/y-tiptap";
+import { absolutePositionToRelativePosition } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
 import {
   buildArtifactExtensions,
@@ -153,7 +150,6 @@ function rebuildEditor(
 }
 
 function createEditorCallbackBridge(initial: {
-  readonly isWriteSealed: (() => boolean) | undefined;
   readonly onCommentShortcut: ((editor: Editor) => boolean) | null;
   readonly placeholderText: string;
   readonly titlePlaceholderText: string;
@@ -163,7 +159,6 @@ function createEditorCallbackBridge(initial: {
     update: (next: typeof initial) => {
       current = next;
     },
-    isWriteSealed: () => current.isWriteSealed?.() === true,
     comment: (editor: Editor) => current.onCommentShortcut?.(editor) ?? false,
     placeholder: () => current.placeholderText,
     titlePlaceholder: () => current.titlePlaceholderText,
@@ -175,7 +170,6 @@ interface UseCollabTileEditorParams {
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
   readonly editable: boolean;
-  readonly isWriteSealed?: () => boolean;
   /**
    * Caret identity for CollaborationCaret. Resolved by the consumer from
    * the auth store so two tabs on the same machine logged into different
@@ -230,7 +224,6 @@ export function useCollabTileEditor(
     fragment,
     awareness,
     editable,
-    isWriteSealed,
     user,
     onCommentShortcut,
     anchorScope,
@@ -241,7 +234,6 @@ export function useCollabTileEditor(
   } = params;
   const [latest] = useState(() =>
     createEditorCallbackBridge({
-      isWriteSealed,
       onCommentShortcut,
       placeholderText,
       titlePlaceholderText,
@@ -249,18 +241,11 @@ export function useCollabTileEditor(
   );
   useLayoutEffect(() => {
     latest.update({
-      isWriteSealed,
       onCommentShortcut,
       placeholderText,
       titlePlaceholderText,
     });
-  }, [
-    isWriteSealed,
-    latest,
-    onCommentShortcut,
-    placeholderText,
-    titlePlaceholderText,
-  ]);
+  }, [latest, onCommentShortcut, placeholderText, titlePlaceholderText]);
   const [generation, setGeneration] = useState(0);
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
@@ -288,26 +273,6 @@ export function useCollabTileEditor(
           titlePlaceholderText: latest.titlePlaceholder,
         }),
         ArtifactHandoffGuard,
-        Extension.create({
-          name: "artifactBodyWriteSeal",
-          addProseMirrorPlugins() {
-            return [
-              new Plugin({
-                filterTransaction(transaction) {
-                  if (!transaction.docChanged || !latest.isWriteSealed())
-                    return true;
-                  const sync: unknown = transaction.getMeta(ySyncPluginKey);
-                  return (
-                    typeof sync === "object" &&
-                    sync !== null &&
-                    "isChangeOrigin" in sync &&
-                    sync.isChangeOrigin === true
-                  );
-                },
-              }),
-            ];
-          },
-        }),
         ...(anchorScope === null
           ? []
           : [
@@ -341,7 +306,7 @@ export function useCollabTileEditor(
 
   useLayoutEffect(() => {
     if (editor === null || editor.isDestroyed) return;
-    const nextEditable = editable && !latest.isWriteSealed();
+    const nextEditable = editable;
     if (editor.isEditable === nextEditable) return;
     const selection = editor.view.hasFocus()
       ? readEditorSelection(editor.view)

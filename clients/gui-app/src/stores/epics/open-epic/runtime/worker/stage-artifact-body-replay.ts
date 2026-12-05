@@ -1,8 +1,9 @@
 import {
-  placeProvedBodyChanges,
-  placeUncoveredBodyChanges,
+  placeProvedBodyChangesWithCounterparts,
+  placeUncoveredBodyChangesWithCounterparts,
   type ProvedBodyPlacement,
 } from "@/lib/editor/place-uncovered-body-changes";
+import { writeBodySplices } from "./write-body-splices";
 import {
   artifactProofSchema,
   artifactReplaySchema,
@@ -503,7 +504,9 @@ function readReplayBody(
   readonly doc: ProseMirrorNode;
   readonly fragment: Y.XmlFragment;
   readonly meta: ReplayBindingMetadata;
+  readonly nodes: ReadonlyMap<ProseMirrorNode, Y.XmlElement>;
 } | null {
+  const nodes = new Map<ProseMirrorNode, Y.XmlElement>();
   const meta: ReplayBindingMetadata = {
     mapping: new Map(),
     isOMark: new Map(),
@@ -513,12 +516,13 @@ function readReplayBody(
     const root = readArtifactDocument(fragment, schema, {
       trackNode: (element, node) => {
         meta.mapping.set(element, node);
+        nodes.set(node, element);
       },
       // Replay writes the decoded document back. An element left out of it
       // would be deleted from the body, so every element must decode.
       omitElements: new Set(),
     });
-    return { doc: root, fragment, meta };
+    return { doc: root, fragment, meta, nodes };
   } catch {
     return null;
   }
@@ -572,6 +576,22 @@ export function readArtifactBodyReplayProof(
   return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
 }
 
+/** Whether each authored top-level node retains its Yjs identity. */
+function sameAuthoredBodyNodes(
+  original: Y.XmlFragment,
+  edited: Y.XmlFragment,
+): readonly boolean[] {
+  if (original.length !== edited.length) return [];
+  const before = original.toArray();
+  const after = edited.toArray();
+  return before.map((node, index) =>
+    Y.compareRelativePositions(
+      Y.createRelativePositionFromTypeIndex(node, 0, -1),
+      Y.createRelativePositionFromTypeIndex(after[index], 0, -1),
+    ),
+  );
+}
+
 function prepareMarkdownPlacement({
   base,
   local,
@@ -587,19 +607,67 @@ function prepareMarkdownPlacement({
 }): (() => void) | null {
   const original = readReplayBody(base, bodyName, artifactReplaySchema);
   const edited = readReplayBody(local, bodyName, artifactReplaySchema);
-  const seed = readReplayBody(fresh, bodyName, artifactReplaySchema);
-  if (original === null || edited === null || seed === null) return null;
-  const placement =
-    proved === null
-      ? placeUncoveredBodyChanges(original.doc, edited.doc, seed.doc)
-      : placeProvedBodyChanges(original.doc, edited.doc, seed.doc, proved);
-  if (placement.unplaced.length > 0) return null;
-  if (placement.steps.length === 0) return () => {};
-  let merged = seed.doc;
-  for (const step of placement.steps) {
-    const result = step.apply(merged);
-    if (result.doc === null) return null;
-    merged = result.doc;
+  if (original === null || edited === null) return null;
+  const shadow = new Y.Doc();
+  try {
+    Y.applyUpdate(shadow, Y.encodeStateAsUpdate(fresh));
+    const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
+    if (seed === null) return null;
+    const sameAuthoredNode = (
+      before: ProseMirrorNode,
+      after: ProseMirrorNode,
+    ): boolean => {
+      const left = original.nodes.get(before);
+      const right = edited.nodes.get(after);
+      return (
+        left !== undefined &&
+        right !== undefined &&
+        Y.compareRelativePositions(
+          Y.createRelativePositionFromTypeIndex(left, 0, -1),
+          Y.createRelativePositionFromTypeIndex(right, 0, -1),
+        )
+      );
+    };
+    const placement =
+      proved === null
+        ? placeUncoveredBodyChangesWithCounterparts(
+            original.doc,
+            edited.doc,
+            seed.doc,
+            sameAuthoredNode,
+          )
+        : placeProvedBodyChangesWithCounterparts(
+            original.doc,
+            edited.doc,
+            seed.doc,
+            {
+              proof: {
+                combining: proved,
+                sameAuthoredNodes: sameAuthoredBodyNodes(
+                  original.fragment,
+                  edited.fragment,
+                ),
+              },
+              sameAuthoredNode,
+            },
+          );
+    if (
+      placement.unplaced.length > 0 ||
+      !writeBodySplices({
+        doc: shadow,
+        fragment: seed.fragment,
+        seed: seed.doc,
+        steps: placement.steps,
+        counterparts: placement.counterparts,
+        meta: seed.meta,
+      })
+    )
+      return null;
+    const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
+    if (result === null) return null;
+    const update = Y.encodeStateAsUpdate(shadow, Y.encodeStateVector(fresh));
+    return () => Y.applyUpdate(fresh, update);
+  } finally {
+    shadow.destroy();
   }
-  return () => updateYFragment(fresh, seed.fragment, merged, seed.meta);
 }

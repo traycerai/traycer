@@ -15,7 +15,11 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
+import {
+  Awareness,
+  applyAwarenessUpdate,
+  encodeAwarenessUpdate,
+} from "y-protocols/awareness";
 
 import {
   createMainThreadBodyDocStore,
@@ -511,5 +515,139 @@ describe("the local/remote origin split", () => {
 
     expect(captured.presence).toHaveLength(1);
     expect(store.has(DOC_KEY)).toBe(false);
+  });
+});
+
+describe("adoptPrepared", () => {
+  it("refuses stale, invalid and previously owned bindings without side effects", () => {
+    const events: string[] = [];
+    const store = createMainThreadBodyDocStore({
+      ...NOOP_SINKS,
+      onResidencyChange: () => events.push("resident"),
+      onDocRetired: () => events.push("retired"),
+      onLocalDocUpdate: () => events.push("update"),
+      onLocalAwareness: () => events.push("presence"),
+    });
+    const seed = snapshotWith("resident");
+    store.install({
+      docKey: DOC_KEY,
+      update: seed.update,
+      docGuid: seed.guid,
+      seedMode: "full",
+      hostStateVector: null,
+    });
+    const resident = store.fragment(DOC_KEY, ARTIFACT)?.doc;
+    if (resident === null || resident === undefined)
+      throw new Error("missing resident");
+    const doc = new Y.Doc();
+    const awareness = new Awareness(doc);
+    const other = new Y.Doc();
+    const otherAwareness = new Awareness(other);
+    const dead = new Y.Doc();
+    const deadAwareness = new Awareness(dead);
+    dead.destroy();
+    const input = {
+      docKey: DOC_KEY,
+      expectedResident: resident,
+      expectedDocGuid: seed.guid,
+      doc,
+      awareness,
+    };
+    events.length = 0;
+    for (const candidate of [
+      { ...input, docKey: "missing" },
+      { ...input, expectedResident: other },
+      { ...input, expectedDocGuid: "stale" },
+      { ...input, doc: dead, awareness: deadAwareness },
+      { ...input, awareness: otherAwareness },
+      {
+        ...input,
+        doc: resident,
+        awareness: store.awareness(DOC_KEY) ?? awareness,
+      },
+    ])
+      expect(store.adoptPrepared(candidate)).toBeNull();
+    expect(store.isResidentDoc(DOC_KEY, resident)).toBe(true);
+    expect(events).toEqual([]);
+    expect(doc.isDestroyed).toBe(false);
+    awareness.destroy();
+    doc.destroy();
+    otherAwareness.destroy();
+    other.destroy();
+    store.dropAll();
+  });
+
+  it("installs the prepared binding and defers release and notification", () => {
+    const events: string[] = [];
+    let basisSeen = false;
+    const store = createMainThreadBodyDocStore({
+      ...NOOP_SINKS,
+      needsLocalCutBasis: () => true,
+      onResidencyChange: () => events.push("resident"),
+      onDocRetired: () => events.push("retired"),
+      onLocalDocUpdate: (_key, _update, basis) => {
+        basisSeen = basis !== undefined;
+        events.push("update");
+      },
+      onLocalAwareness: () => events.push("presence"),
+    });
+    const seed = snapshotWith("resident");
+    store.install({
+      docKey: DOC_KEY,
+      update: seed.update,
+      docGuid: seed.guid,
+      seedMode: "full",
+      hostStateVector: null,
+    });
+    const resident = store.fragment(DOC_KEY, ARTIFACT)?.doc;
+    if (resident === null || resident === undefined)
+      throw new Error("missing resident");
+    let destroyed = 0;
+    resident.on("destroy", () => {
+      destroyed += 1;
+    });
+    const doc = new Y.Doc();
+    const awareness = new Awareness(doc);
+    const peerDoc = new Y.Doc();
+    const peer = new Awareness(peerDoc);
+    peer.setLocalState({ user: "peer" });
+    store.applyRemoteAwareness(
+      DOC_KEY,
+      encodeAwarenessUpdate(peer, [peer.clientID]),
+    );
+    const previous = store.awareness(DOC_KEY);
+    if (previous === null) throw new Error("missing awareness");
+    const remote = [...previous.getStates().keys()].filter(
+      (id) => id !== previous.clientID,
+    );
+    applyAwarenessUpdate(
+      awareness,
+      encodeAwarenessUpdate(previous, remote),
+      "remote",
+    );
+    events.length = 0;
+    const adoption = store.adoptPrepared({
+      docKey: DOC_KEY,
+      expectedResident: resident,
+      expectedDocGuid: seed.guid,
+      doc,
+      awareness,
+    });
+    expect(adoption).not.toBeNull();
+    expect(store.isResidentDoc(DOC_KEY, doc)).toBe(true);
+    expect(store.awareness(DOC_KEY)).toBe(awareness);
+    expect(awareness.getStates().get(peer.clientID)).toEqual({ user: "peer" });
+    expect(events).toEqual([]);
+    expect(destroyed).toBe(0);
+    doc.getText("body").insert(0, "edit");
+    expect(basisSeen).toBe(true);
+    expect(events).toEqual(["update"]);
+    adoption?.announce();
+    adoption?.announce();
+    expect(destroyed).toBe(1);
+    expect(events).toEqual(["update", "retired", "resident"]);
+    peer.destroy();
+    peerDoc.destroy();
+    store.dropAll();
   });
 });

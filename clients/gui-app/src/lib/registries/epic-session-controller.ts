@@ -551,6 +551,7 @@ export interface EpicSessionEntryStatus {
   readonly suspended: boolean;
   readonly constructionFailed: boolean;
   readonly metadataHold: boolean;
+  readonly hasPendingSuccessor: boolean;
   readonly presentation: EpicSessionPresentationState;
 }
 
@@ -643,6 +644,7 @@ export interface EpicSessionController {
 function createEpicSessionController(): EpicSessionController {
   const registry = getOpenEpicRegistry();
   const entries = new Map<string, ControllerEntry>();
+  const replacingPendingRuns = new Set<ControllerEntry>();
   /**
    * Surfaces are tracked apart from entries: a surface can attach a tick
    * before membership lands (a test harness opening the tab in a layout
@@ -1427,6 +1429,7 @@ function createEpicSessionController(): EpicSessionController {
     if (run === null) return;
     run.cancelled = true;
     run.cleanup();
+    entry.session?.handle.refreshDisplayedWriterAuthority?.();
   }
 
   function cancelGapDeadline(entry: ControllerEntry): void {
@@ -1612,17 +1615,26 @@ function createEpicSessionController(): EpicSessionController {
 
     const runKey = computeRunKey(entry, inputs);
     if (runKey !== entry.runKey) {
-      cancelRun(entry);
-      entry.runKey = runKey;
-      if (runKey !== null && inputs.targetHostId !== null) {
-        startRun(entry, {
-          userId: inputs.userId,
-          targetHostId: inputs.targetHostId,
-          ownerIdentityKey: inputs.ownerIdentityKey,
-          ownerIdentityKeyHostId: inputs.ownerIdentityKeyHostId,
-          ownerFloorAdmitted: inputs.ownerFloorAdmitted,
-          mounted: inputs.mounted,
-        });
+      const wasPending = entry.run?.hasPendingSuccessor() === true;
+      if (wasPending) replacingPendingRuns.add(entry);
+      try {
+        cancelRun(entry);
+        entry.runKey = runKey;
+        if (runKey !== null && inputs.targetHostId !== null) {
+          startRun(entry, {
+            userId: inputs.userId,
+            targetHostId: inputs.targetHostId,
+            ownerIdentityKey: inputs.ownerIdentityKey,
+            ownerIdentityKeyHostId: inputs.ownerIdentityKeyHostId,
+            ownerFloorAdmitted: inputs.ownerFloorAdmitted,
+            mounted: inputs.mounted,
+          });
+        }
+      } finally {
+        if (wasPending) {
+          replacingPendingRuns.delete(entry);
+          entry.session?.handle.refreshDisplayedWriterAuthority?.();
+        }
       }
     }
     settleDemand(entry);
@@ -1727,6 +1739,21 @@ function createEpicSessionController(): EpicSessionController {
         // the entry has re-pointed away from it.
         hostId: targetHostId,
         userId,
+        isDisplayedMovePending: (artifactId) =>
+          built !== null &&
+          ((entry.session?.handle === built &&
+            (replacingPendingRuns.has(entry) ||
+              entry.run?.hasPendingSuccessor() === true)) ||
+            registry.heldArtifactBody(epicId, artifactId)?.source === built),
+        readHeldDisplayedWriters: () =>
+          built !== null && entry.session?.handle === built
+            ? registry
+                .heldArtifactBodies(epicId)
+                .map(({ artifactId, source }) => ({
+                  artifactId,
+                  source,
+                }))
+            : [],
         openTransport: env.openTransport,
         // READ AT CALL TIME, never captured: the cross-host refusal depends
         // on seeing the entry's target and session as they are when asked.
@@ -2176,6 +2203,25 @@ function createEpicSessionController(): EpicSessionController {
       !run.cancelled &&
       (!settled || installing) &&
       !isEpicSessionHandleDead(nextHandle);
+    let cancelHandoffWait: (() => void) | null = null;
+    let handoffWaitOwnsCandidate = false;
+    function deferUntilHandoffEnds(
+      action: () => void,
+      ownsCandidate: boolean,
+    ): boolean {
+      if (cancelHandoffWait !== null) return true;
+      const cancel = registry.onBodyHandoffReleased(epicId, () => {
+        cancelHandoffWait = null;
+        handoffWaitOwnsCandidate = false;
+        installing = false;
+        action();
+      });
+      if (cancel === null) return false;
+      cancelHandoffWait = cancel;
+      handoffWaitOwnsCandidate = ownsCandidate;
+      if (ownsCandidate) installing = true;
+      return true;
+    }
     /** The deadline has passed, and the return goes on behind the pool. */
     let returnHeld = false;
     /** The computer's session ended, and the next try is still to come. */
@@ -2239,6 +2285,7 @@ function createEpicSessionController(): EpicSessionController {
       settled = true;
       lostReturn = true;
       disposeRepointCandidate();
+      current?.handle.refreshDisplayedWriterAuthority?.();
       presentOnPool();
       const again = (): void => {
         if (!run.cancelled) bumpRetry(entry);
@@ -2258,6 +2305,7 @@ function createEpicSessionController(): EpicSessionController {
       if (settled) return;
       settled = true;
       disposeRepointCandidate();
+      current?.handle.refreshDisplayedWriterAuthority?.();
     };
     function failPending(refused: boolean): void {
       if (run.cancelled || settled) return;
@@ -2298,6 +2346,7 @@ function createEpicSessionController(): EpicSessionController {
       settled = true;
       disposeRepointCandidate();
       if (isEpicSessionHandleDead(winner)) {
+        current?.handle.refreshDisplayedWriterAuthority?.();
         present(entry, {
           kind: "failed",
           targetHostId,
@@ -2317,6 +2366,8 @@ function createEpicSessionController(): EpicSessionController {
       };
       entry.session = nextSession;
       entry.published = winner;
+      winner.refreshDisplayedWriterAuthority?.();
+      current?.handle.refreshDisplayedWriterAuthority?.();
       watchPoolSession(entry, nextSession);
       if (winner.store.getState().snapshotLoaded) {
         rememberOriginalComputer(entry, stampedHostId);
@@ -2350,8 +2401,13 @@ function createEpicSessionController(): EpicSessionController {
       }
       presentWithoutPool();
       if (!candidateReady() || waitsOnPool()) return;
+      if (deferUntilHandoffEnds(commitReplacement, false)) return;
       settled = true;
       installing = true;
+      transferOutgoingBeforeReplacement();
+    };
+
+    function transferOutgoingBeforeReplacement(): void {
       const transfer =
         current !== null && shouldTransferRoot(current)
           ? transferLegacyRoot(current.handle)
@@ -2371,36 +2427,43 @@ function createEpicSessionController(): EpicSessionController {
         creations ?? Promise.resolve(null),
       ]).then(([transferred, read]) => {
         installing = false;
-        // The candidate's updates were not looked at while the outgoing
-        // session was read, and the pool watcher only sees transitions after
-        // install, so a pool candidate's readiness is decided again here.
-        if (
-          !run.cancelled &&
-          entries.get(epicId) === entry &&
-          targetHostId === POOL_HOST_ID
-        ) {
-          settled = false;
-          if (!candidateReady()) return;
-          settled = true;
-        }
-        // A key, an opened document or a new batch can have come in while the
-        // chats were read. The wait decides again, in the turn of the swap.
-        if (
-          !run.cancelled &&
-          entries.get(epicId) === entry &&
-          returnWait !== null
-        ) {
-          settled = false;
-          if (lostComputer()) {
-            beginReturnAgain();
-            return;
-          }
-          if (waitsOnPool()) return;
-          settled = true;
-        }
-        completeReplacement(current, transferred, read);
+        completeAfterOutgoingRead(transferred, read);
       });
-    };
+    }
+
+    function completeAfterOutgoingRead(
+      transferred: boolean,
+      read: PendingChatCreationsRead | null,
+    ): void {
+      // The candidate's updates were not looked at while the outgoing
+      // session was read, and the pool watcher only sees transitions after
+      // install, so a pool candidate's readiness is decided again here.
+      if (
+        !run.cancelled &&
+        entries.get(epicId) === entry &&
+        targetHostId === POOL_HOST_ID
+      ) {
+        settled = false;
+        if (!candidateReady()) return;
+        settled = true;
+      }
+      // A key, an opened document or a new batch can have come in while the
+      // chats were read. The wait decides again, in the turn of the swap.
+      if (
+        !run.cancelled &&
+        entries.get(epicId) === entry &&
+        returnWait !== null
+      ) {
+        settled = false;
+        if (lostComputer()) {
+          beginReturnAgain();
+          return;
+        }
+        if (waitsOnPool()) return;
+        settled = true;
+      }
+      completeReplacement(current, transferred, read);
+    }
 
     function mountedWinner(): OpenEpicStoreHandle | null {
       const mounted = registry.peek(epicId);
@@ -2512,6 +2575,16 @@ function createEpicSessionController(): EpicSessionController {
       }
     }
 
+    function failReplacement(outgoing: MountedSessionState | null): void {
+      disposeRepointCandidate();
+      outgoing?.handle.refreshDisplayedWriterAuthority?.();
+      present(entry, {
+        kind: "failed",
+        targetHostId,
+        originalHostId: entry.originalHostId,
+      });
+    }
+
     function completeReplacement(
       outgoing: MountedSessionState | null,
       editsTransferredToReplacement: boolean,
@@ -2525,35 +2598,42 @@ function createEpicSessionController(): EpicSessionController {
         disposeRepointCandidate();
         return;
       }
+      if (
+        deferUntilHandoffEnds(
+          () =>
+            completeReplacement(
+              outgoing,
+              editsTransferredToReplacement,
+              pendingChatCreations,
+            ),
+          true,
+        )
+      )
+        return;
       // A SECOND liveness question: not whether this re-point is still
       // wanted, but whether the thing it is about to install still exists.
       if (isEpicSessionHandleDead(nextHandle)) {
-        disposeRepointCandidate();
-        present(entry, {
-          kind: "failed",
-          targetHostId: hostId,
-          originalHostId: entry.originalHostId,
-        });
+        failReplacement(outgoing);
         return;
       }
-      if (
-        !installCandidate(
+      let installed: boolean;
+      installing = true;
+      try {
+        installed = installCandidate(
           outgoing,
           editsTransferredToReplacement,
           pendingChatCreations,
-        )
-      ) {
+        );
+      } finally {
+        installing = false;
+      }
+      if (!installed) {
         const winner = registry.peek(epicId);
         if (winner !== null && winner !== outgoing?.handle) {
           adoptWinner(winner);
           return;
         }
-        disposeRepointCandidate();
-        present(entry, {
-          kind: "failed",
-          targetHostId: hostId,
-          originalHostId: entry.originalHostId,
-        });
+        failReplacement(outgoing);
         return;
       }
       const nextSession: MountedSessionState = {
@@ -2573,6 +2653,8 @@ function createEpicSessionController(): EpicSessionController {
       };
       entry.session = nextSession;
       entry.published = nextHandle;
+      nextHandle.refreshDisplayedWriterAuthority?.();
+      outgoing?.handle.refreshDisplayedWriterAuthority?.();
       entry.poolRetry = null;
       watchPoolSession(entry, nextSession);
       rememberOriginalComputer(entry, hostId);
@@ -2739,6 +2821,11 @@ function createEpicSessionController(): EpicSessionController {
       stopReadinessWatch?.();
       unsubscribe();
       unsubscribeRegistry();
+      cancelHandoffWait?.();
+      cancelHandoffWait = null;
+      if (handoffWaitOwnsCandidate) settled = false;
+      handoffWaitOwnsCandidate = false;
+      installing = false;
       disposePending();
     };
     commitReplacement();
@@ -2976,6 +3063,7 @@ function createEpicSessionController(): EpicSessionController {
         suspended: entry.suspended,
         constructionFailed: entry.constructionFailed,
         metadataHold: entry.metadataHold !== null,
+        hasPendingSuccessor: entry.run?.hasPendingSuccessor() === true,
         presentation: entry.presentation,
       };
     },

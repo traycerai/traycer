@@ -28,6 +28,7 @@ interface CaptureBodyProgress<Origin extends CaptureSource> {
   readonly onCovered: (cuts: readonly RendererBodyCutRef[]) => void;
   readonly getOrigin: (cut: RendererBodyCutRef) => Origin | undefined;
   readonly retainedSources: readonly Origin[];
+  readonly heldSource?: Origin;
   readonly retireCoveredSource: (source: Origin) => void;
   /**
    * Pin a source that owes no cut at an empty set of cuts, so its pin does
@@ -43,6 +44,8 @@ interface CaptureBodyProgress<Origin extends CaptureSource> {
 export interface ProgressCapture {
   readonly kind: "captured";
   readonly placements: readonly OpenEpicBodyCarryPlacement[];
+  readonly prefixCuts: readonly RendererBodyCutRef[];
+  readonly priorCuts: readonly RendererBodyCutRef[];
   readonly isCurrent: () => boolean;
   readonly covered: () => void;
 }
@@ -56,6 +59,7 @@ function selectCarrySources<Origin extends CaptureSource>({
   cuts,
   getOrigin,
   retainedSources,
+  heldSource,
 }: CaptureBodyProgress<Origin>):
   | BodyProgressResult
   | { kind: "sources"; sources: Map<Origin, SourceBindings> } {
@@ -68,9 +72,10 @@ function selectCarrySources<Origin extends CaptureSource>({
     const origin = getOrigin(cut);
     if (origin === undefined) return { kind: "blocked" };
     const state = cut.state();
-    // Owed is visible before the ordinary dispatch posts. An exact pending
-    // submit or replay owns this attempt until its admission producer settles.
-    if (state === "pending") return { kind: "wait", for: "capture" };
+    // A held renderer has its authored cut before dispatch completes. Other
+    // sources wait until their pending submit or replay resolves ownership.
+    if (state === "pending" && origin !== heldSource)
+      return { kind: "wait", for: "capture" };
     if (
       state === "worker-owned" &&
       cut.binding === binding &&
@@ -104,26 +109,50 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
   const placements: OpenEpicBodyCarryPlacement[] = [];
   const pins: (() => boolean)[] = [];
   const coveredRefs = new Set<RendererBodyCutRef>();
+  const prefixCuts = new Set<RendererBodyCutRef>();
+  const priorCuts = new Set<RendererBodyCutRef>();
   const isAborted = () => signal.aborted;
 
+  // eslint-disable-next-line complexity -- Validate ownership and attribute each captured cut.
   async function captureGroup(
     origin: Origin,
     selected: readonly RendererBodyCutRef[] | undefined,
   ): Promise<BodyProgressResult | null> {
     if (isAborted()) return { kind: "wait", for: "proof" };
-    const pin = origin.pinBodyCarry?.(signal, { artifactId, cuts: selected });
+    const pin = origin.pinBodyCarry?.(signal, {
+      artifactId,
+      cuts: selected,
+      ...(input.heldSource === origin ? { heldPrefix: true as const } : {}),
+    });
     if (pin === undefined) return { kind: "blocked" };
     const manifest = await pin.manifest;
     if (isAborted()) return { kind: "wait", for: "proof" };
-    if (manifest.blocked !== undefined) return { kind: "blocked" };
+    if (manifest.blocked === "unattributed-order")
+      return { kind: "wait", for: "capture" };
     if (manifest.bodyComplete !== true || !pin.isCurrent()) {
       return { kind: "wait", for: "capture" };
     }
     pins.push(pin.isCurrent);
     for (const [position, capture] of manifest.bodies.entries()) {
       const attributed = capture.rendererCuts?.filter((cut) =>
-        selected?.includes(cut),
+        input.heldSource === origin
+          ? input.getOrigin(cut) === origin
+          : selected?.includes(cut) === true,
       );
+      if (
+        input.heldSource === origin &&
+        attributed?.length !== capture.rendererCuts?.length
+      )
+        return { kind: "wait", for: "capture" };
+      for (const cut of attributed ?? []) {
+        if (
+          input.heldSource === origin &&
+          pin.heldAttachment !== undefined &&
+          cut.attachment !== pin.heldAttachment
+        )
+          priorCuts.add(cut);
+        else prefixCuts.add(cut);
+      }
       if (!isUncoveredBodyCarry(origin, pin.binding, capture)) {
         for (const cut of attributed ?? []) coveredRefs.add(cut);
         continue;
@@ -132,6 +161,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
         artifactId,
         origin,
         source: capture.source,
+        ...(attributed === undefined ? {} : { rendererCuts: attributed }),
         authored: authoredBodyCarry(capture, origin, pin, position),
         ...(capture.acknowledged === true && capture.cutId !== undefined
           ? { acknowledged: { origin, cutId: capture.cutId } }
@@ -160,5 +190,12 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     for (const source of retainedSources) retireCoveredSource(source);
     if (coveredRefs.size > 0) onCovered([...coveredRefs]);
   };
-  return { kind: "captured", placements, isCurrent, covered };
+  return {
+    kind: "captured",
+    placements,
+    prefixCuts: [...prefixCuts],
+    priorCuts: [...priorCuts],
+    isCurrent,
+    covered,
+  };
 }

@@ -31,6 +31,7 @@ function authoredCuts() {
         updates.push(update);
         const sequence = cuts.length + 1;
         const before = basis;
+        const authoredBasis: RendererBodyBasis = { update, previous: before };
         cuts.push({
           artifactId: "artifact",
           binding: "binding",
@@ -45,7 +46,7 @@ function authoredCuts() {
           retire: () => {},
         });
         Y.applyUpdate(edit, update);
-        basis = { update, previous: basis };
+        basis = authoredBasis;
       } finally {
         author.destroy();
       }
