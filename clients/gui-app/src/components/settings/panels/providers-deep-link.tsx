@@ -1,4 +1,9 @@
-import { useLayoutEffect, type ReactNode } from "react";
+import {
+  useEffectEvent,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -12,13 +17,22 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
  * Settings first moves its Environment pick there through the Settings host
  * entry, as choosing it in the Environment dropdown would, and only the page
  * that results takes the rest of the link: that computer's rail, or the cloud
- * page's provider rail (`TeamProviders`), which spends it.
+ * page's provider rail (`TeamProviders`), which spends it. A link naming no
+ * computer that comes with a Settings host entry of its own (Usage's Manage
+ * provider carries the computer it shows) waits for that entry the same way.
  */
 interface ProvidersDeepLinkEntry {
   /** Nothing on the page may mount: a rail mounted now spends the link. */
   readonly holding: boolean;
-  /** The computer whose Settings host entry the hold waits on. */
-  readonly placingHostId: string | null;
+  /** The Settings host entry the hold waits on. */
+  readonly placing: ProvidersDeepLinkPlacement | null;
+}
+
+interface ProvidersDeepLinkPlacement {
+  readonly hostId: string;
+  readonly act: number;
+  /** The link asked for this entry, so the hold may end it. */
+  readonly linkStarted: boolean;
 }
 
 /**
@@ -28,27 +42,40 @@ interface ProvidersDeepLinkEntry {
  */
 function useProvidersDeepLinkEntry(
   shownHostId: string | null,
-): ProvidersDeepLinkEntry {
+): ProvidersDeepLinkEntry & { readonly release: (act: number) => void } {
   const focusHostId = useProvidersFocusStore((s) => s.focusHostId);
+  const linkArmed = useProvidersFocusStore((s) => s.focusHarnessId !== null);
   const targetHostId = useProvidersFocusStore((s) => s.focusTargetHostId);
-  const entryAct = useSettingsHostScopeStore((s) =>
-    s.pendingHostId !== null && s.pendingHostId === targetHostId
-      ? s.pendingAct
-      : null,
-  );
+  const pendingHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
+  const pendingAct = useSettingsHostScopeStore((s) => s.pendingAct);
   // A later act of the person's ends the entry's claim on the pick
   // (`followPick`), and with it the hold.
   const acts = useSettingsEnvironmentPickStore((s) => s.acts);
+  // An entry whose read failed for this link and that the link did not start:
+  // it keeps its own failure handling, and the page shown takes the link.
+  const [releasedAct, setReleasedAct] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (focusHostId === null) return;
     if (focusHostId !== shownHostId)
       carryViewedHostIntoSettingsScope(focusHostId);
     useProvidersFocusStore.getState().clearFocusHostId();
   }, [focusHostId, shownHostId]);
-  const placing = entryAct === acts;
+  const waits =
+    linkArmed &&
+    pendingHostId !== null &&
+    pendingAct === acts &&
+    releasedAct !== pendingAct &&
+    (targetHostId === null || targetHostId === pendingHostId);
   return {
-    holding: focusHostId !== null || placing,
-    placingHostId: placing ? targetHostId : null,
+    holding: focusHostId !== null || waits,
+    placing: waits
+      ? {
+          hostId: pendingHostId,
+          act: pendingAct,
+          linkStarted: targetHostId === pendingHostId,
+        }
+      : null,
+    release: setReleasedAct,
   };
 }
 
@@ -61,41 +88,55 @@ export function ProvidersDeepLink(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const entry = useProvidersDeepLinkEntry(props.shownHostId);
-  return entry.holding ? (
-    <ProvidersDeepLinkHold hostId={entry.placingHostId} />
-  ) : (
-    props.children
-  );
-}
-
-function ProvidersDeepLinkHold(props: {
-  readonly hostId: string | null;
-}): ReactNode {
-  return props.hostId === null ? (
+  if (!entry.holding) return props.children;
+  return entry.placing === null ? (
     <div
       className="flex-1"
       data-testid="providers-deep-link-pending"
       aria-hidden
     />
   ) : (
-    <ProvidersDeepLinkPlacing hostId={props.hostId} />
+    <ProvidersDeepLinkPlacing
+      key={entry.placing.act}
+      placement={entry.placing}
+      release={entry.release}
+    />
   );
 }
 
 /**
  * Resolves the entry itself rather than relying on the Settings sidebar: a
- * phone's section page mounts no host scope, so nothing else would. A failed
- * read ends the entry, so the page shows what it showed before.
+ * phone's section page mounts no host scope, so nothing else would. When a
+ * read for this link fails, an entry the link started ends, so Settings shows
+ * what it showed before; any other entry keeps its own failure handling and
+ * only the hold ends. Either way the page shown takes the link.
  */
 function ProvidersDeepLinkPlacing(props: {
-  readonly hostId: string;
+  readonly placement: ProvidersDeepLinkPlacement;
+  readonly release: (act: number) => void;
 }): ReactNode {
-  const { hostId } = props;
+  const { placement, release } = props;
   const entry = useSettingsHostEntry();
   const failed = entry.failed || entry.retryStatus !== null;
+  // A failure already cached when the hold mounted may predate the link, so
+  // it is read again first. Once the hold has seen the entry unfailed (a read
+  // in flight or answered), a failure is a read made for this link.
+  const [watching, setWatching] = useState(false);
+  if (!failed && !watching) setWatching(true);
+  const readAgain = useEffectEvent(() => {
+    entry.retryStatus?.();
+    entry.retry();
+  });
+  const endWait = useEffectEvent(() => {
+    if (placement.linkStarted)
+      useSettingsHostScopeStore.getState().abandonHostEntry(placement.hostId);
+    else release(placement.act);
+  });
   useLayoutEffect(() => {
-    if (failed) useSettingsHostScopeStore.getState().abandonHostEntry(hostId);
-  }, [failed, hostId]);
+    if (!failed) return;
+    if (watching) endWait();
+    else readAgain();
+  }, [failed, watching]);
   return (
     <div className="flex-1" data-testid="providers-deep-link-pending">
       <MutedAgentSpinner />

@@ -1468,14 +1468,19 @@ vi.mock(
   }),
 );
 // The team page has its own suite (`team-providers.test.tsx`); here it only
-// shows where a Providers link landed.
+// shows where a Providers link landed, and whether it was ever drawn: drawn,
+// it would take the link.
+const teamPage = vi.hoisted(() => ({ drawn: false }));
 vi.mock(
   "@/components/settings/environment/team-providers",
   async (importOriginal) => ({
     ...(await importOriginal<
       typeof import("@/components/settings/environment/team-providers")
     >()),
-    TeamProviders: () => <div data-testid="team-providers-page" />,
+    TeamProviders: () => {
+      teamPage.drawn = true;
+      return <div data-testid="team-providers-page" />;
+    },
   }),
 );
 
@@ -1513,6 +1518,8 @@ import {
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
   ConfigurationSourceContext,
   type ConfigurationSource,
@@ -2316,6 +2323,7 @@ beforeEach(() => {
 afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
+  teamPage.drawn = false;
 });
 
 describe("<ProvidersSettingsPanel />", () => {
@@ -3842,6 +3850,152 @@ describe("<ProvidersSettingsPanel />", () => {
       hostName: "host-a",
     });
     expect(currentProfileLabel()).toBe("Work");
+    expect(providerMocks.startLoginMutate).not.toHaveBeenCalled();
+  });
+
+  /** The desktop sidebar's host scope, which also places a Settings host entry. */
+  function SettingsSidebarEntry(): ReactNode {
+    useSettingsHostEntry();
+    return null;
+  }
+
+  it("holds a provider link naming no computer for the computer Settings is entering, then opens it there", () => {
+    rememberTeamPage();
+    providerMocks.listResult.data = {
+      providers: [
+        providerState({
+          providerId: "opencode",
+          selected: { kind: "bundled" },
+          candidates: OPENCODE_CANDIDATES,
+          envOverrides: [],
+          nativeCapabilities: FULL_TABS,
+        }),
+        providerState({
+          providerId: "cursor",
+          selected: { kind: "bundled" },
+          candidates: [],
+          envOverrides: [],
+          nativeCapabilities: CURSOR_TABS,
+        }),
+      ],
+    };
+    // What Usage's Manage provider writes for Cursor as host-a shows it.
+    useProvidersFocusStore.getState().setFocusHarnessId("cursor");
+    carryViewedHostIntoSettingsScope("host-a");
+
+    render(
+      <>
+        <SettingsSidebarEntry />
+        <PickedProvidersPage />
+      </>,
+    );
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: "host-a",
+      hostName: "host-a",
+    });
+    expect(railProviderRow(/^Cursor/, false).getAttribute("aria-current")).toBe(
+      "true",
+    );
+    expect(teamPage.drawn).toBe(false);
+  });
+
+  /** host-a's status read: the read before the link fails, then `later`. */
+  async function seedFailedStatusRead(
+    queryClient: QueryClient,
+    later: "answers" | "fails",
+  ): Promise<{ readonly reads: () => number }> {
+    // A computer that serves its status is placed only once it answers.
+    recordNegotiatedHostManifest("host-a", {
+      "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
+      "environment.status": { major: 1, minor: 1 },
+    });
+    let reads = 0;
+    await queryClient.prefetchQuery({
+      queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+        "host-a",
+        "environment.status",
+        {},
+      ),
+      queryFn: () => {
+        reads += 1;
+        return reads === 1 || later === "fails"
+          ? Promise.reject(new Error("host-a did not answer"))
+          : Promise.resolve(environmentStatusFixture({}));
+      },
+    });
+    return { reads: () => reads };
+  }
+
+  it("reads a computer's status again before a chat's Sign in gives up on it", async () => {
+    rememberTeamPage();
+    providerMocks.listResult.data = {
+      providers: [codePasteReauthProviderState()],
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const status = await seedFailedStatusRead(queryClient, "answers");
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "host-a",
+      profileId: "managed-1",
+      startSignIn: true,
+    });
+
+    rtlRender(
+      <QueryClientProvider client={queryClient}>
+        <PickedProvidersPage />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(providerMocks.startLoginMutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: "codex",
+          profileId: "managed-1",
+        }),
+        expect.anything(),
+      );
+    });
+    expect(status.reads()).toBe(2);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: "host-a",
+      hostName: "host-a",
+    });
+  });
+
+  it("leaves Settings where it was when the read for a chat's Sign in fails", async () => {
+    rememberTeamPage();
+    providerMocks.listResult.data = {
+      providers: [codePasteReauthProviderState()],
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const status = await seedFailedStatusRead(queryClient, "fails");
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "codex",
+      hostId: "host-a",
+      profileId: "managed-1",
+      startSignIn: true,
+    });
+
+    rtlRender(
+      <QueryClientProvider client={queryClient}>
+        <PickedProvidersPage />
+      </QueryClientProvider>,
+    );
+
+    await screen.findByTestId("team-providers-page");
+    expect(status.reads()).toBe(2);
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "team-env",
+    });
     expect(providerMocks.startLoginMutate).not.toHaveBeenCalled();
   });
 
