@@ -1,5 +1,4 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,10 +13,6 @@ vi.mock("../../store/paths", async (importActual) => {
 import { config } from "../../config";
 import { readFeedFloors } from "../feed-floors";
 import {
-  closeFaultServer,
-  startFaultServer,
-} from "./fault-server-test-helpers";
-import {
   makeMldsaKey,
   mldsaSignature,
   type MldsaKey,
@@ -30,6 +25,18 @@ import {
   type FeedSigningKey,
 } from "./signed-feed-test-helpers";
 
+const BUCKET = "test-feed-authority";
+const AUTHORITY = `https://storage.googleapis.com/${BUCKET}`;
+const GENERATION = { "x-goog-generation": "1" };
+
+interface Answer {
+  readonly status: number;
+  readonly headers: Record<string, string>;
+  readonly body: string;
+}
+
+let answers: Map<string, Answer>;
+let requests: Array<{ url: string; cache: RequestCache | undefined }>;
 let minisignKey: FeedSigningKey;
 let mldsaKey: MldsaKey;
 let keysFile: string;
@@ -38,7 +45,6 @@ let originalCdnBaseUrl: string;
 let originalPubkeys: readonly string[];
 let originalHostFloor: string | null;
 let originalCliFloor: string | null;
-const servers: Server[] = [];
 
 beforeEach(() => {
   paths.cliHome = mkdtempSync(join(tmpdir(), "traycer-feed-floors-"));
@@ -55,27 +61,31 @@ beforeEach(() => {
   config.hostFeedFloor = null;
   config.cliFeedFloor = null;
   writeKeys({ production: [mldsaKey.publicKeyText] });
-  // A refused feed is retried at the public fallback origin: answer it as
-  // absent, and let only the local origin through.
-  const localFetch = globalThis.fetch;
+  answers = new Map();
+  requests = [];
+  // The whole network: what is not in `answers` is absent.
   vi.stubGlobal(
     "fetch",
-    (input: string | URL | Request, init: RequestInit | undefined) =>
-      new URL(input instanceof Request ? input.url : input).hostname ===
-      "127.0.0.1"
-        ? localFetch(input, init)
-        : Promise.resolve(new Response(null, { status: 404 })),
+    (input: string | URL | Request, init: RequestInit | undefined) => {
+      const url = input instanceof Request ? input.url : String(input);
+      requests.push({ url, cache: init?.cache });
+      const answer = answers.get(url);
+      return Promise.resolve(
+        answer === undefined
+          ? new Response(null, { status: 404 })
+          : new Response(answer.body, answer),
+      );
+    },
   );
 });
 
-afterEach(async () => {
+afterEach(() => {
   vi.unstubAllGlobals();
   config.environment = originalEnvironment;
   config.releaseCdnBaseUrl = originalCdnBaseUrl;
   config.hostTrustedPubkeys = originalPubkeys;
   config.hostFeedFloor = originalHostFloor;
   config.cliFeedFloor = originalCliFloor;
-  await Promise.all(servers.splice(0).map(closeFaultServer));
   rmSync(paths.cliHome, { recursive: true, force: true });
 });
 
@@ -92,42 +102,112 @@ function countersign(envelope: Envelope, key: MldsaKey): MldsaSignatureObject {
   return mldsaSignature(Buffer.from(envelope.payload), envelope.signature, key);
 }
 
-// Serves both feeds, the host's countersignature as `hostMldsa` makes it.
-async function serveFeeds(
+function feedBody(
+  feed: string,
+  policyRevision: number,
+  signer: FeedSigningKey,
+  mldsa: (envelope: Envelope) => unknown,
+): string {
+  const envelope: Envelope = JSON.parse(
+    signFeedPayload(
+      JSON.stringify(feedPayload({ feed, policyRevision })),
+      signer,
+    ),
+  );
+  return JSON.stringify({ ...envelope, mldsa: mldsa(envelope) });
+}
+
+const valid = (envelope: Envelope) => countersign(envelope, mldsaKey);
+
+function url(origin: string, feed: string): string {
+  return `${origin}/${feed}/versions.signed.json`;
+}
+
+// Serves both feeds at the authority, the host's countersignature as
+// `hostMldsa` makes it.
+function serveFeeds(
   signer: FeedSigningKey,
   hostMldsa: (envelope: Envelope) => unknown,
-): Promise<void> {
-  const body = (
-    feed: string,
-    policyRevision: number,
-    mldsa: (envelope: Envelope) => unknown,
-  ): string => {
-    const envelope: Envelope = JSON.parse(
-      signFeedPayload(
-        JSON.stringify(feedPayload({ feed, policyRevision })),
-        signer,
-      ),
-    );
-    return JSON.stringify({ ...envelope, mldsa: mldsa(envelope) });
-  };
-  const host = body("host", 17, hostMldsa);
-  const cli = body("cli", 23, (envelope) => countersign(envelope, mldsaKey));
-  config.releaseCdnBaseUrl = await startFaultServer((request, response) => {
-    response.end(request.url?.startsWith("/host/") === true ? host : cli);
-  }, servers);
+): void {
+  for (const [feed, revision, mldsa] of [
+    ["host", 17, hostMldsa],
+    ["cli", 23, valid],
+  ] as const) {
+    answers.set(url(AUTHORITY, feed), {
+      status: 200,
+      headers: GENERATION,
+      body: feedBody(feed, revision, signer, mldsa),
+    });
+  }
+}
+
+function serveHost(change: (served: Answer) => Answer): void {
+  serveFeeds(minisignKey, valid);
+  const served = answers.get(url(AUTHORITY, "host"));
+  if (served === undefined) throw new Error("no host feed to change");
+  answers.set(url(AUTHORITY, "host"), change(served));
 }
 
 describe("readFeedFloors", () => {
-  it("returns each feed's verified policy revision", async () => {
-    await serveFeeds(minisignKey, (envelope) =>
-      countersign(envelope, mldsaKey),
-    );
+  it("returns the authority's revisions, read uncached from it alone", async () => {
+    serveFeeds(minisignKey, valid);
+    // A delivery origin that serves other, equally well signed, revisions.
+    config.releaseCdnBaseUrl = "https://delivery.example";
+    for (const feed of ["host", "cli"]) {
+      answers.set(url(config.releaseCdnBaseUrl, feed), {
+        status: 200,
+        headers: GENERATION,
+        body: feedBody(feed, 5, minisignKey, valid),
+      });
+    }
 
-    await expect(readFeedFloors(keysFile)).resolves.toEqual({
+    await expect(readFeedFloors(keysFile, BUCKET)).resolves.toEqual({
       hostFeedFloor: "17",
       cliFeedFloor: "23",
     });
+    expect(requests).toEqual([
+      { url: url(AUTHORITY, "host"), cache: "no-store" },
+      { url: url(AUTHORITY, "cli"), cache: "no-store" },
+    ]);
   });
+
+  // Each answer still carries the validly signed feed, so only the named
+  // property can refuse it.
+  it.each<readonly [string, (served: Answer) => Answer, RegExp]>([
+    [
+      "names no generation",
+      (served) => ({ ...served, headers: {} }),
+      /names no object generation/,
+    ],
+    ["is a 404", (served) => ({ ...served, status: 404 }), /HTTP 404/],
+    ["is a 500", (served) => ({ ...served, status: 500 }), /HTTP 500/],
+    [
+      "is over 8 MiB",
+      (served) => ({
+        ...served,
+        body: served.body + " ".repeat(8 * 1024 * 1024),
+      }),
+      /exceeds the 8388608-byte feed bound/,
+    ],
+  ])(
+    "refuses an authority answer that %s",
+    async (_name, change, message) => {
+      serveHost(change);
+
+      await expect(readFeedFloors(keysFile, BUCKET)).rejects.toThrow(message);
+    },
+    30_000,
+  );
+
+  it.each(["Bad_Bucket", ""])(
+    "refuses the bucket name '%s' before any fetch",
+    async (bucket) => {
+      await expect(readFeedFloors(keysFile, bucket)).rejects.toThrow(
+        "is not a bucket name",
+      );
+      expect(requests).toEqual([]);
+    },
+  );
 
   // `undefined` is dropped by JSON.stringify: the field is absent.
   it.each<readonly [string, (envelope: Envelope) => unknown]>([
@@ -147,19 +227,17 @@ describe("readFeedFloors", () => {
       },
     ],
   ])("refuses a feed with %s", async (_name, mldsa) => {
-    await serveFeeds(minisignKey, mldsa);
+    serveFeeds(minisignKey, mldsa);
 
-    await expect(readFeedFloors(keysFile)).rejects.toThrow(
+    await expect(readFeedFloors(keysFile, BUCKET)).rejects.toThrow(
       "FEED_SIGNATURE_INVALID",
     );
   });
 
   it("refuses a feed signed by an untrusted minisign key", async () => {
-    await serveFeeds(createFeedSigningKey(), (envelope) =>
-      countersign(envelope, mldsaKey),
-    );
+    serveFeeds(createFeedSigningKey(), valid);
 
-    await expect(readFeedFloors(keysFile)).rejects.toThrow(
+    await expect(readFeedFloors(keysFile, BUCKET)).rejects.toThrow(
       "FEED_SIGNATURE_INVALID",
     );
   });
@@ -177,6 +255,6 @@ describe("readFeedFloors", () => {
   ])("refuses a key file with %s", async (_name, document, message) => {
     writeKeys(document);
 
-    await expect(readFeedFloors(keysFile)).rejects.toThrow(message);
+    await expect(readFeedFloors(keysFile, BUCKET)).rejects.toThrow(message);
   });
 });

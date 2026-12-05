@@ -4,8 +4,9 @@
 // carries, for publishing beside that bundle. A bundle inlines its
 // dependencies, so their licences' notice conditions travel with it. The
 // package set comes from the build's own metafile: a package is listed when
-// the bundle actually includes a file of it. This repository's own workspaces
-// resolve outside `node_modules` and are not listed.
+// some file of it contributes bytes to an emitted output (a file esbuild loads
+// and then drops is not listed). This repository's own workspaces resolve
+// outside `node_modules` and are not listed.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -41,9 +42,12 @@ function readMatching(dir, pattern) {
 
 function thirdPartyNotices(metafile, cwd) {
   const dirs = new Set();
-  for (const inputPath of Object.keys(metafile.inputs)) {
-    const dir = packageDirOf(inputPath, cwd);
-    if (dir !== null) dirs.add(dir);
+  for (const output of Object.values(metafile.outputs)) {
+    for (const [inputPath, input] of Object.entries(output.inputs)) {
+      if (input.bytesInOutput === 0) continue;
+      const dir = packageDirOf(inputPath, cwd);
+      if (dir !== null) dirs.add(dir);
+    }
   }
   const entries = [...dirs].map((dir) => {
     const manifest = JSON.parse(

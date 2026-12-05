@@ -669,24 +669,6 @@ describe("set-deploy-target CLI ML-DSA keys", () => {
     expect(result.stderr).toContain("MLDSA_PUBLIC_KEYS_REQUIRED");
     expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
   });
-
-  // No production key exists yet, so production packaging refuses.
-  it("refuses production under the committed key file as it is today", () => {
-    const fixture = createFixture("cli");
-
-    const result = run(fixture, [
-      ...cliReleaseArgs("production"),
-      `--mldsa-public-keys-file=${join(
-        clientsRoot,
-        "traycer-cli",
-        "release-signing",
-        "mldsa-public-keys.json",
-      )}`,
-    ]);
-
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain("MLDSA_PUBLIC_KEYS_REQUIRED");
-  });
 });
 
 // The npm publish workflow's own steps, executed as written: what the resolve
@@ -794,9 +776,38 @@ describe.skipIf(process.platform === "win32")(
       );
     }
 
+    const BUCKET = "test-feed-authority";
+
+    // The step's env as the runner would fill it in.
+    function stampEnv(bucket: string): Record<string, string> {
+      const { outputs } = resolveStep(provenance);
+      const values = new Map<string, string>([
+        ["env.RELEASE_REPO", RELEASE_REPO],
+        ["vars.RELEASE_CDN_PRODUCTION_BUCKET", bucket],
+        ...[...outputs].map(
+          ([name, value]) => [`needs.resolve.outputs.${name}`, value] as const,
+        ),
+      ]);
+      return Object.fromEntries(
+        Object.entries(stampStep().env).map(([name, declared]) => [
+          name,
+          declared.replace(
+            /\$\{\{\s*([\w.]+)\s*\}\}/g,
+            (_match, expression: string) => {
+              const value = values.get(expression);
+              if (value === undefined) {
+                throw new Error(`unresolved expression ${expression}`);
+              }
+              return value;
+            },
+          ),
+        ]),
+      );
+    }
+
     // The fixture copy with everything `read-feed-floors.ts` imports, its
-    // config pointed at a local feed origin and trusting a fixture key.
-    function readerFixture(origin: string, minisignPublicKey: string): Fixture {
+    // config trusting a fixture key.
+    function readerFixture(minisignPublicKey: string): Fixture {
       const fixture = createFixture("cli");
       const repoRoot = join(clientsRoot, "..");
       cpSync(
@@ -826,12 +837,10 @@ describe.skipIf(process.platform === "win32")(
       ]) {
         symlinkSync(join(repoRoot, path), join(fixture.root, path));
       }
-      const source = readFileSync(fixture.configPath, "utf8")
-        .replace(/releaseCdnBaseUrl: "[^"]*"/, `releaseCdnBaseUrl: "${origin}"`)
-        .replace(
-          /hostTrustedPubkeys: \[[^\]]*\]/,
-          `hostTrustedPubkeys: ["${minisignPublicKey}"]`,
-        );
+      const source = readFileSync(fixture.configPath, "utf8").replace(
+        /hostTrustedPubkeys: \[[^\]]*\]/,
+        `hostTrustedPubkeys: ["${minisignPublicKey}"]`,
+      );
       writeFileSync(fixture.configPath, source, "utf8");
       return fixture;
     }
@@ -856,12 +865,14 @@ describe.skipIf(process.platform === "win32")(
         });
       };
       const feeds = new Map([
-        ["/host/versions.signed.json", feed("host", 17)],
-        ["/cli/versions.signed.json", feed("cli", 23)],
+        [`/${BUCKET}/host/versions.signed.json`, feed("host", 17)],
+        [`/${BUCKET}/cli/versions.signed.json`, feed("cli", 23)],
       ]);
       const server = createServer((request, response) => {
         const body = feeds.get(request.url ?? "");
-        response.writeHead(body === undefined ? 404 : 200);
+        response.writeHead(body === undefined ? 404 : 200, {
+          "x-goog-generation": "1",
+        });
         response.end(body);
       });
       await new Promise<void>((resolve) => {
@@ -872,30 +883,26 @@ describe.skipIf(process.platform === "win32")(
         if (address === null || typeof address === "string") {
           throw new Error("feed origin did not bind a port");
         }
-        const fixture = readerFixture(
-          `http://127.0.0.1:${address.port}`,
-          minisignKey.publicKeyText,
+        const fixture = readerFixture(minisignKey.publicKeyText);
+        // Test harness, like the fake `gh`: the step's `bun` preloads a fetch
+        // that serves the authority from this process and nothing else.
+        const shim = join(fixture.root, "authority-shim.ts");
+        writeFileSync(
+          shim,
+          [
+            "const real = globalThis.fetch;",
+            "globalThis.fetch = ((input, init) => {",
+            "  const url = new URL(String(input));",
+            '  if (url.origin !== "https://storage.googleapis.com") {',
+            "    throw new Error(`unexpected fetch ${url.href}`);",
+            "  }",
+            `  return real("http://127.0.0.1:${address.port}" + url.pathname, init);`,
+            "}) as typeof fetch;",
+            "",
+          ].join("\n"),
         );
-        const resolved = resolveStep(provenance);
         const declared = stampStep();
-        const env = Object.fromEntries(
-          Object.entries(declared.env).map(([name, value]) => [
-            name,
-            value.replace(
-              /\$\{\{\s*([\w.]+)\s*\}\}/g,
-              (_match, expression: string) => {
-                if (expression === "env.RELEASE_REPO") return RELEASE_REPO;
-                const output = resolved.outputs.get(
-                  expression.replace(/^needs\.resolve\.outputs\./, ""),
-                );
-                if (output === undefined) {
-                  throw new Error(`unresolved expression ${expression}`);
-                }
-                return output;
-              },
-            ),
-          ]),
-        );
+        const env = stampEnv(BUCKET);
         const publicKeys = keys.map((key) => key.publicKeyText);
         const keysPath = join(fixture.root, env.MLDSA_PUBLIC_KEYS_FILE);
         mkdirSync(dirname(keysPath), { recursive: true });
@@ -907,7 +914,15 @@ describe.skipIf(process.platform === "win32")(
         const stamped = await promisify(execFile)(
           "bash",
           ["--noprofile", "--norc", "-eo", "pipefail", "-c", declared.run],
-          { cwd: fixture.root, env: { ...process.env, ...env, HOME: home } },
+          {
+            cwd: fixture.root,
+            env: {
+              ...process.env,
+              ...env,
+              HOME: home,
+              BUN_OPTIONS: `--preload ${shim}`,
+            },
+          },
         );
 
         expect(stamped.stdout).toContain(
@@ -924,6 +939,35 @@ describe.skipIf(process.platform === "win32")(
         server.close();
       }
     }, 60_000);
+
+    it("refuses to stamp without the authority bucket variable", () => {
+      const fixture = createFixture("cli");
+      const original = readFileSync(fixture.configPath, "utf8");
+      const bin = join(fixture.root, "bin");
+      mkdirSync(bin);
+      const ran = join(fixture.root, "bun-ran");
+      writeFileSync(join(bin, "bun"), `#!/usr/bin/env bash\n: > '${ran}'\n`, {
+        mode: 0o755,
+      });
+
+      const result = bash(stampStep().run, fixture.root, {
+        ...stampEnv(""),
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(
+        "::error::vars.RELEASE_CDN_PRODUCTION_BUCKET",
+      );
+      expect(existsSync(ran)).toBe(false);
+      expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
+    });
+
+    it("takes the authority bucket from the repository variable", () => {
+      expect(stampStep().env.FEED_AUTHORITY_BUCKET).toBe(
+        "${{ vars.RELEASE_CDN_PRODUCTION_BUCKET }}",
+      );
+    });
 
     it("reads the key file from a checkout of this workflow's own commit", () => {
       const checkout = workflow.jobs["publish-npm"].steps.find(

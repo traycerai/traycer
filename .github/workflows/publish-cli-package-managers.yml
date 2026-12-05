@@ -231,18 +231,27 @@ jobs:
           node-version: "24.20.0"
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
-      # The feed floors come from this job's own read of both signed feeds,
-      # verified under the same keys the package bakes; the stamper refuses an
-      # empty key list and any floor that is not a positive integer.
+      # The feed floors come from this job's own read of both feeds at their
+      # GCS authority (the bucket the release publishes to, never a delivery
+      # replica that can lag it), verified under the same keys the package
+      # bakes. The stamper refuses an empty key list and any floor that is not
+      # a positive integer.
       - name: Stamp CLI production deploy target
         env:
           TRAYCER_SUPPORTED_HOST_VERSION: ${{ needs.resolve.outputs.supported_host_version }}
           TRAYCER_RELEASE_REPO: ${{ env.RELEASE_REPO }}
           MLDSA_PUBLIC_KEYS_FILE: release-trust-root/clients/traycer-cli/release-signing/mldsa-public-keys.json
+          FEED_AUTHORITY_BUCKET: ${{ vars.RELEASE_CDN_PRODUCTION_BUCKET }}
         shell: bash
         run: |
           set -euo pipefail
-          floors="$(bun clients/traycer-cli/scripts/read-feed-floors.ts "--mldsa-public-keys-file=$MLDSA_PUBLIC_KEYS_FILE")"
+          if [ -z "$FEED_AUTHORITY_BUCKET" ]; then
+            echo "::error::vars.RELEASE_CDN_PRODUCTION_BUCKET is not available to this repository; the npm CLI's feed floors are read from that GCS authority."
+            exit 1
+          fi
+          floors="$(bun clients/traycer-cli/scripts/read-feed-floors.ts \
+            "--mldsa-public-keys-file=$MLDSA_PUBLIC_KEYS_FILE" \
+            "--authority-bucket=$FEED_AUTHORITY_BUCKET")"
           host_feed_floor="$(jq -er '.hostFeedFloor' <<<"$floors")"
           cli_feed_floor="$(jq -er '.cliFeedFloor' <<<"$floors")"
           echo "Verified feed floors: host $host_feed_floor, cli $cli_feed_floor"
