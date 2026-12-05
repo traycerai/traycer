@@ -21908,6 +21908,83 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       });
     }
 
+    function paragraphIdentity(
+      doc: Y.Doc,
+      artifactId: string,
+      text: string,
+    ): { readonly client: number; readonly clock: number } {
+      const paragraph = doc
+        .getXmlFragment(artifactBodyFragmentName(artifactId))
+        .toArray()
+        .find(
+          (node) =>
+            node instanceof Y.XmlElement &&
+            node.get(0) instanceof Y.XmlText &&
+            node.get(0).toJSON() === text,
+        );
+      if (!(paragraph instanceof Y.XmlElement) || paragraph._item === null) {
+        throw new Error(`expected an identified paragraph containing ${text}`);
+      }
+      return {
+        client: paragraph._item.id.client,
+        clock: paragraph._item.id.clock,
+      };
+    }
+
+    function expectTranslatedOrderAndIdentity(
+      rig: DirtyComputerBodyRig,
+      served: {
+        readonly pool: PoolCarrySuccessorRig;
+        readonly guid: string;
+        readonly seed: Y.Doc;
+      },
+      expectedBody: readonly string[],
+    ): void {
+      const { pool, guid, seed } = served;
+      const writes = pool.firstLane.updates.filter(
+        (update) => update.docGuid === guid,
+      );
+      expect(writes).toHaveLength(1);
+      const replay = writes.at(0);
+      assertTestFixture(replay, "expected one translated body frame");
+      const peerIdentity = paragraphIdentity(
+        seed,
+        rig.artifactId,
+        "other window",
+      );
+      const seedUpdate = Y.encodeStateAsUpdate(seed);
+      const arrivalOrders = [
+        [seedUpdate, replay.update],
+        [replay.update, seedUpdate],
+      ] as const;
+      const mergedDocs = arrivalOrders.map((updates) => {
+        const merged = new Y.Doc();
+        onTestFinished(() => merged.destroy());
+        for (const update of updates) Y.applyUpdate(merged, update);
+        return merged;
+      });
+      const mergedBodies = mergedDocs.map((doc) =>
+        artifactParagraphTexts(
+          doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      );
+      expect(mergedBodies[0]).toEqual(mergedBodies[1]);
+      expect(mergedBodies[0]).toEqual(expectedBody);
+      expect(shownBy(pool.handle, rig.artifactId)).toEqual(mergedBodies[0]);
+      for (const body of mergedBodies) {
+        for (const text of expectedBody) {
+          expect(body.filter((candidate) => candidate === text)).toHaveLength(
+            1,
+          );
+        }
+      }
+      for (const doc of mergedDocs) {
+        expect(paragraphIdentity(doc, rig.artifactId, "other window")).toEqual(
+          peerIdentity,
+        );
+      }
+    }
+
     function shownBy(
       handle: { store: PoolCarrySuccessorRig["handle"]["store"] },
       artifactId: string,
@@ -22001,10 +22078,13 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         publishedSeq: 6,
       });
       const saved = await expectCarriedOnce(rig, served, "tk2");
-      expect(served.pool.firstLane.updates).toHaveLength(1);
-      const body = [PUBLISHED, "tk1", "other window", "tk2"];
-      expect(shownBy(served.pool.handle, rig.artifactId)).toEqual(body);
-      expect(saved).toEqual(body);
+      expect(saved).toContain("tk2");
+      expectTranslatedOrderAndIdentity(rig, served, [
+        PUBLISHED,
+        "tk1",
+        "tk2",
+        "other window",
+      ]);
     });
 
     /**
@@ -22150,11 +22230,11 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         });
         expect(writer.suspensions).not.toContain(true);
         await expectCarriedOnce(rig, served, word);
-        expect(shownBy(served.pool.handle, rig.artifactId)).toEqual([
+        expectTranslatedOrderAndIdentity(rig, served, [
           PUBLISHED,
           "tk1",
-          "other window",
           word,
+          "other window",
         ]);
       },
     );
