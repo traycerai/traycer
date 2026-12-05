@@ -402,17 +402,14 @@ export async function createRegistryClient(
         const onSignatureHeartbeat = (heartbeat: NetworkHeartbeat): void =>
           emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat);
         // The countersignature comes from the origin that served the
-        // minisign signature it covers, as that signature's sibling: the
-        // suffix goes on the path, and any query stays after it.
+        // minisign signature it covers.
         const mldsaSidecarCheck = (
           signatureUrl: string,
           signal: AbortSignal,
         ): MldsaSidecarCheck | null => {
           const keys = trustedKeySet.mldsaKeys;
           if (keys === null) return null;
-          const queryStart = signatureUrl.search(/[?#]/);
-          const pathEnd = queryStart === -1 ? signatureUrl.length : queryStart;
-          const sidecarUrl = `${signatureUrl.slice(0, pathEnd)}${MLDSA_SIDECAR_SUFFIX}${signatureUrl.slice(pathEnd)}`;
+          const sidecarUrl = mldsaSidecarUrl(signatureUrl);
           return {
             readSidecar: () =>
               fetchOptionalSidecarText(
@@ -651,6 +648,18 @@ function isOriginUnavailable(err: unknown): boolean {
   return (
     err instanceof CliError && err.code === CLI_ERROR_CODES.REGISTRY_UNAVAILABLE
   );
+}
+
+// The countersignature is the signature resource's sibling: the suffix goes
+// on the URL's path, never into its host, query or fragment. A URL with
+// neither a query nor a fragment keeps its exact bytes.
+function mldsaSidecarUrl(signatureUrl: string): string {
+  if (!/[?#]/.test(signatureUrl)) {
+    return `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
+  }
+  const url = new URL(signatureUrl);
+  url.pathname = `${url.pathname}${MLDSA_SIDECAR_SUFFIX}`;
+  return url.toString();
 }
 
 function archiveBasenameFromUrl(url: string): string {

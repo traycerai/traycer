@@ -118,7 +118,7 @@ function minisign(prehashed: boolean, trustedComment: string): string {
 function manifest(
   baseUrl: string,
   mirrors: readonly ArchiveMirror[],
-  signatureQuery: string,
+  signaturePath: string,
 ): string {
   const envelope: { readonly payload: string; readonly signature: string } =
     JSON.parse(
@@ -126,7 +126,8 @@ function manifest(
         JSON.parse(
           JSON.stringify(
             archiveManifestData(baseUrl, minisignKey.keyId, mirrors),
-          ).replace('/archive.minisig"', `/archive.minisig${signatureQuery}"`),
+          ) // What follows the origin in the primary's signature URL.
+            .replace('/archive.minisig"', `${signaturePath}"`),
         ),
         minisignKey,
       ),
@@ -162,7 +163,7 @@ interface Download {
 async function downloadFrom(
   primary: Origin,
   mirror: Origin | null,
-  signatureQuery: string,
+  signaturePath: string,
 ): Promise<Download> {
   const requested: string[] = [];
   let baseUrl = "";
@@ -182,13 +183,13 @@ async function downloadFrom(
             ];
       send(response, {
         status: 200,
-        body: manifest(baseUrl, mirrors, signatureQuery),
+        body: manifest(baseUrl, mirrors, signaturePath),
       });
     } else if (path.endsWith("/archive")) {
       send(response, { status: 200, body: ARCHIVE });
     } else if (origin === null) {
       send(response, { status: 404, body: "" });
-    } else if (path.split("?")[0].endsWith(".minisig")) {
+    } else if (/^(\/|.*\.minisig)(\?|$)/.test(path)) {
       send(response, { status: 200, body: origin.signature });
     } else {
       send(response, origin.sidecar);
@@ -212,7 +213,7 @@ function download(
   signature: string | Buffer,
   sidecar: Reply,
 ): Promise<Download> {
-  return downloadFrom({ signature, sidecar }, null, "");
+  return downloadFrom({ signature, sidecar }, null, "/archive.minisig");
 }
 
 // The cached archive's name is private to the cache, so look for its bytes.
@@ -323,7 +324,7 @@ describe("downloaded archive countersignature", () => {
       const { result, requested } = await downloadFrom(
         { signature, sidecar: { status: primaryStatus, body: "" } },
         { signature, sidecar: { status: mirrorStatus, body: "" } },
-        "",
+        "/archive.minisig",
       );
 
       await expect(result).rejects.toMatchObject({
@@ -347,7 +348,7 @@ describe("downloaded archive countersignature", () => {
         signature: mirrored,
         sidecar: { status: 200, body: validSidecar(mirrored) },
       },
-      "",
+      "/archive.minisig",
     );
 
     await expect(result).resolves.toMatchObject({
@@ -380,7 +381,11 @@ describe("downloaded archive countersignature", () => {
       };
 
       try {
-        const { result } = await downloadFrom(origin, origin, "");
+        const { result } = await downloadFrom(
+          origin,
+          origin,
+          "/archive.minisig",
+        );
 
         await expect(result).rejects.toMatchObject({ code: "E_UNEXPECTED" });
         expect(cachedArchives()).toHaveLength(1);
@@ -396,7 +401,7 @@ describe("downloaded archive countersignature", () => {
     const { result, requested } = await downloadFrom(
       { signature, sidecar: { status: 200, body: validSidecar(signature) } },
       null,
-      "?download=1",
+      "/archive.minisig?download=1",
     );
 
     await expect(result).resolves.toMatchObject({
@@ -406,6 +411,35 @@ describe("downloaded archive countersignature", () => {
       "/archive.minisig?download=1",
       "/archive.minisig.mldsa?download=1",
     ]);
+  });
+
+  it("keeps the host of a signature URL that has a query and no path", async () => {
+    const signature = minisign(true, "archive");
+    const fetched = vi.spyOn(globalThis, "fetch");
+
+    try {
+      const { result, requested } = await downloadFrom(
+        { signature, sidecar: { status: 200, body: validSidecar(signature) } },
+        null,
+        "?download=1",
+      );
+
+      await expect(result).resolves.toMatchObject({
+        archiveSha256: sha256(ARCHIVE),
+      });
+      expect(requested.filter((path) => path.includes("download="))).toEqual([
+        "/?download=1",
+        "/.mldsa?download=1",
+      ]);
+      const { host } = new URL(state.manifestUrl);
+      expect([
+        ...new Set(
+          fetched.mock.calls.map(([url]) => new URL(String(url)).host),
+        ),
+      ]).toEqual([host]);
+    } finally {
+      fetched.mockRestore();
+    }
   });
 
   it("requests no sidecar in a build that bakes no ML-DSA key", async () => {
