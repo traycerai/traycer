@@ -17,8 +17,7 @@ const OUTCOME_LINES = {
   removed: "✓ Removed.",
   failed: `✗ Couldn't remove them. Try again: ${REMOVE_PREVIOUS_COMMAND}`,
   declined: "Nothing was removed.",
-  terminal_required:
-    "Open a terminal and run traycer host remove-previous to confirm removal.",
+  terminal_required: `Open a terminal and run ${REMOVE_PREVIOUS_COMMAND} to confirm removal.`,
   not_held: "Nothing to remove.",
 } as const;
 

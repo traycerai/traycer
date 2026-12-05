@@ -219,7 +219,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           args.lifecycleOrigin === "terminal" &&
           result.running &&
           result.postSwapError === null &&
-          (await readPreviousAccount())?.held === true;
+          (await readPreviousAccount().catch(() => null))?.held === true;
         let human = buildHuman(
           result,
           responsiveness,
