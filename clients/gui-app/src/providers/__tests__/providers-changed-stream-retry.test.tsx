@@ -1,4 +1,5 @@
 import { act, cleanup, render } from "@testing-library/react";
+import { useContext } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
@@ -17,7 +18,13 @@ import {
 } from "@traycer-clients/shared/host-transport/__testing__/stub-stream-socket";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { createAppQueryClient } from "@/lib/query-client";
-import { ProvidersChangedStreamMount } from "@/providers/providers-changed-stream-mount";
+vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
+  useSurfaceHostStreamBinding: () => useContext(StreamRuntimeContext),
+}));
+import {
+  ProvidersChangedDefaultHostMount,
+  ProvidersChangedStreamMount,
+} from "@/providers/providers-changed-stream-mount";
 
 it("retries a refused providers stream on a host version change while its sibling stays open", async () => {
   vi.useFakeTimers();
@@ -41,6 +48,7 @@ it("retries a refused providers stream on a host version change while its siblin
         <StreamRuntimeContext
           value={{ wsStreamClient: client, hostId, retain: null }}
         >
+          <ProvidersChangedDefaultHostMount />
           <ProvidersChangedStreamMount />
         </StreamRuntimeContext>
       </QueryClientProvider>,
