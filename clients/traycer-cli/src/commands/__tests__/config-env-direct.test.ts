@@ -83,6 +83,7 @@ import { buildConfigEnvDeleteCommand } from "../config-env-delete";
 import { buildConfigEnvGetCommand } from "../config-env-get";
 import { buildConfigEnvListCommand } from "../config-env-list";
 import { buildConfigEnvSetCommand } from "../config-env-set";
+import { buildConfigEnvUnsetCommand } from "../config-env-unset";
 import { buildConfigShellAddCommand } from "../config-shell-add";
 import { buildConfigShellRemoveCommand } from "../config-shell-remove";
 import { buildConfigShellRevertArgsCommand } from "../config-shell-revert-args";
@@ -438,6 +439,30 @@ function lastCall(method: string, path: string): FetchCall | undefined {
 }
 
 describe("config env direct environment storage", () => {
+  it("refuses to mask a variable supplied by the environment", async () => {
+    await signInAndEnroll();
+    variableRows = [
+      {
+        key: "SHARED",
+        os: "any",
+        value: { value: "environment" },
+        revision: 1,
+      },
+    ];
+    const before = await configFileContents();
+
+    const error = await buildConfigEnvUnsetCommand({ key: "SHARED" })(
+      makeCtx(),
+    ).catch((value: unknown) => value);
+
+    expect(error).toMatchObject({
+      message: expect.stringContaining("config env delete"),
+      exitCode: 1,
+    });
+    expect(await configFileContents()).toBe(before);
+    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
+  });
+
   it("sets with a null or existing any-row revision without changing the shared file", async () => {
     await signInAndEnroll();
     const before = await configFileContents();
