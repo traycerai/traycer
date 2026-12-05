@@ -11591,8 +11591,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
     // There is deliberately no ACK for W1 on the source lane.
 
-    // This fixture models a held reconnect on the source body lane, so the
-    // exact source attachment remains usable while pool authority takes over.
+    // Reconnect withdraws the write target while the editor keeps its fragment.
     act(() => {
       rig.sourceLane.callbacks.onConnectionStatus(
         "reconnecting",
@@ -11601,7 +11600,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         "held",
       );
     });
-    expect(rig.sourceHandle.getBodyTarget?.(ARTIFACT_ID)).toEqual(sourceTarget);
+    expect(rig.sourceHandle.getBodyTarget?.(ARTIFACT_ID)).toBeNull();
+    expect(
+      rig.sourceHandle.store.getState().getArtifactFragment(ARTIFACT_ID),
+    ).toBe(sourceFragmentIdentity);
 
     const successor = await openPoolCarrySuccessor(rig, POOL_EPOCH);
     assertHeldBodyAtTakeover(rig);
@@ -23057,7 +23059,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       describe("held by two carry sources", () => {
         const A_WORD = "tk1";
         // B's window typed the same word: its archive holds what A's does.
-        const B_WORD = A_WORD;
+        const B_WORD = "tk1 by B";
 
         function shownDoc(
           handle: PoolCarrySuccessorRig["handle"],
@@ -23103,7 +23105,11 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           const bGuid = `${name}-b-guid`;
           rig.releaseSourceBody?.();
           const b = await openPoolCarrySuccessor(rig, bEpoch);
-          const bSeed = paragraphBodyDoc(rig.artifactId, [PUBLISHED], clientId);
+          const bSeed = new Y.Doc();
+          Y.applyUpdate(
+            bSeed,
+            Y.encodeStateAsUpdate(shownDoc(rig.sourceHandle, rig)),
+          );
           onTestFinished(() => bSeed.destroy());
           await act(async () => {
             deliverPositionedDoc(b.firstLane, bEpoch, {
@@ -23158,20 +23164,11 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           const guid = `${name}-c-guid`;
           const seed = new Y.Doc();
           onTestFinished(() => seed.destroy());
-          Y.applyUpdate(
-            seed,
-            Y.encodeStateAsUpdate(shownDoc(rig.sourceHandle, rig)),
-          );
+          Y.applyUpdate(seed, Y.encodeStateAsUpdate(shownDoc(b.handle, rig)));
           const receipt = snapshotCoverage(
             aGuid,
             shownDoc(rig.sourceHandle, rig),
           );
-          if (bPosition !== undefined) {
-            appendArtifactParagraph(
-              seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
-              B_WORD,
-            );
-          }
           setTestEffectiveHost("host-b", true);
           await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
           const session = rig.spy.sessions.at(2);
@@ -23191,17 +23188,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
               }),
             );
           });
-          await waitFor(() => {
-            const current = rig.registry.peek(rig.epicId);
-            expect(current).not.toBeNull();
-            expect(current).not.toBe(b.handle);
-          });
-          const handle = rig.registry.peek(rig.epicId);
-          assertTestFixture(handle, "expected C's handle");
-          const releaseBody = handle.store
-            .getState()
-            .acquireArtifactBodyLease(rig.artifactId);
-          onTestFinished(releaseBody);
           const liveLane = () =>
             session.bodyLanes.find(
               (lane) =>
@@ -23214,6 +23200,33 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
           assertTestFixture(firstLane, "expected C's body lane");
           const worker = rig.spy.workers.at(2);
           assertTestFixture(worker, "expected C's worker");
+          const frame = artifactSubscribeServerFrameSchemaV15.parse({
+            kind: "doc",
+            hasBinaryPayload: true,
+            authorityEpoch: epoch,
+            artifactId: rig.artifactId,
+            docGuid: guid,
+            stateVectorBase64: encodeDocStateVectorBase64(seed),
+            readOnly: true,
+            ...(bPosition === undefined ? {} : { publishedSeq: bPosition + 1 }),
+            seedCoverage: receipt,
+          });
+          if (frame.kind !== "doc") throw new Error("expected doc frame");
+          beforeSeed?.();
+          await act(async () => {
+            firstLane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(seed));
+            await worker.flush();
+          });
+          await waitFor(() => {
+            const current = rig.registry.peek(rig.epicId);
+            expect(current).not.toBeNull();
+            expect(current).not.toBe(b.handle);
+          });
+          const handle = rig.registry.peek(rig.epicId);
+          assertTestFixture(handle, "expected C's handle");
+          onTestFinished(
+            handle.store.getState().acquireArtifactBodyLease(rig.artifactId),
+          );
           const pool: PoolCarrySuccessorRig = {
             session,
             handle,
@@ -23244,8 +23257,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
             });
             await flushSuccessor(pool);
           };
-          beforeSeed?.();
-          await serve(true);
+          await flushSuccessor(pool);
           return { pool, epoch, guid, seed, serve };
         }
 
