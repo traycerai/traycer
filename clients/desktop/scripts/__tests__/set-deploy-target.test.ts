@@ -22,6 +22,7 @@ import {
   makeMldsaKey,
   mldsaSignature,
 } from "../../../traycer-cli/src/registry/__tests__/mldsa-test-helpers";
+import { archiveManifestData } from "../../../traycer-cli/src/registry/__tests__/manifest-test-helpers";
 import {
   createFeedSigningKey,
   feedPayload,
@@ -851,7 +852,17 @@ describe.skipIf(process.platform === "win32")(
       const feed = (name: string, policyRevision: number): string => {
         const envelope = JSON.parse(
           signFeedPayload(
-            JSON.stringify(feedPayload({ feed: name, policyRevision })),
+            JSON.stringify(
+              feedPayload({
+                ...archiveManifestData(
+                  "https://example.invalid",
+                  "0".repeat(16),
+                  [],
+                ),
+                feed: name,
+                policyRevision,
+              }),
+            ),
             minisignKey,
           ),
         ) as { readonly payload: string; readonly signature: string };
@@ -965,6 +976,33 @@ describe.skipIf(process.platform === "win32")(
       expect(result.status).toBe(1);
       expect(result.stdout).toContain(
         "::error::vars.RELEASE_CDN_PRODUCTION_BUCKET",
+      );
+      expect(existsSync(ran)).toBe(false);
+      expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
+    });
+
+    // A release cut before the reader existed has no script for it.
+    it("refuses to stamp a release source without the feed-floor reader", () => {
+      const fixture = createFixture("cli");
+      const original = readFileSync(fixture.configPath, "utf8");
+      const bin = join(fixture.root, "bin");
+      mkdirSync(bin);
+      const ran = join(fixture.root, "bun-ran");
+      // `bun` is the only thing in the step that reads the authority.
+      writeFileSync(join(bin, "bun"), `#!/usr/bin/env bash\n: > '${ran}'\n`, {
+        mode: 0o755,
+      });
+      const env = stampEnv("test-feed-authority");
+
+      const result = bash(stampStep().run, fixture.root, {
+        ...env,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+      });
+
+      expect(env.OSS_REF).toBe(provenance.ossRef);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(
+        `::error::The release's source ${provenance.ossRef} has no clients/traycer-cli/scripts/read-feed-floors.ts`,
       );
       expect(existsSync(ran)).toBe(false);
       expect(readFileSync(fixture.configPath, "utf8")).toBe(original);

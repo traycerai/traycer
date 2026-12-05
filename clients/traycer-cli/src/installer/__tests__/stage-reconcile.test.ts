@@ -665,10 +665,9 @@ describe("reconcileHostStage countersignature evidence", () => {
 
   // An archive chooses what its own tree holds, so these stand where the
   // installer's evidence would, over a stage an older CLI recorded.
-  it.each([
-    ["is a symlink to staged.json", symlinkSync],
-    ["is a hard link to staged.json", linkSync],
-  ])("deletes a stage whose evidence %s", async (_name, link) => {
+  async function deletesStageWithLinkedEvidence(
+    link: typeof linkSync,
+  ): Promise<void> {
     await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
     link(
       join(stagedDirFor(ENV), "staged.json"),
@@ -679,7 +678,15 @@ describe("reconcileHostStage countersignature evidence", () => {
 
     expect(result.stageDeletedReason).toBe("missing-countersignature");
     expect(existsSync(stagedDirFor(ENV))).toBe(false);
-  });
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "deletes a stage whose evidence is a symlink to staged.json",
+    () => deletesStageWithLinkedEvidence(symlinkSync),
+  );
+
+  it("deletes a stage whose evidence is a hard link to staged.json", () =>
+    deletesStageWithLinkedEvidence(linkSync));
 
   it("deletes a stage whose evidence carries an extra key", async () => {
     const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
@@ -697,16 +704,19 @@ describe("reconcileHostStage countersignature evidence", () => {
     expect(result.stageDeletedReason).toBe("missing-countersignature");
   });
 
-  it("refuses to write evidence through an entry already at its name", async () => {
-    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
-    const executable = join(stagedDirFor(ENV), record.executablePath);
-    symlinkSync(executable, join(stagedDirFor(ENV), "staged.mldsa.json"));
+  it.skipIf(process.platform === "win32")(
+    "refuses to write evidence through an entry already at its name",
+    async () => {
+      const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+      const executable = join(stagedDirFor(ENV), record.executablePath);
+      symlinkSync(executable, join(stagedDirFor(ENV), "staged.mldsa.json"));
 
-    await expect(
-      writeStageCountersignatureEvidence(stagedDirFor(ENV), record),
-    ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
-    expect(readFileSync(executable, "utf8")).toBe("binary");
-  });
+      await expect(
+        writeStageCountersignatureEvidence(stagedDirFor(ENV), record),
+      ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
+      expect(readFileSync(executable, "utf8")).toBe("binary");
+    },
+  );
 
   it("restores an older aside with evidence over a newer one without", async () => {
     const stagedDir = stagedDirFor(ENV);

@@ -1009,11 +1009,9 @@ describe("downloadAndStageHost", () => {
     expect(downloadStarted).toBe(false);
   });
 
-  it.each([
-    ["no evidence", null],
-    ["evidence symlinked to staged.json", symlinkSync],
-    ["evidence hard-linked to staged.json", linkSync],
-  ])("downloads again over an older CLI's stage with %s", async (_n, forge) => {
+  async function downloadsAgainOverStageWith(
+    forge: typeof linkSync | null,
+  ): Promise<void> {
     await writeInstall("1.0.0", {});
     let downloads = 0;
     const stage = () =>
@@ -1058,7 +1056,19 @@ describe("downloadAndStageHost", () => {
     } finally {
       config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
     }
-  });
+  }
+
+  it.each([
+    ["no evidence", null],
+    ["evidence hard-linked to staged.json", linkSync],
+  ])("downloads again over an older CLI's stage with %s", (_n, forge) =>
+    downloadsAgainOverStageWith(forge),
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "downloads again over an older CLI's stage with evidence symlinked to staged.json",
+    () => downloadsAgainOverStageWith(symlinkSync),
+  );
 
   // A stage whose evidence cannot be opened. chmod cannot do that to root,
   // nor on Windows.
@@ -1272,45 +1282,48 @@ describe("downloadAndStageHost", () => {
     },
   );
 
-  it("promotes nothing from an archive that carries the evidence name", async () => {
-    await writeInstall("1.0.0", {});
-    const client = fakeRegistryClient({
-      latest: "1.5.0",
-      versions: [{ version: "1.5.0", yanked: false }],
-      downloadGate: null,
-      onDownloadStart: null,
-    });
-    const tree = mkdtempSync(join(archiveTmpDir, "tree-"));
-    writeFileSync(join(tree, executableBasename()), "fake host binary");
-    symlinkSync(executableBasename(), join(tree, "staged.mldsa.json"));
-    const archivePath = join(archiveTmpDir, "host.tar.gz");
-    execFileSync("tar", ["-czf", archivePath, "-C", tree, "."]);
-    const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
-    config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
-    try {
-      await expect(
-        downloadAndStageHost({
-          environment: ENV,
-          versionRequest: "1.5.0",
-          automatic: false,
-          onProgress: noopProgress,
-          registryClient: {
-            ...client,
-            downloadAndVerify: async (entry, asset, onProgress) => ({
-              ...(await client.downloadAndVerify(entry, asset, onProgress)),
-              archivePath,
-            }),
-          },
-          onWillDownload: null,
-          beforeExtract: async () => {},
-          ownAttempt: null,
-        }),
-      ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
-      expect(existsSync(stagedDirFor(ENV))).toBe(false);
-    } finally {
-      config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
-    }
-  });
+  it.skipIf(process.platform === "win32")(
+    "promotes nothing from an archive that carries the evidence name",
+    async () => {
+      await writeInstall("1.0.0", {});
+      const client = fakeRegistryClient({
+        latest: "1.5.0",
+        versions: [{ version: "1.5.0", yanked: false }],
+        downloadGate: null,
+        onDownloadStart: null,
+      });
+      const tree = mkdtempSync(join(archiveTmpDir, "tree-"));
+      writeFileSync(join(tree, executableBasename()), "fake host binary");
+      symlinkSync(executableBasename(), join(tree, "staged.mldsa.json"));
+      const archivePath = join(archiveTmpDir, "host.tar.gz");
+      execFileSync("tar", ["-czf", archivePath, "-C", tree, "."]);
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      try {
+        await expect(
+          downloadAndStageHost({
+            environment: ENV,
+            versionRequest: "1.5.0",
+            automatic: false,
+            onProgress: noopProgress,
+            registryClient: {
+              ...client,
+              downloadAndVerify: async (entry, asset, onProgress) => ({
+                ...(await client.downloadAndVerify(entry, asset, onProgress)),
+                archivePath,
+              }),
+            },
+            onWillDownload: null,
+            beforeExtract: async () => {},
+            ownAttempt: null,
+          }),
+        ).rejects.toMatchObject({ code: "E_HOST_INSTALL_FAILED" });
+        expect(existsSync(stagedDirFor(ENV))).toBe(false);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
 
   it("replaces a legacy target-stage with no handoff fingerprint instead of short-circuiting it forever", async () => {
     await writeInstall("1.0.0", {});

@@ -77,7 +77,7 @@ export async function verifyArchivedCliFeed(
   return parseCliFeed(payload, source);
 }
 
-function parseCliFeed(
+export function parseCliFeed(
   obj: Record<string, unknown>,
   url: string,
 ): CliVersionsManifest {

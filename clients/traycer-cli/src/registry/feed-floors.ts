@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { config, releaseFeedTarget, type ReleaseFeed } from "../config";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { parseCliFeed } from "./cli-versions";
 import { fetchText } from "./fetch-resource";
+import { parseHostVersionsManifestWithWarnings } from "./manifest-schema";
 import { parseMldsaPublicKey } from "./mldsa";
 import { readSignedFeed } from "./signed-feed";
 import { parseMinisignPublicKey, type TrustedKeySet } from "./trusted-keys";
@@ -25,6 +27,21 @@ import { parseMinisignPublicKey, type TrustedKeySet } from "./trusted-keys";
 const AUTHORITY_ORIGIN = "https://storage.googleapis.com";
 const BUCKET_NAME = /^[a-z0-9][a-z0-9._-]+$/;
 const GENERATION = /^[1-9][0-9]*$/;
+
+// A floor comes only from a payload the runtime itself accepts: a signed but
+// malformed feed's revision would stamp a floor above the last feed the build
+// can read.
+const PAYLOAD_VALIDATORS: Record<
+  ReleaseFeed,
+  (payload: Record<string, unknown>, source: string) => void
+> = {
+  host: (payload, source) => {
+    parseHostVersionsManifestWithWarnings(payload, source);
+  },
+  cli: (payload, source) => {
+    parseCliFeed(payload, source);
+  },
+};
 
 export interface FeedFloors {
   readonly hostFeedFloor: string;
@@ -85,6 +102,7 @@ async function policyRevision(
   const payload = await readSignedFeed({
     feed,
     trustedKeySet: trusted,
+    validatePayload: PAYLOAD_VALIDATORS[feed],
     urls: [await liveAuthorityUrl(bucket, `${feed}/versions.signed.json`)],
     fetchDocument: null,
     signal: null,
