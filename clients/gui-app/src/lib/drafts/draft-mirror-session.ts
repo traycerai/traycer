@@ -499,14 +499,20 @@ export interface DraftMirrorSink {
     draftId: string,
     outcome: Exclude<DraftDeleteOutcome, "failed">,
   ): void;
-  applyUpsert(document: DraftDocument): Promise<void>;
+  applyUpsert(
+    document: DraftDocument,
+    stillCurrent: () => boolean,
+  ): Promise<void>;
   /**
    * `applyUpsert` for a caller applying rows one after another: resolves once
    * the row has been read and is waiting to be installed with the rows around
    * it, so the next row need not wait for this one's install. It never
    * rejects: a failure arrives through `installed`.
    */
-  queueUpsert(document: DraftDocument): Promise<QueuedDraftUpsert>;
+  queueUpsert(
+    document: DraftDocument,
+    stillCurrent: () => boolean,
+  ): Promise<QueuedDraftUpsert>;
   applyDelete(draftId: string): void;
   collectDirtyWrites(hostId: string): Promise<readonly DraftDirtyWrite[]>;
   /**
@@ -706,6 +712,9 @@ export class DraftMirrorSession {
     return currentDraftBlobOwnerId() !== this.sessionOwner;
   }
 
+  private readonly applyIsCurrent = (): boolean =>
+    !this.isAbandoned() && !this.sessionOwnerChanged();
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -800,7 +809,9 @@ export class DraftMirrorSession {
         kind: "row",
         revision: response.draft.revision,
       });
-      await this.sink.applyUpsert(response.draft);
+      if (!this.applyIsCurrent()) return;
+      await this.sink.applyUpsert(response.draft, this.applyIsCurrent);
+      if (!this.applyIsCurrent()) return;
       this.sink.rememberSynced(
         response.draft.draftId,
         response.draft.revision,
@@ -1124,10 +1135,10 @@ export class DraftMirrorSession {
         kind: "row",
         revision: frame.revision,
       });
-      await this.sink.applyUpsert(frame.draft);
+      await this.sink.applyUpsert(frame.draft, this.applyIsCurrent);
       // Re-checked on the far side of the apply's own awaits, like the
       // bootstrap's row loop: the switch can land inside the blob read.
-      if (this.sessionOwnerChanged()) return;
+      if (!this.applyIsCurrent()) return;
       this.rememberIncomingSynced(frame.draft);
       return;
     }
@@ -1467,7 +1478,10 @@ export class DraftMirrorSession {
       });
       if (this.sink.isDirty(document.draftId)) continue;
       if (failure.first !== null) await failure.first;
-      const { installed } = await this.sink.queueUpsert(document);
+      const { installed } = await this.sink.queueUpsert(
+        document,
+        this.applyIsCurrent,
+      );
       const acknowledgement = installed.then(() => {
         if (this.isSupersededBoot(generation, bootOwner)) return;
         this.rememberIncomingSynced(document);

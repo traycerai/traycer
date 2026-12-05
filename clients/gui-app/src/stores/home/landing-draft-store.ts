@@ -548,6 +548,10 @@ export function flushLandingDraftProjection(): Promise<void> {
   return desktopProjectionBridge?.flush() ?? Promise.resolve();
 }
 
+export function landingDraftsUseDesktopProjection(): boolean {
+  return desktopProjectionBridge !== null;
+}
+
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
@@ -892,11 +896,7 @@ function readProjectedDrafts(
         ...(draft.workspaceSeedPending === undefined
           ? {}
           : { workspaceSeedPending: draft.workspaceSeedPending }),
-        ...mirrorFieldsFromExisting(
-          draft.id,
-          draft.mirrorHostId,
-          draft.localContentEdit === true || draft.retainedEdit === true,
-        ),
+        ...mirrorFieldsFromExisting(draft),
         localContentEditId: draft.localContentEditId,
         ...(draft.retainedEdit === true
           ? { retainedContentEditId: draft.localContentEditId ?? null }
@@ -1411,9 +1411,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           workspace: input.workspace,
           workspaceSeedPending: input.workspaceSeedPending ?? false,
           ...freshLandingMirrorState(),
-          // A fresh row with content is dirty by definition: the mirror
-          // adopts and publishes it on the next sweep.
-          generation: 1,
+          ...installedLandingContent(),
           closed: input.closed,
           returnedSandbox:
             input.returnedSandbox === null
@@ -2197,10 +2195,22 @@ export function legacyStashLandingRow(input: {
     workspaceSeedPending: false,
     ...freshLandingMirrorState(),
     generation: 1,
+    localContentGeneration: 1,
     closed: true,
     returnedSandbox: null,
     namedHostId: null,
   });
+}
+
+function installedLandingContent(): Pick<
+  LandingDraftTab,
+  "generation" | "localContentGeneration"
+> {
+  // Desktop keeps the pending generation across a switch or restart. An
+  // editor edit id would block main from upgrading a recovery's images.
+  return landingDraftsUseDesktopProjection()
+    ? { generation: 1, localContentGeneration: 1 }
+    : { generation: 1 };
 }
 
 function landingContentEdit(
@@ -2249,10 +2259,7 @@ function projectDisplacedRecovery(
     landingDraftEdits: [
       {
         kind: "create",
-        draft: {
-          ...projectLandingDraftForDesktop(draft),
-          localContentEdit: true,
-        },
+        draft: projectLandingDraftForDesktop(draft),
         clearRevision: recovery.clearRevision,
         recovery: recovery.authority,
       },
@@ -2785,21 +2792,23 @@ function sameDraftSelection(
   return a.from === b.from && a.to === b.to;
 }
 
-export function freshLandingMirrorState(): Pick<
+type DesktopLandingMirrorFields = Pick<
   LandingDraftTab,
   | "adoption"
   | "hostRevision"
   | "generation"
+  | "localContentGeneration"
   | "syncedGeneration"
   | "ownerHostId"
   | "origin"
   | "supersedes"
   | "publication"
   | "confirmedHostBlobHashes"
-  | "closed"
-  | "returnedSandbox"
-  | "accountFollowsDefault"
-  | "namedHostId"
+>;
+
+function freshLandingMirrorFields(): Omit<
+  DesktopLandingMirrorFields,
+  "localContentGeneration"
 > {
   return {
     adoption: UNADOPTED_LANDING_DRAFT,
@@ -2811,6 +2820,19 @@ export function freshLandingMirrorState(): Pick<
     supersedes: null,
     publication: null,
     confirmedHostBlobHashes: [],
+  };
+}
+
+export function freshLandingMirrorState(): Omit<
+  DesktopLandingMirrorFields,
+  "localContentGeneration"
+> &
+  Pick<
+    LandingDraftTab,
+    "closed" | "returnedSandbox" | "accountFollowsDefault" | "namedHostId"
+  > {
+  return {
+    ...freshLandingMirrorFields(),
     closed: false,
     returnedSandbox: null,
     accountFollowsDefault: false,
@@ -2855,38 +2877,37 @@ function parseLandingAdoption(value: unknown): LandingDraftAdoption {
   return { state: "adopted", hostId: value.hostId };
 }
 
+function restoreDesktopLandingMirrorFields(
+  saved: Pick<
+    DesktopPerWindowLandingDraft,
+    "mirrorHostId" | "localContentEdit" | "retainedEdit"
+  >,
+): DesktopLandingMirrorFields {
+  const { mirrorHostId } = saved;
+  const localContentEdit =
+    saved.localContentEdit === true || saved.retainedEdit === true;
+  const mirror = {
+    ...freshLandingMirrorFields(),
+    generation: localContentEdit ? 1 : 0,
+    localContentGeneration: localContentEdit ? 1 : undefined,
+  };
+  return mirrorHostId === undefined
+    ? mirror
+    : {
+        ...mirror,
+        adoption: { state: "adopted", hostId: mirrorHostId },
+        ownerHostId: mirrorHostId,
+      };
+}
+
 function mirrorFieldsFromExisting(
-  id: string,
-  mirrorHostId: string | undefined,
-  localContentEdit: boolean,
-): Pick<
-  LandingDraftTab,
-  | "adoption"
-  | "hostRevision"
-  | "generation"
-  | "localContentGeneration"
-  | "syncedGeneration"
-  | "ownerHostId"
-  | "origin"
-  | "supersedes"
-  | "publication"
-  | "confirmedHostBlobHashes"
-> {
+  saved: DesktopPerWindowLandingDraft,
+): DesktopLandingMirrorFields {
   const existing = useLandingDraftStore
     .getState()
-    .drafts.find((draft) => draft.id === id);
+    .drafts.find((draft) => draft.id === saved.id);
   if (existing === undefined) {
-    const fresh = {
-      ...freshLandingMirrorState(),
-      ...(localContentEdit ? { generation: 1, localContentGeneration: 1 } : {}),
-    };
-    return mirrorHostId === undefined
-      ? fresh
-      : {
-          ...fresh,
-          adoption: { state: "adopted", hostId: mirrorHostId },
-          ownerHostId: mirrorHostId,
-        };
+    return restoreDesktopLandingMirrorFields(saved);
   }
   return {
     adoption: existing.adoption,
@@ -2967,6 +2988,32 @@ export function landingDraftIsDirty(draftId: string): boolean {
     draft.generation > draft.syncedGeneration &&
     landingDraftMayRestore(draftId)
   );
+}
+
+export function restoreLandingMirrorsAfterAccountChange(): void {
+  if (!landingDraftsUseDesktopProjection()) return;
+  // A window-file snapshot can lag the editor. Drain pending editor changes
+  // synchronously, then reconstruct from the same fields the projection saves.
+  for (const draft of useLandingDraftStore.getState().drafts) {
+    draftRuntimeRegistry.flush(draft.id);
+  }
+  const wasApplyingProjection = applyingDesktopProjection;
+  applyingDesktopProjection = true;
+  try {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) => ({
+        ...draft,
+        ...restoreDesktopLandingMirrorFields({
+          ...projectLandingMirrorState(draft),
+          ...(draft.retainedContentEditId === undefined
+            ? {}
+            : { retainedEdit: true }),
+        }),
+      })),
+    }));
+  } finally {
+    applyingDesktopProjection = wasApplyingProjection;
+  }
 }
 
 export function landingDraftRememberSynced(
