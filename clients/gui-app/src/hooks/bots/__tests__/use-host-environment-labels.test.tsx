@@ -12,6 +12,7 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { emptyHostDirectory } from "@/lib/host/__tests__/empty-host-directory-fixture";
 
 const HOST_ID = "host-a";
 const LABEL = "Acme platform";
@@ -33,6 +34,8 @@ const runtime: { client: HostClient<HostRpcRegistry> | null } = vi.hoisted(
   () => ({ client: null }),
 );
 
+const directory = emptyHostDirectory();
+
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () =>
@@ -41,10 +44,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       : {
           hostClient: runtime.client,
           hostId: undefined,
-          directory: {
-            getLocalHostId: () => null,
-            onChange: () => ({ dispose: () => undefined }),
-          },
+          directory,
         },
 }));
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
