@@ -350,10 +350,17 @@ describe("AuthService", () => {
       projectedSignedIn("user-2", "account-b-token"),
     );
     await bStarted.promise;
+    const firstUsersAfterB: Array<string | null> = [];
+    const stopFirstUsers = first.auth.useAuthStore.subscribe((state) => {
+      firstUsersAfterB.push(state.profile?.userId ?? null);
+    });
     holdA.resolve(await okWithProfileForUser("user-1"));
     await inbound[0];
     holdB.resolve(await okWithProfileForUser("user-2"));
     await inbound[1];
+    stopFirstUsers();
+    // A's late validation must never project A over the window showing B.
+    expect(firstUsersAfterB).not.toContain("user-1");
 
     await vi.waitFor(() => {
       expect(first.auth.useAuthStore.getState().profile?.userId).toBe("user-2");
@@ -470,6 +477,7 @@ describe("AuthService", () => {
     expect(window.storage.boundAccountPreferences()).toBeNull();
     await main.flush();
     const reopened = await freshAccountRecords(main, "user-1");
+    expect(reopened).not.toBeNull();
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
       expect(reopened?.records[key]?.value ?? null).toBeNull();
     }
@@ -907,8 +915,9 @@ describe("AuthService", () => {
     });
     expect(secondStorage.boundAccountPreferences()?.accountId).toBe("user-1");
     const reopened = await freshAccountRecords(main, "user-1");
+    expect(reopened).not.toBeNull();
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      expect(reopened?.records[key]?.value).not.toBeNull();
+      expect(reopened?.records[key]?.value ?? null).not.toBeNull();
     }
     expect(main.admissions.current()).toEqual(admissionA);
 
