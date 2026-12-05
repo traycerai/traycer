@@ -1,3 +1,4 @@
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   useEffect,
   useId,
@@ -352,7 +353,7 @@ async function confirmedByMain(
 ): Promise<boolean> {
   return request.catch((cause: unknown) => {
     appLogger.warn(failureMessage, {
-      cause: cause instanceof Error ? cause.message : String(cause),
+      cause: loggableIpcError(cause),
     });
     return false;
   });

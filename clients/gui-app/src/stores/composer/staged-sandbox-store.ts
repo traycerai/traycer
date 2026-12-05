@@ -25,6 +25,11 @@ import {
   requestPendingStageRetry,
   type PendingStageRetryRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  desktopUndeliveredSends,
+  readUndeliveredSend,
+} from "@/lib/persist/undelivered-sends-port";
 
 /**
  * What a composer surface has picked and not yet started: a new sandbox to
@@ -131,6 +136,8 @@ export interface StagedChatLaunch {
 }
 
 export interface StagedSandbox {
+  /** Account that owns a persisted pending-send stage. */
+  readonly userId?: string | null;
   /** The original create bound and this driver's post-preflight clock; absent on legacy stages. */
   readonly createAttempt?: {
     readonly budgetMs: number;
@@ -288,7 +295,11 @@ interface StagedSandboxStoreState {
    * its task takes the composer's stage (its key included, so a create the
    * server may have accepted is named again) and the composer stages nothing.
    */
-  readonly adopt: (fromSurfaceKey: string, toSurfaceKey: string) => void;
+  readonly adopt: (
+    fromSurfaceKey: string,
+    toSurfaceKey: string,
+    userId: string | null,
+  ) => void;
   /** Rewrites the staged target in place (the shape sheet's Use this shape). */
   readonly setTarget: (surfaceKey: string, target: StagedSandboxTarget) => void;
   /**
@@ -492,13 +503,16 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         void retireStageCreates(stage, { kind: "close" });
         return stage.target;
       },
-      adopt: (fromSurfaceKey, toSurfaceKey) =>
+      adopt: (fromSurfaceKey, toSurfaceKey, userId) =>
         set((state) => {
           const stage = state.bySurface[fromSurfaceKey];
           if (stage === undefined) return state;
           // A pending send takes ownership even if its draft is later returned.
           stageCreates.delete(stage);
-          const next = { ...state.bySurface, [toSurfaceKey]: stage };
+          const next = {
+            ...state.bySurface,
+            [toSurfaceKey]: { ...stage, userId },
+          };
           delete next[fromSurfaceKey];
           return { bySurface: next };
         }),
@@ -518,24 +532,31 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           fresh || stage.clientRequestId === null
             ? uuidv4()
             : stage.clientRequestId;
+        const resumed = resume && !fresh && stage.startedAt !== null;
+        try {
+          set((state) => ({
+            bySurface: withStage(state.bySurface, surfaceKey, (current) => ({
+              ...current,
+              phase: "creating",
+              clientRequestId,
+              createdSandboxId: fresh ? null : current.createdSandboxId,
+              createdHostId: fresh ? null : current.createdHostId,
+              createAttempt: fresh ? null : current.createAttempt,
+              rateLimit: fresh ? null : current.rateLimit,
+              startedAt: resumed ? current.startedAt : now,
+              step: resumed ? current.step : "creating",
+              stepAt: resumed ? current.stepAt : now,
+              failure: null,
+            })),
+          }));
+        } catch (error) {
+          // On the desktop a create key main did not save is never used.
+          if (!desktopUndeliveredSends()) throw error;
+          return null;
+        }
+        if (!stagedCreateKeySaved(surfaceKey, clientRequestId)) return null;
         if (creates !== undefined && clientRequestId !== stage.clientRequestId)
           delete creates.request;
-        const resumed = resume && !fresh && stage.startedAt !== null;
-        set((state) => ({
-          bySurface: withStage(state.bySurface, surfaceKey, (current) => ({
-            ...current,
-            phase: "creating",
-            clientRequestId,
-            createdSandboxId: fresh ? null : current.createdSandboxId,
-            createdHostId: fresh ? null : current.createdHostId,
-            createAttempt: fresh ? null : current.createAttempt,
-            rateLimit: fresh ? null : current.rateLimit,
-            startedAt: resumed ? current.startedAt : now,
-            step: resumed ? current.step : "creating",
-            stepAt: resumed ? current.stepAt : now,
-            failure: null,
-          })),
-        }));
         return clientRequestId;
       },
       rejoin: (surfaceKey) =>
@@ -720,6 +741,69 @@ export function holdStagedSandboxMove(
       }
     },
   };
+}
+
+/**
+ * Whether a pending send's stage holds `clientRequestId` on disk. On the
+ * desktop a write another window's change refused is not an error, so the
+ * create key is read back before any create may name it. A composer's own
+ * stage is never persisted.
+ */
+export function stagedCreateKeySaved(
+  surfaceKey: string,
+  clientRequestId: string,
+): boolean {
+  if (
+    !desktopUndeliveredSends() ||
+    !surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
+  )
+    return true;
+  try {
+    const raw = readUndeliveredSend(
+      recordMapStorageKey(persistKey(STORE_KEYS.stagedSandboxSend), surfaceKey),
+    );
+    const stored: unknown = raw === null ? null : JSON.parse(raw);
+    return (
+      typeof stored === "object" &&
+      stored !== null &&
+      "clientRequestId" in stored &&
+      stored.clientRequestId === clientRequestId
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Moves a surface's stage under a pending send's key, keeping what is needed
+ * to put it back: the returned function restores the stage, and its create
+ * tracking, on the surface it came from.
+ */
+export function handOverStagedSandbox(
+  fromSurfaceKey: string,
+  toSurfaceKey: string,
+  userId: string | null,
+): () => void {
+  const stage = readStagedSandbox(fromSurfaceKey);
+  const creates = stage === null ? undefined : stageCreates.get(stage);
+  const restore = (): void => {
+    if (stage === null) return;
+    useStagedSandboxStore.setState((state) => {
+      const next = { ...state.bySurface, [fromSurfaceKey]: stage };
+      delete next[toSurfaceKey];
+      return { bySurface: next };
+    });
+    if (creates !== undefined) stageCreates.set(stage, creates);
+  };
+  try {
+    useStagedSandboxStore
+      .getState()
+      .adopt(fromSurfaceKey, toSurfaceKey, userId);
+  } catch (error) {
+    if (desktopUndeliveredSends()) restore();
+    throw error;
+  }
+  return restore;
 }
 
 /** A terminal can open directly while the stage is still waiting on setup. */

@@ -150,6 +150,12 @@ export function useDraftInventoryActions(
       }
       toast("Deleted", {
         duration: UNDO_TOAST_MS,
+        ...(outcome.expireUndo === undefined
+          ? {}
+          : {
+              onAutoClose: outcome.expireUndo,
+              onDismiss: outcome.expireUndo,
+            }),
         action: {
           label: "Undo",
           onClick: () => {

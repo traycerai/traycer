@@ -73,7 +73,7 @@ function stashDocument(): DraftDocument {
 
 /**
  * `stashDocument()` with one image node, so the conversion has a real
- * suspension - the blob read and the `putImage` write - for an account switch
+ * suspension - the blob read and the `LandingImageWrite.put` write - for an account switch
  * to land inside.
  */
 function stashDocumentWithImage(): DraftDocument {

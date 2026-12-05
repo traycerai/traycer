@@ -4,7 +4,7 @@
  * Covers what the strip+anchor design could not fix cleanly:
  * mixed-content order, non-collapsed selection placement, image-only rapid pastes,
  * and failed ingest (remove node + toast + reconcile). Fake only idb-keyval;
- * putImage / rewrite-by-id run for real.
+ * image write / rewrite-by-id run for real.
  */
 import { fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,7 +21,7 @@ import { bytesToBase64 } from "@/lib/composer/image-base64";
 import {
   deleteImageBytesUnchecked,
   imageHashKeys,
-  putImage,
+  startImageWrite,
   releaseSession,
 } from "@/lib/composer/landing-image-store";
 import { decodeValidatedPastedImage } from "@/hooks/composer/use-landing-composer-paste";
@@ -400,8 +400,8 @@ describe("landing paste in-place pending nodes", () => {
     expect(after.map((image) => image.pos)).toEqual(positionsBefore);
   });
 
-  // Failed ingest: putImage rejects → remove pending node + toast + reconcile.
-  it("failed putImage removes the pending node, toasts, and schedules reconcile", async () => {
+  // Failed ingest: image write rejects → remove pending node + toast + reconcile.
+  it("failed an image write removes the pending node, toasts, and schedules reconcile", async () => {
     const jobs: Array<Promise<void>> = [];
     const editor = makeLandingEditor(jobs);
     const bytes = bytesOf([77, 77, 77]);
@@ -436,7 +436,7 @@ describe("landing paste in-place pending nodes", () => {
 });
 
 /**
- * Landing-shaped ingest: validate, mint id, start background putImage +
+ * Landing-shaped ingest: validate, mint id, start background image write +
  * rewrite-by-id (mirrors landing-composer startPendingImageIngest).
  */
 function makeLandingIngest(
@@ -452,7 +452,7 @@ function makeLandingIngest(
       const id = uuidv4();
       const job = (async () => {
         try {
-          const hash = await putImage(bytes);
+          const hash = await startImageWrite().put(bytes);
           if (editor.isDestroyed) {
             mocks.scheduleLandingImageReconcile();
             return;

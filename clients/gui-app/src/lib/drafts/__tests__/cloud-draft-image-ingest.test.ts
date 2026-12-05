@@ -357,7 +357,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
     // older revision, and this one: a DIRTY local row, which keeps its own
     // text and takes only the identity. The document's hashes are not rooted
     // in any of those cases, yet recovery used to run anyway - and
-    // `putImageBytesAtHash` seeds a session entry that is itself a GC root, so
+    // `LandingImageRestore.putAtHash` seeds a session entry that is itself a GC root, so
     // the bytes stay resident with nothing left to release them.
     const bytes = bytesRefused();
     const hash = await sha256HexOf(bytes);

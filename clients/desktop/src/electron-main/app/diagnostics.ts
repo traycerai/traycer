@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   BrowserWindow,
   app,
@@ -54,10 +55,12 @@ export async function handleTakeHeapSnapshot(
   const filePath = join(dir, `renderer-${Date.now()}.heapsnapshot`);
   try {
     await window.webContents.takeHeapSnapshot(filePath);
-    log.info("[diagnostics] heap snapshot captured", { filePath });
+    log.info("[diagnostics] heap snapshot captured");
     return filePath;
   } catch (err) {
-    log.error("[diagnostics] heap snapshot failed", { err, filePath });
+    log.error("[diagnostics] heap snapshot failed", {
+      error: loggableError(err),
+    });
     return null;
   }
 }
@@ -485,6 +488,6 @@ export async function handleTraceStop(): Promise<string | null> {
   const filePath = join(dir, `trace-${Date.now()}.json`);
   const written = await contentTracing.stopRecording(filePath);
   activeTraceCategories = null;
-  log.info("[diagnostics] trace stopped", { filePath: written });
+  log.info("[diagnostics] trace stopped");
   return written;
 }

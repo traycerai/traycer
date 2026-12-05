@@ -15,7 +15,7 @@ import {
 } from "react";
 import { isAndroid, isiOS, isSafari, type Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
-import { Selection, type Transaction } from "@tiptap/pm/state";
+import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -69,6 +69,13 @@ import {
   bumpComposerDraftGeneration,
   composerDraftGeneration,
 } from "@/lib/composer/composer-draft-generation";
+
+import {
+  applyComposerAttachmentResult,
+  authorComposerCommand,
+  beginComposerInput,
+  isAuthoredComposerUpdate,
+} from "@/lib/composer/composer-authored-edit";
 
 const composerEditorIncarnations = new WeakMap<
   Editor,
@@ -167,8 +174,18 @@ export interface ComposerPromptEditorHandle {
    * store (e.g. the chat draft store's resetEpoch bridge) before pushing it
    * into the live editor to match. An echoed `onDocumentChange` here would
    * double-count one external replacement as two document mutations.
+   * With no supplied selection, report the end caret chosen by the editor.
    */
   readonly syncContent: (
+    content: JsonContent,
+    selection: { readonly from: number; readonly to: number } | null,
+  ) => void;
+  /**
+   * As {@link syncContent}, and the undo history starts again from this
+   * document: for a clear, which no undo or redo may reverse.
+   * Resets do not report selection changes.
+   */
+  readonly resetContent: (
     content: JsonContent,
     selection: { readonly from: number; readonly to: number } | null,
   ) => void;
@@ -265,6 +282,8 @@ export interface ComposerPromptEditorProps {
         images: ReadonlyArray<PastedComposerImage>,
       ) => ReadonlyArray<PastedComposerImageOutcome>)
     | null;
+  /** An editor mutation caused by typing, editor commands, or a drop/paste. */
+  readonly onAuthoredDocumentChange?: (() => void) | undefined;
   /**
    * A real document mutation (Tiptap's own `docChanged`-gated `update` event -
    * typing, pasting, an image insert/remove, or a programmatic `setContent`).
@@ -386,6 +405,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     hasPastedImageBytes,
     ingestPastedComposerImages,
     onDocumentChange,
+    onAuthoredDocumentChange,
     onUserInput,
     onSelectionChange,
     onSubmit,
@@ -419,8 +439,10 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   );
   const onSubmitRef = useRef(onSubmit);
   const onDocumentChangeRef = useRef(onDocumentChange);
+  const onAuthoredDocumentChangeRef = useRef(onAuthoredDocumentChange);
   const onUserInputRef = useRef(onUserInput);
   const applyingContentRef = useRef(false);
+  const projectingContentRef = useRef(false);
   const onSelectionChangeRef = useRef(onSelectionChange);
   const onEditorReadyRef = useRef(onEditorReady);
   const interceptKeyDownRef = useRef(interceptKeyDown);
@@ -429,6 +451,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   useEffect(() => {
     onSubmitRef.current = onSubmit;
     onDocumentChangeRef.current = onDocumentChange;
+    onAuthoredDocumentChangeRef.current = onAuthoredDocumentChange;
     onUserInputRef.current = onUserInput;
     onSelectionChangeRef.current = onSelectionChange;
     onEditorReadyRef.current = onEditorReady;
@@ -492,8 +515,40 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         // The view's own props run before every plugin's, so this precedes
         // the keymaps (Enter, the picker's Tab) - see `interceptKeyDown`.
         // ProseMirror already skips it mid-composition.
-        handleKeyDown: (_view, event) =>
-          interceptKeyDownRef.current?.(event) ?? false,
+        handleKeyDown(view, event) {
+          if (interceptKeyDownRef.current?.(event) === true) return true;
+          if (
+            event.key === "Backspace" ||
+            event.key === "Delete" ||
+            event.key === "Enter" ||
+            event.key === "Tab" ||
+            ((event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key))
+          )
+            beginComposerInput(view);
+          return false;
+        },
+        handleTextInput(view) {
+          beginComposerInput(view);
+          return false;
+        },
+        handleDOMEvents: {
+          input(view) {
+            beginComposerInput(view);
+            return false;
+          },
+          paste(view) {
+            beginComposerInput(view);
+            return false;
+          },
+          cut(view) {
+            beginComposerInput(view);
+            return false;
+          },
+          drop(view) {
+            beginComposerInput(view);
+            return false;
+          },
+        },
       },
       onUpdate({ editor: updatedEditor, transaction }) {
         // setContent can emit an update depending on emitUpdate; it is not user input.
@@ -511,12 +566,17 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         // doc-equality check) - so every call here is a real mutation, never
         // a caret-only echo. `getJSON()` is safe precisely because of that
         // gate, not despite it.
+        const authored =
+          !applyingContentRef.current &&
+          isAuthoredComposerUpdate(updatedEditor, transaction);
         onDocumentChangeRef.current(updatedEditor.getJSON(), {
           from: updatedEditor.state.selection.from,
           to: updatedEditor.state.selection.to,
         });
+        if (authored) onAuthoredDocumentChangeRef.current?.();
       },
       onSelectionUpdate({ editor: updatedEditor }) {
+        if (projectingContentRef.current) return;
         // Never call `getJSON()` here - a selection-only event must not
         // serialize the document, which can carry multi-megabyte inline
         // images.
@@ -679,7 +739,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     // Whatever async work was filling THIS draft (a cross-host tab screenshot
     // still in flight) must not write into the empty one that replaces it.
     bumpComposerDraftGeneration(editor);
-    editor.chain().clearContent().focus().run();
+    withEditorGuard(applyingContentRef, () =>
+      editor.chain().clearContent().focus().run(),
+    );
   }, [editor]);
 
   const applyContent = useCallback(
@@ -694,12 +756,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         selection,
       );
       bumpComposerDraftGeneration(editor);
-      setProgrammaticContent({
-        editor,
-        content: normalized.content,
-        emitUpdate,
-        applyingContent: applyingContentRef,
-      });
+      withEditorGuard(applyingContentRef, () =>
+        editor.commands.setContent(normalized.content, { emitUpdate }),
+      );
       if (normalized.selection !== null) {
         editor.commands.setTextSelection({
           from: normalized.selection.from,
@@ -727,22 +786,52 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       content: JsonContent,
       selection: { readonly from: number; readonly to: number } | null,
     ) => {
-      applyContent(content, selection, false);
+      if (editor === null) return;
+      withEditorGuard(projectingContentRef, () =>
+        applyContent(content, selection, false),
+      );
+      if (selection === null) {
+        const { from, to } = editor.state.selection;
+        onSelectionChangeRef.current({ from, to });
+      }
     },
-    [applyContent],
+    [applyContent, editor],
+  );
+
+  const resetContent = useCallback(
+    (
+      content: JsonContent,
+      selection: { readonly from: number; readonly to: number } | null,
+    ) => {
+      if (editor === null) return;
+      withEditorGuard(projectingContentRef, () => {
+        applyContent(content, selection, false);
+        // A fresh state over the same plugins: their states, the history's
+        // undo and redo stacks included, start from this document.
+        const { doc, selection: applied, plugins } = editor.state;
+        editor.view.updateState(
+          EditorState.create({ doc, selection: applied, plugins }),
+        );
+      });
+    },
+    [applyContent, editor],
   );
 
   const insertImageAttachments = useCallback(
     (attrs: ReadonlyArray<ImageAttachmentAttrs>, at: ImageAttachmentPlace) => {
       if (editor === null) return;
       if (at === "end") {
-        appendImageAttachmentsCommand(editor, attrs);
+        authorComposerCommand(editor, () =>
+          appendImageAttachmentsCommand(editor, attrs),
+        );
         return;
       }
-      insertImageAttachmentsCommand(
-        editor,
-        attrs,
-        stabilizeImageAttachmentCaret,
+      authorComposerCommand(editor, () =>
+        insertImageAttachmentsCommand(
+          editor,
+          attrs,
+          stabilizeImageAttachmentCaret,
+        ),
       );
     },
     [editor, stabilizeImageAttachmentCaret],
@@ -751,7 +840,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const insertMentionAttachment = useCallback(
     (mention: MentionAttachment): boolean => {
       if (editor === null || editor.isDestroyed) return false;
-      return insertMentionAttachmentCommand(editor, mention);
+      return authorComposerCommand(editor, () =>
+        insertMentionAttachmentCommand(editor, mention),
+      );
     },
     [editor],
   );
@@ -778,7 +869,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       unsubscribeFromTransactions();
       if (editor.isDestroyed) return false;
       if (paths.length > 0) {
-        insertPathSpansCommand(editor, { paths, position });
+        authorComposerCommand(editor, () =>
+          insertPathSpansCommand(editor, { paths, position }),
+        );
         editor.commands.focus();
       }
       return true;
@@ -788,7 +881,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const removeImageAttachmentById = useCallback(
     (id: string) => {
       if (editor === null) return;
-      editor.commands.removeImageAttachmentById(id);
+      applyComposerAttachmentResult(editor, () =>
+        editor.commands.removeImageAttachmentById(id),
+      );
     },
     [editor],
   );
@@ -796,7 +891,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const insertFileAttachment = useCallback(
     (attrs: ComposerFileAttachmentAttrs): boolean => {
       if (editor === null || editor.isDestroyed) return false;
-      return editor.chain().focus().insertFileAttachment(attrs).run();
+      return authorComposerCommand(editor, () =>
+        editor.chain().focus().insertFileAttachment(attrs).run(),
+      );
     },
     [editor],
   );
@@ -804,7 +901,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const settleFileAttachment = useCallback(
     (id: string, settlement: FileNodeSettlement): boolean => {
       if (editor === null || editor.isDestroyed) return false;
-      return editor.commands.settleFileAttachmentById(id, settlement);
+      return applyComposerAttachmentResult(editor, () =>
+        editor.commands.settleFileAttachmentById(id, settlement),
+      );
     },
     [editor],
   );
@@ -812,7 +911,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const rewriteImageAttachmentHashById = useCallback(
     (id: string, rewrite: ImageAttachmentRewrite): boolean => {
       if (editor === null || editor.isDestroyed) return false;
-      return editor.commands.rewriteImageAttachmentHashById(id, rewrite);
+      return applyComposerAttachmentResult(editor, () =>
+        editor.commands.rewriteImageAttachmentHashById(id, rewrite),
+      );
     },
     [editor],
   );
@@ -829,7 +930,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       const node = { type: "text", text: `${trimmed} ` };
       if (editor.isFocused) {
         // Editor has the caret: insert there so segments append in order.
-        editor.chain().focus().insertContent(node).run();
+        authorComposerCommand(editor, () =>
+          editor.chain().focus().insertContent(node).run(),
+        );
       } else {
         // Keyboard dictation controls can own focus while this composer stays
         // active. The dictated insert is still the person's input.
@@ -842,7 +945,9 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         // `Selection.atEnd` resolves inside the last textblock, appending
         // cleanly with no spurious newline.
         const endPos = Selection.atEnd(editor.state.doc).to;
-        editor.chain().insertContentAt(endPos, node).run();
+        authorComposerCommand(editor, () =>
+          editor.chain().insertContentAt(endPos, node).run(),
+        );
       }
     },
     [editor],
@@ -885,6 +990,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       draftGeneration,
       setContent,
       syncContent,
+      resetContent,
       insertImageAttachments,
       insertMentionAttachment,
       beginPathInsertion,
@@ -912,6 +1018,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       isEmpty,
       isReady,
       removeImageAttachmentById,
+      resetContent,
       rewriteImageAttachmentHashById,
       setContent,
       settleFileAttachment,
@@ -936,19 +1043,13 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 }
 
 // Keep try/finally outside the component: React Compiler cannot lower it yet.
-function setProgrammaticContent(input: {
-  readonly editor: Editor;
-  readonly content: JsonContent;
-  readonly emitUpdate: boolean;
-  readonly applyingContent: { current: boolean };
-}): void {
-  input.applyingContent.current = true;
+function withEditorGuard(ref: { current: boolean }, apply: () => void): void {
+  const previous = ref.current;
+  ref.current = true;
   try {
-    input.editor.commands.setContent(input.content, {
-      emitUpdate: input.emitUpdate,
-    });
+    apply();
   } finally {
-    input.applyingContent.current = false;
+    ref.current = previous;
   }
 }
 

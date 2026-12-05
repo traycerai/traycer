@@ -91,6 +91,21 @@ export function LoginImportAnnouncementController(): null {
   // for it: the claim flips it the moment the toast shows, and another
   // window's claim flips it with no toast here at all.
   const shownRef = useRef(false);
+  // A claim is out: main answers it, and only one window is told it won.
+  const claimingRef = useRef(false);
+  // Whether the gates still hold when the claim's answer arrives.
+  const openRef = useRef(false);
+  const open =
+    available &&
+    signedIn &&
+    onboardingComplete &&
+    !tourOpen &&
+    !narrated &&
+    settingsReachable &&
+    !moveAskHolds;
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     // The toast is permanent, so a gate that closes after it is up takes it
@@ -105,45 +120,38 @@ export function LoginImportAnnouncementController(): null {
       toast.dismiss(LOGIN_IMPORT_ANNOUNCEMENT_TOAST_ID);
       return;
     }
-    if (consumed || !available || !signedIn || !onboardingComplete) return;
-    if (tourOpen || narrated || !settingsReachable || moveAskHolds) return;
+    if (consumed || !open || claimingRef.current) return;
     // A claim, not a consume: `consumed` above is this window's copy, and a
-    // second window restored alongside this one holds its own. The claim
-    // re-reads the install's record, so of two windows that both get here
-    // exactly one shows the toast.
-    if (!claim("login-import")) return;
-    shownRef.current = true;
-    toast(
-      <ActionToastContent
-        toastId={LOGIN_IMPORT_ANNOUNCEMENT_TOAST_ID}
-        eyebrow="New in this release"
-        title="Your browser logins, in Traycer"
-        description="Import the logins from the browser you already use, so agents work on those sites as you."
-        actionLabel="Import logins…"
-        onAction={() => {
-          useBrowserFocusStore.getState().requestImportLogins();
-          navigateToSettingsSection("browser");
-        }}
-        onLater={null}
-      />,
-      {
-        id: LOGIN_IMPORT_ANNOUNCEMENT_TOAST_ID,
-        description: null,
-        duration: Infinity,
-        cancel: null,
-      },
-    );
-  }, [
-    available,
-    claim,
-    consumed,
-    moveAskHolds,
-    narrated,
-    onboardingComplete,
-    settingsReachable,
-    signedIn,
-    tourOpen,
-  ]);
+    // second window restored alongside this one holds its own. The main
+    // process decides the claim against the install's record, so of two
+    // windows that both get here exactly one shows the toast.
+    claimingRef.current = true;
+    void claim("login-import").then((won) => {
+      claimingRef.current = false;
+      if (!won || !openRef.current) return;
+      shownRef.current = true;
+      toast(
+        <ActionToastContent
+          toastId={LOGIN_IMPORT_ANNOUNCEMENT_TOAST_ID}
+          eyebrow="New in this release"
+          title="Your browser logins, in Traycer"
+          description="Import the logins from the browser you already use, so agents work on those sites as you."
+          actionLabel="Import logins…"
+          onAction={() => {
+            useBrowserFocusStore.getState().requestImportLogins();
+            navigateToSettingsSection("browser");
+          }}
+          onLater={null}
+        />,
+        {
+          id: LOGIN_IMPORT_ANNOUNCEMENT_TOAST_ID,
+          description: null,
+          duration: Infinity,
+          cancel: null,
+        },
+      );
+    });
+  }, [available, claim, consumed, open, signedIn, tourOpen]);
 
   return null;
 }

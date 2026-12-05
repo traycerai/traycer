@@ -566,7 +566,13 @@ function recordRefusals(): () => ReadonlyArray<string> {
 /** `signOut` has bumped the identity generation and waits on storage. */
 function startSignOutWaitingOnStorage(): Deferred<void> {
   const storage = deferred<void>();
-  vi.spyOn(host.tokenStore, "delete").mockImplementation(() => storage.promise);
+  const deleteIfAccount = host.tokenStore.deleteIfAccount.bind(host.tokenStore);
+  vi.spyOn(host.tokenStore, "deleteIfAccount").mockImplementation(
+    async (accountId, expectedToken) => {
+      await storage.promise;
+      return deleteIfAccount(accountId, expectedToken);
+    },
+  );
   void service.signOut();
   expect(useAuthStore.getState().status).toBe("signed-in");
   return storage;
@@ -728,6 +734,49 @@ describe("a call's one authority", () => {
     await endCall();
 
     expect(endCalls()).toEqual([["user-1-rotated", "vs1"]]);
+  });
+
+  describe("keeps a live call through a rotation of its account's bearer", () => {
+    it("by a sibling window", async () => {
+      await dial();
+      const signIn = useVoiceSessionStore.getState().signIn;
+
+      await switchTo("user-1", "user-1-rotated");
+
+      expect(useVoiceSessionStore.getState()).toMatchObject({
+        phase: "live",
+        signIn,
+      });
+      expect(service.getCurrentSessionSnapshot().token).toBe("user-1-rotated");
+    });
+
+    it("written to the credentials file by the CLI", async () => {
+      await dial();
+      const signIn = useVoiceSessionStore.getState().signIn;
+
+      await act(async () => {
+        await host.tokenStore.signIn(
+          { token: "user-1-rotated", refreshToken: "user-1-rotated-refresh" },
+          {
+            id: "user-1",
+            email: "user-1@example.com",
+            name: "user-1 display",
+          },
+        );
+      });
+      await vi.waitFor(() => {
+        expect(service.getCurrentSessionSnapshot().token).toBe(
+          "user-1-rotated",
+        );
+      });
+
+      expect(useVoiceSessionStore.getState()).toMatchObject({
+        phase: "live",
+        signIn,
+      });
+      await endCall();
+      expect(endCalls()).toEqual([["user-1-rotated", "vs1"]]);
+    });
   });
 
   it("sends no end request when the same user signed out and back in on new credentials", async () => {

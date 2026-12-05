@@ -1,11 +1,11 @@
 import { create } from "zustand";
-import {
-  classifyAuthIdentity,
-  type AuthIdentity,
-} from "@/hooks/auth/use-auth-identity-transition";
 import type { VoiceEngine } from "@/lib/voice/engine";
 import type { SpeechActivity } from "@/lib/voice/scheduler";
-import { useAuthStore, type AuthState } from "@/stores/auth/auth-store";
+import {
+  admitsLocalPlane,
+  useAuthStore,
+  type AuthState,
+} from "@/stores/auth/auth-store";
 
 /**
  * The call's one state, in memory only (Call Tracy, VC3). A call has no
@@ -567,19 +567,31 @@ export function ownsLastCall(state: VoiceSessionState): boolean {
   return state.lastCallSignIn === state.signIn;
 }
 
-function identityOf(state: AuthState): AuthIdentity {
-  return {
-    status: state.status,
-    userId: state.contextMetadata?.userId ?? null,
-  };
+/** The account whose bearer this window holds, `null` for none. */
+function bearerAccountOf(state: AuthState): string | null {
+  return admitsLocalPlane(state.status)
+    ? (state.contextMetadata?.userId ?? null)
+    : null;
 }
 
 /**
  * One listener for the window, installed at import: the sign-in moves at the
- * auth-store write itself, with nothing mounted, so a confirmed sign-out or a
+ * auth-store write itself, with nothing mounted, so a lost sign-in or a
  * switch of account is never missed and the shell's unmount, the call
  * controller's own switch handling and a late answer to a dial are all judged
  * against the sign-in already current.
+ *
+ * A call belongs to the sign-in it was placed under, and that sign-in ends
+ * when this window's bearer goes, for whatever reason, or another account
+ * takes the window. The store holds no bearer, but its status tracks one:
+ * `AuthService` commits a null bearer only in `applySignedOut`, which then
+ * projects `signed-out` (sign-out, a credentials read fault, a failed
+ * attempt, the no-local-host verdict fallback), and in `dispose`, which ends
+ * the window's auth runtime and projects nothing. Every `signed-out` comes
+ * from that commit, whatever its cause. `signing-in` keeps the bearer, so the
+ * projection after it decides. A same-account bearer replacement does not
+ * move the store and keeps the sign-in, so a rotation by another window or
+ * the CLI leaves a live call running.
  *
  * It is subscribed at import and never unsubscribed. The call controller
  * imports this module and subscribes its own auth-store listener (through
@@ -587,23 +599,13 @@ function identityOf(state: AuthState): AuthIdentity {
  * sign-in has moved before the controller looks. A new identity generation
  * in the auth service writes no auth store and moves nothing here.
  */
-let compareAgainst = classifyAuthIdentity(
-  null,
-  identityOf(useAuthStore.getState()),
-  useAuthStore.getState().signedOutCause,
-  true,
-).compareNextAgainst;
+let heldAccount = bearerAccountOf(useAuthStore.getState());
 useAuthStore.subscribe((state) => {
-  const { transition, compareNextAgainst } = classifyAuthIdentity(
-    compareAgainst,
-    identityOf(state),
-    state.signedOutCause,
-    false,
-  );
-  compareAgainst = compareNextAgainst;
-  if (transition?.kind === "signedOut" || transition?.kind === "userSwitched") {
-    useVoiceSessionStore.getState().retireSignIn();
-  }
+  if (state.status === "signing-in") return;
+  const next = bearerAccountOf(state);
+  const ended = heldAccount !== null && next !== heldAccount;
+  heldAccount = next;
+  if (ended) useVoiceSessionStore.getState().retireSignIn();
 });
 
 /**

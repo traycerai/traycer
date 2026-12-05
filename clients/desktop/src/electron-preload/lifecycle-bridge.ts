@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -30,9 +30,9 @@ export function buildLifecycleBridge(): LifecycleBridgeSurface {
   return {
     appLifecycle: {
       quit: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.appLifecycleQuit) as Promise<void>,
+        invokeRunnerHost(RunnerHostInvoke.appLifecycleQuit) as Promise<void>,
       setUnsyncedEditsSnapshot: (snapshot: UnsyncedEditsSnapshot) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.setUnsyncedEditsSnapshot,
           snapshot,
         ) as Promise<void>,
@@ -49,12 +49,12 @@ export function buildLifecycleBridge(): LifecycleBridgeSurface {
           handler,
         ),
       acknowledgeQuitRequest: (requestId: string) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.acknowledgeQuitRequest,
           requestId,
         ) as Promise<void>,
       respondToQuitRequest: (response: QuitDecisionResponse) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.respondToQuitRequest,
           response,
         ) as Promise<void>,
@@ -66,12 +66,12 @@ export function buildLifecycleBridge(): LifecycleBridgeSurface {
       onReleaseUnsyncedExitFence: (handler) =>
         subscribe<string>(RunnerHostEvent.releaseUnsyncedExitFence, handler),
       respondFreshUnsyncedSnapshot: (reply: FreshUnsyncedSnapshotResponse) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.freshUnsyncedSnapshotResponse,
           reply,
         ) as Promise<void>,
       unsyncableWorkAcrossWindows: () =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.unsyncableWorkAcrossWindows,
         ) as Promise<CrossWindowUnsyncableReport>,
     },

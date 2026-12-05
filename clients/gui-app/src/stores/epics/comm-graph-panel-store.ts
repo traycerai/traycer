@@ -8,8 +8,10 @@
  * so the canvas always keeps space; the render-time `max-w-[50%]` mirrors it.
  */
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /** Matches the shell's previous fixed cap (`max-w-sm`), so nothing moves for
  * a user who never drags. */
@@ -50,7 +52,7 @@ interface CommGraphPanelStore {
 const PERSIST_KEY = persistKey(STORE_KEYS.commGraphPanel);
 
 export const useCommGraphPanelStore = create<CommGraphPanelStore>()(
-  persist(
+  persistRouted(
     (set) => ({
       panelWidthPx: DEFAULT_COMM_GRAPH_PANEL_WIDTH_PX,
 
@@ -70,7 +72,7 @@ export const useCommGraphPanelStore = create<CommGraphPanelStore>()(
     }),
     {
       ...basePersistOptions(PERSIST_KEY),
-      storage: createJSONStorage(() => window.localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         panelWidthPx: state.panelWidthPx,
         directoryOpen: state.directoryOpen,

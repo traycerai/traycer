@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_PX,
@@ -11,6 +12,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * The vertical tab strip's width and collapsed state. Global across windows
@@ -54,7 +56,7 @@ function persistedField(persistedState: unknown, field: string): unknown {
 }
 
 export const useSideTabStripStore = create<SideTabStripState>()(
-  persist(
+  persistRouted(
     (set) => ({
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
@@ -74,7 +76,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
     }),
     {
       ...basePersistOptions(SIDE_TAB_STRIP_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         widthPx: state.widthPx,
         collapsed: state.collapsed,
