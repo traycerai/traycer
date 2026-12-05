@@ -768,15 +768,15 @@ function AddProfileAccountSection({
 }): ReactNode {
   const signInBody =
     offersSignIns || resultWithoutRow(flowState) !== null
-    ? signInAccountBody({
-        providerId,
-        flowState,
-        settingUp:
-          duplicateProfile === null &&
-          naming === null &&
-          finalizeError === null,
-      })
-    : null;
+      ? signInAccountBody({
+          providerId,
+          flowState,
+          settingUp:
+            duplicateProfile === null &&
+            naming === null &&
+            finalizeError === null,
+        })
+      : null;
   if (signInBody !== null) return signInBody;
 
   if (flowState.kind === "start") {
