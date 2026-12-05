@@ -74,19 +74,9 @@ import {
 // which keeps the session alive across the mint's HTTP round trip so the push
 // lands on a live socket.
 //
-// The credential STATE rides the handshake and is observed before this
-// method's version is even checked, so a host this build cannot subscribe to
-// still reports whether it holds a credential. The HANDOVER does not: pushing
-// a provision frame needs a live session, and this method's compatibility is
-// what grants one. A mismatch is therefore reported as `unsupported` - we
-// reached the host and learned its state, but this CLI build cannot carry the
-// credential to it - rather than as an unreachable host. The signal for that
-// is a WITHHELD mint: a non-active state after which the client never invoked
-// the mint hook, which happens exactly when the client decided it cannot
-// deliver (version mismatch tore the session down first, or the host's id
-// predates the UUID format authn requires). Both are deterministic for this
-// client, so a withheld mint also ends the laps - re-dialing cannot change
-// the answer.
+// Credential state is observed before method compatibility is checked.
+// A non-active state without a delegated mint can also mean the host owns
+// recovery, so only an explicit compatibility refusal proves a mismatch.
 //
 // Every outcome here is advisory: the calling command (`host install`,
 // `host service install`, `host ensure`, `login`) already did its own work,
@@ -105,14 +95,10 @@ export type HostCredentialProvisionOutcome =
   // No `openAck` arrived inside the deadline - the host never came up (or
   // never became reachable) while we watched.
   | { readonly kind: "unreachable" }
-  // The host was reached but this client cannot credential it: it never
-  // reported a credential state (an older host without the provision
-  // capability), the probe's method failed version negotiation (the state
-  // rides the handshake, but the handover needs a live session), or the
-  // host's id predates the UUID format authn requires - no client can mint
-  // for that last one.
+  // The host explicitly refused the probe as incompatible.
   | { readonly kind: "unsupported" }
   | { readonly kind: "host-update-required" }
+  | { readonly kind: "recovery-pending" }
   // The host asked, this run did not hand it a credential - authn
   // unreachable, mint rejected, another client superseded us, or the mint
   // simply never settled inside the budget - AND no later ack reported
@@ -189,17 +175,8 @@ const SILENT_ACK_GRACE_MS = 100;
 // the single stop condition.
 const VERIFY_BACKOFF_INITIAL_MS = 250;
 const VERIFY_BACKOFF_MAX_MS = 2_000;
-// ...with one exception, because the deadline is only the right bound for a
-// question whose answer can still CHANGE. Waiting for a host to adopt a
-// credential is such a question. A connection that opens without the ack
-// ever carrying a credential state is not: that is a property of the host's
-// build, and re-dialing cannot alter it - the same reasoning that already
-// ends the laps on a withheld mint. A single silent open is not conclusive
-// (a state-carrying ack can lose the race with the grace timer), so this
-// takes consecutive ones - reset by any ack that does carry a state - and
-// then stops rather than spending the rest of the budget re-confirming a
-// constant. Without it, `host install` against an older host would sit for
-// the full deadline before printing that it cannot be credentialed.
+// A few consecutive silent opens distinguish an absent state from an ack
+// that raced the grace timer, without repeatedly opening a silent host.
 const SILENT_OPEN_CONFIRMATIONS = 3;
 
 type AckObservation =
@@ -320,10 +297,8 @@ export async function provisionInstalledHostCredential(
   // actually happened rather than what the deadline happened to see.
   let mintProvisioned = false;
   let mintUnavailable = false;
-  // A non-active state after which the client never invoked the mint hook:
-  // it decided it cannot deliver (version-incompatible ack, or a non-UUID
-  // host id). Deterministic per client - ends the laps.
-  let mintWithheld = false;
+  // A non-active host can own its credential recovery without a delegated mint.
+  let recoveryPending = false;
   // Authn answered the mint with 401/403. Unlike every other mint failure
   // this one is NOT client-local - the same stored bearer fails for every
   // client - so it is confirmed via a rotation below before the probe
@@ -673,7 +648,6 @@ export async function provisionInstalledHostCredential(
         !mintUnavailable &&
         !mintProvisioned &&
         !mintInvoked &&
-        !mintWithheld &&
         !sawSilentOpen
       ) {
         return {
@@ -696,13 +670,8 @@ export async function provisionInstalledHostCredential(
       if (mintInvoked) {
         return { kind: "mint-unavailable" };
       }
-      // Both mean the host WAS reached and cannot be credentialed by this
-      // client: it opened without ever reporting a state, or it reported a
-      // non-active state whose mint the client withheld (version mismatch or
-      // a non-UUID host id).
-      if (mintWithheld || sawSilentOpen) {
-        return { kind: "unsupported" };
-      }
+      if (recoveryPending) return { kind: "recovery-pending" };
+      if (sawSilentOpen) return { kind: "mint-unavailable" };
       // The door refused with its reason (a claimed host that has not read
       // its owner yet) and has admitted no open since: the host answered and
       // did not take the credential in time.
@@ -837,21 +806,18 @@ export async function provisionInstalledHostCredential(
             session.close();
             return { kind: "team-unavailable" };
           }
-          // Non-active with the mint hook never invoked: the client decided
-          // it cannot deliver - the ack failed this method's version check
-          // (the session is already torn down by the time this continuation
-          // runs; the fatal close raced this state observation and lost), or
-          // the host's id predates the UUID format. Both are deterministic
-          // for this client, so further laps cannot change the answer - stop
-          // burning the budget on them. (On a lap AFTER a mint,
-          // `mintInvoked` is true and a quiet ack is the normal
-          // re-verification path, not a withheld mint.)
+          // An enrolled host may recover its own credential without offering
+          // delegated provisioning. Recheck until the shared deadline.
           if (!mintInvoked) {
+            const methodUnsupported =
+              activeClient.getMethodSupport("host.notifications.subscribe") ===
+              "unsupported";
             session.close();
             if (isHostBelowCompatibilityFloor(acknowledgedHostVersion())) {
               return { kind: "host-update-required" };
             }
-            mintWithheld = true;
+            if (methodUnsupported) return { kind: "unsupported" };
+            recoveryPending = true;
             break;
           }
           // Non-active: the client is minting (first time) or re-delivering a
@@ -931,6 +897,7 @@ export async function provisionInstalledHostCredential(
           sawSilentOpen = true;
           consecutiveSilentOpens += 1;
           if (
+            !recoveryPending &&
             consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS &&
             isHostBelowCompatibilityFloor(acknowledgedHostVersion())
           ) {
@@ -949,14 +916,7 @@ export async function provisionInstalledHostCredential(
                   : null,
             },
           );
-          // A version mismatch on the probe's own transport method is NOT an
-          // unreachable host - we reached it, and it may well advertise the
-          // credential capability. Retrying cannot help (the mismatch is a
-          // property of this CLI build against this host), so report it as
-          // the capability gap it is. (This
-          // arm only fires for an ack that carried NO state - a state-carrying
-          // incompatible ack settles the lap as `state` first, and lands in
-          // `unsupported` through the withheld-mint path instead.)
+          // An explicit compatibility refusal identifies an unsupported host.
           const reason = observation.reason;
           if (reason !== null && reason.kind === "fatalError") {
             const owner = refusedBy.get(reason.details);
@@ -988,13 +948,10 @@ export async function provisionInstalledHostCredential(
         case "timeout":
           return await settleAfterRecovery();
       }
-      // Both exits here are the same idea: the answer is a constant for this
-      // client, so the remaining laps would spend the budget re-measuring it.
-      // A withheld mint is deterministic on the first observation (the
-      // version mismatch and the id format do not change between dials); a
-      // silent open needs a few consecutive ones to rule out an ack that
-      // simply lost the race with the grace timer.
-      if (mintWithheld || consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS) {
+      if (
+        !recoveryPending &&
+        consecutiveSilentOpens >= SILENT_OPEN_CONFIRMATIONS
+      ) {
         break;
       }
       // Pace the re-dial. Without this the loop is bounded only by the
