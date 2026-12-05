@@ -313,9 +313,15 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     });
     stores.push(store);
     await store.get();
-    await store.signIn(
-      { token: "watch-test-token", refreshToken: "watch-test-refresh" },
-      IDENTITY,
+    await writeCredentialsFile(
+      credentialsPath(),
+      {
+        token: "watch-test-token",
+        refreshToken: "watch-test-refresh",
+        savedAt: new Date().toISOString(),
+        user: IDENTITY,
+      },
+      0,
     );
     const caughtUp = Promise.withResolvers<void>();
     const stop = store.subscribe((change) => {
@@ -4315,9 +4321,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
     );
 
-    it(
-      "publishes the named retirement before announcing a successor delayed by the credential lock",
-      async () => {
+    it.each(["warm", "first read"] as const)(
+      "publishes the named retirement before announcing a successor under contention (%s)",
+      async (view) => {
         const notices: Array<(event: string, file: string) => void> = [];
         const writer = new FileTokenStore({
           environment: ENVIRONMENT,
@@ -4337,7 +4343,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           { token: "before-logout", refreshToken: "fixture-refresh" },
           IDENTITY,
         );
-        expect((await watcher.get())?.token).toBe("before-logout");
+        if (view === "warm")
+          expect((await watcher.get())?.token).toBe("before-logout");
         await writer.delete(undefined);
         await writer.signIn(
           { token: "after-logout", refreshToken: "fixture-refresh" },
@@ -4371,6 +4378,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           }
         });
         try {
+          if (view === "first read")
+            expect((await watcher.get())?.token).toBe("after-logout");
           const [deliver] = notices;
           deliver("rename", basename(credentialsPath()));
           await backoff.promise;
