@@ -34,9 +34,10 @@ describe("verifyMinisignArchive", () => {
     });
     const result = await verifyMinisignArchive({
       archivePath,
-      signatureText,
+      signature: Buffer.from(signatureText),
       signatureSourceLabel: "test://ok",
       trustedKeys: [key.trustedPublicKey],
+      mldsa: null,
     });
     expect(result.algorithm).toBe("prehashed");
     expect(result.keyId).toBe(key.trustedPublicKey.keyId);
@@ -55,9 +56,10 @@ describe("verifyMinisignArchive", () => {
     });
     const result = await verifyMinisignArchive({
       archivePath,
-      signatureText,
+      signature: Buffer.from(signatureText),
       signatureSourceLabel: "test://ok-pure",
       trustedKeys: [key.trustedPublicKey],
+      mldsa: null,
     });
     expect(result.algorithm).toBe("pure");
   });
@@ -76,9 +78,10 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://untrusted",
         trustedKeys: [otherKey.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(CliError);
   });
@@ -98,9 +101,10 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://tampered",
         trustedKeys: [key.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(/did not verify/);
   });
@@ -122,9 +126,10 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText: tampered,
+        signature: Buffer.from(tampered),
         signatureSourceLabel: "test://tampered-comment",
         trustedKeys: [key.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(/global signature/);
   });
@@ -142,9 +147,10 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://empty",
         trustedKeys: [],
+        mldsa: null,
       }),
     ).rejects.toThrow(/no trusted public keys/);
   });

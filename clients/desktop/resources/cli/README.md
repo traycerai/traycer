@@ -16,6 +16,8 @@ arch-scoped subdirectory:
   (Windows keeps the signed asset's real extension, `.tar.gz` or `.zip`)
 - that archive's `.minisig`
 - `host-runtime-<platform>-<arch>.descriptor.json` and its `.minisig`
+- each `.minisig`'s ML-DSA sidecar, `<name>.minisig.mldsa`: a released CLI
+  refuses its bundled host without them
 
 Windows arm64 uses the `host-runtime-win32-x64` filename inside
 `win32-arm64` when that desktop arch is packed. The shipped Windows
