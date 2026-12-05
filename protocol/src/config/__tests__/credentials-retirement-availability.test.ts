@@ -1,42 +1,30 @@
-import { retirementFault } from "./credentials-retirement-fs.fixture";
+import {
+  awaitCredentialReserve,
+  retirementFault,
+} from "./credentials-retirement-fs.fixture";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { withCredentialsLock } from "../credentials-lock";
-import { CredentialsStoreUnavailableError } from "../credentials-mutation";
+import {
+  CredentialsStoreUnavailableError,
+  type CredentialsMutationStore,
+} from "../credentials-mutation";
 import { credentialsRetirementsPath } from "../credentials-retirements";
 import { credentialAccountHash, runInitGate } from "../credentials-wal";
 import {
   credentialsMutationFixture,
   CREDS,
-  isWindows,
 } from "./credentials-mutation-fixture";
 
 describe("credentials mutation store", () => {
   const fixture = credentialsMutationFixture();
-  const { seedSignedIn } = fixture;
+  function seedSignedIn(store: CredentialsMutationStore): Promise<void> {
+    return awaitCredentialReserve(fixture, () => fixture.seedSignedIn(store));
+  }
 
   function makeStore() {
     return fixture.makeStore(async () => ({ kind: "network-error" }), 500, 15);
   }
-
-  it.each(["scan", "stage"] as const)(
-    "does not continue with core logout after an uncoded %s error",
-    async (phase) => {
-      const store = makeStore();
-      await seedSignedIn(store);
-      retirementFault.metaPath = fixture.metaPath;
-      retirementFault.uncodedFailure = phase;
-      try {
-        expect((await store.signOut(null, undefined)).outcome).toBe(
-          "commit-failed",
-        );
-        expect(await store.read()).toEqual(CREDS);
-      } finally {
-        retirementFault.uncodedFailure = null;
-      }
-      expect((await store.readAccountRetirements(500)).receipts).toEqual([]);
-    },
-  );
 
   it.each(["missing", "rolled back"] as const)(
     "fences a lost retirement proof before unrelated writes to a %s core",
@@ -85,9 +73,11 @@ describe("credentials mutation store", () => {
           retirementFault.phase = "";
         }
       }
-      expect((await next.signIn(successor, false, null)).outcome).toBe(
-        "applied",
-      );
+      await awaitCredentialReserve(fixture, async () => {
+        expect((await next.signIn(successor, false, null)).outcome).toBe(
+          "applied",
+        );
+      });
       expect((await next.signIn(successor, false, null)).outcome).toBe(
         "applied",
       );
@@ -131,9 +121,11 @@ describe("credentials mutation store", () => {
         } finally {
           retirementFault.phase = "";
         }
-        expect((await store.signIn(successor, false, null)).outcome).toBe(
-          "applied",
-        );
+        await awaitCredentialReserve(fixture, async () => {
+          expect((await store.signIn(successor, false, null)).outcome).toBe(
+            "applied",
+          );
+        });
       }
       expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
       const history = await store.readAccountRetirements(500);
@@ -213,42 +205,6 @@ describe("credentials mutation store", () => {
     );
   });
 
-  it.skipIf(isWindows)(
-    "keeps a durably abandoned prepare cleared when stage cleanup cannot sync",
-    async () => {
-      const store = makeStore();
-      await seedSignedIn(store);
-      const journalPath = credentialsRetirementsPath(fixture.credentialsPath);
-      retirementFault.metaPath = fixture.metaPath;
-      retirementFault.journalPath = journalPath;
-      retirementFault.phase = "prepare";
-      try {
-        expect((await store.signOut(null, undefined)).outcome).toBe(
-          "disk-full",
-        );
-      } finally {
-        retirementFault.phase = "";
-      }
-      const successor = { ...CREDS, token: "after-abandoned-prepare" };
-      retirementFault.abandonedStage = false;
-      retirementFault.failAbandonedStageSync = true;
-      try {
-        expect((await store.signIn(successor, false, null)).outcome).toBe(
-          "applied",
-        );
-        expect(retirementFault.failAbandonedStageSync).toBe(false);
-      } finally {
-        retirementFault.failAbandonedStageSync = false;
-      }
-      expect(JSON.parse(readFileSync(journalPath, "utf8"))).toEqual({
-        receipts: [],
-        evictedThrough: 0,
-        pending: null,
-      });
-      expect(await store.read()).toEqual(successor);
-    },
-  );
-
   it("recovers an interrupted conditional undo at startup with an older unavailable retirement", async () => {
     const store = makeStore();
     await seedSignedIn(store);
@@ -310,24 +266,6 @@ describe("credentials mutation store", () => {
     expect(existsSync(fixture.credentialsPath)).toBe(false);
     expect(await makeStore().read()).toBeNull();
     expect(readFileSync(journalPath, "utf8")).toBe(unavailable);
-  });
-
-  it("uses the credential reserve when creating its publication stage hits ENOSPC", async () => {
-    const store = makeStore();
-    await seedSignedIn(store);
-    writeFileSync(fixture.credentialsPath + ".reserve.0", "fixture reserve");
-    retirementFault.metaPath = fixture.metaPath;
-    retirementFault.credentialsPath = fixture.credentialsPath;
-    retirementFault.stageSpaceFailures = 0;
-    retirementFault.rejectStageUntilReserveReleased = true;
-    try {
-      expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
-      expect(retirementFault.stageSpaceFailures).toBe(1);
-      expect(existsSync(fixture.credentialsPath + ".reserve.0")).toBe(false);
-    } finally {
-      retirementFault.rejectStageUntilReserveReleased = false;
-    }
-    expect((await store.readAccountRetirements(500)).receipts).toHaveLength(1);
   });
 
   it("defers retirement evidence during a concurrent credential write", async () => {

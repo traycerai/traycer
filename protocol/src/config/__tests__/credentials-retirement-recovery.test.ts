@@ -1,4 +1,7 @@
-import { retirementFault } from "./credentials-retirement-fs.fixture";
+import {
+  awaitCredentialReserve,
+  retirementFault,
+} from "./credentials-retirement-fs.fixture";
 import {
   existsSync,
   readFileSync,
@@ -13,7 +16,6 @@ import {
   type StoredCredentials,
 } from "../credentials";
 import { withCredentialsLock } from "../credentials-lock";
-import { isCredentialsReserveComplete } from "../credentials-reserve";
 import { credentialsRetirementsPath } from "../credentials-retirements";
 import {
   credentialAccountHash,
@@ -289,21 +291,8 @@ describe("credentials mutation store", () => {
     "publishes one receipt after a later holder proves the unlink and syncs the journal",
     async () => {
       // A complete reserve takes no credential lock on subsequent store writes.
-      const reserveReady = Promise.withResolvers<void>();
-      retirementFault.reserveRelease = {
-        lockPath: fixture.lockPath,
-        complete: async () => {
-          if (await isCredentialsReserveComplete(fixture.credentialsPath))
-            reserveReady.resolve();
-        },
-      };
       const store = makeStore();
-      try {
-        await seedSignedIn(store);
-        await reserveReady.promise;
-      } finally {
-        retirementFault.reserveRelease = null;
-      }
+      await awaitCredentialReserve(fixture, () => seedSignedIn(store));
       retirementFault.metaPath = fixture.metaPath;
       retirementFault.journalPath = credentialsRetirementsPath(
         fixture.credentialsPath,

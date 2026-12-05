@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { vi } from "vitest";
+import { isCredentialsReserveComplete } from "../credentials-reserve";
 
 vi.hoisted(() => {
   vi.resetModules();
@@ -22,6 +23,7 @@ const retirementFault = vi.hoisted(() => ({
   failPromotionSync: false,
   failAbandonedStageSync: false,
   abandonedStage: false,
+  beforeStageOpen: null as ((path: string) => void) | null,
   journalReadFails: false,
   uncodedFailure: null as "scan" | "stage" | null,
   reserveRelease: null as {
@@ -34,6 +36,26 @@ const retirementFault = vi.hoisted(() => ({
 }));
 
 export { retirementFault };
+
+export async function awaitCredentialReserve(
+  paths: { readonly credentialsPath: string; readonly lockPath: string },
+  write: () => Promise<void>,
+): Promise<void> {
+  const ready = Promise.withResolvers<void>();
+  retirementFault.reserveRelease = {
+    lockPath: paths.lockPath,
+    complete: async () => {
+      if (await isCredentialsReserveComplete(paths.credentialsPath))
+        ready.resolve();
+    },
+  };
+  try {
+    await write();
+    await ready.promise;
+  } finally {
+    retirementFault.reserveRelease = null;
+  }
+}
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -62,6 +84,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }),
     open: async (...args: Parameters<typeof actual.open>) => {
       const path = String(args[0]);
+      if (path.startsWith(retirementFault.metaPath + ".retirement-"))
+        retirementFault.beforeStageOpen?.(path);
       if (
         retirementFault.rejectStageUntilReserveReleased &&
         path.startsWith(retirementFault.metaPath + ".retirement-") &&
@@ -123,8 +147,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       )
         retirementFault.journalRenames += 1;
       if (
-        (retirementFault.phase === "journal" &&
-          dst === retirementFault.journalPath) ||
+        retirementFault.phase === "journal" &&
+        dst === retirementFault.journalPath
+      )
+        return Promise.reject(
+          Object.assign(new Error("test journal write fault"), { code: "EIO" }),
+        );
+      if (
         (retirementFault.phase === "prepare" &&
           dst === retirementFault.metaPath) ||
         (retirementFault.phase === "prepare-io" &&
