@@ -45,6 +45,7 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicSyncPillState } from "@/lib/epic-selectors";
 import { createAppQueryClient } from "@/lib/query-client";
 import {
+  installTestOwedBodyWorkOwner,
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -327,6 +328,11 @@ interface GuidReplacementRig {
     docGuid: string,
     text: string,
   ): Promise<void>;
+  deliverPeerUpdate(
+    authority: Y.Doc,
+    docGuid: string,
+    update: Uint8Array,
+  ): Promise<void>;
 }
 
 function createGuidReplacementRig(): GuidReplacementRig {
@@ -374,6 +380,7 @@ function createGuidReplacementRig(): GuidReplacementRig {
     },
     writeCommand: null,
   });
+  installTestOwedBodyWorkOwner(handle);
 
   function liveStatus(): EpicStatusStreamCallbacks {
     if (statusCallbacks === null) throw new Error("no status client");
@@ -390,6 +397,25 @@ function createGuidReplacementRig(): GuidReplacementRig {
   async function settle(): Promise<void> {
     await handle.flush();
     await handle.flush();
+  }
+
+  async function deliverPeerUpdate(
+    docGuid: string,
+    update: Uint8Array,
+  ): Promise<void> {
+    const parsed = artifactSubscribeServerFrameSchemaV10.parse({
+      kind: "docUpdate",
+      hasBinaryPayload: true,
+      authorityEpoch: EPOCH,
+      artifactId: ARTIFACT,
+      docGuid,
+    });
+    if (parsed.kind !== "docUpdate")
+      throw new Error("expected a docUpdate frame");
+    await act(async () => {
+      liveBody().onDocUpdate(parsed, update);
+      await settle();
+    });
   }
 
   return {
@@ -534,22 +560,18 @@ function createGuidReplacementRig(): GuidReplacementRig {
       if (!(text instanceof Y.XmlText))
         throw new Error("expected paragraph text");
       text.insert(text.length, textToInsert);
-      const parsed = artifactSubscribeServerFrameSchemaV10.parse({
-        kind: "docUpdate",
-        hasBinaryPayload: true,
-        authorityEpoch: EPOCH,
-        artifactId: ARTIFACT,
+      await deliverPeerUpdate(
         docGuid,
-      });
-      if (parsed.kind !== "docUpdate")
-        throw new Error("expected a docUpdate frame");
-      await act(async () => {
-        liveBody().onDocUpdate(
-          parsed,
-          Y.encodeStateAsUpdate(authority, beforeEdit),
-        );
-        await settle();
-      });
+        Y.encodeStateAsUpdate(authority, beforeEdit),
+      );
+    },
+    async deliverPeerUpdate(
+      authority: Y.Doc,
+      docGuid: string,
+      update: Uint8Array,
+    ): Promise<void> {
+      Y.applyUpdate(authority, update);
+      await deliverPeerUpdate(docGuid, update);
     },
   };
 }
@@ -928,7 +950,8 @@ describe("body-only reconnect with a mounted editor", () => {
         await rig.handle.flush();
       });
 
-      await rig.seed(makeAuthority("base"), "guid-1");
+      const originalAuthority = makeAuthority("base");
+      await rig.seed(originalAuthority, "guid-1");
       await waitFor(() => expect(currentEditor().getText()).toBe("base"));
       const firstEditor = currentEditor();
 
@@ -936,6 +959,13 @@ describe("body-only reconnect with a mounted editor", () => {
       expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
         "reconnecting",
       );
+      const originalFragment = rig.handle.store
+        .getState()
+        .getArtifactFragment(ARTIFACT);
+      if (originalFragment?.doc === null || originalFragment === null) {
+        throw new Error("expected the original body document");
+      }
+      const beforeLocalEdit = Y.encodeStateVector(originalFragment.doc);
       await act(async () => {
         firstEditor.commands.setTextSelection(
           firstEditor.state.doc.content.size,
@@ -945,13 +975,21 @@ describe("body-only reconnect with a mounted editor", () => {
         await rig.handle.flush();
       });
       expect(firstEditor.getText()).toBe("base typed while reconnecting");
+      const authoredEdit = Y.encodeStateAsUpdate(
+        originalFragment.doc,
+        beforeLocalEdit,
+      );
       expect(rig.handle.store.getState().isDirty).toBe(true);
       expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
         "reconnecting",
       );
 
       const writesBeforeFreshBody = rig.writes().length;
-      const replacementAuthority = makeAuthority("base");
+      const replacementAuthority = new Y.Doc();
+      Y.applyUpdate(
+        replacementAuthority,
+        Y.encodeStateAsUpdate(originalAuthority),
+      );
       const replyHold = rig.holdMaterializeReply("guid-2");
       try {
         if (recoveryOrder === "transport opens before seed") {
@@ -965,12 +1003,12 @@ describe("body-only reconnect with a mounted editor", () => {
         await replyHold.held;
 
         // The worker has encoded guid-2 and attached its observer, while main
-        // is still waiting to install that materialize reply. A peer independently
-        // makes the same edit in this GUID during that gap.
-        await rig.deliverPeerEdit(
+        // is still waiting to install that materialize reply. The peer receives
+        // the same authored update in this GUID during that gap.
+        await rig.deliverPeerUpdate(
           replacementAuthority,
           "guid-2",
-          " typed while reconnecting",
+          authoredEdit,
         );
         replyHold.release();
         await rig.settle();
@@ -984,10 +1022,6 @@ describe("body-only reconnect with a mounted editor", () => {
         expect(screen.getByTestId("editor-content").dataset.editorText).toBe(
           "base typed while reconnecting",
         );
-        // The peer's guid-2 update already covers the local edit, so installing
-        // the staged reply must not send duplicate replay bytes.
-        expect(rig.writes().slice(writesBeforeFreshBody)).toEqual([]);
-
         if (recoveryOrder === "seed before transport opens") {
           expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
             "reconnecting",
@@ -999,6 +1033,9 @@ describe("body-only reconnect with a mounted editor", () => {
             "connected",
           ),
         );
+        // The peer's guid-2 update already covers the local edit, so installing
+        // the staged reply and reopening transport must not send replay bytes.
+        expect(rig.writes().slice(writesBeforeFreshBody)).toEqual([]);
       } finally {
         replyHold.release();
       }
