@@ -1264,6 +1264,34 @@ export class WsRpcClient<
       )
         throw cause;
 
+      // A ready team computer refuses the tokenless maintenance probe; its ordinary read uses a host token.
+      if (
+        method === "host.previousAccount.read" &&
+        cause.fatalDetails.doorReason === "not_admitted" &&
+        !mayHaveReachedHost(cause) &&
+        this.hostBearerFor !== undefined
+      ) {
+        const bearer = await raceRequestAbort(
+          this.hostBearerFor(
+            authority.endpoint.hostId,
+            authority.bearer,
+            true,
+            authority.abortSignal,
+          ),
+          authority.abortSignal,
+        );
+        if (bearer === null || !this.releasedHosts.isCurrent(instance))
+          throw cause;
+        return this.requestOnFreshSocket(
+          { kind: "request", method, params },
+          responseTimeoutMs,
+          { ...options, authority: { ...authority, bearer } },
+          requestId,
+          null,
+          "",
+        );
+      }
+
       const invitation = this.releasedHosts.invitationHeard(instance);
       let token: string | null = null;
       if (cause.fatalDetails.code === SESSION_GRANT_REQUIRED) {
@@ -1733,6 +1761,7 @@ export class WsRpcClient<
       requestId,
       method,
       settleUnpublished,
+      previousAccount !== undefined,
     );
 
     let session: Session | null = null;
@@ -1903,7 +1932,7 @@ export class WsRpcClient<
         // Read again after the dial, which may have waited for a slot
         // (`ws-dial-gate.ts`) with no bound of its own: the bearer can rotate
         // or expire meanwhile. `prepareDiscoveryOpen` still reads it first,
-        // so a call with no bearer fails before it dials.
+        // so an ordinary call with no bearer fails before it dials.
         token,
         manifest: openManifest,
         optionalManifest: clientManifest.optionalManifest,
@@ -4028,6 +4057,7 @@ function prepareDiscoveryOpen(
   requestId: string,
   method: string,
   settleUnpublished: (cause: unknown) => void,
+  previousAccount: boolean,
 ): { readonly websocketUrl: string } {
   try {
     throwIfAuthorityAborted(authority, requestId, method);
@@ -4041,7 +4071,8 @@ function prepareDiscoveryOpen(
         fatalDetails: null,
       });
     }
-    extractBearerOrThrowRpcError(authority.bearer, requestId, method);
+    if (!previousAccount)
+      extractBearerOrThrowRpcError(authority.bearer, requestId, method);
     return { websocketUrl };
   } catch (cause) {
     settleUnpublished(cause);

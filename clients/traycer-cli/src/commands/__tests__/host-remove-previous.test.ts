@@ -10,7 +10,8 @@ const mocks = vi.hoisted(() => ({
   question: vi.fn(),
   wait: vi.fn(),
 }));
-vi.mock("../../internal/host-rpc", () => ({
+vi.mock("../../internal/host-rpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../internal/host-rpc")>()),
   callHostRpcWithDispatch: (...args: ReadonlyArray<unknown>) =>
     mocks.remove(...args),
   PLAIN_DISPATCH: {},
@@ -106,10 +107,22 @@ describe("host remove-previous", () => {
     expect(mocks.remove).toHaveBeenCalledTimes(1);
   });
 
-  it("prints the failure line when the initial read refuses", async () => {
-    mocks.read.mockResolvedValue(null);
-    expect((await hostRemovePreviousCommand(makeCtx())).human).toBe(
-      failureLine,
+  it("asks for a terminal without claiming removal failed", async () => {
+    Object.defineProperty(process.stdin, "isTTY", {
+      configurable: true,
+      value: false,
+    });
+    const result = await hostRemovePreviousCommand(makeCtx());
+    expect(result.human).toBe(
+      "Open a terminal and run traycer host remove-previous to confirm removal.",
+    );
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+
+  it("reports the read failure to the caller", async () => {
+    mocks.read.mockRejectedValue(new Error("Sign in with traycer login"));
+    await expect(hostRemovePreviousCommand(makeCtx())).rejects.toThrow(
+      "Sign in with traycer login",
     );
   });
 });

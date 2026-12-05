@@ -13,7 +13,6 @@ import { retryWhileHostNotYet } from "../doctor/host-not-yet";
 import { lifecycleSnapshotRows } from "../host/lifecycle-snapshot";
 import { readHostPidMetadata } from "../host/pid-metadata";
 import {
-  isPreviousAccountClearing,
   PREVIOUS_ACCOUNT_STILL_HERE,
   previousAccountDoctorMessage,
   readPreviousAccount,
@@ -191,9 +190,7 @@ async function readRunningHostIssues(): Promise<
         errorName: errorFromUnknown(err).name,
       },
     );
-    const hold = isPreviousAccountClearing(err)
-      ? await readPreviousAccount()
-      : null;
+    const hold = await readPreviousAccount().catch(() => null);
     return hold?.held === true
       ? {
           kind: "held",

@@ -18,7 +18,6 @@ import {
   RetryableTransportError,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
-import { HOST_RESTARTING_FATAL_CODE } from "@traycer/protocol/framework/ws-protocol";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CommandContext } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
@@ -68,6 +67,12 @@ const mocks = vi.hoisted(() => ({
   runDoctorMock: vi.fn(),
   readHostPidMetadataMock: vi.fn(),
   callHostRpcMock: vi.fn(),
+  readPreviousAccountMock: vi.fn(),
+}));
+
+vi.mock("../../host/previous-account", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/previous-account")>()),
+  readPreviousAccount: mocks.readPreviousAccountMock,
 }));
 
 vi.mock("../../host/pid-metadata", async () => {
@@ -158,6 +163,8 @@ function doctorResult(overrides: Partial<DoctorResult>): DoctorResult {
 }
 
 beforeEach(() => {
+  mocks.readPreviousAccountMock.mockReset();
+  mocks.readPreviousAccountMock.mockResolvedValue({ held: false });
   vi.clearAllMocks();
   mocks.runDoctorMock.mockResolvedValue(doctorResult({}));
   mocks.readHostPidMetadataMock.mockResolvedValue(null);
@@ -312,53 +319,54 @@ describe("hostDoctorCommand asks the running host", () => {
     mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata(otherHostPid));
   });
 
-  it("reports held previous-account settings after a restart refusal and recovery Read", async () => {
-    vi.useFakeTimers();
-    try {
-      const restart = new HostRpcError({
-        code: "RPC_ERROR",
-        message: "Host restarting",
-        requestId: "doctor-restart",
-        method: "host.doctor",
-        fatalDetails: {
-          code: HOST_RESTARTING_FATAL_CODE,
-          reason: "Host restarting",
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-          retryable: true,
-        },
-      });
-      let firstDoctorCall = (): void => undefined;
-      const called = new Promise<void>((resolve) => {
-        firstDoctorCall = resolve;
-      });
-      mocks.callHostRpcMock.mockImplementation((method: string) => {
-        if (method === "host.previousAccount.read") {
-          return Promise.resolve({
+  it("shows the previous account hold for the newly signed-in owner", async () => {
+    const actual = await vi.importActual<
+      typeof import("../../host/previous-account")
+    >("../../host/previous-account");
+    mocks.readPreviousAccountMock.mockImplementation(
+      actual.readPreviousAccount,
+    );
+    const offer = new HostRpcError({
+      code: "UNAUTHORIZED",
+      message: "Owner sign-in required",
+      requestId: "doctor-owner-offer",
+      method: "host.doctor",
+      fatalDetails: {
+        code: "UNAUTHORIZED",
+        reason: "Owner sign-in required",
+        doorReason: "owner_sign_in",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    mocks.callHostRpcMock.mockImplementation((method: string) =>
+      method === "host.previousAccount.read"
+        ? Promise.resolve({
             held: true,
             planRef: "doctor-plan",
             settings: [{ providerId: "claude-code", count: 2 }],
             signIns: 1,
-          });
-        }
-        firstDoctorCall();
-        return Promise.reject(restart);
-      });
-      const pending = hostDoctorCommand(makeCtx());
-      await called;
-      await vi.advanceTimersByTimeAsync(5_000);
-      const result = await pending;
+          })
+        : Promise.reject(offer),
+    );
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain("PREVIOUS_ACCOUNT_SETTINGS");
+    expect(result.human).toContain("traycer host remove-previous");
+    expect(mocks.readPreviousAccountMock).toHaveBeenCalledOnce();
+    expect(mocks.callHostRpcMock.mock.calls.map(([method]) => method)).toEqual([
+      "host.doctor",
+      "host.previousAccount.read",
+    ]);
+  });
 
-      expect(result.human).toContain("PREVIOUS_ACCOUNT_SETTINGS");
-      expect(result.human).toContain("traycer host remove-previous");
-      expect(
-        mocks.callHostRpcMock.mock.calls.filter(
-          ([method]) => method === "host.previousAccount.read",
-        ),
-      ).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-    }
+  it("does not read previous account settings when the host doctor succeeds", async () => {
+    mocks.callHostRpcMock.mockResolvedValue({
+      status: "ok",
+      issues: [],
+      triviallyGreenIssueCodes: [],
+    });
+    await hostDoctorCommand(makeCtx());
+    expect(mocks.readPreviousAccountMock).not.toHaveBeenCalled();
   });
 
   it("keeps a local managed protocol-skew finding when the host doctor RPC is incompatible", async () => {

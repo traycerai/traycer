@@ -5,7 +5,11 @@ import {
   REMOVE_PREVIOUS_COMMAND,
   waitForPreviousAccountPurge,
 } from "../host/previous-account";
-import { callHostRpcWithDispatch, PLAIN_DISPATCH } from "../internal/host-rpc";
+import {
+  callHostRpcWithDispatch,
+  PLAIN_DISPATCH,
+  toAgentCliError,
+} from "../internal/host-rpc";
 import type { Environment } from "../runner/environment";
 import type { CommandFn, CommandResult } from "../runner/runner";
 
@@ -13,6 +17,7 @@ const OUTCOME_LINES = {
   removed: "✓ Removed.",
   failed: `✗ Couldn't remove them. Try again: ${REMOVE_PREVIOUS_COMMAND}`,
   declined: "Nothing was removed.",
+  terminal_required: `Open a terminal and run ${REMOVE_PREVIOUS_COMMAND} to confirm removal.`,
   not_held: "Nothing to remove.",
 } as const;
 
@@ -41,10 +46,9 @@ async function removePrevious(
   show: (line: string) => void,
 ): Promise<Outcome> {
   for (;;) {
-    const held = await readPreviousAccount();
-    if (held === null) return "failed";
+    const held = await toAgentCliError(readPreviousAccount());
     if (!held.held) return "not_held";
-    if (!interactive) return "failed";
+    if (!interactive) return "terminal_required";
     show(previousAccountRemoveLines(held));
     const prompt = createInterface({
       input: process.stdin,
