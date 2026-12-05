@@ -3008,6 +3008,41 @@ describe("config shell direct environment storage", () => {
     },
   );
 
+  it("does not advise repeating a partial delete after the computer moves environments", async () => {
+    await signInAndEnroll();
+    const os = hostOsOfPlatform(process.platform);
+    if (os === null) throw new Error("test platform has no environment OS");
+    variableRows = [
+      { key: "MOVED", os, value: { value: "os" }, revision: 1 },
+      { key: "MOVED", os: "any", value: { value: "any" }, revision: 2 },
+    ];
+    responseSequences.set(`DELETE ${VARIABLE_ITEM_PATH}`, [
+      new Response(null, { status: 204 }),
+      Response.json({ code: "host_not_bound" }, { status: 409 }),
+    ]);
+    const realFetch = globalThis.fetch;
+    let deletes = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        if (init?.method === "DELETE" && ++deletes === 2)
+          hostPlacements = [
+            { hostId: "host-test-1", environmentId: "env-test-2" },
+          ];
+        return realFetch(input, init);
+      }),
+    );
+    const error = await buildConfigEnvDeleteCommand({ key: "MOVED" })(
+      makeCtx(),
+    ).catch((value: unknown) => value);
+    expect(error).toMatchObject({
+      exitCode: 1,
+      message: expect.stringContaining("Check the original environment"),
+    });
+    expect(variableRows).toMatchObject([{ os: "any" }]);
+    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(2);
+  });
+
   it.each(["variable", "shell"] as const)(
     "does not direct a blind retry when the last %s delete commits without a reply",
     async (kind) => {

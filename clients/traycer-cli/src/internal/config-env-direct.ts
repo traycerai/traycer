@@ -747,10 +747,16 @@ async function deleteItem(
         error instanceof CliError && error.message === ENVIRONMENT_STALE_MESSAGE
           ? "was not deleted"
           : "could not be confirmed deleted";
+      const guidance =
+        error instanceof CliError && placementRefusals.has(error)
+          ? "Check the original environment before running the command again."
+          : status === "was not deleted"
+            ? "Run the command again to finish."
+            : "Check the environment before running the command again.";
       const failure = cliError({
         code:
           error instanceof CliError ? error.code : CLI_ERROR_CODES.UNEXPECTED,
-        message: `Deleted ${kind} ${key} for ${scope(deleted)}; ${kind} ${key} for ${scope(row)} ${status}. ${status === "was not deleted" ? "Run the command again to finish." : "Check the environment before running the command again."}`,
+        message: `Deleted ${kind} ${key} for ${scope(deleted)}; ${kind} ${key} for ${scope(row)} ${status}. ${guidance}`,
         details: { key, kind, deletedOs: deleted.os, remainingOs: row.os },
         exitCode: 1,
       });
