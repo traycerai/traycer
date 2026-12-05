@@ -6,6 +6,7 @@ import {
   fixtureState,
 } from "./published-chat-tile-test-support";
 
+import * as streamClientCache from "@/lib/host/host-stream-client-cache";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import * as cloudChatReader from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
@@ -334,6 +335,10 @@ describe("TabGroupView with the live and published chat renderers", () => {
     if (binding === null) throw new Error("expected the host runtime binding");
     const entry = currentPoolDirectoryEntry();
     const contextReader = vi.spyOn(binding.hostClient, "getRequestContext");
+    const streamAcquisitions = vi.spyOn(
+      streamClientCache,
+      "acquireHostStreamClient",
+    );
     const clientSubscriptions = vi.spyOn(binding.hostClient, "onChange");
     const capabilityReads = vi.spyOn(
       durablePoolTransport,
@@ -352,7 +357,20 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
     const poolHandle = await waitForCanvasHandle(node, "pool");
     expect(poolHandle.servingHostId).toBe(POOL_ID);
-    expect(contextReader).not.toHaveBeenCalled();
+    // The remote owner row is valid and dialable, so its stream client's
+    // build-time bearer read is legitimate; the pool must add none: no stream
+    // client is acquired for the pool and every read is accounted for by a
+    // non-pool acquisition.
+    const absentReads = contextReader.mock.calls.length;
+    const nonPoolAcquisitions = streamAcquisitions.mock.calls.filter(
+      ([identity]) => identity.hostId !== POOL_ID,
+    );
+    expect(
+      streamAcquisitions.mock.calls.filter(
+        ([identity]) => identity.hostId === POOL_ID,
+      ),
+    ).toEqual([]);
+    expect(absentReads).toBeLessThanOrEqual(nonPoolAcquisitions.length);
     expect(capabilityReads).not.toHaveBeenCalled();
     // The cover and sandbox setup stream also observe the requester identity.
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
@@ -361,7 +379,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
-    expect(contextReader).toHaveBeenCalled();
+    expect(contextReader.mock.calls.length).toBeGreaterThan(absentReads);
     expect(clientSubscriptions).toHaveBeenCalledTimes(5);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
   });
