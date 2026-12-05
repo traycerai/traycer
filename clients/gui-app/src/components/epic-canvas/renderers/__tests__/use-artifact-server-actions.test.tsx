@@ -146,14 +146,31 @@ describe("useArtifactServerActions", () => {
     await waitFor(() => expect(hook.result.current.canWriteNow()).toBe(false));
   });
 
-  it("withdraws actions when the mounted display no longer matches projected body proof", async () => {
+  it("denies captured actions synchronously when the published body binding changes", async () => {
     const { handle, artifactId, hook } = await openReadyScenario(
       "server-actions-display-proof-gap",
     );
     const displayed = handle.getDisplayedBodyTarget?.(artifactId) ?? null;
-    expect(displayed).not.toBeNull();
+    if (displayed === null) throw new Error("Expected displayed body target");
     expect(hook.result.current.canWriteNow()).toBe(true);
     expect(hook.result.current.canCommentNow()).toBe(true);
+    const canWriteNow = hook.result.current.canWriteNow;
+    const canCommentNow = hook.result.current.canCommentNow;
+    const callbackReads: {
+      readonly renderedWrite: boolean;
+      readonly dispatch: boolean[];
+    }[] = [];
+    const unsubscribe = handle.store.subscribe((state) => {
+      if (
+        state.artifactRooms.attachmentByArtifactId?.[artifactId] !==
+        "synthetic-next-attachment"
+      )
+        return;
+      callbackReads.push({
+        renderedWrite: hook.result.current.canWrite,
+        dispatch: [canWriteNow(), canCommentNow()],
+      });
+    });
 
     act(() => {
       handle.store.setState((state) => ({
@@ -167,9 +184,29 @@ describe("useArtifactServerActions", () => {
       }));
     });
 
+    expect(callbackReads).toEqual([
+      { renderedWrite: true, dispatch: [false, false] },
+    ]);
     expect(hook.result.current.canWriteNow()).toBe(false);
     expect(hook.result.current.canCommentNow()).toBe(false);
     expect(handle.getDisplayedBodyTarget?.(artifactId)).toBe(displayed);
+
+    act(() => {
+      handle.store.setState((state) => ({
+        artifactRooms: {
+          ...state.artifactRooms,
+          attachmentByArtifactId: {
+            ...state.artifactRooms.attachmentByArtifactId,
+            [artifactId]: displayed.attachment,
+          },
+          docGuidByArtifactId: {
+            ...state.artifactRooms.docGuidByArtifactId,
+            [artifactId]: displayed.docGuid,
+          },
+        },
+      }));
+    });
+    unsubscribe();
   });
 
   it("rejects a tombstone synchronously while the live row is still present", async () => {
