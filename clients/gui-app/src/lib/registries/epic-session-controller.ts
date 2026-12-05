@@ -2195,7 +2195,9 @@ function createEpicSessionController(): EpicSessionController {
       current !== null &&
       entry.session === current &&
       !run.cancelled &&
-      ((restartingComputer && lostReturn) ||
+      ((lostReturn &&
+        (restartingComputer ||
+          nextHandle.store.getState().poolTaskStatus === "replace")) ||
         ((!settled || installPhase !== null) &&
           !isEpicSessionHandleDead(nextHandle)));
     let cancelHandoffWait: (() => void) | null = null;
@@ -2249,22 +2251,16 @@ function createEpicSessionController(): EpicSessionController {
       return returnWait !== null && !returnWait.advance();
     }
 
-    /** The computer's session has ended while the pool still serves. */
+    /** A replaced computer can no longer serve, even if the outgoing pool has also closed. */
     function lostComputer(): boolean {
+      if (targetHostId === POOL_HOST_ID) return false;
+      if (candidateRevoked()) return !restartingComputer && staysOnPool();
       const state = nextHandle.store.getState();
-      if (restartingComputer)
-        return (
-          !candidateRevoked() &&
-          (isEpicSessionHandleDead(nextHandle) ||
-            state.poolTaskStatus === "replace" ||
-            state.hostTransportStatus === "closed")
-        );
-      if (!staysOnPool()) return false;
       return (
-        isEpicSessionHandleDead(nextHandle) ||
-        state.hostTransportStatus === "closed" ||
-        state.accessLost ||
-        state.epicDeleted !== null
+        state.poolTaskStatus === "replace" ||
+        ((restartingComputer || returnWait !== null) &&
+          (isEpicSessionHandleDead(nextHandle) ||
+            state.hostTransportStatus === "closed"))
       );
     }
 
@@ -2273,7 +2269,7 @@ function createEpicSessionController(): EpicSessionController {
      * that never loads is tried on the widening ladder.
      */
     function beginReturnAgain(): void {
-      const hadLoaded = nextHandle.store.getState().snapshotLoaded;
+      const { snapshotLoaded, poolTaskStatus } = nextHandle.store.getState();
       settled = true;
       lostReturn = true;
       disposeRepointCandidate();
@@ -2282,7 +2278,8 @@ function createEpicSessionController(): EpicSessionController {
       const again = (): void => {
         if (!run.cancelled) bumpRetry(entry);
       };
-      if (hadLoaded)
+      if (poolTaskStatus === "replace") queueMicrotask(again);
+      else if (snapshotLoaded)
         lostReturnTimer = window.setTimeout(again, LOST_RETURN_RETRY_MS);
       else entry.backoff.request(nextHandle, again);
     }
