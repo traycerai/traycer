@@ -721,7 +721,8 @@ export function createEpicRoomsReplica(
   ): void {
     const { artifactRoomId, state } = event;
     if (state === "reset" || state === "released") {
-      bodySyncingByRoom.delete(artifactRoomId);
+      if (sources.retainBodySyncOnSeed === true)
+        bodySyncingByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
       authorityProofByRoom.delete(artifactRoomId);
       const watch = takeoverSeeds.get(artifactRoomId);

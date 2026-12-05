@@ -147,6 +147,18 @@ it("serves a late takeover watch from current authority and fences it on reset",
 });
 
 describe("rooms replica bodySyncingByArtifactId", () => {
+  it("retains a computer body's syncing state across an attachment reset", () => {
+    const { replica, syncing } = readyRoom();
+    replica.apply(bodySync("syncing", ROOM));
+    replica.apply({
+      kind: "room-body-attachment",
+      artifactRoomId: ROOM,
+      state: "reset",
+    });
+    expect(syncing()).toEqual([ARTIFACT_A, ARTIFACT_B]);
+    replica.apply(bodySync("synced", ROOM));
+    expect(syncing()).toEqual([]);
+  });
   it("a legacy replica ignores an early frame and accepts the post-seed restatement", () => {
     const harness = makeReplica(false);
     disposers.push(harness.dispose);
