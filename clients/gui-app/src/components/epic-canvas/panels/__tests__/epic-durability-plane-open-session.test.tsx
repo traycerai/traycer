@@ -846,6 +846,89 @@ describe("open-session durability status in the connection pill", () => {
     }
   });
 
+  it("keeps a served pool body editable while its sync state gates the task pill", async () => {
+    const { handle, artifactLanes } = await openStatusRig(
+      POOL_HOST_ID,
+      POOL_SNAPSHOT,
+      null,
+      BODY_ARTIFACT_ID,
+    );
+    const registry = registerCloseGate(handle);
+    const releaseBody = handle.store
+      .getState()
+      .acquireArtifactBodyLease(BODY_ARTIFACT_ID);
+    const seed = new Y.Doc();
+    try {
+      renderStatus(handle, undefined);
+      await waitFor(() => expect(artifactLanes).toHaveLength(1));
+      const lane = artifactLanes.at(0);
+      if (lane === undefined) throw new Error("missing artifact lane");
+      const document = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        hasBinaryPayload: true,
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+        docGuid: "pool-body-doc-guid",
+        stateVectorBase64: encodeDocStateVectorBase64(seed),
+      });
+      if (document.kind !== "doc") throw new Error("expected body seed");
+      await act(async () => {
+        lane.callbacks.onDoc(document, Y.encodeStateAsUpdate(seed));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
+      );
+      const fragment = handle.store
+        .getState()
+        .getArtifactFragment(BODY_ARTIFACT_ID);
+      expect(fragment).not.toBeNull();
+      const frame = (state: "syncing" | "synced") => {
+        const parsed = artifactSubscribeServerFrameSchemaV13.parse({
+          kind: "bodySync",
+          hasBinaryPayload: false,
+          authorityEpoch: lane.authorityEpoch,
+          artifactId: BODY_ARTIFACT_ID,
+          state,
+        });
+        if (parsed.kind !== "bodySync") throw new Error("expected body sync");
+        return parsed;
+      };
+      await act(async () => {
+        lane.callbacks.onBodySync(frame("syncing"));
+        await drain(handle);
+      });
+      expect(pill().getAttribute("aria-label")).toBe("Saving changes");
+      expect(
+        handle.store.getState().getArtifactFragment(BODY_ARTIFACT_ID),
+      ).toBe(fragment);
+      expect(
+        handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+          BODY_ARTIFACT_ID
+        ],
+      ).not.toBe(true);
+      // A replacement snapshot and its following sync statement are separate
+      // frames. The task must not claim sync in between them.
+      await act(async () => {
+        lane.callbacks.onDoc(document, Y.encodeStateAsUpdate(seed));
+        await drain(handle);
+      });
+      expect(pill().getAttribute("aria-label")).not.toBe("All changes synced");
+      await act(async () => {
+        lane.callbacks.onBodySync(frame("synced"));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
+      );
+    } finally {
+      seed.destroy();
+      releaseBody();
+      registry.disposeAll();
+      handle.dispose();
+    }
+  });
+
   it.each([
     { order: "reflected update before coverage", coverageFirst: false },
     { order: "coverage before reflected update", coverageFirst: true },

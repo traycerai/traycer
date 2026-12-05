@@ -271,8 +271,9 @@ export interface ArtifactRoomsSlice {
   /**
    * Artifacts whose `ready` body the host is still reconciling with the cloud
    * (`artifact.subscribe@1.1`'s `bodySync: "syncing"`). Only ever a SUBSET of
-   * the `ready` keys above: the entry is dropped when the body is reseeded or
-   * leaves `ready`, and the host re-states it after the next seed.
+   * the `ready` keys above: the entry is dropped when the body leaves `ready`.
+   * Other hosts drop it on a seed; the pool retains it until the sync state
+   * following that seed, so an older replacement cannot clear a pending gate.
    *
    * Beside availability, never a fourth member of it, and the difference is
    * the whole feature: a syncing body is served and editable, so the tile

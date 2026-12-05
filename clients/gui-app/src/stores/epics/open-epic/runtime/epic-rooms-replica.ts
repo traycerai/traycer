@@ -52,6 +52,8 @@ const BODY_PROOF_FIELDS = [
 
 export interface EpicRoomsReplicaSources {
   readonly environment: RuntimeEnvironment;
+  /** Pool seeds re-state sync explicitly; retain it until that statement. */
+  readonly retainBodySyncOnSeed?: boolean;
   readonly session: EpicSessionFacts;
   readonly tier: ArtifactRoomTier;
   readonly sink: ProjectionSink<EpicRoomsProjection>;
@@ -560,6 +562,13 @@ export function createEpicRoomsReplica(
     });
   }
 
+  function prepareBodySyncForSnapshot(artifactRoomId: string): void {
+    // Pool seeds re-state sync after the body. Retain a pending gate across
+    // those two frames so an older seed cannot briefly claim to be current.
+    if (sources.retainBodySyncOnSeed !== true)
+      bodySyncingByRoom.delete(artifactRoomId);
+  }
+
   function applySnapshot(event: {
     readonly artifactRoomId: string;
     readonly update: Uint8Array;
@@ -571,10 +580,7 @@ export function createEpicRoomsReplica(
     readonly readOnly?: true;
     readonly docGuid: string | null;
   }): void {
-    // A seed replaces the body the sync state described. The host re-states
-    // it right after this frame, so forgetting it here cannot leave a stale
-    // "syncing" over a body that has since synced.
-    bodySyncingByRoom.delete(event.artifactRoomId);
+    prepareBodySyncForSnapshot(event.artifactRoomId);
     if (event.readOnly === true) {
       // A read-only seed revokes this room's write authority. Fence prepared
       // commits before replacing the replica or publishing the projection.
