@@ -4552,7 +4552,7 @@ export const providersAwaitLoginResponseSchemaV23 = lazySchema(() =>
  * Signed-in ids name destination list rows; a leave-staged id names the exact folder,
  * which may be an alias in the list, not its admission handle.
  */
-export const providerLoginProfileOutcomeSchema = lazySchema(() =>
+export const providerLoginProfileOutcomeSchemaV26 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("waiting-for-profile") }),
     z.object({ kind: z.literal("account-mismatch") }),
@@ -4580,13 +4580,43 @@ export const providerLoginProfileOutcomeSchema = lazySchema(() =>
     }),
   ]),
 );
+export const providerLoginProfileOutcomeSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("waiting-for-profile") }),
+    z.object({ kind: z.literal("account-mismatch") }),
+    z.object({ kind: z.literal("account-unproven") }),
+    z.object({
+      kind: z.literal("target-refused"),
+      reason: z.enum([
+        "not-authorized",
+        "target-unavailable",
+        "target-removed",
+        "offer-refused",
+        "profile-sign-out-in-progress",
+      ]),
+    }),
+    z.object({
+      kind: z.literal("staged-for-leave"),
+      profileId: z.string().min(1),
+    }),
+    z.object({
+      kind: z.literal("signed-in"),
+      profileId: z.string().min(1),
+      restoredExisting: z.literal(true).optional(),
+    }),
+    z.object({
+      kind: z.literal("already-signed-in"),
+      profileId: z.string().min(1),
+    }),
+  ]),
+);
 export type ProviderLoginProfileOutcome = z.infer<
   typeof providerLoginProfileOutcomeSchema
 >;
 
 export const providersAwaitLoginResponseSchemaV24 = lazySchema(() =>
   providersAwaitLoginResponseSchemaV23.extend({
-    profileOutcome: providerLoginProfileOutcomeSchema
+    profileOutcome: providerLoginProfileOutcomeSchemaV26
       .nullable()
       .optional()
       .catch(null),
@@ -4621,10 +4651,18 @@ export const providersAwaitLoginResponseSchemaV25 = lazySchema(() =>
       .catch(null),
   }),
 );
-export const providersAwaitLoginResponseSchema = lazySchema(() =>
+export const providersAwaitLoginResponseSchemaV26 = lazySchema(() =>
   providersAwaitLoginResponseSchemaV25.extend({
     // The environment of the original recorded or recovered sign-in.
     profileOutcomeEnvironmentId: z.string().min(1).optional(),
+  }),
+);
+export const providersAwaitLoginResponseSchema = lazySchema(() =>
+  providersAwaitLoginResponseSchemaV26.extend({
+    profileOutcome: providerLoginProfileOutcomeSchema
+      .nullable()
+      .optional()
+      .catch(null),
   }),
 );
 export const providersAwaitLoginResponseSchemaV20 = lazySchema(() =>

@@ -637,7 +637,7 @@ export function renderAddFlow(input: {
     },
     "providers.awaitLogin": {
       major: 2,
-      minor: input.offers === "10.11" || input.offers === "absent" ? 2 : 6,
+      minor: input.offers === "10.11" || input.offers === "absent" ? 2 : 7,
     },
     "providers.cancelLogin": { major: 1, minor: 2 },
     "providers.submitLoginCode": { major: 1, minor: 0 },

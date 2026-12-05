@@ -1,5 +1,6 @@
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { PROFILE_SIGN_OUT_IN_PROGRESS_TEXT } from "@/components/providers/profile-sync-copy";
 import { providerLoginAcceptsCode } from "@/components/providers/provider-login-code-paste";
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -135,6 +136,7 @@ export type ProviderProfileLoginFlowState =
       readonly profileId: string;
       readonly recordProfileId: string | null;
       readonly recordEnvironmentId?: string;
+      readonly restoredExisting?: true;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
       readonly existingProfileId: string | null;
@@ -167,12 +169,14 @@ interface ListedOutcome {
   readonly kind: "signed-in" | "already-signed-in";
   readonly profileId: string;
   readonly outcomeEnvironmentId: string;
+  readonly restoredExisting?: true;
 }
 
 type ProfileOutcomeResolution =
   | {
       readonly kind: "signed-in";
       readonly recordEnvironmentId: string;
+      readonly restoredExisting?: true;
       readonly profile: ProviderProfile;
       readonly profiles: readonly ProviderProfile[];
     }
@@ -183,7 +187,7 @@ type ProfileOutcomeResolution =
       readonly kind: "not-changed";
       readonly reason: "account-mismatch" | "account-unproven";
     }
-  | { readonly kind: "failed" }
+  | { readonly kind: "failed"; readonly message?: string }
   | { readonly kind: "missing-outcome-environment" };
 
 const NOTHING_CHANGED: ProfileOutcomeResolution = { kind: "failed" };
@@ -213,6 +217,7 @@ function resolveListedOutcome(
           profile,
           profiles,
           recordEnvironmentId: outcomeEnvironmentId,
+          restoredExisting: pending.restoredExisting,
         }
       : { kind: "already-signed-in", profile };
   const echoes = echoedProfiles();
@@ -230,6 +235,7 @@ function resolveListedOutcome(
     return { kind: "list-unread", pending };
   }
   if (read.readFailed) return { kind: "list-unread", pending };
+  if (pending.restoredExisting) return { kind: "list-unread", pending };
   // A duplicate names a record that already holds the account, so it is listed.
   return pending.kind === "signed-in"
     ? { kind: "completed", profileId: pending.profileId }
@@ -268,6 +274,8 @@ function resolveProfileOutcome(
           kind: outcome.kind,
           profileId: outcome.profileId,
           outcomeEnvironmentId: source.outcomeEnvironmentId,
+          restoredExisting:
+            outcome.kind === "signed-in" ? outcome.restoredExisting : undefined,
         },
         echoedProfiles,
         source.listedProfiles,
@@ -278,6 +286,12 @@ function resolveProfileOutcome(
         ? { kind: "not-changed", reason: outcome.kind }
         : NOTHING_CHANGED;
     case "target-refused":
+      return outcome.reason === "profile-sign-out-in-progress"
+        ? {
+            kind: "failed",
+            message: PROFILE_SIGN_OUT_IN_PROGRESS_TEXT,
+          }
+        : NOTHING_CHANGED;
     case "staged-for-leave":
       return NOTHING_CHANGED;
   }
@@ -773,6 +787,7 @@ export function useProviderDestinationLoginFlow(
   const successPayloadRef = useRef<{
     readonly recordProfileId: string | null;
     readonly recordEnvironmentId?: string;
+    readonly restoredExisting?: true;
     readonly profile: ProviderProfile;
     readonly profiles: readonly ProviderProfile[];
     readonly existingProfileId: string | null;
@@ -1117,6 +1132,7 @@ export function useProviderDestinationLoginFlow(
           profileId: payload.profile.profileId,
           recordProfileId: payload.recordProfileId,
           recordEnvironmentId: payload.recordEnvironmentId,
+          restoredExisting: payload.restoredExisting,
           profile: payload.profile,
           profiles: payload.profiles,
           existingProfileId: payload.existingProfileId,
@@ -1158,6 +1174,7 @@ export function useProviderDestinationLoginFlow(
         successPayloadRef.current = {
           recordProfileId: outcome.profile.profileId,
           recordEnvironmentId: outcome.recordEnvironmentId,
+          restoredExisting: outcome.restoredExisting,
           profile: outcome.profile,
           profiles: outcome.profiles,
           existingProfileId: null,
@@ -1172,7 +1189,12 @@ export function useProviderDestinationLoginFlow(
       if (outcome.kind === "failed") {
         // Today's failed state, whole: its release retires only the answer
         // the computer keeps for this sign-in, which undid nothing.
-        fail(failureMessages.notFinished, "authentication", null, false);
+        fail(
+          outcome.message ?? failureMessages.notFinished,
+          "authentication",
+          null,
+          false,
+        );
         return;
       }
       if (outcome.kind === "missing-outcome-environment") {

@@ -480,61 +480,70 @@ describe("Team Providers boundary and sign-in", () => {
     },
   );
 
-  it("shows the existing offer-refused sentence without server text in the team Add dialog", async () => {
-    teamProfileRecordHttpBoundary.list = {
-      status: 200,
-      body: teamProfileRecordsBody([]),
-    };
-    const harness = mountTeamPageThroughBoundary(
-      "admin",
-      {
-        ...handlers(() => []),
-        "environment.host.list": () => ({ hosts: [reachableHost] }),
-        "providers.list": () => ({
-          providers: [claudeLoginProviderRow()],
-          native: null,
-          offersSignIns: true,
-        }),
-        "providers.startLogin": () => teamLoginStartedAnswer(),
-        "providers.awaitLogin": () =>
-          teamAwaitLoginOutcomeAnswer({
-            kind: "target-refused",
-            reason: "offer-refused",
+  it.each([
+    {
+      reason: "offer-refused",
+      message: "This account couldn't be added to Acme. Nothing was changed.",
+    },
+    {
+      reason: "profile-sign-out-in-progress",
+      message:
+        "This profile is signing out. Try again after its work finishes.",
+    },
+  ] as const)(
+    "shows $reason in the team Add dialog",
+    async ({ reason, message }) => {
+      teamProfileRecordHttpBoundary.list = {
+        status: 200,
+        body: teamProfileRecordsBody([]),
+      };
+      const harness = mountTeamPageThroughBoundary(
+        "admin",
+        {
+          ...handlers(() => []),
+          "environment.host.list": () => ({ hosts: [reachableHost] }),
+          "providers.list": () => ({
+            providers: [claudeLoginProviderRow()],
+            native: null,
+            offersSignIns: true,
           }),
-      },
-      "providers",
-    );
-    negotiateMethods({
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
-    });
-    await waitFor(() => {
-      expect(useAuthStore.getState().contextMetadata?.userId).toBe(
-        "team-test-user",
+          "providers.startLogin": () => teamLoginStartedAnswer(),
+          "providers.awaitLogin": () =>
+            teamAwaitLoginOutcomeAnswer({
+              kind: "target-refused",
+              reason,
+            }),
+        },
+        "providers",
       );
-    });
-    admitCurrentUserToTeamWindow();
-    render(<TeamProviders />, { wrapper: harness.Wrapper });
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Add a profile" }),
-    );
-    const dialog = await screen.findByRole("dialog", {
-      name: "Add a profile",
-    });
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Sign in" }),
-    );
+      negotiateMethods({
+        "providers.startLogin": { major: 1, minor: 5 },
+        "providers.awaitLogin": { major: 2, minor: 7 },
+      });
+      await waitFor(() => {
+        expect(useAuthStore.getState().contextMetadata?.userId).toBe(
+          "team-test-user",
+        );
+      });
+      admitCurrentUserToTeamWindow();
+      render(<TeamProviders />, { wrapper: harness.Wrapper });
+      await userEvent.click(
+        await screen.findByRole("button", { name: "Add a profile" }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: "Add a profile",
+      });
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Sign in" }),
+      );
 
-    expect(
-      await screen.findByText(
-        "This account couldn't be added to Acme. Nothing was changed.",
-      ),
-    ).toBeTruthy();
-    expect(screen.queryByText("profile_record_offer_id_live")).toBeNull();
-    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
-    expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
-    expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
-  });
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(screen.queryByText("profile_record_offer_id_live")).toBeNull();
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
+      expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
+    },
+  );
 
   it.each([
     {

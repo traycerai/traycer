@@ -14,6 +14,7 @@ import {
   providersAwaitLoginRequestSchema,
   providersAwaitLoginResponseSchema,
   providersAwaitLoginResponseSchemaV24,
+  providersAwaitLoginResponseSchemaV26,
   providersStartLoginRequestSchemaV15,
   providersStartLoginResponseSchemaV15,
   providersStartLoginResponseSchemaV17,
@@ -981,8 +982,10 @@ describe("provider login targets and outcomes", () => {
       { kind: "target-refused", reason: "target-unavailable" },
       { kind: "target-refused", reason: "target-removed" },
       { kind: "target-refused", reason: "offer-refused" },
+      { kind: "target-refused", reason: "profile-sign-out-in-progress" },
       { kind: "staged-for-leave", profileId: "folder-alias" },
       { kind: "signed-in", profileId: "local-profile" },
+      { kind: "signed-in", profileId: "local-profile", restoredExisting: true },
       { kind: "already-signed-in", profileId: "destination-profile" },
     ] as const;
     for (const outcome of outcomes) {
@@ -1016,6 +1019,58 @@ describe("provider login targets and outcomes", () => {
     });
     expect(malformedOutcome.profileOutcome).toBeNull();
     expect(malformedOutcome.state).toBeNull();
+  });
+
+  it("keeps restoration evidence in 2.7 while 2.6 ignores it", () => {
+    const answer = {
+      state: null,
+      profileOutcome: {
+        kind: "signed-in",
+        profileId: "record",
+        restoredExisting: true,
+      },
+      profileOutcomeEnvironmentId: "environment",
+    };
+    expect(
+      providersAwaitLoginResponseSchema.parse(answer).profileOutcome,
+    ).toEqual(answer.profileOutcome);
+    expect(
+      providersAwaitLoginResponseSchemaV26.parse(answer).profileOutcome,
+    ).toEqual({ kind: "signed-in", profileId: "record" });
+    for (const minor of [6, 7] as const) {
+      const decoded = decodeResponsePayload<ProvidersAwaitLoginResponse>(
+        awaitRegistry,
+        { major: 2, minor: 7 },
+        { major: 2, minor },
+        answer,
+        "response-fixture",
+        "providers.awaitLogin",
+      );
+      expect(decoded.profileOutcome).toEqual(
+        minor === 7
+          ? answer.profileOutcome
+          : { kind: "signed-in", profileId: "record" },
+      );
+    }
+    expect(
+      providersAwaitLoginResponseSchema.parse({
+        state: null,
+        profileOutcome: { kind: "signed-in", profileId: "record" },
+      }).profileOutcome,
+    ).toEqual({ kind: "signed-in", profileId: "record" });
+    const blocked = {
+      state: null,
+      profileOutcome: {
+        kind: "target-refused",
+        reason: "profile-sign-out-in-progress",
+      },
+    };
+    expect(
+      providersAwaitLoginResponseSchema.parse(blocked).profileOutcome,
+    ).toEqual(blocked.profileOutcome);
+    expect(
+      providersAwaitLoginResponseSchemaV26.parse(blocked).profileOutcome,
+    ).toBeNull();
   });
 
   it.each(startRequestDownCases)("$name", (testCase) => {

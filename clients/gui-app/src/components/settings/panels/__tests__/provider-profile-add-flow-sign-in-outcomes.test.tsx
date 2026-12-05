@@ -1,6 +1,7 @@
 import {
   openLinkMock,
   PROFILE_ID,
+  UNREADABLE,
   MINTED_PROFILE_ID,
   PROFILE_RECORD_URL,
   profileNameTransport,
@@ -26,6 +27,7 @@ import {
 } from "@testing-library/react";
 import { SIGN_IN_TEXT } from "@/components/providers/profile-sync-copy";
 import { describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { PROVIDER_PROFILE_ACCENT_COLORS } from "@traycer/protocol/host/provider-schemas";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
@@ -434,6 +436,90 @@ describe("Add a profile around one sign-in", () => {
     expect(methodCount(harness.messenger.calls, "providers.cancelLogin")).toBe(
       0,
     );
+    expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+  });
+
+  it("selects a restored existing profile without changing its color", async () => {
+    const signedIn = { ...workProfile(), aliases: ["broker-record"] };
+    const signedOut = {
+      ...signedIn,
+      auth: { ...signedIn.auth, status: "unauthenticated" as const },
+    };
+    const success = vi.spyOn(toast, "success");
+    try {
+      const harness = renderAddFlow({
+        ...ADD_FLOW_DEFAULTS,
+        harness: "antigravity",
+        offers: true,
+        profilesBefore: [signedOut],
+        profilesAfter: [signedIn],
+        outcome: {
+          kind: "signed-in",
+          profileId: "broker-record",
+          restoredExisting: true,
+        },
+        seedCache: true,
+        failRecolor: true,
+      });
+      await pressAccount();
+      await waitFor(() => {
+        expect(harness.created).toHaveBeenCalledWith(PROFILE_ID);
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(success).toHaveBeenCalledWith("Signed in to Work");
+      expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+      expect(screen.queryByText(/profile color could not be saved/)).toBeNull();
+    } finally {
+      success.mockRestore();
+    }
+  });
+
+  it("waits for the restored row before selecting or reporting it", async () => {
+    const row = { ...workProfile(), aliases: ["broker-record"] };
+    const harness = renderAddFlow({
+      ...ADD_FLOW_DEFAULTS,
+      harness: "antigravity",
+      offers: true,
+      profilesBefore: [],
+      profilesAfter: [],
+      outcome: {
+        kind: "signed-in",
+        profileId: "broker-record",
+        restoredExisting: true,
+      },
+    });
+    await pressAccount();
+    expect(await screen.findByText(UNREADABLE)).toBeTruthy();
+    expect(harness.created).not.toHaveBeenCalled();
+    harness.listProfiles([row]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(harness.created).toHaveBeenCalledWith(PROFILE_ID),
+    );
+    expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
+  });
+
+  it("explains that sign-out must finish before retrying", async () => {
+    const harness = renderAddFlow({
+      ...ADD_FLOW_DEFAULTS,
+      harness: "antigravity",
+      offers: true,
+      profilesBefore: [],
+      profilesAfter: [],
+      outcome: {
+        kind: "target-refused",
+        reason: "profile-sign-out-in-progress",
+      },
+    });
+    await pressAccount();
+    expect(
+      await screen.findByText(
+        "This profile is signing out. Try again after its work finishes.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText(/profile color could not be saved/)).toBeNull();
+    expect(harness.created).not.toHaveBeenCalled();
     expect(methodCount(harness.calls, "providers.setEnabled")).toBe(0);
   });
 
