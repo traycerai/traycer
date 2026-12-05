@@ -493,16 +493,16 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           }
           throw cause;
         }
+        // Make sure the staged binary is executable on POSIX, before it
+        // leaves the download path a later attempt reuses.
+        if (process.platform !== "win32") {
+          await chmod(downloadPath, 0o755);
+        }
         const stagedBinaryPath = resolveStagingPath({
           ...stagingPath,
           stage: "ready",
         });
         await rename(downloadPath, stagedBinaryPath);
-
-        // Make sure the staged binary is executable on POSIX.
-        if (process.platform !== "win32") {
-          await chmod(stagedBinaryPath, 0o755);
-        }
         ctx.runtime.logger.info("CLI upgrade staged binary ready", {
           environment: ctx.runtime.environment,
           targetVersion,
@@ -528,11 +528,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
             logger: ctx.runtime.logger,
           });
         } catch (cause) {
-          // The next attempt downloads to `.download` again, so a `.ready`
-          // file no pending upgrade names would only hold disk.
-          if (manifest.pendingUpgrade?.stagedBinaryPath !== stagedBinaryPath) {
-            await unlink(stagedBinaryPath).catch(() => undefined);
-          }
+          await discardUnlessPending(stagedBinaryPath, manifest.pendingUpgrade);
           throw cause;
         }
         if (swap.status === "replaced") {
@@ -568,15 +564,20 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
         // that sees only this record - so a consented downgrade that has to be
         // deferred would otherwise arrive at the publisher indistinguishable
         // from a pre-floor accidental one and be refused for ever.
-        await updateCliManifest(ctx.runtime.environment, {
-          pendingUpgrade: {
-            version: targetVersion,
-            stagedBinaryPath,
-            stagedAt: new Date().toISOString(),
-            reason: "binary-locked",
-            allowDowngrade: downgradeConsented,
-          },
-        });
+        try {
+          await updateCliManifest(ctx.runtime.environment, {
+            pendingUpgrade: {
+              version: targetVersion,
+              stagedBinaryPath,
+              stagedAt: new Date().toISOString(),
+              reason: "binary-locked",
+              allowDowngrade: downgradeConsented,
+            },
+          });
+        } catch (cause) {
+          await discardUnlessPending(stagedBinaryPath, manifest.pendingUpgrade);
+          throw cause;
+        }
         ctx.runtime.logger.warn("CLI upgrade staged pending upgrade", {
           environment: ctx.runtime.environment,
           previousVersion: manifest.version,
@@ -602,6 +603,17 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
       },
     );
   };
+}
+
+// The next attempt downloads to `.download` again, so a `.ready` file no
+// pending upgrade names would only hold disk.
+async function discardUnlessPending(
+  readyPath: string,
+  pending: CliPendingUpgrade | null,
+): Promise<void> {
+  if (pending?.stagedBinaryPath !== readyPath) {
+    await unlink(readyPath).catch(() => undefined);
+  }
 }
 
 interface ReplaceResult {

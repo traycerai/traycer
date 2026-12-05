@@ -45,12 +45,24 @@ const mocks = vi.hoisted(() => ({
   renameLockedDest: null as string | null,
   // The errno the failing rename reports.
   renameFailCode: "EBUSY",
+  // When set, `chmod` fails like a read-only or foreign-owned file would.
+  chmodFails: false,
+  // When set, recording a pending upgrade fails.
+  pendingWriteFails: false,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    chmod: async (...args: Parameters<typeof actual.chmod>) => {
+      if (mocks.chmodFails) {
+        const err: NodeJS.ErrnoException = new Error("EPERM: chmod");
+        err.code = "EPERM";
+        throw err;
+      }
+      return actual.chmod(...args);
+    },
     rename: async (from: Parameters<typeof actual.rename>[0], to: string) => {
       if (mocks.renameLockedDest !== null && to === mocks.renameLockedDest) {
         const err: NodeJS.ErrnoException = new Error(
@@ -60,6 +72,23 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         throw err;
       }
       return actual.rename(from, to);
+    },
+  };
+});
+
+vi.mock("../../manifest/cli-manifest", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../manifest/cli-manifest")>();
+  return {
+    ...actual,
+    updateCliManifest: async (
+      ...args: Parameters<typeof actual.updateCliManifest>
+    ) => {
+      const patch = args[1];
+      if (mocks.pendingWriteFails && patch.pendingUpgrade != null) {
+        throw new Error("EIO: manifest write failed");
+      }
+      return actual.updateCliManifest(...args);
     },
   };
 });
@@ -363,6 +392,8 @@ describe("cli upgrade signature checks", () => {
       staging: cliManifestPath("staging"),
     };
     mocks.renameFailCode = "EBUSY";
+    mocks.chmodFails = false;
+    mocks.pendingWriteFails = false;
     minisignKey = makeKey();
     mldsaKey = makeMldsaKey();
 
@@ -763,6 +794,64 @@ describe("cli upgrade signature checks", () => {
         pendingUpgrade: { stagedBinaryPath: readyPath("traycer") },
       });
       expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    });
+  });
+  it.skipIf(process.platform === "win32")(
+    "throws when the download cannot be made executable, and leaves no .ready file",
+    async () => {
+      await serveFeed(
+        signedServed(NEW_BYTES),
+        minisignKey.trustedPublicKey.keyId,
+      );
+      mocks.chmodFails = true;
+
+      await expect(runUpgrade("production")).rejects.toThrow(/chmod/);
+
+      expect(stagedFiles("traycer", "ready")).toEqual([]);
+      expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+      expect(readManifest("production")).toMatchObject({
+        pendingUpgrade: null,
+      });
+    },
+  );
+
+  describe("a locked swap whose pending record cannot be written", () => {
+    beforeEach(() => {
+      mocks.renameLockedDest = liveBinaryPath;
+      mocks.pendingWriteFails = true;
+    });
+
+    it("propagates the error and leaves only the live binary", async () => {
+      await serveFeed(
+        signedServed(NEW_BYTES),
+        minisignKey.trustedPublicKey.keyId,
+      );
+
+      await expect(runUpgrade("production")).rejects.toThrow(
+        /manifest write failed/,
+      );
+
+      expectNothingSwapped();
+    });
+
+    it("keeps the verified file the existing record already names", async () => {
+      writeInstalledManifest("production", liveBinaryPath, {
+        version: TARGET_VERSION,
+        stagedBinaryPath: readyPath("traycer"),
+      });
+      await serveFeed(
+        signedServed(NEW_BYTES),
+        minisignKey.trustedPublicKey.keyId,
+      );
+
+      await expect(runUpgrade("production")).rejects.toThrow(
+        /manifest write failed/,
+      );
+
+      expect(readFileSync(readyPath("traycer"), "utf8")).toBe(NEW_BYTES);
+      expect(readManifest("production")).toMatchObject({
+        pendingUpgrade: { stagedBinaryPath: readyPath("traycer") },
+      });
     });
   });
 });
