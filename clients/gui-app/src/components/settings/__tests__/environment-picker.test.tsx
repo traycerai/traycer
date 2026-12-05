@@ -16,6 +16,7 @@ import userEvent from "@testing-library/user-event";
 import { useEffect, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentPicker } from "@/components/settings/environment-picker";
+import { SettingsDefaultHost } from "@/components/settings/settings-default-host";
 import type {
   HostsRunningConfiguration,
   RunningHost,
@@ -1066,6 +1067,30 @@ describe("a Local pick whose computer moved to Personal", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
 
     movesOldToPersonal(view, "old");
+
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    expect(shownUnderPersonal()).toEqual(oldShown);
+  });
+
+  it("turns the default into Personal on a page that kept its computer when the app's active computer changed", () => {
+    answer("old", awaiting, V11);
+    runningOn(["old"], {});
+    showMacUnderPersonal();
+    const onOldPage = () => (
+      <SettingsDefaultHost value={{ hostId: "old", capture: () => undefined }}>
+        {pickerElement("mac")}
+      </SettingsDefaultHost>
+    );
+    const view = render(onOldPage());
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
+      oldLocal,
+    );
+
+    answer("old", running, V11);
+    view.rerender(onOldPage());
 
     expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual(
       PERSONAL_PICK,

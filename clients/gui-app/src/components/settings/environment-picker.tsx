@@ -109,8 +109,10 @@ function useEnvironmentPickerModel(scope: HostScope): {
 } {
   const model = useEnvironmentStatusModel(scope);
   const pick = useSettingsEnvironmentPickStore((state) => state.pick);
+  const pageHostId = useSettingsDefaultHostId(scope.activeHostId);
+  // The default belongs to the host it was written for: this page's.
   const shownDefault = useSettingsEnvironmentPickStore((state) =>
-    state.pick === null && state.defaultHostId === scope.activeHostId
+    state.pick === null && state.defaultHostId === pageHostId
       ? state.defaultPick
       : null,
   );
@@ -120,7 +122,6 @@ function useEnvironmentPickerModel(scope: HostScope): {
   const setDefaultPick = useSettingsEnvironmentPickStore(
     (state) => state.setDefaultPick,
   );
-  const pageHostId = useSettingsDefaultHostId(scope.activeHostId);
   const statuses = model.statuses;
   const shown = pick ?? shownDefault;
   const moved =
