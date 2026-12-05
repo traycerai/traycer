@@ -30,12 +30,16 @@ describe("a rejected preference write", () => {
       .spyOn(main.bridge, "setItem")
       .mockRejectedValueOnce(new Error("the call to main failed"));
 
+    const restored = Promise.withResolvers<void>();
+    const stopWatching = store.subscribe((state) => {
+      if (state.showGreeting) restored.resolve();
+    });
     store.getState().setShowGreeting(false);
     expect(store.getState().showGreeting).toBe(false);
-    await vi.waitFor(() => {
-      expect(rejected).toHaveBeenCalledOnce();
-      expect(store.getState().showGreeting).toBe(true);
-    });
+    await restored.promise;
+    stopWatching();
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(store.getState().showGreeting).toBe(true);
     vi.resetModules();
     const reopened = await import("@/lib/persist/preference-storage");
     await reopened.openDesktopPreferences(main.openWindow("window-2"));
