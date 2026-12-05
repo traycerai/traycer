@@ -2465,14 +2465,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       preferredHostId,
       targetHostId,
       effectiveHostId,
-      ...this.deriveServing(
-        returning,
-        effectiveHostId,
-        targetHostId,
-        leases,
-        cause,
-        now,
-      ),
+      ...this.deriveServing(effectiveHostId, targetHostId, leases, cause, now),
     };
   }
 
@@ -2492,7 +2485,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * {@link noPeerPresentation}.
    */
   private deriveServing(
-    returning: string | null,
     effectiveHostId: string | null,
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
@@ -2519,7 +2511,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const poolOpen = this.hasLiveSession(POOL_HOST_ID);
     const choice = this.choosePeer(
-      returning,
       effectiveHostId,
       targetHostId,
       leases,
@@ -2543,7 +2534,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * when neither peer can serve and the window's clock runs.
    */
   private choosePeer(
-    returning: string | null,
     effectiveHostId: string | null,
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
@@ -2566,11 +2556,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         ? this.leaseFor(incumbent.hostId, leases)
         : null;
     const effective = this.leaseFor(effectiveHostId, leases);
+    const returning =
+      effective?.status === "ready" && this.departures.has(effective.hostId);
 
     // A ready fallback can serve while discovery points at another computer.
     // Its next session loss still gets the serving incumbent's normal hold.
     const heldDuringDiscovery =
-      returning === null &&
+      !returning &&
       cause !== "activate" &&
       incumbent?.kind === "computer" &&
       incumbent.hostId !== this.selection.effectiveHostId &&
@@ -2606,9 +2598,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
     }
 
+    if (returning) {
+      this.poolAfterLoss = false;
+      this.failoverRemoteOrder = null;
+    }
     const readyHostId =
-      returning ??
-      (this.failoverRemoteOrder === null
+      this.failoverRemoteOrder === null
         ? effective?.status === "ready"
           ? effective.hostId
           : null
@@ -2616,10 +2611,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
             targetHostId,
             leases,
             this.failoverRemoteOrder,
-          ));
+          );
     if (readyHostId !== null) {
       if (
-        returning === null &&
         this.poolAfterLoss &&
         poolOpen &&
         !this.returnCredited(readyHostId, now)
@@ -3745,6 +3739,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   } {
     if (this.departures.size === 0)
       return { admitted: leases, returning: null };
+    const preferred = this.preferredHostId;
+    if (
+      preferred !== null &&
+      this.selection.effectiveHostId === preferred &&
+      this.leaseFor(preferred, leases)?.status === "ready"
+    ) {
+      this.departures.clear();
+      return { admitted: leases, returning: null };
+    }
     const fallback =
       (this.options.poolConfigured && this.hasLiveSession(POOL_HOST_ID)) ||
       leases.some(
@@ -3778,14 +3781,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const admitted = leases.filter(
       (lease) =>
-        !this.departures.has(lease.hostId) || lease.hostId === returning,
+        !this.departures.has(lease.hostId) ||
+        lease.hostId === returning ||
+        (lease.hostId === preferred &&
+          this.evidence.get(preferred)?.explicitSilenceRetry),
     );
-    const preferred = this.preferredHostId;
     if (
-      preferred !== null &&
-      preferred !== returning &&
-      this.leaseFor(preferred, admitted)?.status === "ready"
+      returning !== null &&
+      this.firstReadyComputer(preferred, admitted, [returning]) !== returning
     ) {
+      this.departures.delete(returning);
       returning = null;
     }
     return { admitted, returning };
@@ -3976,7 +3981,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const chain = [...this.departures.keys()];
       for (const id of chain.slice(chain.indexOf(returning)))
         this.departures.delete(id);
-      this.failoverRemoteOrder = null;
     }
     const selection: SelectionState =
       this.departures.size === 0
