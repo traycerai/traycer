@@ -19,6 +19,7 @@ import {
   writeFileSync,
   type FSWatcher,
 } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -310,6 +311,39 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     });
     stores.push(store);
     return store;
+  }
+
+  function pauseCompletedWatchObservation(path: string) {
+    const watchEvent = new AsyncLocalStorage<boolean>();
+    const captured = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const journalPath = credentialsRetirementsPath(path);
+    let readJournal = false;
+    diskWriteFault.beforeRead = (file) => {
+      if (file === journalPath && watchEvent.getStore() === true)
+        readJournal = true;
+    };
+    diskWriteFault.afterUnlink = async (file) => {
+      if (
+        file !== path + ".lock" ||
+        !readJournal ||
+        watchEvent.getStore() !== true
+      )
+        return;
+      diskWriteFault.afterUnlink = null;
+      diskWriteFault.beforeRead = null;
+      captured.resolve();
+      await resume.promise;
+    };
+    return {
+      deliver: (notify: () => void) => watchEvent.run(true, notify),
+      captured: captured.promise,
+      resume() {
+        diskWriteFault.afterUnlink = null;
+        diskWriteFault.beforeRead = null;
+        resume.resolve();
+      },
+    };
   }
 
   it("bounds watcher install warnings until a reinstall stays healthy", async () => {
@@ -722,12 +756,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const token = "first-sign-in";
     await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
     const first = await registerAccountRetirement(auth, token, undefined);
-    const writer = new FileTokenStore({
-      environment: ENVIRONMENT,
-      authnBaseUrl: AUTHN_BASE_URL,
-      watchImpl: (directory) => watch(directory, () => undefined),
-    });
-    stores.push(writer);
     const historyCaptured =
       Promise.withResolvers<CredentialRetirementHistory>();
     const releaseHistory = Promise.withResolvers<void>();
@@ -742,13 +770,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         oldReceipt.id,
       );
       const secondToken = "second-sign-in";
-      await auth.signIn(
-        { token: secondToken, refreshToken: "fixture-refresh" },
-        IDENTITY,
-      );
       await first.state.loadAccountRetirements();
       await first.state.flush();
 
+      await waitForCredentialReserve(credentialsPath());
+      const writer = makeStoreWithoutWatchDelivery();
       const companion = { ...IDENTITY, id: "second-account" };
       await writer.signIn(
         { token: "other-sign-in", refreshToken: "fixture-refresh" },
@@ -4581,8 +4607,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         const path = credentialsPath();
         const lockPath = path + ".lock";
         const journalPath = credentialsRetirementsPath(path);
-        const observationRead = Promise.withResolvers<void>();
-        const finishObservation = Promise.withResolvers<void>();
         const update = Promise.withResolvers<void>();
         const order: string[] = [];
         const historyPublications = vi.fn();
@@ -4596,20 +4620,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             update.resolve();
           }
         });
-        let readJournal = false;
-        diskWriteFault.beforeRead = (file) => {
-          if (file === journalPath) readJournal = true;
-        };
-        diskWriteFault.afterUnlink = async (file) => {
-          if (!readJournal || file !== lockPath) return;
-          diskWriteFault.afterUnlink = null;
-          observationRead.resolve();
-          await finishObservation.promise;
-        };
+        const observation = pauseCompletedWatchObservation(path);
         const [deliver] = notices;
-        deliver("rename", basename(path));
         try {
-          await observationRead.promise;
+          observation.deliver(() => deliver("rename", basename(path)));
+          await observation.captured;
           if (fault === "unreadable journal") {
             diskWriteFault.beforeRead = (file) => {
               if (file === journalPath)
@@ -4638,9 +4653,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             }
           }
         } finally {
-          diskWriteFault.beforeRead = null;
-          diskWriteFault.afterUnlink = null;
-          finishObservation.resolve();
+          observation.resume();
         }
         await update.promise;
         expect(order).toEqual(["retirement", "successor"]);
@@ -4677,27 +4690,17 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         "successor",
         undefined,
       );
+      await state.state.loadAccountRetirements();
       const removal = vi.fn();
       const change = vi.fn();
       const history = vi.fn();
       const path = credentialsPath();
       const lockPath = path + ".lock";
-      const read = Promise.withResolvers<void>();
-      const publish = Promise.withResolvers<void>();
-      let readJournal = false;
-      diskWriteFault.beforeRead = (file) => {
-        if (file === credentialsRetirementsPath(path)) readJournal = true;
-      };
-      diskWriteFault.afterUnlink = async (file) => {
-        if (!readJournal || file !== lockPath) return;
-        diskWriteFault.afterUnlink = null;
-        diskWriteFault.beforeRead = null;
-        read.resolve();
-        await publish.promise;
-      };
+      const observation = pauseCompletedWatchObservation(path);
       try {
-        (await notify.promise)();
-        await read.promise;
+        const deliver = await notify.promise;
+        observation.deliver(deliver);
+        await observation.captured;
         watcher.onCredentialRemoved(removal);
         watcher.onAccountRetirements(history);
         await writer.signIn(
@@ -4718,7 +4721,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           // Joining the watch lane under contention leaves it as the only
           // reader able to publish the history it proved before the handoff.
           watcher.subscribe(change);
-          publish.resolve();
+          observation.resume();
           expect((await watcher.getSettledSignIn())?.token).toBe("successor");
           expect(history).toHaveBeenCalledExactlyOnceWith({
             evictedThrough: 0,
@@ -4739,9 +4742,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           state.picks,
         );
       } finally {
-        diskWriteFault.afterUnlink = null;
-        diskWriteFault.beforeRead = null;
-        publish.resolve();
+        observation.resume();
         await state.dispose();
       }
     });
