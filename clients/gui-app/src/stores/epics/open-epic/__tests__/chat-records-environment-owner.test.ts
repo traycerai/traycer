@@ -13,8 +13,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type {
   ChatRecordOrigin,
+  ChatRecordSummaryV18,
   ChatRecordSummaryV17,
-  ListChatRecordsResponseV18,
 } from "@traycer/protocol/host/epic/chat-records";
 import { listChatRecordsResponseV18Schema } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
@@ -117,6 +117,42 @@ function envRecord(
   overrides: Partial<ChatRecordSummaryV17>,
 ): ChatRecordSummaryV17 {
   return record({ ownerUserId: ENV, ...overrides });
+}
+
+function capturedPoolListRow(origin: "own" | "foreign"): ChatRecordSummaryV18 {
+  const response = listChatRecordsResponseV18Schema.parse({
+    kind: "snapshot",
+    listStamp: null,
+    chats: [
+      {
+        chatId: "chat-1",
+        ownerUserId: "env_team",
+        originHostId: "synthetic-host",
+        title: "Saved creator task",
+        isTitleEditedByUser: true,
+        parentChatId: null,
+        createdAt: 10,
+        updatedAt: 10,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: null,
+        revision: 1,
+        visibility: "task",
+        origin,
+        docResident: false,
+        head: null,
+        evicted: false,
+        pendingMove: false,
+        publicId: "saved-public-id",
+      },
+    ],
+    publicationRedirectRevision: null,
+  });
+  if (response.kind !== "snapshot") {
+    throw new Error("Expected a captured pool list snapshot");
+  }
+  const row = response.chats[0];
+  return row;
 }
 
 function signedInAs(userId: string): void {
@@ -378,77 +414,18 @@ describe("an environment-owned `own` row, through the record table", () => {
 
   it("keeps the real pool creator row across same-revision 1.8 and 1.9 answers", () => {
     signedInAs("synthetic-editor");
-    const list18: ListChatRecordsResponseV18 =
-      listChatRecordsResponseV18Schema.parse({
-        kind: "snapshot",
-        listStamp: null,
-        chats: [
-          {
-            chatId: "chat-1",
-            ownerUserId: "env_team",
-            originHostId: "synthetic-host",
-            title: "Saved creator task",
-            isTitleEditedByUser: true,
-            parentChatId: null,
-            createdAt: 10,
-            updatedAt: 10,
-            archived: false,
-            archivedAt: null,
-            runSettingsSummary: null,
-            revision: 1,
-            visibility: "task",
-            origin: "foreign",
-            docResident: false,
-            head: null,
-            evicted: false,
-            pendingMove: false,
-            publicId: "saved-public-id",
-          },
-        ],
-        publicationRedirectRevision: null,
-      });
-    const list19: ListChatRecordsResponseV18 =
-      listChatRecordsResponseV18Schema.parse({
-        kind: "snapshot",
-        listStamp: null,
-        chats: [
-          {
-            chatId: "chat-1",
-            ownerUserId: "env_team",
-            originHostId: "synthetic-host",
-            title: "Saved creator task",
-            isTitleEditedByUser: true,
-            parentChatId: null,
-            createdAt: 10,
-            updatedAt: 10,
-            archived: false,
-            archivedAt: null,
-            runSettingsSummary: null,
-            revision: 1,
-            visibility: "task",
-            origin: "own",
-            docResident: false,
-            head: null,
-            evicted: false,
-            pendingMove: false,
-            publicId: "saved-public-id",
-          },
-        ],
-        publicationRedirectRevision: null,
-      });
-    if (list18.kind !== "snapshot" || list19.kind !== "snapshot") {
-      throw new Error("Expected captured pool list snapshots");
-    }
+    const list18 = capturedPoolListRow("foreign");
+    const list19 = capturedPoolListRow("own");
     // These are the exact listAt(8) and listAt(9) row answers from the real
     // pool producer in pool-service's app-protocol test, wrapped in their RPC
     // response shape and parsed as the protocol's shared 1.8/1.9 contract.
     const handle = newSession();
     try {
       const store = handle.store;
-      store.getState().applyChatRecords(list18.chats, null);
+      store.getState().applyChatRecords([list18], null);
       expect(store.getState().chats.allIds).toEqual([]);
 
-      store.getState().applyChatRecords(list19.chats, null);
+      store.getState().applyChatRecords([list19], null);
       expect(store.getState().chats.allIds).toEqual(["chat-1"]);
       expect(store.getState().chats.byId["chat-1"]).toMatchObject({
         userId: "env_team",
@@ -458,10 +435,10 @@ describe("an environment-owned `own` row, through the record table", () => {
 
       const reverse = newSession();
       try {
-        reverse.store.getState().applyChatRecords(list19.chats, null);
+        reverse.store.getState().applyChatRecords([list19], null);
         expect(reverse.store.getState().chats.allIds).toEqual(["chat-1"]);
 
-        reverse.store.getState().applyChatRecords(list18.chats, null);
+        reverse.store.getState().applyChatRecords([list18], null);
         expect(reverse.store.getState().chats.allIds).toEqual(["chat-1"]);
         expect(reverse.store.getState().chats.byId["chat-1"]).toMatchObject({
           userId: "env_team",
@@ -474,11 +451,11 @@ describe("an environment-owned `own` row, through the record table", () => {
 
       const newerForeign = newSession();
       try {
-        newerForeign.store.getState().applyChatRecords(list19.chats, null);
+        newerForeign.store.getState().applyChatRecords([list19], null);
         newerForeign.store.getState().applyChatRecords(
           [
             {
-              ...list18.chats[0],
+              ...list18,
               revision: 2,
               title: "Newer foreign answer",
             },
@@ -515,7 +492,7 @@ describe("an environment-owned `own` row, through the record table", () => {
         streamStore
           .getState()
           .applyChatRecords(
-            list18.chats,
+            [list18],
             streamStore.getState().peekChatIngestSeq(),
           );
 
@@ -526,38 +503,49 @@ describe("an environment-owned `own` row, through the record table", () => {
       } finally {
         streamed.dispose();
       }
+    } finally {
+      handle.dispose();
+    }
+  });
 
-      const archiveRead = newSession();
-      try {
-        archiveRead.store.getState().applyChatRecordDelta({
-          kind: "upsert",
-          epicId: "epic-test",
-          record: envRecord({
-            chatId: "chat-1",
-            originHostId: "synthetic-host",
-            origin: "own",
-            revision: 1,
-          }),
-        });
-        archiveRead.store.getState().applyConfirmedChatMutation({
-          kind: "upsert",
-          record: {
-            ...list18.chats[0],
-            archived: true,
-            archivedAt: null,
-          },
-        });
+  it("does not let a later equal-revision pool snapshot undo a confirmed archive", () => {
+    signedInAs("synthetic-editor");
+    const list18 = capturedPoolListRow("foreign");
+    const handle = newSession();
+    try {
+      const store = handle.store;
+      store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: envRecord({
+          chatId: list18.chatId,
+          originHostId: list18.originHostId,
+          origin: "own",
+          revision: list18.revision,
+        }),
+      });
+      store.getState().applyConfirmedChatMutation({
+        kind: "upsert",
+        record: {
+          ...list18,
+          archived: true,
+          archivedAt: null,
+        },
+      });
+      expect(store.getState().chats.byId[list18.chatId]).toMatchObject({
+        ownedByViewer: true,
+        docResident: false,
+        archivedAt: 2,
+      });
 
-        expect(archiveRead.store.getState().chats.byId["chat-1"]).toMatchObject(
-          {
-            ownedByViewer: true,
-            docResident: false,
-            archivedAt: 2,
-          },
-        );
-      } finally {
-        archiveRead.dispose();
-      }
+      const dispatchedAt = store.getState().peekChatIngestSeq();
+      store.getState().applyChatRecords([list18], dispatchedAt);
+
+      expect(store.getState().chats.byId[list18.chatId]).toMatchObject({
+        ownedByViewer: true,
+        docResident: false,
+        archivedAt: 2,
+      });
     } finally {
       handle.dispose();
     }

@@ -238,8 +238,9 @@ function recordKey(ownerUserId: string, chatId: string): string {
  * demote retained rows before merging the next viewer's answer, and a higher
  * revision follows the ordinary revision ordering.
  *
- * Equal-revision creator changes keep the own stamp while admitting the
- * separately ordered home and archive facts. Other held metadata stays intact.
+ * Equal-revision creator changes keep the own stamp and admit a known home.
+ * A confirmed point read can also carry archive facts through the existing
+ * unknown-home waiver. Snapshot archive changes follow revision ordering.
  */
 function isSameRevisionCreatorOwnershipChange(
   candidate: HeldChatRecordRow,
@@ -264,24 +265,23 @@ function preserveEqualRevisionCreatorOwnership(
     ...held,
     origin: "own",
     docResident: held.docResident ?? candidate.docResident,
-    archived: candidate.archived,
-    archivedAt: candidate.archivedAt,
   };
 }
 
-function isSameRevisionCreatorArchiveChange(
+function preserveEqualRevisionCreatorPointRead(
   candidate: HeldChatRecordRow,
-  held: HeldChatRecordRow,
-): boolean {
-  return (
-    candidate.revision === held.revision &&
-    candidate.originHostId === held.originHostId &&
-    candidate.ownerUserId.startsWith("env_") &&
-    candidate.origin === "own" &&
-    held.origin === "own" &&
-    (candidate.archived !== held.archived ||
-      candidate.archivedAt !== held.archivedAt)
-  );
+  held: HeldChatRecordRow | null,
+): HeldChatRecordRow {
+  const preserved = preserveEqualRevisionCreatorOwnership(candidate, held);
+  return held !== null &&
+    held.docResident === null &&
+    isSameRevisionCreatorOwnershipChange(candidate, held)
+    ? {
+        ...preserved,
+        archived: candidate.archived,
+        archivedAt: candidate.archivedAt,
+      }
+    : preserved;
 }
 
 function chatRowSupersedesOnSnapshot(
@@ -289,7 +289,6 @@ function chatRowSupersedesOnSnapshot(
   held: HeldChatRecordRow,
 ): boolean {
   if (isSameRevisionCreatorOwnershipChange(candidate, held)) return true;
-  if (isSameRevisionCreatorArchiveChange(candidate, held)) return true;
   if (held.docResident === null) return true;
   if (held.docResident && candidate.docResident === true) return true;
   return candidate.revision > held.revision;
@@ -720,7 +719,7 @@ export function createChatRecordTable(
         }
         return published(
           table.applyPointRead(
-            preserveEqualRevisionCreatorOwnership(mutation.record, held),
+            preserveEqualRevisionCreatorPointRead(mutation.record, held),
           ),
         );
       }
