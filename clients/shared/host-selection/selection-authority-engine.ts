@@ -3172,6 +3172,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const heldDuringDiscovery =
       cause !== "activate" &&
       incumbent?.kind === "computer" &&
+      (incumbent.hostId === targetHostId ||
+        incumbent.hostId === this.fleet.localHostId ||
+        this.allowsAutomaticFallback(incumbent.hostId)) &&
       incumbent.hostId !==
         (servingBefore === undefined
           ? this.selection.effectiveHostId
@@ -3185,12 +3188,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     if (
       cause !== "activate" &&
-      servingBefore !== undefined &&
-      servingBefore.effectiveHostId !== this.selection.effectiveHostId &&
       incumbent?.kind === "computer" &&
       incumbent.hostId !== effectiveHostId &&
       incumbentLease?.status === "ready" &&
-      effective?.status === "connecting"
+      (incumbent.hostId === targetHostId ||
+        incumbent.hostId === this.fleet.localHostId ||
+        this.allowsAutomaticFallback(incumbent.hostId)) &&
+      effective?.status === "connecting" &&
+      this.evidence.get(effective.hostId)?.effectiveSessionLostAt != null
     ) {
       this.returnReady = null;
       return incumbent;
@@ -3215,7 +3220,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       this.servedByComputer &&
       incumbent?.kind === "computer" &&
-      incumbentLease?.status !== "ready"
+      (incumbentLease?.status !== "ready" ||
+        (incumbent.hostId !== targetHostId &&
+          incumbent.hostId !== this.fleet.localHostId &&
+          !this.allowsAutomaticFallback(incumbent.hostId)))
     ) {
       this.failoverRemoteOrder = [
         ...(servingBefore?.remoteOrder ?? this.mruEffectiveHostIds),
@@ -4202,22 +4210,37 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.coldStartHold = desired.coldHold;
     this.pendingDampingDeadline = desired.deadline;
     const effectiveHostId = desired.effective;
+    const targetHostId = this.preferredHostId ?? this.fleet.localHostId;
+    const incumbent = this.selection.servingPeer;
+    const serving =
+      this.options.poolConfigured &&
+      incumbent?.kind === "computer" &&
+      this.leaseFor(incumbent.hostId, leases)?.status === "dead"
+        ? this.deriveServing(
+            effectiveHostId,
+            targetHostId,
+            leases,
+            "failover",
+            now,
+            context?.servingBefore,
+          )
+        : this.options.poolConfigured
+          ? {
+              servingPeer: incumbent,
+              noPeerPresentation: this.selection.noPeerPresentation,
+            }
+          : {
+              servingPeer:
+                effectiveHostId === null
+                  ? null
+                  : { kind: "computer" as const, hostId: effectiveHostId },
+              noPeerPresentation: null,
+            };
     const derived: DerivedSelection = {
       preferredHostId: this.preferredHostId,
-      targetHostId: this.preferredHostId ?? this.fleet.localHostId,
+      targetHostId,
       effectiveHostId,
-      ...(this.options.poolConfigured
-        ? {
-            servingPeer: this.selection.servingPeer,
-            noPeerPresentation: this.selection.noPeerPresentation,
-          }
-        : {
-            servingPeer:
-              effectiveHostId === null
-                ? null
-                : { kind: "computer", hostId: effectiveHostId },
-            noPeerPresentation: null,
-          }),
+      ...serving,
     };
     this.applyWindowDecision("failover", now, leases, derived);
     if (context !== null) context.stagedRevision = this.revision;

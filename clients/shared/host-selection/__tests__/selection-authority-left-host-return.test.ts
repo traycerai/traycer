@@ -144,6 +144,132 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["timer-first", "loss-first"] as const)(
+    "releases a connecting serving fallback that becomes team-owned in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: "a-success",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.answer("b");
+      s.refuse("a");
+      s.answer("a");
+      s.answer("d");
+      if (order === "timer-first") s.clock.advance(RETURN_MS);
+      else s.clock.elapseWithoutFiring(RETURN_MS);
+      s.drop("a");
+      s.drop("b");
+      s.authority.fleet.publish(0, null, [
+        fleetHost("a", "remote"),
+        { ...fleetHost("b", "remote"), teamOwned: true },
+        fleetHost("c", "remote"),
+        fleetHost("d", "remote"),
+      ]);
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(
+        computer(order === "timer-first" ? "a" : "d"),
+      );
+      s.clock.advance(5_000);
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "c",
+        attemptId: "c-noop",
+        outcome: "indeterminate",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      expect(s.servingPeer()).toEqual(
+        computer(order === "timer-first" ? "a" : "d"),
+      );
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "fleet-first"] as const)(
+    "does not serve a fallback that becomes team-owned during return in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: "a-success",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.answer("b");
+      s.refuse("a");
+      s.answer("a");
+      s.answer("d");
+      if (order === "timer-first") s.clock.advance(RETURN_MS);
+      else s.clock.elapseWithoutFiring(RETURN_MS);
+      s.authority.fleet.publish(0, null, [
+        { ...fleetHost("b", "remote"), teamOwned: true },
+        fleetHost("c", "remote"),
+        fleetHost("d", "remote"),
+      ]);
+      s.clock.advance(0);
+      expect(s.effective()).toBe("c");
+      expect(s.servingPeer()).toEqual(computer("d"));
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "fleet-first"] as const)(
+    "keeps serving order when a return listener republishes the fleet in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.answer("a");
+      s.answer("c");
+      s.drop("a");
+      s.refuse("a");
+      s.answer("b");
+      s.drop("c");
+      s.refuse("c");
+      s.drop("b");
+      s.clock.advance(CEILING_MS - RETURN_MS);
+      s.answer("a");
+      s.answer("c");
+      const rows = [
+        fleetHost("a", "remote"),
+        fleetHost("b", "remote"),
+        fleetHost("c", "remote"),
+      ];
+      let republished = false;
+      s.engine.onSelectionChanged(({ change }) => {
+        if (change.returnedToLeftHost && !republished) {
+          republished = true;
+          s.authority.fleet.publish(0, null, rows);
+        }
+      });
+      if (order === "timer-first") s.clock.advance(RETURN_MS);
+      else s.clock.elapseWithoutFiring(RETURN_MS);
+      s.authority.fleet.publish(0, null, rows);
+      s.clock.advance(0);
+      expect(republished).toBe(true);
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(computer("c"));
+      s.authority.dispose();
+    },
+  );
   it.each(["timer-first", "completion-first"] as const)(
     "does not apply a superseded ensure timeout to the new local host in %s order",
     async (order) => {
@@ -269,7 +395,20 @@ describe("return admission during other decisions", () => {
       expect(s.servingPeer()).toEqual(
         computer(order === "timer-first" ? "a" : "b"),
       );
-      s.clock.advance(60_000);
+      s.clock.advance(1_000);
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "b",
+        attemptId: "b-indeterminate",
+        outcome: "indeterminate",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      expect(s.servingPeer()).toEqual(
+        computer(order === "timer-first" ? "a" : "b"),
+      );
+      s.clock.advance(59_000);
       expect(s.servingPeer()).toEqual(
         computer(order === "timer-first" ? "a" : "b"),
       );
@@ -755,12 +894,15 @@ describe("return admission during other decisions", () => {
         ],
       });
       expect(attached.ok).toBe(true);
+      const peers: unknown[] = [];
+      engine.onSelectionChanged(({ change }) => peers.push(change.servingPeer));
       if (order === "timer-first")
         clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
       else clock.elapseWithoutFiring(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
       completions.shift()?.();
       await Promise.resolve();
       clock.advance(0);
+      expect(peers[0]).toEqual({ kind: "pool" });
       expect(engine.snapshot().effectiveHostId).toBeNull();
       expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
       expect(
