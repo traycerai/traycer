@@ -1,3 +1,4 @@
+import type { OwedBodyWork } from "./owed-body-work";
 import type {
   ArtifactBodyCarryManifest,
   WriteBinding,
@@ -5,35 +6,36 @@ import type {
 
 export type BodyCarryCapture = ArtifactBodyCarryManifest["bodies"][number];
 
-const settledBodyCuts = new WeakMap<object, Map<string, number>>();
-
-function bodyCutKey(binding: WriteBinding, capture: BodyCarryCapture): string {
+function bodyCutKey(capture: BodyCarryCapture): string {
   return JSON.stringify(
     capture.cutId === undefined
-      ? [binding, capture.artifactId, capture.source.sourceDocGuid]
-      : [binding, capture.artifactId, "cut", capture.cutId],
+      ? [capture.artifactId, capture.source.sourceDocGuid]
+      : [capture.artifactId, "cut", capture.cutId],
   );
 }
 
 export function isUncoveredBodyCarry(
-  source: object,
+  work: OwedBodyWork | undefined,
   binding: WriteBinding,
   capture: BodyCarryCapture,
 ): boolean {
-  const last = settledBodyCuts.get(source)?.get(bodyCutKey(binding, capture));
-  return last === undefined || last < capture.source.includedLocalSequence;
+  return (
+    work?.isOutstanding(
+      binding,
+      bodyCutKey(capture),
+      capture.source.includedLocalSequence,
+    ) ?? true
+  );
 }
 
 export function markBodyCarryCovered(
-  source: object,
+  work: OwedBodyWork | undefined,
   binding: WriteBinding,
   capture: BodyCarryCapture,
 ): void {
-  const previous = settledBodyCuts.get(source) ?? new Map<string, number>();
-  const key = bodyCutKey(binding, capture);
-  previous.set(
-    key,
-    Math.max(previous.get(key) ?? 0, capture.source.includedLocalSequence),
+  work?.settle(
+    binding,
+    bodyCutKey(capture),
+    capture.source.includedLocalSequence,
   );
-  settledBodyCuts.set(source, previous);
 }

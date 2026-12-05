@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { act, cleanup } from "@testing-library/react";
 import * as Y from "yjs";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -196,6 +196,85 @@ describe("an open document during a pool rollout", () => {
         successor,
         "expected the recreated worker to open a server",
       );
+      expect(successor.guid).toBe(server.guid);
+      expect(textOf(successor.doc, scenario.artifactId)).toEqual(expected);
+      expect(scenario.shown()).toEqual(expected);
+      expect(scenario.unsynced()).toBe(false);
+    },
+  );
+
+  it.each(["saved", "unsaved"] as const)(
+    "keeps a %s same-GUID regrant edit once across a worker exit",
+    async (delivery) => {
+      const name = `worker-exit-same-guid-${delivery}`;
+      const registry = __getOpenEpicRegistryForTests();
+      const scenario = await openProofScenario({
+        name,
+        hosts: [0, 1].map(() => ({ hostId: COMPUTER_HOST_ID, minor: 5 })),
+        seed: BASE,
+        seedPosition: 10,
+        openedByApp: new Map([
+          [
+            1,
+            {
+              savedByPrevious: true,
+              retainDocumentIdentity: true,
+              seedPosition: 10,
+              answerPosition: 11,
+            },
+          ],
+        ]),
+      });
+      const server = scenario.first;
+      server.answers = false;
+      const lane = server.stream();
+      assertTestFixture(lane, "expected the original document stream");
+      act(() => lane.doc(server.guid, server.doc, { readOnly: true }));
+      await scenario.settle();
+      const handle = registry.peek(`epic-${name}`);
+      assertTestFixture(handle, "expected the mounted handle");
+      expect(
+        handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+          scenario.artifactId
+        ],
+      ).toBe(true);
+
+      // Install a local transaction that raced with the read-only regrant. The
+      // worker refuses it and keeps the old attachment as a replay basis.
+      scenario.type("regranted");
+      await scenario.settle();
+      expect(server.received()).toHaveLength(0);
+      const cut = handle.readOwedBodyCuts?.(scenario.artifactId).at(0);
+      assertTestFixture(cut, "expected a renderer cut for the refused edit");
+      const original = cut.capture();
+      assertTestFixture(original, "expected the original authored bytes");
+
+      act(() => lane.doc(server.guid, server.doc, { publishedSeq: 10 }));
+      await scenario.settle();
+      expect(server.received()).toHaveLength(1);
+      const written = server.received().at(0);
+      assertTestFixture(written, "expected the named replay write");
+      expect(written.docGuid).toBe(original.sourceDocGuid);
+      const clockRanges = (update: Uint8Array) =>
+        Y.decodeUpdate(update).structs.map(({ id, length }) => [
+          id.client,
+          id.clock,
+          length,
+        ]);
+      expect(clockRanges(written.update)).toEqual(
+        clockRanges(original.rawUpdate),
+      );
+      if (delivery === "saved") Y.applyUpdate(server.doc, written.update);
+      const expected = [`${BASE[0]} regranted`, BASE[1]];
+      expect(textOf(server.doc, scenario.artifactId)).toEqual(
+        delivery === "saved" ? expected : BASE,
+      );
+      expect(scenario.unsynced()).toBe(true);
+
+      scenario.retryAfterWorkerFault(server);
+      await scenario.settle();
+      const successor = scenario.servers().at(1);
+      assertTestFixture(successor, "expected a new worker on the same host");
       expect(successor.guid).toBe(server.guid);
       expect(textOf(successor.doc, scenario.artifactId)).toEqual(expected);
       expect(scenario.shown()).toEqual(expected);

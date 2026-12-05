@@ -33,7 +33,6 @@ import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
 import {
   captureRendererBodyCut,
   readArchivedRendererSequences,
-  rememberNamedBodyWrite,
   type CapturedRendererBodyCut,
   type RendererBodyBasis,
   type RendererBodyCutEvent,
@@ -44,6 +43,7 @@ import {
 export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
 
 export interface OwedRendererEdit {
+  readonly cut?: RendererBodyCutRef | undefined;
   readonly source: BodyProof;
   readonly sequence: number;
   readonly update: Uint8Array;
@@ -864,18 +864,6 @@ export function createNamedBodyObligations(options: Options) {
     pending.awaitingSubmission = false;
     pending.cursor = room.cursor;
     room.submissions.set(completion.id, pending);
-    if (completion.placement.kind === "write") {
-      const cuts: RendererBodyCutRef[] = [];
-      for (const sequence of pending.cutSequences) {
-        const edit = room.edits.get(sequence);
-        if (
-          edit?.cut !== undefined &&
-          edit.source.docGuid !== completion.target.docGuid
-        )
-          cuts.push(edit.cut);
-      }
-      rememberNamedBodyWrite(cuts, completion.target.docGuid, update);
-    }
     void options
       .send({
         key: room.key,
@@ -1515,6 +1503,13 @@ export function createNamedBodyObligations(options: Options) {
     },
     noteBodyCutCoverage(coverage: BodyCutCoverage): void {
       if (!workerAlive || coverage.binding !== binding) return;
+      if (coverage.archives !== undefined)
+        publishCut({
+          kind: "archives-covered",
+          artifactId: coverage.docKey,
+          binding,
+          uses: coverage.archives,
+        });
       const raised = coverEarlierAcks(
         coverage.docKey,
         coverage.acknowledgement,

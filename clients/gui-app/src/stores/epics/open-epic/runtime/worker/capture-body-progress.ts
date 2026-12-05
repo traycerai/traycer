@@ -1,3 +1,4 @@
+import type { OwedBodyWork } from "./owed-body-work";
 import type {
   BodyTarget,
   WriteBinding,
@@ -11,15 +12,13 @@ import {
   isUncoveredBodyCarry,
   markBodyCarryCovered,
 } from "./body-carry-coverage";
-import {
-  authoredBodyCarry,
-  type RendererBodyCutRef,
-} from "./renderer-body-cut";
+import { authoredBodyCut, type RendererBodyCutRef } from "./renderer-body-cut";
 
 type CaptureSource = Pick<OpenEpicStoreHandle, "pinBodyCarry">;
 type SourceBindings = Map<WriteBinding, RendererBodyCutRef[]>;
 
 interface CaptureBodyProgress<Origin extends CaptureSource> {
+  readonly work: OwedBodyWork;
   readonly artifactId: string;
   readonly binding: WriteBinding;
   readonly target: BodyTarget;
@@ -102,6 +101,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
     onCovered,
     retainedSources,
     retireCoveredSource,
+    work,
   } = input;
   const selectedSources = selectCarrySources(input);
   if (selectedSources.kind !== "sources") return selectedSources;
@@ -133,7 +133,7 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
       return { kind: "wait", for: "capture" };
     }
     pins.push(pin.isCurrent);
-    for (const [position, capture] of manifest.bodies.entries()) {
+    for (const capture of manifest.bodies) {
       const attributed = capture.rendererCuts?.filter((cut) =>
         input.heldSource === origin
           ? input.getOrigin(cut) === origin
@@ -153,22 +153,24 @@ export async function captureBodyProgress<Origin extends CaptureSource>(
           priorCuts.add(cut);
         else prefixCuts.add(cut);
       }
-      if (!isUncoveredBodyCarry(origin, pin.binding, capture)) {
+      if (!isUncoveredBodyCarry(work, pin.binding, capture)) {
         for (const cut of attributed ?? []) coveredRefs.add(cut);
         continue;
       }
       placements.push({
+        work,
+        sourceBinding: pin.binding,
         artifactId,
         origin,
         source: capture.source,
         ...(attributed === undefined ? {} : { rendererCuts: attributed }),
-        authored: authoredBodyCarry(capture, origin, pin, position),
+        authored: authoredBodyCut(capture, pin.binding),
         ...(capture.acknowledged === true && capture.cutId !== undefined
           ? { acknowledged: { origin, cutId: capture.cutId } }
           : {}),
         covered: () => {
           if (!pin.isBindingCurrent()) return;
-          markBodyCarryCovered(origin, pin.binding, capture);
+          markBodyCarryCovered(work, pin.binding, capture);
           for (const cut of attributed ?? []) coveredRefs.add(cut);
         },
       });

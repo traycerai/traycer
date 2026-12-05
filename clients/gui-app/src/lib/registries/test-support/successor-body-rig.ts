@@ -88,6 +88,7 @@ export interface ProofBodyLane {
     extras: {
       readonly publishedSeq?: number;
       readonly seedCoverage?: ArtifactSeedCoverage;
+      readonly readOnly?: true;
     },
   ): void;
   docUpdate(
@@ -259,6 +260,9 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
                 docGuid,
                 stateVectorBase64: encodeDocStateVectorBase64(doc),
                 ...published(extras.publishedSeq),
+                ...(extras.readOnly === true
+                  ? { readOnly: true as const }
+                  : {}),
                 ...(extras.seedCoverage === undefined
                   ? {}
                   : { seedCoverage: extras.seedCoverage }),

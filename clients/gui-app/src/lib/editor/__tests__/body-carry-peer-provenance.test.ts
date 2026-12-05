@@ -15,6 +15,7 @@ import {
   stageArtifactBodyReplay,
   stageProvedBodyReplay,
 } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
+import { OwedBodyWork } from "@/stores/epics/open-epic/runtime/worker/owed-body-work";
 import { stageBodyCarries } from "@/stores/epics/open-epic/runtime/worker/stage-body-carries";
 
 const artifactId = "peer-provenance";
@@ -652,6 +653,7 @@ it.each(["base", "local", "seed"] as const)(
     expect(damaged.store.pendingStructs).not.toBeNull();
     const before = snapshot(seed);
     const placement = {
+      work: new OwedBodyWork(),
       source: {
         sourceDocGuid: "source",
         baseUpdate: incomplete === "base" ? partial : base,
