@@ -337,17 +337,7 @@ export async function openTaskPlacement(
         return await cloud.sendTask<RelayPassMintOutcome>({
           signal: lifetime.signal,
           bearer: token,
-          send: (bearer) =>
-            stillAsked()
-              ? send(bearer)
-              : Promise.resolve({
-                  kind: "unreachable",
-                  provision: {
-                    kind: "unavailable",
-                    detail: "the attach was retired",
-                    context: "",
-                  },
-                }),
+          send,
           isUnauthorized: (outcome) => outcome.kind === "sign-in-rejected",
           stillCurrent: stillAsked,
           recovery: async (run) => {

@@ -13,11 +13,18 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { HostTransportFailureError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { IStreamWebSocketFactory } from "../../../../shared/host-transport/ws-stream-factory";
 import { FakeRelayHost } from "../../../../shared/host-transport/remote/__tests__/fake-relay-host";
+import { retireAllRemoteSessions } from "../../../../shared/host-transport/remote/active-remote-sessions";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import { PLAIN_DISPATCH } from "../host-rpc";
 import { CliError, CLI_ERROR_CODES } from "../../runner/errors";
-import { openTaskPlacement, readTaskCloud } from "../task-placement";
+import {
+  openTaskPlacement,
+  readTaskCloud,
+  type TaskCloud,
+} from "../task-placement";
+import type { TaskBearerRequest } from "../cli-environment-cloud";
+import * as credentialsStore from "../../store/credentials-store";
 import { hostRow } from "./task-cloud-test-support";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
@@ -158,6 +165,150 @@ afterEach(async () => {
 });
 
 describe("remote placement attach-grant recovery", () => {
+  it("returns unavailable without starting the grant request when retirement wins before send", async () => {
+    await saveToken(opaqueA);
+    relay = new FakeRelayHost();
+    relayFactory.current = relay.factory;
+    const manifests = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    relay.floorRpcManifest = manifests.manifest;
+    relay.optionalRpcManifest = manifests.optionalManifest;
+    let releaseSend: () => void = () => undefined;
+    let beforeSend: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      beforeSend = resolve;
+    });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        requests.push(String(input));
+        return Response.json(
+          { error: "unexpected grant request" },
+          { status: 500 },
+        );
+      }),
+    );
+    const cloud = await readTaskCloud({
+      token: opaqueA,
+      userId: USER_ID,
+      authnBaseUrl: "https://authn.test",
+    });
+    const gatedCloud: TaskCloud = {
+      ...cloud,
+      sendTask: <T>(request: TaskBearerRequest<T>) =>
+        cloud.sendTask({
+          ...request,
+          send: async (bearer) => {
+            beforeSend();
+            await gate;
+            return request.send(bearer);
+          },
+        }),
+    };
+    const row = hostRow("remote-host", "Synthetic host", {
+      publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+    });
+    const placement = await openTaskPlacement(gatedCloud, row);
+    try {
+      const request = placement
+        .request("epic.create", createRequest(), dispatch)
+        .then(
+          (answer) => ({ kind: "fulfilled" as const, answer }),
+          (error: unknown) => ({ kind: "rejected" as const, error }),
+        );
+      await entered;
+      retireAllRemoteSessions();
+      releaseSend();
+      const result = await request;
+      expect(result.kind).toBe("rejected");
+      if (result.kind === "fulfilled")
+        throw new Error("retired attach unexpectedly completed");
+      expect(result.error).toBeInstanceOf(HostTransportFailureError);
+      expect(requests).toEqual([]);
+      expect(relay.attachGrants).toEqual([]);
+      expect(relay.unaryRequests).toEqual([]);
+    } finally {
+      placement.close();
+    }
+  });
+
+  it("does not refresh or retry a held grant after its relay session is retired", async () => {
+    await saveToken(opaqueA);
+    relay = new FakeRelayHost();
+    relayFactory.current = relay.factory;
+    const manifests = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    relay.floorRpcManifest = manifests.manifest;
+    relay.optionalRpcManifest = manifests.optionalManifest;
+    let releaseAttach: (response: Response) => void = () => undefined;
+    let attachEntered: () => void = () => undefined;
+    const entered = new Promise<void>((resolve) => {
+      attachEntered = resolve;
+    });
+    const held = new Promise<Response>((resolve) => {
+      releaseAttach = resolve;
+    });
+    const attachBearers: string[] = [];
+    const otherRequests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const url = new URL(String(input));
+        const bearer = new Headers(init?.headers).get("authorization") ?? "";
+        if (url.pathname.endsWith("/attach-grant")) {
+          attachBearers.push(bearer);
+          attachEntered();
+          return held;
+        }
+        otherRequests.push(url.pathname);
+        return Response.json({ error: "unexpected request" }, { status: 500 });
+      }),
+    );
+    const cloud = await readTaskCloud({
+      token: opaqueA,
+      userId: USER_ID,
+      authnBaseUrl: "https://authn.test",
+    });
+    const row = hostRow("remote-host", "Synthetic host", {
+      publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
+    });
+    const placement = await openTaskPlacement(cloud, row);
+    const storeReads = vi.spyOn(credentialsStore, "createCliCredentialsStore");
+    try {
+      const request = placement
+        .request("epic.create", createRequest(), dispatch)
+        .then(
+          (answer) => ({ kind: "fulfilled" as const, answer }),
+          (error: unknown) => ({ kind: "rejected" as const, error }),
+        );
+      await entered;
+      retireAllRemoteSessions();
+      releaseAttach(Response.json({ error: "expired" }, { status: 401 }));
+      const result = await request;
+      expect(result.kind).toBe("rejected");
+      if (result.kind === "fulfilled")
+        throw new Error("retired grant unexpectedly completed");
+      expect(result.error).toBeInstanceOf(Error);
+      expect(attachBearers).toEqual([`Bearer ${opaqueA}`]);
+      expect(storeReads).toHaveBeenCalledTimes(2);
+      expect(otherRequests).toEqual([]);
+      expect(relay.attachGrants).toEqual([]);
+      expect(relay.unaryRequests).toEqual([]);
+    } finally {
+      placement.close();
+    }
+  });
+
   it.each([
     {
       label: "opaque successor",

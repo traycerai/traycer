@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import { unsignedJwt } from "../../../../shared/test-fixtures/unsigned-jwt";
 import { fetchEnvironmentTransport } from "../../../../shared/environment/environment-cloud";
+import * as credentialsStore from "../../store/credentials-store";
 import { createCliEnvironmentCloud } from "../cli-environment-cloud";
 
 const paths = vi.hoisted(() => ({ credentials: "" }));
@@ -53,11 +54,119 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await rm(home, { recursive: true, force: true });
 });
 
 describe("task environment shared refresh", () => {
+  it("returns the original 401 when recovery finishes spent after a successor is committed", async () => {
+    const cloud = createCliEnvironmentCloud(
+      { token: tokenA, userId, authnBaseUrl: "https://authn.test" },
+      true,
+    );
+    await cloud.synchronize();
+    const recoveryEntered = deferred<void>();
+    const releaseRecovery = deferred<void>();
+    const answer = new Response("original unauthorized", { status: 401 });
+    const sent: string[] = [];
+    const pending = cloud.sendTask({
+      signal: new AbortController().signal,
+      bearer: tokenA,
+      send: async (bearer) => {
+        sent.push(bearer);
+        return answer;
+      },
+      isUnauthorized: (value) => value.status === 401,
+      recovery: async () => {
+        recoveryEntered.resolve();
+        await releaseRecovery.promise;
+        return "spent";
+      },
+    });
+    await recoveryEntered.promise;
+    await saveCredentials(tokenB, "refresh-B");
+    releaseRecovery.resolve();
+    await expect(pending).resolves.toBe(answer);
+    expect(sent).toEqual([tokenA]);
+  });
+
+  it("skips recovery when demand is already stale after the first 401", async () => {
+    const cloud = createCliEnvironmentCloud(
+      { token: tokenA, userId, authnBaseUrl: "https://authn.test" },
+      true,
+    );
+    await cloud.synchronize();
+    const storeReads = vi.spyOn(credentialsStore, "createCliCredentialsStore");
+    const answer = new Response("unauthorized", { status: 401 });
+    const sent: string[] = [];
+    const recovery = vi.fn(async () => "spent" as const);
+    const stillCurrent = vi.fn(() => false);
+    await expect(
+      cloud.sendTask({
+        signal: new AbortController().signal,
+        bearer: tokenA,
+        send: async (bearer) => {
+          sent.push(bearer);
+          return answer;
+        },
+        isUnauthorized: (value) => value.status === 401,
+        stillCurrent,
+        recovery,
+      }),
+    ).resolves.toBe(answer);
+    expect(recovery).not.toHaveBeenCalled();
+    expect(storeReads).not.toHaveBeenCalled();
+    expect(sent).toEqual([tokenA]);
+  });
+
+  it("returns the first 401 when demand retires during recovery", async () => {
+    const cloud = createCliEnvironmentCloud(
+      { token: tokenA, userId, authnBaseUrl: "https://authn.test" },
+      true,
+    );
+    await cloud.synchronize();
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const answer = new Response("unauthorized", { status: 401 });
+    const sent: string[] = [];
+    let storeReadCount = 0;
+    const createStore = credentialsStore.createCliCredentialsStore;
+    vi.spyOn(credentialsStore, "createCliCredentialsStore").mockImplementation(
+      () => {
+        const store = createStore();
+        const read = store.read.bind(store);
+        vi.spyOn(store, "read").mockImplementation(async () => {
+          storeReadCount += 1;
+          return read();
+        });
+        return store;
+      },
+    );
+    let current = true;
+    const pending = cloud.sendTask({
+      signal: new AbortController().signal,
+      bearer: tokenA,
+      send: async (bearer) => {
+        sent.push(bearer);
+        return answer;
+      },
+      isUnauthorized: (value) => value.status === 401,
+      stillCurrent: () => current,
+      recovery: async () => {
+        entered.resolve();
+        await release.promise;
+        current = false;
+        return "adopted";
+      },
+    });
+    await entered.promise;
+    release.resolve();
+    await expect(pending).resolves.toBe(answer);
+    expect(storeReadCount).toBe(1);
+    expect(sent).toEqual([tokenA]);
+  });
+
   it("shares one held real refresh response across concurrent 401s and retries both", async () => {
     const cloud = createCliEnvironmentCloud(
       { token: tokenA, userId, authnBaseUrl: "https://authn.test" },

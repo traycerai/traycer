@@ -339,7 +339,6 @@ function createEnvironmentCloud(
     }
     if (current === sent) return answer;
     signal.throwIfAborted();
-    if (request.stillCurrent?.() === false) return answer;
     answer = await request.send(current);
     if (request.isUnauthorized(answer)) rejected = true;
     return answer;
