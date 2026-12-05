@@ -270,7 +270,7 @@ function renderHumanStatus(
     );
     if (output.servingState?.state === "not_serving")
       lines.push(servingStateMessage(output.servingState));
-    else if (output.servingState === null)
+    else if (output.servingState?.state === "unknown")
       lines.push(
         "This computer is running, but whether it is serving is unknown. Run `traycer host doctor`.",
       );

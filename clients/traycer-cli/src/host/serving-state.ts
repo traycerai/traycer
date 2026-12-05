@@ -6,8 +6,14 @@ import type { HostPidMetadata } from "./pid-metadata";
 import { hostHomeDir } from "../store/paths";
 import type { Environment } from "../runner/environment";
 import { matchLiveProcessStartIdentity } from "../store/process-identity";
+import { isErrnoException } from "../runner/errors";
 
+// `null` from the reader means the running host has published no record at
+// all - what every host older than the record does - so the caller says
+// nothing new. `unknown` means a record is there for that process and cannot
+// be trusted.
 export type ServingState =
+  | { readonly state: "unknown" }
   | {
       readonly state: "serving";
       readonly authorizationRefused: "team" | "personal" | null;
@@ -18,91 +24,87 @@ export type ServingState =
       readonly since: string;
     };
 
+const UNKNOWN: ServingState = { state: "unknown" };
+
 export async function readServingState(
   environment: Environment,
   host: HostPidMetadata | null,
 ): Promise<ServingState | null> {
-  if (
-    host === null ||
-    !isProcessStartIdentity(host.processStartIdentity) ||
-    matchLiveProcessStartIdentity(host.pid, host.processStartIdentity) !==
-      "same"
-  )
+  if (host === null || !isProcessStartIdentity(host.processStartIdentity))
     return null;
+  let contents: string;
   try {
-    const data: unknown = JSON.parse(
-      await readFile(
-        join(
-          hostHomeDir(environment),
-          `serving-state.${host.pid}.${createHash("sha256").update(host.processStartIdentity).digest("hex")}.json`,
-        ),
-        "utf8",
+    contents = await readFile(
+      join(
+        hostHomeDir(environment),
+        `serving-state.${host.pid}.${createHash("sha256").update(host.processStartIdentity).digest("hex")}.json`,
       ),
+      "utf8",
     );
-    if (
-      matchLiveProcessStartIdentity(host.pid, host.processStartIdentity) !==
-      "same"
-    )
-      return null;
-    if (
-      typeof data !== "object" ||
-      data === null ||
-      !("version" in data) ||
-      data.version !== 1 ||
-      !("pid" in data) ||
-      data.pid !== host.pid ||
-      !("processStartIdentity" in data) ||
-      data.processStartIdentity !== host.processStartIdentity ||
-      !("state" in data)
-    )
-      return null;
-    if (
-      !("reason" in data) ||
-      !("since" in data) ||
-      typeof data.since !== "string" ||
-      !Number.isFinite(Date.parse(data.since))
-    )
-      return null;
-    if (
-      data.state === "serving" &&
-      (data.reason === null ||
-        data.reason === "team_authorization_refused" ||
-        data.reason === "personal_authorization_refused")
-    )
-      if (
-        data.reason !== null &&
-        (!("validUntil" in data) ||
-          typeof data.validUntil !== "string" ||
-          !Number.isFinite(Date.parse(data.validUntil)) ||
-          Date.parse(data.validUntil) <= Date.now())
-      )
-        return null;
-    if (
-      data.state === "serving" &&
-      (data.reason === null ||
-        data.reason === "team_authorization_refused" ||
-        data.reason === "personal_authorization_refused")
-    )
-      return {
-        state: "serving",
-        authorizationRefused:
-          data.reason === "team_authorization_refused"
-            ? "team"
-            : data.reason === "personal_authorization_refused"
-              ? "personal"
-              : null,
-      };
-    if (
-      data.state !== "not_serving" ||
-      (data.reason !== "owner_change" &&
-        data.reason !== "owner_unconfirmed" &&
-        data.reason !== "restarting")
-    )
-      return null;
-    return { state: "not_serving", reason: data.reason, since: data.since };
-  } catch {
-    return null;
+  } catch (cause) {
+    return isErrnoException(cause) && cause.code === "ENOENT" ? null : UNKNOWN;
   }
+  // Checked after the read: a record read from a process that has since gone
+  // is not this host's word.
+  if (
+    matchLiveProcessStartIdentity(host.pid, host.processStartIdentity) !==
+    "same"
+  )
+    return UNKNOWN;
+  let data: unknown;
+  try {
+    data = JSON.parse(contents);
+  } catch {
+    return UNKNOWN;
+  }
+  if (
+    typeof data !== "object" ||
+    data === null ||
+    !("version" in data) ||
+    data.version !== 1 ||
+    !("pid" in data) ||
+    data.pid !== host.pid ||
+    !("processStartIdentity" in data) ||
+    data.processStartIdentity !== host.processStartIdentity ||
+    !("state" in data) ||
+    !("reason" in data) ||
+    !("since" in data) ||
+    typeof data.since !== "string" ||
+    !Number.isFinite(Date.parse(data.since))
+  )
+    return UNKNOWN;
+  if (
+    data.state === "serving" &&
+    (data.reason === null ||
+      data.reason === "team_authorization_refused" ||
+      data.reason === "personal_authorization_refused")
+  ) {
+    if (
+      data.reason !== null &&
+      (!("validUntil" in data) ||
+        typeof data.validUntil !== "string" ||
+        !Number.isFinite(Date.parse(data.validUntil)) ||
+        Date.parse(data.validUntil) <= Date.now())
+    )
+      return UNKNOWN;
+    return {
+      state: "serving",
+      authorizationRefused:
+        data.reason === "team_authorization_refused"
+          ? "team"
+          : data.reason === "personal_authorization_refused"
+            ? "personal"
+            : null,
+    };
+  }
+  if (
+    data.state !== "not_serving" ||
+    (data.reason !== "owner_change" &&
+      data.reason !== "owner_unconfirmed" &&
+      data.reason !== "restarting")
+  )
+    return UNKNOWN;
+  return { state: "not_serving", reason: data.reason, since: data.since };
 }
 
 export function servingStateMessage(

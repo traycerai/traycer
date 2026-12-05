@@ -993,43 +993,144 @@ describe("host serving record states", () => {
   });
 });
 
-describe("unverified serving records", () => {
-  it.each(["absent", "malformed", "version", "identity-unavailable"])(
-    "does not trust %s",
+function servingRecordPath(metadata: HostPidMetadata): string {
+  return join(
+    mocks.hostHome,
+    `serving-state.${metadata.pid}.${createHash("sha256")
+      .update(metadata.processStartIdentity ?? "")
+      .digest("hex")}.json`,
+  );
+}
+
+const UNKNOWN_SERVING_SENTENCE =
+  "This computer is running, but whether it is serving is unknown. Run `traycer host doctor`.";
+
+describe("a record the running host published that cannot be trusted", () => {
+  it.each([
+    "malformed",
+    "version",
+    "shape",
+    "other-pid",
+    "unreadable",
+    "identity-unavailable",
+  ])("says serving is unknown for %s", async (variant) => {
+    const metadata = {
+      ...runningPidMetadata,
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present" as const,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mocks.isProcessAliveMock.mockReturnValue(true);
+    mocks.matchLiveIdentityMock.mockReturnValue(
+      variant === "identity-unavailable" ? "unknown" : "same",
+    );
+    mkdirSync(mocks.hostHome, { recursive: true });
+    if (variant === "unreadable")
+      // A directory at the record's path: a real errno (EISDIR) that is not
+      // absence, with no permission bits a root CI run would ignore.
+      mkdirSync(servingRecordPath(metadata));
+    else
+      writeFileSync(
+        servingRecordPath(metadata),
+        variant === "malformed"
+          ? "{"
+          : JSON.stringify({
+              version: variant === "version" ? 2 : 1,
+              pid: variant === "other-pid" ? metadata.pid + 1 : metadata.pid,
+              processStartIdentity: metadata.processStartIdentity,
+              state: variant === "shape" ? "paused" : "not_serving",
+              reason: "owner_change",
+              since: "2026-08-01T00:00:00.000Z",
+            }),
+      );
+    try {
+      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+      expect(result.human?.split("\n").slice(0, 3)).toEqual([
+        "● Traycer host is running",
+        UNKNOWN_SERVING_SENTENCE,
+        "",
+      ]);
+      expect(result.data).toMatchObject({
+        running: true,
+        servingState: { state: "unknown" },
+      });
+    } finally {
+      mocks.matchLiveIdentityMock.mockReturnValue("same");
+    }
+  });
+});
+
+// Every host older than the serving record publishes none. Beside such a
+// host `host status` must read exactly as it did before the record existed.
+describe("a running host that published no serving record", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The text `host status` printed for this fixture before the serving record
+  // existed, captured from that code with the clock held at the same instant.
+  const STATUS_BEFORE_THE_RECORD = [
+    "● Traycer host is running",
+    "",
+    "  PID        4242",
+    "  Version    1.7.2",
+    "  WebSocket  ws://127.0.0.1:9876",
+    "  Started    2026-08-01 00:00:00Z (5 min ago)",
+    "  Host ID    host-1",
+    "  Log        /tmp/test-bootstrap.log",
+    "",
+    "Lifecycle",
+    "  Lifecycle mode    background (default; no policy file)",
+    "  Desktop presence  none",
+    "  Supervisor        no lifecycle record (not running, or predates the lifecycle policy)",
+    "  Run origin        unknown",
+    "  Owner             unknown",
+    "",
+    "Run with --json for the full structured payload.",
+  ].join("\n");
+
+  it.each(["identity-published", "identity-unavailable", "no-identity"])(
+    "prints what it printed before the record existed (%s)",
     async (variant) => {
-      const metadata = {
-        ...runningPidMetadata,
-        processStartIdentity: "linux:test 123",
-        processStartIdentityRead: "present" as const,
-      };
-      mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-08-01T00:05:00.000Z"));
+      mocks.readHostPidMetadataMock.mockResolvedValue(
+        variant === "no-identity"
+          ? runningPidMetadata
+          : {
+              ...runningPidMetadata,
+              processStartIdentity: "linux:test 123",
+              processStartIdentityRead: "present" as const,
+            },
+      );
       mocks.isProcessAliveMock.mockReturnValue(true);
       mocks.matchLiveIdentityMock.mockReturnValue(
         variant === "identity-unavailable" ? "unknown" : "same",
       );
+      // The host home exists and holds no record for this process; another
+      // process's record beside it is not this host's.
       mkdirSync(mocks.hostHome, { recursive: true });
-      if (variant !== "absent")
-        writeFileSync(
-          join(
-            mocks.hostHome,
-            `serving-state.${metadata.pid}.${createHash("sha256")
-              .update(metadata.processStartIdentity ?? "")
-              .digest("hex")}.json`,
-          ),
-          variant === "malformed"
-            ? "{"
-            : JSON.stringify({
-                version: variant === "version" ? 2 : 1,
-                pid: metadata.pid,
-                processStartIdentity: metadata.processStartIdentity,
-                state: "not_serving",
-                reason: "owner_change",
-                since: "2026-08-01T00:00:00.000Z",
-              }),
-        );
-      const result = await hostStatusCommand(makeCtx(makeRuntime({})));
-      expect(result.human).toContain("whether it is serving is unknown");
-      mocks.matchLiveIdentityMock.mockReturnValue("same");
+      writeFileSync(
+        join(mocks.hostHome, `serving-state.1.${"0".repeat(64)}.json`),
+        JSON.stringify({
+          version: 1,
+          pid: 1,
+          processStartIdentity: "linux:other 999",
+          state: "not_serving",
+          reason: "owner_change",
+          since: "2026-08-01T00:00:00.000Z",
+        }),
+      );
+      try {
+        const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+        expect(result.human).toBe(STATUS_BEFORE_THE_RECORD);
+        expect(result.data).toMatchObject({
+          running: true,
+          servingState: null,
+        });
+      } finally {
+        mocks.matchLiveIdentityMock.mockReturnValue("same");
+      }
     },
   );
 });
