@@ -116,6 +116,19 @@ function intersectRanges(
   return result;
 }
 
+/** The authority seed can share original Yjs items across a changed room GUID.
+ * A staged candidate may also contain speculative local writes. */
+function sharesSourceHistory(
+  authority: Y.Snapshot | null,
+  source: Y.Snapshot,
+): boolean {
+  if (authority === null) return false;
+  for (const client of source.sv.keys()) {
+    if (authority.sv.has(client)) return true;
+  }
+  return false;
+}
+
 function sourceAtCut(
   cut: Y.Snapshot,
   write: BodyWrite,
@@ -265,16 +278,24 @@ export class OwedBodyWork {
     ): boolean => {
       const native =
         plan.target.currentAttachment === true ||
-        destinationGuid === source.sourceDocGuid ||
+        sharesSourceHistory(authority, to) ||
+        (destinationGuid === source.sourceDocGuid && seed.sv.size === 0) ||
         (from.sv.size > 0 && snapshotContainsSnapshot(Y.snapshot(doc), from));
       let bytes: Uint8Array | null;
       if (native) {
-        bytes =
-          raw !== undefined &&
-          start === source.baseUpdate &&
-          end === source.localUpdate
-            ? raw
-            : Y.diffUpdate(end, Y.encodeStateVectorFromUpdate(start));
+        if (authority !== null && !snapshotContainsSnapshot(authority, from)) {
+          // A cut-relative edit can depend on structs the restarted server
+          // lost. Diff the complete endpoint against the server, including
+          // delete ranges even when the two state vectors are equal.
+          bytes = Y.diffUpdate(end, Y.encodeStateVector(authority.sv));
+        } else {
+          bytes =
+            raw !== undefined &&
+            start === source.baseUpdate &&
+            end === source.localUpdate
+              ? raw
+              : Y.diffUpdate(end, Y.encodeStateVectorFromUpdate(start));
+        }
         Y.applyUpdate(doc, bytes);
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
