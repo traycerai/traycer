@@ -1,5 +1,17 @@
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+} from "../../host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "../../host-selection/in-process-selection-authority";
+import { SelectionEvidenceKernel } from "../../host-selection/selection-evidence-kernel";
+import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  RETURN_TO_TARGET_STABILITY_MS,
+  silentAuthorityLog,
+} from "../../host-selection/selection-authority-engine";
+import { POOL_HOST_ID } from "../../host-client/host-directory";
+import {
   NO_TRANSPORT_EVIDENCE,
   type TransportEvidenceReporter,
 } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -6783,3 +6795,119 @@ describe("WsRpcClient negotiated-manifest publication", () => {
     await expect(pending).resolves.toEqual({ echoed: "HI" });
   });
 });
+
+it.each([false, true])(
+  "returns to a departed local computer after its RPC socket stays open; second identified channel: %s",
+  async (withStream) => {
+    const hostId = mockLocalHostEntry.hostId;
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: hostId,
+        hosts: [{ hostId, kind: "local", teamOwned: false, route: "relay" }],
+      },
+      initialIdentityKey: "local-rpc-return",
+      localHostEnsure: { ensureReady: () => Promise.resolve({ ok: true }) },
+      poolConfigured: true,
+      clock,
+    });
+    const authorityClient = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client: authorityClient,
+      now: clock.now,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+    const { factory, sockets } = makeFactory();
+    const rpc = new WsRpcClient<typeof testRegistry>({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: testRegistry,
+      requestId: () => "local-rpc-return",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1000,
+      frameTimeoutMs: 1000,
+      hostAttestationWindowMs: 0,
+      evidence: kernel,
+    });
+    const firstAbort = new AbortController();
+    const first = rpc
+      .request(
+        "host.echo",
+        { message: "hello" },
+        {
+          replayMustBeKeyed: false,
+          requiredHostMethodVersion: null,
+          idempotencyKey: null,
+          authority: {
+            ...authorityForToken("token"),
+            abortSignal: firstAbort.signal,
+          },
+        },
+      )
+      .catch(() => null);
+    try {
+      await flush();
+      expect(sockets).toHaveLength(1);
+      sockets[0].socket.fireOpen();
+      await flush();
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId,
+      });
+      sockets[0].socket.fireClose(1006, "lost", false);
+      firstAbort.abort();
+      await first;
+      clock.advance(90_000);
+      for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
+        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      const secondAbort = new AbortController();
+      const second = rpc
+        .request(
+          "host.echo",
+          { message: "hello" },
+          {
+            replayMustBeKeyed: false,
+            requiredHostMethodVersion: null,
+            idempotencyKey: null,
+            authority: {
+              ...authorityForToken("token"),
+              abortSignal: secondAbort.signal,
+            },
+          },
+        )
+        .catch(() => null);
+      await flush();
+      expect(sockets).toHaveLength(2);
+      sockets[1].socket.fireOpen();
+      await flush();
+      clock.advance(10_000);
+      if (withStream)
+        kernel.sessionEstablished(
+          hostId,
+          "identified-stream",
+          "local-ws",
+          "instance-new",
+        );
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - 10_001);
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      clock.advance(1);
+      expect(authority.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId,
+      });
+      secondAbort.abort();
+      await second;
+    } finally {
+      firstAbort.abort();
+      kernel.dispose();
+      authority.dispose();
+      authorityClient.dispose();
+    }
+  },
+);
