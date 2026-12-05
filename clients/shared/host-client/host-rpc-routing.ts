@@ -37,7 +37,7 @@ import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
  * - `account-wide` - the 56 account-wide methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
- *   (`host.notifications.cloudFeed.*`), `environment.list` and
+ *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*` and `autoPolicy.*`, a
  *   configuration's own cloud state (its records, secrets, members, host
  *   list, history and plans, and the skills and guide its room holds: what
@@ -56,7 +56,8 @@ import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
  * - `addressed-peer` - requests go to the named peer. A computer negotiates
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor methods `host.status` and
- *   `host.getRuntimeCapabilities`.
+ *   `host.getRuntimeCapabilities`. Cloud-feed mutations use this route to
+ *   follow the peer selected for their stream.
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
@@ -841,11 +842,11 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.notificationHooks.status": "target-host",
   "host.notificationHooks.test": "target-host",
   "host.notifications.clearAll": "target-host",
-  "host.notifications.cloudFeed.clear": "account-wide",
-  "host.notifications.cloudFeed.clearAll": "account-wide",
-  "host.notifications.cloudFeed.markAllRead": "account-wide",
-  "host.notifications.cloudFeed.markRead": "account-wide",
-  "host.notifications.cloudFeed.resolve": "account-wide",
+  "host.notifications.cloudFeed.clear": "addressed-peer",
+  "host.notifications.cloudFeed.clearAll": "addressed-peer",
+  "host.notifications.cloudFeed.markAllRead": "addressed-peer",
+  "host.notifications.cloudFeed.markRead": "addressed-peer",
+  "host.notifications.cloudFeed.resolve": "addressed-peer",
   "host.notifications.getConfig": "target-host",
   "host.notifications.indicatorState": "target-host",
   "host.notifications.list": "target-host",
