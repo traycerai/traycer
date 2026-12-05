@@ -1,4 +1,8 @@
-import { canonicalHostStaticKey, holdHostPqKeyDigest, resolveHeldHostPqKey } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  canonicalHostStaticKey,
+  holdHostPqKeyDigest,
+  resolveHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -565,7 +569,8 @@ export function useHostStreamClientBindingFor(
   const endpointKind = target?.kind ?? null;
   const endpointVersion = target?.version ?? null;
   const offeredPublicKey = remotePublicKeyOf(target);
-  const endpointPublicKey = offeredPublicKey === null ? null : canonicalHostStaticKey(offeredPublicKey);
+  const endpointPublicKey =
+    offeredPublicKey === null ? null : canonicalHostStaticKey(offeredPublicKey);
   const endpointPqPublicKey = remotePqPublicKeyOf(target);
   // Null while nothing can be dialed; otherwise the user, the host, its address
   // and its owner.
@@ -658,9 +663,14 @@ export function useHostStreamClientBindingFor(
       return;
     }
     releaseHeldLease();
-    const effectivePqPublicKey = endpointKind === "remote" && endpointPublicKey !== null
-      ? resolveHeldHostPqKey(endpointHostId, endpointPublicKey, endpointPqPublicKey)
-      : endpointPqPublicKey;
+    const effectivePqPublicKey =
+      endpointKind === "remote" && endpointPublicKey !== null
+        ? resolveHeldHostPqKey(
+            endpointHostId,
+            endpointPublicKey,
+            endpointPqPublicKey,
+          )
+        : endpointPqPublicKey;
     const endpoint = {
       hostId: endpointHostId,
       websocketUrl: endpointWebsocketUrl,
@@ -893,7 +903,7 @@ export function useHostStreamClientBindingFor(
       if (endpointKind !== "remote") return;
       rebuildBackoff.clearStreak();
       setRebuildNonce((nonce) => nonce + 1);
-    }, [endpointKind, rebuildBackoff]),
+    }, [endpointKind, rebuildBackoff, setRebuildNonce]),
   );
 
   return dialKey === null || binding?.client.isClosed() === true

@@ -2131,7 +2131,9 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
 
     // The FIRST (stale) fetch is dropped whole at acceptance: no push is
     // published for "user-a", and none is mislabelled with "user-b".
-    expect(published.find((push) => push.identityKey === "user-a")).toBeUndefined();
+    expect(
+      published.find((push) => push.identityKey === "user-a"),
+    ).toBeUndefined();
     expect(
       published.some((push) =>
         push.response.hosts.some((row) => row.hostId === "local-host"),
@@ -2476,7 +2478,9 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       setNow(300);
       await fleet.acceptPushedRows({
         response: {
-          hosts: [{ ...buildHostListItem("remote-host"), publicKey: "pk-remote" }],
+          hosts: [
+            { ...buildHostListItem("remote-host"), publicKey: "pk-remote" },
+          ],
         },
         readAtMs: 300,
         openedAtGeneration: 0,
@@ -2626,7 +2630,9 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       setNow(300);
       const winner = fleet.acceptPushedRows({
         response: {
-          hosts: [{ ...buildHostListItem("remote-host"), publicKey: "pk-remote" }],
+          hosts: [
+            { ...buildHostListItem("remote-host"), publicKey: "pk-remote" },
+          ],
         },
         readAtMs: 300,
         openedAtGeneration: 0,

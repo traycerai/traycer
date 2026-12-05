@@ -21,6 +21,7 @@ import {
   type ParamsOf,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { HOST_HAS_PQ_KEY_FATAL_CODE } from "@traycer/protocol/host-transport/remote/noise-channel";
+import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import {
   usePrListSubscription,
@@ -314,7 +315,24 @@ describe("usePrListSubscription", () => {
     expect(backgroundSession.closed).toBe(true);
   });
 
-  it("shows a stream that ended because the host has a key this connection was not given as the ordinary stream failure, with neither the internal code nor key wording", async () => {
+  it("shows a stream that ended because the host has a key this connection was not given as the ordinary stream failure, through the real shared stream adapter, with neither the internal code nor key wording", async () => {
+    // The raw fatal is injected UNDER the adapter the app really builds for a
+    // remote host, so the copy the hook shows is the adapter's output.
+    const adapter = new RemoteStreamClient({
+      subscribeWithParamsProvider: (method: string, provider: () => unknown) =>
+        mockWsStreamClient.subscribe(method as never, provider() as never),
+      isClosed: () => false,
+      onClosed: () => () => undefined,
+    } as never);
+    const adaptedWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <StreamRuntimeContext.Provider
+          value={{ wsStreamClient: adapter, hostId: null, retain: null }}
+        >
+          {children}
+        </StreamRuntimeContext.Provider>
+      </QueryClientProvider>
+    );
     const { result } = renderHook(
       () =>
         usePrListSubscription({
@@ -323,7 +341,7 @@ describe("usePrListSubscription", () => {
           mode: "foreground",
           enabled: true,
         }),
-      { wrapper: createWrapper() },
+      { wrapper: adaptedWrapper },
     );
     await waitFor(() => {
       expect(mockWsStreamClient.subscribeCallCount).toBe(1);
@@ -339,10 +357,12 @@ describe("usePrListSubscription", () => {
         kind: "fatalError",
         details: {
           code: HOST_HAS_PQ_KEY_FATAL_CODE,
-          reason: "The host has a post-quantum key this connection was not given",
+          reason:
+            "The host has a post-quantum key this connection was not given",
           incompatibleMethods: null,
           upgradeGuidance: null,
         },
+        signInVerdict: null,
       });
     });
 
@@ -350,9 +370,9 @@ describe("usePrListSubscription", () => {
       expect(result.current.error).not.toBeNull();
     });
     const message = result.current.error?.message ?? "";
-    expect(message).not.toContain(HOST_HAS_PQ_KEY_FATAL_CODE);
-    expect(message.toLowerCase()).not.toContain("post-quantum");
-    expect(message.toLowerCase()).not.toContain("key");
+    expect(message).toBe(
+      "The Pull Requests stream failed (RPC_ERROR): Remote session is closed",
+    );
   });
 
   it("flipping enabled from true to false tears down the underlying session (renderer-side proof that a whole-sidebar collapse unsubscribes)", async () => {

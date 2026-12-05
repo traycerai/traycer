@@ -1524,10 +1524,15 @@ describe("the listRegisteredHosts handler", () => {
     return bridge.authSession;
   }
 
-  function list(bearer: string): Promise<{ kind: string; response?: { hosts: unknown[] } }> {
+  function list(
+    bearer: string,
+  ): Promise<{ kind: string; response?: { hosts: unknown[] } }> {
     const handler = handlers.get(RunnerHostInvoke.listRegisteredHosts);
     if (handler === undefined) throw new Error("list handler not registered");
-    return handler(RENDERER, bearer) as Promise<{ kind: string; response?: { hosts: unknown[] } }>;
+    return handler(RENDERER, bearer) as Promise<{
+      kind: string;
+      response?: { hosts: unknown[] };
+    }>;
   }
 
   afterEach(() => {
@@ -1537,10 +1542,15 @@ describe("the listRegisteredHosts handler", () => {
 
   it("answers for the current account, with its K held", async () => {
     const authSession = await registered();
-    authSession.setVerified(signedIn("user-a", "tok-a"), authSession.beginSet());
+    authSession.setVerified(
+      signedIn("user-a", "tok-a"),
+      authSession.beginSet(),
+    );
     vi.stubGlobal(
       "fetch",
-      vi.fn<typeof fetch>(() => Promise.resolve(Response.json({ hosts: [listRow()] }))),
+      vi.fn<typeof fetch>(() =>
+        Promise.resolve(Response.json({ hosts: [listRow()] })),
+      ),
     );
 
     const result = await list("tok-a");
@@ -1551,7 +1561,10 @@ describe("the listRegisteredHosts handler", () => {
 
   it("answers network-error, holding no K, to a list begun for one account and answered after another signed in", async () => {
     const authSession = await registered();
-    authSession.setVerified(signedIn("user-a", "tok-a"), authSession.beginSet());
+    authSession.setVerified(
+      signedIn("user-a", "tok-a"),
+      authSession.beginSet(),
+    );
     let answer = (_response: Response): void => undefined;
     vi.stubGlobal(
       "fetch",
@@ -1567,7 +1580,10 @@ describe("the listRegisteredHosts handler", () => {
     await vi.waitFor(() => {
       expect(vi.mocked(fetch)).toHaveBeenCalled();
     });
-    authSession.setVerified(signedIn("user-b", "tok-b"), authSession.beginSet());
+    authSession.setVerified(
+      signedIn("user-b", "tok-b"),
+      authSession.beginSet(),
+    );
     answer(Response.json({ hosts: [listRow()] }));
 
     expect((await late).kind).toBe("network-error");
@@ -1576,7 +1592,10 @@ describe("the listRegisteredHosts handler", () => {
 
   it("answers network-error without a request when the bearer is not the verified session's", async () => {
     const authSession = await registered();
-    authSession.setVerified(signedIn("user-a", "tok-a"), authSession.beginSet());
+    authSession.setVerified(
+      signedIn("user-a", "tok-a"),
+      authSession.beginSet(),
+    );
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetchMock);
 

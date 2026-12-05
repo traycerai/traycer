@@ -298,7 +298,13 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
   return [
     identity.hostId,
     identity.userId,
-    identity.openAuth === "pool-bearer" ? "pool" : admittedHostKeyIdentity(identity.hostId, identity.hostPublicKey, identity.hostPqPublicKey),
+    identity.openAuth === "pool-bearer"
+      ? "pool"
+      : admittedHostKeyIdentity(
+          identity.hostId,
+          identity.hostPublicKey,
+          identity.hostPqPublicKey,
+        ),
     identity.relayAttachUrl,
     identity.authRecovery,
     identity.authEpoch,
@@ -336,7 +342,15 @@ export interface RemoteSessionAcquirePolicy {
 function suiteMatchesIdentity(entry: CacheEntry): boolean {
   if (entry.identity.openAuth === "pool-bearer") return true;
   const suite = entry.session.noiseSuite();
-  return suite !== null && suite === admittedHostKeySuite(entry.identity.hostId, entry.identity.hostPublicKey, entry.identity.hostPqPublicKey);
+  return (
+    suite !== null &&
+    suite ===
+      admittedHostKeySuite(
+        entry.identity.hostId,
+        entry.identity.hostPublicKey,
+        entry.identity.hostPqPublicKey,
+      )
+  );
 }
 
 export class UnusableRemoteIdentityError extends Error {}
@@ -349,16 +363,29 @@ export function acquireRemoteSession<
   policy: RemoteSessionAcquirePolicy,
   createSession: () => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
-  if (identity.openAuth !== "pool-bearer" &&
-    (admittedHostKeySuite(identity.hostId, identity.hostPublicKey, identity.hostPqPublicKey) === null ||
-      !acceptHostPqKeyForDial(identity.hostId, identity.hostPublicKey, identity.hostPqPublicKey))) {
+  if (
+    identity.openAuth !== "pool-bearer" &&
+    (admittedHostKeySuite(
+      identity.hostId,
+      identity.hostPublicKey,
+      identity.hostPqPublicKey,
+    ) === null ||
+      !acceptHostPqKeyForDial(
+        identity.hostId,
+        identity.hostPublicKey,
+        identity.hostPqPublicKey,
+      ))
+  ) {
     throw new UnusableRemoteIdentityError("remote host identity is unusable");
   }
   const key = remoteSessionCacheKey(identity);
   let entry = entriesByKey.get(key);
   const suite = entry?.session.noiseSuite() ?? null;
-  const wrongSuite = entry !== undefined && entry.identity.openAuth !== "pool-bearer" &&
-    suite !== null && !suiteMatchesIdentity(entry);
+  const wrongSuite =
+    entry !== undefined &&
+    entry.identity.openAuth !== "pool-bearer" &&
+    suite !== null &&
+    !suiteMatchesIdentity(entry);
   if (
     entry !== undefined &&
     (entry.superseded || entry.session.isClosed() || wrongSuite)
@@ -395,8 +422,14 @@ export function acquireRemoteSession<
     notifyReadinessChanged();
   }
   if (entry === undefined) {
-    if (identity.openAuth !== "pool-bearer" &&
-      !acceptHostPqKeyForDial(identity.hostId, identity.hostPublicKey, identity.hostPqPublicKey)) {
+    if (
+      identity.openAuth !== "pool-bearer" &&
+      !acceptHostPqKeyForDial(
+        identity.hostId,
+        identity.hostPublicKey,
+        identity.hostPqPublicKey,
+      )
+    ) {
       throw new UnusableRemoteIdentityError("remote host identity is unusable");
     }
     const session = createSession();
@@ -723,7 +756,8 @@ function closeSupersededIdentities(
   const snapshot = [...entriesByKey];
   const keyChanges = snapshot.filter(([key, entry]) => {
     const suite = entry.session.noiseSuite();
-    return key !== currentKey &&
+    return (
+      key !== currentKey &&
       identity.hostPqPublicKey !== null &&
       identity.openAuth !== "pool-bearer" &&
       entry.identity.openAuth !== "pool-bearer" &&
@@ -734,7 +768,14 @@ function closeSupersededIdentities(
         identity.hostPublicKey,
       ) &&
       (entry.identity.hostPqPublicKey !== identity.hostPqPublicKey ||
-        (suite !== null && suite !== admittedHostKeySuite(identity.hostId, identity.hostPublicKey, identity.hostPqPublicKey)));
+        (suite !== null &&
+          suite !==
+            admittedHostKeySuite(
+              identity.hostId,
+              identity.hostPublicKey,
+              identity.hostPqPublicKey,
+            )))
+    );
   });
   retireEntries(keyChanges);
   for (const [key, entry] of snapshot) {
@@ -748,8 +789,17 @@ function closeSupersededIdentities(
     }
     if (
       entry.identity.userId === identity.userId &&
-      (identity.openAuth === "pool-bearer" || admittedHostKeyIdentity(identity.hostId, entry.identity.hostPublicKey, entry.identity.hostPqPublicKey) ===
-        admittedHostKeyIdentity(identity.hostId, identity.hostPublicKey, identity.hostPqPublicKey)) &&
+      (identity.openAuth === "pool-bearer" ||
+        admittedHostKeyIdentity(
+          identity.hostId,
+          entry.identity.hostPublicKey,
+          entry.identity.hostPqPublicKey,
+        ) ===
+          admittedHostKeyIdentity(
+            identity.hostId,
+            identity.hostPublicKey,
+            identity.hostPqPublicKey,
+          )) &&
       entry.identity.relayAttachUrl === identity.relayAttachUrl &&
       entry.identity.authEpoch === identity.authEpoch &&
       entry.identity.openAuth === identity.openAuth

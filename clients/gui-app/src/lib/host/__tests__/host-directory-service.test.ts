@@ -2980,7 +2980,9 @@ describe("HostDirectoryService host-key admission", () => {
   }
 
   const entriesOf = (items: readonly HostListItem[]): HostDirectoryEntry[] =>
-    items.map((item) => hostListItemToDirectoryEntry(item, "wss://relay.test/attach"));
+    items.map((item) =>
+      hostListItemToDirectoryEntry(item, "wss://relay.test/attach"),
+    );
 
   afterEach(() => {
     clearHostKeyPinStore();
@@ -3010,7 +3012,9 @@ describe("HostDirectoryService host-key admission", () => {
       remoteFetcher: fetcher,
     });
     await directory.start();
-    expect(directory.snapshot().map((entry) => entry.hostId)).toContain("a-only-host");
+    expect(directory.snapshot().map((entry) => entry.hostId)).toContain(
+      "a-only-host",
+    );
 
     hang = true;
     context = "user-b";
@@ -3051,7 +3055,9 @@ describe("HostDirectoryService host-key admission", () => {
     expect(acceptHostPqKeyForDial("settings-host", hostS, key)).toBe(true);
 
     await vi.waitFor(() => {
-      expect(directory.findById("settings-host")).toMatchObject({ pqPublicKey: key });
+      expect(directory.findById("settings-host")).toMatchObject({
+        pqPublicKey: key,
+      });
     });
     expect(changed).toHaveBeenCalled();
   });

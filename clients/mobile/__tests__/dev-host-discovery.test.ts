@@ -180,11 +180,17 @@ describe("buildDevHostDiscovery", () => {
   });
 
   it("answers not-asked, listing no registry row, when the account changed while the registry was read", async () => {
-    const row = { ...SANDBOX_ROW, pqPublicKey: pqKeyWire("dev-discovery-switch") };
+    const row = {
+      ...SANDBOX_ROW,
+      pqPublicKey: pqKeyWire("dev-discovery-switch"),
+    };
     let account = "account-a";
     const switching: DevHostRegistrySource = {
       signIn: () =>
-        Promise.resolve({ bearerToken: `bearer-${account}`, accountId: account }),
+        Promise.resolve({
+          bearerToken: `bearer-${account}`,
+          accountId: account,
+        }),
       listRegisteredHosts: () => {
         account = "account-b";
         return Promise.resolve(okResult([row]));

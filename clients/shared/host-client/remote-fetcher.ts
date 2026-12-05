@@ -10,7 +10,11 @@ import {
 import type { CloudBearerSource } from "../auth/bearer-source";
 import { composeRequestAbort } from "../auth/request-abort";
 import type { AuthEra } from "../auth/request-context-provider";
-import { applyHostKeyPins, applyHostKeyPinsDeferred, resolveHeldHostPqKey } from "./host-key-pin";
+import {
+  applyHostKeyPins,
+  applyHostKeyPinsDeferred,
+  resolveHeldHostPqKey,
+} from "./host-key-pin";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
@@ -230,10 +234,18 @@ export function isRemoteHostDirectoryEntry(
   );
 }
 
-export function projectHeldHostPqKey(entry: HostDirectoryEntry | null): HostDirectoryEntry | null {
+export function projectHeldHostPqKey(
+  entry: HostDirectoryEntry | null,
+): HostDirectoryEntry | null {
   if (entry === null || !isRemoteHostDirectoryEntry(entry)) return entry;
-  const pqPublicKey = resolveHeldHostPqKey(entry.hostId, entry.publicKey, entry.pqPublicKey);
-  return pqPublicKey === entry.pqPublicKey ? entry : { ...entry, pqPublicKey };
+  const pqPublicKey = resolveHeldHostPqKey(
+    entry.hostId,
+    entry.publicKey,
+    entry.pqPublicKey,
+  );
+  if (pqPublicKey === entry.pqPublicKey) return entry;
+  const projected: RemoteHostDirectoryEntry = { ...entry, pqPublicKey };
+  return projected;
 }
 
 /**

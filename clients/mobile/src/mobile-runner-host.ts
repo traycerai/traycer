@@ -772,7 +772,8 @@ export class MobileRunnerHost implements IRunnerHost {
     try {
       rows = await this.resolveFleetHostIds();
     } catch {
-      if (this.selectionIdentity.current().generation !== identity.generation) return { kind: "superseded" };
+      if (this.selectionIdentity.current().generation !== identity.generation)
+        return { kind: "superseded" };
       return { kind: "unavailable" };
     }
     if (this.selectionIdentity.current().generation !== identity.generation) {
@@ -886,7 +887,8 @@ export class MobileRunnerHost implements IRunnerHost {
     if (result.kind === "ok" && this.fleetHostIds === null) {
       await this.adoptListing(read, identity, bearerToken, result.response);
     }
-    if (this.selectionIdentity.current().generation !== identity.generation) return { kind: "network-error" };
+    if (this.selectionIdentity.current().generation !== identity.generation)
+      return { kind: "network-error" };
     return result;
   }
 
@@ -894,18 +896,30 @@ export class MobileRunnerHost implements IRunnerHost {
     bearerToken: string,
     identity: { identityKey: string | null; generation: number },
   ): Promise<HostListFetchResult> {
-    const result = await fetchRegisteredHostsUnpinned(this.authnBaseUrl, bearerToken);
+    const result = await fetchRegisteredHostsUnpinned(
+      this.authnBaseUrl,
+      bearerToken,
+    );
     if (result.kind !== "ok") return result;
     let stored: StoredCredentials | null;
-    try { stored = await this.tokenStore.get(); }
-    catch { return { kind: "network-error" }; }
+    try {
+      stored = await this.tokenStore.get();
+    } catch {
+      return { kind: "network-error" };
+    }
     const current = this.selectionIdentity.current();
-    if (stored === null || stored.token !== bearerToken || stored.user.id !== identity.identityKey ||
-      current.generation !== identity.generation || current.identityKey !== identity.identityKey) {
+    if (
+      stored === null ||
+      stored.token !== bearerToken ||
+      stored.user.id !== identity.identityKey ||
+      current.generation !== identity.generation ||
+      current.identityKey !== identity.identityKey
+    ) {
       return { kind: "network-error" };
     }
     const hosts = await applyHostKeyPins(result.response.hosts);
-    if (this.selectionIdentity.current().generation !== identity.generation) return { kind: "network-error" };
+    if (this.selectionIdentity.current().generation !== identity.generation)
+      return { kind: "network-error" };
     return { kind: "ok", response: { ...result.response, hosts } };
   }
 

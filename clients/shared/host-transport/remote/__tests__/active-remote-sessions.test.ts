@@ -836,7 +836,10 @@ describe("hasReadyRemoteSession", () => {
     view.close();
     expect(hasReadyRemoteSession(identity.hostId)).toBe(true);
 
-    const rotated = { ...identity, hostPublicKey: staticKeyHex("pubkey-rotated") };
+    const rotated = {
+      ...identity,
+      hostPublicKey: staticKeyHex("pubkey-rotated"),
+    };
     const dialing = fakeSession();
     dialing.ready = false;
     acquireRemoteSession(rotated, ELIGIBLE_POLICY, () => dialing);
@@ -862,7 +865,10 @@ describe("hasReadyRemoteSession", () => {
       () => stale,
     );
 
-    const rotated = { ...identity, hostPublicKey: staticKeyHex("pubkey-rotated") };
+    const rotated = {
+      ...identity,
+      hostPublicKey: staticKeyHex("pubkey-rotated"),
+    };
     const dialing = fakeSession();
     dialing.ready = false;
     acquireRemoteSession(rotated, ELIGIBLE_POLICY, () => dialing);
@@ -2021,7 +2027,16 @@ describe("negotiated suite and key observation (rule 4)", () => {
 
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(session.closeCalls).toBe(0);
-    await view.sendUnary("m" as never, {} as never, null, null, null, undefined, false, null);
+    await view.sendUnary(
+      "m" as never,
+      {} as never,
+      null,
+      null,
+      null,
+      undefined,
+      false,
+      null,
+    );
     expect(vi.mocked(session.sendUnary)).toHaveBeenCalledTimes(1);
 
     view.close();
@@ -2035,11 +2050,17 @@ describe("negotiated suite and key observation (rule 4)", () => {
       hostPqPublicKey: null,
     };
     const learned = pqKeyWire("reentrant-new-entry");
-    const keyed: RemoteSessionIdentity = { ...keyless, hostPqPublicKey: learned };
+    const keyed: RemoteSessionIdentity = {
+      ...keyless,
+      hostPqPublicKey: learned,
+    };
     const old = fakeSession();
     const fresh = fakeSession();
     fresh.suite = NOISE_SUITE_V2;
-    const createSession = vi.fn().mockReturnValueOnce(old).mockReturnValueOnce(fresh);
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(old)
+      .mockReturnValueOnce(fresh);
     const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
     const oldClose = old.close;
     const reacquired: Array<
@@ -2048,7 +2069,9 @@ describe("negotiated suite and key observation (rule 4)", () => {
     old.close = () => {
       oldClose();
       if (old.closeCalls > 1) return;
-      reacquired.push(acquireRemoteSession({ ...keyed }, ELIGIBLE_POLICY, createSession));
+      reacquired.push(
+        acquireRemoteSession({ ...keyed }, ELIGIBLE_POLICY, createSession),
+      );
     };
 
     acceptHostPqKeyForDial(keyless.hostId, NEGOTIATED_S_HEX, learned);
@@ -2064,7 +2087,9 @@ describe("negotiated suite and key observation (rule 4)", () => {
 
   it("compares the admitted S, not its spelling: two spellings of one S share a cache key and one session, and neither supersedes the other", () => {
     const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x10 + index);
-    const sHex = Array.from(s32, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const sHex = Array.from(s32, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
     const base: RemoteSessionIdentity = {
       ...freshIdentity(),
       hostPublicKey: sHex,
@@ -2079,7 +2104,11 @@ describe("negotiated suite and key observation (rule 4)", () => {
 
     expect(remoteSessionCacheKey(respelled)).toBe(remoteSessionCacheKey(base));
     const first = acquireRemoteSession(base, ELIGIBLE_POLICY, createSession);
-    const second = acquireRemoteSession(respelled, ELIGIBLE_POLICY, createSession);
+    const second = acquireRemoteSession(
+      respelled,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
 
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(session.closeCalls).toBe(0);
@@ -2102,10 +2131,20 @@ describe("negotiated suite and key observation (rule 4)", () => {
     };
     const before = remoteSessionCacheKey(keyless);
 
-    holdHostPqKeyDigest(keyless.hostId, keyless.hostPublicKey, new Uint8Array(32).fill(1));
+    holdHostPqKeyDigest(
+      keyless.hostId,
+      keyless.hostPublicKey,
+      new Uint8Array(32).fill(1),
+    );
     expect(remoteSessionCacheKey(keyless)).toBe(before);
     clearHostKeyPinStore();
-    expect(acceptHostPqKeyForDial(keyless.hostId, keyless.hostPublicKey, keyed.hostPqPublicKey)).toBe(true);
+    expect(
+      acceptHostPqKeyForDial(
+        keyless.hostId,
+        keyless.hostPublicKey,
+        keyed.hostPqPublicKey,
+      ),
+    ).toBe(true);
     expect(remoteSessionCacheKey(keyless)).toBe(before);
 
     const v2 = fakeSession();
@@ -2139,7 +2178,11 @@ describe("negotiated suite and key observation (rule 4)", () => {
       ),
     ).toThrow();
 
-    holdHostPqKeyDigest(base.hostId, base.hostPublicKey, new Uint8Array(32).fill(9));
+    holdHostPqKeyDigest(
+      base.hostId,
+      base.hostPublicKey,
+      new Uint8Array(32).fill(9),
+    );
     expect(() =>
       acquireRemoteSession(
         { ...base, hostPqPublicKey: pqKeyWire("mismatching-digest") },

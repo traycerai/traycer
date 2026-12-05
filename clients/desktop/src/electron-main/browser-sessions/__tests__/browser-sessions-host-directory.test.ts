@@ -272,12 +272,19 @@ describe("main resolves the browser.sessions host itself", () => {
   });
 
   describe("a registry read that is answered after the account changed", () => {
-    function keyedResponse(hostId: string, publicKey: string, pqPublicKey: string): HostListFetchResult {
+    function keyedResponse(
+      hostId: string,
+      publicKey: string,
+      pqPublicKey: string,
+    ): HostListFetchResult {
       const base = remoteResponse(hostId);
       if (base.kind !== "ok") throw new Error("expected a listing");
       const [item] = base.response.hosts;
       if (item === undefined) throw new Error("expected a row");
-      return { kind: "ok", response: { hosts: [{ ...item, publicKey, pqPublicKey }] } };
+      return {
+        kind: "ok",
+        response: { hosts: [{ ...item, publicKey, pqPublicKey }] },
+      };
     }
 
     it("caches no row and holds no K for the account it was begun for", async () => {
@@ -320,7 +327,8 @@ describe("main resolves the browser.sessions host itself", () => {
         relayBaseUrl: "wss://relay.test/attach",
         localHost: () => null,
         bearerToken: () => "bearer-a",
-        listRegisteredHosts: () => Promise.resolve(keyedResponse("host-current", hostS, key)),
+        listRegisteredHosts: () =>
+          Promise.resolve(keyedResponse("host-current", hostS, key)),
         now: () => now,
       });
 

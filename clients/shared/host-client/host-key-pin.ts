@@ -122,8 +122,11 @@ function identityKey(hostId: string, publicKey: string): string {
 }
 
 export function canonicalHostStaticKey(publicKey: string): string {
-  try { return bytesToHex(decodeHostPublicKey(publicKey)); }
-  catch { return publicKey; }
+  try {
+    return bytesToHex(decodeHostPublicKey(publicKey));
+  } catch {
+    return publicKey;
+  }
 }
 
 export function sameHostStaticKey(
@@ -187,13 +190,19 @@ function admittedHostKeyState(
   publicKey: string,
   offered: string | null,
 ): { readonly identity: string; readonly suite: 1 | 2 | null } {
-  const unusable = { identity: JSON.stringify(["unusable", hostId, publicKey, offered]), suite: null };
+  const unusable = {
+    identity: JSON.stringify(["unusable", hostId, publicKey, offered]),
+    suite: null,
+  };
   try {
     const staticKey = bytesToHex(decodeHostPublicKey(publicKey));
     const key = offered;
     if (key !== null) decodeHostPqPublicKey(key);
     const suite = key === null ? 1 : 2;
-    return { identity: JSON.stringify(["admitted", hostId, staticKey, key, suite]), suite };
+    return {
+      identity: JSON.stringify(["admitted", hostId, staticKey, key, suite]),
+      suite,
+    };
   } catch {
     return unusable;
   }
@@ -221,6 +230,22 @@ function matchesDigest(key: string, expected: Uint8Array): boolean {
   );
 }
 
+/** Whether a valid offered key conflicts with a digest learned by this process. */
+export function hostPqKeyConflictsWithDigest(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+): boolean {
+  if (pqPublicKey === null) return false;
+  const digest = heldPqDigests.get(identityKey(hostId, publicKey));
+  if (digest === undefined) return false;
+  try {
+    return !matchesDigest(pqPublicKey, digest);
+  } catch {
+    return false;
+  }
+}
+
 /** The caller validates K before passing it here. */
 export function acceptHostPqKeyForDial(
   hostId: string,
@@ -241,8 +266,10 @@ export function acceptHostPqKeyForDial(
   if (held !== undefined && held !== pqPublicKey) return false;
   holdPqKey(hostId, publicKey, pqPublicKey);
   const after = heldPqDigests.get(identity);
-  return heldPqKeys.get(identity) === pqPublicKey &&
-    (after === undefined || matchesDigest(pqPublicKey, after));
+  return (
+    heldPqKeys.get(identity) === pqPublicKey &&
+    (after === undefined || matchesDigest(pqPublicKey, after))
+  );
 }
 /**
  * Backs pinning with a shell's durable store. Until a shell installs one,

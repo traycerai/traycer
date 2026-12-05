@@ -196,7 +196,12 @@ export function createBrowserSessionsHostDirectory(
       deps.authnBaseUrl(),
       bearerToken,
     );
-    if (startedIn !== generation || deps.bearerToken() !== bearerToken || result.kind !== "ok") return;
+    if (
+      startedIn !== generation ||
+      deps.bearerToken() !== bearerToken ||
+      result.kind !== "ok"
+    )
+      return;
     const hosts = await applyHostKeyPins(result.response.hosts);
     if (startedIn !== generation || deps.bearerToken() !== bearerToken) return;
     const next = new Map<string, HostDirectoryEntry>();

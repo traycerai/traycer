@@ -17,6 +17,8 @@ import { fetchRegisteredHostsUnpinned } from "../../../../shared/host-client/rem
 import {
   acceptHostPqKeyForDial,
   clearHostKeyPinStore,
+  type HostKeyPinMismatchError,
+  installHostKeyPinStore,
   resolveHeldHostPqKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
@@ -198,13 +200,72 @@ describe("readTaskHosts", () => {
     hostsMock.mockResolvedValue({
       kind: "ok",
       response: {
-        hosts: [hostRow("host-keyed", "keyed", { publicKey: hostS, pqPublicKey: key })],
+        hosts: [
+          hostRow("host-keyed", "keyed", {
+            publicKey: hostS,
+            pqPublicKey: key,
+          }),
+        ],
       },
     });
 
     await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
 
     expect(resolveHeldHostPqKey("host-keyed", hostS, null)).toBe(key);
+  });
+
+  it("pins the S of a first-sight row it accepts, and refuses a later answer whose S for that host changed", async () => {
+    const pins = new Map<string, string>();
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => pins.get(hostId) ?? null,
+        pin: async (hostId, key) => {
+          if (!pins.has(hostId)) pins.set(hostId, key);
+          return pins.get(hostId) ?? key;
+        },
+        readPq: async () => null,
+        pinPq: async (_hostId, _publicKey, key) => key,
+        describeLocation: () => "/tmp/host-key-pins.json",
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    const firstS = staticKeyHex("cli-pinned-s");
+    const changedS = staticKeyHex("cli-changed-s");
+    const key = pqKeyWire("cli-pinned-s");
+
+    hostsMock.mockResolvedValueOnce({
+      kind: "ok",
+      response: {
+        hosts: [
+          hostRow("host-pinned", "pinned", {
+            publicKey: firstS,
+            pqPublicKey: key,
+          }),
+        ],
+      },
+    });
+    const first = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
+    expect(first.map((row) => row.hostId)).toEqual(["host-pinned"]);
+    expect(pins.get("host-pinned")).toBe(firstS);
+
+    hostsMock.mockResolvedValueOnce({
+      kind: "ok",
+      response: {
+        hosts: [
+          hostRow("host-pinned", "pinned", {
+            publicKey: changedS,
+            pqPublicKey: key,
+          }),
+        ],
+      },
+    });
+    const second = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
+
+    expect(second).toEqual([]);
+    expect(mismatches.map((error) => error.hostId)).toEqual(["host-pinned"]);
+    expect(pins.get("host-pinned")).toBe(firstS);
   });
 
   it("holds no K and yields no rows for an answer that arrives after the sign-in's bearer changed", async () => {
@@ -217,7 +278,12 @@ describe("readTaskHosts", () => {
       return {
         kind: "ok",
         response: {
-          hosts: [hostRow("host-late", "late", { publicKey: hostS, pqPublicKey: key })],
+          hosts: [
+            hostRow("host-late", "late", {
+              publicKey: hostS,
+              pqPublicKey: key,
+            }),
+          ],
         },
       };
     });

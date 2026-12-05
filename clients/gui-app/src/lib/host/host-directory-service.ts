@@ -8,7 +8,10 @@ import {
   type PoolHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { applyHostKeyPinsGuarded, observeHostPqKey } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostKeyPinsGuarded,
+  observeHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import {
@@ -1006,9 +1009,13 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   private publishHeldKeys(): void {
-    if (!this.started || this.lastCommitIdentity !== this.authContextId()) return;
-    const next = this.remoteEntries.map((entry) => projectHeldHostPqKey(entry) ?? entry);
-    if (next.every((entry, index) => entry === this.remoteEntries[index])) return;
+    if (!this.started || this.lastCommitIdentity !== this.authContextId())
+      return;
+    const next = this.remoteEntries.map(
+      (entry) => projectHeldHostPqKey(entry) ?? entry,
+    );
+    if (next.every((entry, index) => entry === this.remoteEntries[index]))
+      return;
     this.remoteEntries = next;
     this.emit();
   }
@@ -1087,17 +1094,40 @@ export class HostDirectoryService implements IHostDirectoryService {
         return;
       }
       const generation = this.credentialGeneration();
-      void applyHostKeyPinsGuarded(push.response.hosts, () =>
-        this.started && push.identityKey === this.authContextId() && generation === this.credentialGeneration(),
-      ).then((pinned) => {
-        if (!this.started || push.identityKey !== this.authContextId() || generation !== this.credentialGeneration()) return;
-        pinned.notify();
-        if (!this.started || push.identityKey !== this.authContextId() || generation !== this.credentialGeneration()) return;
-        this.publishHeldKeys();
-      }).catch((error: unknown) => {
-        appLogger.warn("[host-directory] could not admit host keys", { error: describeLogError(error) });
-      });
-      if (!this.started || push.identityKey !== this.authContextId() || generation !== this.credentialGeneration()) return;
+      void applyHostKeyPinsGuarded(
+        push.response.hosts,
+        () =>
+          this.started &&
+          push.identityKey === this.authContextId() &&
+          generation === this.credentialGeneration(),
+      )
+        .then((pinned) => {
+          if (
+            !this.isStarted() ||
+            push.identityKey !== this.authContextId() ||
+            generation !== this.credentialGeneration()
+          )
+            return;
+          pinned.notify();
+          if (
+            !this.isStarted() ||
+            push.identityKey !== this.authContextId() ||
+            generation !== this.credentialGeneration()
+          )
+            return;
+          this.publishHeldKeys();
+        })
+        .catch((error: unknown) => {
+          appLogger.warn("[host-directory] could not admit host keys", {
+            error: describeLogError(error),
+          });
+        });
+      if (
+        !this.started ||
+        push.identityKey !== this.authContextId() ||
+        generation !== this.credentialGeneration()
+      )
+        return;
       // HIDDEN WINDOWS DO NOT REFETCH ON A PUSH, the same rule the timer path
       // applies to its own tick. Riding pushes returned from `start()` before
       // `visibilityDocument` was ever assigned, so `isDocumentHidden()` was

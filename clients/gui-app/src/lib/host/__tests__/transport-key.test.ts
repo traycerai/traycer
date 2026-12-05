@@ -284,7 +284,9 @@ describe("remoteAwareOwnerIdentityKey", () => {
 
   it("gives two spellings of one S the same owner identity, and a keyless row whose K this process holds the identity of that K", () => {
     const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x20 + index);
-    const sHex = Array.from(s32, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const sHex = Array.from(s32, (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
     const sBase64 = Buffer.from(s32).toString("base64");
     const key = pqKeyWire("owner-identity-held");
     const keyed = remoteAwareOwnerIdentityKey(
@@ -294,7 +296,11 @@ describe("remoteAwareOwnerIdentityKey", () => {
 
     expect(
       remoteAwareOwnerIdentityKey(
-        remoteEntry({ hostId: "host-held", publicKey: sBase64, pqPublicKey: key }),
+        remoteEntry({
+          hostId: "host-held",
+          publicKey: sBase64,
+          pqPublicKey: key,
+        }),
         "user-1",
       ),
     ).toBe(keyed);
@@ -302,7 +308,11 @@ describe("remoteAwareOwnerIdentityKey", () => {
     expect(acceptHostPqKeyForDial("host-held", sHex, key)).toBe(true);
     expect(
       remoteAwareOwnerIdentityKey(
-        remoteEntry({ hostId: "host-held", publicKey: sBase64, pqPublicKey: null }),
+        remoteEntry({
+          hostId: "host-held",
+          publicKey: sBase64,
+          pqPublicKey: null,
+        }),
         "user-1",
       ),
     ).toBe(keyed);

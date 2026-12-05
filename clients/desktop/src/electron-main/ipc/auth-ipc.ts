@@ -1358,15 +1358,18 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `GET /api/v3/hosts` (Remote Host Support §7).
       const session = bridge.authSession.get();
-      if (!session.verified || session.token !== bearerToken) return { kind: "network-error" };
+      if (!session.verified || session.token !== bearerToken)
+        return { kind: "network-error" };
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
       );
-      if (bridge.authSession.get() !== session) return { kind: "network-error" };
+      if (bridge.authSession.get() !== session)
+        return { kind: "network-error" };
       if (result.kind !== "ok") return result;
       const hosts = await applyHostKeyPins(result.response.hosts);
-      if (bridge.authSession.get() !== session) return { kind: "network-error" };
+      if (bridge.authSession.get() !== session)
+        return { kind: "network-error" };
       return { kind: "ok", response: { ...result.response, hosts } };
     },
   );

@@ -47,7 +47,11 @@ describe("with APP_BUILD_PQ_FLOOR false", () => {
   it("a computer with no key is dialled with the old handshake: a 48-byte first message", async () => {
     stubGrants();
     const relay = new FakeRelayHost();
-    const built = dialerFor(relay, "host-floor-off-keyless", emptyStreamRegistry).build(null);
+    const built = dialerFor(
+      relay,
+      "host-floor-off-keyless",
+      emptyStreamRegistry,
+    ).build(null);
     if (built === null)
       throw new Error("expected a keyless host to be dialable");
 
@@ -183,8 +187,11 @@ describe("with APP_BUILD_PQ_FLOOR false", () => {
     );
     const hostId = "host-floor-off-open-stream";
     const built = dialerFor(relay, hostId, cursorStreamRegistry).build(null);
-    if (built === null) throw new Error("expected a keyless host to be dialable");
-    const stream = built.session.subscribe("cursor.subscribe", { cursor: null });
+    if (built === null)
+      throw new Error("expected a keyless host to be dialable");
+    const stream = built.session.subscribe("cursor.subscribe", {
+      cursor: null,
+    });
     const statuses: string[] = [];
     stream.onStatusChange((status) => statuses.push(status));
     built.session.start();
@@ -192,14 +199,18 @@ describe("with APP_BUILD_PQ_FLOOR false", () => {
       expect(relay.subscribeStreamIds).toHaveLength(1);
     }, WAIT);
 
-    acceptHostPqKeyForDial(hostId, hex(relay.hostStaticPublicKey), relay.hostPqPublicKeyWire);
+    acceptHostPqKeyForDial(
+      hostId,
+      hex(relay.hostStaticPublicKey),
+      relay.hostPqPublicKeyWire,
+    );
 
     expect(built.session.isClosed()).toBe(true);
     await vi.waitFor(() => {
       expect(statuses.at(-1)).toBe("closed");
     }, WAIT);
     const framesAtClose = relay.clientFrames.length;
-    stream.sendClientFrame({ kind: "noop", hasBinaryPayload: false });
+    stream.sendClientFrame({ kind: "noop", hasBinaryPayload: false }, null);
     expect(relay.clientFrames).toHaveLength(framesAtClose);
     expect(relay.subscribeStreamIds).toHaveLength(1);
 
@@ -217,7 +228,8 @@ describe("with APP_BUILD_PQ_FLOOR false", () => {
       "host-floor-off-request-after-terminal",
       emptyStreamRegistry,
     ).build(null);
-    if (built === null) throw new Error("expected a keyless host to be dialable");
+    if (built === null)
+      throw new Error("expected a keyless host to be dialable");
     built.session.start();
     await vi.waitFor(() => {
       expect(built.session.terminalFatal()?.code).toBe(
@@ -229,8 +241,14 @@ describe("with APP_BUILD_PQ_FLOOR false", () => {
       .request("host.status" as never, {} as never, {
         idempotencyKey: null,
         authority: {
-          endpoint: { hostId: "host-floor-off-request-after-terminal", websocketUrl: "wss://relay.invalid/attach" },
-          bearer: { getBearerToken: () => "floor-off-bearer", identity: { userId: "user-floor-off" } },
+          endpoint: {
+            hostId: "host-floor-off-request-after-terminal",
+            websocketUrl: "wss://relay.invalid/attach",
+          },
+          bearer: {
+            getBearerToken: () => "floor-off-bearer",
+            identity: { userId: "user-floor-off" },
+          },
           abortSignal: new AbortController().signal,
         },
         replayMustBeKeyed: false,
@@ -241,9 +259,16 @@ describe("with APP_BUILD_PQ_FLOOR false", () => {
         (rejection: unknown) => rejection,
       );
 
-    expect(error).toMatchObject({ message: "Remote session is closed", fatalDetails: null });
-    expect(JSON.stringify(error instanceof Error ? error.message : "")).not.toContain("key");
-    expect(built.session.terminalFatal()?.code).toBe(HOST_HAS_PQ_KEY_FATAL_CODE);
+    expect(error).toMatchObject({
+      message: "Remote session is closed",
+      fatalDetails: null,
+    });
+    expect(
+      JSON.stringify(error instanceof Error ? error.message : ""),
+    ).not.toContain("key");
+    expect(built.session.terminalFatal()?.code).toBe(
+      HOST_HAS_PQ_KEY_FATAL_CODE,
+    );
     expect(relay.openIdentities).toEqual([]);
 
     built.session.close();

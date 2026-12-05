@@ -3096,8 +3096,12 @@ export class AuthService
     // token for the SAME user is still a different request than the one in
     // flight, and cheap to just re-issue.
     const inFlight = this.registeredHostsInFlight;
-    if (inFlight !== null && inFlight.bearer === bearer && inFlight.era.identity === era.identity &&
-      inFlight.era.credentialGeneration === era.credentialGeneration) {
+    if (
+      inFlight !== null &&
+      inFlight.bearer === bearer &&
+      inFlight.era.identity === era.identity &&
+      inFlight.era.credentialGeneration === era.credentialGeneration
+    ) {
       return inFlight.request;
     }
     const request = this.performFetchRegisteredHosts(bearer, era);
@@ -3147,10 +3151,16 @@ export class AuthService
     }
     const current = (): boolean => {
       const live = this.currentAuthEra();
-      return live.identity === era.identity && live.credentialGeneration === era.credentialGeneration;
+      return (
+        live.identity === era.identity &&
+        live.credentialGeneration === era.credentialGeneration
+      );
     };
     if (!current()) throw new SupersededAuthEraError();
-    const pinned = await applyHostKeyPinsGuarded(result.response.hosts, current);
+    const pinned = await applyHostKeyPinsGuarded(
+      result.response.hosts,
+      current,
+    );
     if (!current()) throw new SupersededAuthEraError();
     pinned.notify();
     if (!current()) throw new SupersededAuthEraError();

@@ -1,4 +1,7 @@
-import { applyHostKeyPins, holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostKeyPins,
+  holdHostPqKeyDigest,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -84,10 +87,7 @@ export async function readTaskHosts(
   cloud: TaskCloud,
 ): Promise<readonly HostListItem[]> {
   const bearer = cloud.bearer();
-  const answer = await fetchRegisteredHostsUnpinned(
-    cloud.authnBaseUrl,
-    bearer,
-  );
+  const answer = await fetchRegisteredHostsUnpinned(cloud.authnBaseUrl, bearer);
   if (cloud.bearer() !== bearer) throw signInChanged();
   if (answer.kind === "unauthorized") throw signInChanged();
   if (answer.kind === "network-error") {

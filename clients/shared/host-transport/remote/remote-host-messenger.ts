@@ -11,7 +11,10 @@ import {
   HostRpcError,
   HostTransportFailureError,
 } from "../host-messenger";
-import { markRequestNotSent, wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  markRequestNotSent,
+  wasRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { IRemoteSession } from "./remote-session";
 
 export function remoteConnectionFailure(
@@ -123,8 +126,13 @@ export class RemoteHostMessenger<
           error instanceof HostRpcError &&
           error.fatalDetails?.code === "HOST_HAS_PQ_KEY"
         ) {
-          const projected = remoteConnectionFailure(error.requestId, error.method);
-          throw wasRequestNotSent(error) ? markRequestNotSent(projected) : projected;
+          const projected = remoteConnectionFailure(
+            error.requestId,
+            error.method,
+          );
+          throw wasRequestNotSent(error)
+            ? markRequestNotSent(projected)
+            : projected;
         }
         throw error;
       });

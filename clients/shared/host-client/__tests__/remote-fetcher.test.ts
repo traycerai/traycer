@@ -110,7 +110,11 @@ describe("fetchRegisteredHostsViaHttp", () => {
         jsonResponse(200, {
           hosts: [
             base,
-            { ...base, hostId: "host-2", pqPublicKey: pqKeyWire("remote-fetcher-2") },
+            {
+              ...base,
+              hostId: "host-2",
+              pqPublicKey: pqKeyWire("remote-fetcher-2"),
+            },
             { ...base, hostId: "host-3", pqPublicKey: null },
           ],
         }),

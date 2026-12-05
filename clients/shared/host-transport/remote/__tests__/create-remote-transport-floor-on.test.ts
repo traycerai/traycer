@@ -19,7 +19,11 @@ describe("with APP_BUILD_PQ_FLOOR true", () => {
     vi.stubGlobal("fetch", fetchMock);
     const relay = new FakeRelayHost();
 
-    expect(dialerFor(relay, "host-floor-on-keyless", emptyStreamRegistry).build(null)).toBeNull();
+    expect(
+      dialerFor(relay, "host-floor-on-keyless", emptyStreamRegistry).build(
+        null,
+      ),
+    ).toBeNull();
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(relay.firstMessageLengths).toEqual([]);

@@ -132,7 +132,12 @@ export async function readDevHostDiscovery(
   const devEntries = dev.kind === "hosts" ? dev.entries : [];
   const listed = await registry.listRegisteredHosts(signIn.bearerToken);
   const current = await registry.signIn();
-  if (current === null || current.accountId !== signIn.accountId || current.bearerToken !== signIn.bearerToken) return { kind: "not-asked" };
+  if (
+    current === null ||
+    current.accountId !== signIn.accountId ||
+    current.bearerToken !== signIn.bearerToken
+  )
+    return { kind: "not-asked" };
   if (listed.kind !== "ok") {
     const last = registry.memory.last;
     const retained =

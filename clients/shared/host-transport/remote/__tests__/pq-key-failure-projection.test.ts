@@ -41,10 +41,12 @@ const OPTIONS: HostRequestOptions = {
   requiredHostMethodVersion: null,
 };
 
-async function rejectionOf(failure: HostTransportFailureError): Promise<unknown> {
-  const messenger = new RemoteHostMessenger(
-    { sendUnary: () => Promise.reject(failure) } as never,
-  );
+async function rejectionOf(
+  failure: HostTransportFailureError,
+): Promise<unknown> {
+  const messenger = new RemoteHostMessenger({
+    sendUnary: () => Promise.reject(failure),
+  } as never);
   return messenger.request("host.status" as never, {} as never, OPTIONS).then(
     () => null,
     (error: unknown) => error,
@@ -64,15 +66,24 @@ describe("a request that ends on the host-has-a-key terminal", () => {
       method: "host.status",
     });
     expect(mayHaveReachedHost(error)).toBe(true);
-    expect(error instanceof HostTransportFailureError && wasRequestNotSent(error)).toBe(false);
+    expect(
+      error instanceof HostTransportFailureError && wasRequestNotSent(error),
+    ).toBe(false);
   });
 
   it("keeps the not-sent mark when the request never went out", async () => {
-    const error = await rejectionOf(markRequestNotSent(sendFailure("HOST_HAS_PQ_KEY")));
+    const error = await rejectionOf(
+      markRequestNotSent(sendFailure("HOST_HAS_PQ_KEY")),
+    );
 
-    expect(error).toMatchObject({ message: "Remote session is closed", fatalDetails: null });
+    expect(error).toMatchObject({
+      message: "Remote session is closed",
+      fatalDetails: null,
+    });
     expect(mayHaveReachedHost(error)).toBe(false);
-    expect(error instanceof HostTransportFailureError && wasRequestNotSent(error)).toBe(true);
+    expect(
+      error instanceof HostTransportFailureError && wasRequestNotSent(error),
+    ).toBe(true);
   });
 
   it("leaves every other fatal as the session raised it", async () => {
@@ -83,25 +94,40 @@ describe("a request that ends on the host-has-a-key terminal", () => {
 });
 
 describe("a stream that ends on the host-has-a-key terminal", () => {
-  it("reports the ordinary closed-session failure, with no key code or wording", () => {
-    let handler: ((status: "closed", reason: StreamCloseReason | null) => void) | null = null;
+  type StatusListener = (
+    status: "closed",
+    reason: StreamCloseReason | null,
+  ) => void;
+
+  /** A client over a session whose status listener the test can drive. */
+  function observedStream(): {
+    readonly reasons: Array<StreamCloseReason | null>;
+    readonly emit: (reason: StreamCloseReason) => void;
+  } {
+    const captured: { listener: StatusListener | null } = { listener: null };
     const inner = {
       ...createInertStreamSession("test"),
-      onStatusChange: (
-        listener: (status: "closed", reason: StreamCloseReason | null) => void,
-      ) => {
-        handler = listener;
+      onStatusChange: (listener: StatusListener) => {
+        captured.listener = listener;
       },
     };
-    const client = new RemoteStreamClient(
-      { subscribeWithParamsProvider: () => inner } as never,
-    );
+    const client = new RemoteStreamClient({
+      subscribeWithParamsProvider: () => inner,
+    } as never);
     const reasons: Array<StreamCloseReason | null> = [];
     client
       .subscribeWithParamsProvider("s" as never, (() => ({})) as never)
       .onStatusChange((_status, reason) => reasons.push(reason));
+    return {
+      reasons,
+      emit: (reason) => captured.listener?.("closed", reason),
+    };
+  }
 
-    handler?.("closed", { kind: "fatalError", details: KEY_FATAL, signInVerdict: null });
+  it("reports the ordinary closed-session failure, with no key code or wording", () => {
+    const { reasons, emit } = observedStream();
+
+    emit({ kind: "fatalError", details: KEY_FATAL, signInVerdict: null });
 
     expect(reasons).toHaveLength(1);
     expect(reasons[0]).toMatchObject({
@@ -112,29 +138,14 @@ describe("a stream that ends on the host-has-a-key terminal", () => {
   });
 
   it("passes another fatal on unchanged", () => {
-    let handler: ((status: "closed", reason: StreamCloseReason | null) => void) | null = null;
-    const inner = {
-      ...createInertStreamSession("test"),
-      onStatusChange: (
-        listener: (status: "closed", reason: StreamCloseReason | null) => void,
-      ) => {
-        handler = listener;
-      },
-    };
-    const client = new RemoteStreamClient(
-      { subscribeWithParamsProvider: () => inner } as never,
-    );
-    const reasons: Array<StreamCloseReason | null> = [];
-    client
-      .subscribeWithParamsProvider("s" as never, (() => ({})) as never)
-      .onStatusChange((_status, reason) => reasons.push(reason));
+    const { reasons, emit } = observedStream();
     const other: StreamCloseReason = {
       kind: "fatalError",
       details: { ...KEY_FATAL, code: "UNAUTHORIZED" },
       signInVerdict: null,
     };
 
-    handler?.("closed", other);
+    emit(other);
 
     expect(reasons).toEqual([other]);
   });

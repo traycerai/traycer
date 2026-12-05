@@ -549,7 +549,10 @@ function installRemoteTransport(sessionsByKey: {
           const name = Object.keys(sessionsByKey).find(
             (candidate) => staticKeyHex(candidate) === options.hostPublicKey,
           );
-          return (name === undefined ? undefined : sessionsByKey[name]) ?? fakeRemoteSession();
+          return (
+            (name === undefined ? undefined : sessionsByKey[name]) ??
+            fakeRemoteSession()
+          );
         },
       );
       return {

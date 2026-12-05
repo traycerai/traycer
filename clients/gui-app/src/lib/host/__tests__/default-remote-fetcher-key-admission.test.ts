@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import {
@@ -39,7 +42,10 @@ function listItem(pqPublicKey: string | null): HostListItem {
 
 interface ClosableSession {
   readonly closeCalls: () => number;
-  readonly session: IRemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>;
+  readonly session: IRemoteSession<
+    VersionedRpcRegistry,
+    VersionedStreamRpcRegistry
+  >;
 }
 
 function heldKeylessSession(): ClosableSession {
@@ -96,9 +102,16 @@ function heldKeylessSession(): ClosableSession {
   return { closeCalls: () => closes, session: view };
 }
 
-function fetcherFor(item: HostListItem) {
+function fetcherFor(
+  item: HostListItem,
+  liveEra: () => { identity: string | null; credentialGeneration: number },
+) {
   // Only the members the fetcher reads are given.
-  const auth: Pick<AuthService, "isProjectingVerdictFor" | "fetchRegisteredHosts"> = {
+  const auth: Pick<
+    AuthService,
+    "isProjectingVerdictFor" | "fetchRegisteredHosts" | "currentAuthEra"
+  > = {
+    currentAuthEra: liveEra,
     isProjectingVerdictFor: () => false,
     fetchRegisteredHosts: () => Promise.resolve({ hosts: [item] }),
   };
@@ -120,9 +133,12 @@ describe("the renderer's directory fetch admits host keys", () => {
     const held = heldKeylessSession();
     const key = pqKeyWire("renderer-admission");
 
-    const outcome = await fetcherFor(listItem(key))({
+    const outcome = await fetcherFor(listItem(key), () => ({
       identity: "user-1",
-      generation: 1,
+      credentialGeneration: 1,
+    }))({
+      identity: "user-1",
+      credentialGeneration: 1,
     });
 
     expect(held.closeCalls()).toBe(1);
@@ -133,5 +149,25 @@ describe("the renderer's directory fetch admits host keys", () => {
       "host-renderer-admission",
     ]);
     expect(outcome.entries[0]).toMatchObject({ pqPublicKey: key });
+  });
+
+  it("holds no K, retires nothing and answers not-asked for a list whose era is no longer the live one", async () => {
+    const held = heldKeylessSession();
+    const key = pqKeyWire("renderer-admission-superseded");
+    const fetcher = fetcherFor(listItem(key), () => ({
+      identity: "user-1",
+      credentialGeneration: 2,
+    }));
+
+    const outcome = await fetcher({
+      identity: "user-1",
+      credentialGeneration: 1,
+    });
+
+    expect(outcome.kind).toBe("not-asked");
+    expect(held.closeCalls()).toBe(0);
+    expect(acceptHostPqKeyForDial("host-renderer-admission", S_HEX, null)).toBe(
+      true,
+    );
   });
 });

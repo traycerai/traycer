@@ -245,7 +245,11 @@ describe("a process with no pin store (phone, CLI)", () => {
 });
 
 describe("a read whose account or era is superseded before it is accepted", () => {
-  function rowFor(hostId: string, publicKey: string, pqPublicKey: string | null): HostListItem {
+  function rowFor(
+    hostId: string,
+    publicKey: string,
+    pqPublicKey: string | null,
+  ): HostListItem {
     return { ...row(pqPublicKey, publicKey), hostId };
   }
 

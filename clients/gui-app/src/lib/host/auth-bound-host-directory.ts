@@ -98,7 +98,10 @@ export function buildDefaultRemoteFetcher(
       }
       const current = (): boolean => {
         const live = auth.currentAuthEra();
-        return live.identity === era.identity && live.credentialGeneration === era.credentialGeneration;
+        return (
+          live.identity === era.identity &&
+          live.credentialGeneration === era.credentialGeneration
+        );
       };
       const pinned = await applyHostKeyPinsGuarded(response.hosts, current);
       if (!current()) throw new SupersededAuthEraError();
