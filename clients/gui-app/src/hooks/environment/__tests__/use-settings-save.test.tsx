@@ -1011,7 +1011,9 @@ function requestBody(request: EnvironmentTransportRequest): unknown {
 async function signOutAndReenterSameAccount(): Promise<void> {
   act(() => {
     authIdentityGeneration += 1;
-    useAuthStore.setState(useAuthStore.getInitialState(), true);
+    // A confirmed sign-out names the account it retired; a signed-out state
+    // that names none holds the prior identity.
+    useAuthStore.getState().setSignedOut();
   });
   await waitFor(() =>
     expect(useSettingsSaveMemoryStore.persist.getOptions().name).toBe(

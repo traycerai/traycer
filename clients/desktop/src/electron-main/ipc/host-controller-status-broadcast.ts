@@ -1,3 +1,4 @@
+import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { log } from "../app/logger";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import type {
@@ -60,6 +61,62 @@ export interface HostControllerStatusBroadcastBridge {
     | ((status: HostControllerStatus) => number | null)
     | null;
   fanOut(channel: string, payload: unknown): void;
+}
+
+export function projectHostControllerStatus(
+  status: HostControllerStatus,
+): HostControllerStatus {
+  const {
+    localAttempt,
+    download,
+    mutation,
+    lastEnsureFailure,
+    updateDeferral,
+  } = status;
+  return {
+    ...status,
+    localAttempt:
+      localAttempt?.error == null
+        ? localAttempt
+        : {
+            ...localAttempt,
+            error: {
+              ...localAttempt.error,
+              message: scrubSupportText(localAttempt.error.message),
+            },
+          },
+    download:
+      download?.lastError == null
+        ? download
+        : {
+            ...download,
+            lastError: scrubSupportText(download.lastError),
+          },
+    mutation:
+      mutation?.progress?.message == null
+        ? mutation
+        : {
+            ...mutation,
+            progress: {
+              ...mutation.progress,
+              message: scrubSupportText(mutation.progress.message),
+            },
+          },
+    lastEnsureFailure:
+      lastEnsureFailure === null
+        ? null
+        : {
+            ...lastEnsureFailure,
+            message: scrubSupportText(lastEnsureFailure.message),
+          },
+    updateDeferral:
+      updateDeferral === null
+        ? null
+        : {
+            ...updateDeferral,
+            message: scrubSupportText(updateDeferral.message),
+          },
+  };
 }
 
 // Extra in-process listeners keyed by bridge instance, so main-process code
@@ -181,7 +238,10 @@ export function registerHostControllerStatusBroadcast(
         : { ...source, activationPollGeneration: generation };
     if (disposed) return;
     try {
-      bridge.fanOut(RunnerHostEvent.hostControllerStatusChange, status);
+      bridge.fanOut(
+        RunnerHostEvent.hostControllerStatusChange,
+        projectHostControllerStatus(status),
+      );
     } catch (err) {
       // Isolated like the listener loop below so a dispatch failure (e.g. a
       // window destroyed mid-send) is never mistaken for an unhealthy

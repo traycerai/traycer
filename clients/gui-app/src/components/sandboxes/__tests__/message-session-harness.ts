@@ -19,6 +19,7 @@ export interface MessageSessionHarness {
   readonly sent: ChatSubscribeClientFrame[];
   openAsOwner(): void;
   acknowledgeSend(clientActionId: string): void;
+  startDelivery(messageId: string): void;
   rejectSend(clientActionId: string, reason: string): void;
 }
 
@@ -101,6 +102,24 @@ export function createMessageSessionHarness(input: {
           managedCommands: [],
           heldUpdates: [],
           portForwards: [],
+        },
+      });
+    },
+    startDelivery: (messageId) => {
+      live().onMessageDeliveryChanged({
+        kind: "messageDeliveryChanged",
+        hasBinaryPayload: false,
+        epicId: input.epicId,
+        chatId: input.chatId,
+        delivery: {
+          messageId,
+          revision: 1,
+          worktreeIntent: null,
+          state: {
+            phase: "started",
+            turnId: "turn",
+            assistantMessageId: "assistant",
+          },
         },
       });
     },

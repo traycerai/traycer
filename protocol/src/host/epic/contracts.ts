@@ -206,6 +206,7 @@ import {
 import {
   listChatRecordsRequestV13Schema,
   listChatRecordsResponseV17Schema,
+  listChatRecordsResponseV18Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -1927,6 +1928,37 @@ export const epicListChatRecordsV17 = defineRpcContract({
   schemaVersion: { major: 1, minor: 7 } as const,
   requestSchema: listChatRecordsRequestV13Schema,
   responseSchema: listChatRecordsResponseV17Schema,
+});
+
+// `@1.8` says on each row the chat's public id when the host knows it. Request
+// unchanged from `@1.3`; the row gains one required key, which an older peer's
+// schema strips.
+export const epicListChatRecordsV18 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV18Schema,
+});
+
+/**
+ * A `@1.7` host's rows carry no `publicId`. The upgraded row states `null`,
+ * the row having none to match; a client that keeps "an older host" apart from
+ * "no known public id" reads the negotiated minor, not this value.
+ */
+export const epicListChatRecordsUpgradeV17ToV18 = defineUpgradePath<
+  typeof epicListChatRecordsV17,
+  typeof epicListChatRecordsV18
+>({
+  from: epicListChatRecordsV17.schemaVersion,
+  to: epicListChatRecordsV18.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) =>
+    response.kind === "unchanged"
+      ? response
+      : {
+          ...response,
+          chats: response.chats.map((row) => ({ ...row, publicId: null })),
+        },
 });
 
 // Brings an evicted chat's records back onto its host before a message is

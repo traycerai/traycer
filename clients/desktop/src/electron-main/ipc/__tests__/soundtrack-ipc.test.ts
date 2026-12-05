@@ -29,6 +29,7 @@ const SIGNED_IN = {
   status: "signed-in" as const,
   token: "bearer-fixture",
   profile: { userId: "u1", userName: "Ada", email: "ada@example.com" },
+  credentialVersion: 0,
 };
 
 const MANIFEST = {

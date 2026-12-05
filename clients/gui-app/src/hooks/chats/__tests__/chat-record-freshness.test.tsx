@@ -32,7 +32,7 @@ import * as Y from "yjs";
 // makes the next field added to this response fail HERE, at compile time, instead
 // of silently leaving the mock a shape no host can produce - which is exactly how
 // `docResident` slipped past this file.
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV18 } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -105,13 +105,13 @@ interface Fixture {
   readonly listFailureCode: {
     value: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null;
   };
-  readonly records: ChatRecordSummaryV17[];
+  readonly records: ChatRecordSummaryV18[];
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
 function record(
-  overrides: Partial<ChatRecordSummaryV17>,
-): ChatRecordSummaryV17 {
+  overrides: Partial<ChatRecordSummaryV18>,
+): ChatRecordSummaryV18 {
   return {
     chatId: "chat-1",
     ownerUserId: VIEWER_ID,
@@ -133,6 +133,7 @@ function record(
     // exercises.
     docResident: false,
     evicted: false,
+    publicId: null,
     pendingMove: false,
     ...overrides,
   };
@@ -209,7 +210,7 @@ function newSession(): OpenedStoreForTest {
 function createFixture(
   initialListFailureCode: "E_HOST_UNSUPPORTED" | "RPC_ERROR" | null,
 ): Fixture {
-  const records: ChatRecordSummaryV17[] = [];
+  const records: ChatRecordSummaryV18[] = [];
   const listCalls = { value: 0 };
   const listFailureCode = { value: initialListFailureCode };
   const requestSeq = { value: 0 };

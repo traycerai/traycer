@@ -22,6 +22,7 @@ import type { StreamCloseReason } from "../../../../shared/host-transport/i-stre
 import type { StreamDoorObserver } from "../../../../shared/host-transport/host-door-state";
 import type { HostInstance } from "../../../../shared/host-transport/released-sign-on";
 import type { StreamMethodSupport } from "../../../../shared/host-transport/ws-stream-client";
+import type { HostCredentialMintFlow } from "../../../../shared/host-transport/host-credential-mint-flow";
 import { resolveHostAuth } from "../../internal/host-auth";
 import { resolveEndpoint } from "../../internal/host-rpc";
 import { config } from "../../config";
@@ -62,6 +63,7 @@ type CapturedStreamOptions = {
   readonly bearer: (hostId: string) => OpenFrameBearerSource | null;
   readonly releasedSignOn: { readonly signIn: BearerSourceProvider } | null;
   readonly door: StreamDoorObserver | undefined;
+  readonly hostCredentialMint: HostCredentialMintFlow | null;
 };
 
 // Shared, hoisted so the module mock factory can reference them.
@@ -73,6 +75,9 @@ const hoisted = vi.hoisted(() => ({
     sessions: [] as FakeSession[],
     bearer: null as CapturedStreamOptions["bearer"] | null,
     releasedSignIn: null as BearerSourceProvider | null,
+    hostCredentialMint: null as HostCredentialMintFlow | null,
+    provisioningSignal: null as AbortSignal | null,
+    mintStarted: null as (() => void) | null,
     doorAdmission: null as ((instance: HostInstance) => unknown) | null,
     admissionCalls: 0,
     judgeMode: "normal" as "normal" | "read-error" | "signed-out",
@@ -92,6 +97,7 @@ vi.mock("../../../../shared/host-transport/ws-stream-client", () => ({
   ) {
     hoisted.state.bearer = options.bearer;
     hoisted.state.releasedSignIn = options.releasedSignOn?.signIn ?? null;
+    hoisted.state.hostCredentialMint = options.hostCredentialMint ?? null;
     const door = options.door;
     hoisted.state.doorAdmission =
       door === undefined
@@ -123,6 +129,33 @@ vi.mock("node:os", async (importOriginal) => {
 vi.mock("../../internal/host-auth", () => ({
   resolveHostAuth: vi.fn(),
 }));
+
+vi.mock("../../auth/host-credential-mint", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../auth/host-credential-mint")>();
+  return {
+    ...actual,
+    createCliHostCredentialMintFlow: vi.fn(
+      (
+        options: Parameters<typeof actual.createCliHostCredentialMintFlow>[0],
+      ) => {
+        hoisted.state.provisioningSignal = options.signal;
+        return async () => {
+          hoisted.state.mintStarted?.();
+          return new Promise((resolve) => {
+            if (options.signal === null)
+              throw new Error("provisioning signal was not provided");
+            options.signal.addEventListener(
+              "abort",
+              () => resolve({ kind: "unavailable" }),
+              { once: true },
+            );
+          });
+        };
+      },
+    ),
+  };
+});
 
 vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
   const actual =
@@ -166,6 +199,17 @@ vi.mock("../../internal/host-rpc", async () => {
 const resolveHostAuthMock = vi.mocked(resolveHostAuth);
 const resolveEndpointMock = vi.mocked(resolveEndpoint);
 const pendingWorktreeCommands = new Set<Promise<void>>();
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolve = (_value: T): void => undefined;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
 
 const ctx = {} as CommandContext;
 
@@ -244,6 +288,9 @@ beforeEach(async () => {
   );
   hoisted.state.bearer = null;
   hoisted.state.releasedSignIn = null;
+  hoisted.state.hostCredentialMint = null;
+  hoisted.state.provisioningSignal = null;
+  hoisted.state.mintStarted = null;
   hoisted.state.doorAdmission = null;
   hoisted.state.admissionCalls = 0;
   hoisted.state.judgeMode = "normal";
@@ -407,6 +454,31 @@ describe("buildWorktreeDeleteCommand input validation", () => {
 });
 
 describe("buildWorktreeDeleteCommand command shape", () => {
+  it("aborts a pending host credential mint when the delete stream settles", async () => {
+    const mintStarted = deferred<void>();
+    hoisted.state.mintStarted = () => mintStarted.resolve(undefined);
+
+    const pending = startWorktreeDelete("/wt/x", ctx);
+    await waitForSessions(1);
+    const session = commandSession();
+    const mint = hoisted.state.hostCredentialMint;
+    if (mint === null) throw new Error("host credential mint was not wired");
+    const pendingMint = mint({ hostId: "host-1", reason: "missing" });
+    await mintStarted.promise;
+
+    session.frameHandler?.({
+      kind: "target.complete",
+      worktreePath: "/wt/x",
+      deleted: true,
+      hasBinaryPayload: false,
+    });
+    await expect(pending).resolves.toMatchObject({
+      data: { worktreePath: "/wt/x", deleted: true },
+    });
+    await expect(pendingMint).resolves.toEqual({ kind: "unavailable" });
+    expect(hoisted.state.provisioningSignal?.aborted).toBe(true);
+  });
+
   it("opens ONE start-mode command carrying a uuid and the single target", async () => {
     const pending = startWorktreeDelete("/wt/x", ctx);
 

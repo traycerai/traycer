@@ -909,6 +909,56 @@ describe("HostClient", () => {
     expectTypeOf(keyedCall).returns.toEqualTypeOf<Promise<{ pong: true }>>();
   });
 
+  it("drops a canceled dispatch still waiting for its turn in a FIFO", async () => {
+    const first = Promise.withResolvers<{ pong: true }>();
+    const ping = vi.fn(() => Promise.resolve({ pong: true as const }));
+    ping.mockReturnValueOnce(first.promise);
+    const messenger = new MockHostMessenger({
+      registry,
+      handlers: { "host.ping": ping },
+      requestId: () => "request",
+    });
+    const client = new HostClient({
+      registry,
+      messenger,
+      invalidator: new RecordingInvalidator(),
+      schedulingPolicy: {
+        modeFor: () => "fifo",
+        joinResponseTimeoutMs: () => null,
+      },
+      findHostById: () => mockLocalHostEntry,
+    });
+    client.setRequestContext(makeContext("user-1", "token"));
+    const requester = client.createRequester(mockLocalHostEntry);
+    const dispatch = new AbortController();
+    const options = {
+      callerVersion: pingV10.schemaVersion,
+      fallbackWireVersions: [],
+      idempotencyKey: null,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      signal: undefined,
+    };
+    const active = requester.requestAsVersion("host.ping", {}, options);
+    const queued = requester.requestAsVersion(
+      "host.ping",
+      {},
+      {
+        ...options,
+        dispatchSignal: dispatch.signal,
+      },
+    );
+    const rejected = expect(queued).rejects.toBe("cleared");
+    dispatch.abort("cleared");
+    const after = requester.requestAsVersion("host.ping", {}, options);
+    first.resolve({ pong: true });
+    await active;
+    await rejected;
+    await after;
+    expect(ping).toHaveBeenCalledTimes(2);
+    client.dispose();
+  });
+
   describe("requestWithOptions", () => {
     const timedSchedulingPolicy: RpcSchedulingPolicy<typeof registry> = {
       modeFor: () => "latest",

@@ -132,13 +132,13 @@ describe("new words on the same Epic after the person approved discarding", () =
     a.answer = "userConfirmedDiscard";
     shell.nativeTabWindows.add(a.window.windowId);
     const capture = Promise.withResolvers<void>();
-    shell.captureHeld = capture.promise;
+    shell.profileCaptureHeld = capture.promise;
     const gone = closed(a.window);
 
     a.window.close();
     await vi.waitFor(
       () => {
-        expect(shell.captureStarted).toBe(1);
+        expect(shell.profileCaptures).toEqual([a.window.windowId]);
       },
       { timeout: 3_000 },
     );
@@ -147,6 +147,7 @@ describe("new words on the same Epic after the person approved discarding", () =
     await gone;
 
     expect(a.window.isDestroyed()).toBe(true);
+    expect(shell.captureStarted).toBe(1);
     expect(a.quitQuestions).toHaveLength(1);
   });
 });

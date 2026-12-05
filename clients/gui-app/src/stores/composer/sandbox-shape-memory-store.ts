@@ -1,7 +1,9 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { StageShape } from "@/lib/sandboxes/sandbox-stage-model";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * The shape a person last chose behind a New row's gear, per configuration:
@@ -31,7 +33,7 @@ interface SandboxShapeMemoryState {
 }
 
 export const useSandboxShapeMemoryStore = create<SandboxShapeMemoryState>()(
-  persist(
+  persistRouted(
     (set) => ({
       byHost: {},
       lastConfigurationByHost: {},
@@ -59,7 +61,7 @@ export const useSandboxShapeMemoryStore = create<SandboxShapeMemoryState>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.sandboxShapeMemory)),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         byHost: state.byHost,
         lastConfigurationByHost: state.lastConfigurationByHost,

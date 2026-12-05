@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer, type IpcRendererEvent } from "electron";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import {
@@ -138,146 +139,146 @@ export interface HostManagementBridgeSurface {
 export function buildHostManagementBridge(): HostManagementBridgeSurface {
   return {
     getHostControllerStatus: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostControllerStatusGet,
       ) as Promise<HostControllerStatus>,
     convergeReady: (force) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostConvergeReady, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostConvergeReady, {
         force,
       }) as Promise<MutationOutcome<ConvergeReadyOk>>,
     applyStaged: (trigger, force) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostApplyStaged, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostApplyStaged, {
         trigger,
         force,
       }) as Promise<MutationOutcome<ApplyStagedOk>>,
     activateInstalled: (force, retryWhenIdle) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostActivateInstalled, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostActivateInstalled, {
         force,
         retryWhenIdle,
       }) as Promise<MutationOutcome<ActivateInstalledOk>>,
     deferIdleActivation: (target) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostDeferIdleActivation,
         target,
       ) as Promise<boolean>,
     activateIdleHandoff: (handoff, force, retryWhenIdle) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostActivateInstalled, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostActivateInstalled, {
         force,
         handoff,
         retryWhenIdle,
       }) as Promise<MutationOutcome<ActivateInstalledOk>>,
     installVersion: (pin, force) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostInstallVersion, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostInstallVersion, {
         pin,
         force,
       }) as Promise<MutationOutcome<InstallVersionOk>>,
     uninstallHost: ({ all }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostUninstall, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostUninstall, {
         all,
       }) as Promise<HostUninstallResult>,
     uninstallTraycer: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerAppUninstall,
       ) as Promise<TraycerUninstallResult>,
     getRemovalState: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostRemovalGet,
       ) as Promise<HostRemovalState>,
     clearRemoval: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostRemovalClear,
       ) as Promise<void>,
     restartHost: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostRestart,
       ) as Promise<HostRestartRequestResult>,
     getHostLogs: ({ tailLines, expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostLogs, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostLogs, {
         tailLines,
         expectedHostId,
       }) as Promise<HostLogsTailResult>,
     runDoctor: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostDoctor,
         input,
       ) as Promise<HostDoctorReport>,
     availableVersions: ({ includePreReleases }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostAvailable, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostAvailable, {
         includePreReleases,
       }) as Promise<HostAvailableSnapshot>,
     installedRecord: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostInstalled,
       ) as Promise<HostInstalledRecord | null>,
     registerService: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerServiceRegister) as Promise<
+      invokeRunnerHost(RunnerHostInvoke.traycerServiceRegister) as Promise<
         MutationOutcome<ServiceRegistrationOk>
       >,
     deregisterService: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerServiceDeregister,
       ) as Promise<void>,
     registryCheck: ({ force }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerRegistryCheck, {
+      invokeRunnerHost(RunnerHostInvoke.traycerRegistryCheck, {
         force,
       }) as Promise<HostRegistryUpdateState>,
     freePortAndRestart: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerFreePortAndRestart,
         input,
       ) as Promise<FreePortAndRestartResult>,
     freePortAndRestartIfIdle: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerFreePortAndRestartIfIdle,
         input,
       ) as Promise<DoctorRepairDispatch>,
     cliManifest: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerCliManifestRead,
       ) as Promise<CliInstallManifestSnapshot | null>,
     maintenanceUpdateCheck: ({ includePreReleases, expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerMaintenanceUpdateCheck, {
+      invokeRunnerHost(RunnerHostInvoke.traycerMaintenanceUpdateCheck, {
         includePreReleases,
         expectedHostId,
       }) as Promise<HostUpdateCheckResponseV11>,
     maintenanceDoctor: ({ expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerMaintenanceDoctor, {
+      invokeRunnerHost(RunnerHostInvoke.traycerMaintenanceDoctor, {
         expectedHostId,
       }) as Promise<MaintenanceDoctorProjection>,
     maintenanceInstallationInfo: ({ expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerMaintenanceInstallationInfo, {
+      invokeRunnerHost(RunnerHostInvoke.traycerMaintenanceInstallationInfo, {
         expectedHostId,
       }) as Promise<HostGetInstallationInfoResponse>,
     maintenanceInstallVersion: ({ version, force, expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerMaintenanceInstallVersion, {
+      invokeRunnerHost(RunnerHostInvoke.traycerMaintenanceInstallVersion, {
         version,
         force,
         expectedHostId,
       }) as Promise<MaintenanceInstallDispatch>,
     restartHostIfIdle: ({ expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostRestartIfIdle, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostRestartIfIdle, {
         expectedHostId,
       }) as Promise<HostRestartRequestResult>,
     restartHostServiceIfHostIdle: ({ expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostServiceRestartIfHostIdle, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostServiceRestartIfHostIdle, {
         expectedHostId,
       }) as Promise<HostServiceRestartResult>,
     runDoctorRepairQueued: ({ repair, expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerDoctorRepairQueued, {
+      invokeRunnerHost(RunnerHostInvoke.traycerDoctorRepairQueued, {
         repair,
         expectedHostId,
       }) as Promise<QueuedDoctorRepairResult>,
     runDoctorRepairIfIdle: ({ repair, expectedHostId }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerDoctorRepairIfIdle, {
+      invokeRunnerHost(RunnerHostInvoke.traycerDoctorRepairIfIdle, {
         repair,
         expectedHostId,
       }) as Promise<DoctorRepairDispatch>,
     getHostName: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostNameGet,
       ) as Promise<HostNameSettings>,
     setHostName: ({ customName }) =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerHostNameSet, {
+      invokeRunnerHost(RunnerHostInvoke.traycerHostNameSet, {
         customName,
       }) as Promise<HostNameSettings>,
   };

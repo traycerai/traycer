@@ -6,11 +6,16 @@ import {
 } from "@/lib/auth/auth-service";
 import { useAuthServiceError } from "@/hooks/auth/use-auth-service-error";
 import { useAuthService } from "@/lib/host";
-import { authSessionExpiredToast } from "@/lib/toast/channels";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { signInAttemptMessage } from "@/lib/auth/sign-in-attempt-message";
+import {
+  authSessionExpiredToast,
+  authSignInFailureToast,
+} from "@/lib/toast/channels";
+import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * Global auth lifecycle bridge for stored-session or refresh-token expiry.
+ * Global auth notices for an expired session or a failed sign-in that leaves
+ * the committed session open.
  *
  * `AuthService` owns the state transition and keeps `lastError` as the durable
  * boundary signal. This bridge consumes the session-expired state, emits the
@@ -39,6 +44,12 @@ export function AuthSessionExpiredToastBridge(): null {
   const lastError = useAuthServiceError(auth);
 
   useEffect(() => {
+    const failureMessage = signInAttemptMessage(lastError);
+    if (failureMessage !== null && admitsLocalPlane(status)) {
+      authSignInFailureToast.error(failureMessage);
+      auth.clearLastError();
+      return;
+    }
     const awaitingSignIn = status === "signed-out" || status === "unverified";
     if (!awaitingSignIn) {
       return;

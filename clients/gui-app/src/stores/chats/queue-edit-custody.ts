@@ -1,3 +1,7 @@
+import {
+  queueEditDraftFingerprint,
+  type QueueEditDraftEvidence,
+} from "@traycer-clients/shared/landing-send-operations";
 import type {
   OpenChatQueuedItem,
   OpenChatQueueState,
@@ -614,11 +618,34 @@ export function queueEditContentMatches(
   sent: JsonContent,
   held: JsonContent,
 ): boolean {
-  if (!everyImageIsHashed(sent) || !everyImageIsHashed(held)) return false;
-  return (
-    canonicalJson(withImagesByHash(sent)) ===
-    canonicalJson(withImagesByHash(held))
-  );
+  const submitted = comparableQueueEditContent(sent);
+  return submitted !== null && submitted === comparableQueueEditContent(held);
+}
+
+function comparableQueueEditContent(content: JsonContent): string | null {
+  return everyImageIsHashed(content)
+    ? canonicalJson(withImagesByHash(content))
+    : null;
+}
+
+/** Only comparable changed content can prove a live edit without its action ACK. */
+export function queueEditDraftEvidence(
+  messageId: string,
+  sent: JsonContent,
+  original: JsonContent,
+): QueueEditDraftEvidence {
+  const before = comparableQueueEditContent(original);
+  const after = comparableQueueEditContent(sent);
+  return before === null || after === null || before === after
+    ? { messageId }
+    : { messageId, fingerprint: queueEditDraftFingerprint(after) };
+}
+
+export function queueEditHostContentFingerprint(
+  content: JsonContent,
+): string | null {
+  const comparable = comparableQueueEditContent(content);
+  return comparable === null ? null : queueEditDraftFingerprint(comparable);
 }
 
 /**
@@ -917,6 +944,27 @@ function followUpShownApplied(
   );
 }
 
+function uncertainDesktopDraftEdit(
+  record: QueueEditRecord,
+  verdict: QueueEditVerdict | null,
+): boolean {
+  return (
+    (verdict === "unknown" || verdict === "unconfirmable") &&
+    record.restore.draftDeliveries?.some(
+      ({ source }) => source !== undefined,
+    ) === true
+  );
+}
+
+function recoveredFollowUpRefusal(record: QueueEditRecord) {
+  const followUpRefused = record.followUp === "rejected";
+  return {
+    followUpRefused,
+    hostReason: followUpRefused ? record.followUpReason : null,
+    hostCode: followUpRefused ? record.followUpCode : null,
+  };
+}
+
 /**
  * Account for one record that has a frame no ack will answer, from what the
  * host shows now.
@@ -924,6 +972,7 @@ function followUpShownApplied(
 function accountForUnconfirmedRecord(
   record: QueueEditRecord,
   evidence: QueueEditEvidence,
+  mainOwnsDraft: boolean,
 ): SettledQueueEditRecord {
   const row =
     evidence.queue.items.find(
@@ -937,8 +986,14 @@ function accountForUnconfirmedRecord(
     record.followUp === "accepted" ||
     (record.followUp === "unconfirmed" &&
       followUpShownApplied(record, row, evidence));
+  const followUp = followUpApplied ? "accepted" : record.followUp;
+  if (mainOwnsDraft && uncertainDesktopDraftEdit(record, verdict))
+    // The take still holds the submitted text while the host can answer.
+    return {
+      record: followUp === record.followUp ? record : { ...record, followUp },
+      settlements: [],
+    };
   if (verdict === "unconfirmable") {
-    const followUpRefused = record.followUp === "rejected";
     return {
       record: null,
       settlements: [
@@ -947,9 +1002,7 @@ function accountForUnconfirmedRecord(
           clientActionId: record.editActionId,
           followUpApplied,
           followUpIsNoOp: record.followUpIsNoOp,
-          followUpRefused,
-          hostReason: followUpRefused ? record.followUpReason : null,
-          hostCode: followUpRefused ? record.followUpCode : null,
+          ...recoveredFollowUpRefusal(record),
         },
       ],
     };
@@ -966,10 +1019,7 @@ function accountForUnconfirmedRecord(
           clientActionId: record.followUpActionId,
           intent: record.intent,
           followUpApplied,
-          followUpRefused: record.followUp === "rejected",
-          hostReason:
-            record.followUp === "rejected" ? record.followUpReason : null,
-          hostCode: record.followUp === "rejected" ? record.followUpCode : null,
+          ...recoveredFollowUpRefusal(record),
         },
       ],
     };
@@ -980,7 +1030,6 @@ function accountForUnconfirmedRecord(
   // time a transcript message settles the text. Evidence dropped here could
   // not be read again, and a prompt that then ran with its earlier text would
   // be settled with nothing said about the second frame having gone ahead.
-  const followUp = followUpApplied ? "accepted" : record.followUp;
   if (edit === record.edit && followUp === record.followUp) {
     return settleQueueEditRecord(record, UNCONFIRMED_RETURN);
   }
@@ -1029,6 +1078,7 @@ export function accountForQueueEdits(input: {
   readonly records: QueueEditRecords;
   readonly sweptActionIds: ReadonlySet<string>;
   readonly evidence: QueueEditEvidence;
+  readonly mainOwnsDraft?: boolean;
 }): QueueEditFold {
   let records = input.records;
   const settlements: QueueEditSettlement[] = [];
@@ -1038,7 +1088,11 @@ export function accountForQueueEdits(input: {
     if (swept.edit !== "unconfirmed" && swept.followUp !== "unconfirmed") {
       continue;
     }
-    const accounted = accountForUnconfirmedRecord(swept, input.evidence);
+    const accounted = accountForUnconfirmedRecord(
+      swept,
+      input.evidence,
+      input.mainOwnsDraft === true,
+    );
     if (accounted.record === record && accounted.settlements.length === 0) {
       continue;
     }

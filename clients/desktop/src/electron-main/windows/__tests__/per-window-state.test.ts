@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PerWindowSnapshot } from "../../../ipc-contracts/window-types";
 import { DesktopStateStore } from "../desktop-state-store";
 import { EpicWindowOwnership } from "../epic-window-ownership";
-import { PerWindowState } from "../per-window-state";
+import { PerWindowState, type PerWindowStateChange } from "../per-window-state";
 
 const logger = {
   warn: vi.fn(),
@@ -100,9 +100,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     await store.load();
     const perWindowState = new PerWindowState(store);
     const failure = new Error("disk unavailable");
-    const write = vi
-      .spyOn(store, "setWindowSnapshot")
-      .mockRejectedValueOnce(failure);
+    vi.spyOn(store, "setWindowSnapshots").mockRejectedValueOnce(failure);
 
     await expect(
       perWindowState.update("window-a", { activeRoute: "/epics" }),
@@ -112,8 +110,13 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       activeRoute: "/settings",
     });
     expect(acknowledgement.revision).toBe(2);
-    await expect(store.flush()).resolves.toBeUndefined();
-    expect(write).toHaveBeenCalledTimes(2);
+    await store.flush();
+    const reopened = new DesktopStateStore({ filePath, logger });
+    await reopened.load();
+    expect(reopened.getWindowSnapshots()["window-a"]).toMatchObject({
+      revision: 2,
+      activeRoute: "/settings",
+    });
   });
 
   it("persists per-window snapshots and ownership in the desktop state file", async () => {
@@ -138,6 +141,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           selection: null,
           lastTouchedAt: 0,
           settings: DRAFT_SETTINGS_PAYLOAD,
+          runSettingsKey: "original-draft-id",
           workspace: null,
           closed: null,
         },
@@ -172,6 +176,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           selection: null,
           lastTouchedAt: 0,
           settings: DRAFT_SETTINGS_PAYLOAD,
+          runSettingsKey: "original-draft-id",
           workspace: null,
           closed: null,
         },
@@ -257,7 +262,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     const deleteSpy = vi.spyOn(store, "deleteWindowSnapshot");
     const perWindowState = new PerWindowState(store);
 
-    const origins: Array<"update" | "clear"> = [];
+    const origins: PerWindowStateChange["origin"][] = [];
     perWindowState.on("change", (change) => {
       origins.push(change.origin);
     });

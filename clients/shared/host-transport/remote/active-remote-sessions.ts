@@ -564,6 +564,16 @@ export function acquireRemoteSession<
       session.subscribeAtVersion(method, schemaVersion, params),
     subscribeWithParamsProvider: (method, paramsProvider) =>
       session.subscribeWithParamsProvider(method, paramsProvider),
+    subscribeWithParamsProviderAtVersion: (
+      method,
+      schemaVersion,
+      paramsProvider,
+    ) =>
+      session.subscribeWithParamsProviderAtVersion(
+        method,
+        schemaVersion,
+        paramsProvider,
+      ),
     notifyBearerRotated: () => session.notifyBearerRotated(),
     notifyCloudVerdictChanged: () => session.notifyCloudVerdictChanged(),
     wake: (reason, probe) => {

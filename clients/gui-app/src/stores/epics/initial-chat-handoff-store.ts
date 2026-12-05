@@ -1,7 +1,11 @@
+import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { create, type StoreApi } from "zustand";
+import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
@@ -9,6 +13,18 @@ import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
+import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
+import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
+import {
+  desktopUndeliveredSends,
+  markMintedUndeliveredSend,
+  takeMintedUndeliveredSend,
+  readUndeliveredSend,
+  readUndeliveredSendAt,
+  takeStaleUndeliveredSendRefusal,
+  requireUndeliveredSendsLoaded,
+} from "@/lib/persist/undelivered-sends-port";
+import { recordMapStorageKey } from "@/lib/persist/keys";
 
 export type InitialChatHandoffStatus =
   | "pending"
@@ -31,6 +47,8 @@ export interface InitialChatHandoff {
   readonly chatId: string | null;
   readonly status: InitialChatHandoffStatus;
   readonly content: JsonContent;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
+  readonly accountContext?: AccountContext;
   readonly settings: ChatRunSettings;
   /**
    * Resolved worktree intent captured at landing-composer Send time. The
@@ -52,6 +70,9 @@ export interface InitialChatHandoff {
   readonly failureReason: string | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+  /** Imported from a build that had no main-process landing send stamp. */
+  readonly importedPending?: true;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
 export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope {
@@ -62,6 +83,8 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
    */
   readonly chatId: string;
   readonly content: JsonContent;
+  readonly browserAnnotations?: readonly BrowserAnnotationRecord[] | undefined;
+  readonly accountContext?: AccountContext;
   readonly settings: ChatRunSettings;
   readonly worktreeIntent: WorktreeIntent | null;
   readonly placement: ExplicitTilePlacement | null;
@@ -71,6 +94,7 @@ export interface RegisterInitialChatHandoffInput extends InitialChatHandoffScope
   readonly messageId: string;
   readonly clientActionId: string;
   readonly createdAt: number;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
 interface InitialChatHandoffStore {
@@ -102,6 +126,7 @@ interface InitialChatHandoffStore {
     reason: string,
   ) => boolean;
   consume: (scope: InitialChatHandoffScope) => void;
+  finishImportedPending: (handoff: InitialChatHandoff, landed: boolean) => void;
   resetForTests: () => void;
 }
 
@@ -250,6 +275,12 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               chatId: input.chatId,
               status: "pending",
               content: input.content,
+              ...(input.browserAnnotations === undefined
+                ? {}
+                : { browserAnnotations: input.browserAnnotations }),
+              ...(input.accountContext === undefined
+                ? {}
+                : { accountContext: input.accountContext }),
               settings: input.settings,
               worktreeIntent: input.worktreeIntent,
               placement: input.placement,
@@ -258,13 +289,21 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
               failureReason: null,
               createdAt: input.createdAt,
               updatedAt: input.createdAt,
+              ...(input.draftDeliveries === undefined
+                ? {}
+                : { draftDeliveries: input.draftDeliveries }),
             },
           },
         }));
       },
       markChatCreated: (scope, chatId) =>
         updateHandoff(set, scope, (handoff) => {
-          if (handoff.status === "failed") return null;
+          if (
+            handoff.status === "failed" ||
+            handoff.status === "sending" ||
+            handoff.importedPending === true
+          )
+            return null;
           if (handoff.chatId !== null && handoff.chatId !== chatId) return null;
           return {
             ...handoff,
@@ -316,12 +355,16 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           };
         }),
       markFailed: (scope, reason) =>
-        updateHandoff(set, scope, (handoff) => ({
-          ...handoff,
-          status: "failed",
-          failureReason: reason,
-          updatedAt: Date.now(),
-        })),
+        updateHandoff(set, scope, (handoff) =>
+          handoff.importedPending === true
+            ? null
+            : {
+                ...handoff,
+                status: "failed",
+                failureReason: reason,
+                updatedAt: Date.now(),
+              },
+        ),
       markFailedByAction: (scope, chatId, clientActionId, reason) =>
         updateHandoff(set, scope, (handoff) => {
           if (handoff.chatId !== chatId) return null;
@@ -342,6 +385,24 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
           return { handoffs: next };
         });
       },
+      finishImportedPending: (handoff, landed) => {
+        set((state) => {
+          const current = selectInitialChatHandoff(state, handoff);
+          if (!sameImportedPending(current, handoff)) return state;
+          const next = { ...state.handoffs };
+          if (landed) {
+            const { importedPending: _imported, ...confirmed } = current;
+            // Observe the original message's confirmation through the chat
+            // lifecycle. A positive deadline lookup must never resend it.
+            next[handoff.key] = {
+              ...confirmed,
+              status: "sending",
+              updatedAt: Date.now(),
+            };
+          } else delete next[handoff.key];
+          return { handoffs: next };
+        });
+      },
       resetForTests: () => {
         set({ handoffs: {} });
       },
@@ -354,7 +415,14 @@ export const useInitialChatHandoffStore = create<InitialChatHandoffStore>()(
       // `migrateInitialChatHandoffState` handles all three, and is idempotent
       // for a blob already at any of them.
       version: 4,
-      storage: createJSONStorage(() => localStorage),
+      // The desktop keeps one record per handoff in main, each written as a
+      // compare-and-set, so a window's stale map never drops another's
+      // handoff. The web and the phone keep the whole map in Local Storage.
+      storage: createJSONStorage(() =>
+        desktopUndeliveredSends()
+          ? createDesktopRecordMapStorage("handoffs", () => [])
+          : localStorage,
+      ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
       // Serialization boundary: a persisted handoff NEVER carries base64. A
       // handoff registered by this build is hash-only already — the composers
@@ -403,12 +471,157 @@ export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
   return [scope.userId ?? "user:none", scope.epicId].join(KEY_SEPARATOR);
 }
 
+/**
+ * Registers a handoff and answers whether it was saved; a caller sends no
+ * create for one that was not, and keeps its draft. On the desktop main may
+ * refuse the write (another window changed that record) without an error,
+ * so the record is read back. The web and the phone keep Local Storage's
+ * behaviour: a failed write throws, as it always has.
+ *
+ * One attempt. A person's first-message gesture registers through
+ * `registerFirstMessageHandoff` instead.
+ */
+export function registerInitialChatHandoff(
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  if (!desktopUndeliveredSends()) {
+    useInitialChatHandoffStore.getState().register(input);
+    return true;
+  }
+  return registerOnDesktop(input);
+}
+
+/**
+ * `registerInitialChatHandoff` for a person sending a first message. When
+ * main refuses it only because this window's list of the handoffs is older
+ * than its floor, the window lists them again and decides once more, still
+ * expecting no handoff for the epic: one another window saved meanwhile is
+ * kept, and this gesture is refused. Not when a clear came between: the
+ * gesture began in the lifetime it ended.
+ */
+export function registerFirstMessageHandoff(
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  if (!desktopUndeliveredSends()) return registerInitialChatHandoff(input);
+  const name = persistKey(STORE_KEYS.initialChatHandoff);
+  const key = initialChatHandoffKey(input);
+  const recordKey = recordMapStorageKey(name, key);
+  let lifetime: number;
+  try {
+    lifetime = readUndeliveredSendAt(name).revision;
+  } catch {
+    return false;
+  }
+  takeStaleUndeliveredSendRefusal(recordKey);
+  if (registerOnDesktop(input)) return true;
+  if (!takeStaleUndeliveredSendRefusal(recordKey)) return false;
+  try {
+    // A synchronous storage hydrates in this call, listing the handoffs.
+    void useInitialChatHandoffStore.persist.rehydrate();
+    if (readUndeliveredSendAt(name).revision !== lifetime) return false;
+    if (Object.hasOwn(useInitialChatHandoffStore.getState().handoffs, key))
+      return false;
+  } catch {
+    return false;
+  }
+  return registerOnDesktop(input);
+}
+
+function registerOnDesktop(input: RegisterInitialChatHandoffInput): boolean {
+  try {
+    useInitialChatHandoffStore.getState().register(input);
+  } catch {
+    forgetUnsavedHandoff(input);
+    return false;
+  }
+  if (handoffSaved(input)) return true;
+  forgetUnsavedHandoff(input);
+  return false;
+}
+
+/** Register a first message for an epic minted by this gesture. */
+export function registerMintedFirstMessageHandoff(
+  input: RegisterInitialChatHandoffInput,
+): boolean {
+  const recordKey = recordMapStorageKey(
+    persistKey(STORE_KEYS.initialChatHandoff),
+    initialChatHandoffKey(input),
+  );
+  markMintedUndeliveredSend(recordKey);
+  try {
+    return registerFirstMessageHandoff(input);
+  } finally {
+    // The preliminary read can fail before the write consumes the hint.
+    takeMintedUndeliveredSend(recordKey);
+  }
+}
+
+function handoffSaved(input: RegisterInitialChatHandoffInput): boolean {
+  try {
+    const raw = readUndeliveredSend(
+      recordMapStorageKey(
+        persistKey(STORE_KEYS.initialChatHandoff),
+        initialChatHandoffKey(input),
+      ),
+    );
+    const stored: unknown = raw === null ? null : JSON.parse(raw);
+    return (
+      isRecord(stored) &&
+      stored.chatId === input.chatId &&
+      stored.clientActionId === input.clientActionId
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Memory only: main never saved it, and reloads the store from disk. */
+function forgetUnsavedHandoff(input: RegisterInitialChatHandoffInput): void {
+  const key = initialChatHandoffKey(input);
+  try {
+    useInitialChatHandoffStore.setState((state) => {
+      const current = Object.hasOwn(state.handoffs, key)
+        ? state.handoffs[key]
+        : null;
+      if (current?.clientActionId !== input.clientActionId) return state;
+      const next = { ...state.handoffs };
+      delete next[key];
+      return { handoffs: next };
+    });
+  } catch {
+    // The reload that follows a failed write puts disk's copy back.
+  }
+}
+
 export function selectInitialChatHandoff(
   state: Pick<InitialChatHandoffStore, "handoffs">,
   scope: InitialChatHandoffScope,
 ): InitialChatHandoff | null {
   const key = initialChatHandoffKey(scope);
   return Object.hasOwn(state.handoffs, key) ? state.handoffs[key] : null;
+}
+
+export function sameImportedPending(
+  current: InitialChatHandoff | null,
+  original: InitialChatHandoff,
+): current is InitialChatHandoff {
+  return (
+    current?.importedPending === true &&
+    current.status === "pending" &&
+    current.createdAt === original.createdAt &&
+    current.clientActionId === original.clientActionId
+  );
+}
+
+export function importedPendingStillSaved(
+  handoff: InitialChatHandoff,
+): boolean {
+  const raw = readUndeliveredSend(
+    recordMapStorageKey(persistKey(STORE_KEYS.initialChatHandoff), handoff.key),
+  );
+  if (raw === null) return false;
+  const current: unknown = JSON.parse(raw);
+  return isPersistedHandoff(current) && sameImportedPending(current, handoff);
 }
 
 /**
@@ -476,14 +689,25 @@ function updateHandoff(
  * next attachment. "Until the handoff is consumed or fails" is what the
  * paragraph above promises; this is the half that makes "or fails" true.
  */
+installDesktopUndeliveredSendsFollow(
+  useInitialChatHandoffStore,
+  persistKey(STORE_KEYS.initialChatHandoff),
+);
+
 registerExtraImageRootSource({
   hashes: () => {
+    // Unknown until this window has read the handoffs from main.
+    requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.initialChatHandoff));
     const hashes: string[] = [];
     for (const handoff of Object.values(
       useInitialChatHandoffStore.getState().handoffs,
     )) {
       if (handoff.status === "failed") continue;
       hashes.push(...blobHashesFromContent(handoff.content));
+      if (handoff.browserAnnotations !== undefined)
+        hashes.push(
+          ...collectAnnotationImageHashes(handoff.browserAnnotations),
+        );
     }
     return hashes;
   },

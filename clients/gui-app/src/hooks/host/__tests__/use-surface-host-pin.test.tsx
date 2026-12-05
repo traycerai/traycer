@@ -27,7 +27,23 @@ const boundary = vi.hoisted(() => ({
   effectiveHostId: "effective-host" as string | null,
   leases: [] as HostLeaseSnapshot[],
   authorityAttached: false,
+  heldEffects: null as Array<() => void> | null,
 }));
+
+vi.mock("react", async (importOriginal) => {
+  const react = await importOriginal<typeof import("react")>();
+  return {
+    ...react,
+    useEffect: (
+      effect: () => void | (() => void),
+      dependencies: readonly unknown[] | undefined,
+    ) =>
+      react.useEffect(() => {
+        if (boundary.heldEffects === null) return effect();
+        boundary.heldEffects.push(effect);
+      }, dependencies),
+  };
+});
 
 vi.mock("@/hooks/epic/use-epic-node-host-ids", () => ({
   useEpicNodeHostIds: () => boundary.nodeHostIds,
@@ -59,6 +75,14 @@ import {
   useSurfaceHostSelectionStore,
   type SurfaceKind,
 } from "@/stores/host/surface-host-selection-store";
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  installedAccountPreferences,
+  openDesktopPreferences,
+} from "@/lib/persist/preference-storage";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 const TASK_PANEL_KINDS = [
   "git-diff",
@@ -90,12 +114,90 @@ beforeEach(() => {
   boundary.effectiveHostId = "effective-host";
   boundary.leases = [];
   boundary.authorityAttached = false;
+  useSelectionAuthorityStore.getState().reset();
   resetStore();
 });
 
 afterEach(() => {
+  boundary.heldEffects = null;
   cleanup();
   resetStore();
+});
+
+it("preserves B's stored pin when an effect from A's render runs after the switch", async () => {
+  const main = await DesktopStateTestMain.create();
+  const key = "traycer-gui-app:surface-host-selection";
+  const surface = composerSurfaceKey(null);
+  const accountA = { accountId: "alice", legacyEmail: "a@example.com" };
+  const accountB = { accountId: "bob", legacyEmail: "b@example.com" };
+  const setAccount = (account: typeof accountA): void => {
+    main.setSignedIn(account.accountId, account.legacyEmail);
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: account.accountId,
+        userName: account.accountId,
+        email: account.legacyEmail,
+      },
+    });
+  };
+  let stop = (): void => undefined;
+  try {
+    setAccount(accountA);
+    await openDesktopPreferences(main.bridge);
+    for (const account of [accountA, accountB]) {
+      await main.writeRecord(account.accountId, key, {
+        version: 1,
+        state: { selections: { [surface]: "shared-host" } },
+      });
+    }
+    stop = startAccountPreferenceEdge({ onLaterEdge: () => undefined });
+    await vi.waitFor(() =>
+      expect(installedAccountPreferences()).toBe(accountA.accountId),
+    );
+    expect(useSurfaceHostSelectionStore.getState().selections[surface]).toBe(
+      "shared-host",
+    );
+    boundary.authorityAttached = true;
+    boundary.leases = [ready("account-a-other-host")];
+    useSelectionAuthorityStore.setState({
+      attached: true,
+      leases: boundary.leases,
+    });
+    const heldEffects: Array<() => void> = [];
+    boundary.heldEffects = heldEffects;
+    const { rerender } = renderHook(() => useSurfaceHostPin(surface));
+    expect(heldEffects).toHaveLength(1);
+    boundary.heldEffects = null;
+    boundary.leases = [ready("shared-host")];
+    useSelectionAuthorityStore.setState({ leases: boundary.leases });
+    act(() => setAccount(accountB));
+    await act(() =>
+      vi.waitFor(() =>
+        expect(installedAccountPreferences()).toBe(accountB.accountId),
+      ),
+    );
+    rerender();
+    act(() => heldEffects.forEach((effect) => effect()));
+    await main.flush();
+    const reopened = await main.reopen();
+    const b = await reopened.loadAccount({
+      requestId: "read-b-pin-after-stale-effect",
+      accountId: accountB.accountId,
+      importReport: { kind: "failed" },
+      emailImport: null,
+      admit: () => true,
+      stillAdmitted: () => true,
+    });
+    expect(b?.records[key]?.value).toMatchObject({
+      state: { selections: { [surface]: "shared-host" } },
+    });
+  } finally {
+    cleanup();
+    stop();
+    useAuthStore.setState({ status: "signed-out", profile: null });
+    await main.close();
+  }
 });
 
 describe("task-default resolution", () => {
@@ -282,6 +384,49 @@ describe("pin precedence over the task default and effective", () => {
 });
 
 describe("recovery and deregistration", () => {
+  it("follows a live host during partial discovery and returns to the saved Files pin when its lease arrives", () => {
+    const surfaceKey = panelKey("file-tree");
+    useSurfaceHostSelectionStore
+      .getState()
+      .setSelection(surfaceKey, "pinned-host");
+    boundary.leases = [ready("effective-host")];
+    boundary.authorityAttached = true;
+    useSelectionAuthorityStore.setState({
+      attached: true,
+      leases: boundary.leases,
+      fleetMembership: { complete: false, hostIds: ["effective-host"] },
+    });
+
+    const { result, rerender } = renderHook(() =>
+      useSurfaceHostPin(surfaceKey),
+    );
+    expect(result.current).toMatchObject({
+      resolvedHostId: "effective-host",
+      honoredSelection: null,
+    });
+
+    act(() => {
+      useSelectionAuthorityStore.setState({
+        fleetMembership: {
+          complete: true,
+          hostIds: ["effective-host", "pinned-host"],
+        },
+      });
+    });
+    expect(result.current.resolvedHostId).toBe("effective-host");
+
+    boundary.leases = [...boundary.leases, ready("pinned-host")];
+    useSelectionAuthorityStore.setState({ leases: boundary.leases });
+    rerender();
+    expect(result.current).toMatchObject({
+      resolvedHostId: "pinned-host",
+      honoredSelection: "pinned-host",
+    });
+    expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
+      "pinned-host",
+    );
+  });
+
   it("returns to a dead-then-revived pin with no user action, and never cleared it by death", () => {
     const surfaceKey = panelKey("file-tree");
     act(() => {
@@ -343,6 +488,10 @@ describe("recovery and deregistration", () => {
     });
     boundary.leases = [ready("effective-host")];
     boundary.authorityAttached = true;
+    useSelectionAuthorityStore.setState({
+      attached: true,
+      leases: boundary.leases,
+    });
 
     const { result, rerender } = renderHook(() =>
       useSurfaceHostPin(surfaceKey),

@@ -203,7 +203,7 @@ describe("interview draft store", () => {
     store.saveDraft(epic1Chat("chat-1"), "blockA", draftA);
     store.saveDraft(epic1Chat("chat-1"), "blockB", draftB);
 
-    store.pruneChatDrafts(epic1Chat("chat-1"), new Set(["blockA"]));
+    store.pruneChatDrafts(epic1Chat("chat-1"), new Set(["blockA"]), null);
 
     expect(
       readInterviewDraftSnapshot(epic1Chat("chat-1"), "blockA"),
@@ -234,7 +234,7 @@ describe("interview draft store", () => {
       answers: [],
     });
 
-    store.pruneChatDrafts(epic1Chat("chat-1"), new Set());
+    store.pruneChatDrafts(epic1Chat("chat-1"), new Set(), null);
 
     expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
     expect(
@@ -258,7 +258,7 @@ describe("interview draft store", () => {
     store.saveDraft(epic1Chat("chat-1"), "blockA", draft);
     const before = useInterviewDraftStore.getState().draftsByAddress;
 
-    store.pruneChatDrafts(epic1Chat("chat-1"), new Set(["blockA"]));
+    store.pruneChatDrafts(epic1Chat("chat-1"), new Set(["blockA"]), null);
 
     expect(useInterviewDraftStore.getState().draftsByAddress).toBe(before);
     expect(

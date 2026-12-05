@@ -1,3 +1,4 @@
+import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useUltracodeCarrierSupported } from "@/components/home/data/model-ultracode";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useChatPrestartRuntime } from "@/hooks/chats/use-chat-prestart-runtime";
@@ -112,7 +113,10 @@ import {
 import { useBoundSandboxRemedies } from "@/hooks/sandboxes/use-bound-sandbox-remedies";
 import type { SandboxAgentRemedies } from "@/lib/sandboxes/sandbox-agent-refusal";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
-import { hasLandingImageBytes } from "@/lib/composer/landing-image-store";
+import {
+  hasLandingImageBytes,
+  landingImageWithheld,
+} from "@/lib/composer/landing-image-store";
 import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
@@ -744,7 +748,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const hasPastedImageBytes = useCallback(
     (hash: string) => {
       if (hasLandingImageBytes(hash)) return true;
-      if (epicImagePresence === null) return true;
+      if (epicImagePresence === null) return !landingImageWithheld(hash);
       return epicImagePresence(hash);
     },
     [epicImagePresence],
@@ -1110,6 +1114,10 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // The first edit of a draft this host does not own forks it underneath
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
+  const handleAuthoredDocumentChange = useCallback(
+    () => recordComposerAuthoredEdit(draftAddress),
+    [draftAddress],
+  );
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       authority.noteEdit();
@@ -1380,6 +1388,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                       isActive={focused}
                       disabled={false}
                       onDocumentChange={handleDocumentChangeNotingEdit}
+                      onAuthoredDocumentChange={handleAuthoredDocumentChange}
                       onUserInput={handleUserInput}
                       onSelectionChange={handleSelectionChange}
                       onSubmit={handleSubmitDraft}

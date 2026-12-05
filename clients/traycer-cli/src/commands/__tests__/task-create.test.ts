@@ -135,8 +135,8 @@ vi.mock(
 );
 
 // The socket the stub client's frame is written to: it keeps nothing.
-vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => ({
-  createWhatwgWebSocketFactory: () => ({
+vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
+  const factory = () => ({
     create: () => ({
       onopen: null,
       onmessage: null,
@@ -146,8 +146,12 @@ vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => ({
       send: () => undefined,
       close: () => undefined,
     }),
-  }),
-}));
+  });
+  return {
+    createWhatwgWebSocketFactory: factory,
+    createWhatwgWebSocketFactoryWith: () => factory(),
+  };
+});
 
 // The host-only tokens held on this machine; a test seeds one to be presented by the first dial.
 vi.mock("../../../../shared/auth/host-token-file", async (importOriginal) => {
