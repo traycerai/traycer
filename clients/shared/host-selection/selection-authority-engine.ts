@@ -422,6 +422,105 @@ function compareAutomaticCandidates(
   return left.hostId > right.hostId ? 1 : 0;
 }
 
+/** Immutable inputs to the window preference calculation. */
+interface DesiredWindowFacts {
+  readonly target: string | null;
+  readonly local: string | null;
+  readonly effective: string | null;
+  readonly leases: readonly HostLeaseSnapshot[];
+  readonly automatic: readonly string[];
+  readonly compatible: readonly string[];
+  readonly proved: readonly string[];
+  readonly mru: readonly string[];
+  readonly departures: readonly {
+    readonly hostId: string;
+    readonly since: number | null;
+  }[];
+  readonly coldHold: {
+    readonly hostId: string;
+    readonly startedAt: number;
+  } | null;
+  readonly now: number;
+  readonly cause: SelectionChangeCause;
+  readonly useDepartures: boolean;
+  readonly hypothetical: string | undefined;
+}
+
+/** Returns a desired host and the cold-start hold effect without changing authority state. */
+function decideDesiredWindow(f: DesiredWindowFacts): {
+  hostId: string | null;
+  coldHold: DesiredWindowFacts["coldHold"];
+} {
+  const lease = (id: string | null) =>
+    f.leases.find((item) => item.hostId === id);
+  const usable = (id: string | null) => {
+    const item = lease(id);
+    return item !== undefined && isUsableForSelection(item);
+  };
+  let coldHold = f.coldHold;
+  const result = (hostId: string | null) => ({ hostId, coldHold });
+  if (
+    f.cause === "activate" &&
+    f.target !== null &&
+    lease(f.target)?.status === "ready"
+  )
+    return result(f.target);
+  const effective = f.hypothetical ?? f.effective;
+  const restarting =
+    effective !== null && lease(effective)?.status === "restarting-expected"
+      ? effective
+      : null;
+  if (restarting !== null && f.proved.includes(restarting)) {
+    coldHold = null;
+    return result(restarting);
+  }
+  const targetAwaited =
+    f.target !== null &&
+    f.target === f.local &&
+    lease(f.target)?.status === "restarting-expected"
+      ? f.target
+      : null;
+  const awaited = restarting ?? targetAwaited;
+  if (awaited === null) coldHold = null;
+  else if (
+    restarting !== null ||
+    (f.effective === null && f.mru.length === 0)
+  ) {
+    const startedAt = coldHold?.hostId === awaited ? coldHold.startedAt : f.now;
+    coldHold = { hostId: awaited, startedAt };
+    if (f.now < startedAt + COLD_START_LOCAL_RESTART_HOLD_CEILING_MS)
+      return result(restarting !== null ? awaited : null);
+  }
+  if (f.target !== null && usable(f.target)) return result(f.target);
+  if (f.local !== null && usable(f.local)) return result(f.local);
+  const limit =
+    f.hypothetical === undefined
+      ? f.departures.length
+      : f.departures.findIndex((entry) => entry.hostId === f.hypothetical);
+  const left = f.departures.find(
+    (entry, index) =>
+      index < limit &&
+      entry.since !== null &&
+      lease(entry.hostId)?.status === "ready" &&
+      f.automatic.includes(entry.hostId),
+  );
+  if (f.useDepartures && left !== undefined) return result(left.hostId);
+  const order =
+    f.hypothetical === undefined
+      ? f.mru
+      : [f.hypothetical, ...f.mru.filter((id) => id !== f.hypothetical)];
+  const remote = (id: string) => id !== f.local && f.automatic.includes(id);
+  for (const compatibleOnly of [true, false]) {
+    const eligible = (id: string) =>
+      remote(id) && (!compatibleOnly || f.compatible.includes(id));
+    const recent = order.find((id) => f.proved.includes(id) && eligible(id));
+    if (recent !== undefined) return result(recent);
+    const fallback = f.automatic.find(eligible);
+    if (fallback !== undefined) return result(fallback);
+  }
+  return result(null);
+}
+
 /**
  * Incarnation ids identify a client instance to the engine that minted them;
  * they never cross a trust boundary and are never persisted, so a process
@@ -2922,139 +3021,31 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     cause: SelectionChangeCause,
     hypotheticalIncumbent: string | undefined,
   ): string | null {
-    if (
-      cause === "activate" &&
-      targetHostId !== null &&
-      this.leaseFor(targetHostId, leases)?.status === "ready"
-    )
-      return targetHostId;
-    // THE D5/M6 HOLD, and the reason derivation is no longer a pure function
-    // of the leases alone. A host that is deliberately cycling keeps serving:
-    // `usable()` excludes `restarting-expected` so such a host is never newly
-    // SELECTED, but the engine must not move OFF one either, or a user
-    // restarting whichever host is currently effective would be thrown onto a
-    // third machine and dragged back 15-30s later. The exemption is a property
-    // of the CURRENT EFFECTIVE lease, not of the preferred host - that is
-    // exactly what M6 corrected.
-    //
-    // AT FULL (UNBOUNDED) STRENGTH ONLY FOR A HOST THIS PROCESS HAS ACTUALLY
-    // REACHED. That is what the hold is for: a working machine the user would
-    // otherwise be thrown off of, and dragged back to 15-30s later. A host
-    // that has never once answered is not that - it is a boot that may never
-    // finish - so it falls to the bounded hold below.
-    const effectiveHostId =
-      hypotheticalIncumbent ?? this.selection.effectiveHostId;
-    const restartingIncumbentHostId =
-      effectiveHostId !== null &&
-      this.leaseFor(effectiveHostId, leases)?.status === "restarting-expected"
-        ? effectiveHostId
-        : null;
-    if (
-      restartingIncumbentHostId !== null &&
-      this.hasProvedAliveAtLeastOnce(restartingIncumbentHostId)
-    ) {
-      this.coldStartHold = null;
-      return restartingIncumbentHostId;
-    }
-    // THE COLD-START HOLD: a restarting host worth waiting for, but only for
-    // a bounded window, because nothing has proved it can serve anyone.
-    //
-    // Two shapes reach it - the same situation seen from either side of the
-    // first derivation, which is why one rule covers both:
-    //
-    //  - the local TARGET is cycling and nothing is effective yet: answer ∅,
-    //    which the window narrator's pre-serve grace renders as a start in
-    //    progress (`deriveWindowNarration`'s cold-start arm) rather than as a
-    //    verdict. Adopting a usable remote instead buys a guaranteed second
-    //    move - the return-to-target window drags every window back ~20s
-    //    later, re-pointing every following surface twice.
-    //  - the UNPROVEN INCUMBENT is cycling: keep it, for the same reason and
-    //    the same bounded span. It narrates as cold-start too (an effective
-    //    host that has never served this window).
-    //
-    // Why proof of life and not "has anything been effective": `noteEffective`
-    // records a host the moment derivation picks it, and the local host is
-    // picked while it reads `connecting` under the engine's OWN in-flight
-    // ensure - i.e. while nothing has reached it. Gating on that would let a
-    // launch that hangs AFTER the fleet resolved take the unbounded arm above
-    // and pin the startup card for the outage ceiling's 15 minutes, with a
-    // usable remote sitting in the fleet. `onHostProvedAlive` is the one
-    // funnel all four proof kinds pass through, so the latch it sets is the
-    // honest form of the question.
-    //
-    // Keyed by the awaited host, so a fleet update that replaces the local
-    // identity gives the NEW host its own window instead of inheriting the
-    // old one's elapsed time; kept across a lapse, so the same host cannot
-    // re-arm a fresh window; cleared the moment the premise stops holding.
-    //
-    // LOCAL target only on the second arm, on purpose: the grace card exists
-    // only where a local host is expected, so holding ∅ for a cycling REMOTE
-    // target would show "no usable host" over a working fallback.
-    //
-    // WHO IS BEING WAITED ON is a question about the LEASES, and is answered
-    // first and separately from whether this pass may wait. That split is not
-    // tidiness: `coldStartHold` is the record of a restart EPISODE, so its
-    // lifetime has to follow the episode rather than follow the arm. Deciding
-    // both at once destroyed the record whenever the arm happened not to
-    // apply, and a destroyed record is an ARMABLE one - the same still-cycling
-    // host could then be granted a second full window later in the same
-    // episode (cold start holds L, ceiling lapses, R is adopted and clears the
-    // record, R dies, and ∅ with L still restarting arms a fresh 20s wait
-    // while a usable Q sits in the fleet). The record now dies with the
-    // restart itself, so a lapse is permanent for that episode and the NEXT
-    // restart still gets its own window.
-    const targetAwaitedHostId =
-      targetHostId !== null &&
-      targetHostId === localHostId &&
-      this.leaseFor(targetHostId, leases)?.status === "restarting-expected"
-        ? targetHostId
-        : null;
-    const awaitedHostId = restartingIncumbentHostId ?? targetAwaitedHostId;
-    if (awaitedHostId === null) {
-      this.coldStartHold = null;
-    } else if (
-      this.coldStartArmApplies(restartingIncumbentHostId) &&
-      this.holdsForColdStart(awaitedHostId, now)
-    ) {
-      // An incumbent keeps serving as itself; the target arm can only have
-      // been reached from ∅, so its null STAYS at ∅ rather than taking
-      // anything away, and the startup card narrates the boot.
-      return restartingIncumbentHostId !== null ? awaitedHostId : null;
-    }
-    // Ceiling lapsed: the boot is no longer something to wait for, and the
-    // arms below pick a fallback exactly as they did before this hold existed.
-    if (targetHostId !== null && this.isUsable(targetHostId, leases)) {
-      return targetHostId;
-    }
-    if (localHostId !== null && this.isUsable(localHostId, leases)) {
-      return localHostId;
-    }
-    const hypotheticalIndex =
-      hypotheticalIncumbent === undefined
-        ? this.departures.length
-        : this.departures.findIndex(
-            (entry) => entry.hostId === hypotheticalIncumbent,
-          );
-    const left = this.departures.find(
-      (entry, index) =>
-        index < hypotheticalIndex &&
-        entry.since !== null &&
-        this.leaseFor(entry.hostId, leases)?.status === "ready" &&
-        this.isAutomaticCandidate(entry.hostId, leases),
-    );
-    if (useDepartures && left !== undefined) return left.hostId;
-    return this.mostRecentlyEffectiveUsableRemote(
-      localHostId,
+    const ordered = [...this.fleet.hosts].sort(compareAutomaticCandidates);
+    const result = decideDesiredWindow({
+      target: targetHostId,
+      local: localHostId,
+      effective: this.selection.effectiveHostId,
       leases,
-      hypotheticalIncumbent === undefined
-        ? this.mruEffectiveHostIds
-        : [
-            hypotheticalIncumbent,
-            ...this.mruEffectiveHostIds.filter(
-              (id) => id !== hypotheticalIncumbent,
-            ),
-          ],
-    );
+      automatic: ordered
+        .filter((entry) => this.isAutomaticCandidate(entry.hostId, leases))
+        .map((entry) => entry.hostId),
+      compatible: ordered
+        .filter((entry) => this.hasProvedCompatible(entry.hostId))
+        .map((entry) => entry.hostId),
+      proved: ordered
+        .filter((entry) => this.hasProvedAliveAtLeastOnce(entry.hostId))
+        .map((entry) => entry.hostId),
+      mru: this.mruEffectiveHostIds,
+      departures: this.departures,
+      coldHold: this.coldStartHold,
+      now,
+      cause,
+      useDepartures,
+      hypothetical: hypotheticalIncumbent,
+    });
+    this.coldStartHold = result.coldHold;
+    return result.hostId;
   }
 
   private isReturnFixedPoint(
@@ -3253,23 +3244,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.selection.effectiveHostId === null &&
       this.mruEffectiveHostIds.length === 0
     );
-  }
-
-  /**
-   * Whether the cold-start hold may still wait on `hostId`, arming or
-   * re-keying its window as a side effect.
-   *
-   * Re-keying on a different host is what stops a replacement local identity
-   * from inheriting the old host's elapsed time; keeping the stamp once the
-   * ceiling has lapsed is what stops the same host from re-arming a fresh
-   * window on the very next pass.
-   */
-  private holdsForColdStart(hostId: string, now: number): boolean {
-    const hold = this.coldStartHold;
-    const startedAt =
-      hold !== null && hold.hostId === hostId ? hold.startedAt : now;
-    this.coldStartHold = { hostId, startedAt };
-    return now < startedAt + COLD_START_LOCAL_RESTART_HOLD_CEILING_MS;
   }
 
   private leaseFor(
