@@ -518,6 +518,27 @@ describe("buildHostEnsureCommand", () => {
     );
   });
 
+  it("returns successful ensure with recovery guidance when the confirmed give is durably stopped", async () => {
+    registerHostOnMachine();
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop", serviceLifecycle: null }),
+    );
+    mocks.completeTeamInstallMock.mockRejectedValue(
+      new installAuthModule.TeamGivePending("Acme"),
+    );
+
+    const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+      fakeCtx(),
+    );
+
+    expect(result).toMatchObject({
+      data: { teamBinding: null, teamRecoveryPending: true },
+      human: expect.stringContaining("belongs to Acme"),
+      exitCode: 0,
+    });
+    expect(result.human).toContain("the host is still recovering");
+  });
+
   it.each(
     [
       {
@@ -1045,7 +1066,7 @@ describe("buildHostEnsureCommand", () => {
       credentialProvision: outcome,
     });
     expect(result.human ?? "").toContain(
-      "host authorization not confirmed (the host did not respond in time)",
+      "host authorization not confirmed (the host is still recovering)",
     );
   });
 

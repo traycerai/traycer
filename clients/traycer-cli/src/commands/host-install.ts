@@ -25,6 +25,7 @@ import {
   runSignInPreflight,
   beginAttendedTeamInstall,
   completeTeamInstall,
+  TeamGivePending,
   teamEnrolmentConfirmation,
   warnIfTeamInstallSignInRemains,
   type AttendedTeamInstall,
@@ -498,14 +499,26 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
                 authPreflight,
               )
             : null;
-        const teamBinding =
+        const teamResult =
           args.team !== null &&
           teamSession !== null &&
           handle !== null &&
           handle.state.postSwapError === null &&
           handle.state.postSwapWarning === null
-            ? await completeTeamInstall(args.team, teamSession, ctx.progress)
+            ? await completeTeamInstall(
+                args.team,
+                teamSession,
+                ctx.progress,
+              ).then(
+                (binding) => ({ binding, pending: null }),
+                (error: unknown) => {
+                  if (!(error instanceof TeamGivePending)) throw error;
+                  return { binding: null, pending: error };
+                },
+              )
             : null;
+        const teamBinding = teamResult?.binding ?? null;
+        const teamPending = teamResult?.pending ?? null;
         const waitingForTeamInstall =
           args.team !== null &&
           preparedTeamToken !== null &&
@@ -563,7 +576,9 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
         if (provisionNote !== null) {
           human = `${human}; ${provisionNote}`;
         }
-        if (teamBinding !== null) {
+        if (teamPending !== null) {
+          human = `${human}; belongs to ${teamPending.label}\n${teamPending.message}`;
+        } else if (teamBinding !== null) {
           human = `${human}; belongs to ${teamBinding.environment.label}`;
         } else if (teamInstallReceipt !== null && attended?.kind === "enrol") {
           human = `${human}\n${teamEnrolmentConfirmation(attended.slug)}`;
@@ -589,6 +604,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             installGeneration: result.installGeneration,
             authPreflight,
             credentialProvision,
+            teamRecoveryPending: teamPending !== null,
           },
           human,
           // A post-swap start that failed is a failed install to a shell: the
@@ -603,6 +619,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             (handle !== null && handle.state.postSwapError !== null) ||
             (args.team !== null &&
               teamBinding === null &&
+              teamPending === null &&
               teamInstallReceipt === null)
               ? 1
               : 0,

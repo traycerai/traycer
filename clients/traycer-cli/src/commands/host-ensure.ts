@@ -23,6 +23,7 @@ import {
   runSignInPreflight,
   beginAttendedTeamInstall,
   completeTeamInstall,
+  TeamGivePending,
   teamEnrolmentConfirmation,
   warnIfTeamInstallSignInRemains,
   type AttendedTeamInstall,
@@ -180,13 +181,25 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
                 authPreflight,
               )
             : null;
-        const teamBinding =
+        const teamResult =
           args.team !== null &&
           teamSession !== null &&
           result.postSwapError === null &&
           result.running
-            ? await completeTeamInstall(args.team, teamSession, ctx.progress)
+            ? await completeTeamInstall(
+                args.team,
+                teamSession,
+                ctx.progress,
+              ).then(
+                (binding) => ({ binding, pending: null }),
+                (error: unknown) => {
+                  if (!(error instanceof TeamGivePending)) throw error;
+                  return { binding: null, pending: error };
+                },
+              )
             : null;
+        const teamBinding = teamResult?.binding ?? null;
+        const teamPending = teamResult?.pending ?? null;
         const waitingForTeamInstall =
           args.team !== null &&
           preparedTeamToken !== null &&
@@ -222,6 +235,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
         return {
           data: {
             teamBinding,
+            teamRecoveryPending: teamPending !== null,
             teamInstallReceipt,
             installed: result.installed,
             registered: result.registered,
@@ -239,15 +253,17 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             credentialProvision,
           },
           human:
-            teamBinding !== null
-              ? `${human}; belongs to ${teamBinding.environment.label}`
-              : teamInstallReceipt !== null && attended?.kind === "enrol"
-                ? `${human}\n${teamEnrolmentConfirmation(attended.slug)}`
-                : teamInstallReceipt !== null
-                  ? `${human}; this computer joined the team`
-                  : args.team !== null
-                    ? `${human}; the computer was not added to the team`
-                    : human,
+            teamPending !== null
+              ? `${human}; belongs to ${teamPending.label}\n${teamPending.message}`
+              : teamBinding !== null
+                ? `${human}; belongs to ${teamBinding.environment.label}`
+                : teamInstallReceipt !== null && attended?.kind === "enrol"
+                  ? `${human}\n${teamEnrolmentConfirmation(attended.slug)}`
+                  : teamInstallReceipt !== null
+                    ? `${human}; this computer joined the team`
+                    : args.team !== null
+                      ? `${human}; the computer was not added to the team`
+                      : human,
           // An ensure whose post-swap start failed did not ensure anything is
           // running, so it exits non-zero - the same rule as `host install`. The
           // payload is unchanged: Desktop trusts a terminal `ok` line over a
@@ -256,6 +272,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             result.postSwapError !== null ||
             (args.team !== null &&
               teamBinding === null &&
+              teamPending === null &&
               teamInstallReceipt === null)
               ? 1
               : 0,

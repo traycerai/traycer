@@ -28,6 +28,7 @@ function localHost(
     owner: { kind: "user", id: "user-a" },
     kind: "personal",
     remoteAccess: false,
+    sharingGeneration: 1,
     sandboxState: null,
     ...overrides,
   };
@@ -64,13 +65,15 @@ describe("readHostOwnershipViaHttp", () => {
         owner: { kind: "user", id: "user-a" },
         kind: "personal",
         remoteAccess: false,
+        sharingGeneration: 1,
+        environmentId: null,
       },
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [input, init] = fetchMock.mock.calls[0];
     expect(String(input)).toBe(
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
     );
     expect(init?.method).toBeUndefined();
     expect(new Headers(init?.headers).get("Authorization")).toBe(
@@ -105,10 +108,39 @@ describe("readHostOwnershipViaHttp", () => {
         owner: { kind: "team", id: "team-a", name: "Acme" },
         kind: "personal",
         remoteAccess: false,
+        sharingGeneration: 1,
+        environmentId: null,
       },
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("normalizes a legacy owner row without the binding projection to null generation", async () => {
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          hosts: [localHost({ sharingGeneration: undefined })],
+        }),
+      ),
+    );
+
+    await expect(
+      readHostOwnershipViaHttp(AUTHN, BEARER, HOST_ID),
+    ).resolves.toEqual({
+      kind: "ok",
+      host: {
+        hostId: HOST_ID,
+        owner: { kind: "user", id: "user-a" },
+        kind: "personal",
+        remoteAccess: false,
+        sharingGeneration: null,
+        environmentId: null,
+      },
+    });
+    expect(
+      new URL(String(fetchMock.mock.calls[0]?.[0])).searchParams.get("include"),
+    ).toBe("owner,remoteAccess,sandboxState,binding");
   });
 
   it.each([
@@ -196,7 +228,7 @@ describe("readHostOwnershipViaHttp", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [input, init] = fetchMock.mock.calls[0];
       expect(String(input)).toBe(
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2Cbinding`,
       );
       expect(init?.redirect).toBe("manual");
       expect(new Headers(init?.headers).get("Authorization")).toBe(

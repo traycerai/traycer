@@ -1,4 +1,5 @@
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { createCliWebSocketFactory } from "../internal/cli-websocket";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { createInterface } from "node:readline/promises";
@@ -47,6 +48,9 @@ const CLAIM_WORDS = {
   notMember: "Sign in as a member of this team to claim this computer.",
   readOnlySeat: "Only admins and editors of this team can claim this computer.",
   failed: "Could not claim this computer. Try again.",
+  alreadyYours: "This computer is already yours.",
+  notInDirectory:
+    "This sign-in cannot claim this computer. Sign in as a member of its team, or ask one of its admins to claim it.",
 } as const;
 
 export interface HostClaimArgs {
@@ -74,12 +78,54 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
         notConfirmed: ownershipUnconfirmed,
       },
     );
+    if (ownership.kind === "not-found")
+      throw claimRefused(
+        CLI_ERROR_CODES.INVALID_ARGUMENT,
+        CLAIM_WORDS.notInDirectory,
+      );
     if (ownership.kind !== "ok") throw ownershipUnconfirmed();
     if (ownership.host.kind === "sandbox") {
       throw claimRefused(CLI_ERROR_CODES.HOST_IS_SANDBOX, CLAIM_WORDS.sandbox);
     }
     const owner = ownership.host.owner;
     if (owner.kind !== "team") {
+      if (owner.id === auth.userId) {
+        const currentProcess = await readHostPidMetadata(
+          ctx.runtime.environment,
+        );
+        const credentialProvision = await confirmClaimedHostCredential(ctx, {
+          endpoint,
+          beforeRelease:
+            currentProcess?.hostId === endpoint.hostId ? currentProcess : null,
+          claimantUserId: auth.userId,
+          allowCurrentProcess: true,
+          endedGeneration:
+            ownership.host.sharingGeneration === null ||
+            ownership.host.sharingGeneration === 0
+              ? null
+              : ownership.host.sharingGeneration - 1,
+        });
+        await confirmClaimantOwnership(
+          auth,
+          endpoint.hostId,
+          ownership.host.sharingGeneration,
+        );
+        const provisionNote =
+          formatCredentialProvisionNote(credentialProvision);
+        return {
+          data: {
+            claimed: true,
+            hostId: endpoint.hostId,
+            team: null,
+            credentialProvision,
+          },
+          human:
+            provisionNote === null
+              ? CLAIM_WORDS.alreadyYours
+              : `${CLAIM_WORDS.alreadyYours}\n${provisionNote}`,
+          exitCode: 0,
+        };
+      }
       throw claimRefused(
         CLI_ERROR_CODES.INVALID_ARGUMENT,
         CLAIM_WORDS.notTeamComputer,
@@ -87,17 +133,42 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
     }
     const signedIn = await storedSignInOf(auth.userId);
     // The release names the team's environment, which the host's row at
-    // authn does not carry; the host reads its own binding.
-    const binding = await toAgentCliError(
-      callHostRpcAtResolvedEndpoint(
-        "environment.host.read",
-        {},
-        endpoint,
-        signedIn,
-        PLAIN_DISPATCH,
-      ),
-    );
-    const environmentId = binding.environment.environmentId;
+    // authn supplies when binding projection is available.
+    const cloudEnvironmentId = ownership.host.environmentId;
+    const cloudGeneration = ownership.host.sharingGeneration;
+    let localBinding: EnvironmentHostReadResponseV11 | null = null;
+    if (cloudEnvironmentId === null || cloudGeneration === null) {
+      localBinding = await toAgentCliError(
+        callHostRpcAtResolvedEndpoint(
+          "environment.host.read",
+          {},
+          endpoint,
+          signedIn,
+          PLAIN_DISPATCH,
+        ),
+      );
+    }
+    const localTeamBinding =
+      localBinding !== null &&
+      localBinding.explicit &&
+      localBinding.environment.ownerKind === "organization" &&
+      localBinding.environment.ownerId === owner.id
+        ? localBinding
+        : null;
+    if (
+      localTeamBinding !== null &&
+      ((cloudEnvironmentId !== null &&
+        cloudEnvironmentId !== localTeamBinding.environment.environmentId) ||
+        (cloudGeneration !== null &&
+          cloudGeneration !== localTeamBinding.sharingGeneration))
+    )
+      throw ownershipUnconfirmed();
+    const environmentId =
+      cloudEnvironmentId ?? localTeamBinding?.environment.environmentId ?? null;
+    const endedGeneration =
+      cloudGeneration ?? localTeamBinding?.sharingGeneration ?? null;
+    if (environmentId === null || endedGeneration === null)
+      throw ownershipUnconfirmed();
     ctx.output.humanRequired(
       confirmLines(
         await readRunningChatCount(endpoint, signedIn, environmentId),
@@ -140,18 +211,63 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           CLI_ERROR_CODES.HOST_IS_SANDBOX,
           CLAIM_WORDS.sandbox,
         );
-      case "not-found":
+      case "not-found": {
+        const checked = await askWithStoredSignIn(
+          auth.userId,
+          now,
+          (token) =>
+            readHostOwnershipViaHttp(now.authnBaseUrl, token, endpoint.hostId),
+          {
+            refusedAgain: ownershipUnconfirmed,
+            notConfirmed: ownershipUnconfirmed,
+          },
+        );
+        if (
+          checked.kind === "ok" &&
+          checked.host.owner.kind === "user" &&
+          checked.host.owner.id === auth.userId &&
+          checked.host.sharingGeneration === endedGeneration + 1
+        )
+          break;
+        if (checked.kind === "network-error") throw ownershipUnconfirmed();
         throw claimRefused(
           CLI_ERROR_CODES.INVALID_ARGUMENT,
           CLAIM_WORDS.noLongerAvailable,
         );
+      }
       case "read-only-seat":
         throw claimRefused(
           CLI_ERROR_CODES.ENVIRONMENT_SEAT_WITHOUT_WRITE,
           CLAIM_WORDS.readOnlySeat,
         );
-      case "network-error":
-        throw claimRefused(CLI_ERROR_CODES.AUTH_NETWORK, CLAIM_WORDS.failed);
+      case "network-error": {
+        const checked = await askWithStoredSignIn(
+          auth.userId,
+          now,
+          (token) =>
+            readHostOwnershipViaHttp(now.authnBaseUrl, token, endpoint.hostId),
+          {
+            refusedAgain: ownershipUnconfirmed,
+            notConfirmed: ownershipUnconfirmed,
+          },
+        );
+        if (checked.kind !== "ok") throw ownershipUnconfirmed();
+        // The team still holds the tenure the release named: the cloud did
+        // not take it.
+        if (
+          checked.host.owner.kind === "team" &&
+          checked.host.owner.id === owner.id &&
+          checked.host.sharingGeneration === endedGeneration
+        )
+          throw claimRefused(CLI_ERROR_CODES.AUTH_NETWORK, CLAIM_WORDS.failed);
+        if (
+          checked.host.owner.kind !== "user" ||
+          checked.host.owner.id !== auth.userId ||
+          checked.host.sharingGeneration !== endedGeneration + 1
+        )
+          throw ownershipUnconfirmed();
+        break;
+      }
     }
     await wakeOutgoingHost(
       metadata?.hostId === endpoint.hostId &&
@@ -163,8 +279,10 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       endpoint,
       beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
       claimantUserId: auth.userId,
-      endedGeneration: binding.sharingGeneration,
+      allowCurrentProcess: false,
+      endedGeneration,
     });
+    await confirmClaimantOwnership(auth, endpoint.hostId, endedGeneration + 1);
     const provisionNote = formatCredentialProvisionNote(credentialProvision);
     return {
       data: {
@@ -180,6 +298,28 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       exitCode: 0,
     };
   };
+}
+
+async function confirmClaimantOwnership(
+  auth: HostAuth,
+  hostId: string,
+  generation: number | null,
+): Promise<void> {
+  const current = await askWithStoredSignIn(
+    auth.userId,
+    auth,
+    (token) => readHostOwnershipViaHttp(auth.authnBaseUrl, token, hostId),
+    { refusedAgain: ownershipUnconfirmed, notConfirmed: ownershipUnconfirmed },
+  );
+  if (current.kind === "network-error") return;
+  if (
+    current.kind !== "ok" ||
+    current.host.owner.kind !== "user" ||
+    current.host.owner.id !== auth.userId ||
+    generation === null ||
+    current.host.sharingGeneration !== generation
+  )
+    throw ownershipUnconfirmed();
 }
 
 /** The sign-in stored now, `userId`'s only (`sendAs`); none sends nothing. */

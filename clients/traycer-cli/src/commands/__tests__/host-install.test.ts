@@ -775,6 +775,33 @@ describe("buildHostInstallCommand", () => {
     );
   });
 
+  it("returns a successful install with recovery guidance when the confirmed give is durably stopped", async () => {
+    registerHostOnMachine();
+    mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
+    mocks.createServiceInstallLifecycleMock.mockReturnValue(
+      sampleLifecycleHandle(),
+    );
+    mocks.commitHostInstallSourceMock.mockResolvedValue({
+      record: sampleRecord("2.0.0"),
+      previous: null,
+      installGeneration: "id:install-2.0.0",
+    });
+    mocks.completeTeamInstallMock.mockRejectedValue(
+      new installAuthModule.TeamGivePending("Acme"),
+    );
+
+    const result = await buildHostInstallCommand(baseArgs({ team: "acme" }))(
+      fakeCtx(),
+    );
+
+    expect(result).toMatchObject({
+      data: { teamBinding: null, teamRecoveryPending: true },
+      human: expect.stringContaining("belongs to Acme"),
+      exitCode: 0,
+    });
+    expect(result.human).toContain("the host is still recovering");
+  });
+
   it.each(
     [
       {

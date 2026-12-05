@@ -1560,6 +1560,7 @@ describe("provisionInstalledHostCredential", () => {
         afterClaim: {
           endpoint: releasedEndpoint,
           beforeRelease: releasedTeamProcess,
+          allowCurrentProcess: false,
           claimantUserId: caseUserId,
           endedGeneration: 1,
         },
@@ -2070,7 +2071,7 @@ describe("provisionInstalledHostCredential", () => {
       kind: "unreachable",
     });
     expect(formatCredentialProvisionNote(outcome)).toBe(
-      "host authorization not confirmed (the host did not respond in time) - run `traycer host doctor` to see how to fix it",
+      "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     );
     expect(mocks.mintFlowMock).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
@@ -2134,7 +2135,7 @@ describe("provisionInstalledHostCredential", () => {
       kind: "unreachable",
     });
     expect(formatCredentialProvisionNote(outcome)).toBe(
-      "host authorization not confirmed (the host did not respond in time) - run `traycer host doctor` to see how to fix it",
+      "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     );
     expectCleanTeardown(clearIntervalSpy);
   });

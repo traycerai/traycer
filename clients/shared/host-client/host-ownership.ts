@@ -5,12 +5,20 @@ import {
 } from "@traycer/protocol/host/host-status";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
-const ownershipSchema = z.object({
-  hostId: z.string().min(1),
-  owner: hostOwnerPrincipalSchema,
-  kind: hostRegistryKindSchema,
-  remoteAccess: z.boolean(),
-});
+const ownershipSchema = z
+  .object({
+    hostId: z.string().min(1),
+    owner: hostOwnerPrincipalSchema,
+    kind: hostRegistryKindSchema,
+    remoteAccess: z.boolean(),
+    sharingGeneration: z.number().int().nonnegative().nullable().optional(),
+    environmentId: z.string().min(1).nullable().optional(),
+  })
+  .transform((host) => ({
+    ...host,
+    sharingGeneration: host.sharingGeneration ?? null,
+    environmentId: host.environmentId ?? null,
+  }));
 const ownershipListSchema = z.object({ hosts: z.array(ownershipSchema) });
 export type HostOwnership = z.infer<typeof ownershipSchema>;
 export type HostOwnershipResult =
@@ -27,7 +35,7 @@ export async function readHostOwnershipViaHttp(
 ): Promise<HostOwnershipResult> {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const url = new URL("api/v3/hosts", base);
-  url.searchParams.set("include", "owner,remoteAccess,sandboxState");
+  url.searchParams.set("include", "owner,remoteAccess,sandboxState,binding");
   const abort = composeRequestAbort(null, 10_000);
   try {
     const response = await untilAborted(

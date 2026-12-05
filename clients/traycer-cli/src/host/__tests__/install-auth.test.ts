@@ -249,6 +249,7 @@ import {
   provisionRunningHostCredential,
   warnIfTeamInstallSignInRemains,
 } from "../install-auth";
+import * as installAuthModule from "../install-auth";
 import type {
   HostInstallAuthPreflight,
   TeamInstallAuthSession,
@@ -302,6 +303,7 @@ const teamBinding = {
   explicit: true,
   enrolledByUserId: "member-1",
   canUnbind: true,
+  sharingGeneration: 2,
 };
 const personalBinding = {
   hostId: TEST_HOST_ID,
@@ -434,9 +436,10 @@ const PLANNED_TEAM = {
   personal: null,
 };
 
-function hostOwnership(
+function hostOwnershipAt(
   owner: HostOwnerPrincipal,
   kind: "personal" | "sandbox",
+  sharingGeneration: number | null,
 ): HostOwnershipResult {
   return {
     kind: "ok",
@@ -445,8 +448,22 @@ function hostOwnership(
       owner,
       kind,
       remoteAccess: false,
+      sharingGeneration,
+      environmentId: null,
     },
   };
+}
+
+/** A person's computer at generation 1; a team's after one give, at 2. */
+function hostOwnership(
+  owner: HostOwnerPrincipal,
+  kind: "personal" | "sandbox",
+): HostOwnershipResult {
+  return hostOwnershipAt(
+    owner,
+    kind,
+    owner.kind === "team" ? 2 : kind === "personal" ? 1 : null,
+  );
 }
 
 afterAll(() => {
@@ -1189,6 +1206,12 @@ describe("install auth helpers", () => {
           { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
           "personal",
         ),
+      )
+      .mockResolvedValueOnce(
+        hostOwnership(
+          { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
+          "personal",
+        ),
       );
 
     await expect(
@@ -1314,6 +1337,60 @@ describe("install auth helpers", () => {
         TEAM_TRANSFER_DISCLOSURE.some((disclosure) => disclosure === message),
       );
     expect(disclosureMessages).toEqual([...TEAM_TRANSFER_DISCLOSURE]);
+  });
+
+  it("returns success with recovery guidance when the confirmed give is stopped durably", async () => {
+    vi.spyOn(installAuthModule, "useInstalledHostTeam").mockRejectedValue(
+      new installAuthModule.TeamGivePending("Acme"),
+    );
+
+    await expect(buildHostUseCommand("acme")(fakeCtx())).resolves.toMatchObject(
+      {
+        data: { binding: null, recoveryPending: true },
+        human: expect.stringContaining(
+          "This computer belongs to Acme.\nhost authorization not confirmed (the host is still recovering)",
+        ),
+        exitCode: 0,
+      },
+    );
+  });
+
+  it("returns team confirmation and recovery guidance when the committed give stays held through readiness expiry", async () => {
+    vi.useFakeTimers();
+    const readinessStarted = Promise.withResolvers<void>();
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce(
+        hostOwnership({ kind: "user", id: "member-1" }, "personal"),
+      )
+      .mockResolvedValueOnce(
+        hostOwnershipAt(
+          { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
+          "personal",
+          2,
+        ),
+      );
+    mocks.probeHostHealthMock.mockImplementationOnce(async () => {
+      readinessStarted.resolve();
+      await new Promise<void>((resolve) => setTimeout(resolve, 45_000));
+      return { healthy: false, detail: "replacement host remains held" };
+    });
+
+    const command = buildHostUseCommand("acme")(fakeCtx());
+    try {
+      await readinessStarted.promise;
+      await vi.advanceTimersByTimeAsync(45_000);
+
+      await expect(command).resolves.toMatchObject({
+        data: { binding: null, recoveryPending: true },
+        human: expect.stringContaining(
+          "This computer belongs to acme.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
+        ),
+        exitCode: 0,
+      });
+    } finally {
+      await command.catch(() => undefined);
+      vi.useRealTimers();
+    }
   });
 
   it("plans the transfer to the team the sign-in lists under the typed slug", async () => {
@@ -1578,6 +1655,12 @@ describe("install auth helpers", () => {
           { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
           "personal",
         ),
+      )
+      .mockResolvedValueOnce(
+        hostOwnership(
+          { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
+          "personal",
+        ),
       );
 
     const operation = completeTeamInstall(
@@ -1608,7 +1691,7 @@ describe("install auth helpers", () => {
         ...hostCalls("environment.host.read"),
       ].map(([, , endpoint]) => endpoint),
     ).toEqual([REPLACEMENT_ENDPOINT, REPLACEMENT_ENDPOINT]);
-    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalled();
     expect(mocks.probeHostHealthMock).toHaveBeenCalledTimes(1);
   });
 
@@ -1672,6 +1755,16 @@ describe("install auth helpers", () => {
   ])(
     "ends with the transfer line, and does not wait, when the computer answers the start $state",
     async ({ outcome }) => {
+      const sourceOwner = hostOwnershipAt(
+        { kind: "user", id: "member-1" },
+        "personal",
+        1,
+      );
+      const ownerAnswers: HostOwnershipResult[] = [];
+      mocks.readHostOwnershipMock.mockImplementation(async () => {
+        ownerAnswers.push(sourceOwner);
+        return sourceOwner;
+      });
       mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
         (method: string, params: unknown) =>
           method === "environment.move.start"
@@ -1692,47 +1785,73 @@ describe("install auth helpers", () => {
       });
 
       expect(mocks.probeHostHealthMock).not.toHaveBeenCalled();
-      expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(1);
+      expect(ownerAnswers).toEqual([sourceOwner, sourceOwner]);
     },
   );
 
-  it.each([
-    {
-      outcome: "the owner now belongs to another team",
-      confirmation: hostOwnership(
-        { kind: "team", id: TEST_OTHER_OWNER_TEAM_ID, name: "Other" },
-        "personal",
-      ),
-    },
-    {
-      outcome: "the authoritative owner read does not return",
-      confirmation: { kind: "network-error" } satisfies HostOwnershipResult,
-    },
-  ])(
-    "ends with the transfer line when $outcome after the restarted host answers as the team's",
-    async ({ confirmation }) => {
-      mocks.readHostOwnershipMock
-        .mockResolvedValueOnce(
-          hostOwnership({ kind: "user", id: "member-1" }, "personal"),
-        )
-        .mockResolvedValueOnce(confirmation);
-
-      await expect(
-        completeTeamInstall(
-          "acme",
-          { preflight: signedIn(), inlineSignIn: null },
-          vi.fn(),
+  it("ends with the transfer line when the authoritative owner read names another team", async () => {
+    mocks.readHostOwnershipMock
+      .mockResolvedValueOnce(
+        hostOwnership({ kind: "user", id: "member-1" }, "personal"),
+      )
+      .mockResolvedValueOnce(
+        hostOwnership(
+          { kind: "team", id: TEST_OTHER_OWNER_TEAM_ID, name: "Other" },
+          "personal",
         ),
-      ).rejects.toMatchObject({
-        code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
-        message: TRANSFER_LINE,
-        exitCode: 1,
-      });
+      );
 
+    await expect(
+      completeTeamInstall(
+        "acme",
+        { preflight: signedIn(), inlineSignIn: null },
+        vi.fn(),
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+      message: TRANSFER_LINE,
+      exitCode: 1,
+    });
+
+    expect(hostCalls("environment.move.start")).toHaveLength(1);
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a transient owner read after an ambiguous give and accepts a later definitive team answer", async () => {
+    vi.useFakeTimers();
+    const transientRead = Promise.withResolvers<void>();
+    let reads = 0;
+    mocks.readHostOwnershipMock.mockImplementation(async () => {
+      reads += 1;
+      if (reads === 1)
+        return hostOwnership({ kind: "user", id: "member-1" }, "personal");
+      if (reads === 2) {
+        transientRead.resolve();
+        return { kind: "network-error" } satisfies HostOwnershipResult;
+      }
+      return hostOwnershipAt(
+        { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
+        "personal",
+        2,
+      );
+    });
+
+    const operation = completeTeamInstall(
+      "acme",
+      { preflight: signedIn(), inlineSignIn: null },
+      vi.fn(),
+    );
+    try {
+      await transientRead.promise;
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(operation).resolves.toEqual(teamBinding);
+      expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(3);
       expect(hostCalls("environment.move.start")).toHaveLength(1);
-      expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(2);
-    },
-  );
+    } finally {
+      await operation.catch(() => undefined);
+      vi.useRealTimers();
+    }
+  });
 
   it("ends with the transfer line when the restarted host never answers as the team's", async () => {
     mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
@@ -1756,7 +1875,6 @@ describe("install auth helpers", () => {
 
     expect(hostCalls("environment.move.start")).toHaveLength(1);
     expect(mocks.probeHostHealthMock).toHaveBeenCalledTimes(1);
-    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -1793,7 +1911,6 @@ describe("install auth helpers", () => {
       "environment.move.start",
     ]);
     expect(mocks.probeHostHealthMock).toHaveBeenCalledTimes(1);
-    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(1);
   });
 
   it("ends with the transfer line, and keeps a newer sign-in, when one replaces the inline token during owner confirmation", async () => {
@@ -1897,10 +2014,68 @@ describe("install auth helpers", () => {
         ([method]) => method,
       ),
     ).toEqual(["environment.host.read"]);
-    expect(mocks.readHostOwnershipMock).toHaveBeenCalledTimes(1);
+    expect(mocks.readHostOwnershipMock).toHaveBeenCalled();
     expect((await readCredentialsFile(mocks.credentialsPath))?.token).toBe(
       token,
     );
+  });
+
+  it("waits for the selected team binding on an immediate repeat while the host still reports the prior binding", async () => {
+    const token = "pre-existing-token";
+    await prepareTeamGive(token);
+    const staleBinding = {
+      ...teamBinding,
+      environment: {
+        ...teamEnvironment,
+        environmentId: "old-team-environment",
+      },
+      sharingGeneration: 1,
+    };
+    const replacementEntered = Promise.withResolvers<void>();
+    const replacementReady = Promise.withResolvers<void>();
+    mocks.readHostOwnershipMock.mockResolvedValue(
+      hostOwnership(
+        { kind: "team", id: TEST_TEAM_ID, name: "Acme" },
+        "personal",
+      ),
+    );
+    let hostReads = 0;
+    mocks.callHostRpcAtResolvedEndpointMock.mockImplementation(
+      async (method: string) => {
+        if (method !== "environment.host.read")
+          throw new Error(`unexpected host RPC ${method}`);
+        hostReads += 1;
+        if (hostReads === 1) return teamBinding;
+        if (hostReads === 2) return staleBinding;
+        replacementEntered.resolve();
+        await replacementReady.promise;
+        return teamBinding;
+      },
+    );
+
+    await expect(
+      completeTeamInstall(
+        "acme",
+        { preflight: signedIn(), inlineSignIn: null },
+        vi.fn(),
+      ),
+    ).resolves.toEqual(teamBinding);
+
+    let settled = false;
+    const operation = completeTeamInstall(
+      "acme",
+      { preflight: signedIn(), inlineSignIn: null },
+      vi.fn(),
+    ).then((binding) => {
+      settled = true;
+      return binding;
+    });
+    await replacementEntered.promise;
+    expect(settled).toBe(false);
+    expect(hostReads).toBe(3);
+    replacementReady.resolve();
+    await expect(operation).resolves.toEqual(teamBinding);
+    expect(settled).toBe(true);
   });
 
   it("refuses a sandbox host before attempting a team transfer", async () => {
@@ -2149,6 +2324,7 @@ describe("install auth helpers", () => {
           websocketUrl: "ws://127.0.0.1:1/rpc",
         },
         beforeRelease: hostPidMetadata({ pid: 4100 }),
+        allowCurrentProcess: false,
         claimantUserId: auth.userId,
         endedGeneration: 1,
       };
@@ -2190,6 +2366,7 @@ describe("install auth helpers", () => {
         websocketUrl: "ws://127.0.0.1:1/rpc",
       },
       beforeRelease: hostPidMetadata({ pid: 4100 }),
+      allowCurrentProcess: false,
       claimantUserId: auth.userId,
       endedGeneration: 1,
     };
@@ -2231,6 +2408,7 @@ describe("install auth helpers", () => {
         websocketUrl: "ws://127.0.0.1:1/rpc",
       },
       beforeRelease: hostPidMetadata({ pid: 4100 }),
+      allowCurrentProcess: false,
       claimantUserId: auth.userId,
       endedGeneration: 1,
     };
@@ -2295,6 +2473,7 @@ describe("install auth helpers", () => {
         websocketUrl: "ws://127.0.0.1:1/rpc",
       },
       beforeRelease: hostPidMetadata({ pid: 4100 }),
+      allowCurrentProcess: false,
       claimantUserId: auth.userId,
       endedGeneration: 1,
     };
@@ -2351,6 +2530,77 @@ describe("install auth helpers", () => {
         kind: "failed",
         failure: { kind: "unavailable", detail: "released by test" },
       });
+      await claim;
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns recovery-pending at the claim deadline when only the outgoing process is observed", async () => {
+    vi.useFakeTimers();
+    const auth = storedAuth();
+    const handoff = {
+      endpoint: {
+        hostId: TEST_HOST_ID,
+        websocketUrl: "ws://127.0.0.1:1/rpc",
+      },
+      beforeRelease: hostPidMetadata({ pid: 4100 }),
+      allowCurrentProcess: false,
+      claimantUserId: auth.userId,
+      endedGeneration: 1,
+    };
+    const firstProbe = Promise.withResolvers<HostCredentialProvisionOutcome>();
+    mocks.resolveHostAuthMock.mockResolvedValue(auth);
+    mocks.provisionInstalledHostCredentialMock.mockReturnValueOnce(
+      firstProbe.promise,
+    );
+
+    let settled = false;
+    const claim = confirmClaimedHostCredential(fakeCtx(), handoff).then(
+      (result) => {
+        settled = true;
+        return result;
+      },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(
+        mocks.provisionInstalledHostCredentialMock.mock.calls[0]?.[0],
+      ).toMatchObject({
+        afterClaim: {
+          beforeRelease: handoff.beforeRelease,
+          allowCurrentProcess: false,
+          endedGeneration: 1,
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      firstProbe.resolve({ kind: "unreachable" });
+      await expect(claim).resolves.toEqual({ kind: "recovery-pending" });
+      expect(settled).toBe(true);
+      expect(mocks.provisionInstalledHostCredentialMock).toHaveBeenCalledTimes(
+        1,
+      );
+      expect(mocks.openCliHostSessionMock).not.toHaveBeenCalled();
+      expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenCalledTimes(2);
+      expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+        1,
+        auth.userId,
+        TEST_HOST_ID,
+        1,
+        2_000,
+      );
+      expect(mocks.forgetCliTeamHostTokenMock).toHaveBeenNthCalledWith(
+        2,
+        auth.userId,
+        TEST_HOST_ID,
+        1,
+        2_000,
+      );
+    } finally {
+      firstProbe.resolve({ kind: "unreachable" });
       await claim;
       vi.useRealTimers();
     }
