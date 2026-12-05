@@ -47,6 +47,8 @@ export interface FocusRig {
   readonly servers: ReleaseRig;
   /** The live editor root, for checking identity across a document handoff. */
   readonly editorRoot: () => HTMLElement | null;
+  /** The companion editor root, when the rig opened a second document. */
+  readonly companionEditorRoot: () => HTMLElement | null;
   /** What the editor shows, paragraph by paragraph. */
   readonly text: () => readonly string[];
   readonly companionText: () => readonly string[];
@@ -269,6 +271,7 @@ export async function openFocusRig(
   return {
     servers,
     editorRoot,
+    companionEditorRoot: companionRoot,
     text,
     companionText: () => readText(companionRoot()),
     caret,
