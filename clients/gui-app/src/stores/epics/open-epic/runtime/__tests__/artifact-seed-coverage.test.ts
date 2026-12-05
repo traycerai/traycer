@@ -10,10 +10,14 @@ import { describe, expect, it } from "vitest";
 import {
   compareArtifactSeedCoverage,
   proveAcknowledgedArchive,
+  readReceiptedReplayBase,
   seedCoversOutgoingBody,
   type ArtifactSeedRequirement,
 } from "../artifact-seed-coverage";
 import type { AcknowledgedBodyCarry } from "../worker/named-body-obligations";
+
+import { BodyCarryAttempt, OwedBodyWork } from "../worker/owed-body-work";
+import { stageBodyCarries } from "../worker/stage-body-carries";
 
 function paragraphDoc(
   artifactId: string,
@@ -39,6 +43,131 @@ function coverage(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
 }
 
 describe("outgoing body seed coverage", () => {
+  it("reuses a receipted saved offer when a peer revises another paragraph", () => {
+    const source = paragraphDoc("spec", "Notes", 490);
+    const baseUpdate = Y.encodeStateAsUpdate(source);
+    const conclusion = new Y.XmlElement("paragraph");
+    conclusion.insert(0, [new Y.XmlText("Draft conclusion")]);
+    source
+      .getXmlFragment(artifactBodyFragmentName("spec"))
+      .insert(1, [conclusion]);
+    const localUpdate = Y.encodeStateAsUpdate(source);
+    const receipt = coverage("source-guid", source);
+    const sourceCut = {
+      sourceDocGuid: "source-guid",
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence: 1,
+    };
+    const successor = paragraphDoc("spec", "Notes", 491);
+    const work = new OwedBodyWork();
+    const detached = new Y.Doc({ guid: successor.guid });
+    try {
+      Y.applyUpdate(detached, Y.encodeStateAsUpdate(successor));
+      const prepared = stageBodyCarries(
+        "spec",
+        {
+          candidate: detached,
+          authority: Y.snapshot(successor),
+          attempt: new BodyCarryAttempt(),
+        },
+        [{ source: sourceCut, work, sourceBinding: "pool" }],
+      );
+      expect(prepared.placedCarries).toHaveLength(1);
+      expect(prepared.update).not.toBeNull();
+      expect(work.isOutstanding("pool", "spec", 1)).toBe(true);
+      expect(
+        detached.getXmlFragment(artifactBodyFragmentName("spec")).toJSON(),
+      ).toBe(
+        "<paragraph>Notes</paragraph><paragraph>Draft conclusion</paragraph>",
+      );
+    } finally {
+      detached.destroy();
+    }
+
+    const notes = successor
+      .getXmlFragment(artifactBodyFragmentName("spec"))
+      .get(0);
+    if (!(notes instanceof Y.XmlElement))
+      throw new Error("Missing Notes paragraph");
+    const text = notes.get(0);
+    if (!(text instanceof Y.XmlText)) throw new Error("Missing Notes text");
+    text.insert(5, " revised");
+    const savedConclusion = new Y.XmlElement("paragraph");
+    savedConclusion.insert(0, [new Y.XmlText("Draft conclusion")]);
+    successor
+      .getXmlFragment(artifactBodyFragmentName("spec"))
+      .insert(1, [savedConclusion]);
+    try {
+      const successorUpdate = Y.encodeStateAsUpdate(successor);
+      const replayBase = readReceiptedReplayBase(
+        "spec",
+        sourceCut,
+        receipt,
+        successorUpdate,
+      );
+      expect(replayBase).toEqual(localUpdate);
+      const carry = {
+        work,
+        sourceBinding: "pool",
+        source: {
+          ...sourceCut,
+          ...(replayBase === null ? {} : { baseUpdate: replayBase }),
+        },
+      };
+      const staged = stageBodyCarries(
+        "spec",
+        {
+          candidate: successor,
+          authority: Y.snapshot(successor),
+          attempt: new BodyCarryAttempt(),
+        },
+        [carry],
+      );
+      expect(work.isOutstanding("pool", "spec", 1)).toBe(true);
+      expect(staged.placedCarries).toEqual([carry]);
+      expect(staged.update).toBeNull();
+      expect(
+        successor.getXmlFragment(artifactBodyFragmentName("spec")).toJSON(),
+      ).toBe(
+        "<paragraph>Notes revised</paragraph><paragraph>Draft conclusion</paragraph>",
+      );
+
+      const stateVector = Y.encodeStateVector(source);
+      source.getXmlFragment(artifactBodyFragmentName("spec")).delete(0, 1);
+      const withDeletion = {
+        ...sourceCut,
+        localUpdate: Y.encodeStateAsUpdate(source),
+      };
+      expect(Y.encodeStateVector(source)).toEqual(stateVector);
+      expect(
+        readReceiptedReplayBase("spec", withDeletion, receipt, successorUpdate),
+      ).toBeNull();
+
+      const invalidReceipts = [
+        { ...receipt, snapshotBase64: "not-a-snapshot" },
+        { ...receipt, docGuid: "foreign-guid" },
+      ];
+      for (const invalidReceipt of invalidReceipts) {
+        const recovered = readReceiptedReplayBase(
+          "spec",
+          sourceCut,
+          invalidReceipt,
+          successorUpdate,
+        );
+        expect(recovered).toBeNull();
+        const unchanged = {
+          ...sourceCut,
+          ...(recovered === null ? {} : { baseUpdate: recovered }),
+        };
+        expect(unchanged.baseUpdate).toEqual(baseUpdate);
+      }
+    } finally {
+      source.destroy();
+      successor.destroy();
+    }
+  });
+
   it("does not infer coverage from equal Markdown when a comparable receipt is insufficient", () => {
     const source = paragraphDoc("spec", "same rendered words", 501);
     const independentlyWrittenSeed = paragraphDoc(

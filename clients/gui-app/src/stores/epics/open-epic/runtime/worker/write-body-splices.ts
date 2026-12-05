@@ -12,19 +12,23 @@ type TextOperation =
 
 /** Map shared source character-item spans onto the equal seed text. A cut can
  * contain disjoint edits to one leaf; the characters between them stay live. */
-function textChanges(base: Y.XmlText, local: Y.XmlText): TextOperation[] {
-  if (base.doc === null) throw new Error("Expected integrated body text");
-  const store = base.doc.store;
+function textChanges(
+  base: readonly Y.XmlText[],
+  local: readonly Y.XmlText[],
+): TextOperation[] {
+  const doc = base[0].doc;
+  if (doc === null) throw new Error("Expected integrated body text");
+  const store = doc.store;
   const offsets = new Map<Y.Item, number>();
   let length = 0;
-  for (const item of Y.getTypeChildren(base)) {
+  for (const item of base.flatMap((leaf) => Y.getTypeChildren(leaf))) {
     if (item.deleted || !item.countable) continue;
     offsets.set(item, length);
     length += item.length;
   }
   const ops: TextOperation[] = [];
   let cursor = 0;
-  for (const item of Y.getTypeChildren(local)) {
+  for (const item of local.flatMap((leaf) => Y.getTypeChildren(leaf))) {
     if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
     let start = 0;
     while (start < item.length) {
@@ -56,10 +60,15 @@ function textChanges(base: Y.XmlText, local: Y.XmlText): TextOperation[] {
 function textRuns(schema: Schema, text: Y.XmlText) {
   const delta: unknown = text.toDelta();
   if (!Array.isArray(delta)) throw new Error("Unreadable text delta");
+  let offset = 0;
   return delta.map((op: unknown) => {
     if (!isRecord(op) || typeof op.insert !== "string")
       throw new Error("Unreadable text run");
+    const start = offset;
+    offset += op.insert.length;
     return {
+      text,
+      start,
       length: op.insert.length,
       marks: Object.entries(isRecord(op.attributes) ? op.attributes : {}).map(
         ([name, value]) => ({
@@ -72,18 +81,46 @@ function textRuns(schema: Schema, text: Y.XmlText) {
   });
 }
 
+function applyTextChanges(
+  seed: readonly Y.XmlText[],
+  changes: readonly TextOperation[],
+): void {
+  let leaf = 0;
+  let offset = 0;
+  for (const change of changes) {
+    if ("insert" in change) {
+      seed[leaf].insert(offset, change.insert);
+      offset += change.insert.length;
+      continue;
+    }
+    let remaining = "delete" in change ? change.delete : change.retain;
+    while (remaining > 0) {
+      const target = seed[leaf];
+      const count = Math.min(remaining, target.length - offset);
+      if (count === 0) {
+        if (++leaf === seed.length)
+          throw new Error("Text change exceeds the seed");
+        offset = 0;
+        continue;
+      }
+      if ("delete" in change) target.delete(offset, count);
+      else offset += count;
+      remaining -= count;
+    }
+  }
+}
+
 function writeText(
   schema: Schema,
-  base: Y.XmlText,
-  local: Y.XmlText,
-  seed: Y.XmlText,
+  base: readonly Y.XmlText[],
+  local: readonly Y.XmlText[],
+  seed: readonly Y.XmlText[],
 ): void {
-  seed.applyDelta(textChanges(base, local));
-  const original = textRuns(schema, seed);
-  const desired = textRuns(schema, local);
+  applyTextChanges(seed, textChanges(base, local));
+  const original = seed.flatMap((leaf) => textRuns(schema, leaf));
+  const desired = local.flatMap((leaf) => textRuns(schema, leaf));
   let i = 0;
   let j = 0;
-  let position = 0;
   while (i < original.length && j < desired.length) {
     const left = original[i];
     const right = desired[j];
@@ -95,8 +132,9 @@ function writeText(
     for (const next of right.marks)
       if (!left.marks.some((old) => old.mark.eq(next.mark)))
         changes[next.name] = next.value;
-    if (Object.keys(changes).length > 0) seed.format(position, count, changes);
-    position += count;
+    if (Object.keys(changes).length > 0)
+      left.text.format(left.start, count, changes);
+    left.start += count;
     left.length -= count;
     right.length -= count;
     if (left.length === 0) i++;
@@ -154,7 +192,10 @@ export function writeBodyChildren(
         writeBodyChildren(schema, part.seed, part.children);
         break;
       case "text":
-        writeText(schema, part.base, part.local, part.seed);
+        writeText(schema, [part.base], [part.local], [part.seed]);
+        break;
+      case "text-run":
+        writeText(schema, part.base, part.local, part.leaves);
         break;
       case "keep":
         break;

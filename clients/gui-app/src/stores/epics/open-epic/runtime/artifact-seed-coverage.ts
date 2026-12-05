@@ -1,5 +1,4 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { containsUniqueBodyBasis } from "@/lib/editor/place-uncovered-body-changes";
 import type {
   ArtifactBodyCarryManifest,
   ArtifactBodyReplaySource,
@@ -162,8 +161,9 @@ export function sameBodyContent(
 
 /**
  * Recover the offered prefix from local history after the successor's receipt
- * has proved it was saved. The served body also has to match the recovered
- * prefix: history after a deletion may no longer retain the old content.
+ * has proved it was saved. A fully covered cut already carries its endpoint.
+ * For a partial cut, verify reconstructed content against the served body:
+ * history after a deletion may no longer retain the old content.
  */
 export function readReceiptedReplayBase(
   artifactId: string,
@@ -270,19 +270,6 @@ function sharesHistory(a: Y.Snapshot, b: Y.Snapshot): boolean {
   return [...a.sv.keys()].some((client) => b.sv.has(client));
 }
 
-function containsIndependentBasis(
-  needed: ArtifactBodyReplayProof,
-  seed: ArtifactBodyReplayProof,
-): boolean {
-  return (
-    needed.canvas === null &&
-    seed.canvas === null &&
-    needed.body !== null &&
-    seed.body !== null &&
-    containsUniqueBodyBasis(needed.body, seed.body)
-  );
-}
-
 /**
  * The seed's receipt holds every word the outgoing host confirmed. What the
  * window offered beyond those the host never acknowledged, so it is owed work,
@@ -339,7 +326,6 @@ export function seedCoversOutgoingBody(
   return (
     verdict !== "insufficient" &&
     !sharesHistory(destination.snapshot, confirmed.snapshot) &&
-    (sameArchiveContent(destination, confirmed) ||
-      containsIndependentBasis(confirmed, destination))
+    sameArchiveContent(destination, confirmed)
   );
 }
