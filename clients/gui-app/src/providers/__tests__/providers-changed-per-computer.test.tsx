@@ -14,6 +14,10 @@ import type {
   StreamCloseReason,
   StreamConnectionStatus,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ListGuiAgentModelsResponse } from "@traycer/protocol/host/index";
 import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/provider-native-schemas";
@@ -24,6 +28,7 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-stream-binding";
 import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useProviderUpdateForClient } from "@/hooks/providers/use-provider-update";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -131,12 +136,17 @@ interface Computer {
   /** Resolves once this computer's transport has been asked `count` times. */
   readonly asked: (method: HeldMethod, count: number) => Promise<void>;
   readonly answerList: (request: number, label: string) => Promise<void>;
+  /** The update requests this computer's host received, in arrival order. */
+  readonly received: ReadonlyArray<string>;
+  /** Resolves once the host has received `request`. */
+  readonly receivedRequest: (request: string) => Promise<void>;
   readonly answerModels: (request: number, slug: string) => Promise<void>;
 }
 
 function providerState(label: string): ProviderCliState {
   return {
     providerId: "claude-code",
+    packId: "claude-code",
     enabled: true,
     disabledBy: null,
     nativeCapabilities: DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
@@ -234,6 +244,7 @@ function createComputer(
       waiter.done();
     }
   };
+  const received: Array<string> = [];
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,
@@ -248,6 +259,22 @@ function createComputer(
             lists.push(resolve);
             settleWaiters();
           }),
+        "providers.refreshPackDiscovery": (params) => {
+          received.push(`check ${params.packId}`);
+          settleWaiters();
+          return { result: { ok: true, outcome: "moved" } };
+        },
+        "providers.ensurePack": (params) => {
+          received.push(`update ${params.providerId}`);
+          settleWaiters();
+          return {
+            managedInstallState: {
+              status: "downloading",
+              percent: 10,
+              version: "2",
+            },
+          };
+        },
         "agent.gui.listModels": () =>
           new Promise<ListGuiAgentModelsResponse>((resolve) => {
             models.push(resolve);
@@ -265,6 +292,13 @@ function createComputer(
     client: spine.createRequester(entry),
     entry,
     requestCount,
+    received,
+    receivedRequest: (request) =>
+      received.includes(request)
+        ? Promise.resolve()
+        : new Promise<void>((done) => {
+            waiters.push({ check: () => received.includes(request), done });
+          }),
     asked: (method, count) =>
       requestCount(method) >= count
         ? Promise.resolve()
@@ -710,5 +744,81 @@ describe(
       await expect(explicitRead).resolves.toBe("explicit result");
       expect(wasCancelled).toBe(false);
     });
+  },
+);
+
+describe(
+  "Provider Update pressed while the list's first read is in flight",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      resetNegotiatedManifests();
+      streams.opened.length = 0;
+    });
+
+    it.each([
+      [
+        "a provider change",
+        (stream: OpenedStream) => stream.emitChanged("claude-code"),
+      ],
+      [
+        "the catch-up on stream open",
+        (stream: OpenedStream) => stream.emitStatus("open", null),
+      ],
+    ])(
+      "still checks the pack before it updates when %s arrives during the lookup",
+      async (_name, deliver) => {
+        recordNegotiatedHostManifest(
+          COMPUTER_A.hostId,
+          Object.fromEntries(
+            ["providers.ensurePack", "providers.refreshPackDiscovery"].map(
+              (method) => [method, { major: 1, minor: 0 }],
+            ),
+          ),
+        );
+        const queryClient = createAppQueryClient();
+        const a = createComputer(COMPUTER_A, queryClient);
+        const pressed: { update: ((harnessId: string) => void) | null } = {
+          update: null,
+        };
+        function Presser(): ReactNode {
+          const { update } = useProviderUpdateForClient(
+            a.client,
+            COMPUTER_A.hostId,
+          );
+          useEffect(() => {
+            pressed.update = update;
+          }, [update]);
+          return null;
+        }
+        const window = renderWindow(queryClient, <Presser />);
+        const { update } = pressed;
+        if (update === null) throw new Error("Update is not offered");
+        await inAct(() => {
+          update("claude");
+        });
+        // The lookup is the list's only read so far, and nothing is cached.
+        await a.asked("providers.list", 1);
+        // A live reader of the same list arrives before it is answered.
+        window.show(
+          <>
+            <Presser />
+            <ListReader computer={a} seen={newSeen()} />
+          </>,
+        );
+        await inAct(() => {
+          deliver(liveStreamFor(COMPUTER_A.hostId));
+        });
+        // Answer every list read the host holds, whichever the lookup joined.
+        for (let request = 1; request <= 3; request += 1) {
+          await a.answerList(request, "list");
+        }
+        await a.receivedRequest("update claude-code");
+
+        expect(a.received).toEqual(["check claude-code", "update claude-code"]);
+      },
+    );
   },
 );
