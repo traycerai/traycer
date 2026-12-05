@@ -10,7 +10,11 @@ import {
 } from "../renderer-body-cut";
 import { stageBodyObligation } from "../stage-artifact-body-replay";
 import type { StagedBodySettlement } from "../named-body-obligations";
-import { OwedBodyWork, completeSnapshot } from "../owed-body-work";
+import {
+  BodyCarryAttempt,
+  OwedBodyWork,
+  completeSnapshot,
+} from "../owed-body-work";
 import { stageBodyCarries } from "../stage-body-carries";
 
 import { createArtifactRoomTier } from "../../artifact-room-tier";
@@ -181,6 +185,33 @@ function deliveredInBothOrders(
     return hosted;
   });
 }
+
+it("keeps an offered write when a lost answer is retried against a changed same-GUID seed", () => {
+  const placement = authored("append");
+  const authority = replica(201, null);
+  function stage(client: number, attempt: BodyCarryAttempt) {
+    return stageBodyCarries(
+      artifactId,
+      {
+        candidate: replica(client, Y.encodeStateAsUpdate(authority)),
+        authority: Y.snapshot(authority),
+        attempt,
+      },
+      [placement],
+    );
+  }
+  const first = new BodyCarryAttempt();
+  const bytes = requireWrite(stage(301, first).update);
+  first.offered();
+
+  leaf(authority, 0).insert(1, "peer");
+  expect(stage(302, new BodyCarryAttempt()).update).toEqual(bytes);
+
+  Y.applyUpdate(authority, bytes);
+  const proved = stage(303, new BodyCarryAttempt());
+  expect(proved.placedCarries).toEqual([placement]);
+  expect(proved.update).toBeNull();
+});
 
 it.each(["named-regrant", "named-restart", "held-after-named"] as const)(
   "submits one operation through %s even if W1 reaches authority first or last",
