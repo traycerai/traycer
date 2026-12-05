@@ -1,0 +1,6 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (../../../clients/gui-app/vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (../../../clients/gui-app/vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+  ➜  Local:   http://127.0.0.1:43279/

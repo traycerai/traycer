@@ -1,0 +1,15 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/source/clients/gui-app[39m
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/cold-review-provider-focus.test.tsx [2m([22m[2m26 tests[22m[2m | [22m[33m25 skipped[39m[2m)[22m[32m 189[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[2m | [22m[33m25 skipped[39m[90m (26)[39m
+[2m   Start at [22m 13:39:52
+[2m   Duration [22m 3.58s[2m (transform 34%, import 31%, environment 19%, setup 11%, tests 5%)[22m
+

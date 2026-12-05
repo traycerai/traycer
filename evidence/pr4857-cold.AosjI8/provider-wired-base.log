@@ -1,0 +1,65 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/prior-provider/clients/gui-app[39m
+
+ [31m❯[39m src/components/epic-canvas/renderers/__tests__/cold-review-provider-focus.test.tsx [2m([22m[2m26 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m25 skipped[39m[2m)[22m[32m 193[2mms[22m[39m
+   [31m❯[39m BrowserSessionsProvider (ticket 08 epic subscription) [2m(20)[22m
+     [2m[90m↓[39m[22m opens exactly one epic-scoped browser.sessions subscription
+     [2m[90m↓[39m[22m keeps an unknown local owner on the bridge until team ownership is learned
+     [2m[90m↓[39m[22m mounts its own provider for an independent scope on the canvas host
+[31m     [31m×[31m keeps the editor mounted and focused when the canvas host flips[39m[32m 182[2mms[22m[39m
+     [2m[90m↓[39m[22m shares one coordinator until the last same-owner provider unmounts
+     [2m[90m↓[39m[22m presents a host-opened tab in the focused retained view, not the first coordinator consumer
+     [2m[90m↓[39m[22m falls back when the preferred presenter was closed before delivery
+     [2m[90m↓[39m[22m keeps different hosts separate for the same owner identity
+     [2m[90m↓[39m[22m keeps different owners on one host in separate coordinators
+     [2m[90m↓[39m[22m redials the same durable transport on a host restart
+     [2m[90m↓[39m[22m releases a held coordinator when its host falls below the version floor
+     [2m[90m↓[39m[22m opens one coordinator when the host rises back to the version floor
+     [2m[90m↓[39m[22m surfaces live snapshot sessions
+     [2m[90m↓[39m[22m hides inventory and blocks actions from a retired owner identity
+     [2m[90m↓[39m[22m makes each stream inventory authoritative only after its snapshot
+     [2m[90m↓[39m[22m sends closeTab frames and settles them on actionAck
+     [2m[90m↓[39m[22m rejects closeTab when actionAck is not ok
+     [2m[90m↓[39m[22m rejects closeTab when the stream disconnects
+     [2m[90m↓[39m[22m rejects closeTab immediately while reconnecting without enqueueing a frame
+     [2m[90m↓[39m[22m rejects closeTab and drops the pending waiter when sendClientFrame throws
+   [2m[90m↓[39m[22m BrowserOpenSessionsProvider [2m(6)[22m
+     [2m[90m↓[39m[22m publishes this machine's host inventory when no pin picks one
+     [2m[90m↓[39m[22m publishes the panel's pinned host before this machine's
+     [2m[90m↓[39m[22m publishes nothing when neither a pin nor a local host picks one
+     [2m[90m↓[39m[22m publishes this machine's host when the pinned host is dead
+     [2m[90m↓[39m[22m publishes nothing when this machine's host is dead
+     [2m[90m↓[39m[22m keeps this machine's host through an expected restart
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/cold-review-provider-focus.test.tsx[2m > [22mBrowserSessionsProvider (ticket 08 epic subscription)[2m > [22mkeeps the editor mounted and focused when the canvas host flips
+[31m[1mAssertionError[22m: expected false to be true // Object.is equality[39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- true[39m
+[31m+ false[39m
+
+[36m [2m❯[22m src/components/epic-canvas/renderers/__tests__/cold-review-provider-focus.test.tsx:[2m712:36[22m[39m
+    [90m710|[39m     expect(editor.view.dom).toBe(root);
+    [90m711|[39m     expect(editor.state.doc.textContent).toBe("Draft!");
+    [90m712|[39m     expect(editor.view.hasFocus()).toBe(true);
+    [90m   |[39m                                    [31m^[39m
+    [90m713|[39m     expect(hookState.openedHostIds).toEqual(["host-test", "host-other"…
+    [90m714|[39m     expect(hookState.streamClient?.subscribes).toHaveLength(1);
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[33m25 skipped[39m[90m (26)[39m
+[2m   Start at [22m 13:39:57
+[2m   Duration [22m 3.67s[2m (transform 35%, import 31%, environment 19%, setup 10%, tests 5%)[22m
+

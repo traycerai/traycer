@@ -1,0 +1,174 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - import "../../clients/gui-app/vitest.config" without a file extension (.test-tmp/control/vitest.config.mts:1:18). Add the file extension
+  - `__dirname` (clients/gui-app/vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (clients/gui-app/vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.0.4 /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-review-cccb607-src/clients/gui-app
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx
+[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-review-cccb607-src/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-review-cccb607-src/clients/gui-app/s...<truncated>"}}}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+TextSelection endpoint not pointing into a node with inline content (doc)
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+[BASE Tiptap renderer construct] {"nodeCode":"graph TD"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+BASE NODE VIEW RENDER {"editing":false,"draft":"graph TD","rawCode":"graph TD","activeCode":"graph TD","stateCode":"graph TD"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD","rawCode":"graph TD","activeCode":"graph TD","stateCode":"graph TD"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+BASE UIW PROP VALUE "graph TD"
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+BASE USER TYPE "!"
+[BASE CM UPDATE] {"before":"graph TD","after":"graph TD!","docChanged":true,"external":false,"latch":false}
+[BASE LATCH SET] "graph TD!"
+BASE LOCAL CHANGE "graph TD!"
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!","rawCode":"graph TD","activeCode":"graph TD!","stateCode":"graph TD"}
+BASE UIW PROP VALUE "graph TD!"
+[BASE CM UPDATE] {"before":"graph TD!","after":"graph TD!","docChanged":false,"external":false,"latch":true}
+BASE REMOTE UPDATE "graph TD!"
+[BASE Tiptap updateProps] {"nodeCode":"graph TD!"}
+BASE PM TX {"docChanged":true,"ySync":{"isChangeOrigin":true,"isUndoRedoOperation":false},"code":"graph TD!"}
+BASE USER TYPE "?"
+[BASE CM UPDATE] {"before":"graph TD!","after":"graph TD!?","docChanged":true,"external":false,"latch":true}
+[BASE LATCH RESET] "graph TD!?"
+BASE LOCAL CHANGE "graph TD!?"
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!?","rawCode":"graph TD","activeCode":"graph TD!?","stateCode":"graph TD!"}
+BASE UIW PROP VALUE "graph TD!?"
+[BASE CM UPDATE] {"before":"graph TD!?","after":"graph TD!?","docChanged":false,"external":false,"latch":true}
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!?","rawCode":"graph TD!","activeCode":"graph TD!?","stateCode":"graph TD!"}
+BASE UIW PROP VALUE "graph TD!?"
+[BASE CM UPDATE] {"before":"graph TD!?","after":"graph TD!?","docChanged":false,"external":false,"latch":true}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+[BASE LATCH RELEASE] {"pending":false}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+BASE AFTER LATCH "graph TD!?"
+BASE USER TYPE "#"
+[BASE CM UPDATE] {"before":"graph TD!?","after":"graph TD!?#","docChanged":true,"external":false,"latch":false}
+[BASE LATCH SET] "graph TD!?#"
+BASE LOCAL CHANGE "graph TD!?#"
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!?#","rawCode":"graph TD!","activeCode":"graph TD!?#","stateCode":"graph TD!"}
+BASE UIW PROP VALUE "graph TD!?#"
+[BASE CM UPDATE] {"before":"graph TD!?#","after":"graph TD!?#","docChanged":false,"external":false,"latch":true}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+[BASE LATCH RELEASE] {"doc":"graph TD!?#","pending":false}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+[BASE Tiptap updateProps] {"nodeCode":"graph TD!?#"}
+BASE PM TX {"docChanged":true,"code":"graph TD!?#"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!?#","rawCode":"graph TD!?#","activeCode":"graph TD!?#","stateCode":"graph TD!?#"}
+BASE UIW PROP VALUE "graph TD!?#"
+[BASE CM UPDATE] {"before":"graph TD!?#","after":"graph TD!?#","docChanged":false,"external":false,"latch":false}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: same
+BASE LATCH OUTCOME {"variation":"same","afterLatch":"graph TD!?","source":"graph TD!?#","editorCode":"graph TD!?#","saved":"graph TD!?#"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+[BASE Tiptap renderer construct] {"nodeCode":"graph TD"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+BASE NODE VIEW RENDER {"editing":false,"draft":"graph TD","rawCode":"graph TD","activeCode":"graph TD","stateCode":"graph TD"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD","rawCode":"graph TD","activeCode":"graph TD","stateCode":"graph TD"}
+BASE UIW PROP VALUE "graph TD"
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+BASE USER TYPE "!"
+[BASE CM UPDATE] {"before":"graph TD","after":"graph TD!","docChanged":true,"external":false,"latch":false}
+[BASE LATCH SET] "graph TD!"
+BASE LOCAL CHANGE "graph TD!"
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!","rawCode":"graph TD","activeCode":"graph TD!","stateCode":"graph TD"}
+BASE UIW PROP VALUE "graph TD!"
+[BASE CM UPDATE] {"before":"graph TD!","after":"graph TD!","docChanged":false,"external":false,"latch":true}
+BASE REMOTE UPDATE "graph TD!\nA-->B"
+[BASE Tiptap updateProps] {"nodeCode":"graph TD!\nA-->B"}
+BASE PM TX {"docChanged":true,"ySync":{"isChangeOrigin":true,"isUndoRedoOperation":false},"code":"graph TD!\nA-->B"}
+BASE USER TYPE "?"
+[BASE CM UPDATE] {"before":"graph TD!","after":"graph TD!?","docChanged":true,"external":false,"latch":true}
+[BASE LATCH RESET] "graph TD!?"
+BASE LOCAL CHANGE "graph TD!?"
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!?","rawCode":"graph TD","activeCode":"graph TD!?","stateCode":"graph TD!\nA-->B"}
+BASE UIW PROP VALUE "graph TD!?"
+[BASE CM UPDATE] {"before":"graph TD!?","after":"graph TD!?","docChanged":false,"external":false,"latch":true}
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!?","rawCode":"graph TD!\nA-->B","activeCode":"graph TD!?","stateCode":"graph TD!\nA-->B"}
+BASE UIW PROP VALUE "graph TD!?"
+[BASE CM UPDATE] {"before":"graph TD!?","after":"graph TD!?","docChanged":false,"external":false,"latch":true}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+[BASE CM UPDATE] {"before":"graph TD!?","after":"graph TD!?","docChanged":false,"external":false,"latch":true}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+[BASE LATCH RELEASE] {"pending":false}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+BASE AFTER LATCH "graph TD!?"
+BASE USER TYPE "#"
+[BASE CM UPDATE] {"before":"graph TD!?","after":"graph TD!?#","docChanged":true,"external":false,"latch":false}
+[BASE LATCH SET] "graph TD!?#"
+BASE LOCAL CHANGE "graph TD!?#"
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!?#","rawCode":"graph TD!\nA-->B","activeCode":"graph TD!?#","stateCode":"graph TD!\nA-->B"}
+BASE UIW PROP VALUE "graph TD!?#"
+[BASE CM UPDATE] {"before":"graph TD!?#","after":"graph TD!?#","docChanged":false,"external":false,"latch":true}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+[BASE LATCH RELEASE] {"doc":"graph TD!?#","pending":false}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+[BASE Tiptap updateProps] {"nodeCode":"graph TD!?#"}
+BASE PM TX {"docChanged":true,"code":"graph TD!?#"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD!?#","rawCode":"graph TD!?#","activeCode":"graph TD!?#","stateCode":"graph TD!?#"}
+BASE UIW PROP VALUE "graph TD!?#"
+[BASE CM UPDATE] {"before":"graph TD!?#","after":"graph TD!?#","docChanged":false,"external":false,"latch":false}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: changed
+BASE LATCH OUTCOME {"variation":"changed","afterLatch":"graph TD!?","source":"graph TD!?#","editorCode":"graph TD!?#","saved":"graph TD!?#"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: reversion
+[BASE Tiptap renderer construct] {"nodeCode":"graph TD\nA-->B"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: reversion
+BASE NODE VIEW RENDER {"editing":false,"draft":"graph TD\nA-->B","rawCode":"graph TD\nA-->B","activeCode":"graph TD\nA-->B","stateCode":"graph TD\nA-->B"}
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: reversion
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD\nA-->B","rawCode":"graph TD\nA-->B","activeCode":"graph TD\nA-->B","stateCode":"graph TD\nA-->B"}
+BASE UIW PROP VALUE "graph TD\nA-->B"
+
+stderr | ../../.test-tmp/control/mermaid-base-trace.test.tsx > integration-base ordinary timer path: reversion
+[BASE CM UPDATE] {"before":"graph TD\nA-->B","after":"graph TD\nA-->B!","docChanged":true,"external":false,"latch":false}
+[BASE LATCH SET] "graph TD\nA-->B!"
+BASE LOCAL CHANGE "graph TD\nA-->B!"
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD\nA-->B!","rawCode":"graph TD\nA-->B","activeCode":"graph TD\nA-->B!","stateCode":"graph TD\nA-->B"}
+BASE UIW PROP VALUE "graph TD\nA-->B!"
+[BASE CM UPDATE] {"before":"graph TD\nA-->B!","after":"graph TD\nA-->B!","docChanged":false,"external":false,"latch":true}
+[BASE LATCH RELEASE] {"pending":false}
+[BASE Tiptap updateProps] {"nodeCode":"graph TD\nA-->B!"}
+BASE PM TX {"docChanged":true,"code":"graph TD\nA-->B!"}
+BASE REMOTE REVERSION "graph TD\nA-->B"
+[BASE Tiptap updateProps] {"nodeCode":"graph TD\nA-->B"}
+BASE PM TX {"docChanged":true,"ySync":{"isChangeOrigin":true,"isUndoRedoOperation":false},"code":"graph TD\nA-->B"}
+BASE NODE VIEW RENDER {"editing":true,"draft":"graph TD\nA-->B!","rawCode":"graph TD\nA-->B","activeCode":"graph TD\nA-->B!","stateCode":"graph TD\nA-->B"}
+BASE UIW PROP VALUE "graph TD\nA-->B!"
+[BASE CM UPDATE] {"before":"graph TD\nA-->B!","after":"graph TD\nA-->B!","docChanged":false,"external":false,"latch":false}
+BASE REVERSION OUTCOME {"editorCode":"graph TD\nA-->B","source":"graph TD\nA-->B!","saved":"graph TD\nA-->B"}
+
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  03:08:40
+   Duration  6.28s (import 36%, transform 30%, tests 18%, environment 10%, setup 6%)
+

@@ -1,0 +1,99 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/source/clients/gui-app[39m
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/source/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-edit...<truncated>"}}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"initial"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"initial"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"permission"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"initial"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"initial"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"permission"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":false,"hasRemoteFetcher":false}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"signed-out","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"unknown","remoteCount":0}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"initial"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"initial"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"permission"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"initial"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"initial"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-1","cause":"permission"}}
+
+[90mstderr[2m | src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22m[2mcold review: computer to pool retains writer continuously at publication
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-1","cause":"sign-out"}}
+
+ [31m❯[39m src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx [2m([22m[2m13 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m12 skipped[39m[2m)[22m[33m 930[2mms[22m[39m
+   [2m[90m↓[39m[22m the document stays typeable while the window moves from the pool to the computer [2m(8)[22m
+     [2m[90m↓[39m[22m a word typed before the move and one directly after it, caret at the end, stand once in order
+     [2m[90m↓[39m[22m the same with the caret in the middle of a line that has text after it
+     [2m[90m↓[39m[22m another person's words come with the copy, before the caret and in a line above: the caret at the end of the line still goes to the same place
+     [2m[90m↓[39m[22m another person's words come with the copy, before the caret and in a line above: the caret in the middle of the line still goes to the same place
+     [2m[90m↓[39m[22m a key while the pool's document still shows under the computer's session, and one after the computer's takes over
+     [2m[90m↓[39m[22m a selection held during the move is the text the next key replaces
+     [2m[90m↓[39m[22m the move from a computer to the pool keeps the focus and the next key
+     [2m[90m↓[39m[22m with two documents open, the one the person was typing in keeps the keys
+   [2m[90m↓[39m[22m a pool rollout keeps the focus and caret for the first key after the new pool's document appears
+   [2m[90m↓[39m[22m guards: a move takes the focus from nobody [2m(3)[22m
+     [2m[90m↓[39m[22m the focus in the chat input stays there, and the keys are typed there
+     [2m[90m↓[39m[22m no editor had the focus: none takes it
+     [2m[90m↓[39m[22m the line with the caret was deleted by the other person: the caret goes near it and the key is kept once
+[31m   [31m×[31m cold review: computer to pool retains writer continuously at publication[39m[33m 917[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx[2m > [22mcold review: computer to pool retains writer continuously at publication
+[31m[1mAssertionError[22m: expected [ 'true', 'false' ] to not include 'false'[39m
+[36m [2m❯[22m src/lib/registries/__tests__/cold-review-writer-at-handoff.test.tsx:[2m383:28[22m[39m
+    [90m381|[39m     expect(rig.editorRoot()).toBe(before);
+    [90m382|[39m     expect(before.getAttribute("contenteditable")).toBe("true");
+    [90m383|[39m     expect(attributes).not.toContain("false");
+    [90m   |[39m                            [31m^[39m
+    [90m384|[39m   } finally {
+    [90m385|[39m     observer.disconnect();
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[33m12 skipped[39m[90m (13)[39m
+[2m   Start at [22m 13:43:00
+[2m   Duration [22m 6.47s[2m (import 38%, transform 32%, tests 15%, environment 10%, setup 6%)[22m
+

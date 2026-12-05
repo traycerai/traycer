@@ -1,0 +1,479 @@
+
+--- src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when comment anchors change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when comment anchors change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when comment anchors change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when comment anchors change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when comment anchors change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when comment anchors change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when comment anchors change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[draft-mirror] TabDraftMirrorMount skipped: HostRuntimeProvider is not mounted; tab drafts stay device-local","fields":{}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when comment anchors change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-rebuild","cause":"sign-out"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when the placeholder change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when the placeholder change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when the placeholder change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when the placeholder change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when the placeholder change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when the placeholder change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-rebuild","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when the placeholder change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[artifact-child-index] skipping child row","fields":{"childId":"child","viewTabId":"tab-focus-rebuild","hostId":"host-a","reason":"missing tree node"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when the placeholder change on the same document
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-rebuild","cause":"sign-out"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the editor and caret through a read-only flip
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-permission","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the editor and caret through a read-only flip
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-permission","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the editor and caret through a read-only flip
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-permission","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the editor and caret through a read-only flip
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-permission","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the editor and caret through a read-only flip
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-permission","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the editor and caret through a read-only flip
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-permission","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the editor and caret through a read-only flip
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-permission","cause":"sign-out"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles no interaction during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles no interaction during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles no interaction during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles no interaction during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles no interaction during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles no interaction during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles no interaction during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-seal","cause":"sign-out"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles a click elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles a click elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles a click elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles a click elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles a click elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles a click elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles a click elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-seal","cause":"sign-out"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles focus elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles focus elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles focus elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles focus elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles focus elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles focus elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-seal","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mhandles focus elsewhere during the writer seal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-seal","cause":"sign-out"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when a sealed view remains mounted
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-sealed-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when a sealed view remains mounted
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-sealed-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when a sealed view remains mounted
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-sealed-rebuild","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when a sealed view remains mounted
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-sealed-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when a sealed view remains mounted
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-sealed-rebuild","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when a sealed view remains mounted
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-sealed-rebuild","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret when a sealed view remains mounted
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-sealed-rebuild","cause":"sign-out"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret through the canvas fallback and into the next writable view
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-fallback","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret through the canvas fallback and into the next writable view
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-fallback","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret through the canvas fallback and into the next writable view
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-fallback","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret through the canvas fallback and into the next writable view
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-fallback","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret through the canvas fallback and into the next writable view
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-fallback","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret through the canvas fallback and into the next writable view
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-fallback","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the caret through the canvas fallback and into the next writable view
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-fallback","cause":"sign-out"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-focus-inert","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx[2m > [22m[2mfocus in a collaborative document tile[2m > [22m[2mkeeps the displayed document focused and editable while the server changes
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-focus-inert","cause":"sign-out"}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx [2m([22m[2m9 tests[22m[2m)[22m[33m 1860[2mms[22m[39m
+   [32m✓[39m focus in a collaborative document tile [2m(9)[22m
+     [33m[2m✓[22m[39m keeps the caret when comment anchors change on the same document[33m 410[2mms[22m[39m
+     [33m[2m✓[22m[39m keeps the displayed document focused and editable while the server changes[33m 396[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m9 passed[39m[22m[90m (9)[39m
+[2m   Start at [22m 11:03:32
+[2m   Duration [22m 8.39s[2m (import 34%, transform 30%, tests 23%, environment 9%, setup 5%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/collab-tile-body-focus.test.tsx
+
+--- src/components/epic-canvas/renderers/__tests__/collaboration-races.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collaboration-races.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/collaboration-races.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[32m 231[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m   Start at [22m 11:03:41
+[2m   Duration [22m 5.60s[2m (import 42%, transform 34%, environment 13%, setup 7%, tests 4%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/collaboration-races.test.tsx
+
+--- src/components/epic-canvas/renderers/__tests__/handoff-independent-regressions.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-independent-regressions.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/handoff-independent-regressions.test.tsx [2m([22m[2m4 tests[22m[2m)[22m[33m 336[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m4 passed[39m[22m[90m (4)[39m
+[2m   Start at [22m 11:03:48
+[2m   Duration [22m 6.02s[2m (import 41%, transform 34%, environment 12%, setup 7%, tests 6%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/handoff-independent-regressions.test.tsx
+
+--- src/components/epic-canvas/renderers/__tests__/handoff-selection-drag.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-selection-drag.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-selection-drag.test.tsx[2m > [22m[2mcan hand off when a selected rectangle's endpoints are in different successor tables
+[22m[39mTextSelection endpoint not pointing into a node with inline content (table)
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/handoff-selection-drag.test.tsx [2m([22m[2m6 tests[22m[2m)[22m[33m 1053[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m6 passed[39m[22m[90m (6)[39m
+[2m   Start at [22m 11:03:54
+[2m   Duration [22m 6.55s[2m (import 37%, transform 29%, tests 16%, environment 11%, setup 6%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/handoff-selection-drag.test.tsx
+
+--- src/components/epic-canvas/renderers/__tests__/handoff-target-and-anchor.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-target-and-anchor.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/handoff-target-and-anchor.test.tsx [2m([22m[2m5 tests[22m[2m)[22m[33m 331[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m5 passed[39m[22m[90m (5)[39m
+[2m   Start at [22m 11:04:02
+[2m   Duration [22m 5.70s[2m (import 42%, transform 32%, environment 13%, setup 7%, tests 6%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/handoff-target-and-anchor.test.tsx
+
+--- src/components/epic-canvas/renderers/__tests__/quote-handoff-census.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/quote-handoff-census.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/quote-handoff-census.test.tsx [2m([22m[2m1 test[22m[2m)[22m[33m 356[2mms[22m[39m
+   [32m✓[39m ArtifactQuotePopover editor-view lifecycle [2m(1)[22m
+     [33m[2m✓[22m[39m anchors to the frozen excerpt after a local transaction and a real handoff in one batch[33m 334[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 11:04:09
+[2m   Duration [22m 5.64s[2m (import 41%, transform 34%, environment 12%, setup 7%, tests 6%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/quote-handoff-census.test.tsx
+
+--- src/components/epic-canvas/renderers/__tests__/title-handoff-census.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/title-handoff-census.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/title-handoff-census.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[32m 149[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m   Start at [22m 11:04:15
+[2m   Duration [22m 5.47s[2m (import 41%, transform 36%, environment 13%, setup 8%, tests 3%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/title-handoff-census.test.tsx
+
+--- src/components/epic-canvas/renderers/__tests__/use-collab-tile-editor-handoff.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/use-collab-tile-editor-handoff.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/use-collab-tile-editor-handoff.test.tsx [2m([22m[2m8 tests[22m[2m)[22m[33m 435[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m8 passed[39m[22m[90m (8)[39m
+[2m   Start at [22m 11:04:21
+[2m   Duration [22m 5.49s[2m (import 41%, transform 32%, environment 12%, tests 8%, setup 7%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/use-collab-tile-editor-handoff.test.tsx
+
+--- src/components/epic-canvas/renderers/artifact-quote/__tests__/artifact-quote-popover-lifecycle.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/artifact-quote/__tests__/artifact-quote-popover-lifecycle.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/artifact-quote/__tests__/artifact-quote-popover-lifecycle.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[33m 492[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m3 passed[39m[22m[90m (3)[39m
+[2m   Start at [22m 11:04:28
+[2m   Duration [22m 5.27s[2m (import 37%, transform 33%, environment 13%, tests 10%, setup 7%)[22m
+
+exit 0 src/components/epic-canvas/renderers/artifact-quote/__tests__/artifact-quote-popover-lifecycle.test.tsx
+
+--- src/editor-core/__tests__/rich-node-handoff.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+ [32m✓[39m src/editor-core/__tests__/rich-node-handoff.test.tsx [2m([22m[2m1 test[22m[2m)[22m[33m 545[2mms[22m[39m
+   [32m✓[39m rich node handoff [2m(1)[22m
+     [33m[2m✓[22m[39m keeps a focused code control and an open image lightbox across independent swaps[33m 534[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 11:04:34
+[2m   Duration [22m 5.49s[2m (import 39%, transform 31%, environment 13%, tests 10%, setup 7%)[22m
+
+exit 0 src/editor-core/__tests__/rich-node-handoff.test.tsx
+
+--- src/editor-core/nodes/mermaid/__tests__/idle-mermaid-deletion.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/editor-core/nodes/mermaid/__tests__/idle-mermaid-deletion.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/editor-core/nodes/mermaid/__tests__/idle-mermaid-deletion.test.tsx[2m > [22m[2maccepts removal of an idle diagram whose source is open with no outgoing edits
+[22m[39mTextSelection endpoint not pointing into a node with inline content (doc)
+
+ [32m✓[39m src/editor-core/nodes/mermaid/__tests__/idle-mermaid-deletion.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[33m 884[2mms[22m[39m
+   [33m[2m✓[22m[39m accepts removal of an idle diagram whose source is open with no outgoing edits[33m 679[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m   Start at [22m 11:04:40
+[2m   Duration [22m 6.03s[2m (import 38%, transform 30%, tests 15%, environment 11%, setup 6%)[22m
+
+exit 0 src/editor-core/nodes/mermaid/__tests__/idle-mermaid-deletion.test.tsx
+
+--- src/editor-core/nodes/wireframe/__tests__/wireframe-handoff.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/editor-core/nodes/wireframe/__tests__/wireframe-handoff.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/editor-core/nodes/wireframe/__tests__/wireframe-handoff.test.tsx [2m([22m[2m1 test[22m[2m)[22m[33m 466[2mms[22m[39m
+   [32m✓[39m wireframe handoff [2m(1)[22m
+     [33m[2m✓[22m[39m keeps the wireframe node and its open focused surface through a successor update[33m 455[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 11:04:47
+[2m   Duration [22m 5.30s[2m (import 41%, transform 31%, environment 13%, tests 9%, setup 7%)[22m
+
+exit 0 src/editor-core/nodes/wireframe/__tests__/wireframe-handoff.test.tsx
+batch exit 0

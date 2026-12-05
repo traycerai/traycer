@@ -1,0 +1,688 @@
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/handoff-viewport-table-repair.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-viewport-table-repair.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/handoff-viewport-table-repair.test.tsx [2m([22m[2m1 test[22m[2m)[22m[32m 152[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 11:05:55
+[2m   Duration [22m 5.08s[2m (import 43%, transform 34%, environment 13%, setup 7%, tests 3%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/handoff-viewport-table-repair.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/first-cut-handoff.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/first-cut-handoff.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/first-cut-handoff.test.tsx [2m([22m[2m2 tests[22m[2m)[22m[32m 235[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m   Start at [22m 11:06:01
+[2m   Duration [22m 5.16s[2m (import 42%, transform 33%, environment 13%, setup 7%, tests 5%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/first-cut-handoff.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/main-editor-unread-input-handoff.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/main-editor-unread-input-handoff.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/main-editor-unread-input-handoff.test.tsx [2m([22m[2m5 tests[22m[2m)[22m[33m 350[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m5 passed[39m[22m[90m (5)[39m
+[2m   Start at [22m 11:06:07
+[2m   Duration [22m 5.12s[2m (import 42%, transform 31%, environment 13%, setup 7%, tests 7%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/main-editor-unread-input-handoff.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/transactional-handoff.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/transactional-handoff.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/transactional-handoff.test.tsx [2m([22m[2m9 tests[22m[2m)[22m[33m 316[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m9 passed[39m[22m[90m (9)[39m
+[2m   Start at [22m 11:06:13
+[2m   Duration [22m 5.26s[2m (import 41%, transform 33%, environment 12%, setup 7%, tests 6%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/transactional-handoff.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/handoff-editability-pointer.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-editability-pointer.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/handoff-editability-pointer.test.tsx [2m([22m[2m1 test[22m[2m)[22m[33m 703[2mms[22m[39m
+   [33m[2m✓[22m[39m retires formatting buttons on a real editable-to-viewer flip and prevents local Yjs writes[33m 688[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m   Start at [22m 11:06:19
+[2m   Duration [22m 5.69s[2m (import 39%, transform 31%, tests 13%, environment 12%, setup 6%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/handoff-editability-pointer.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx[2m > [22m[2mCollabTileBody reconnect copy (real store, fake transport)[2m > [22m[2mclears a textless node-selection draft when its image atom is replaced
+[22m[39mTextSelection endpoint not pointing into a node with inline content (doc)
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx[2m > [22m[2mCollabTileBody reconnect copy (real store, fake transport)[2m > [22m[2mholds same-guid local edits queued before the marked seed and reconciles once when writable
+[22m[39m[traycer-gui] {"source":"gui-app","level":"error","message":"[open-epic] body update refused by the runtime worker","fields":{"docKey":"artifact-a","error":{"name":"Error","message":"artifact body update could not be admitted","stack":"Error: artifact body update could not be admitted\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/stores/epics/open-epic/store.ts:4549:43"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx [2m([22m[2m28 tests[22m[2m)[22m[33m 4357[2mms[22m[39m
+   [32m✓[39m CollabTileBody reconnect copy (real store, fake transport) [2m(28)[22m
+     [33m[2m✓[22m[39m retains the composer when the successor updates before prop adoption[33m 501[2mms[22m[39m
+     [33m[2m✓[22m[39m restores a same-size live draft from computer on pool and submits the saved quote[33m 311[2mms[22m[39m
+     [33m[2m✓[22m[39m replays the mapped quote anchor to the host after a held create reply[33m 350[2mms[22m[39m
+     [33m[2m✓[22m[39m retained toolbar cannot write after the real lane marks its tile read-only[33m 492[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m28 passed[39m[22m[90m (28)[39m
+[2m   Start at [22m 11:06:25
+[2m   Duration [22m 9.94s[2m (tests 44%, import 24%, transform 21%, environment 7%, setup 4%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/handoff-gesture-parity.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-gesture-parity.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-gesture-parity.test.tsx[2m > [22m[2mcommits a held resize to the same successor column once
+[22m[39mTextSelection endpoint not pointing into a node with inline content (table)
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/handoff-gesture-parity.test.tsx [2m([22m[2m3 tests[22m[2m)[22m[33m 364[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m3 passed[39m[22m[90m (3)[39m
+[2m   Start at [22m 11:06:36
+[2m   Duration [22m 5.24s[2m (import 41%, transform 32%, environment 13%, tests 7%, setup 7%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/handoff-gesture-parity.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/handoff-surface-census.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-surface-census.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/handoff-surface-census.test.tsx[2m > [22m[2mkeeps a focused rectangular table selection on a changed successor
+[22m[39mTextSelection endpoint not pointing into a node with inline content (table)
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/handoff-surface-census.test.tsx [2m([22m[2m11 tests[22m[2m)[22m[33m 1386[2mms[22m[39m
+   [33m[2m✓[22m[39m retires a create form when the selected entire paragraph is replaced: remote[33m 312[2mms[22m[39m
+   [33m[2m✓[22m[39m refreshes the real toolbar formatting controls when the successor presents marked text[33m 459[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m11 passed[39m[22m[90m (11)[39m
+[2m   Start at [22m 11:06:42
+[2m   Duration [22m 6.15s[2m (import 35%, transform 26%, tests 23%, environment 11%, setup 6%)[22m
+
+exit 0 src/components/epic-canvas/renderers/__tests__/handoff-surface-census.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/editor-core/nodes/mermaid/__tests__/mermaid-handoff-drain.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/editor-core/nodes/mermaid/__tests__/mermaid-handoff-drain.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/editor-core/nodes/mermaid/__tests__/mermaid-handoff-drain.test.tsx[2m > [22m[2mMermaid handoff drain[2m > [22m[2mroutes immediate and later source changes through the real handoff into the successor
+[22m[39mTextSelection endpoint not pointing into a node with inline content (doc)
+
+ [32m✓[39m src/editor-core/nodes/mermaid/__tests__/mermaid-handoff-drain.test.tsx [2m([22m[2m12 tests[22m[2m)[22m[33m 2744[2mms[22m[39m
+   [32m✓[39m Mermaid handoff drain [2m(12)[22m
+     [33m[2m✓[22m[39m keeps both drained diagram drafts when the blocks exchange order[33m 630[2mms[22m[39m
+     [33m[2m✓[22m[39m matches ordinary remote CodeMirror undo for changed source and accepts an immediate key[33m 379[2mms[22m[39m
+     [33m[2m✓[22m[39m matches ordinary remote CodeMirror undo for equal source and accepts an immediate key[33m 382[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m12 passed[39m[22m[90m (12)[39m
+[2m   Start at [22m 11:06:49
+[2m   Duration [22m 7.60s[2m (tests 37%, import 28%, transform 22%, environment 9%, setup 5%)[22m
+
+exit 0 src/editor-core/nodes/mermaid/__tests__/mermaid-handoff-drain.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2muses the pool's explicit unknown dirty snapshot and keeps renderer edits pending
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2muses the pool's explicit unknown dirty snapshot and keeps renderer edits pending
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2muses the pool's explicit unknown dirty snapshot and keeps renderer edits pending
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2muses the pool's explicit unknown dirty snapshot and keeps renderer edits pending
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2muses the pool's explicit unknown dirty snapshot and keeps renderer edits pending
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a sending pool title pending through its matching state frame until the unary answers
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a sending pool title pending through its matching state frame until the unary answers
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a sending pool title pending through its matching state frame until the unary answers
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a sending pool title pending through its matching state frame until the unary answers
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a sending pool title pending through its matching state frame until the unary answers
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mretires a pool title from pending after an independent definitive refusal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mretires a pool title from pending after an independent definitive refusal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mretires a pool title from pending after an independent definitive refusal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mretires a pool title from pending after an independent definitive refusal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mretires a pool title from pending after an independent definitive refusal
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a served pool body editable while its sync state gates the task pill
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a served pool body editable while its sync state gates the task pill
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a served pool body editable while its sync state gates the task pill
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a served pool body editable while its sync state gates the task pill
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps a served pool body editable while its sync state gates the task pill
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's task pill unchanged when a body is syncing
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's task pill unchanged when a body is syncing
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's task pill unchanged when a body is syncing
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's task pill unchanged when a body is syncing
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's task pill unchanged when a body is syncing
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (reflected update before coverage)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (reflected update before coverage)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (reflected update before coverage)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (reflected update before coverage)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (reflected update before coverage)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (coverage before reflected update)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (coverage before reflected update)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (coverage before reflected update)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (coverage before reflected update)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2msettles pool body coverage after reconnect and fresh status (coverage before reflected update)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (status first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (status first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (status first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (status first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (status first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (comment first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (comment first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (comment first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (comment first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mshows a pending pool comment without guarding tab close (comment first)
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a attached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a attached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a attached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a attached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a attached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a detached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a detached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a detached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a detached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mreports a transient unknown pool comment on a detached session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's omitted backup leg unknown beside positive cloud durability
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's omitted backup leg unknown beside positive cloud durability
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's omitted backup leg unknown beside positive cloud durability
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's omitted backup leg unknown beside positive cloud durability
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps the computer's omitted backup leg unknown beside positive cloud durability
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an omitted negotiated pool durability leg unknown
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an omitted negotiated pool durability leg unknown
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an omitted negotiated pool durability leg unknown
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an omitted negotiated pool durability leg unknown
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an omitted negotiated pool durability leg unknown
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps pool artifact saving and synced icon-only while stream-down stays secondary
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps pool artifact saving and synced icon-only while stream-down stays secondary
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps pool artifact saving and synced icon-only while stream-down stays secondary
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps pool artifact saving and synced icon-only while stream-down stays secondary
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps pool artifact saving and synced icon-only while stream-down stays secondary
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps ordinary pool and computer save visuals icon-only
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an existing artifact-sync warning ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an existing artifact-sync warning ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an existing artifact-sync warning ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an existing artifact-sync warning ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps an existing artifact-sync warning ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mleaves the artifact-sync retry activity tie ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mleaves the artifact-sync retry activity tie ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mleaves the artifact-sync retry activity tie ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mleaves the artifact-sync retry activity tie ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mleaves the artifact-sync retry activity tie ahead of pool stream-down
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps cloud-down as the presence winner on a pool-served session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps cloud-down as the presence winner on a pool-served session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps cloud-down as the presence winner on a pool-served session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps cloud-down as the presence winner on a pool-served session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps cloud-down as the presence winner on a pool-served session
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says computer
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says computer
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says computer
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says computer
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says computer
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says pool
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says pool
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says pool
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says pool
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mkeeps computer stream-down visible when the account route says pool
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mfollows the published handle across computer, pool and computer without restarting the feed grace
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup begin","fields":{"hasCustomMessenger":true,"hasRemoteFetcher":true}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mfollows the published handle across computer, pool and computer without restarting the feed grace
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] local host snapshot changed","fields":{"hostId":null,"hasWebsocketUrl":false,"status":"missing","version":null}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mfollows the published handle across computer, pool and computer without restarting the feed grace
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-runtime] startup complete","fields":{"hostCardinality":"unknown","hasLocalHost":false}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mfollows the published handle across computer, pool and computer without restarting the feed grace
+[22m[39m[traycer-gui] {"source":"gui-app","level":"debug","message":"[host-directory] refresh complete","fields":{"outcome":"hosts","localCount":0,"remoteCount":0,"totalCount":0}}
+
+[90mstderr[2m | src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx[2m > [22m[2mopen-session durability status in the connection pill[2m > [22m[2mfollows the published handle across computer, pool and computer without restarting the feed grace
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[host-directory] initial listing settled","fields":{"cardinality":"zero","remoteCount":0}}
+
+ [32m✓[39m src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx [2m([22m[2m23 tests[22m[2m)[22m[33m 7305[2mms[22m[39m
+   [32m✓[39m open-session durability status in the connection pill [2m(23)[22m
+     [33m[2m✓[22m[39m keeps pool artifact saving and synced icon-only while stream-down stays secondary[33m 1607[2mms[22m[39m
+     [33m[2m✓[22m[39m keeps ordinary pool and computer save visuals icon-only[33m 1550[2mms[22m[39m
+     [33m[2m✓[22m[39m keeps cloud-down as the presence winner on a pool-served session[33m 776[2mms[22m[39m
+     [33m[2m✓[22m[39m keeps computer stream-down visible when the account route says computer[33m 776[2mms[22m[39m
+     [33m[2m✓[22m[39m keeps computer stream-down visible when the account route says pool[33m 774[2mms[22m[39m
+     [33m[2m✓[22m[39m follows the published handle across computer, pool and computer without restarting the feed grace[33m 815[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m23 passed[39m[22m[90m (23)[39m
+[2m   Start at [22m 11:06:57
+[2m   Duration [22m 12.23s[2m (tests 60%, transform 16%, import 16%, environment 5%, setup 3%)[22m
+
+exit 0 src/components/epic-canvas/panels/__tests__/epic-durability-plane-open-session.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+ [31m❯[39m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx [2m([22m[2m40 tests[22m[2m | [22m[31m10 failed[39m[2m)[22m[33m 1217[2mms[22m[39m
+   [31m❯[39m repairing saved comment highlights [2m(40)[22m
+[31m     [31m×[31m resumes comment highlight repair after the body catches up[39m[32m 97[2mms[22m[39m
+[31m     [31m×[31m repairs only after an own text edit, then leaves the mark through undo[39m[32m 29[2mms[22m[39m
+[31m     [31m×[31m ignores empty Mermaid initialization until a person edits the body[39m[32m 31[2mms[22m[39m
+[31m     [31m×[31m waits for late lane threads after a cold editor opens with an empty list[39m[32m 20[2mms[22m[39m
+[31m     [31m×[31m repairs a newly eligible thread after an older nonempty lane list[39m[32m 25[2mms[22m[39m
+[31m     [31m×[31m refreshes an empty stale poll only after an edit and retries a failed read[39m[32m 17[2mms[22m[39m
+[31m     [31m×[31m does not write when a fresh idle query publication adds a thread[39m[32m 16[2mms[22m[39m
+[31m     [31m×[31m uses the recovered lane list after a stale unresolved poll completes[39m[32m 19[2mms[22m[39m
+[31m     [31m×[31m uses a newer current poll instead of the held stale response[39m[32m 18[2mms[22m[39m
+[31m     [31m×[31m does not spend the repair pass on title seeding, then repairs user text[39m[32m 4[2mms[22m[39m
+     [32m✓[39m keeps a resident body clean on idle close and dirties it on an ordinary edit[32m 109[2mms[22m[39m
+     [32m✓[39m does not retry after a nonempty thread attempt on the same fragment[32m 39[2mms[22m[39m
+     [32m✓[39m keeps an existing mark on different words instead of adding the quote[32m 65[2mms[22m[39m
+     [32m✓[39m repairs a one character whole-word quote[32m 22[2mms[22m[39m
+     [32m✓[39m repairs a two characters whole-word quote[32m 21[2mms[22m[39m
+     [32m✓[39m repairs a seven characters whole-word quote[32m 20[2mms[22m[39m
+     [32m✓[39m repairs the standalone quote and ignores the same letters inside BOOK[32m 21[2mms[22m[39m
+     [32m✓[39m rejects OK beside a preceding Unicode letter[32m 20[2mms[22m[39m
+     [32m✓[39m rejects OK beside a following Unicode letter[32m 19[2mms[22m[39m
+     [32m✓[39m rejects OK beside a preceding non-Latin digit[32m 18[2mms[22m[39m
+     [32m✓[39m rejects OK beside a following non-Latin digit[32m 24[2mms[22m[39m
+     [32m✓[39m does not require a word boundary at a leading punctuation edge[32m 22[2mms[22m[39m
+     [32m✓[39m does not require a word boundary at a trailing punctuation edge[32m 20[2mms[22m[39m
+     [32m✓[39m does not repair a blank quote ""[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair a blank quote " \t "[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair two overlapping occurrences[32m 21[2mms[22m[39m
+     [32m✓[39m does not repair two separate occurrences[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair OK contained only in BOOK[32m 29[2mms[22m[39m
+     [32m✓[39m does not repair two whole-word short occurrences[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair a leading Unicode letter[32m 18[2mms[22m[39m
+     [32m✓[39m does not repair a trailing Unicode letter[32m 17[2mms[22m[39m
+     [32m✓[39m does not repair a leading non-Latin digit[32m 16[2mms[22m[39m
+     [32m✓[39m does not repair a trailing non-Latin digit[32m 17[2mms[22m[39m
+     [32m✓[39m does not repair text changed since the comment was saved[32m 17[2mms[22m[39m
+     [32m✓[39m does not repair a resolved thread[32m 22[2mms[22m[39m
+     [32m✓[39m does not repair a read-only editor[32m 17[2mms[22m[39m
+     [32m✓[39m does not repair a quote split across paragraphs[32m 23[2mms[22m[39m
+     [32m✓[39m converges simultaneous repairs from two Yjs peers to one anchor[32m 38[2mms[22m[39m
+     [32m✓[39m keeps a repeated quote missing when one occurrence is in a code block[32m 164[2mms[22m[39m
+     [32m✓[39m leaves a quote missing when it appears only in a code block[32m 31[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 10 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mresumes comment highlight repair after the body catches up
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mrepairs only after an own text edit, then leaves the mark through undo
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mignores empty Mermaid initialization until a person edits the body
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mwaits for late lane threads after a cold editor opens with an empty list
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mrepairs a newly eligible thread after an older nonempty lane list
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mrefreshes an empty stale poll only after an edit and retries a failed read
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mdoes not write when a fresh idle query publication adds a thread
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22muses the recovered lane list after a stale unresolved poll completes
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22muses a newer current poll instead of the held stale response
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mdoes not spend the repair pass on title seeding, then repairs user text
+[31m[1mTypeError[22m: Cannot read properties of undefined (reading 'byId')[39m
+[36m [2m❯[22m src/components/epic-canvas/renderers/collab-tile-body.tsx:[2m646:40[22m[39m
+    [90m644|[39m   );
+    [90m645|[39m   const kindChanged = useStore(activeHandle.store, (state) => {
+    [90m646|[39m     if (!Object.hasOwn(state.artifacts.byId, artifactId)) return false;
+    [90m   |[39m                                        [31m^[39m
+    [90m647|[39m     return state.artifacts.byId[artifactId].kind !== artifactKind;
+    [90m648|[39m   });
+[90m [2m❯[22m ../../node_modules/.bun/zustand@5.0.15+0e9ef2db93d74367/node_modules/zustand/esm/react.mjs:[2m8:29[22m[39m
+[90m [2m❯[22m mountSyncExternalStore ../../node_modules/.bun/react-dom@19.3.0+62547eec5a2188e3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m8507:24[22m[39m
+[90m [2m❯[22m Object.useSyncExternalStore ../../node_modules/.bun/react-dom@19.3.0+62547eec5a2188e3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m28939:16[22m[39m
+[90m [2m❯[22m process.env.NODE_ENV.exports.useSyncExternalStore ../../node_modules/.bun/react@19.3.0/node_modules/react/cjs/react.development.js:[2m1316:34[22m[39m
+[90m [2m❯[22m useStore ../../node_modules/.bun/zustand@5.0.15+0e9ef2db93d74367/node_modules/zustand/esm/react.mjs:[2m6:23[22m[39m
+[90m [2m❯[22m useArtifactBodyPermissions src/components/epic-canvas/renderers/collab-tile-body.tsx:[2m645:23[22m[39m
+[90m [2m❯[22m CollabTileBodyEditor src/components/epic-canvas/renderers/collab-tile-body.tsx:[2m850:7[22m[39m
+[90m [2m❯[22m Object.react_stack_bottom_frame ../../node_modules/.bun/react-dom@19.3.0+62547eec5a2188e3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m28571:20[22m[39m
+[90m [2m❯[22m renderWithHooks ../../node_modules/.bun/react-dom@19.3.0+62547eec5a2188e3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m8030:22[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/10]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m10 failed[39m[22m[2m | [22m[1m[32m30 passed[39m[22m[90m (40)[39m
+[2m   Start at [22m 11:07:11
+[2m   Duration [22m 6.72s[2m (import 35%, transform 31%, tests 18%, environment 10%, setup 5%)[22m
+
+exit 1 src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx
+
+--- b49b98a03454bf473d7df13b361149ad975e1e74 src/stores/epics/open-epic/runtime/__tests__/epic-rooms-replica-body-sync.test.ts ---
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+ [32m✓[39m src/stores/epics/open-epic/runtime/__tests__/epic-rooms-replica-body-sync.test.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 56[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m17 passed[39m[22m[90m (17)[39m
+[2m   Start at [22m 11:07:18
+[2m   Duration [22m 1.58s[2m (environment 45%, setup 25%, transform 22%, tests 4%, import 3%)[22m
+
+exit 0 src/stores/epics/open-epic/runtime/__tests__/epic-rooms-replica-body-sync.test.ts
+batch exit 1

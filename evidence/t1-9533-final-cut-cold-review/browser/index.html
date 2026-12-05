@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+ <head><meta charset="utf-8"><title>Synthetic artifact viewport</title>
+ <style>
+  .scroller {height: 270px; width: 460px; overflow-y: auto; padding-inline: 24px; border: 1px solid gray}
+  .ProseMirror p {margin-block: 1rem; min-height: 26px}
+  .ProseMirror .tc-node-mermaid {height: 220px; display: block; background: #eef; }
+ </style>
+ </head>
+ <body><div id="root"></div><script>
+ window.fixtureErrors = [];
+ addEventListener("error", e => window.fixtureErrors.push(e.error?.stack || e.message));
+ addEventListener("unhandledrejection", e => window.fixtureErrors.push(e.reason?.stack || String(e.reason)));
+ </script><script type="module" src="./viewport.tsx"></script></body>
+</html>

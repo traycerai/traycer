@@ -1,0 +1,69 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/prior-provider/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/prior-provider/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing...<truncated>"}}}
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22m[2mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-held-artifact-tab-liveness","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22m[2mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-held-artifact-tab-liveness","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22m[2mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-held-artifact-tab-liveness","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22m[2mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[draft-mirror] TabDraftMirrorMount skipped: HostRuntimeProvider is not mounted; tab drafts stay device-local","fields":{}}
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22m[2mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-held-artifact-tab-liveness","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22m[2mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-held-artifact-tab-liveness","cause":"initial"}}
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22m[2mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"epic.getWorkspaceContext refresh failed","fields":{"epicId":"epic-held-artifact-tab-liveness","cause":"permission"}}
+
+[90mstderr[2m | src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22m[2mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[22m[39m[traycer-gui] {"source":"gui-app","level":"info","message":"[epic-session] registry released the session","fields":{"epicId":"epic-held-artifact-tab-liveness","cause":"sign-out"}}
+
+ [31m❯[39m src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx [2m([22m[2m3 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m2 skipped[39m[2m)[22m[33m 628[2mms[22m[39m
+[31m   [31m×[31m keeps the outgoing editor through omission and a body refusal until a tombstone[39m[33m 615[2mms[22m[39m
+   [2m[90m↓[39m[22m keeps the tile in the route sweep until an explicit artifact tombstone
+   [2m[90m↓[39m[22m closes the task when the successor revokes access to a held editor
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx[2m > [22mkeeps the outgoing editor through omission and a body refusal until a tombstone
+[31m[1mAssertionError[22m: expected <div contenteditable="true" …(4)>…(1)</div> to be <div contenteditable="true" …(4)>…(1)</div> // Object.is equality
+
+If it should pass with deep equality, replace "toBe" with "toStrictEqual"
+
+Expected: <div contenteditable="true" …(4)>…(1)</div>
+Received: serializes to the same string
+[39m
+
+[2mCompared values have no visual difference.[22m
+
+[36m [2m❯[22m src/components/epic-canvas/__tests__/held-artifact-tab-liveness.test.tsx:[2m262:24[22m[39m
+    [90m260|[39m   const { before, id, pool, readEditor, scenario } =
+    [90m261|[39m     await loadSuccessorWithMissingRecord(false);
+    [90m262|[39m   expect(readEditor()).toBe(before);
+    [90m   |[39m                        [31m^[39m
+    [90m263|[39m   expect(readEditor()?.textContent).toBe(`${TEXT} edit`);
+    [90m264|[39m   expect(readEditor()?.getAttribute("contenteditable")).toBe("true");
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[33m2 skipped[39m[90m (3)[39m
+[2m   Start at [22m 13:37:20
+[2m   Duration [22m 30.16s[2m (transform 73%, import 21%, environment 2%, tests 2%, setup 2%)[22m
+

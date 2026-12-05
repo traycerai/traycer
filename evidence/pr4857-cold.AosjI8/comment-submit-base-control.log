@@ -1,0 +1,93 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/prior-provider/clients/gui-app[39m
+
+[90mstderr[2m | src/components/comments/__tests__/cold-review-pending-comment.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/prior-provider/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing...<truncated>"}}}
+
+ [31m❯[39m src/components/comments/__tests__/cold-review-pending-comment.test.tsx [2m([22m[2m19 tests[22m[2m | [22m[31m2 failed[39m[2m | [22m[33m17 skipped[39m[2m)[22m[33m 762[2mms[22m[39m
+   [2m[90m↓[39m[22m <FloatingDraftPopover /> positioning lifecycle [2m(2)[22m
+     [2m[90m↓[39m[22m ignores an old position result after the same artifact editor remounts
+     [2m[90m↓[39m[22m restores the pool's shared author text without reopening its mention list
+   [2m[90m↓[39m[22m <FloatingDraftPopover /> duplicate submit [2m(15)[22m
+     [2m[90m↓[39m[22m does not select a portalled mention while server actions are blocked
+     [2m[90m↓[39m[22m retains the composer while the same editor is bound to a successor document
+     [2m[90m↓[39m[22m keeps a gated draft inert and does not create a thread
+     [2m[90m↓[39m[22m sends one createCommentThread for a second submit made while the first is in flight
+     [2m[90m↓[39m[22m paints the anchor of the thread the host created and reports it once
+     [2m[90m↓[39m[22m keeps the draft and text after a rejected create and lets a retry through
+     [2m[90m↓[39m[22m keeps the anchor on the quoted text when text is inserted before it while the create is pending
+     [2m[90m↓[39m[22m keeps the submitted quote frozen and skips anchoring if it changes before the create ack
+     [2m[90m↓[39m[22m finalizes the saved thread without an anchor when the quoted text is deleted while the create is pending
+     [2m[90m↓[39m[22m keeps the saving draft's composer frozen when it remounts while its create is in flight
+     [2m[90m↓[39m[22m sends a draft opened after a cancelled one while the earlier create is in flight
+     [2m[90m↓[39m[22m keeps the earlier anchor and the newer draft's retirement when the newer create is acknowledged first
+     [2m[90m↓[39m[22m keeps a newer draft when an earlier, dismissed draft's create is acknowledged
+     [2m[90m↓[39m[22m retires the saved draft without anchoring when the artifact editor is destroyed before the ack
+     [2m[90m↓[39m[22m keeps a newer draft when the artifact editor is destroyed before an earlier create's ack
+   [31m❯[39m cold review: pending save and stock table repair [2m(2)[22m
+[31m     [31m×[31m keeps a same-binding pending anchor through a local root and a repair append[39m[33m 503[2mms[22m[39m
+[31m     [31m×[31m keeps a same-binding pending anchor when a peer column delete appends repair[39m[32m 246[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 2 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/components/comments/__tests__/cold-review-pending-comment.test.tsx[2m > [22mcold review: pending save and stock table repair[2m > [22mkeeps a same-binding pending anchor through a local root and a repair append
+[31m[1mAssertionError[22m: expected [] to deeply equal [ { threadId: 'table-comment', …(1) } ][39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- [[39m
+[32m-   {[39m
+[32m-     "text": "commentable",[39m
+[32m-     "threadId": "table-comment",[39m
+[32m-   },[39m
+[32m- ][39m
+[31m+ [][39m
+
+[36m [2m❯[22m finishTableDraftSave src/components/comments/__tests__/cold-review-pending-comment.test.tsx:[2m1005:30[22m[39m
+    [90m1003|[39m     createAt(0).answer.resolve({ threadId: "table-comment" });
+    [90m1004|[39m     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("table-…
+    [90m1005|[39m     expect(paintedAnchors()).toEqual([{ threadId: "table-comment", tex…
+    [90m   |[39m                              [31m^[39m
+    [90m1006|[39m   }
+    [90m1007|[39m
+[90m [2m❯[22m src/components/comments/__tests__/cold-review-pending-comment.test.tsx:[2m1038:5[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯[22m[39m
+
+[41m[1m FAIL [22m[49m src/components/comments/__tests__/cold-review-pending-comment.test.tsx[2m > [22mcold review: pending save and stock table repair[2m > [22mkeeps a same-binding pending anchor when a peer column delete appends repair
+[31m[1mAssertionError[22m: expected [] to deeply equal [ { threadId: 'table-comment', …(1) } ][39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- [[39m
+[32m-   {[39m
+[32m-     "text": "commentable",[39m
+[32m-     "threadId": "table-comment",[39m
+[32m-   },[39m
+[32m- ][39m
+[31m+ [][39m
+
+[36m [2m❯[22m finishTableDraftSave src/components/comments/__tests__/cold-review-pending-comment.test.tsx:[2m1005:30[22m[39m
+    [90m1003|[39m     createAt(0).answer.resolve({ threadId: "table-comment" });
+    [90m1004|[39m     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("table-…
+    [90m1005|[39m     expect(paintedAnchors()).toEqual([{ threadId: "table-comment", tex…
+    [90m   |[39m                              [31m^[39m
+    [90m1006|[39m   }
+    [90m1007|[39m
+[90m [2m❯[22m src/components/comments/__tests__/cold-review-pending-comment.test.tsx:[2m1073:7[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m2 failed[39m[22m[2m | [22m[33m17 skipped[39m[90m (19)[39m
+[2m   Start at [22m 13:39:52
+[2m   Duration [22m 6.23s[2m (import 37%, transform 34%, tests 12%, environment 11%, setup 6%)[22m
+

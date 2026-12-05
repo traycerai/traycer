@@ -1,0 +1,4 @@
+{"electron":"42.11.12","chrome":"148.0.7778.280"}
+{"scenario":"mermaid","before":[{"top":-6,"scroll":90},{"top":-6,"scroll":90}],"after":[{"top":-6,"scroll":90},{"top":-6,"scroll":90}],"retained":true,"ownsSuccessor":true,"repairAppended":false,"atomEdge":true,"indexMiss":false}
+{"scenario":"table","before":[{"top":-2,"scroll":504},{"top":-2,"scroll":504}],"after":[{"top":-2,"scroll":504},{"top":-2,"scroll":504}],"retained":true,"ownsSuccessor":true,"repairAppended":true,"atomEdge":false,"indexMiss":false}
+{"scenario":"index","before":[{"top":-2,"scroll":1542},{"top":-2,"scroll":1542}],"after":[{"top":-2,"scroll":1862},{"top":-2,"scroll":1862}],"retained":true,"ownsSuccessor":true,"repairAppended":false,"atomEdge":false,"indexMiss":true}

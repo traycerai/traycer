@@ -1,0 +1,76 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/source/clients/gui-app[39m
+
+[90mstderr[2m | src/hooks/artifacts/__tests__/cold-review-image-position.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/pr4857-cold.AosjI8/source/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-edit...<truncated>"}}}
+
+ [31m❯[39m src/hooks/artifacts/__tests__/cold-review-image-position.test.tsx [2m([22m[2m29 tests[22m[2m | [22m[31m1 failed[39m[2m | [22m[33m28 skipped[39m[2m)[22m[32m 216[2mms[22m[39m
+   [2m[90m↓[39m[22m useArtifactImagePaste [2m(28)[22m
+     [2m[90m↓[39m[22m maps the paste selection while preparation is pending
+     [2m[90m↓[39m[22m does not prepare or insert an image when admission is closed
+     [2m[90m↓[39m[22m blocks image paste and drop at the real editor handlers while leaving text editing available
+     [2m[90m↓[39m[22m aborts a prepared image when server admission closes during preparation
+     [2m[90m↓[39m[22m stops before preparing a later file when admission closes during its byte read
+     [2m[90m↓[39m[22m ingests a pasteable image at the caret and finishes with commit
+     [2m[90m↓[39m[22m keeps the editor handoff waiting until failed Finish rolls back the inserted image
+     [2m[90m↓[39m[22m rolls back an image restored by redo without removing an identical image
+     [2m[90m↓[39m[22m does not restore a failed image when redone while preserving unrelated history
+     [2m[90m↓[39m[22m keeps a sibling editor from redoing a failed pending image in a shared document
+     [2m[90m↓[39m[22m does not undo a failed image back into the document after Delete in the same editor
+     [2m[90m↓[39m[22m does not undo a failed image back into the document after Delete in the sibling editor
+     [2m[90m↓[39m[22m blocks dragstart for a pending image in the same editor but permits text-only dragstart
+     [2m[90m↓[39m[22m blocks dragstart for a pending image in the sibling editor but permits text-only dragstart
+     [2m[90m↓[39m[22m restores a text caret when undo removes a pasted image
+     [2m[90m↓[39m[22m aborts prepared operations that were not inserted
+     [2m[90m↓[39m[22m removes the inserted node and surfaces when finish commit rejects
+     [2m[90m↓[39m[22m retries not-yet-converged and keeps the node after commit
+     [2m[90m↓[39m[22m removes the inserted node and surfaces unknown-operation
+     [2m[90m↓[39m[22m verifies an unknown pool finish against the same requester when the attachment is found
+     [2m[90m↓[39m[22m verifies an unknown pool finish against the same requester when the attachment is missing
+     [2m[90m↓[39m[22m does not read a pool attachment after requester authorization is unavailable
+     [2m[90m↓[39m[22m removes the inserted node after bounded not-yet-converged retries
+     [2m[90m↓[39m[22m settles multi-image paste: removes only failed nodes and retains successful commits
+     [2m[90m↓[39m[22m tracks rollback by inserted node instead of matching image attributes
+     [2m[90m↓[39m[22m rolls back through Yjs after the editor view is destroyed
+     [2m[90m↓[39m[22m rejects oversized images before prepare and classifies non-images as skips
+     [2m[90m↓[39m[22m does not insert absolute machine paths or inline-code for non-image paste
+[31m   [31m×[31m cold review: maps an in-flight image paste through stock fixTables appends[39m[32m 205[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/hooks/artifacts/__tests__/cold-review-image-position.test.tsx[2m > [22mcold review: maps an in-flight image paste through stock fixTables appends
+[31m[1mAssertionError[22m: expected [ 'Preface', 'Before land', …(2) ] to deeply equal [ 'Preface', 'Before landmark', …(2) ][39m
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[2m  [[22m
+[2m    "Preface",[22m
+[32m-   "Before landmark",[39m
+[31m+   "Before land",[39m
+[2m    "<image>",[22m
+[32m-   " after landmark",[39m
+[31m+   "mark after landmark",[39m
+[2m  ][22m
+
+[36m [2m❯[22m src/hooks/artifacts/__tests__/cold-review-image-position.test.tsx:[2m1657:20[22m[39m
+    [90m1655|[39m       if (node.type.name !== "table") blocks.push(node.type.name === "…
+    [90m1656|[39m     });
+    [90m1657|[39m     expect(blocks).toEqual(["Preface", anchorText, "<image>", " after …
+    [90m   |[39m                    [31m^[39m
+    [90m1658|[39m   } finally {
+    [90m1659|[39m     editor.destroy();
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[33m28 skipped[39m[90m (29)[39m
+[2m   Start at [22m 13:39:52
+[2m   Duration [22m 5.46s[2m (import 41%, transform 35%, environment 12%, setup 7%, tests 4%)[22m
+

@@ -1,0 +1,31 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - import "../../clients/gui-app/vitest.config" without a file extension (.test-tmp/control/vitest.config.mts:1:18). Add the file extension
+  - `__dirname` (clients/gui-app/vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (clients/gui-app/vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+ RUN  v5.0.4 /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-review-cccb607-src/clients/gui-app
+
+stderr | ../../.test-tmp/control/mermaid-post-commit-latch.test.tsx
+[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-review-cccb607-src/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-review-cccb607-src/clients/gui-app/s...<truncated>"}}}
+
+stderr | ../../.test-tmp/control/mermaid-post-commit-latch.test.tsx > applies a remote same-source update after the 300ms draft commit: local peer only
+TextSelection endpoint not pointing into a node with inline content (doc)
+
+stderr | ../../.test-tmp/control/mermaid-post-commit-latch.test.tsx > applies a remote same-source update after the 300ms draft commit: local peer only
+POST-COMMIT REMOTE {"editorCode":"graph TD!","source":"graph TD!","incoming":"graph TD!\nA-->B"}
+POST-REMOTE KEY {"editorCode":"graph TD!\nA-->B","source":"graph TD!?","saved":"graph TD!\nA-->B"}
+
+stderr | ../../.test-tmp/control/mermaid-post-commit-latch.test.tsx > applies a remote same-source update after the 300ms draft commit: local peer only
+POST-LATCH {"editorCode":"graph TD!\nA-->B","source":"graph TD!?","saved":"graph TD!\nA-->B"}
+
+stderr | ../../.test-tmp/control/mermaid-post-commit-latch.test.tsx > applies a remote same-source update after the 300ms draft commit: local peer only
+POST-COMMIT OUTCOME {"editorCode":"graph TD!?","source":"graph TD!?","saved":"graph TD!?"}
+
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  08:39:12
+   Duration  14.41s (transform 70%, import 17%, tests 6%, environment 5%, setup 3%)
+

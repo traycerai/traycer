@@ -1,0 +1,3 @@
+[2066853:1205/120720.013677:ERROR:ui/ozone/platform/x11/ozone_platform_x11.cc:257] Missing X server or $DISPLAY
+[2066853:1205/120720.013740:ERROR:ui/aura/env.cc:246] The platform failed to initialize.  Exiting.
+/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/electron@42.11.12/node_modules/electron/dist/electron exited with signal SIGTRAP

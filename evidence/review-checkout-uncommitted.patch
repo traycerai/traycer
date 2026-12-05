@@ -1,0 +1,5445 @@
+diff --git a/clients/gui-app/src/editor-core/read-artifact-document.ts b/clients/gui-app/src/editor-core/read-artifact-document.ts
+index 93bd79fd6a..e58d66fa35 100644
+--- a/clients/gui-app/src/editor-core/read-artifact-document.ts
++++ b/clients/gui-app/src/editor-core/read-artifact-document.ts
+@@ -7,6 +7,11 @@ type TrackArtifactNode = (element: Y.XmlElement, node: ProseMirrorNode) => void;
+ export interface ReadArtifactDocumentOptions {
+   /** Called with each decoded element, so replay can record its binding. */
+   readonly trackNode: TrackArtifactNode | undefined;
++  /** Keep the boundaries of Y text leaves before ProseMirror joins adjacent runs. */
++  readonly trackText?: (
++    text: Y.XmlText,
++    nodes: readonly ProseMirrorNode[],
++  ) => void;
+   /**
+    * Element names this read leaves out of the decoded document instead of
+    * failing on them. Leaving an element out changes only the decoded copy;
+@@ -32,17 +37,24 @@ const OVERLAPPING_MARK_SUFFIX = /--[a-zA-Z0-9+/=]{8}$/;
+ function readMarks(schema: Schema, attributes: unknown): Mark[] {
+   if (attributes === undefined) return [];
+   if (!isRecord(attributes)) throw new Error("Invalid body text attributes");
+-  return Object.entries(attributes).map(([name, value]) => {
+-    const markName = name.replace(OVERLAPPING_MARK_SUFFIX, "");
+-    if (!Object.hasOwn(schema.marks, markName))
+-      throw new UndeclaredArtifactContentError("mark", markName);
+-    // The binding accepts scalar flags for marks such as bold. They supply
+-    // no named attributes, so let the schema apply defaults or reject them.
+-    return schema.mark(markName, isRecord(value) ? value : undefined);
+-  });
++  return Object.entries(attributes).map(([name, value]) =>
++    readArtifactMark(schema, name, value),
++  );
++}
++
++export function readArtifactMark(
++  schema: Schema,
++  name: string,
++  value: unknown,
++): Mark {
++  const markName = name.replace(OVERLAPPING_MARK_SUFFIX, "");
++  if (!Object.hasOwn(schema.marks, markName))
++    throw new UndeclaredArtifactContentError("mark", markName);
++  // Scalar flags for marks such as bold supply no named attributes.
++  return schema.mark(markName, isRecord(value) ? value : undefined);
+ }
+ 
+-function readText(schema: Schema, text: Y.XmlText): ProseMirrorNode[] {
++function readArtifactText(schema: Schema, text: Y.XmlText): ProseMirrorNode[] {
+   const delta: unknown = text.toDelta();
+   if (!Array.isArray(delta)) throw new Error("Invalid body text delta");
+   return delta.map((operation: unknown) => {
+@@ -70,7 +82,9 @@ function readElement(
+     if (!(child instanceof Y.XmlText))
+       throw new Error("Invalid body element child");
+ 
+-    for (const node of readText(schema, child)) content.push(node);
++    const text = readArtifactText(schema, child);
++    options.trackText?.(child, text);
++    for (const node of text) content.push(node);
+   }
+   if (!Object.hasOwn(schema.nodes, element.nodeName))
+     throw new UndeclaredArtifactContentError("node", element.nodeName);
+diff --git a/clients/gui-app/src/lib/editor/__tests__/body-carry-duplicate-peer-staging.test.ts b/clients/gui-app/src/lib/editor/__tests__/body-carry-duplicate-peer-staging.test.ts
+index a0efec0de2..fa48782bfe 100644
+--- a/clients/gui-app/src/lib/editor/__tests__/body-carry-duplicate-peer-staging.test.ts
++++ b/clients/gui-app/src/lib/editor/__tests__/body-carry-duplicate-peer-staging.test.ts
+@@ -92,12 +92,18 @@ it("preserves both duplicate seed blocks and a peer key on the second", () => {
+       blockId(paragraph(recipient, 2).block),
+     ]).toEqual(ids);
+     expect(paragraph(recipient, 0).text.toString()).toBe(
+-      "local alpha middle bravo seed",
++      "alpha middle bravo seed",
++    );
++    expect(paragraph(recipient, 4).text.toString()).toBe(
++      "local alpha middle bravo",
++    );
++    expect(paragraph(recipient, 5).text.toString()).toBe(
++      "local charlie middle delta",
+     );
+     expect(paragraph(recipient, 1).text.toString()).toBe("dup");
+     expect(paragraph(recipient, 2).text.toString()).toBe("dPEERup");
+     expect(paragraph(recipient, 3).text.toString()).toBe(
+-      "local charlie middle delta seed",
++      "charlie middle delta seed",
+     );
+   }
+ });
+diff --git a/clients/gui-app/src/lib/editor/__tests__/body-carry-peer-provenance.test.ts b/clients/gui-app/src/lib/editor/__tests__/body-carry-peer-provenance.test.ts
+new file mode 100644
+index 0000000000..f0a0cb4684
+--- /dev/null
++++ b/clients/gui-app/src/lib/editor/__tests__/body-carry-peer-provenance.test.ts
+@@ -0,0 +1,866 @@
++import { EditorState, type Transaction } from "@tiptap/pm/state";
++import { EditorView } from "@tiptap/pm/view";
++import {
++  initProseMirrorDoc,
++  prosemirrorToYXmlFragment,
++  ySyncPlugin,
++  ySyncPluginKey,
++} from "@tiptap/y-tiptap";
++import { expect, it, onTestFinished } from "vitest";
++import * as Y from "yjs";
++import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
++import { artifactReplaySchema } from "@/stores/epics/open-epic/runtime/worker/artifact-replay-schema";
++import {
++  readMarkdownBodyProof,
++  stageArtifactBodyReplay,
++  stageProvedBodyReplay,
++} from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
++import { stageBodyCarries } from "@/stores/epics/open-epic/runtime/worker/stage-body-carries";
++
++const artifactId = "peer-provenance";
++const bodyName = artifactBodyFragmentName(artifactId);
++const peerId = 703;
++
++function root(
++  clientId: number,
++  blocks: readonly Y.XmlElement[],
++): Y.XmlFragment {
++  const doc = new Y.Doc();
++  doc.clientID = clientId;
++  onTestFinished(() => doc.destroy());
++  const fragment = doc.getXmlFragment(bodyName);
++  fragment.insert(0, [...blocks]);
++  return fragment;
++}
++
++function documentOf(fragment: Y.XmlFragment): Y.Doc {
++  if (fragment.doc === null) throw new Error("expected integrated fragment");
++  return fragment.doc;
++}
++
++function element(
++  name: string,
++  children: (Y.XmlElement | Y.XmlText)[],
++): Y.XmlElement {
++  const node = new Y.XmlElement(name);
++  node.insert(0, children);
++  return node;
++}
++
++function paragraph(value: string): Y.XmlElement {
++  return element("paragraph", [new Y.XmlText(value)]);
++}
++
++function blockAt(fragment: Y.XmlFragment, index: number): Y.XmlElement {
++  const block = fragment.get(index);
++  if (!(block instanceof Y.XmlElement)) throw new Error("expected block");
++  return block;
++}
++
++function leafAt(block: Y.XmlElement, index: number): Y.XmlText {
++  const leaf = block.get(index);
++  if (!(leaf instanceof Y.XmlText)) throw new Error("expected text");
++  return leaf;
++}
++
++function itemId(node: Y.XmlElement | Y.XmlText): Y.ID {
++  const id = Y.createRelativePositionFromTypeIndex(node, 0, -1).type;
++  if (id === null) throw new Error("expected Yjs item identity");
++  return id;
++}
++
++function snapshot(fragment: Y.XmlFragment): Uint8Array {
++  return Y.encodeStateAsUpdate(documentOf(fragment));
++}
++
++function stage(
++  seed: Y.XmlFragment,
++  baseUpdate: Uint8Array,
++  local: Y.XmlFragment,
++  mode: "uncovered" | "by-block" | "by-word",
++): Uint8Array {
++  const source = {
++    sourceDocGuid: "source",
++    baseUpdate,
++    localUpdate: snapshot(local),
++    includedLocalSequence: 1,
++  };
++  const placed =
++    mode === "uncovered"
++      ? stageArtifactBodyReplay(artifactId, documentOf(seed), source, [])
++      : stageProvedBodyReplay(artifactId, documentOf(seed), source, mode);
++  if (placed.kind !== "placed" || placed.update === null)
++    throw new Error("expected the production planner to stage a write");
++  return placed.update;
++}
++
++function peerInsert(
++  seed: Uint8Array,
++  edit: (fragment: Y.XmlFragment) => void,
++): Uint8Array {
++  const peer = root(peerId, []);
++  const doc = documentOf(peer);
++  Y.applyUpdate(doc, seed);
++  const before = Y.encodeStateVector(doc);
++  edit(peer);
++  return Y.encodeStateAsUpdate(doc, before);
++}
++
++function applyInBothOrders(
++  seed: Uint8Array,
++  carry: Uint8Array,
++  peer: Uint8Array,
++): Y.XmlFragment[] {
++  return [
++    [carry, peer],
++    [peer, carry],
++  ].map((updates, index) => {
++    const replica = root(704 + index, []);
++    for (const update of [seed, ...updates])
++      Y.applyUpdate(documentOf(replica), update);
++    return replica;
++  });
++}
++
++function deleted(update: Uint8Array, id: Y.ID): boolean {
++  return (Y.decodeUpdate(update).ds.clients.get(id.client) ?? []).some(
++    ({ clock, len }) => clock <= id.clock && id.clock < clock + len,
++  );
++}
++
++function hardBreakParagraph(): Y.XmlElement {
++  return element("paragraph", [
++    new Y.XmlText("left"),
++    element("hardBreak", []),
++    new Y.XmlText("right"),
++  ]);
++}
++
++type EditorEdit = (state: EditorState) => Transaction;
++
++function editWithEditor(
++  fragment: Y.XmlFragment,
++  changes: readonly EditorEdit[],
++): Uint8Array {
++  const { doc, mapping } = initProseMirrorDoc(fragment, artifactReplaySchema);
++  const host = document.createElement("div");
++  const view = new EditorView(host, {
++    state: EditorState.create({
++      doc,
++      plugins: [ySyncPlugin(fragment, { mapping })],
++    }),
++  });
++  const ydoc = documentOf(fragment);
++  const updates: Uint8Array[] = [];
++  const capture = (update: Uint8Array, origin: unknown) => {
++    if (origin === ySyncPluginKey) updates.push(update);
++  };
++  ydoc.on("update", capture);
++  try {
++    for (const edit of changes) view.dispatch(edit(view.state));
++    expect(updates).toHaveLength(changes.length);
++    return Y.mergeUpdates(updates);
++  } finally {
++    ydoc.off("update", capture);
++    view.destroy();
++  }
++}
++
++it("matches a live stock editor when removing a hard break concurrent with a peer insertion", () => {
++  const local = root(701, [hardBreakParagraph()]);
++  const base = snapshot(local);
++  const seed = root(702, [hardBreakParagraph()]);
++  const before = snapshot(seed);
++  const originalBlock = itemId(blockAt(seed, 0));
++  const originalRight = itemId(leafAt(blockAt(seed, 0), 2));
++  const peer = peerInsert(before, (copy) =>
++    leafAt(blockAt(copy, 0), 2).insert(1, "PEER"),
++  );
++
++  const control = root(706, []);
++  Y.applyUpdate(documentOf(control), before);
++  const stock = editWithEditor(control, [(state) => state.tr.delete(5, 6)]);
++  editWithEditor(local, [(state) => state.tr.delete(5, 6)]);
++  const carry = stage(seed, base, local, "uncovered");
++
++  for (const update of [stock, carry]) {
++    expect(deleted(update, originalRight)).toBe(true);
++    for (const replica of applyInBothOrders(before, update, peer)) {
++      expect(itemId(blockAt(replica, 0))).toEqual(originalBlock);
++      expect(blockAt(replica, 0).toJSON()).toBe(
++        "<paragraph>leftright</paragraph>",
++      );
++      expect(deleted(snapshot(replica), Y.createID(peerId, 0))).toBe(true);
++    }
++  }
++});
++
++it("keeps the same inline text leaf and peer key as a live stock prefix deletion", () => {
++  const brokenParagraph = () =>
++    element("paragraph", [
++      element("hardBreak", []),
++      new Y.XmlText("drop"),
++      element("hardBreak", []),
++      new Y.XmlText("keep"),
++      element("hardBreak", []),
++      new Y.XmlText("tail"),
++      element("hardBreak", []),
++    ]);
++  const local = root(701, [brokenParagraph()]);
++  const base = snapshot(local);
++  const authoredKeep = itemId(leafAt(blockAt(local, 0), 3));
++  const seed = root(702, [brokenParagraph()]);
++  const before = snapshot(seed);
++  const paragraph = itemId(blockAt(seed, 0));
++  const drop = itemId(leafAt(blockAt(seed, 0), 1));
++  const keep = itemId(leafAt(blockAt(seed, 0), 3));
++  const peer = peerInsert(before, (copy) =>
++    leafAt(blockAt(copy, 0), 3).insert(1, "PEER"),
++  );
++
++  const control = root(706, []);
++  Y.applyUpdate(documentOf(control), before);
++  const stock = editWithEditor(control, [(state) => state.tr.delete(1, 6)]);
++  editWithEditor(local, [(state) => state.tr.delete(1, 6)]);
++  expect(itemId(leafAt(blockAt(local, 0), 1))).toEqual(authoredKeep);
++
++  const outcomes = (update: Uint8Array) =>
++    applyInBothOrders(before, update, peer).map((replica) => {
++      const placed = blockAt(replica, 0);
++      const leaf = leafAt(placed, 1);
++      return {
++        paragraph: itemId(placed),
++        leaf: itemId(leaf),
++        text: leaf.toJSON(),
++        peerDeletes: deleteRanges(snapshot(replica), peerId),
++      };
++    });
++  const want = { paragraph, leaf: keep, text: "kPEEReep", peerDeletes: [] };
++  expect(outcomes(stock)).toEqual([want, want]);
++
++  const carry = stage(seed, base, local, "uncovered");
++  expect({
++    deletedLeaves: [drop, keep].map((id) => deleted(carry, id)),
++    outcomes: outcomes(carry),
++  }).toEqual({ deletedLeaves: [true, false], outcomes: [want, want] });
++});
++
++it("preserves nested container and child identities through production replay", () => {
++  const quote = () =>
++    element("blockquote", [paragraph("alpha"), paragraph("bravo")]);
++  const local = root(701, [quote(), paragraph("tail")]);
++  const base = snapshot(local);
++  const seed = root(702, [quote(), paragraph("tail")]);
++  const before = snapshot(seed);
++  const original = blockAt(seed, 0);
++  const originalIds = [
++    itemId(original),
++    itemId(blockAt(original, 0)),
++    itemId(blockAt(original, 1)),
++  ];
++  const peer = peerInsert(before, (copy) =>
++    leafAt(blockAt(blockAt(copy, 0), 1), 0).insert(1, "PEER"),
++  );
++  const localQuote = blockAt(local, 0);
++  leafAt(blockAt(localQuote, 0), 0).insert(5, " local-a");
++  leafAt(blockAt(localQuote, 1), 0).insert(5, " local-b");
++  local.insert(0, [paragraph("lead")]);
++
++  const carry = stage(seed, base, local, "uncovered");
++  for (const replica of applyInBothOrders(before, carry, peer)) {
++    const placed = blockAt(replica, 1);
++    expect([
++      itemId(placed),
++      itemId(blockAt(placed, 0)),
++      itemId(blockAt(placed, 1)),
++    ]).toEqual(originalIds);
++    expect(placed.toJSON()).toBe(
++      "<blockquote><paragraph>alpha local-a</paragraph><paragraph>bPEERravo local-b</paragraph></blockquote>",
++    );
++  }
++});
++
++it("preserves the authored survivor and its peer key when a recreated paragraph crosses it", () => {
++  const local = root(701, ["alpha", "replace", "bravo"].map(paragraph));
++  const base = snapshot(local);
++  const seed = root(702, ["alpha", "replace", "bravo"].map(paragraph));
++  const before = snapshot(seed);
++  const sourceAlpha = itemId(blockAt(local, 0));
++  const sourceBravo = itemId(blockAt(local, 2));
++  const [alpha, replaced, moved] = [0, 1, 2].map((index) =>
++    itemId(blockAt(seed, index)),
++  );
++  const peer = peerInsert(before, (copy) => {
++    leafAt(blockAt(copy, 0), 0).insert(1, "KEPT");
++    leafAt(blockAt(copy, 2), 0).insert(1, "MOVED");
++  });
++  local.delete(1, 2);
++  local.insert(0, [paragraph("bravo")]);
++  local.push([paragraph("replacement")]);
++  leafAt(blockAt(local, 1), 0).insert(5, " local");
++  expect(itemId(blockAt(local, 1))).toEqual(sourceAlpha);
++  expect(itemId(blockAt(local, 0))).not.toEqual(sourceBravo);
++
++  const carry = stage(seed, base, local, "uncovered");
++  const replicas = applyInBothOrders(before, carry, peer).map((replica) => {
++    const whole = snapshot(replica);
++    return {
++      survivor: itemId(blockAt(replica, 1)),
++      shown: replica.toJSON(),
++      deletedPeerKeys: [0, 4].map((clock) =>
++        deleted(whole, Y.createID(peerId, clock)),
++      ),
++    };
++  });
++  const expected = {
++    survivor: alpha,
++    shown:
++      "<paragraph>bravo</paragraph><paragraph>aKEPTlpha local</paragraph><paragraph>replacement</paragraph>",
++    deletedPeerKeys: [false, true],
++  };
++  expect({
++    deletedSeedBlocks: [alpha, replaced, moved].map((id) => deleted(carry, id)),
++    replicas,
++  }).toEqual({
++    deletedSeedBlocks: [false, true, true],
++    replicas: [expected, expected],
++  });
++});
++
++it("retains an edited neighbor when an equal-count replacement has no reorder", () => {
++  const text = ["alpha", "replace", "bravo"];
++  const local = root(701, text.map(paragraph));
++  const base = snapshot(local);
++  const seed = root(702, text.map(paragraph));
++  const before = snapshot(seed);
++  const alpha = itemId(blockAt(seed, 0));
++  const replaced = itemId(blockAt(seed, 1));
++  const peer = peerInsert(before, (copy) =>
++    leafAt(blockAt(copy, 0), 0).insert(1, "PEER"),
++  );
++  local.delete(1, 1);
++  local.insert(1, [paragraph("replacement")]);
++  leafAt(blockAt(local, 0), 0).insert(5, " local");
++
++  const carry = stage(seed, base, local, "uncovered");
++  expect(deleted(carry, replaced)).toBe(true);
++  for (const replica of applyInBothOrders(before, carry, peer)) {
++    expect(itemId(blockAt(replica, 0))).toEqual(alpha);
++    expect(replica.toJSON()).toBe(
++      "<paragraph>aPEERlpha local</paragraph><paragraph>replacement</paragraph><paragraph>bravo</paragraph>",
++    );
++  }
++});
++
++it("keeps a peer edit on the second duplicate when production replay edits the first", () => {
++  const texts = ["anchor", "duplicate", "duplicate", "tail"];
++  const local = root(701, texts.map(paragraph));
++  const base = snapshot(local);
++  const seed = root(702, texts.map(paragraph));
++  const before = snapshot(seed);
++  const ids = [1, 2].map((index) => itemId(blockAt(seed, index)));
++  const peer = peerInsert(before, (copy) =>
++    leafAt(blockAt(copy, 2), 0).insert(1, "PEER"),
++  );
++  leafAt(blockAt(local, 1), 0).insert(9, " local");
++  const carry = stage(seed, base, local, "by-word");
++  for (const replica of applyInBothOrders(before, carry, peer)) {
++    expect([1, 2].map((index) => itemId(blockAt(replica, index)))).toEqual(ids);
++    expect(replica.toJSON()).toBe(
++      "<paragraph>anchor</paragraph><paragraph>duplicate local</paragraph><paragraph>dPEERuplicate</paragraph><paragraph>tail</paragraph>",
++    );
++  }
++});
++
++function paragraphIds(block: Y.XmlElement): { block: Y.ID; leaf: Y.ID } {
++  return { block: itemId(block), leaf: itemId(leafAt(block, 0)) };
++}
++
++function deleteRanges(
++  update: Uint8Array,
++  clientId: number,
++): { clock: number; len: number }[] {
++  return Y.decodeUpdate(update).ds.clients.get(clientId) ?? [];
++}
++
++function siblingRun(
++  clientId: number,
++  texts: readonly string[],
++  nested: boolean,
++): Y.XmlFragment {
++  const blocks = texts.map(paragraph);
++  return root(clientId, nested ? [element("blockquote", blocks)] : blocks);
++}
++
++function siblings(doc: Y.XmlFragment, nested: boolean): Y.XmlFragment {
++  return nested ? blockAt(doc, 0) : doc;
++}
++
++it.each([
++  { mode: "by-block", nested: false },
++  { mode: "by-word", nested: false },
++  { mode: "by-block", nested: true },
++  { mode: "by-word", nested: true },
++] as const)(
++  "retains both IDs of an edited authored survivor across a proved $mode split (nested=$nested)",
++  ({ nested, mode }) => {
++    const local = siblingRun(701, ["alpha", "bravo"], nested);
++    const base = snapshot(local);
++    const seed = siblingRun(702, ["alpha", "bravo"], nested);
++    const before = snapshot(seed);
++    const localRun = siblings(local, nested);
++    const seedRun = siblings(seed, nested);
++    const container = nested ? itemId(blockAt(seed, 0)) : null;
++    const sourceAlpha = paragraphIds(blockAt(localRun, 0));
++    const alpha = paragraphIds(blockAt(seedRun, 0));
++    const bravo = paragraphIds(blockAt(seedRun, 1));
++    const peer = peerInsert(before, (copy) =>
++      leafAt(blockAt(siblings(copy, nested), 0), 0).insert(1, "PEER"),
++    );
++
++    localRun.delete(1, 1);
++    localRun.insert(0, [paragraph("new")]);
++    leafAt(blockAt(localRun, 1), 0).insert(5, " local");
++    expect(paragraphIds(blockAt(localRun, 1))).toEqual(sourceAlpha);
++
++    const carry = stage(seed, base, local, mode);
++    const results = applyInBothOrders(before, carry, peer).map((replica) => ({
++      retained: paragraphIds(blockAt(siblings(replica, nested), 1)),
++      body: replica.toJSON(),
++      container: nested ? itemId(blockAt(replica, 0)) : null,
++      peerDeletes: deleteRanges(snapshot(replica), peerId),
++    }));
++    const expected = {
++      retained: alpha,
++      body: nested
++        ? "<blockquote><paragraph>new</paragraph><paragraph>aPEERlpha local</paragraph></blockquote>"
++        : "<paragraph>new</paragraph><paragraph>aPEERlpha local</paragraph>",
++      container,
++      peerDeletes: [],
++    };
++    expect({
++      seedDeletes: deleteRanges(carry, alpha.block.client),
++      results,
++    }).toEqual({
++      seedDeletes: [{ clock: bravo.block.clock, len: 7 }],
++      results: [expected, expected],
++    });
++  },
++);
++
++it.each([false, true])(
++  "keeps the second duplicate's block, text and peer key after deleting the first (nested=%s)",
++  (nested) => {
++    const local = siblingRun(701, ["same", "same"], nested);
++    const base = snapshot(local);
++    const seed = siblingRun(702, ["same", "same"], nested);
++    const before = snapshot(seed);
++    const localRun = siblings(local, nested);
++    const seedRun = siblings(seed, nested);
++    const container = nested ? itemId(blockAt(seed, 0)) : null;
++    const sourceSecond = paragraphIds(blockAt(localRun, 1));
++    const first = paragraphIds(blockAt(seedRun, 0));
++    const second = paragraphIds(blockAt(seedRun, 1));
++    const peer = peerInsert(before, (copy) => {
++      const run = siblings(copy, nested);
++      leafAt(blockAt(run, 0), 0).insert(1, "DROP");
++      leafAt(blockAt(run, 1), 0).insert(1, "KEEP");
++    });
++
++    localRun.delete(0, 1);
++    expect(paragraphIds(blockAt(localRun, 0))).toEqual(sourceSecond);
++    const carry = stage(seed, base, local, "by-word");
++
++    const results = applyInBothOrders(before, carry, peer).map((replica) => ({
++      retained: paragraphIds(blockAt(siblings(replica, nested), 0)),
++      body: replica.toJSON(),
++      container: nested ? itemId(blockAt(replica, 0)) : null,
++      peerDeletes: deleteRanges(snapshot(replica), peerId),
++    }));
++    const expected = {
++      retained: second,
++      body: nested
++        ? "<blockquote><paragraph>sKEEPame</paragraph></blockquote>"
++        : "<paragraph>sKEEPame</paragraph>",
++      container,
++      peerDeletes: [{ clock: 0, len: 4 }],
++    };
++    expect({
++      seedDeletes: deleteRanges(carry, first.block.client),
++      results,
++    }).toEqual({
++      seedDeletes: [{ clock: first.block.clock, len: 6 }],
++      results: [expected, expected],
++    });
++  },
++);
++
++const exactCases = (["uncovered", "by-block", "by-word"] as const).flatMap(
++  (mode) =>
++    [false, true].flatMap((nested) =>
++      [false, true].flatMap((duplicates) =>
++        [1, 2, 3, 4, 5, 6, 7].map((mask) => ({
++          mode,
++          nested,
++          duplicates,
++          mask,
++        })),
++      ),
++    ),
++);
++
++it.each(exactCases)(
++  "retains every authored survivor in both byte orders ($mode, nested=$nested, duplicates=$duplicates, mask=$mask)",
++  ({ mode, nested, duplicates, mask }) => {
++    const values = duplicates
++      ? ["same", "same", "tail"]
++      : ["alpha", "bravo", "tail"];
++    const local = siblingRun(701, values, nested);
++    const sourceRun = siblings(local, nested);
++    const base = snapshot(local);
++    const seed = siblingRun(702, values, nested);
++    const seedRun = siblings(seed, nested);
++    const before = snapshot(seed);
++    const container = nested ? itemId(blockAt(seed, 0)) : null;
++    const slots = values.map((text, index) => ({
++      text,
++      index,
++      key: `KEY${String(index)}-`,
++      retained: (mask & (1 << index)) !== 0,
++      source: paragraphIds(blockAt(sourceRun, index)),
++      seed: paragraphIds(blockAt(seedRun, index)),
++    }));
++    const peer = peerInsert(before, (copy) => {
++      const target = siblings(copy, nested);
++      for (const { index, key } of slots)
++        leafAt(blockAt(target, index), 0).insert(0, key);
++    });
++
++    const moved = slots.filter(({ retained }) => !retained).toReversed();
++    const survivors = slots.filter(({ retained }) => retained);
++    for (const { index } of moved) sourceRun.delete(index, 1);
++    for (const [index, { text }] of moved.entries())
++      sourceRun.insert(index, [paragraph(text)]);
++    sourceRun.insert(moved.length, [paragraph("inserted")]);
++    for (const [index, { text, source }] of survivors.entries()) {
++      const block = blockAt(sourceRun, moved.length + 1 + index);
++      expect(paragraphIds(block)).toEqual(source);
++      leafAt(block, 0).insert(text.length, " local");
++    }
++
++    const carry = stage(seed, base, local, mode);
++    const seedDeletes = slots.map(({ seed: old }) => [
++      deleted(carry, old.block),
++      deleted(carry, old.leaf),
++    ]);
++    const outcomes = applyInBothOrders(before, carry, peer).map((replica) => {
++      const run = siblings(replica, nested);
++      return {
++        container: nested ? itemId(blockAt(replica, 0)) : null,
++        contents: run.toArray().map((block) => block.toJSON()),
++        newUsesSeed: run
++          .toArray()
++          .slice(0, moved.length + 1)
++          .map((_, index) => {
++            const ids = paragraphIds(blockAt(run, index));
++            return ids.block.client === 702 || ids.leaf.client === 702;
++          }),
++        survivors: survivors.map((_, index) =>
++          paragraphIds(blockAt(run, moved.length + 1 + index)),
++        ),
++      };
++    });
++    const want = {
++      container,
++      contents: [
++        ...moved.map(({ text }) => `<paragraph>${text}</paragraph>`),
++        "<paragraph>inserted</paragraph>",
++        ...survivors.map(
++          ({ key, text }) => `<paragraph>${key}${text} local</paragraph>`,
++        ),
++      ],
++      newUsesSeed: Array<boolean>(moved.length + 1).fill(false),
++      survivors: survivors.map(({ seed: old }) => old),
++    };
++    expect({ seedDeletes, outcomes }).toEqual({
++      seedDeletes: slots.map(({ retained }) => [!retained, !retained]),
++      outcomes: [want, want],
++    });
++  },
++);
++
++it.each([false, true])(
++  "keeps the opaque diverged seed block and inserts the authored block beside it (nested=%s)",
++  (nested) => {
++    const local = siblingRun(701, ["anchor", "old server", "tail"], nested);
++    const base = snapshot(local);
++    const seed = siblingRun(702, ["anchor", "changed server", "tail"], nested);
++    const before = snapshot(seed);
++    const seedRun = siblings(seed, nested);
++    const container = nested ? itemId(blockAt(seed, 0)) : null;
++    const ids = [0, 1, 2].map((index) => paragraphIds(blockAt(seedRun, index)));
++    const peer = peerInsert(before, (copy) => {
++      const run = siblings(copy, nested);
++      for (const index of [0, 1, 2])
++        leafAt(blockAt(run, index), 0).insert(0, `KEY${String(index)}-`);
++    });
++    const localRun = siblings(local, nested);
++    localRun.delete(1, 1);
++    localRun.insert(1, [paragraph("local insertion")]);
++
++    const carry = stage(seed, base, local, "uncovered");
++    const oldPositions = nested ? [0, 1, 2] : [0, 1, 3];
++    const outcomes = applyInBothOrders(before, carry, peer).map((replica) => {
++      const run = siblings(replica, nested);
++      return {
++        container: nested ? itemId(blockAt(replica, 0)) : null,
++        retained: oldPositions.map((index) =>
++          paragraphIds(blockAt(run, index)),
++        ),
++        document: replica.toJSON(),
++        peerDeletes: deleteRanges(snapshot(replica), peerId),
++      };
++    });
++    const want = {
++      container,
++      retained: ids,
++      document: nested
++        ? "<blockquote><paragraph>KEY0-anchor</paragraph><paragraph>KEY1-changed server</paragraph><paragraph>KEY2-tail</paragraph></blockquote><blockquote><paragraph>anchor</paragraph><paragraph>local insertion</paragraph><paragraph>tail</paragraph></blockquote>"
++        : "<paragraph>KEY0-anchor</paragraph><paragraph>KEY1-changed server</paragraph><paragraph>local insertion</paragraph><paragraph>KEY2-tail</paragraph>",
++      peerDeletes: [],
++    };
++    expect({ seedDeletes: deleteRanges(carry, 702), outcomes }).toEqual({
++      seedDeletes: [],
++      outcomes: [want, want],
++    });
++  },
++);
++
++it.each(["base", "local", "seed"] as const)(
++  "leaves the carry unplaced while its %s history has missing Yjs dependencies",
++  (incomplete) => {
++    const local = root(701, [paragraph("alpha")]);
++    const base = snapshot(local);
++    const localDoc = documentOf(local);
++    const basis = Y.encodeStateVector(localDoc);
++    leafAt(blockAt(local, 0), 0).insert(5, " local");
++    const partial = Y.encodeStateAsUpdate(localDoc, basis);
++    const seed = root(702, [paragraph("alpha")]);
++    const seedDoc = documentOf(seed);
++    const damaged = incomplete === "seed" ? seedDoc : documentOf(root(707, []));
++    Y.applyUpdate(damaged, partial);
++    expect(damaged.store.pendingStructs).not.toBeNull();
++    const before = snapshot(seed);
++    const placement = {
++      source: {
++        sourceDocGuid: "source",
++        baseUpdate: incomplete === "base" ? partial : base,
++        localUpdate: incomplete === "local" ? partial : snapshot(local),
++        includedLocalSequence: 1,
++      },
++    };
++
++    const result = stageBodyCarries(artifactId, seedDoc, [placement]);
++    expect(result).toMatchObject({
++      update: null,
++      placedCarries: [],
++      unplacedCarries: [placement],
++    });
++    expect(snapshot(seed)).toEqual(before);
++  },
++);
++
++const inlineEditorCases = (
++  ["bold", "italic", "mentions", "separated"] as const
++).flatMap((shape) => [false, true].map((nested) => ({ shape, nested })));
++
++it.each(inlineEditorCases)(
++  "matches live stock inline editing and keeps peer text in both byte orders ($shape, nested=$nested)",
++  ({ shape, nested }) => {
++    function body(client: number): Y.XmlFragment {
++      const separator = (label: string) => {
++        if (shape !== "mentions") return element("hardBreak", []);
++        const mention = element("mention", []);
++        mention.setAttribute("contextType", "artifact");
++        mention.setAttribute("id", label);
++        mention.setAttribute("label", label);
++        return mention;
++      };
++      const p = element("paragraph", [
++        separator("start"),
++        new Y.XmlText("drop"),
++        separator("before-keep"),
++        new Y.XmlText("keep"),
++        separator("before-tail"),
++        new Y.XmlText("tail"),
++        separator("end"),
++      ]);
++      return root(client, nested ? [element("blockquote", [p])] : [p]);
++    }
++
++    const local = body(701);
++    const base = snapshot(local);
++    const seed = body(702);
++    const before = snapshot(seed);
++    const baseParagraph = blockAt(siblings(seed, nested), 0);
++    const keep = itemId(leafAt(baseParagraph, 3));
++    const tail = itemId(leafAt(baseParagraph, 5));
++    const peer = peerInsert(before, (copy) => {
++      const p = blockAt(siblings(copy, nested), 0);
++      leafAt(p, 3).insert(1, "PEER-A");
++      leafAt(p, 5).insert(1, "PEER-B");
++      if (shape === "mentions") blockAt(p, 6).setAttribute("label", "PEER-END");
++    });
++
++    const start = nested ? 2 : 1;
++    const changes: EditorEdit[] = [];
++    if (shape === "bold" || shape === "italic") {
++      changes.push((state) =>
++        state.tr.addMark(
++          start + 6,
++          start + 10,
++          artifactReplaySchema.marks[shape].create(),
++        ),
++      );
++    }
++    if (shape === "separated") {
++      changes.push((state) => state.tr.insertText(" local-tail", start + 15));
++    }
++    changes.push((state) => state.tr.delete(start, start + 5));
++
++    const control = root(706, []);
++    Y.applyUpdate(documentOf(control), before);
++    const stock = editWithEditor(control, changes);
++    editWithEditor(local, changes);
++    const carry = stage(seed, base, local, "uncovered");
++
++    const outcomes = (update: Uint8Array) =>
++      applyInBothOrders(before, update, peer).map((replica) => {
++        const p = blockAt(siblings(replica, nested), 0);
++        const inline = p.toArray().map((node) => {
++          if (!(node instanceof Y.XmlText || node instanceof Y.XmlElement))
++            throw new Error("expected an inline node");
++          const id = itemId(node);
++          return id.client === 702 ? id : null;
++        });
++        return {
++          paragraph: itemId(p),
++          keep: itemId(leafAt(p, 1)),
++          tail: itemId(leafAt(p, 3)),
++          inline,
++          body: replica.toJSON(),
++          peerDeletes: deleteRanges(snapshot(replica), peerId),
++        };
++      });
++    const stockOutcomes = outcomes(stock);
++    for (const result of stockOutcomes) {
++      expect(result.keep).toEqual(keep);
++      expect(result.tail).toEqual(tail);
++      expect(result.body).toContain("kPEER-Aeep");
++      expect(result.body).toContain("tPEER-Bail");
++      if (shape === "mentions") expect(result.body).toContain("PEER-END");
++      expect(result.peerDeletes).toEqual([]);
++    }
++    expect(outcomes(carry)).toEqual(stockOutcomes);
++  },
++);
++
++it("preserves a concurrent table resize while carrying text typed outside the table", () => {
++  function body(client: number): Y.XmlFragment {
++    const schema = artifactReplaySchema;
++    const p = (text: string) =>
++      schema.node("paragraph", null, schema.text(text));
++    const cell = schema.node("tableCell", { colwidth: [100] }, p("inside"));
++    const table = schema.node(
++      "table",
++      null,
++      schema.node("tableRow", null, cell),
++    );
++    return prosemirrorToYXmlFragment(
++      schema.node("doc", null, [table, p("outside")]),
++      root(client, []),
++    );
++  }
++  const cellAt = (fragment: Y.XmlFragment) =>
++    blockAt(blockAt(blockAt(fragment, 0), 0), 0);
++  const local = body(701);
++  const base = snapshot(local);
++  const seed = body(702);
++  const before = snapshot(seed);
++  const cellId = itemId(cellAt(seed));
++  const outside = paragraphIds(blockAt(seed, 1));
++  expect(cellAt(seed).getAttribute("colwidth")).toEqual([100]);
++
++  leafAt(blockAt(local, 1), 0).insert(7, " key");
++  const peer = peerInsert(before, (copy) => {
++    editWithEditor(copy, [
++      (state) => state.tr.setNodeAttribute(2, "colwidth", [200]),
++    ]);
++    expect(cellAt(copy).getAttribute("colwidth")).toEqual([200]);
++  });
++  const carry = stage(seed, base, local, "uncovered");
++  const widthWrites = Y.decodeUpdate(carry).structs.filter(
++    (item) => item instanceof Y.Item && item.parentSub === "colwidth",
++  );
++  const received = applyInBothOrders(before, carry, peer).map((replica) => ({
++    cell: itemId(cellAt(replica)),
++    width: cellAt(replica).getAttribute("colwidth"),
++    outside: paragraphIds(blockAt(replica, 1)),
++    outsideText: leafAt(blockAt(replica, 1), 0).toJSON(),
++  }));
++  const expected = {
++    cell: cellId,
++    width: [200],
++    outside,
++    outsideText: "outside key",
++  };
++  expect({ widthWrites: widthWrites.length, received }).toEqual({
++    widthWrites: 0,
++    received: [expected, expected],
++  });
++});
++
++it("preserves peer unbold when carrying text after a schema-equivalent scalar bold mark", () => {
++  function body(
++    client: number,
++    bold: true | Record<string, never>,
++  ): Y.XmlFragment {
++    const text = new Y.XmlText();
++    text.applyDelta([
++      { insert: "word", attributes: { bold } },
++      { insert: " tail" },
++    ]);
++    return root(client, [element("paragraph", [text])]);
++  }
++  const local = body(701, {});
++  const base = snapshot(local);
++  const seed = body(702, true);
++  const before = snapshot(seed);
++  const ids = paragraphIds(blockAt(seed, 0));
++  const localProof = readMarkdownBodyProof(documentOf(local), bodyName);
++  const seedProof = readMarkdownBodyProof(documentOf(seed), bodyName);
++  if (localProof === null || seedProof === null)
++    throw new Error("both persisted encodings must be readable");
++  expect(localProof.body.eq(seedProof.body)).toBe(true);
++
++  const peer = peerInsert(before, (copy) =>
++    leafAt(blockAt(copy, 0), 0).format(0, 4, { bold: null }),
++  );
++  const control = root(706, []);
++  const directDoc = documentOf(control);
++  Y.applyUpdate(directDoc, before);
++  const vector = Y.encodeStateVector(directDoc);
++  leafAt(blockAt(control, 0), 0).insert(9, "!");
++  const direct = Y.encodeStateAsUpdate(directDoc, vector);
++
++  leafAt(blockAt(local, 0), 0).insert(9, "!");
++  const carry = stage(seed, base, local, "uncovered");
++  const outcomes = (update: Uint8Array) =>
++    applyInBothOrders(before, update, peer).map((replica) => {
++      const p = blockAt(replica, 0);
++      return { ids: paragraphIds(p), text: p.toJSON() };
++    });
++  const expected = { ids, text: "<paragraph>word tail!</paragraph>" };
++  expect(outcomes(direct)).toEqual([expected, expected]);
++  expect(outcomes(carry)).toEqual([expected, expected]);
++});
+diff --git a/clients/gui-app/src/lib/editor/__tests__/body-carry-split-merge-staging.test.ts b/clients/gui-app/src/lib/editor/__tests__/body-carry-split-merge-staging.test.ts
+index 6b8fdc6f87..bd3c793eb9 100644
+--- a/clients/gui-app/src/lib/editor/__tests__/body-carry-split-merge-staging.test.ts
++++ b/clients/gui-app/src/lib/editor/__tests__/body-carry-split-merge-staging.test.ts
+@@ -39,7 +39,7 @@ function blockId(block: Y.XmlElement): Y.ID {
+   return id;
+ }
+ 
+-describe("staged adjacent word merges", () => {
++describe("staging edits to two changed seed paragraphs", () => {
+   it("preserves both block identities and a concurrent key on the second paragraph", () => {
+     const source = createDoc(881);
+     const sourceFirst = addParagraph(source, "alpha");
+@@ -77,7 +77,7 @@ describe("staged adjacent word merges", () => {
+       "by-word",
+     );
+     if (result.kind !== "placed" || result.update === null)
+-      throw new Error("expected staged word merges");
++      throw new Error("expected staged paragraphs");
+     expect([
+       blockId(paragraph(seed, 0).block),
+       blockId(paragraph(seed, 1).block),
+@@ -99,7 +99,14 @@ describe("staged adjacent word merges", () => {
+       expect([
+         paragraph(doc, 0).text.toString(),
+         paragraph(doc, 1).text.toString(),
+-      ]).toEqual(["alpha peer local", "key bravo peer local"]);
++        paragraph(doc, 2).text.toString(),
++        paragraph(doc, 3).text.toString(),
++      ]).toEqual([
++        "alpha peer",
++        "key bravo peer",
++        "alpha local",
++        "bravo local",
++      ]);
+     }
+   });
+ });
+diff --git a/clients/gui-app/src/lib/editor/__tests__/place-proved-body-changes.test.ts b/clients/gui-app/src/lib/editor/__tests__/place-proved-body-changes.test.ts
+deleted file mode 100644
+index ee7b6e2715..0000000000
+--- a/clients/gui-app/src/lib/editor/__tests__/place-proved-body-changes.test.ts
++++ /dev/null
+@@ -1,164 +0,0 @@
+-import { describe, expect, it } from "vitest";
+-import { Schema, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+-import { Transform } from "@tiptap/pm/transform";
+-import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
+-import { placeProvedBodyChanges } from "../place-uncovered-body-changes";
+-
+-const { schema } = artifactDocumentBundle;
+-
+-interface Run {
+-  readonly text: string;
+-  readonly bold: boolean;
+-}
+-
+-/** Paragraphs of text; a paragraph given as runs has each run's formatting. */
+-function body(
+-  ...paragraphs: readonly (string | readonly Run[])[]
+-): ProseMirrorNode {
+-  return schema.topNodeType.createChecked(
+-    null,
+-    paragraphs.map((paragraph) =>
+-      schema.nodes.paragraph.createChecked(
+-        null,
+-        (typeof paragraph === "string"
+-          ? [{ text: paragraph, bold: false }]
+-          : paragraph
+-        )
+-          .filter(({ text }) => text !== "")
+-          .map(({ text, bold }) =>
+-            schema.text(text, bold ? [schema.marks.bold.create()] : []),
+-          ),
+-      ),
+-    ),
+-  );
+-}
+-
+-function place(
+-  base: ProseMirrorNode,
+-  local: ProseMirrorNode,
+-  seed: ProseMirrorNode,
+-): ProseMirrorNode {
+-  const placement = placeProvedBodyChanges(base, local, seed, "by-word");
+-  expect(placement.unplaced).toEqual([]);
+-  const transform = new Transform(seed);
+-  for (const step of placement.steps) transform.step(step);
+-  return transform.doc;
+-}
+-
+-const numbered = (count: number, prefix: string): string =>
+-  Array.from({ length: count }, (_, at) => `${prefix}${String(at)}`).join(" ");
+-
+-const bold = (text: string): Run => ({ text, bold: true });
+-const plain = (text: string): Run => ({ text, bold: false });
+-
+-describe("a change made on text the copy holds", () => {
+-  it("places attribute edits on uniquely matched authored nodes after a peer reorder", () => {
+-    const custom = new Schema({
+-      nodes: {
+-        doc: { content: "widget+" },
+-        widget: {
+-          group: "block",
+-          atom: true,
+-          attrs: { name: { default: "" }, value: { default: "" } },
+-        },
+-        text: {},
+-      },
+-    });
+-    const widget = (name: string, value: string) =>
+-      custom.nodes.widget.create({ name, value });
+-    const make = (...nodes: ProseMirrorNode[]) =>
+-      custom.nodes.doc.create(null, nodes);
+-    const base = make(widget("a", "old"), widget("b", "old"));
+-    const local = make(widget("a", "new"), widget("b", "new"));
+-    const seed = make(widget("b", "old"), widget("a", "old"));
+-    const placement = placeProvedBodyChanges(base, local, seed, {
+-      combining: "by-word",
+-      sameAuthoredNodes: [true, true],
+-    });
+-    expect(placement.unplaced).toEqual([]);
+-    const transform = new Transform(seed);
+-    for (const step of placement.steps) transform.step(step);
+-    expect(transform.doc.toJSON()).toEqual(
+-      make(widget("b", "new"), widget("a", "new")).toJSON(),
+-    );
+-  });
+-  it.each([
+-    {
+-      label: "typing at the place of a saved insertion follows it",
+-      base: ["one two"],
+-      local: ["one two mine"],
+-      seed: ["one two saved"],
+-      placed: ["one two saved mine"],
+-    },
+-    {
+-      label: "new paragraphs at one place stand saved first",
+-      base: ["the end"],
+-      local: ["my first", "my second", "the end"],
+-      seed: ["saved", "the end of it"],
+-      placed: ["saved", "my first", "my second", "the end of it"],
+-    },
+-    {
+-      label: "a correction and a saved deletion in neighbouring words",
+-      base: ["b   vdab vd   b"],
+-      local: ["b   vdab the vd   b"],
+-      seed: ["b   vd   b"],
+-      placed: ["b   the vd   b"],
+-    },
+-    {
+-      label: "a deletion between repeated words",
+-      base: ["vd vda vda vdb x"],
+-      local: ["vd vda vdb x"],
+-      seed: ["vd vda vda vdb vdb x"],
+-      placed: ["vd vda vdb vdb x"],
+-    },
+-    {
+-      label: "a paragraph joined to a deleted one is still found",
+-      base: ["a the vda vdb", "xy x"],
+-      local: ["the vda vdb"],
+-      seed: ["a the vda saved vdb", "xy x"],
+-      placed: ["the vda saved vdb"],
+-    },
+-    {
+-      label: "the same words replaced by two texts keep both lines",
+-      base: ["one two three"],
+-      local: ["one mine three"],
+-      seed: ["one saved three"],
+-      placed: ["one saved three", "one mine three"],
+-    },
+-  ])("$label", ({ base, local, seed, placed }) => {
+-    expect(
+-      place(body(...base), body(...local), body(...seed)).toJSON(),
+-    ).toEqual(body(...placed).toJSON());
+-  });
+-
+-  const prefix = numbered(501, "word");
+-  it.each([
+-    { label: "plain", start: plain(prefix) },
+-    { label: "bold", start: bold(prefix) },
+-  ])(
+-    "a word deleted after 501 $label words stays deleted, in its one paragraph",
+-    ({ start }) => {
+-      const placed = place(
+-        body([start, plain(" red blue")]),
+-        body([start, plain(" blue")]),
+-        body([plain("remote "), start, plain(" red blue")]),
+-      );
+-      expect(placed.toJSON()).toEqual(
+-        body([plain("remote "), start, plain(" blue")]).toJSON(),
+-      );
+-    },
+-  );
+-
+-  it("changes at both ends of a long paragraph leave the saved one between them", () => {
+-    const first = numbered(900, "a");
+-    const second = numbered(900, "b");
+-    const placed = place(
+-      body(`red ${first} ${second} blue`),
+-      body(`${first} ${second} blue mine`),
+-      body(`red ${first} saved ${second} blue`),
+-    );
+-    expect(placed.toJSON()).toEqual(
+-      body(`${first} saved ${second} blue mine`).toJSON(),
+-    );
+-  });
+-});
+diff --git a/clients/gui-app/src/lib/editor/__tests__/place-uncovered-body-changes.test.ts b/clients/gui-app/src/lib/editor/__tests__/place-uncovered-body-changes.test.ts
+index 465f3db39c..c34d9cedb0 100644
+--- a/clients/gui-app/src/lib/editor/__tests__/place-uncovered-body-changes.test.ts
++++ b/clients/gui-app/src/lib/editor/__tests__/place-uncovered-body-changes.test.ts
+@@ -1,1162 +1,69 @@
+-import { describe, expect, it } from "vitest";
+-import { Schema, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+-import { Transform, type Step } from "@tiptap/pm/transform";
+-import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
+-import {
+-  placeProvedBodyChangesWithCounterparts,
+-  placeUncoveredBodyChanges,
+-  placeUncoveredBodyChangesWithCounterparts,
+-} from "../place-uncovered-body-changes";
+-
+-const schema = new Schema({
+-  nodes: {
+-    doc: { content: "block+" },
+-    paragraph: { group: "block", content: "inline*", toDOM: () => ["p", 0] },
+-    heading: {
+-      group: "block",
+-      content: "inline*",
+-      attrs: { level: { default: 1 } },
+-    },
+-    title: { group: "block", content: "inline*" },
+-    blockquote: { group: "block", content: "paragraph+" },
+-    text: { group: "inline" },
+-  },
+-  marks: {
+-    strong: { toDOM: () => ["strong", 0] },
+-  },
+-});
+-
+-type TextPart = { readonly text: string; readonly strong?: boolean };
+-
+-function paragraph(...parts: readonly TextPart[]): ProseMirrorNode {
+-  return schema.nodes.paragraph.create(
+-    null,
+-    parts.map(({ text, strong }) =>
+-      schema.text(text, strong ? [schema.marks.strong.create()] : undefined),
+-    ),
+-  );
+-}
+-
+-function heading(level: number, text: string): ProseMirrorNode {
+-  return schema.nodes.heading.create({ level }, schema.text(text));
+-}
+-
+-function blockquote(
+-  ...paragraphs: readonly ProseMirrorNode[]
+-): ProseMirrorNode {
+-  return schema.nodes.blockquote.create(null, paragraphs);
+-}
+-
+-function doc(...paragraphs: readonly ProseMirrorNode[]): ProseMirrorNode {
+-  return schema.nodes.doc.create(null, paragraphs);
+-}
+-
+-function textOf(node: ProseMirrorNode): string {
+-  return node.textBetween(0, node.content.size, "\n");
+-}
+-
+-function replay(
+-  seed: ProseMirrorNode,
+-  steps: readonly Step[],
+-): ProseMirrorNode {
+-  const transform = new Transform(seed);
+-  for (const step of steps) transform.step(step);
+-  return transform.doc;
+-}
+-
+-const artifactSchema = artifactDocumentBundle.schema;
+-
+-describe("planner counterpart evidence", () => {
+-  it("maps an authored edit on an unchanged seed only with identity evidence", () => {
+-    const baseNode = paragraph({ text: "old" });
+-    const localNode = paragraph({ text: "new" });
+-    const seedNode = paragraph({ text: "old" });
+-    const base = doc(baseNode);
+-    const local = doc(localNode);
+-    const seed = doc(seedNode);
+-    const proved = placeUncoveredBodyChangesWithCounterparts(
+-      base,
+-      local,
+-      seed,
+-      (before, after) => before === baseNode && after === localNode,
+-    );
+-    const output = replay(seed, proved.steps);
+-    expect(proved.counterparts.get(output.child(0))).toBe(seedNode);
+-    const unproved = placeUncoveredBodyChangesWithCounterparts(
+-      base,
+-      local,
+-      seed,
+-      () => false,
+-    );
+-    expect(
+-      unproved.counterparts.has(replay(seed, unproved.steps).child(0)),
+-    ).toBe(false);
+-  });
+-
+-  it("maps a successful word merge to its actual seeded paragraph", () => {
+-    const base = doc(paragraph({ text: "one two" }));
+-    const local = doc(paragraph({ text: "one two local" }));
+-    const seedNode = paragraph({ text: "one two peer" });
+-    const seed = doc(seedNode);
+-    const placed = placeProvedBodyChangesWithCounterparts(base, local, seed, {
+-      proof: "by-word",
+-      sameAuthoredNode: () => false,
+-    });
+-    const output = replay(seed, placed.steps);
+-    expect(textOf(output)).toContain("peer");
+-    expect(textOf(output)).toContain("local");
+-    expect(placed.counterparts.get(output.child(0))).toBe(seedNode);
+-  });
+-
+-  it("does not infer a counterpart when authored identity is ambiguous", () => {
+-    const base = doc(paragraph({ text: "same" }), paragraph({ text: "same" }));
+-    const local = doc(
+-      paragraph({ text: "edited" }),
+-      paragraph({ text: "same" }),
+-    );
+-    const seed = doc(paragraph({ text: "same" }), paragraph({ text: "same" }));
+-    const placed = placeUncoveredBodyChangesWithCounterparts(
+-      base,
+-      local,
+-      seed,
+-      () => true,
+-    );
+-    expect(placed.counterparts.size).toBe(0);
+-  });
+-
+-  it("maps each successful adjacent split-region word merge to its chosen seed", () => {
+-    const base = doc(
+-      paragraph({ text: "first" }),
+-      paragraph({ text: "second" }),
+-    );
+-    const local = doc(
+-      paragraph({ text: "first local" }),
+-      paragraph({ text: "second local" }),
+-    );
+-    const seed = doc(
+-      paragraph({ text: "first peer" }),
+-      paragraph({ text: "second peer" }),
+-    );
+-    const placed = placeProvedBodyChangesWithCounterparts(base, local, seed, {
+-      proof: "by-word",
+-      sameAuthoredNode: () => false,
+-    });
+-    const output = replay(seed, placed.steps);
+-    expect(output.childCount).toBe(2);
+-    expect(output.child(0).textContent).toContain("first peer local");
+-    expect(output.child(1).textContent).toContain("second peer local");
+-    expect(placed.counterparts.get(output.child(0))).toBe(seed.child(0));
+-    expect(placed.counterparts.get(output.child(1))).toBe(seed.child(1));
+-  });
+-
+-  it("maps a recursively merged container and its proved changed child", () => {
+-    const baseParagraph = paragraph({ text: "old" });
+-    const localParagraph = paragraph({ text: "old local" });
+-    const seedParagraph = paragraph({ text: "old peer" });
+-    const base = doc(blockquote(paragraph({ text: "first" }), baseParagraph));
+-    const local = doc(blockquote(paragraph({ text: "first" }), localParagraph));
+-    const seeded = blockquote(paragraph({ text: "first" }), seedParagraph);
+-    const seed = doc(seeded);
+-    const placed = placeProvedBodyChangesWithCounterparts(base, local, seed, {
+-      proof: "by-word",
+-      sameAuthoredNode: (before, after) =>
+-        before === baseParagraph && after === localParagraph,
+-    });
+-    const output = replay(seed, placed.steps);
+-    expect(placed.counterparts.get(output.child(0))).toBe(seeded);
+-    expect(placed.counterparts.get(output.child(0).child(1))).toBe(
+-      seedParagraph,
+-    );
+-  });
+-});
+-
+-const constrainedSchema = new Schema({
+-  nodes: {
+-    doc: { content: "heading? paragraph+" },
+-    heading: {
+-      group: "block",
+-      content: "inline*",
+-      attrs: { level: { default: 1 } },
++import { expect, it, onTestFinished } from "vitest";
++import * as Y from "yjs";
++import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
++import { stageArtifactBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
++
++const key = "authored-body";
++const body = artifactBodyFragmentName(key);
++
++function documentWithHeadings(...names: string[]) {
++  const doc = new Y.Doc();
++  onTestFinished(() => doc.destroy());
++  const headings = names.map((name) => {
++    const heading = new Y.XmlElement("heading");
++    heading.setAttribute("level", "1");
++    heading.push([new Y.XmlText(name)]);
++    return heading;
++  });
++  doc.getXmlFragment(body).push(headings);
++  return { doc, headings };
++}
++
++function stage(base: Uint8Array, local: Y.Doc, seed: Y.Doc) {
++  return stageArtifactBodyReplay(
++    key,
++    seed,
++    {
++      baseUpdate: base,
++      localUpdate: Y.encodeStateAsUpdate(local),
++      sourceDocGuid: local.guid,
++      includedLocalSequence: 1,
+     },
+-    paragraph: { group: "block", content: "inline*" },
+-    text: { group: "inline" },
+-  },
+-  marks: {
+-    strong: {},
+-    link: { attrs: { href: {} } },
+-    anchor: { attrs: { id: {} } },
+-  },
+-});
+-
+-function constrainedParagraph(text: string): ProseMirrorNode {
+-  return constrainedSchema.nodes.paragraph.createChecked(
+-    null,
+-    constrainedSchema.text(text),
+-  );
+-}
+-
+-function constrainedHeading(): ProseMirrorNode {
+-  return constrainedSchema.nodes.heading.createChecked(
+-    { level: 2 },
+-    constrainedSchema.text("word", [
+-      constrainedSchema.marks.strong.create(),
+-      constrainedSchema.marks.link.create({ href: "https://example.test" }),
+-      constrainedSchema.marks.anchor.create({ id: "word-anchor" }),
+-    ]),
++    [],
+   );
+ }
+ 
+-function constrainedDoc(
+-  ...blocks: readonly ProseMirrorNode[]
+-): ProseMirrorNode {
+-  return constrainedSchema.nodes.doc.createChecked(null, blocks);
+-}
+-
+-function artifactParagraph(text: string): ProseMirrorNode {
+-  return artifactSchema.nodes.paragraph.create(
+-    null,
+-    text.length > 0 ? artifactSchema.text(text) : null,
+-  );
+-}
+-
+-function artifactDoc(...blocks: readonly ProseMirrorNode[]): ProseMirrorNode {
+-  return artifactSchema.nodes.doc.create(null, blocks);
+-}
+-
+-function requiredNode(node: ProseMirrorNode | null): ProseMirrorNode {
+-  if (node === null)
+-    throw new Error("production schema could not fill the test node");
+-  return node;
+-}
+-
+-function artifactListItem(...texts: readonly string[]): ProseMirrorNode {
+-  return requiredNode(
+-    artifactSchema.nodes.listItem.createAndFill(
+-      null,
+-      texts.map(artifactParagraph),
+-    ),
+-  );
+-}
+-
+-function artifactBulletList(
+-  ...items: readonly ProseMirrorNode[]
+-): ProseMirrorNode {
+-  return requiredNode(
+-    artifactSchema.nodes.bulletList.createAndFill(null, items),
+-  );
+-}
+-
+-function artifactTableCell(...texts: readonly string[]): ProseMirrorNode {
+-  return requiredNode(
+-    artifactSchema.nodes.tableCell.createAndFill(
+-      null,
+-      texts.map(artifactParagraph),
+-    ),
+-  );
+-}
+-
+-function artifactTable(...cells: readonly ProseMirrorNode[]): ProseMirrorNode {
+-  const row = requiredNode(
+-    artifactSchema.nodes.tableRow.createAndFill(null, cells),
+-  );
+-  return requiredNode(artifactSchema.nodes.table.createAndFill(null, [row]));
+-}
+-
+-function wordCount(node: ProseMirrorNode, word: string): number {
+-  return textOf(node)
+-    .split(/\s+/)
+-    .filter((candidate) => candidate === word).length;
+-}
+-
+-function seededRandom(seed: number): () => number {
+-  let state = seed >>> 0;
+-  return () => {
+-    state = (state + 0x6d2b79f5) | 0;
+-    let value = state;
+-    value = Math.imul(value ^ (value >>> 15), value | 1);
+-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+-    return ((value ^ (value >>> 14)) >>> 0) / 0x1_0000_0000;
+-  };
+-}
+-
+-interface GeneratedPlacementCase {
+-  readonly base: ProseMirrorNode;
+-  readonly local: ProseMirrorNode;
+-  readonly seed: ProseMirrorNode;
+-  readonly expectedText?: string;
+-  readonly expectedDoc?: ProseMirrorNode;
+-  readonly localToken: string;
+-  readonly localTokenCount: number;
+-  readonly retainedSeedTokens: readonly {
+-    readonly token: string;
+-    readonly count: number;
+-  }[];
+-}
+-
+-function generatedPlacementCase(
+-  kind: number,
+-  index: number,
+-  random: () => number,
+-): GeneratedPlacementCase {
+-  const tag = `${index}-${Math.floor(random() * 0x1_000_000).toString(36)}`;
+-  const token = (name: string) => `${name}-${tag}`;
+-  const left = artifactParagraph(token("anchor-left"));
+-  const right = artifactParagraph(token("anchor-right"));
+-
+-  switch (kind) {
+-    case 0: {
+-      const baseCenter = `${token("left")} ${token("base")} ${token("right")}`;
+-      const localCenter = `${token("left")} ${token("local")} ${token("right")}`;
+-      const seedCenter = `${token("seed-only")} ${token("base")} ${token("right")}`;
+-      return {
+-        base: artifactDoc(left, artifactParagraph(baseCenter), right),
+-        local: artifactDoc(left, artifactParagraph(localCenter), right),
+-        seed: artifactDoc(left, artifactParagraph(seedCenter), right),
+-        expectedText: `${token("anchor-left")}\n${seedCenter}\n${localCenter}\n${token("anchor-right")}`,
+-        localToken: token("local"),
+-        localTokenCount: 1,
+-        retainedSeedTokens: [{ token: token("seed-only"), count: 1 }],
+-      };
+-    }
+-    case 1: {
+-      const baseText = `${token("prefix")} ${token("base-overlap")} ${token("suffix")}`;
+-      const localText = `${token("prefix")} ${token("local-overlap")} ${token("suffix")}`;
+-      const seedText = `${token("prefix")} ${token("seed-overlap")} ${token("seed-only")}`;
+-      return {
+-        base: artifactDoc(left, artifactParagraph(baseText), right),
+-        local: artifactDoc(left, artifactParagraph(localText), right),
+-        seed: artifactDoc(left, artifactParagraph(seedText), right),
+-        expectedText: `${token("anchor-left")}\n${seedText}\n${localText}\n${token("anchor-right")}`,
+-        localToken: token("local-overlap"),
+-        localTokenCount: 1,
+-        retainedSeedTokens: [
+-          { token: token("seed-overlap"), count: 1 },
+-          { token: token("seed-only"), count: 1 },
+-        ],
+-      };
+-    }
+-    case 2: {
+-      const splitLeft = token("split-left");
+-      const splitRight = token("split-right");
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactParagraph(token("split-source")),
+-          right,
+-        ),
+-        local: artifactDoc(left, right),
+-        seed: artifactDoc(
+-          left,
+-          artifactParagraph(splitLeft),
+-          artifactParagraph(splitRight),
+-          right,
+-        ),
+-        expectedText: `${token("anchor-left")}\n${splitLeft}\n${splitRight}\n${token("anchor-right")}`,
+-        localToken: token("split-source"),
+-        localTokenCount: 0,
+-        retainedSeedTokens: [
+-          { token: splitLeft, count: 1 },
+-          { token: splitRight, count: 1 },
+-        ],
+-      };
+-    }
+-    case 3: {
+-      const joined = `${token("join-left")} ${token("join-right")}`;
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactParagraph(token("join-left")),
+-          artifactParagraph(token("join-right")),
+-          right,
+-        ),
+-        local: artifactDoc(
+-          left,
+-          artifactParagraph(token("join-left")),
+-          artifactParagraph(token("local-join")),
+-          right,
+-        ),
+-        seed: artifactDoc(left, artifactParagraph(joined), right),
+-        expectedText: `${token("anchor-left")}\n${joined}\n${token("local-join")}\n${token("anchor-right")}`,
+-        localToken: token("local-join"),
+-        localTokenCount: 1,
+-        retainedSeedTokens: [
+-          { token: token("join-left"), count: 1 },
+-          { token: token("join-right"), count: 1 },
+-        ],
+-      };
+-    }
+-    case 4: {
+-      const near = token("duplicate-near");
+-      const localNear = token("local-near");
+-      const seedDuplicate = token("seed-duplicate");
+-      const duplicate = token("duplicate");
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactParagraph(duplicate),
+-          artifactParagraph(near),
+-          artifactParagraph(duplicate),
+-          right,
+-        ),
+-        local: artifactDoc(
+-          left,
+-          artifactParagraph(duplicate),
+-          artifactParagraph(localNear),
+-          artifactParagraph(duplicate),
+-          right,
+-        ),
+-        seed: artifactDoc(
+-          left,
+-          artifactParagraph(seedDuplicate),
+-          artifactParagraph(near),
+-          artifactParagraph(duplicate),
+-          right,
+-        ),
+-        expectedText: `${token("anchor-left")}\n${seedDuplicate}\n${near}\n${duplicate}\n${localNear}\n${token("anchor-right")}`,
+-        localToken: localNear,
+-        localTokenCount: 1,
+-        retainedSeedTokens: [{ token: seedDuplicate, count: 1 }],
+-      };
+-    }
+-    case 5: {
+-      const duplicate = token("ambiguous-duplicate");
+-      const seedRewrite = token("ambiguous-seed");
+-      const localEdit = token("ambiguous-local");
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactParagraph(duplicate),
+-          artifactParagraph(duplicate),
+-          right,
+-        ),
+-        local: artifactDoc(
+-          left,
+-          artifactParagraph(localEdit),
+-          artifactParagraph(duplicate),
+-          right,
+-        ),
+-        seed: artifactDoc(
+-          left,
+-          artifactParagraph(duplicate),
+-          artifactParagraph(seedRewrite),
+-          right,
+-        ),
+-        expectedText: `${token("anchor-left")}
+-${duplicate}
+-${seedRewrite}
+-${localEdit}
+-${token("anchor-right")}`,
+-        localToken: localEdit,
+-        localTokenCount: 1,
+-        retainedSeedTokens: [
+-          { token: duplicate, count: 1 },
+-          { token: seedRewrite, count: 1 },
+-        ],
+-      };
+-    }
+-    case 6: {
+-      const duplicate = token("multiplicity-base");
+-      const seedRewrite = token("multiplicity-seed");
+-      const localEdit = token("multiplicity-local");
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactParagraph(duplicate),
+-          artifactParagraph(duplicate),
+-          right,
+-        ),
+-        local: artifactDoc(
+-          left,
+-          artifactParagraph(localEdit),
+-          artifactParagraph(localEdit),
+-          right,
+-        ),
+-        seed: artifactDoc(left, artifactParagraph(seedRewrite), right),
+-        expectedText: `${token("anchor-left")}
+-${seedRewrite}
+-${localEdit}
+-${localEdit}
+-${token("anchor-right")}`,
+-        localToken: localEdit,
+-        localTokenCount: 2,
+-        retainedSeedTokens: [{ token: seedRewrite, count: 1 }],
+-      };
+-    }
+-    case 7: {
+-      const unchangedOnSeed = token("changed-locally");
+-      const localFirst = token("local-first");
+-      const localSecond = token("local-second");
+-      const splitFirst = token("seed-first");
+-      const splitSecond = token("seed-second");
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactParagraph(unchangedOnSeed),
+-          artifactParagraph(token("second-base")),
+-          right,
+-        ),
+-        local: artifactDoc(
+-          left,
+-          artifactParagraph(localFirst),
+-          artifactParagraph(localSecond),
+-          right,
+-        ),
+-        seed: artifactDoc(
+-          left,
+-          artifactParagraph(unchangedOnSeed),
+-          artifactParagraph(splitFirst),
+-          artifactParagraph(splitSecond),
+-          right,
+-        ),
+-        expectedText: `${token("anchor-left")}
+-${unchangedOnSeed}
+-${splitFirst}
+-${splitSecond}
+-${localFirst}
+-${localSecond}
+-${token("anchor-right")}`,
+-        localToken: localFirst,
+-        localTokenCount: 1,
+-        retainedSeedTokens: [
+-          { token: unchangedOnSeed, count: 1 },
+-          { token: splitFirst, count: 1 },
+-          { token: splitSecond, count: 1 },
+-        ],
+-      };
+-    }
+-    case 8: {
+-      const old = token("restore-old");
+-      const restored = token("restore-new");
+-      const bridge = token("bridge");
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactParagraph(old),
+-          artifactParagraph(bridge),
+-          right,
+-        ),
+-        local: artifactDoc(
+-          left,
+-          artifactParagraph(restored),
+-          artifactParagraph(bridge),
+-          right,
+-        ),
+-        seed: artifactDoc(
+-          left,
+-          artifactParagraph(old),
+-          artifactParagraph(bridge),
+-          artifactParagraph(restored),
+-          right,
+-        ),
+-        expectedText: `${token("anchor-left")}\n${restored}\n${bridge}\n${restored}\n${token("anchor-right")}`,
+-        localToken: restored,
+-        localTokenCount: 2,
+-        retainedSeedTokens: [{ token: restored, count: 2 }],
+-      };
+-    }
+-    case 9: {
+-      const anchor = token("list-anchor");
+-      const baseItem = token("list-base");
+-      const localItem = token("list-local");
+-      const seedItem = token("list-seed");
+-      const expectedDoc = artifactDoc(
+-        left,
+-        artifactBulletList(
+-          artifactListItem(anchor),
+-          artifactListItem(seedItem),
+-          artifactListItem(localItem),
+-        ),
+-        right,
+-      );
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactBulletList(
+-            artifactListItem(anchor),
+-            artifactListItem(baseItem),
+-          ),
+-          right,
+-        ),
+-        local: artifactDoc(
+-          left,
+-          artifactBulletList(
+-            artifactListItem(anchor),
+-            artifactListItem(localItem),
+-          ),
+-          right,
+-        ),
+-        seed: artifactDoc(
+-          left,
+-          artifactBulletList(
+-            artifactListItem(anchor),
+-            artifactListItem(seedItem),
+-          ),
+-          right,
+-        ),
+-        expectedDoc,
+-        expectedText: textOf(expectedDoc),
+-        localToken: localItem,
+-        localTokenCount: 1,
+-        retainedSeedTokens: [{ token: seedItem, count: 1 }],
+-      };
+-    }
+-    case 10: {
+-      const tableAnchor = token("table-anchor");
+-      const tableBase = token("table-base");
+-      const tableLocal = token("table-local");
+-      const tableSeed = token("table-seed");
+-      const expectedDoc = artifactDoc(
+-        left,
+-        artifactTable(
+-          artifactTableCell(tableAnchor),
+-          artifactTableCell(tableSeed, tableLocal),
+-        ),
+-        right,
+-      );
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactTable(
+-            artifactTableCell(tableAnchor),
+-            artifactTableCell(tableBase),
+-          ),
+-          right,
+-        ),
+-        local: artifactDoc(
+-          left,
+-          artifactTable(
+-            artifactTableCell(tableAnchor),
+-            artifactTableCell(tableLocal),
+-          ),
+-          right,
+-        ),
+-        seed: artifactDoc(
+-          left,
+-          artifactTable(
+-            artifactTableCell(tableAnchor),
+-            artifactTableCell(tableSeed),
+-          ),
+-          right,
+-        ),
+-        expectedDoc,
+-        expectedText: textOf(expectedDoc),
+-        localToken: tableLocal,
+-        localTokenCount: 1,
+-        retainedSeedTokens: [{ token: tableSeed, count: 1 }],
+-      };
+-    }
+-    case 11: {
+-      const tableBase = token("unidentified-table-base");
+-      const tableLocal = token("unidentified-table-local");
+-      const tableSeed = token("unidentified-table-seed");
+-      const localTable = artifactTable(artifactTableCell(tableLocal));
+-      const extraSeedCell = token("added-seed-cell");
+-      const seedTable = artifactTable(
+-        artifactTableCell(tableSeed),
+-        artifactTableCell(extraSeedCell),
+-      );
+-      const expectedDoc = artifactDoc(left, seedTable, localTable, right);
+-      return {
+-        base: artifactDoc(
+-          left,
+-          artifactTable(artifactTableCell(tableBase)),
+-          right,
+-        ),
+-        local: artifactDoc(left, localTable, right),
+-        seed: artifactDoc(left, seedTable, right),
+-        expectedDoc,
+-        expectedText: textOf(expectedDoc),
+-        localToken: tableLocal,
+-        localTokenCount: 1,
+-        retainedSeedTokens: [
+-          { token: tableSeed, count: 1 },
+-          { token: extraSeedCell, count: 1 },
+-        ],
+-      };
+-    }
+-    default: {
+-      const deleted = token("locally-deleted");
+-      const expectedDoc = artifactDoc(left, right);
+-      return {
+-        base: artifactDoc(left, artifactParagraph(deleted), right),
+-        local: artifactDoc(left, right),
+-        seed: artifactDoc(left, artifactParagraph(deleted), right),
+-        expectedDoc,
+-        expectedText: textOf(expectedDoc),
+-        localToken: deleted,
+-        localTokenCount: 0,
+-        retainedSeedTokens: [],
+-      };
+-    }
++it("places attribute edits on their unique targets in peer-reordered seed order", () => {
++  const local = documentWithHeadings("a", "b");
++  const base = Y.encodeStateAsUpdate(local.doc);
++  local.headings[0].setAttribute("level", "2");
++  local.headings[1].setAttribute("level", "3");
++  const seed = documentWithHeadings("b", "a");
++  expect(stage(base, local.doc, seed.doc).kind).toBe("placed");
++  const fragment = seed.doc.getXmlFragment(body);
++  for (const [index, level] of ["3", "2"].entries()) {
++    expect(fragment.get(index)).toBe(seed.headings[index]);
++    expect(seed.headings[index].getAttribute("level")).toBe(level);
+   }
+-}
+-
+-describe("placeUncoveredBodyChanges", () => {
+-  it.each([
+-    {
+-      scenario: "when only a text fallback fits",
+-      seed: constrainedDoc(
+-        constrainedParagraph("word"),
+-        constrainedParagraph("base"),
+-      ),
+-    },
+-    {
+-      scenario: "when remote content makes a text fallback lossy",
+-      seed: constrainedDoc(
+-        constrainedParagraph("word"),
+-        constrainedParagraph("remote"),
+-        constrainedParagraph("base"),
+-      ),
+-    },
+-  ])("leaves rich heading edits unplaced $scenario", ({ seed }) => {
+-    const base = constrainedDoc(constrainedParagraph("base"));
+-    const local = constrainedDoc(
+-      constrainedHeading(),
+-      constrainedParagraph("base"),
+-    );
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-
+-    expect(placement.steps).toEqual([]);
+-    expect(placement.unplaced).toHaveLength(1);
+-    expect(placement.unplaced[0].slice.content.eq(local.content)).toBe(true);
+-    expect(placement.unplaced[0].slice.content.firstChild?.attrs.level).toBe(2);
+-    expect(
+-      placement.unplaced[0].slice.content.firstChild?.firstChild?.marks.map(
+-        (mark) => mark.type.name,
+-      ),
+-    ).toEqual(["strong", "link", "anchor"]);
+-  });
+-
+-  it("keeps opaque split seed blocks before restoring the unmatched local block", () => {
+-    const base = artifactDoc(artifactParagraph("red cat"));
+-    const local = artifactDoc(artifactParagraph("red fox"));
+-    const seed = artifactDoc(
+-      artifactParagraph("rouge"),
+-      artifactParagraph("dog"),
+-    );
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-
+-    expect(textOf(merged)).toBe("rouge\ndog\nred fox");
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("keeps an opaque joined seed block before only the changed local block", () => {
+-    const base = artifactDoc(
+-      artifactParagraph("red"),
+-      artifactParagraph("cat"),
+-    );
+-    const local = artifactDoc(
+-      artifactParagraph("red"),
+-      artifactParagraph("fox"),
+-    );
+-    const seed = artifactDoc(artifactParagraph("red cat"));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-
+-    expect(merged.childCount).toBe(2);
+-    expect(textOf(merged)).toBe("red cat\nfox");
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("does not consume the banana local edit as already covered by the seed", () => {
+-    const base = doc(paragraph({ text: "banana launch" }));
+-    const local = doc(paragraph({ text: "banana canceled" }));
+-    const seed = doc(paragraph({ text: "banana bread" }));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-
+-    expect(merged.childCount).toBe(2);
+-    expect(textOf(merged)).toBe("banana bread\nbanana canceled");
+-    expect(placement.unplaced).toEqual([]);
+-
+-    const repeated = placeUncoveredBodyChanges(base, local, merged);
+-    const appliedAgain = replay(merged, repeated.steps);
+-    expect(repeated.unplaced).toEqual([]);
+-    expect(appliedAgain.eq(merged)).toBe(true);
+-    expect(appliedAgain.toJSON()).toEqual(merged.toJSON());
+-  });
+-
+-  it("keeps both revised paragraphs when each writer changes a different word", () => {
+-    const base = doc(paragraph({ text: "red cat" }));
+-    const local = doc(paragraph({ text: "blue cat" }));
+-    const seed = doc(paragraph({ text: "red dog" }));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-
+-    expect(merged.childCount).toBe(2);
+-    expect(textOf(merged)).toBe("red dog\nblue cat");
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("includes schema-equal local duplicates when the seed still equals the base span", () => {
+-    const block = artifactParagraph("G");
+-    const base = artifactDoc(block);
+-    const local = artifactDoc(block, block);
+-    const seed = artifactDoc(block);
+-
+-    const first = placeUncoveredBodyChanges(base, local, seed);
+-    expect(first.unplaced).toEqual([]);
+-    const merged = replay(seed, first.steps);
+-    expect(merged.eq(artifactDoc(block, block))).toBe(true);
+-
+-    const repeated = placeUncoveredBodyChanges(base, local, merged);
+-    expect(repeated.steps).toEqual([]);
+-    expect(repeated.unplaced).toEqual([]);
+-    expect(replay(merged, repeated.steps).eq(merged)).toBe(true);
+-  });
+-
+-  it("recognizes an empty seed-gap retry in two steps after original history deletion", () => {
+-    const anchor = artifactParagraph("anchor");
+-    const block = artifactParagraph("G");
+-    const base = artifactDoc(anchor, block);
+-    const local = artifactDoc(anchor, block, block);
+-    const seed = artifactDoc(anchor);
+-    const first = placeUncoveredBodyChanges(base, local, seed);
+-    expect(first.unplaced).toEqual([]);
+-    const merged = replay(seed, first.steps);
+-    expect(merged.eq(artifactDoc(anchor, block))).toBe(true);
+-
+-    const repeated = placeUncoveredBodyChanges(base, local, merged);
+-    expect(repeated.unplaced).toEqual([]);
+-    const restoredTwin = replay(merged, repeated.steps);
+-    expect(restoredTwin.eq(artifactDoc(anchor, block, block))).toBe(true);
+-
+-    const final = placeUncoveredBodyChanges(base, local, restoredTwin);
+-    expect(final.steps).toEqual([]);
+-    expect(final.unplaced).toEqual([]);
+-    expect(replay(restoredTwin, final.steps).eq(restoredTwin)).toBe(true);
+-  });
+-
+-  // Exact base/local/seed spans use full schema equality and multiplicity;
+-  // ambiguous gaps preserve the seed span and append local blocks.
+-  // The generated cases exclude the rejected-completion history isolated
+-  // above: a strict seed sub-multiset where local adds a copy of a base block.
+-  it("preserves generated seed invariants and is idempotent across matched and opaque edits", () => {
+-    const random = seededRandom(0x688a9095);
+-    for (let index = 0; index < 36; index += 1) {
+-      const scenario = generatedPlacementCase(index % 13, index, random);
+-      const placement = placeUncoveredBodyChanges(
+-        scenario.base,
+-        scenario.local,
+-        scenario.seed,
+-      );
+-      expect(placement.unplaced).toEqual([]);
+-
+-      const merged = replay(scenario.seed, placement.steps);
+-      const expectedDoc =
+-        scenario.expectedDoc ??
+-        artifactDoc(
+-          ...(scenario.expectedText ?? "").split("\n").map(artifactParagraph),
+-        );
+-      expect(
+-        merged.eq(expectedDoc),
+-        `generated case ${index}: ${JSON.stringify(merged.toJSON())}`,
+-      ).toBe(true);
+-      expect(merged.toJSON()).toEqual(expectedDoc.toJSON());
+-      if (scenario.expectedText !== undefined) {
+-        expect(textOf(merged)).toBe(scenario.expectedText);
+-      }
+-      expect(wordCount(merged, scenario.localToken)).toBe(
+-        scenario.localTokenCount,
+-      );
+-      for (const retained of scenario.retainedSeedTokens) {
+-        expect(wordCount(merged, retained.token)).toBe(retained.count);
+-      }
+-
+-      const repeated = placeUncoveredBodyChanges(
+-        scenario.base,
+-        scenario.local,
+-        merged,
+-      );
+-      expect(repeated.unplaced).toEqual([]);
+-      const appliedAgain = replay(merged, repeated.steps);
+-      expect(
+-        appliedAgain.eq(merged),
+-        `generated case ${index}: ${textOf(appliedAgain)}`,
+-      ).toBe(true);
+-      expect(appliedAgain.toJSON()).toEqual(merged.toJSON());
+-      expect(wordCount(appliedAgain, scenario.localToken)).toBe(
+-        scenario.localTokenCount,
+-      );
+-      for (const retained of scenario.retainedSeedTokens) {
+-        expect(wordCount(appliedAgain, retained.token)).toBe(retained.count);
+-      }
+-    }
+-  });
+-
+-  it("does not treat an equal block earlier in an ambiguous gap as the restored suffix", () => {
+-    const base = doc(paragraph({ text: "A" }), paragraph({ text: "D" }));
+-    const local = doc(
+-      paragraph({ text: "A" }),
+-      paragraph({ text: "B" }),
+-      paragraph({ text: "D" }),
+-    );
+-    const seed = doc(
+-      paragraph({ text: "A" }),
+-      paragraph({ text: "B" }),
+-      paragraph({ text: "C" }),
+-      paragraph({ text: "D" }),
+-    );
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-
+-    expect(merged.childCount).toBe(5);
+-    expect(textOf(merged)).toBe("A\nB\nC\nB\nD");
+-    expect(placement.unplaced).toEqual([]);
+-    const repeated = placeUncoveredBodyChanges(base, local, merged);
+-    expect(repeated.unplaced).toEqual([]);
+-    expect(replay(merged, repeated.steps).eq(merged)).toBe(true);
+-  });
+-
+-  it("restores a distinct local blockquote beside a seed heading with different text", () => {
+-    const base = doc(blockquote(paragraph({ text: "draft title" })));
+-    const local = doc(blockquote(paragraph({ text: "final title" })));
+-    const seed = doc(heading(1, "remote heading"));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-    const topLevelTypes = Array.from(
+-      { length: merged.childCount },
+-      (_, index) => merged.child(index).type.name,
+-    );
+-    const topLevelText = Array.from(
+-      { length: merged.childCount },
+-      (_, index) => merged.child(index).textContent,
+-    );
+-
+-    expect(merged.childCount).toBe(2);
+-    expect(topLevelTypes).toEqual(["heading", "blockquote"]);
+-    expect(topLevelText).toEqual(["remote heading", "final title"]);
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("restores only a locally edited paragraph after remote deletion of it and its neighbors", () => {
+-    const base = doc(
+-      paragraph({ text: "first" }),
+-      paragraph({ text: "target paragraph" }),
+-      paragraph({ text: "neighbor one" }),
+-      paragraph({ text: "neighbor two" }),
+-      paragraph({ text: "last" }),
+-    );
+-    const local = doc(
+-      paragraph({ text: "first" }),
+-      paragraph({ text: "target edited paragraph" }),
+-      paragraph({ text: "neighbor one" }),
+-      paragraph({ text: "neighbor two" }),
+-      paragraph({ text: "last" }),
+-    );
+-    const seed = doc(paragraph({ text: "first" }), paragraph({ text: "last" }));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-
+-    expect(textOf(replay(seed, placement.steps))).toBe(
+-      "first\ntarget edited paragraph\nlast",
+-    );
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("consumes an edit that is already identical in the fresh seed", () => {
+-    const base = doc(paragraph({ text: "A draft. More words." }));
+-    const local = doc(paragraph({ text: "A revised draft. More words." }));
+-    const seed = doc(paragraph({ text: "A revised draft. More words." }));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-
+-    expect(textOf(replay(seed, placement.steps))).toBe(
+-      "A revised draft. More words.",
+-    );
+-    expect(placement.steps).toHaveLength(0);
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("reports a locally changed block as unplaced when combining it with a remote block violates the document schema", () => {
+-    const constrainedSchema = new Schema({
+-      nodes: {
+-        doc: {
+-          content:
+-            "baseFirst baseSecond | localFirst baseSecond | baseFirst seedSecond",
+-        },
+-        baseFirst: { group: "block" },
+-        localFirst: { group: "block" },
+-        baseSecond: { group: "block" },
+-        seedSecond: { group: "block" },
+-        text: { group: "inline" },
+-      },
+-    });
+-    const constrainedDoc = (...names: readonly string[]) =>
+-      constrainedSchema.nodes.doc.create(
+-        null,
+-        names.map((name) => constrainedSchema.nodes[name].create()),
+-      );
+-    const base = constrainedDoc("baseFirst", "baseSecond");
+-    const local = constrainedDoc("localFirst", "baseSecond");
+-    const seed = constrainedDoc("baseFirst", "seedSecond");
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-
+-    expect(replay(seed, placement.steps).toJSON()).toEqual(seed.toJSON());
+-    expect(placement.unplaced).toHaveLength(1);
+-    expect(placement.unplaced[0]?.slice.content.firstChild?.type.name).toBe(
+-      "localFirst",
+-    );
+-  });
+-
+-  it("carries a host-applied word after its ACK is lost and a remote removal precedes the new seed", () => {
+-    const base = doc(paragraph({ text: "Keep this sentence." }));
+-    const local = doc(paragraph({ text: "Keep this word sentence." }));
+-    // The host briefly applied "word", but the subsequent remote seed removed it.
+-    const seed = doc(paragraph({ text: "Keep this sentence." }));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-
+-    const merged = textOf(replay(seed, placement.steps));
+-    expect(merged).toBe("Keep this word sentence.");
+-    expect(merged.match(/\bword\b/g)).toHaveLength(1);
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("keeps a concurrent paste of more than 1,200 distinct words as a full local block", () => {
+-    const pastedWords = Array.from(
+-      { length: 1_250 },
+-      (_, index) => `pasteword${index}`,
+-    );
+-    const base = doc(paragraph({ text: "start middle end" }));
+-    const local = doc(
+-      paragraph({ text: `start ${pastedWords.join(" ")} middle end` }),
+-    );
+-    const seed = doc(paragraph({ text: "START middle end" }));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-    const words = textOf(merged.child(1)).split(" ");
+-
+-    expect(merged.childCount).toBe(2);
+-    expect(words[0]).toBe("start");
+-    expect(textOf(merged.child(1))).toBe(
+-      `start ${pastedWords.join(" ")} middle end`,
+-    );
+-    expect(words.slice(1, -2)).toEqual(pastedWords);
+-    expect(words.slice(-2)).toEqual(["middle", "end"]);
+-    expect(textOf(merged.child(0))).toBe("START middle end");
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("preserves marks on a local edit while retaining a disjoint remote edit", () => {
+-    const base = doc(paragraph({ text: "keep words and remote tail" }));
+-    const local = doc(
+-      paragraph(
+-        { text: "keep " },
+-        { text: "words", strong: true },
+-        { text: " and remote tail" },
+-      ),
+-    );
+-    const seed = doc(paragraph({ text: "keep words and REMOTE tail" }));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-    const localParagraph = merged.child(1);
+-    const markedText: string[] = [];
+-    localParagraph.descendants((node) => {
+-      if (
+-        node.isText &&
+-        node.marks.some((mark) => mark.type.name === "strong")
+-      ) {
+-        markedText.push(node.text ?? "");
+-      }
+-    });
+-
+-    expect(textOf(merged)).toBe(
+-      "keep words and REMOTE tail\nkeep words and remote tail",
+-    );
+-    expect(markedText.join("")).toBe("words");
+-    expect(placement.unplaced).toEqual([]);
+-  });
+-
+-  it("keeps a local mark and immediately following punctuation across a disjoint seed edit", () => {
+-    const base = doc(paragraph({ text: "hello world" }));
+-    const local = doc(
+-      paragraph(
+-        { text: "hello " },
+-        { text: "world", strong: true },
+-        { text: "!" },
+-      ),
+-    );
+-    const seed = doc(paragraph({ text: "HELLO world" }));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-    const textNodes: { text: string; strong: boolean }[] = [];
+-    merged.child(1).descendants((node) => {
+-      if (node.isText) {
+-        textNodes.push({
+-          text: node.text ?? "",
+-          strong: node.marks.some((mark) => mark.type.name === "strong"),
+-        });
+-      }
+-    });
++});
+ 
+-    expect(textOf(merged)).toBe("HELLO world\nhello world!");
+-    expect(textNodes).toContainEqual({ text: "world", strong: true });
+-    expect(textNodes).toContainEqual({ text: "!", strong: false });
+-    expect(placement.unplaced).toEqual([]);
++it("holds a cut whose independently readable local history omits the base", () => {
++  const base = documentWithHeadings("a");
++  const local = documentWithHeadings("b");
++  const seed = documentWithHeadings("a");
++  const before = Y.encodeStateAsUpdate(seed.doc);
++  expect(stage(Y.encodeStateAsUpdate(base.doc), local.doc, seed.doc)).toEqual({
++    kind: "unplaced",
+   });
++  expect(Y.encodeStateAsUpdate(seed.doc)).toEqual(before);
++});
+ 
+-  it("restores a nested edited paragraph with the smallest required list wrappers after their deletion", () => {
+-    const nestedSchema = new Schema({
+-      nodes: {
+-        doc: { content: "section+" },
+-        section: { content: "(list | paragraph)+" },
+-        list: { content: "listItem+" },
+-        listItem: { content: "paragraph+" },
+-        paragraph: { group: "block", content: "inline*" },
+-        text: { group: "inline" },
+-      },
+-    });
+-    const paragraphNode = (text: string) =>
+-      nestedSchema.nodes.paragraph.create(
+-        null,
+-        text ? nestedSchema.text(text) : null,
+-      );
+-    const listItem = (text: string) =>
+-      nestedSchema.nodes.listItem.create(null, paragraphNode(text));
+-    const list = (...items: readonly ProseMirrorNode[]) =>
+-      nestedSchema.nodes.list.create(null, items);
+-    const section = (...children: readonly ProseMirrorNode[]) =>
+-      nestedSchema.nodes.section.create(null, children);
+-    const nestedDoc = (...sections: readonly ProseMirrorNode[]) =>
+-      nestedSchema.nodes.doc.create(null, sections);
+-    const base = nestedDoc(
+-      section(list(listItem("first item"), listItem("target paragraph"))),
+-    );
+-    const local = nestedDoc(
+-      section(
+-        list(listItem("first item"), listItem("edited target paragraph")),
+-      ),
+-    );
+-    const seed = nestedDoc(section(paragraphNode("remote paragraph")));
+-
+-    const placement = placeUncoveredBodyChanges(base, local, seed);
+-    const merged = replay(seed, placement.steps);
+-    const mergedSection = merged.child(0);
+-    const restoredList = mergedSection.content.content.find(
+-      (child) => child.type === nestedSchema.nodes.list,
+-    );
+-
+-    expect(textOf(merged)).toBe("remote paragraph\nedited target paragraph");
+-    expect(merged.childCount).toBe(1);
+-    expect(mergedSection.childCount).toBe(2);
+-    expect(restoredList?.childCount).toBe(1);
+-    expect(restoredList?.child(0).type).toBe(nestedSchema.nodes.listItem);
+-    expect(textOf(restoredList?.child(0) ?? mergedSection)).toBe(
+-      "edited target paragraph",
+-    );
+-    expect(placement.unplaced).toEqual([]);
+-  });
++it("holds a deletion that would leave an invalid empty document", () => {
++  const local = documentWithHeadings("a");
++  const base = Y.encodeStateAsUpdate(local.doc);
++  local.doc.getXmlFragment(body).delete(0, 1);
++  const seed = documentWithHeadings("a");
++  const before = Y.encodeStateAsUpdate(seed.doc);
++  expect(stage(base, local.doc, seed.doc)).toEqual({ kind: "unplaced" });
++  expect(Y.encodeStateAsUpdate(seed.doc)).toEqual(before);
+ });
+diff --git a/clients/gui-app/src/lib/editor/place-uncovered-body-changes.ts b/clients/gui-app/src/lib/editor/place-uncovered-body-changes.ts
+index 4ecc54b994..6d4b027fde 100644
+--- a/clients/gui-app/src/lib/editor/place-uncovered-body-changes.ts
++++ b/clients/gui-app/src/lib/editor/place-uncovered-body-changes.ts
+@@ -1,700 +1,224 @@
++import { Fragment, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+ import {
+-  Fragment,
+-  Mark,
+-  type Node as ProseMirrorNode,
+-  Slice,
+-} from "@tiptap/pm/model";
+-import { ReplaceStep, type Step } from "@tiptap/pm/transform";
+-import {
+-  mergeRegionWords,
+-  splitMergeRegions,
+-  type MergeRegion,
+-} from "./three-way-merge";
+-
+-export interface UnplacedBodyChange {
+-  readonly from: number;
+-  readonly to: number;
+-  readonly slice: Slice;
+-}
+-
+-export interface BodyChangePlacement {
+-  readonly steps: readonly Step[];
+-  readonly unplaced: readonly UnplacedBodyChange[];
+-}
+-
+-type Block = ProseMirrorNode;
+-
+-type BodyRun = MergeRegion;
+-
+-interface Slot {
+-  readonly base: number;
+-  readonly local: number;
+-  readonly seed: number;
+-}
+-
+-interface Splice {
+-  readonly from: number;
+-  readonly to: number;
+-  readonly blocks: readonly Block[];
+-}
+-
+-interface PlacementPlan {
+-  readonly splices: readonly Splice[];
+-  readonly content: Fragment;
+-}
+-
+-type BlockKey = (block: Block) => string;
++  canonicalJsonStringify,
++  isJsonValue,
++} from "@traycer/protocol/persistence/chat-sync/json";
++import * as Y from "yjs";
+ 
+-/**
+- * How a gap both sides changed is combined:
+- * - `"append"`: the seed's blocks stay and every changed local block follows.
+- * - `"by-block"`: each block is taken from the side that changed it. A block
+- *   both changed is combined as under `"append"`.
+- * - `"by-word"`: also, two changes to one text block are merged inside it.
+- */
+-type BodyCombining = "append" | ProvedBodyPlacement;
+-
+-/** How a change made on text the seed is proved to hold is combined with it. */
++/** Evidence recorded by the held-window rule for a carry's source. */
+ export type ProvedBodyPlacement = "by-block" | "by-word";
+ 
+-interface Placing {
+-  readonly key: BlockKey;
+-  readonly combining: BodyCombining;
+-  readonly counterparts: CounterpartCollector | null;
+-}
++type BodyChild = Y.XmlElement | Y.XmlText;
+ 
+-type SameAuthoredNode = (base: Block, local: Block) => boolean;
+-interface CounterpartCollector {
+-  readonly sameAuthoredNode: SameAuthoredNode;
+-  readonly counterparts: Map<Block, Block>;
+-  readonly ambiguous: Set<Block>;
++export interface ReplayBody {
++  readonly doc: ProseMirrorNode;
++  readonly fragment: Y.XmlFragment;
++  readonly values: ReadonlyMap<BodyChild, ProseMirrorNode | Fragment>;
+ }
+ 
+-export interface BodyChangePlacementWithCounterparts extends BodyChangePlacement {
+-  readonly counterparts: ReadonlyMap<ProseMirrorNode, ProseMirrorNode>;
+-}
+-
+-function recordCounterpart(
+-  collector: CounterpartCollector | null,
+-  output: Block,
+-  seed: Block,
+-): void {
+-  if (collector === null || collector.ambiguous.has(output)) return;
+-  const previous = collector.counterparts.get(output);
+-  if (previous !== undefined && previous !== seed) {
+-    collector.counterparts.delete(output);
+-    collector.ambiguous.add(output);
+-  } else collector.counterparts.set(output, seed);
+-}
+-
+-function makeCollector(
+-  sameAuthoredNode: SameAuthoredNode,
+-): CounterpartCollector {
+-  return { sameAuthoredNode, counterparts: new Map(), ambiguous: new Set() };
+-}
+-
+-export function placeUncoveredBodyChangesWithCounterparts(
+-  base: Block,
+-  local: Block,
+-  seed: Block,
+-  sameAuthoredNode: SameAuthoredNode,
+-): BodyChangePlacementWithCounterparts {
+-  const collector = makeCollector(sameAuthoredNode);
+-  const placement = placeBodyChanges(base, local, seed, {
+-    combining: "append",
+-    sameAuthoredNodes: null,
+-    collector,
+-  });
+-  return { ...placement, counterparts: collector.counterparts };
+-}
++export type ChildPlacement =
++  | { readonly kind: "keep"; readonly seed: BodyChild }
++  | { readonly kind: "insert"; readonly local: BodyChild }
++  | {
++      readonly kind: "text";
++      readonly base: Y.XmlText;
++      readonly local: Y.XmlText;
++      readonly seed: Y.XmlText;
++    }
++  | {
++      readonly kind: "element";
++      readonly base: Y.XmlElement;
++      readonly local: Y.XmlElement;
++      readonly seed: Y.XmlElement;
++      readonly children: readonly ChildPlacement[];
++    };
+ 
+-export function placeProvedBodyChangesWithCounterparts(
+-  base: Block,
+-  local: Block,
+-  seed: Block,
+-  {
+-    proof,
+-    sameAuthoredNode,
+-  }: {
+-    readonly proof:
+-      | ProvedBodyPlacement
+-      | {
+-          readonly combining: ProvedBodyPlacement;
+-          readonly sameAuthoredNodes: readonly boolean[];
+-        };
+-    readonly sameAuthoredNode: SameAuthoredNode;
+-  },
+-): BodyChangePlacementWithCounterparts {
+-  const collector = makeCollector(sameAuthoredNode);
+-  const options =
+-    typeof proof === "string"
+-      ? { combining: proof, sameAuthoredNodes: null }
+-      : proof;
+-  const placement = placeBodyChanges(base, local, seed, {
+-    ...options,
+-    collector,
+-  });
+-  return { ...placement, counterparts: collector.counterparts };
++interface Values {
++  readonly base: ReplayBody;
++  readonly local: ReplayBody;
++  readonly seed: ReplayBody;
++  readonly keys: Map<BodyChild, string>;
+ }
+ 
+-/**
+- * Replay whole blocks from a covered body onto a fresh body of the same schema.
+- * Keep both writers' words when they changed the same block or its slot cannot
+- * be identified. Preserve seeded blocks except to replace or delete a proven
+- * unchanged counterpart. Keep the local structure where the schema allows it,
+- * lifting whole changed containers when needed to keep their content.
+- *
+- * A seed span equal to base receives the exact local span, including duplicates.
+- * If a peer deleted the very block the window duplicated, the first replay
+- * restores one copy. Replaying again after a rejected completion sees that
+- * copy equal to base and restores the second. No words are lost.
+- */
+-export function placeUncoveredBodyChanges(
+-  base: Block,
+-  local: Block,
+-  seed: Block,
+-): BodyChangePlacement {
+-  return placeBodyChanges(base, local, seed, {
+-    combining: "append",
+-    sameAuthoredNodes: null,
+-    collector: null,
++function children(parent: Y.XmlFragment): BodyChild[] {
++  return parent.toArray().map((child) => {
++    if (child instanceof Y.XmlElement || child instanceof Y.XmlText)
++      return child;
++    throw new Error("Unreadable body child");
+   });
+ }
+ 
+-/**
+- * The same, for a local change that was never given to a server, made on a
+- * `base` the seed is proved to hold. What the seed has besides is saved, and
+- * none of it is the local change come back, so a second copy of a block would
+- * only repeat words typed once. `"by-word"` needs a seed that holds the words
+- * of `base`; `"by-block"` reads that from the block itself.
+- */
+-export function placeProvedBodyChanges(
+-  base: Block,
+-  local: Block,
+-  seed: Block,
+-  proof:
+-    | ProvedBodyPlacement
+-    | {
+-        readonly combining: ProvedBodyPlacement;
+-        readonly sameAuthoredNodes: readonly boolean[];
+-      },
+-): BodyChangePlacement {
+-  return placeBodyChanges(
+-    base,
+-    local,
+-    seed,
+-    typeof proof === "string"
+-      ? { combining: proof, sameAuthoredNodes: null, collector: null }
+-      : { ...proof, collector: null },
+-  );
+-}
+-
+-function placeBodyChanges(
+-  base: Block,
+-  local: Block,
+-  seed: Block,
+-  options: {
+-    readonly combining: BodyCombining;
+-    readonly sameAuthoredNodes: readonly boolean[] | null;
+-    readonly collector: CounterpartCollector | null;
+-  },
+-): BodyChangePlacement {
+-  if (base.eq(local) || local.eq(seed)) return { steps: [], unplaced: [] };
+-  const unplaced = [
+-    { from: 0, to: base.content.size, slice: new Slice(local.content, 0, 0) },
+-  ];
+-  if (base.type !== local.type || base.type !== seed.type)
+-    return { steps: [], unplaced };
+-
+-  const keys = new WeakMap<Block, string>();
+-  const key: BlockKey = (block) => {
+-    const found = keys.get(block);
+-    if (found !== undefined) return found;
+-    const encoded = JSON.stringify(block.toJSON());
+-    keys.set(block, encoded);
+-    return encoded;
+-  };
+-  const run = childrenOf(base, local, seed);
+-  const placing = {
+-    key,
+-    combining: options.combining,
+-    counterparts: options.collector,
+-  };
+-  const correspondence =
+-    options.sameAuthoredNodes === null
+-      ? null
+-      : placeProvedNodeAttributes(run, options.sameAuthoredNodes, key);
+-  const plan = validateSplices(
+-    seed,
+-    run.seed,
+-    correspondence ?? planSplices(run, placing),
+-  );
+-  if (plan === null) {
+-    options.collector?.counterparts.clear();
+-    options.collector?.ambiguous.clear();
+-    return { steps: [], unplaced };
+-  }
+-  if (correspondence !== null) {
+-    for (const splice of correspondence) {
+-      if (splice.to === splice.from + 1 && splice.blocks.length === 1)
+-        recordCounterpart(
+-          options.collector,
+-          splice.blocks[0],
+-          run.seed[splice.from],
+-        );
+-    }
+-  }
+-
+-  const offsets: number[] = [0];
+-  for (const block of run.seed)
+-    offsets.push(offsets[offsets.length - 1] + block.nodeSize);
+-  const steps = plan.splices
+-    .toReversed()
+-    .map(
+-      ({ from, to, blocks }) =>
+-        new ReplaceStep(
+-          offsets[from],
+-          offsets[to],
+-          new Slice(Fragment.fromArray(blocks), 0, 0),
+-        ),
+-    );
+-  return { steps, unplaced: [] };
+-}
+-
+-/** Replace attribute-only edits where both the authored identity and target are unique. */
+-// eslint-disable-next-line complexity -- Every check narrows the proved correspondence.
+-function placeProvedNodeAttributes(
+-  run: BodyRun,
+-  sameAuthoredNodes: readonly boolean[],
+-  key: BlockKey,
+-): Splice[] | null {
++function identity(child: BodyChild): string {
++  const id = Y.createRelativePositionFromTypeIndex(child, 0, -1).type;
++  if (id === null) throw new Error("Missing body element identity");
++  return `${String(id.client)}:${String(id.clock)}`;
++}
++
++function sameValue(
++  before: ReplayBody,
++  a: BodyChild,
++  after: ReplayBody,
++  b: BodyChild,
++): boolean {
++  const left = before.values.get(a);
++  const right = after.values.get(b);
++  if (left === undefined || right === undefined)
++    throw new Error("Unreadable body value");
++  if (left instanceof Fragment)
++    return right instanceof Fragment && left.eq(right);
++  return !(right instanceof Fragment) && left.eq(right);
++}
++
++function valueKey(values: Values, body: ReplayBody, child: BodyChild): string {
++  const cached = values.keys.get(child);
++  if (cached !== undefined) return cached;
++  const json: unknown = body.values.get(child)?.toJSON();
++  if (!isJsonValue(json)) throw new Error("Unreadable body value");
++  const key = canonicalJsonStringify(json);
++  values.keys.set(child, key);
++  return key;
++}
++
++function uniqueIndices(keys: readonly string[]): Map<string, number> {
++  const indices = new Map<string, number>();
++  keys.forEach((key, index) => indices.set(key, indices.has(key) ? -1 : index));
++  return indices;
++}
++
++/** An identical sibling sequence establishes positional counterparts, including
++ * duplicates. In a diverged sequence only an exact, unique child can be claimed. */
++function seedSlots(
++  values: Values,
++  before: BodyChild[],
++  seeded: BodyChild[],
++): Map<number, number> {
+   if (
+-    run.base.length !== run.local.length ||
+-    run.base.length !== run.seed.length ||
+-    sameAuthoredNodes.length !== run.base.length ||
+-    sameAuthoredNodes.some((same) => !same)
+-  )
+-    return null;
+-  const baseCounts = new Map<string, number>();
+-  const targets = new Map<string, number[]>();
+-  for (const block of run.base) {
+-    const value = key(block);
+-    baseCounts.set(value, (baseCounts.get(value) ?? 0) + 1);
+-  }
+-  for (const [index, block] of run.seed.entries()) {
+-    const value = key(block);
+-    const positions = targets.get(value) ?? [];
+-    positions.push(index);
+-    targets.set(value, positions);
+-  }
+-  if (
+-    [...baseCounts].some(
+-      ([value, count]) => count !== 1 || targets.get(value)?.length !== 1,
++    before.length === seeded.length &&
++    before.every((child, index) =>
++      sameValue(values.base, child, values.seed, seeded[index]),
+     )
+   )
+-    return null;
+-  const splices: Splice[] = [];
+-  for (const [index, before] of run.base.entries()) {
+-    const after = run.local[index];
+-    if (before.eq(after)) continue;
+-    const positions = targets.get(key(before));
+-    if (
+-      before.type !== after.type ||
+-      !before.content.eq(after.content) ||
+-      !Mark.sameSet(before.marks, after.marks) ||
+-      baseCounts.get(key(before)) !== 1 ||
+-      positions?.length !== 1 ||
+-      !run.seed[positions[0]].eq(before)
++    return new Map(before.map((_, index) => [index, index]));
++  const keys = before.map((child) => valueKey(values, values.base, child));
++  const seedKeys = seeded.map((child) => valueKey(values, values.seed, child));
++  const targets = uniqueIndices(seedKeys);
++  const matches = new Map<number, number>();
++  for (const [key, index] of uniqueIndices(keys)) {
++    const target = targets.get(key);
++    if (index >= 0 && target !== undefined && target >= 0)
++      matches.set(index, target);
++  }
++  return matches;
++}
++
++function authoredTreeEqual(
++  values: Values,
++  base: BodyChild,
++  local: BodyChild,
++): boolean {
++  if (!sameValue(values.base, base, values.local, local)) return false;
++  if (!(base instanceof Y.XmlElement && local instanceof Y.XmlElement))
++    return true;
++  const before = children(base);
++  const after = children(local);
++  return (
++    before.length === after.length &&
++    before.every(
++      (child, index) =>
++        identity(child) === identity(after[index]) &&
++        authoredTreeEqual(values, child, after[index]),
+     )
+-      return null;
+-    splices.push({ from: positions[0], to: positions[0] + 1, blocks: [after] });
+-  }
+-  return splices.length > 0 ? splices.sort((a, b) => a.from - b.from) : null;
+-}
+-
+-function childrenOf(base: Block, local: Block, seed: Block): BodyRun {
+-  const children = (parent: Block): Block[] => {
+-    const blocks: Block[] = [];
+-    parent.forEach((block) => {
+-      blocks.push(block);
+-    });
+-    return blocks;
+-  };
+-  return { base: children(base), local: children(local), seed: children(seed) };
+-}
+-
+-function planSplices(run: BodyRun, placing: Placing): Splice[] {
+-  return visitGaps(run, placing.key, (gap, bounds) => {
+-    if (equalBlocks(gap.base, gap.local) || equalBlocks(gap.local, gap.seed))
+-      return [];
+-    const blocks = placeGap(gap, placing);
+-    const splice = trimSplice(gap.seed, blocks, bounds);
+-    return splice === null ? [] : [splice];
+-  });
+-}
+-
+-function placeGap(run: BodyRun, placing: Placing): readonly Block[] {
+-  const split =
+-    placing.combining === "append"
+-      ? [run]
+-      : splitMergeRegions(run, placing.key);
+-  const regions = alignSeedRegions(run, split) ?? [run];
+-  return regions.flatMap((region) => placeRegion(region, placing));
+-}
+-
+-function alignSeedRegions(
+-  run: BodyRun,
+-  regions: readonly BodyRun[],
+-): BodyRun[] | null {
+-  const aligned: BodyRun[] = [];
+-  let offset = 0;
+-  for (const region of regions) {
+-    const seed = run.seed.slice(offset, offset + region.seed.length);
+-    if (!equalBlocks(region.seed, seed)) return null;
+-    aligned.push({ ...region, seed });
+-    offset += seed.length;
+-  }
+-  return offset === run.seed.length ? aligned : null;
+-}
+-
+-function placeRegion(run: BodyRun, placing: Placing): readonly Block[] {
+-  const { base, local, seed } = run;
+-  if (equalBlocks(local, base) || equalBlocks(local, seed)) return seed;
+-  if (equalBlocks(seed, base)) {
+-    recordAuthoredCounterparts(base, local, seed, placing.counterparts);
+-    return local;
+-  }
+-  if (base.length === 1 && local.length === 1 && seed.length === 1) {
+-    const nested = mergeContainer(base[0], local[0], seed[0], placing);
+-    if (nested !== null) return [nested];
+-  }
+-  const merged = placing.combining === "by-word" ? mergeRegionWords(run) : null;
+-  if (merged !== null) {
+-    recordCounterpart(placing.counterparts, merged[0], seed[0]);
+-    return merged;
+-  }
+-
+-  // An ambiguous run has no counterpart we may remove. Its suffix is the
+-  // anchored placement of an earlier additive replay, including multiplicity.
+-  const changed = changedBlocks(base, local, placing.key);
+-  const covered = suffixCoverage(seed, changed);
+-  return [...seed, ...changed.slice(covered)];
++  );
+ }
+ 
+-function mergeContainer(
+-  base: Block,
+-  local: Block,
+-  seed: Block,
+-  placing: Placing,
+-): Block | null {
++function survivor(
++  values: Values,
++  base: BodyChild,
++  local: BodyChild,
++  seed: BodyChild,
++): ChildPlacement {
++  if (authoredTreeEqual(values, base, local)) return { kind: "keep", seed };
+   if (
+-    base.isLeaf ||
+-    base.isTextblock ||
+-    (listItem(base) && placing.combining === "append") ||
+-    !base.sameMarkup(local) ||
+-    !base.sameMarkup(seed)
++    base instanceof Y.XmlElement &&
++    local instanceof Y.XmlElement &&
++    seed instanceof Y.XmlElement
+   )
+-    return null;
++    return {
++      kind: "element",
++      base,
++      local,
++      seed,
++      children: planChildren(values, base, local, seed),
++    };
+   if (
+-    base.type.name === "table" &&
+-    !(sameTableGrid(base, local) && sameTableGrid(base, seed))
++    base instanceof Y.XmlText &&
++    local instanceof Y.XmlText &&
++    seed instanceof Y.XmlText
+   ) {
+-    return null;
+-  }
+-
+-  const run = childrenOf(base, local, seed);
+-  const nested =
+-    placing.counterparts === null
+-      ? null
+-      : makeCollector(placing.counterparts.sameAuthoredNode);
+-  const plan = validateSplices(
+-    seed,
+-    run.seed,
+-    planSplices(run, { ...placing, counterparts: nested }),
++    return { kind: "text", base, local, seed };
++  }
++  throw new Error("Incompatible body counterpart");
++}
++
++/** An unpaired authored run goes before its next surviving sibling. The trailing
++ * run follows the last survivor, or the seed when neither side has an anchor. */
++function planChildren(
++  values: Values,
++  base: Y.XmlFragment,
++  local: Y.XmlFragment,
++  seed: Y.XmlFragment,
++): ChildPlacement[] {
++  const before = children(base);
++  const seeded = children(seed);
++  const targets = seedSlots(values, before, seeded);
++  const sourceSlots = new Map(
++    before.map((child, index) => [identity(child), index]),
+   );
+-  if (plan === null) return null;
+-  if (
+-    (base.type.name === "table" || base.type.name === "tableRow") &&
+-    plan.content.childCount !== seed.childCount
+-  ) {
+-    // Adding a cell or an unmatched row can make a valid PM tree an invalid
+-    // grid. Preserve it and lift the edited enclosing table beside it.
+-    return null;
+-  }
+-  mergeCounterpartEvidence(placing.counterparts, nested);
+-  const output = seed.copy(plan.content);
+-  recordCounterpart(placing.counterparts, output, seed);
+-  return output;
+-}
+-
+-function mergeCounterpartEvidence(
+-  target: CounterpartCollector | null,
+-  source: CounterpartCollector | null,
+-): void {
+-  if (source === null || target === null) return;
+-  for (const output of source.ambiguous) {
+-    target.counterparts.delete(output);
+-    target.ambiguous.add(output);
+-  }
+-  for (const [output, counterpart] of source.counterparts)
+-    recordCounterpart(target, output, counterpart);
+-}
+-
+-function recordAuthoredCounterparts(
+-  base: readonly Block[],
+-  local: readonly Block[],
+-  seed: readonly Block[],
+-  collector: CounterpartCollector | null,
+-): void {
+-  if (collector === null) return;
+-  for (const output of local) {
+-    const matches = base.flatMap((node, index) =>
+-      collector.sameAuthoredNode(node, output) ? [index] : [],
+-    );
+-    if (matches.length !== 1) continue;
+-    const index = matches[0];
+-    if (
+-      local.filter((node) => collector.sameAuthoredNode(base[index], node))
+-        .length !== 1
+-    )
++  const placed: (ChildPlacement | null)[] = seeded.map((child) => ({
++    kind: "keep",
++    seed: child,
++  }));
++  for (const index of targets.values()) placed[index] = null;
++  const additions = new Map<number, ChildPlacement[]>();
++  let pending: ChildPlacement[] = [];
++  let trailing = seeded.length;
++  for (const child of children(local)) {
++    const original = sourceSlots.get(identity(child));
++    const target = original === undefined ? undefined : targets.get(original);
++    if (original === undefined || target === undefined) {
++      if (
++        original === undefined ||
++        !authoredTreeEqual(values, before[original], child)
++      )
++        pending.push({ kind: "insert", local: child });
+       continue;
+-    recordCounterpart(collector, output, seed[index]);
+-    if (!base[index].isLeaf && !output.isLeaf && !seed[index].isLeaf) {
+-      const run = childrenOf(base[index], output, seed[index]);
+-      if (equalBlocks(run.base, run.seed))
+-        recordAuthoredCounterparts(run.base, run.local, run.seed, collector);
+     }
+-  }
+-}
+-
+-function sameTableGrid(base: Block, candidate: Block): boolean {
+-  if (base.childCount !== candidate.childCount) return false;
+-  for (let row = 0; row < base.childCount; row++) {
+-    const left = base.child(row);
+-    const right = candidate.child(row);
+-    if (!left.sameMarkup(right) || left.childCount !== right.childCount)
+-      return false;
+-    for (let cell = 0; cell < left.childCount; cell++) {
+-      if (!left.child(cell).sameMarkup(right.child(cell))) return false;
++    placed[target] = survivor(values, before[original], child, seeded[target]);
++    if (pending.length > 0) {
++      additions.set(target, pending);
++      pending = [];
+     }
+-  }
+-  return true;
+-}
+-
+-function listItem(block: Block): boolean {
+-  return block.type.name === "listItem" || block.type.name === "taskItem";
+-}
+-
+-function canPruneForRestoration(block: Block): boolean {
+-  const first = block.firstChild;
+-  return (
+-    listItem(block) ||
+-    (first !== null && listItem(first)) ||
+-    block.type.name === "blockquote"
++    trailing = target + 1;
++  }
++  additions.set(trailing, [...pending, ...(additions.get(trailing) ?? [])]);
++  const result: ChildPlacement[] = [];
++  for (let index = 0; index <= placed.length; index++) {
++    for (const added of additions.get(index) ?? []) result.push(added);
++    const child = placed[index];
++    if (child) result.push(child);
++  }
++  return result;
++}
++
++export function placeAuthoredBodyChanges(
++  base: ReplayBody,
++  local: ReplayBody,
++  seed: ReplayBody,
++): readonly ChildPlacement[] {
++  return planChildren(
++    { base, local, seed, keys: new Map() },
++    base.fragment,
++    local.fragment,
++    seed.fragment,
+   );
+ }
+-
+-function changedBlocks(
+-  base: readonly Block[],
+-  local: readonly Block[],
+-  key: BlockKey,
+-): Block[] {
+-  const remaining = new Map<string, number>();
+-  for (const block of base) {
+-    const id = key(block);
+-    remaining.set(id, (remaining.get(id) ?? 0) + 1);
+-  }
+-
+-  const changed: Block[] = [];
+-  for (const [index, block] of local.entries()) {
+-    const id = key(block);
+-    const count = remaining.get(id) ?? 0;
+-    if (count > 0) {
+-      remaining.set(id, count - 1);
+-      continue;
+-    }
+-
+-    const original = base.at(index);
+-    if (
+-      base.length === local.length &&
+-      original?.sameMarkup(block) &&
+-      canPruneForRestoration(block)
+-    ) {
+-      const children = childrenOf(original, block, original);
+-      const changedChildren = changedBlocks(children.base, children.local, key);
+-      if (changedChildren.length === 0) continue;
+-      const item = block.type.createAndFill(
+-        block.attrs,
+-        changedChildren,
+-        block.marks,
+-      );
+-      if (item !== null) {
+-        changed.push(item);
+-        continue;
+-      }
+-    }
+-    changed.push(block);
+-  }
+-  return changed;
+-}
+-
+-type VisitGap = (
+-  run: BodyRun,
+-  bounds: { readonly from: number; readonly to: number },
+-) => Splice[];
+-
+-function visitGaps(run: BodyRun, key: BlockKey, visit: VisitGap): Splice[] {
+-  const splices: Splice[] = [];
+-  let begin: Slot = { base: 0, local: 0, seed: 0 };
+-  const end: Slot = {
+-    base: run.base.length,
+-    local: run.local.length,
+-    seed: run.seed.length,
+-  };
+-  for (const next of [...anchors(run, key), end]) {
+-    const gap = {
+-      base: run.base.slice(begin.base, next.base),
+-      local: run.local.slice(begin.local, next.local),
+-      seed: run.seed.slice(begin.seed, next.seed),
+-    };
+-    for (const splice of visit(gap, { from: begin.seed, to: next.seed }))
+-      splices.push(splice);
+-    begin = { base: next.base + 1, local: next.local + 1, seed: next.seed + 1 };
+-  }
+-  return splices;
+-}
+-
+-function anchors(run: BodyRun, key: BlockKey): Slot[] {
+-  const base = uniqueSlots(run.base, key);
+-  const local = uniqueSlots(run.local, key);
+-  const seed = uniqueSlots(run.seed, key);
+-  const candidates: {
+-    readonly id: string;
+-    readonly base: number;
+-    readonly local: number;
+-  }[] = [];
+-  base.forEach((baseIndex, id) => {
+-    const localIndex = local.get(id);
+-    if (baseIndex < 0 || localIndex === undefined || localIndex < 0) return;
+-    if (run.base[baseIndex].eq(run.local[localIndex])) {
+-      candidates.push({ id, base: baseIndex, local: localIndex });
+-    }
+-  });
+-
+-  // Establish base/local order before looking at seed. Otherwise restoring a
+-  // missing moved block could introduce a crossing on the second replay.
+-  const stable = orderedCandidates(candidates, (slot) => slot.local);
+-  const seeded = stable.flatMap((slot) => {
+-    const index = seed.get(slot.id);
+-    return index !== undefined &&
+-      index >= 0 &&
+-      run.base[slot.base].eq(run.seed[index])
+-      ? [{ base: slot.base, local: slot.local, seed: index }]
+-      : [];
+-  });
+-  return orderedCandidates(seeded, (slot) => slot.seed);
+-}
+-
+-function orderedCandidates<Candidate>(
+-  candidates: readonly Candidate[],
+-  position: (candidate: Candidate) => number,
+-): Candidate[] {
+-  const increasing = new Set<Candidate>();
+-  let max = -1;
+-  for (const candidate of candidates) {
+-    const index = position(candidate);
+-    if (index > max) increasing.add(candidate);
+-    max = Math.max(max, index);
+-  }
+-  const ordered: Candidate[] = [];
+-  let min = Number.POSITIVE_INFINITY;
+-  for (const candidate of candidates.toReversed()) {
+-    const index = position(candidate);
+-    if (index < min && increasing.has(candidate)) ordered.push(candidate);
+-    min = Math.min(min, index);
+-  }
+-  return ordered.reverse();
+-}
+-
+-function uniqueSlots(
+-  blocks: readonly Block[],
+-  key: BlockKey,
+-): Map<string, number> {
+-  const slots = new Map<string, number>();
+-  for (const [index, block] of blocks.entries()) {
+-    const id = key(block);
+-    slots.set(id, slots.has(id) ? -1 : index);
+-  }
+-  return slots;
+-}
+-
+-function equalBlocks(left: readonly Block[], right: readonly Block[]): boolean {
+-  return (
+-    left.length === right.length &&
+-    left.every((block, index) => block.eq(right[index]))
+-  );
+-}
+-
+-function suffixCoverage(
+-  seed: readonly Block[],
+-  changed: readonly Block[],
+-): number {
+-  const limit = Math.min(seed.length, changed.length);
+-  if (limit === 0) return 0;
+-  // Longest changed prefix at the seed suffix, in linear time even for repeats.
+-  const fallback = new Uint32Array(limit);
+-  let matched = 0;
+-  const advance = (block: Block): void => {
+-    while (matched > 0 && !block.eq(changed[matched]))
+-      matched = fallback[matched - 1];
+-    if (block.eq(changed[matched])) matched++;
+-  };
+-  for (let index = 1; index < limit; index++) {
+-    advance(changed[index]);
+-    fallback[index] = matched;
+-  }
+-  matched = 0;
+-  for (let index = seed.length - limit; index < seed.length; index++)
+-    advance(seed[index]);
+-  return matched;
+-}
+-
+-function trimSplice(
+-  seed: readonly Block[],
+-  output: readonly Block[],
+-  bounds: { readonly from: number; readonly to: number },
+-): Splice | null {
+-  let prefix = 0;
+-  const limit = Math.min(seed.length, output.length);
+-  while (prefix < limit && seed[prefix].eq(output[prefix])) prefix++;
+-  let suffix = 0;
+-  while (
+-    prefix + suffix < limit &&
+-    seed[seed.length - suffix - 1].eq(output[output.length - suffix - 1])
+-  )
+-    suffix++;
+-  if (prefix === seed.length && prefix === output.length) return null;
+-  return {
+-    from: bounds.from + prefix,
+-    to: bounds.to - suffix,
+-    blocks: output.slice(prefix, output.length - suffix),
+-  };
+-}
+-
+-function validateSplices(
+-  parent: Block,
+-  seed: readonly Block[],
+-  splices: readonly Splice[],
+-): PlacementPlan | null {
+-  if (splices.length === 0) return { splices, content: parent.content };
+-  const output: Block[] = [];
+-  let cursor = 0;
+-  for (const splice of splices) {
+-    for (; cursor < splice.from; cursor++) output.push(seed[cursor]);
+-    for (const block of splice.blocks) output.push(block);
+-    cursor = splice.to;
+-  }
+-  for (; cursor < seed.length; cursor++) output.push(seed[cursor]);
+-  const content = Fragment.fromArray(output);
+-  return parent.type.validContent(content) ? { splices, content } : null;
+-}
+diff --git a/clients/gui-app/src/lib/editor/three-way-merge.ts b/clients/gui-app/src/lib/editor/three-way-merge.ts
+deleted file mode 100644
+index 10ed8821dc..0000000000
+--- a/clients/gui-app/src/lib/editor/three-way-merge.ts
++++ /dev/null
+@@ -1,506 +0,0 @@
+-import { Fragment, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+-
+-/**
+- * Three-way merge of one body's blocks, and of the words in one block.
+- *
+- * The servers merge a window's edit with a saved one by
+- * `mergeDocumentsThreeWay`, in the server's repository. Words are aligned and
+- * ordered here as they are there, with the new copy as the saved side: the
+- * same tokens, the same longest common subsequence down to its ties, and at
+- * one place the saved insertion first. A difference would put the same two
+- * insertions in one order in the window and in the other on the server.
+- */
+-
+-/**
+- * Up to this many (base × side) pairs the alignment is the servers' own. Past
+- * it they build no table, and {@link distantUnits} aligns the parts.
+- */
+-const CELL_BUDGET = 1_000_000;
+-
+-/** What one side put in place of the base units `baseStart` to `baseEnd`. */
+-interface Hunk<T> {
+-  readonly baseStart: number;
+-  readonly baseEnd: number;
+-  readonly units: readonly T[];
+-  readonly keys: readonly string[];
+-}
+-
+-interface Keyed<T> {
+-  readonly units: readonly T[];
+-  readonly keys: readonly string[];
+-}
+-
+-/** The longest common subsequence, as (base index, side index) pairs. */
+-function longestCommonUnits(
+-  base: readonly string[],
+-  side: readonly string[],
+-): [number, number][] {
+-  const stride = side.length + 1;
+-  const from = new Uint8Array((base.length + 1) * stride);
+-  let previousRow = new Int32Array(stride);
+-  let currentRow = new Int32Array(stride);
+-  for (let i = 1; i <= base.length; i++) {
+-    for (let j = 1; j <= side.length; j++) {
+-      let best = 0;
+-      let direction = 0;
+-      if (base[i - 1] === side[j - 1]) {
+-        best = previousRow[j - 1] + 1;
+-        direction = 1;
+-      }
+-      if (previousRow[j] > best) {
+-        best = previousRow[j];
+-        direction = 2;
+-      }
+-      if (currentRow[j - 1] > best) {
+-        best = currentRow[j - 1];
+-        direction = 3;
+-      }
+-      currentRow[j] = best;
+-      from[i * stride + j] = direction;
+-    }
+-    [previousRow, currentRow] = [currentRow, previousRow];
+-  }
+-
+-  const matches: [number, number][] = [];
+-  let i = base.length;
+-  let j = side.length;
+-  while (i > 0 && j > 0) {
+-    const direction = from[i * stride + j];
+-    if (direction === 1) matches.push([--i, --j]);
+-    else if (direction === 2) i--;
+-    else j--;
+-  }
+-  return matches.reverse();
+-}
+-
+-/** How many units the two share from the start, and then from the end. */
+-function sharedEnds(
+-  base: readonly string[],
+-  side: readonly string[],
+-): { readonly start: number; readonly end: number } {
+-  const shorter = Math.min(base.length, side.length);
+-  let start = 0;
+-  while (start < shorter && base[start] === side[start]) start++;
+-  let end = 0;
+-  while (end < shorter - start && base.at(-1 - end) === side.at(-1 - end))
+-    end++;
+-  return { start, end };
+-}
+-
+-/**
+- * The units that are once in each, in an order both agree on: a moved one is
+- * left out, with those it was moved past.
+- */
+-function singleUnits(
+-  base: readonly string[],
+-  side: readonly string[],
+-): [number, number][] {
+-  const places = (units: readonly string[]) => {
+-    const place = new Map<string, number>();
+-    for (const [index, unit] of units.entries())
+-      place.set(unit, place.has(unit) ? -1 : index);
+-    return place;
+-  };
+-  const inSide = places(side);
+-  const candidates = [...places(base)].flatMap(([unit, baseIndex]) => {
+-    const sideIndex = inSide.get(unit) ?? -1;
+-    return baseIndex < 0 || sideIndex < 0
+-      ? []
+-      : [[baseIndex, sideIndex] as [number, number]];
+-  });
+-  let last = -1;
+-  const ascending = candidates.map(([, sideIndex]) => {
+-    const isPast = sideIndex > last;
+-    last = Math.max(last, sideIndex);
+-    return isPast;
+-  });
+-  let next = side.length;
+-  return candidates
+-    .toReversed()
+-    .filter(([, sideIndex], index) => {
+-      const isBefore = sideIndex < next;
+-      next = Math.min(next, sideIndex);
+-      return isBefore && ascending[candidates.length - 1 - index];
+-    })
+-    .reverse();
+-}
+-
+-/**
+- * An alignment of two long runs: the ends they share, the units that are once
+- * in each, and between two of those the longest common subsequence again. A
+- * part that is still too long has no common unit, so it counts as replaced.
+- */
+-function distantUnits(
+-  base: readonly string[],
+-  side: readonly string[],
+-): [number, number][] {
+-  const { start, end } = sharedEnds(base, side);
+-  const baseEnd = base.length - end;
+-  const sideEnd = side.length - end;
+-
+-  const matches: [number, number][] = Array.from({ length: start }, (_, at) => [
+-    at,
+-    at,
+-  ]);
+-  let from: [number, number] = [start, start];
+-  const between = (baseTo: number, sideTo: number): void => {
+-    const [baseFrom, sideFrom] = from;
+-    if ((baseTo - baseFrom) * (sideTo - sideFrom) > CELL_BUDGET) return;
+-    for (const [baseIndex, sideIndex] of longestCommonUnits(
+-      base.slice(baseFrom, baseTo),
+-      side.slice(sideFrom, sideTo),
+-    ))
+-      matches.push([baseFrom + baseIndex, sideFrom + sideIndex]);
+-  };
+-  for (const [baseIndex, sideIndex] of singleUnits(
+-    base.slice(start, baseEnd),
+-    side.slice(start, sideEnd),
+-  )) {
+-    between(start + baseIndex, start + sideIndex);
+-    matches.push([start + baseIndex, start + sideIndex]);
+-    from = [start + baseIndex + 1, start + sideIndex + 1];
+-  }
+-  between(baseEnd, sideEnd);
+-  for (let at = 0; at < end; at++) matches.push([baseEnd + at, sideEnd + at]);
+-  return matches;
+-}
+-
+-function commonUnits(
+-  base: readonly string[],
+-  side: readonly string[],
+-): [number, number][] {
+-  return base.length * side.length > CELL_BUDGET
+-    ? distantUnits(base, side)
+-    : longestCommonUnits(base, side);
+-}
+-
+-/** Everything `side` changed. */
+-function diffHunks<T>(base: readonly string[], side: Keyed<T>): Hunk<T>[] {
+-  const hunks: Hunk<T>[] = [];
+-  let baseIndex = 0;
+-  let sideIndex = 0;
+-  for (const [nextBase, nextSide] of [
+-    ...commonUnits(base, side.keys),
+-    [base.length, side.keys.length],
+-  ]) {
+-    if (nextBase > baseIndex || nextSide > sideIndex)
+-      hunks.push({
+-        baseStart: baseIndex,
+-        baseEnd: nextBase,
+-        units: side.units.slice(sideIndex, nextSide),
+-        keys: side.keys.slice(sideIndex, nextSide),
+-      });
+-    baseIndex = nextBase + 1;
+-    sideIndex = nextSide + 1;
+-  }
+-  return hunks;
+-}
+-
+-/** An insertion takes no base range, so it is inside one only when strictly so. */
+-function overlaps(
+-  a: Pick<Hunk<unknown>, "baseStart" | "baseEnd">,
+-  b: Pick<Hunk<unknown>, "baseStart" | "baseEnd">,
+-): boolean {
+-  return a.baseStart < b.baseEnd && b.baseStart < a.baseEnd;
+-}
+-
+-function isSameChange(a: Hunk<unknown>, b: Hunk<unknown>): boolean {
+-  return (
+-    a.baseStart === b.baseStart &&
+-    a.baseEnd === b.baseEnd &&
+-    a.keys.length === b.keys.length &&
+-    a.keys.every((key, index) => key === b.keys[index])
+-  );
+-}
+-
+-interface SidedHunk<T> extends Hunk<T> {
+-  readonly side: "seed" | "local";
+-}
+-
+-/** In base order; at one place an insertion first, and the seed's before ours. */
+-function inBaseOrder<T>(
+-  seed: readonly Hunk<T>[],
+-  local: readonly Hunk<T>[],
+-): SidedHunk<T>[] {
+-  return [
+-    ...seed.map((hunk) => ({ ...hunk, side: "seed" as const })),
+-    ...local.map((hunk) => ({ ...hunk, side: "local" as const })),
+-  ].sort((a, b) => a.baseStart - b.baseStart || a.baseEnd - b.baseEnd);
+-}
+-
+-/** One stretch of the base with what each side made of it. */
+-export interface MergeRegion {
+-  readonly base: readonly ProseMirrorNode[];
+-  readonly local: readonly ProseMirrorNode[];
+-  readonly seed: readonly ProseMirrorNode[];
+-}
+-
+-/**
+- * Which of `blocks` is `block` with changes: the one that shares the most words
+- * with it. Null when none shares a word, or two share as many.
+- */
+-function counterpartOf(
+-  block: ProseMirrorNode,
+-  blocks: readonly ProseMirrorNode[],
+-): number | null {
+-  const text = (each: ProseMirrorNode) => each.textContent.match(/\S+/g) ?? [];
+-  const words = text(block);
+-  const shared = blocks.map((each) => commonUnits(words, text(each)).length);
+-  const most = Math.max(0, ...shared);
+-  return most > 0 && shared.filter((count) => count === most).length === 1
+-    ? shared.indexOf(most)
+-    : null;
+-}
+-
+-/**
+- * A run of blocks replaced by as many is read as each block changed in place.
+- * Where one block became several, or several became one, the one it is with
+- * changes is told by its words, and the others were added or deleted beside it.
+- */
+-function blockByBlock(
+-  base: readonly ProseMirrorNode[],
+-  hunk: Hunk<ProseMirrorNode>,
+-): readonly Hunk<ProseMirrorNode>[] {
+-  const { baseStart, baseEnd, units, keys } = hunk;
+-  const part = (
+-    baseFrom: number,
+-    baseTo: number,
+-    from: number,
+-    to: number,
+-  ): Hunk<ProseMirrorNode>[] =>
+-    baseFrom === baseTo && from === to
+-      ? []
+-      : [
+-          {
+-            baseStart: baseFrom,
+-            baseEnd: baseTo,
+-            units: units.slice(from, to),
+-            keys: keys.slice(from, to),
+-          },
+-        ];
+-  const replaced = base.slice(baseStart, baseEnd);
+-  if (replaced.length === units.length)
+-    return units.flatMap((_, at) =>
+-      part(baseStart + at, baseStart + at + 1, at, at + 1),
+-    );
+-  const inUnits =
+-    replaced.length === 1 ? counterpartOf(replaced[0], units) : null;
+-  if (inUnits !== null)
+-    return [
+-      ...part(baseStart, baseStart, 0, inUnits),
+-      ...part(baseStart, baseEnd, inUnits, inUnits + 1),
+-      ...part(baseEnd, baseEnd, inUnits + 1, units.length),
+-    ];
+-  const inBase = units.length === 1 ? counterpartOf(units[0], replaced) : null;
+-  if (inBase !== null)
+-    return [
+-      ...part(baseStart, baseStart + inBase, 0, 0),
+-      ...part(baseStart + inBase, baseStart + inBase + 1, 0, 1),
+-      ...part(baseStart + inBase + 1, baseEnd, 1, 1),
+-    ];
+-  return [hunk];
+-}
+-
+-/**
+- * Splits a run of blocks so that changes to different blocks are in different
+- * regions, however close the blocks are.
+- */
+-export function splitMergeRegions(
+-  run: MergeRegion,
+-  key: (block: ProseMirrorNode) => string,
+-): MergeRegion[] {
+-  const keys = run.base.map(key);
+-  const hunksOf = (blocks: readonly ProseMirrorNode[]) =>
+-    diffHunks(keys, { units: blocks, keys: blocks.map(key) }).flatMap((hunk) =>
+-      blockByBlock(run.base, hunk),
+-    );
+-  const seed = hunksOf(run.seed);
+-  const local = hunksOf(run.local);
+-
+-  const regions: MergeRegion[] = [];
+-  let position = 0;
+-  let open: SidedHunk<ProseMirrorNode>[] = [];
+-  let range = { baseStart: 0, baseEnd: 0 };
+-  const sideOf = (side: "seed" | "local"): ProseMirrorNode[] => {
+-    const blocks: ProseMirrorNode[] = [];
+-    let cursor = range.baseStart;
+-    for (const hunk of open) {
+-      if (hunk.side !== side) continue;
+-      blocks.push(...run.base.slice(cursor, hunk.baseStart), ...hunk.units);
+-      cursor = hunk.baseEnd;
+-    }
+-    return [...blocks, ...run.base.slice(cursor, range.baseEnd)];
+-  };
+-  const close = (): void => {
+-    if (open.length === 0) return;
+-    regions.push({
+-      base: run.base.slice(range.baseStart, range.baseEnd),
+-      local: sideOf("local"),
+-      seed: sideOf("seed"),
+-    });
+-    position = range.baseEnd;
+-    open = [];
+-  };
+-  const keep = (to: number): void => {
+-    const base = run.base.slice(position, to);
+-    if (base.length > 0) regions.push({ base, local: base, seed: base });
+-    position = to;
+-  };
+-  for (const hunk of inBaseOrder(seed, local)) {
+-    const samePlace =
+-      hunk.baseStart === range.baseStart && hunk.baseEnd === range.baseEnd;
+-    if (open.length > 0 && (samePlace || overlaps(range, hunk))) {
+-      open.push(hunk);
+-      range = {
+-        baseStart: range.baseStart,
+-        baseEnd: Math.max(range.baseEnd, hunk.baseEnd),
+-      };
+-      continue;
+-    }
+-    close();
+-    keep(hunk.baseStart);
+-    open = [hunk];
+-    range = hunk;
+-  }
+-  close();
+-  keep(run.base.length);
+-  return regions;
+-}
+-
+-/** A word with the pieces its marks split it into, or one inline atom. */
+-type Word = readonly ProseMirrorNode[];
+-
+-/** Runs of whitespace and of everything else, whatever marks they carry. */
+-function wordsOf(block: ProseMirrorNode): Keyed<Word> | null {
+-  const children: ProseMirrorNode[] = [];
+-  block.forEach((node) => {
+-    children.push(node);
+-  });
+-  if (children.some((node) => !node.isText && !node.isAtom)) return null;
+-
+-  const words: ProseMirrorNode[][] = [];
+-  let open: "space" | "word" | null = null;
+-  for (const node of children) {
+-    if (!node.isText) {
+-      words.push([node]);
+-      open = null;
+-      continue;
+-    }
+-    for (const text of node.text?.match(/\s+|\S+/g) ?? []) {
+-      const kind = /^\s/.test(text) ? "space" : "word";
+-      const piece = node.type.schema.text(text, node.marks);
+-      if (kind === open) words.at(-1)?.push(piece);
+-      else words.push([piece]);
+-      open = kind;
+-    }
+-  }
+-  return {
+-    units: words,
+-    keys: words.map((word) =>
+-      JSON.stringify(word.map((piece): unknown => piece.toJSON())),
+-    ),
+-  };
+-}
+-
+-/** All that `side` changed, as the one span between the ends it left alone. */
+-function changedSpan<T>(base: readonly string[], side: Keyed<T>): Hunk<T> {
+-  const { units, keys } = side;
+-  const { start, end } = sharedEnds(base, keys);
+-  return {
+-    baseStart: start,
+-    baseEnd: base.length - end,
+-    units: units.slice(start, units.length - end),
+-    keys: keys.slice(start, keys.length - end),
+-  };
+-}
+-
+-function isPlainText(block: ProseMirrorNode): boolean {
+-  return block.children.every(
+-    ({ isText, marks }) => isText && marks.length === 0,
+-  );
+-}
+-
+-interface SidedChanges<T> {
+-  readonly seed: readonly Hunk<T>[];
+-  readonly local: readonly Hunk<T>[];
+-}
+-
+-/** Both sides' changes to one block's words, or null where they overlap. */
+-function composableChanges(
+-  base: readonly string[],
+-  local: Keyed<Word>,
+-  seed: Keyed<Word>,
+-  isPlain: boolean,
+-): SidedChanges<Word> | null {
+-  const localHunks = diffHunks(base, local);
+-  // A change both sides made is made once, as the servers do.
+-  const seedHunks = diffHunks(base, seed).filter(
+-    (hunk) => !localHunks.some((ours) => isSameChange(ours, hunk)),
+-  );
+-  if (
+-    !localHunks.some((ours) => seedHunks.some((hunk) => overlaps(ours, hunk)))
+-  )
+-    return { seed: seedHunks, local: localHunks };
+-  // Between repeated words an alignment can place a change where the other
+-  // side's is. Each side's change as one span does not: where the two spans are
+-  // apart, each lies in words the other left alone. As on the servers, for text
+-  // without marks.
+-  const ours = changedSpan(base, local);
+-  const theirs = changedSpan(base, seed);
+-  return isPlain &&
+-    (ours.baseEnd <= theirs.baseStart || theirs.baseEnd <= ours.baseStart)
+-    ? { seed: [theirs], local: [ours] }
+-    : null;
+-}
+-
+-/**
+- * Our change and the seed's to one text block, in one block: null when they
+- * are not of one kind, or both changed the same words.
+- */
+-function mergeWords(
+-  base: ProseMirrorNode,
+-  local: ProseMirrorNode,
+-  seed: ProseMirrorNode,
+-): ProseMirrorNode | null {
+-  if (!base.isTextblock || !base.sameMarkup(local) || !base.sameMarkup(seed))
+-    return null;
+-  const baseWords = wordsOf(base);
+-  const localWords = wordsOf(local);
+-  const seedWords = wordsOf(seed);
+-  if (baseWords === null || localWords === null || seedWords === null)
+-    return null;
+-  const changes = composableChanges(
+-    baseWords.keys,
+-    localWords,
+-    seedWords,
+-    [base, local, seed].every(isPlainText),
+-  );
+-  if (changes === null) return null;
+-
+-  const words: Word[] = [];
+-  let position = 0;
+-  for (const hunk of inBaseOrder(changes.seed, changes.local)) {
+-    words.push(
+-      ...baseWords.units.slice(position, hunk.baseStart),
+-      ...hunk.units,
+-    );
+-    position = hunk.baseEnd;
+-  }
+-  words.push(...baseWords.units.slice(position));
+-  const content = Fragment.fromArray(words.flat());
+-  return seed.type.validContent(content) ? seed.copy(content) : null;
+-}
+-
+-/**
+- * A region both sides changed, merged inside its one block, or null when that
+- * block's place or the words' is not clear.
+- */
+-export function mergeRegionWords({
+-  base,
+-  local,
+-  seed,
+-}: MergeRegion): readonly ProseMirrorNode[] | null {
+-  if (base.length !== 1 || local.length !== 1 || seed.length !== 1) return null;
+-  const merged = mergeWords(base[0], local[0], seed[0]);
+-  return merged === null ? null : [merged];
+-}
+diff --git a/clients/gui-app/src/stores/epics/open-epic/runtime/__tests__/artifact-room-tier.test.ts b/clients/gui-app/src/stores/epics/open-epic/runtime/__tests__/artifact-room-tier.test.ts
+index b169fb5551..f5c8f3fbb5 100644
+--- a/clients/gui-app/src/stores/epics/open-epic/runtime/__tests__/artifact-room-tier.test.ts
++++ b/clients/gui-app/src/stores/epics/open-epic/runtime/__tests__/artifact-room-tier.test.ts
+@@ -2036,94 +2036,125 @@ describe("atomic named body admission", () => {
+     },
+   );
+ 
+-  it("retains one exact read-only basis until the replay batch is covered", () => {
+-    const { tier, sent } = createHarness();
+-    trackTierDisposal(tier);
+-    const room = "read-only-basis";
+-    const docGuid = "same-guid";
+-    const seed = makeSnapshotBytes("body");
+-    const reseed = () =>
+-      tier.applySnapshot({
+-        artifactRoomId: room,
+-        snapshotBytes: seed.bytes,
+-        hostStateVectorBase64: seed.hostStateVectorBase64,
+-        seed: "full",
+-        docGuid,
+-      });
+-    tier.acquireSync(room);
+-    reseed();
+-    const live = requireHotEntry(tier, room);
+-    const initialAttachment = tier.statedAttachment(room);
+-    if (initialAttachment === null) throw new Error("expected an attachment");
+-    tier.noteOfferedAttachment(room, initialAttachment);
+-
+-    reseed();
+-    expect(tier.readOwedSources(room)).toEqual([]);
+-    const sourceAttachment = tier.statedAttachment(room);
+-    if (sourceAttachment === null) throw new Error("expected an attachment");
+-    tier.noteOfferedAttachment(room, sourceAttachment);
+-    tier.noteRefusedReadOnlyEdit(room, initialAttachment);
+-    tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
+-    tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
+-
+-    reseed();
+-    const target = requireHotEntry(tier, room);
+-    const targetAttachment = tier.statedAttachment(room);
+-    if (targetAttachment === null) throw new Error("expected an attachment");
+-    expect(target).toBe(live);
+-    expect(targetAttachment).not.toBe(sourceAttachment);
+-    const sources = tier.readOwedSources(room);
+-    expect(sources).toHaveLength(1);
+-    const source = sources.at(0);
+-    if (source === undefined) throw new Error("expected a retained basis");
+-    expect(source.sourceAttachment).toBe(sourceAttachment);
+-    expect(source.baseUpdate).toEqual(seed.bytes);
+-    expect(source.localUpdate).toEqual(seed.bytes);
+-    expect(tier.hasDivergence()).toBe(false);
+-    expect(sent).toHaveLength(0);
+-
+-    const editor = new Y.Doc();
+-    try {
+-      Y.applyUpdate(editor, source.baseUpdate);
+-      const basis = Y.encodeStateVector(editor);
+-      const body = editor.getText("body");
+-      body.insert(body.length, " queued edit");
+-      const update = Y.encodeStateAsUpdate(editor, basis);
+-      expect(
+-        tier.admitReplay(
+-          room,
+-          {
+-            id: "read-only-replay",
+-            target: { docGuid, attachment: targetAttachment, hold: "hold" },
+-            sources: [
+-              {
+-                cutId: source.cutId,
+-                throughLocalSequence: source.includedLocalSequence,
+-              },
+-            ],
+-            rendererSequences: [1],
+-            rendererUpdates: [{ cutId: source.cutId, sequences: [1], update }],
+-            placement: { kind: "write" },
+-          },
+-          update,
+-          undefined,
+-        ),
+-      ).toBe("worker-owned");
+-      expect(sent).toHaveLength(1);
+-      expect(tier.hasDivergence()).toBe(true);
++  it.each(["ack", "full reseed after eviction"] as const)(
++    "retains the exact read-only basis until %s covers the replay batch",
++    (delivery) => {
++      const { tier, sent } = createHarness();
++      trackTierDisposal(tier);
++      const room = "read-only-basis";
++      const docGuid = "same-guid";
++      const seed = makeSnapshotBytes("body");
++      const reseed = () =>
++        tier.applySnapshot({
++          artifactRoomId: room,
++          snapshotBytes: seed.bytes,
++          hostStateVectorBase64: seed.hostStateVectorBase64,
++          seed: "full",
++          docGuid,
++        });
++      tier.acquireSync(room);
++      reseed();
++      const live = requireHotEntry(tier, room);
++      const initialAttachment = tier.statedAttachment(room);
++      if (initialAttachment === null) throw new Error("expected an attachment");
++      tier.noteOfferedAttachment(room, initialAttachment);
+ 
+-      tier.applyCoverage(
+-        room,
+-        encodeDocStateVectorBase64(editor),
+-        docGuid,
+-        undefined,
+-      );
++      reseed();
+       expect(tier.readOwedSources(room)).toEqual([]);
++      const sourceAttachment = tier.statedAttachment(room);
++      if (sourceAttachment === null) throw new Error("expected an attachment");
++      tier.noteOfferedAttachment(room, sourceAttachment);
++      tier.noteRefusedReadOnlyEdit(room, initialAttachment);
++      tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
++      tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
++
++      reseed();
++      const target = requireHotEntry(tier, room);
++      const targetAttachment = tier.statedAttachment(room);
++      if (targetAttachment === null) throw new Error("expected an attachment");
++      expect(target).toBe(live);
++      expect(targetAttachment).not.toBe(sourceAttachment);
++      const sources = tier.readOwedSources(room);
++      expect(sources).toHaveLength(1);
++      const source = sources.at(0);
++      if (source === undefined) throw new Error("expected a retained basis");
++      expect(source.sourceAttachment).toBe(sourceAttachment);
++      expect(source.baseUpdate).toEqual(seed.bytes);
++      expect(source.localUpdate).toEqual(seed.bytes);
+       expect(tier.hasDivergence()).toBe(false);
+-    } finally {
+-      editor.destroy();
+-    }
+-  });
++      expect(sent).toHaveLength(0);
++
++      const editor = new Y.Doc();
++      try {
++        Y.applyUpdate(editor, source.baseUpdate);
++        const basis = Y.encodeStateVector(editor);
++        const body = editor.getText("body");
++        body.insert(body.length, " queued edit");
++        const update = Y.encodeStateAsUpdate(editor, basis);
++        expect(
++          tier.admitReplay(
++            room,
++            {
++              id: "read-only-replay",
++              target: { docGuid, attachment: targetAttachment, hold: "hold" },
++              sources: [
++                {
++                  cutId: source.cutId,
++                  throughLocalSequence: source.includedLocalSequence,
++                },
++              ],
++              rendererSequences: [1],
++              rendererUpdates: [
++                { cutId: source.cutId, sequences: [1], update },
++              ],
++              placement: { kind: "write" },
++            },
++            update,
++            undefined,
++          ),
++        ).toBe("worker-owned");
++        expect(sent).toHaveLength(1);
++        expect(tier.hasDivergence()).toBe(true);
++
++        if (delivery === "ack") {
++          tier.applyCoverage(
++            room,
++            encodeDocStateVectorBase64(editor),
++            docGuid,
++            undefined,
++          );
++          expect(tier.readOwedSources(room)).toEqual([]);
++          expect(tier.hasDivergence()).toBe(false);
++        } else {
++          tier.destroyAll(true);
++          reseed();
++          const rotated = tier
++            .readOwedSources(room)
++            .find(
++              (item) =>
++                item.sourceAttachment === sourceAttachment &&
++                item.includedLocalSequence === 1,
++            );
++          if (rotated === undefined)
++            throw new Error(
++              "The stale seed must leave the original renderer tail owed",
++            );
++          tier.applySnapshot({
++            artifactRoomId: room,
++            docGuid,
++            seed: "full",
++            snapshotBytes: Y.encodeStateAsUpdate(editor),
++            hostStateVectorBase64: encodeDocStateVectorBase64(editor),
++          });
++          expect(
++            tier.readOwedSources(room).map((item) => item.cutId),
++          ).not.toContain(rotated.cutId);
++        }
++      } finally {
++        editor.destroy();
++      }
++    },
++  );
+ 
+   it.each(["ordinary", "replay"])(
+     "refuses a mixed %s update without integrating or queuing any part",
+diff --git a/clients/gui-app/src/stores/epics/open-epic/runtime/artifact-room-tier.ts b/clients/gui-app/src/stores/epics/open-epic/runtime/artifact-room-tier.ts
+index 95f435a067..830a113a1b 100644
+--- a/clients/gui-app/src/stores/epics/open-epic/runtime/artifact-room-tier.ts
++++ b/clients/gui-app/src/stores/epics/open-epic/runtime/artifact-room-tier.ts
+@@ -255,6 +255,14 @@ interface PendingBodyReplay {
+   readonly coverage: ReplayCoverage;
+ }
+ 
++interface AdmittedTranslation {
++  readonly targetGuid: string;
++  readonly cutId: CutId;
++  readonly coverage: ReplayCoverage;
++  readonly rendererBases: readonly Uint8Array[];
++  readonly rendererTails: readonly Uint8Array[];
++}
++
+ interface ArchivedBody {
+   readonly cutId: CutId;
+   readonly docGuid: string;
+@@ -263,6 +271,7 @@ interface ArchivedBody {
+   readonly budgetId: CutId;
+   readonly rendererTails: readonly Uint8Array[];
+   readonly rendererBases: readonly Uint8Array[];
++  readonly translations: AdmittedTranslation[];
+ }
+ 
+ function hasReplayCoverage(
+@@ -2021,6 +2030,7 @@ export function createArtifactRoomTier(
+       budgetId: cutId,
+       rendererTails: [],
+       rendererBases: [],
++      translations: [],
+     });
+     replacedBodies.set(artifactRoomId, cuts);
+     budget?.settle(
+@@ -2234,12 +2244,64 @@ export function createArtifactRoomTier(
+     }
+   }
+ 
++  function rememberAdmittedTranslation(
++    artifactId: string,
++    targetGuid: string,
++    uses: readonly CutUse[],
++    coverage: ReplayCoverage,
++  ): void {
++    const cuts = replacedBodies.get(artifactId);
++    for (const use of uses) {
++      const cut = cuts?.get(use.cutId);
++      if (cut === undefined) continue;
++      cut.translations.push({
++        targetGuid,
++        cutId: cut.cutId,
++        coverage,
++        rendererBases: cut.rendererBases,
++        rendererTails: cut.rendererTails,
++      });
++      budget?.chargeProvisional(
++        replayHolderKey(artifactId, cut.budgetId),
++        coverage.kind === "update"
++          ? coverage.update.byteLength
++          : Y.encodeSnapshot(coverage.snapshot).byteLength,
++      );
++    }
++  }
++
++  function coveredTranslation(
++    cut: ArchivedBody,
++    guid: string | undefined,
++    covered: Y.Snapshot,
++  ): AdmittedTranslation | undefined {
++    return cut.translations.findLast(
++      (receipt) =>
++        receipt.targetGuid === guid &&
++        hasReplayCoverage(covered, receipt.coverage),
++    );
++  }
++
+   function coverAcknowledgedReplays(
+     artifactRoomId: string,
+     entry: ArtifactRoomReplicaEntry,
+   ): void {
+-    if (entry.pendingReplays.size === 0 || entry.coveredDoc === null) return;
++    if (
++      entry.coveredDoc === null ||
++      entry.coveredDoc.store.pendingStructs !== null ||
++      entry.coveredDoc.store.pendingDs !== null
++    )
++      return;
+     const covered = Y.snapshot(entry.coveredDoc);
++    const targetGuid = docGuidByRoom.get(artifactRoomId);
++    // A reseed can evict the destination replica while its original cuts are
++    // still owed. Their receipts survive with the archive through that eviction.
++    for (const cut of replacedBodies.get(artifactRoomId)?.values() ?? []) {
++      if (coveredTranslation(cut, targetGuid, covered)?.cutId === cut.cutId)
++        coverReplaySources(artifactRoomId, [
++          { cutId: cut.cutId, throughLocalSequence: cut.throughLocalSequence },
++        ]);
++    }
+     for (const [id, replay] of entry.pendingReplays) {
+       if (!hasReplayCoverage(covered, replay.coverage)) continue;
+       entry.pendingReplays.delete(id);
+@@ -3016,8 +3078,36 @@ export function createArtifactRoomTier(
+       const included =
+         target === undefined ? new Set<CutId>() : includedReplayCuts(target);
+       const sources: OwedSource[] = [];
++      const authority = target?.coveredDoc;
++      const covered =
++        authority &&
++        authority.store.pendingStructs === null &&
++        authority.store.pendingDs === null
++          ? Y.snapshot(authority)
++          : null;
+       for (const [cutId, archive] of cuts) {
+-        if (!included.has(cutId)) sources.push(encodeArchivedBody(archive));
++        if (included.has(cutId)) continue;
++        const source = encodeArchivedBody(archive);
++        const prior =
++          covered === null
++            ? undefined
++            : coveredTranslation(
++                archive,
++                docGuidByRoom.get(artifactRoomId),
++                covered,
++              );
++        if (prior === undefined) sources.push(source);
++        else {
++          const endpoint = encodeArchivedBody({
++            ...archive,
++            rendererBases: prior.rendererBases,
++            rendererTails: prior.rendererTails,
++          }).localUpdate;
++          sources.push({
++            ...source,
++            baseUpdate: Y.mergeUpdates([source.baseUpdate, endpoint]),
++          });
++        }
+       }
+       return sources;
+     },
+@@ -3086,6 +3176,7 @@ export function createArtifactRoomTier(
+           const carried = completion.placement.carriedUpdate;
+           if (carried !== null) recordCarryPlacement(target, carried ?? update);
+         }
++        rememberAdmittedTranslation(artifactRoomId, docGuid, uses, coverage);
+         target.pendingReplays.set(completion.id, { uses, coverage });
+         coverAcknowledgedReplays(artifactRoomId, target);
+       }
+@@ -3297,6 +3388,10 @@ export function createArtifactRoomTier(
+         return true;
+       }
+       recordCarryPlacement(target, update);
++      rememberAdmittedTranslation(artifactRoomId, targetDocGuid, uses, {
++        kind: "update",
++        update,
++      });
+       target.pendingReplays.set(source.cutId, {
+         uses,
+         coverage: { kind: "update", update },
+diff --git a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/capture-body-progress.test.ts b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/capture-body-progress.test.ts
+index d9665ac228..4f9acd433c 100644
+--- a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/capture-body-progress.test.ts
++++ b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/capture-body-progress.test.ts
+@@ -325,6 +325,22 @@ describe("staging two authored carry cuts", () => {
+     expect(returned.onCovered).toHaveBeenCalledExactlyOnceWith(authored.cuts);
+   });
+ 
++  it("reuses an unacknowledged translation after a second speculative staging", async () => {
++    const authored = authoredCuts([addFirstWord], undefined);
++    const { result } = await captureAuthored(authored, "one-origin");
++    const authority = newDoc(105);
++    appendParagraph(authority, originalText);
++    const stale = independentAuthority(authority);
++    const landed = placeOnAuthority(authority, result.placements);
++    expect(landed.update).not.toBeNull();
++    placeOnAuthority(stale, result.placements);
++    expect(
++      placeOnAuthority(independentAuthority(authority), result.placements)
++        .update,
++    ).toBeNull();
++    expect(paragraphs(authority)).toEqual([expectedParagraph(firstText)]);
++  });
++
+   it.each([
+     {
+       name: "a committed prefix",
+@@ -359,7 +375,7 @@ describe("staging two authored carry cuts", () => {
+       appendParagraph(seed, finalText);
+       expect(placeOnAuthority(seed, result.placements).update).not.toBeNull();
+       expect(paragraphs(seed)).toEqual(
+-        [finalText, firstText, finalText].map(expectedParagraph),
++        [finalText, finalText].map(expectedParagraph),
+       );
+     },
+   );
+diff --git a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/write-body-splices-multistep.test.ts b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/write-body-splices-multistep.test.ts
+deleted file mode 100644
+index d5aa81c094..0000000000
+--- a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/write-body-splices-multistep.test.ts
++++ /dev/null
+@@ -1,198 +0,0 @@
+-import { expect, it } from "vitest";
+-import { Fragment, Schema, Slice } from "@tiptap/pm/model";
+-import { ReplaceStep } from "@tiptap/pm/transform";
+-import * as Y from "yjs";
+-import { writeBodySplices } from "../write-body-splices";
+-
+-const schema = new Schema({
+-  nodes: {
+-    doc: { content: "paragraph+" },
+-    paragraph: { content: "text*" },
+-    text: {},
+-  },
+-});
+-
+-function paragraph(text: string) {
+-  return schema.node("paragraph", null, schema.text(text));
+-}
+-
+-function element(text: string): Y.XmlElement {
+-  const block = new Y.XmlElement("paragraph");
+-  block.insert(0, [new Y.XmlText(text)]);
+-  return block;
+-}
+-
+-function idOf(node: Y.XmlElement | Y.XmlText): Y.ID {
+-  const id = Y.createRelativePositionFromTypeIndex(node, 0, -1).type;
+-  if (id === null) throw new Error("expected integrated type id");
+-  return id;
+-}
+-
+-function blockAt(doc: Y.Doc, index: number): Y.XmlElement {
+-  const block = doc.getXmlFragment("body").get(index);
+-  if (!(block instanceof Y.XmlElement)) throw new Error("expected block");
+-  return block;
+-}
+-
+-function textAt(block: Y.XmlElement): Y.XmlText {
+-  const text = block.get(0);
+-  if (!(text instanceof Y.XmlText)) throw new Error("expected text");
+-  return text;
+-}
+-
+-it.each(["leading", "trailing", "split", "merge", "reorder"] as const)(
+-  "keeps surviving seed identities across an edit followed by %s",
+-  (shape) => {
+-    for (const duplicate of [false, true]) {
+-      const first = "alpha",
+-        second = duplicate ? first : "bravo",
+-        third = "anchor";
+-      const [a, b, c] = [paragraph(first), paragraph(second), paragraph(third)];
+-      const changed = paragraph(`${first} local`);
+-      const added = paragraph("new");
+-      const splitFirst = paragraph(first);
+-      const splitTail = paragraph(" local");
+-      const merged = paragraph(`${first} local ${second}`);
+-      const seed = schema.node("doc", null, [a, b, c]);
+-      const intermediate = schema.node("doc", null, [changed, b, c]);
+-      const output = {
+-        leading: [added, changed, b, c],
+-        trailing: [changed, b, c, added],
+-        split: [splitFirst, splitTail, b, c],
+-        merge: [merged, c],
+-        reorder: [b, changed, c],
+-      }[shape];
+-      const expected = {
+-        leading: ["new", `PEER ${first} local`, second, third],
+-        trailing: [`PEER ${first} local`, second, third, "new"],
+-        split: [`PEER ${first}`, " local", second, third],
+-        merge: [`PEER ${first} local ${second}`, third],
+-        reorder: [second, `PEER ${first} local`, third],
+-      }[shape];
+-      let secondStep = new ReplaceStep(
+-        0,
+-        intermediate.content.size,
+-        new Slice(Fragment.fromArray(output), 0, 0),
+-      );
+-      if (shape === "leading" || shape === "trailing") {
+-        const at = shape === "leading" ? 0 : intermediate.content.size;
+-        secondStep = new ReplaceStep(
+-          at,
+-          at,
+-          new Slice(Fragment.from(added), 0, 0),
+-        );
+-      }
+-      const steps = [
+-        new ReplaceStep(0, a.nodeSize, new Slice(Fragment.from(changed), 0, 0)),
+-        secondStep,
+-      ];
+-      const seedDoc = new Y.Doc(),
+-        carryDoc = new Y.Doc(),
+-        peerDoc = new Y.Doc();
+-      const replicas = [new Y.Doc(), new Y.Doc()];
+-      try {
+-        seedDoc
+-          .getXmlFragment("body")
+-          .insert(0, [element(first), element(second), element(third)]);
+-        const baseline = Y.encodeStateAsUpdate(seedDoc);
+-        const vector = Y.encodeStateVector(seedDoc);
+-        Y.applyUpdate(carryDoc, baseline);
+-        Y.applyUpdate(peerDoc, baseline);
+-        const survivors = {
+-          leading: [
+-            [0, 1],
+-            [1, 2],
+-            [2, 3],
+-          ],
+-          trailing: [
+-            [0, 0],
+-            [1, 1],
+-            [2, 2],
+-          ],
+-          split: [
+-            [0, 0],
+-            [1, 2],
+-            [2, 3],
+-          ],
+-          merge: [
+-            [0, 0],
+-            [2, 1],
+-          ],
+-          reorder: [
+-            [0, 1],
+-            [2, 2],
+-          ],
+-        }[shape];
+-        const originalIds = [0, 1, 2].map((index) => {
+-          const block = blockAt(seedDoc, index);
+-          return { block: idOf(block), text: idOf(textAt(block)) };
+-        });
+-        expect(
+-          writeBodySplices({
+-            doc: carryDoc,
+-            fragment: carryDoc.getXmlFragment("body"),
+-            seed,
+-            steps,
+-            counterparts: new Map([
+-              [changed, a],
+-              [splitFirst, changed],
+-              [merged, changed],
+-            ]),
+-            meta: { mapping: new Map(), isOMark: new Map() },
+-          }),
+-        ).toBe(true);
+-        const carry = Y.encodeStateAsUpdate(carryDoc, vector);
+-        const deleted = Y.decodeUpdate(carry).ds;
+-        for (const [sourceIndex] of survivors) {
+-          expect(Y.isDeleted(deleted, originalIds[sourceIndex].block)).toBe(
+-            false,
+-          );
+-          expect(Y.isDeleted(deleted, originalIds[sourceIndex].text)).toBe(
+-            false,
+-          );
+-        }
+-        if (shape === "merge" || shape === "reorder") {
+-          expect(Y.isDeleted(deleted, originalIds[1].block)).toBe(true);
+-          expect(Y.isDeleted(deleted, originalIds[1].text)).toBe(true);
+-        }
+-        textAt(blockAt(peerDoc, 0)).insert(0, "PEER ");
+-        const peer = Y.encodeStateAsUpdate(peerDoc, vector);
+-        for (const [index, replica] of replicas.entries()) {
+-          Y.applyUpdate(replica, baseline);
+-          for (const update of index === 0 ? [carry, peer] : [peer, carry])
+-            Y.applyUpdate(replica, update);
+-          const blocks = replica.getXmlFragment("body").toArray();
+-          const actual = blocks.map((node) => {
+-            if (!(node instanceof Y.XmlElement))
+-              throw new Error("expected block");
+-            const value: unknown = textAt(node).toString();
+-            if (typeof value !== "string")
+-              throw new Error("expected text value");
+-            return value;
+-          });
+-          expect(actual).toEqual(expected);
+-          for (const [sourceIndex, outputIndex] of survivors) {
+-            const block = blockAt(replica, outputIndex);
+-            expect(
+-              Y.compareIDs(idOf(block), originalIds[sourceIndex].block),
+-            ).toBe(true);
+-            expect(
+-              Y.compareIDs(idOf(textAt(block)), originalIds[sourceIndex].text),
+-            ).toBe(true);
+-          }
+-          const withPeer = actual.filter((text) => text.includes("PEER "));
+-          expect(withPeer).toHaveLength(1);
+-          expect(withPeer[0]).toContain(`PEER ${first}`);
+-        }
+-        expect(replicas[0].getXmlFragment("body").toJSON()).toBe(
+-          replicas[1].getXmlFragment("body").toJSON(),
+-        );
+-      } finally {
+-        seedDoc.destroy();
+-        carryDoc.destroy();
+-        peerDoc.destroy();
+-        replicas.forEach((doc) => doc.destroy());
+-      }
+-    }
+-  },
+-);
+diff --git a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/write-body-splices.test.ts b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/write-body-splices.test.ts
+deleted file mode 100644
+index 61d945db8c..0000000000
+--- a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/__tests__/write-body-splices.test.ts
++++ /dev/null
+@@ -1,53 +0,0 @@
+-import { expect, it } from "vitest";
+-import { Fragment, Schema, Slice } from "@tiptap/pm/model";
+-import { ReplaceStep } from "@tiptap/pm/transform";
+-import * as Y from "yjs";
+-import { writeBodySplices } from "../write-body-splices";
+-
+-it("reorders blocks once and retains the earliest seed identity on a tie", () => {
+-  const schema = new Schema({
+-    nodes: {
+-      doc: { content: "paragraph+" },
+-      paragraph: { content: "text*" },
+-      text: {},
+-    },
+-  });
+-  const a = schema.node("paragraph", null, schema.text("A"));
+-  const b = schema.node("paragraph", null, schema.text("B"));
+-  const seed = schema.node("doc", null, [a, b]);
+-  const doc = new Y.Doc();
+-  try {
+-    const fragment = doc.getXmlFragment("body");
+-    const oldA = new Y.XmlElement("paragraph");
+-    const oldB = new Y.XmlElement("paragraph");
+-    oldA.insert(0, [new Y.XmlText("A")]);
+-    oldB.insert(0, [new Y.XmlText("B")]);
+-    fragment.insert(0, [oldA, oldB]);
+-    const step = new ReplaceStep(
+-      0,
+-      seed.content.size,
+-      new Slice(Fragment.fromArray([b, a]), 0, 0),
+-    );
+-    expect(
+-      writeBodySplices({
+-        doc,
+-        fragment,
+-        seed,
+-        steps: [step],
+-        counterparts: new Map(),
+-        meta: { mapping: new Map(), isOMark: new Map() },
+-      }),
+-    ).toBe(true);
+-    expect(
+-      fragment.toArray().map((node) => {
+-        if (!(node instanceof Y.XmlElement))
+-          throw new Error("expected paragraph");
+-        return node.toJSON();
+-      }),
+-    ).toEqual(["<paragraph>B</paragraph>", "<paragraph>A</paragraph>"]);
+-    expect(fragment.get(1)).toBe(oldA);
+-    expect(fragment.get(0)).not.toBe(oldB);
+-  } finally {
+-    doc.destroy();
+-  }
+-});
+diff --git a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay.ts b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay.ts
+index 2ccc654175..1740d38394 100644
+--- a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay.ts
++++ b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay.ts
+@@ -1,9 +1,10 @@
+ import {
+-  placeProvedBodyChangesWithCounterparts,
+-  placeUncoveredBodyChangesWithCounterparts,
++  placeAuthoredBodyChanges,
+   type ProvedBodyPlacement,
++  type ReplayBody,
+ } from "@/lib/editor/place-uncovered-body-changes";
+-import { writeBodySplices } from "./write-body-splices";
++import { snapshotContainsSnapshot } from "../body-update-coverage";
++import { writeBodyChildren } from "./write-body-splices";
+ import {
+   artifactProofSchema,
+   artifactReplaySchema,
+@@ -12,7 +13,11 @@ import {
+   readArtifactDocument,
+   undeclaredArtifactContent,
+ } from "@/editor-core/read-artifact-document";
+-import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
++import {
++  Fragment,
++  type Node as ProseMirrorNode,
++  type Schema,
++} from "@tiptap/pm/model";
+ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+ import {
+   applyCanvasJson,
+@@ -25,7 +30,6 @@ import {
+   projectCanvasJson,
+   readCanvasLayout,
+ } from "@traycer/protocol/persistence/epic/canvas-layout";
+-import { updateYFragment } from "@tiptap/y-tiptap";
+ import * as Y from "yjs";
+ import type {
+   BodyTarget,
+@@ -58,40 +62,19 @@ export function stageArtifactBodyReplay(
+   fresh: Y.Doc,
+   source: ArtifactBodyReplaySource,
+   tail: readonly Uint8Array[],
+-): ArtifactBodyReplayPlacement {
+-  return stageBodyReplay(artifactId, fresh, { ...source, tail }, null);
+-}
+-
+-/**
+- * Stages an edit whose base `fresh` is proved to hold, as
+- * `placeProvedBodyChanges` places it.
+- */
+-export function stageProvedBodyReplay(
+-  artifactId: string,
+-  fresh: Y.Doc,
+-  source: ArtifactBodyReplaySource,
+-  placement: ProvedBodyPlacement,
+-): ArtifactBodyReplayPlacement {
+-  return stageBodyReplay(artifactId, fresh, { ...source, tail: [] }, placement);
+-}
+-
+-function stageBodyReplay(
+-  artifactId: string,
+-  fresh: Y.Doc,
+-  source: ArtifactBodyReplaySource & { readonly tail: readonly Uint8Array[] },
+-  proved: ProvedBodyPlacement | null,
+ ): ArtifactBodyReplayPlacement {
+   const base = new Y.Doc();
+   const local = new Y.Doc();
+   try {
+-    Y.applyUpdate(base, source.baseUpdate);
+-    Y.applyUpdate(local, source.localUpdate);
+-    for (const update of source.tail) Y.applyUpdate(local, update);
+-
+-    if (![base, local, fresh].every(hasCompleteHistory)) {
++    try {
++      Y.applyUpdate(base, source.baseUpdate);
++      Y.applyUpdate(local, source.localUpdate);
++      for (const update of tail) Y.applyUpdate(local, update);
++    } catch {
+       return { kind: "unplaced" };
+     }
+-
++    if (![base, local, fresh].every(hasCompleteHistory))
++      return { kind: "unplaced" };
+     const layoutRoots = canvasReplayRoots(artifactId);
+     const bodyName = artifactBodyFragmentName(artifactId);
+     const knownRoots = new Set([bodyName, ...layoutRoots]);
+@@ -102,9 +85,15 @@ function stageBodyReplay(
+     ) {
+       return { kind: "unplaced" };
+     }
++    // Without the full authored basis, absent element IDs do not prove a deletion.
++    if (
++      (base.share.has(bodyName) || local.share.has(bodyName)) &&
++      !Y.snapshotContainsUpdate(Y.snapshot(local), source.baseUpdate)
++    )
++      return { kind: "unplaced" };
+     const applyMarkdown =
+       base.share.has(bodyName) || local.share.has(bodyName)
+-        ? prepareMarkdownPlacement({ base, local, fresh, bodyName, proved })
++        ? prepareMarkdownPlacement({ base, local, fresh, bodyName })
+         : undefined;
+     if (applyMarkdown === null) return { kind: "unplaced" };
+ 
+@@ -147,6 +136,16 @@ function stageBodyReplay(
+   }
+ }
+ 
++/** Stage a carry whose source coverage was proved by the held-window rule. */
++export function stageProvedBodyReplay(
++  artifactId: string,
++  fresh: Y.Doc,
++  source: ArtifactBodyReplaySource,
++  _placement: ProvedBodyPlacement,
++): ArtifactBodyReplayPlacement {
++  return stageArtifactBodyReplay(artifactId, fresh, source, []);
++}
++
+ function groupRendererEdits(
+   target: BodyTarget,
+   sources: readonly OwedSource[],
+@@ -203,6 +202,102 @@ function previousPlacementFor(
+   return bytes === undefined ? previous.update : bytes;
+ }
+ 
++interface NamedTranslation {
++  readonly targetGuid: string;
++  readonly source: OwedSource;
++  readonly basis: Y.Snapshot;
++  readonly after: Y.Snapshot;
++  readonly endpoint: Uint8Array;
++  readonly written: Uint8Array | null;
++}
++
++/** Keep the possible writes of this live pending room across speculative grants.
++ * Only histories actually present in the next seed prove placement. */
++const stagedTranslations = new WeakMap<
++  StagedBodySettlement,
++  readonly NamedTranslation[]
++>();
++
++export function equalReplayBytes(left: Uint8Array, right: Uint8Array): boolean {
++  return (
++    left === right ||
++    (left.length === right.length &&
++      left.every((byte, index) => byte === right[index]))
++  );
++}
++
++function sameArchive(prior: OwedSource, current: OwedSource): boolean {
++  return (
++    prior.sourceDocGuid === current.sourceDocGuid &&
++    (prior.cutId === current.cutId ||
++      (prior.sourceAttachment !== undefined &&
++        prior.sourceAttachment === current.sourceAttachment &&
++        prior.includedLocalSequence <= current.includedLocalSequence))
++  );
++}
++
++function stageNamedSource(input: {
++  key: string;
++  fresh: Y.Doc;
++  targetGuid: string;
++  source: OwedSource;
++  endpoint: Uint8Array;
++  translations: NamedTranslation[];
++}) {
++  const { key, fresh, targetGuid, source, endpoint, translations } = input;
++  const basis = Y.snapshot(fresh);
++  const candidates = translations.filter(
++    (prior) =>
++      prior.targetGuid === targetGuid && sameArchive(prior.source, source),
++  );
++  const sameEndpoint = (prior: NamedTranslation) =>
++    equalReplayBytes(prior.endpoint, endpoint);
++  const cached = candidates.findLast(
++    (prior) =>
++      Y.equalSnapshots(basis, prior.basis) &&
++      equalReplayBytes(source.baseUpdate, prior.source.baseUpdate) &&
++      sameEndpoint(prior),
++  );
++  if (cached !== undefined) {
++    if (cached.written !== null) Y.applyUpdate(fresh, cached.written);
++    return { written: cached.written, covered: null };
++  }
++  const prior = candidates.findLast((candidate) =>
++    snapshotContainsSnapshot(basis, candidate.after),
++  );
++  const placed = stageArtifactBodyReplay(
++    key,
++    fresh,
++    {
++      ...source,
++      baseUpdate:
++        prior === undefined
++          ? source.baseUpdate
++          : Y.mergeUpdates([source.baseUpdate, prior.endpoint]),
++      localUpdate: endpoint,
++    },
++    [],
++  );
++  if (placed.kind === "unplaced")
++    throw new Error("Could not place the owed body changes");
++  const covered = prior?.written ?? null;
++  if (placed.update !== null || prior === undefined || !sameEndpoint(prior)) {
++    const written =
++      placed.update !== null && covered !== null
++        ? Y.mergeUpdates([covered, placed.update])
++        : (placed.update ?? covered);
++    translations.push({
++      targetGuid,
++      source,
++      basis,
++      after: Y.snapshot(fresh),
++      endpoint,
++      written,
++    });
++  }
++  return { written: placed.update, covered };
++}
++
+ function stageOriginalBodyCuts(
+   key: string,
+   fresh: Y.Doc,
+@@ -210,9 +305,12 @@ function stageOriginalBodyCuts(
+   input: Readonly<{
+     tailByCut: ReadonlyMap<CutId, readonly OwedRendererEdit[]>;
+     previous: StagedBodySettlement | null;
++    targetGuid: string;
++    translations: NamedTranslation[];
+   }>,
+ ) {
+   const updates: Uint8Array[] = [];
++  const coveredBytes: Uint8Array[] = [];
+   const rendererUpdates: NonNullable<
+     ReplayCompletion["rendererUpdates"]
+   >[number][] = [];
+@@ -228,10 +326,20 @@ function stageOriginalBodyCuts(
+             localUpdate: Y.mergeUpdates([source.localUpdate, priorBytes]),
+           };
+     const raw = tail.map((edit) => edit.update);
+-    const placed = stageArtifactBodyReplay(key, fresh, authored, raw);
+-    if (placed.kind === "unplaced")
+-      throw new Error("Could not place the owed body changes");
+-    if (placed.update !== null) updates.push(placed.update);
++    const endpoint =
++      raw.length === 0
++        ? authored.localUpdate
++        : Y.mergeUpdates([authored.localUpdate, ...raw]);
++    const placed = stageNamedSource({
++      key,
++      fresh,
++      targetGuid: input.targetGuid,
++      source: authored,
++      endpoint,
++      translations: input.translations,
++    });
++    if (placed.written !== null) updates.push(placed.written);
++    if (placed.covered !== null) coveredBytes.push(placed.covered);
+     if (raw.length > 0) {
+       rendererUpdates.push({
+         cutId: source.cutId,
+@@ -242,6 +350,7 @@ function stageOriginalBodyCuts(
+     }
+   }
+   return {
++    coveredBytes,
+     carriedUpdate: updates.length === 0 ? null : Y.mergeUpdates(updates),
+     rendererUpdates,
+   };
+@@ -260,14 +369,25 @@ export function stageBodyObligation(input: {
+   assertCompleteReplayHistory(fresh);
+   const { tailByCut, native } = groupRendererEdits(target, sources, edits);
+   if (sources.length === 0 && native.length === 0) return null;
+-  const { carriedUpdate, rendererUpdates } = stageOriginalBodyCuts(
+-    key,
+-    fresh,
+-    sources,
+-    { tailByCut, previous },
+-  );
++  const translations =
++    previous === null ? [] : [...(stagedTranslations.get(previous) ?? [])];
++  const {
++    carriedUpdate: translated,
++    rendererUpdates,
++    coveredBytes,
++  } = stageOriginalBodyCuts(key, fresh, sources, {
++    tailByCut,
++    previous,
++    targetGuid: target.docGuid,
++    translations,
++  });
+   for (const edit of native) Y.applyUpdate(fresh, edit.update);
+   assertCompleteReplayHistory(fresh);
++  if (translated !== null) coveredBytes.push(translated);
++  const carriedUpdate =
++    (translated !== null || native.length > 0) && coveredBytes.length > 0
++      ? Y.mergeUpdates(coveredBytes)
++      : null;
+   const update = mergePlacementAndNativeEdits(carriedUpdate, native);
+   const completion: ReplayCompletion = {
+     id: crypto.randomUUID(),
+@@ -289,7 +409,9 @@ export function stageBodyObligation(input: {
+           }
+         : { kind: "write", ...(native.length === 0 ? {} : { carriedUpdate }) },
+   };
+-  return { update, completion };
++  const staged = { update, completion };
++  stagedTranslations.set(staged, translations);
++  return staged;
+ }
+ 
+ function mergePlacementAndNativeEdits(
+@@ -451,8 +573,6 @@ export function assertOwedBodyCandidateCanInstall(
+   }
+ }
+ 
+-type ReplayBindingMetadata = Parameters<typeof updateYFragment>[3];
+-
+ /**
+  * The first node or mark in `update`'s body that the replay schema does not
+  * declare, named for a person to read, or null when every element is
+@@ -500,29 +620,23 @@ function readReplayBody(
+   doc: Y.Doc,
+   bodyName: string,
+   schema: Schema,
+-): {
+-  readonly doc: ProseMirrorNode;
+-  readonly fragment: Y.XmlFragment;
+-  readonly meta: ReplayBindingMetadata;
+-  readonly nodes: ReadonlyMap<ProseMirrorNode, Y.XmlElement>;
+-} | null {
+-  const nodes = new Map<ProseMirrorNode, Y.XmlElement>();
+-  const meta: ReplayBindingMetadata = {
+-    mapping: new Map(),
+-    isOMark: new Map(),
+-  };
++): ReplayBody | null {
++  const values = new Map<
++    Y.XmlElement | Y.XmlText,
++    ProseMirrorNode | Fragment
++  >();
+   try {
+     const fragment = doc.getXmlFragment(bodyName);
+     const root = readArtifactDocument(fragment, schema, {
+       trackNode: (element, node) => {
+-        meta.mapping.set(element, node);
+-        nodes.set(node, element);
++        values.set(element, node);
+       },
++      trackText: (text, nodes) => values.set(text, Fragment.fromArray(nodes)),
+       // Replay writes the decoded document back. An element left out of it
+       // would be deleted from the body, so every element must decode.
+       omitElements: new Set(),
+     });
+-    return { doc: root, fragment, meta, nodes };
++    return { doc: root, fragment, values };
+   } catch {
+     return null;
+   }
+@@ -576,34 +690,16 @@ export function readArtifactBodyReplayProof(
+   return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
+ }
+ 
+-/** Whether each authored top-level node retains its Yjs identity. */
+-function sameAuthoredBodyNodes(
+-  original: Y.XmlFragment,
+-  edited: Y.XmlFragment,
+-): readonly boolean[] {
+-  if (original.length !== edited.length) return [];
+-  const before = original.toArray();
+-  const after = edited.toArray();
+-  return before.map((node, index) =>
+-    Y.compareRelativePositions(
+-      Y.createRelativePositionFromTypeIndex(node, 0, -1),
+-      Y.createRelativePositionFromTypeIndex(after[index], 0, -1),
+-    ),
+-  );
+-}
+-
+ function prepareMarkdownPlacement({
+   base,
+   local,
+   fresh,
+   bodyName,
+-  proved,
+ }: {
+   readonly base: Y.Doc;
+   readonly local: Y.Doc;
+   readonly fresh: Y.Doc;
+   readonly bodyName: string;
+-  readonly proved: ProvedBodyPlacement | null;
+ }): (() => void) | null {
+   const original = readReplayBody(base, bodyName, artifactReplaySchema);
+   const edited = readReplayBody(local, bodyName, artifactReplaySchema);
+@@ -613,60 +709,21 @@ function prepareMarkdownPlacement({
+     Y.applyUpdate(shadow, Y.encodeStateAsUpdate(fresh));
+     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
+     if (seed === null) return null;
+-    const sameAuthoredNode = (
+-      before: ProseMirrorNode,
+-      after: ProseMirrorNode,
+-    ): boolean => {
+-      const left = original.nodes.get(before);
+-      const right = edited.nodes.get(after);
+-      return (
+-        left !== undefined &&
+-        right !== undefined &&
+-        Y.compareRelativePositions(
+-          Y.createRelativePositionFromTypeIndex(left, 0, -1),
+-          Y.createRelativePositionFromTypeIndex(right, 0, -1),
+-        )
+-      );
+-    };
+-    const placement =
+-      proved === null
+-        ? placeUncoveredBodyChangesWithCounterparts(
+-            original.doc,
+-            edited.doc,
+-            seed.doc,
+-            sameAuthoredNode,
+-          )
+-        : placeProvedBodyChangesWithCounterparts(
+-            original.doc,
+-            edited.doc,
+-            seed.doc,
+-            {
+-              proof: {
+-                combining: proved,
+-                sameAuthoredNodes: sameAuthoredBodyNodes(
+-                  original.fragment,
+-                  edited.fragment,
+-                ),
+-              },
+-              sameAuthoredNode,
+-            },
+-          );
++    const placement = placeAuthoredBodyChanges(original, edited, seed);
++    shadow.transact(() =>
++      writeBodyChildren(artifactReplaySchema, seed.fragment, placement),
++    );
++    const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
+     if (
+-      placement.unplaced.length > 0 ||
+-      !writeBodySplices({
+-        doc: shadow,
+-        fragment: seed.fragment,
+-        seed: seed.doc,
+-        steps: placement.steps,
+-        counterparts: placement.counterparts,
+-        meta: seed.meta,
+-      })
++      result === null ||
++      (seed.doc.childCount > 0 &&
++        !result.doc.type.validContent(result.doc.content))
+     )
+       return null;
+-    const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
+-    if (result === null) return null;
+     const update = Y.encodeStateAsUpdate(shadow, Y.encodeStateVector(fresh));
+     return () => Y.applyUpdate(fresh, update);
++  } catch {
++    return null;
+   } finally {
+     shadow.destroy();
+   }
+diff --git a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/stage-body-carries.ts b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/stage-body-carries.ts
+index 91206cfd89..47f5ad8847 100644
+--- a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/stage-body-carries.ts
++++ b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/stage-body-carries.ts
+@@ -1,20 +1,21 @@
+ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+-import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
+ import * as Y from "yjs";
++import {
++  snapshotContainsSnapshot,
++  snapshotContainsBodyUpdate,
++} from "../body-update-coverage";
+ import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
+ import type { AuthoredBodyCarry } from "./renderer-body-cut";
+ import {
++  equalReplayBytes,
+   readMarkdownBodyProof,
+   stageArtifactBodyReplay,
+-  stageProvedBodyReplay,
+ } from "./stage-artifact-body-replay";
+ 
+ interface BodyCarryPlacement {
+   readonly source: ArtifactBodyReplaySource;
+   readonly authored?: AuthoredBodyCarry | undefined;
+   readonly isCurrent?: () => boolean;
+-  /** Set when the copy is proved to hold the text the edit was made on. */
+-  readonly proved?: ProvedBodyPlacement;
+ }
+ 
+ export interface StagedBodyCarryBatch<Placement> {
+@@ -24,12 +25,31 @@ export interface StagedBodyCarryBatch<Placement> {
+   readonly unplacedCarries: Placement[];
+ }
+ 
++interface Translation {
++  readonly source: ArtifactBodyReplaySource;
++  readonly basis: Y.Snapshot;
++  readonly bytes: Uint8Array;
++}
++
++/** Competing detached candidates can be staged before either reaches the
++ * authority. Keep their distinct translations with the original renderer cut
++ * until its owner releases it. A staged write is never proof of delivery. */
++const translatedWrites = new WeakMap<AuthoredBodyCarry["cut"], Translation[]>();
++
+ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
+   artifactId: string,
+   doc: Y.Doc,
+   carries: readonly Placement[],
+ ): StagedBodyCarryBatch<Placement> {
+-  const seedSnapshot = Y.encodeSnapshot(Y.snapshot(doc));
++  const initial = Y.snapshot(doc);
++  const seedSnapshot = Y.encodeSnapshot(initial);
++  if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
++    return {
++      seedSnapshot,
++      update: null,
++      placedCarries: [],
++      unplacedCarries: [...carries],
++    };
+   if (rendererChainMatchesSeed(artifactId, doc, carries)) {
+     // Every cut in this submission shares the exact seed receipt. Mixing
+     // skipped cuts with a later write could credit them from unrelated bytes.
+@@ -42,29 +62,70 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
+   }
+ 
+   const updates: Uint8Array[] = [];
++  const coveredBytes: Uint8Array[] = [];
+   const placedCarries: Placement[] = [];
+   const unplacedCarries: Placement[] = [];
+   for (const carry of carries) {
+     if (carry.isCurrent?.() === false) continue;
+-    const placed =
+-      carry.proved === undefined
+-        ? stageArtifactBodyReplay(artifactId, doc, carry.source, [])
+-        : stageProvedBodyReplay(artifactId, doc, carry.source, carry.proved);
++    const placed = stageCut(artifactId, doc, carry, initial);
+     if (placed.kind === "unplaced") {
+       unplacedCarries.push(carry);
+       continue;
+     }
+     placedCarries.push(carry);
+-    if (placed.update !== null) updates.push(placed.update);
++    if (placed.kind === "covered") coveredBytes.push(placed.bytes);
++    else if (placed.update !== null) updates.push(placed.update);
+   }
+   return {
+     seedSnapshot,
+-    update: updates.length === 0 ? null : Y.mergeUpdates(updates),
++    update:
++      updates.length === 0
++        ? null
++        : Y.mergeUpdates([...coveredBytes, ...updates]),
+     placedCarries,
+     unplacedCarries,
+   };
+ }
+ 
++function stageCut(
++  artifactId: string,
++  doc: Y.Doc,
++  carry: BodyCarryPlacement,
++  initial: Y.Snapshot,
++) {
++  const cut = carry.authored?.cut;
++  if (cut === undefined)
++    return stageArtifactBodyReplay(artifactId, doc, carry.source, []);
++  const alternatives = translatedWrites.get(cut) ?? [];
++  const matching = alternatives.filter(
++    (prior) =>
++      equalReplayBytes(prior.source.baseUpdate, carry.source.baseUpdate) &&
++      equalReplayBytes(prior.source.localUpdate, carry.source.localUpdate),
++  );
++  const covered = matching.find((prior) =>
++    snapshotContainsBodyUpdate(initial, prior.bytes),
++  );
++  if (
++    covered !== undefined &&
++    readMarkdownBodyProof(doc, artifactBodyFragmentName(artifactId)) !== null
++  )
++    return { kind: "covered" as const, bytes: covered.bytes };
++  const basis = Y.snapshot(doc);
++  const reusable = matching.find((prior) =>
++    Y.equalSnapshots(prior.basis, basis),
++  );
++  if (reusable !== undefined) {
++    Y.applyUpdate(doc, reusable.bytes);
++    return { kind: "placed" as const, update: reusable.bytes };
++  }
++  const placed = stageArtifactBodyReplay(artifactId, doc, carry.source, []);
++  if (placed.kind === "placed" && placed.update !== null) {
++    alternatives.push({ source: carry.source, basis, bytes: placed.update });
++    translatedWrites.set(cut, alternatives);
++  }
++  return placed;
++}
++
+ function successiveRendererCarries(
+   previous: BodyCarryPlacement,
+   next: BodyCarryPlacement,
+@@ -101,8 +162,8 @@ function rendererChainMatchesSeed(
+   seed: Y.Doc,
+   group: readonly BodyCarryPlacement[],
+ ): boolean {
+-  const last = group.at(-1);
+-  if (group.length < 2 || last === undefined) return false;
++  if (group.length < 2) return false;
++  const last = group[group.length - 1];
+   for (let index = 1; index < group.length; index += 1) {
+     if (!successiveRendererCarries(group[index - 1], group[index]))
+       return false;
+@@ -111,7 +172,11 @@ function rendererChainMatchesSeed(
+   const candidate = readMarkdownBodyProof(seed, bodyName);
+   if (candidate === null) return false;
+   const terminal = decodeMarkdownBodyProof(last.source.localUpdate, bodyName);
+-  if (terminal === null || !candidate.body.eq(terminal.body)) return false;
++  if (
++    terminal === null ||
++    !snapshotContainsSnapshot(candidate.snapshot, terminal.snapshot)
++  )
++    return false;
+ 
+   let prior: Y.Snapshot | null = null;
+   for (const carry of group) {
+@@ -124,6 +189,7 @@ function rendererChainMatchesSeed(
+     if (
+       base === null ||
+       local === null ||
++      !snapshotContainsSnapshot(local.snapshot, base.snapshot) ||
+       (prior !== null && !Y.equalSnapshots(prior, base.snapshot))
+     ) {
+       return false;
+diff --git a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/write-body-splices.ts b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/write-body-splices.ts
+index 53d94f5ea0..feba5b77b0 100644
+--- a/clients/gui-app/src/stores/epics/open-epic/runtime/worker/write-body-splices.ts
++++ b/clients/gui-app/src/stores/epics/open-epic/runtime/worker/write-body-splices.ts
+@@ -1,186 +1,160 @@
+-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+-import { ReplaceStep, type Step } from "@tiptap/pm/transform";
+-import { updateYFragment } from "@tiptap/y-tiptap";
++import type { Schema } from "@tiptap/pm/model";
++import { readArtifactMark } from "@/editor-core/read-artifact-document";
+ import * as Y from "yjs";
++import { canonicalJsonStringify } from "@traycer/protocol/persistence/chat-sync/json";
++import type { ChildPlacement } from "@/lib/editor/place-uncovered-body-changes";
++import { isRecord } from "@/lib/editor/prosemirror-json";
+ 
+-type ReplayMetadata = Parameters<typeof updateYFragment>[3];
++type TextOperation =
++  | { delete: number }
++  | { retain: number }
++  | { insert: string };
+ 
+-function children(node: ProseMirrorNode): ProseMirrorNode[] {
+-  const result: ProseMirrorNode[] = [];
+-  node.forEach((child) => result.push(child));
+-  return result;
+-}
+-
+-function updateAttributes(element: Y.XmlElement, next: ProseMirrorNode): void {
+-  const previous = element.getAttributes();
+-  for (const [key, value] of Object.entries(next.attrs)) {
+-    if (value === null || value === undefined) {
+-      if (Object.hasOwn(previous, key)) element.removeAttribute(key);
+-    } else if (previous[key] !== value && key !== "ychange") {
+-      // Yjs accepts the schema's JSON attribute values at runtime.
+-      element.setAttribute(key, value as string);
++/** Map shared source character-item spans onto the equal seed text. A cut can
++ * contain disjoint edits to one leaf; the characters between them stay live. */
++function textChanges(base: Y.XmlText, local: Y.XmlText): TextOperation[] {
++  if (base.doc === null) throw new Error("Expected integrated body text");
++  const store = base.doc.store;
++  const offsets = new Map<Y.Item, number>();
++  let length = 0;
++  for (const item of Y.getTypeChildren(base)) {
++    if (item.deleted || !item.countable) continue;
++    offsets.set(item, length);
++    length += item.length;
++  }
++  const ops: TextOperation[] = [];
++  let cursor = 0;
++  for (const item of Y.getTypeChildren(local)) {
++    if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
++    let start = 0;
++    while (start < item.length) {
++      const clock = item.id.clock + start;
++      const old =
++        clock < Y.getState(store, item.id.client)
++          ? Y.getItem(store, Y.createID(item.id.client, clock))
++          : undefined;
++      const count =
++        old === undefined
++          ? item.length - start
++          : Math.min(item.length - start, old.id.clock + old.length - clock);
++      const offset = old === undefined ? undefined : offsets.get(old);
++      if (old === undefined || offset === undefined) {
++        ops.push({ insert: item.content.str.slice(start, start + count) });
++      } else {
++        const at = offset + clock - old.id.clock;
++        if (at > cursor) ops.push({ delete: at - cursor });
++        ops.push({ retain: count });
++        cursor = at + count;
++      }
++      start += count;
+     }
+   }
+-  for (const key of Object.keys(previous))
+-    if (!Object.hasOwn(next.attrs, key)) element.removeAttribute(key);
+-}
+-
+-interface BlockWriter {
+-  readonly doc: Y.Doc;
+-  readonly meta: ReplayMetadata;
+-  readonly counterparts: ReadonlyMap<ProseMirrorNode, ProseMirrorNode>;
++  if (cursor < length) ops.push({ delete: length - cursor });
++  return ops;
+ }
+ 
+-/** Update a proved block in place; containers recurse, textblocks are leaves. */
+-function updateBlock(
+-  writer: BlockWriter,
+-  element: Y.XmlElement,
+-  before: ProseMirrorNode,
+-  after: ProseMirrorNode,
+-): boolean {
+-  if (before === after) return true;
+-  if (element.nodeName !== after.type.name) return false;
+-  if (after.isTextblock || after.isLeaf) {
+-    updateYFragment(writer.doc, element, after, writer.meta);
+-    return true;
+-  }
+-  updateAttributes(element, after);
+-  return writeChildren(writer, element, before, after);
++function textRuns(schema: Schema, text: Y.XmlText) {
++  const delta: unknown = text.toDelta();
++  if (!Array.isArray(delta)) throw new Error("Unreadable text delta");
++  return delta.map((op: unknown) => {
++    if (!isRecord(op) || typeof op.insert !== "string")
++      throw new Error("Unreadable text run");
++    return {
++      length: op.insert.length,
++      marks: Object.entries(isRecord(op.attributes) ? op.attributes : {}).map(
++        ([name, value]) => ({
++          name,
++          value,
++          mark: readArtifactMark(schema, name, value),
++        }),
++      ),
++    };
++  });
+ }
+ 
+-function alreadyOrdered(candidates: readonly (number | null)[]): boolean {
+-  let last = -1;
+-  for (const value of candidates) {
+-    if (value === null) continue;
+-    if (value <= last) return false;
+-    last = value;
++function writeText(
++  schema: Schema,
++  base: Y.XmlText,
++  local: Y.XmlText,
++  seed: Y.XmlText,
++): void {
++  seed.applyDelta(textChanges(base, local));
++  const original = textRuns(schema, seed);
++  const desired = textRuns(schema, local);
++  let i = 0;
++  let j = 0;
++  let position = 0;
++  while (i < original.length && j < desired.length) {
++    const left = original[i];
++    const right = desired[j];
++    const count = Math.min(left.length, right.length);
++    const changes: Record<string, unknown> = {};
++    for (const old of left.marks)
++      if (!right.marks.some((next) => old.mark.eq(next.mark)))
++        changes[old.name] = null;
++    for (const next of right.marks)
++      if (!left.marks.some((old) => old.mark.eq(next.mark)))
++        changes[next.name] = next.value;
++    if (Object.keys(changes).length > 0) seed.format(position, count, changes);
++    position += count;
++    left.length -= count;
++    right.length -= count;
++    if (left.length === 0) i++;
++    if (right.length === 0) j++;
+   }
+-  return true;
+ }
+ 
+-/** Prefer the longest stable order; ties retain the earliest seed indices. */
+-function longestOrderedCounterparts(
+-  candidates: readonly (number | null)[],
+-): (number | null)[] {
+-  if (alreadyOrdered(candidates)) return [...candidates];
+-  const lengths: number[] = candidates.map((value) => (value === null ? 0 : 1));
+-  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+-    const value = candidates[index];
+-    if (value === null) continue;
+-    for (let next = index + 1; next < candidates.length; next += 1) {
+-      const later = candidates[next];
+-      if (later !== null && later > value)
+-        lengths[index] = Math.max(lengths[index], 1 + lengths[next]);
+-    }
+-  }
+-  const result: (number | null)[] = candidates.map(() => null);
+-  let remaining = lengths.reduce((best, length) => Math.max(best, length), 0);
+-  let from = 0;
+-  let previous = -1;
+-  while (remaining > 0) {
+-    let selected = -1;
+-    let smallest = Number.POSITIVE_INFINITY;
+-    for (let index = from; index < candidates.length; index += 1) {
+-      const value = candidates[index];
+-      if (
+-        value !== null &&
+-        value > previous &&
+-        value < smallest &&
+-        lengths[index] >= remaining
+-      ) {
+-        selected = index;
+-        smallest = value;
+-      }
+-    }
+-    if (selected < 0) break;
+-    result[selected] = smallest;
+-    previous = smallest;
+-    from = selected + 1;
+-    remaining -= 1;
+-  }
+-  return result;
++function writeAttributes(
++  base: Y.XmlElement,
++  local: Y.XmlElement,
++  seed: Y.XmlElement,
++): void {
++  const before = base.getAttributes();
++  const after = local.getAttributes();
++  for (const key of Object.keys(before))
++    if (!Object.hasOwn(after, key)) seed.removeAttribute(key);
++  for (const [key, value] of Object.entries(after))
++    if (
++      !Object.hasOwn(before, key) ||
++      (before[key] !== value &&
++        canonicalJsonStringify(before[key]) !== canonicalJsonStringify(value))
++    )
++      seed.setAttribute(key, value);
+ }
+ 
+-/** Apply deletes, inserts and proved in-place updates as separate Yjs writes. */
+-function writeChildren(
+-  writer: BlockWriter,
++/** The planner emits survivors in seed order; a Yjs move is a deletion
++ * followed by insertion of a fresh type. No writer-side alignment is needed. */
++export function writeBodyChildren(
++  schema: Schema,
+   parent: Y.XmlFragment,
+-  before: ProseMirrorNode,
+-  after: ProseMirrorNode,
+-): boolean {
+-  const old = children(before);
+-  const desired = children(after);
+-  const oldY = parent.toArray();
+-  if (
+-    oldY.length !== old.length ||
+-    oldY.some((node) => !(node instanceof Y.XmlElement))
+-  )
+-    return false;
+-  const indices = new Map<ProseMirrorNode, number>();
+-  old.forEach((node, index) =>
+-    indices.set(node, indices.has(node) ? -1 : index),
++  plan: readonly ChildPlacement[],
++): void {
++  const retained = new Set(
++    plan.flatMap((part) => (part.kind === "insert" ? [] : [part.seed])),
+   );
+-  const candidates = desired.map((node) => {
+-    const index = indices.has(node)
+-      ? indices.get(node)
+-      : indices.get(writer.counterparts.get(node) ?? node);
+-    return index !== undefined && index >= 0 ? index : null;
+-  });
+-  const matched = longestOrderedCounterparts(candidates);
+-  const claimed = new Set(
+-    matched.filter((index): index is number => index !== null),
+-  );
+-  for (let index = old.length - 1; index >= 0; index -= 1)
+-    if (!claimed.has(index)) parent.delete(index, 1);
+-  for (let index = 0; index < desired.length; index += 1) {
+-    const source = matched[index];
+-    const block = desired[index];
+-    if (source === null) {
+-      const element = new Y.XmlElement(block.type.name);
+-      parent.insert(index, [element]);
+-      updateYFragment(writer.doc, element, block, writer.meta);
+-      continue;
+-    }
+-    const element = oldY[source];
++  const old = parent.toArray();
++  for (let index = old.length - 1; index >= 0; index--) {
++    const child = old[index];
+     if (
+-      !(element instanceof Y.XmlElement) ||
+-      parent.get(index) !== element ||
+-      !updateBlock(writer, element, old[source], block)
++      !(child instanceof Y.XmlText || child instanceof Y.XmlElement) ||
++      !retained.has(child)
+     )
+-      return false;
++      parent.delete(index, 1);
+   }
+-  return true;
+-}
+-
+-/** Serialize the exact placement one closed splice at a time. */
+-export function writeBodySplices({
+-  doc,
+-  fragment,
+-  seed,
+-  steps,
+-  counterparts,
+-  meta,
+-}: {
+-  readonly doc: Y.Doc;
+-  readonly fragment: Y.XmlFragment;
+-  readonly seed: ProseMirrorNode;
+-  readonly steps: readonly Step[];
+-  readonly counterparts: ReadonlyMap<ProseMirrorNode, ProseMirrorNode>;
+-  readonly meta: ReplayMetadata;
+-}): boolean {
+-  let current = seed;
+-  const writer = { doc, meta, counterparts };
+-  for (const step of steps) {
+-    if (
+-      !(step instanceof ReplaceStep) ||
+-      step.slice.openStart !== 0 ||
+-      step.slice.openEnd !== 0
+-    )
+-      return false;
+-    const next = step.apply(current).doc;
+-    if (next === null || !writeChildren(writer, fragment, current, next))
+-      return false;
+-    current = next;
++  for (const [index, part] of plan.entries()) {
++    switch (part.kind) {
++      case "insert":
++        parent.insert(index, [part.local.clone()]);
++        break;
++      case "element":
++        writeAttributes(part.base, part.local, part.seed);
++        writeBodyChildren(schema, part.seed, part.children);
++        break;
++      case "text":
++        writeText(schema, part.base, part.local, part.seed);
++        break;
++      case "keep":
++        break;
++    }
+   }
+-  return true;
+ }

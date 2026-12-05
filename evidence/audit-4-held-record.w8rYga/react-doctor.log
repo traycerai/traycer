@@ -1,0 +1,25 @@
+Resolving dependencies
+Resolved, downloaded and extracted [2]
+Saved lockfile
+The `--diff` flag is deprecated; use `--scope changed` (add `--base <ref>` to pin the base) instead.
+Scanning changes: t1-handoff-position-followup → HEAD
+
+  
+[32m✔[39m Scanned 10 files in 3.9s [~10 workers]
+✔ Scanned 10 files in 7.8s
+
+React Doctor — @traycer-clients/gui-app
+Score disabled by --no-score. Want something custom to your company? Contact us at https://react.doctor/enterprise.
+
+✔ No issues found!
+  Full diagnostics written to /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/react-doctor-72433383-d068-4579-86bd-0578a4390a0f
+
+  ────────────────────────────────────────────────────────────
+
+  Docs: https://react.doctor/docs
+  Learn more about fixing issues, setting up CI/CD, and
+  configuring rules with a config file
+
+  GitHub: https://github.com/millionco/react-doctor
+  Report issues and star the repository!
+

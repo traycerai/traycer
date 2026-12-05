@@ -1,0 +1,92 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/t1-622526-cold-review/e795-source/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/tmp/t1-622526-cold-review/e795-source/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing...<truncated>"}}}
+
+ [31m❯[39m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx [2m([22m[2m40 tests[22m[2m | [22m[31m10 failed[39m[2m)[22m[33m 1226[2mms[22m[39m
+   [31m❯[39m repairing saved comment highlights [2m(40)[22m
+[31m     [31m×[31m resumes comment highlight repair after the body catches up[39m[32m 95[2mms[22m[39m
+[31m     [31m×[31m repairs only after an own text edit, then leaves the mark through undo[39m[32m 29[2mms[22m[39m
+[31m     [31m×[31m ignores empty Mermaid initialization until a person edits the body[39m[32m 30[2mms[22m[39m
+[31m     [31m×[31m waits for late lane threads after a cold editor opens with an empty list[39m[32m 17[2mms[22m[39m
+[31m     [31m×[31m repairs a newly eligible thread after an older nonempty lane list[39m[32m 16[2mms[22m[39m
+[31m     [31m×[31m refreshes an empty stale poll only after an edit and retries a failed read[39m[32m 15[2mms[22m[39m
+[31m     [31m×[31m does not write when a fresh idle query publication adds a thread[39m[32m 15[2mms[22m[39m
+[31m     [31m×[31m uses the recovered lane list after a stale unresolved poll completes[39m[32m 18[2mms[22m[39m
+[31m     [31m×[31m uses a newer current poll instead of the held stale response[39m[32m 28[2mms[22m[39m
+[31m     [31m×[31m does not spend the repair pass on title seeding, then repairs user text[39m[32m 5[2mms[22m[39m
+     [32m✓[39m keeps a resident body clean on idle close and dirties it on an ordinary edit[32m 107[2mms[22m[39m
+     [32m✓[39m does not retry after a nonempty thread attempt on the same fragment[32m 34[2mms[22m[39m
+     [32m✓[39m keeps an existing mark on different words instead of adding the quote[32m 60[2mms[22m[39m
+     [32m✓[39m repairs a one character whole-word quote[32m 22[2mms[22m[39m
+     [32m✓[39m repairs a two characters whole-word quote[32m 20[2mms[22m[39m
+     [32m✓[39m repairs a seven characters whole-word quote[32m 20[2mms[22m[39m
+     [32m✓[39m repairs the standalone quote and ignores the same letters inside BOOK[32m 20[2mms[22m[39m
+     [32m✓[39m rejects OK beside a preceding Unicode letter[32m 20[2mms[22m[39m
+     [32m✓[39m rejects OK beside a following Unicode letter[32m 20[2mms[22m[39m
+     [32m✓[39m rejects OK beside a preceding non-Latin digit[32m 20[2mms[22m[39m
+     [32m✓[39m rejects OK beside a following non-Latin digit[32m 26[2mms[22m[39m
+     [32m✓[39m does not require a word boundary at a leading punctuation edge[32m 22[2mms[22m[39m
+     [32m✓[39m does not require a word boundary at a trailing punctuation edge[32m 21[2mms[22m[39m
+     [32m✓[39m does not repair a blank quote ""[32m 21[2mms[22m[39m
+     [32m✓[39m does not repair a blank quote " \t "[32m 20[2mms[22m[39m
+     [32m✓[39m does not repair two overlapping occurrences[32m 20[2mms[22m[39m
+     [32m✓[39m does not repair two separate occurrences[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair OK contained only in BOOK[32m 34[2mms[22m[39m
+     [32m✓[39m does not repair two whole-word short occurrences[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair a leading Unicode letter[32m 18[2mms[22m[39m
+     [32m✓[39m does not repair a trailing Unicode letter[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair a leading non-Latin digit[32m 20[2mms[22m[39m
+     [32m✓[39m does not repair a trailing non-Latin digit[32m 18[2mms[22m[39m
+     [32m✓[39m does not repair text changed since the comment was saved[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair a resolved thread[32m 19[2mms[22m[39m
+     [32m✓[39m does not repair a read-only editor[32m 25[2mms[22m[39m
+     [32m✓[39m does not repair a quote split across paragraphs[32m 24[2mms[22m[39m
+     [32m✓[39m converges simultaneous repairs from two Yjs peers to one anchor[32m 38[2mms[22m[39m
+     [32m✓[39m keeps a repeated quote missing when one occurrence is in a code block[32m 158[2mms[22m[39m
+     [32m✓[39m leaves a quote missing when it appears only in a code block[32m 44[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 10 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mresumes comment highlight repair after the body catches up
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mrepairs only after an own text edit, then leaves the mark through undo
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mignores empty Mermaid initialization until a person edits the body
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mwaits for late lane threads after a cold editor opens with an empty list
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mrepairs a newly eligible thread after an older nonempty lane list
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mrefreshes an empty stale poll only after an edit and retries a failed read
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mdoes not write when a fresh idle query publication adds a thread
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22muses the recovered lane list after a stale unresolved poll completes
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22muses a newer current poll instead of the held stale response
+[41m[1m FAIL [22m[49m src/components/epic-canvas/renderers/__tests__/use-repair-comment-highlights.test.tsx[2m > [22mrepairing saved comment highlights[2m > [22mdoes not spend the repair pass on title seeding, then repairs user text
+[31m[1mTypeError[22m: Cannot read properties of undefined (reading 'byId')[39m
+[36m [2m❯[22m src/components/epic-canvas/renderers/collab-tile-body.tsx:[2m628:40[22m[39m
+    [90m626|[39m   );
+    [90m627|[39m   const kindChanged = useStore(activeHandle.store, (state) => {
+    [90m628|[39m     if (!Object.hasOwn(state.artifacts.byId, artifactId)) return false;
+    [90m   |[39m                                        [31m^[39m
+    [90m629|[39m     return state.artifacts.byId[artifactId].kind !== artifactKind;
+    [90m630|[39m   });
+[90m [2m❯[22m ../../../../../node_modules/.bun/zustand@5.0.15+0e9ef2db93d74367/node_modules/zustand/esm/react.mjs:[2m8:29[22m[39m
+[90m [2m❯[22m mountSyncExternalStore ../../../../../node_modules/.bun/react-dom@19.3.0+62547eec5a2188e3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m8507:24[22m[39m
+[90m [2m❯[22m Object.useSyncExternalStore ../../../../../node_modules/.bun/react-dom@19.3.0+62547eec5a2188e3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m28939:16[22m[39m
+[90m [2m❯[22m process.env.NODE_ENV.exports.useSyncExternalStore ../../../../../node_modules/.bun/react@19.3.0/node_modules/react/cjs/react.development.js:[2m1316:34[22m[39m
+[90m [2m❯[22m useStore ../../../../../node_modules/.bun/zustand@5.0.15+0e9ef2db93d74367/node_modules/zustand/esm/react.mjs:[2m6:23[22m[39m
+[90m [2m❯[22m useArtifactBodyPermissions src/components/epic-canvas/renderers/collab-tile-body.tsx:[2m627:23[22m[39m
+[90m [2m❯[22m CollabTileBodyEditor src/components/epic-canvas/renderers/collab-tile-body.tsx:[2m764:7[22m[39m
+[90m [2m❯[22m Object.react_stack_bottom_frame ../../../../../node_modules/.bun/react-dom@19.3.0+62547eec5a2188e3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m28571:20[22m[39m
+[90m [2m❯[22m renderWithHooks ../../../../../node_modules/.bun/react-dom@19.3.0+62547eec5a2188e3/node_modules/react-dom/cjs/react-dom-client.development.js:[2m8030:22[22m[39m
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/10]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[31m10 failed[39m[22m[2m | [22m[1m[32m30 passed[39m[22m[90m (40)[39m
+[2m   Start at [22m 11:08:41
+[2m   Duration [22m 14.21s[2m (transform 65%, import 18%, tests 9%, environment 5%, setup 3%)[22m
+

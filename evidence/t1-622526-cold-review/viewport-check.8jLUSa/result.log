@@ -1,0 +1,3 @@
+Downloading Electron binary...
+[1315829:1205/111122.838352:FATAL:sandbox/linux/suid/client/setuid_sandbox_host.cc:166] The SUID sandbox helper binary was found, but is not configured correctly. Rather than run without sandboxing I'm aborting now. You need to make sure that /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/electron@42.11.12/node_modules/electron/dist/chrome-sandbox is owned by root and has mode 4755.
+/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/electron@42.11.12/node_modules/electron/dist/electron exited with signal SIGTRAP

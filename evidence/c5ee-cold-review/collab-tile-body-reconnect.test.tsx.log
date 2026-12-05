@@ -1,0 +1,29 @@
+(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+  - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+  - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+  - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx
+[22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx[2m > [22m[2mCollabTileBody reconnect copy (real store, fake transport)[2m > [22m[2mclears a textless node-selection draft when its image atom is replaced
+[22m[39mTextSelection endpoint not pointing into a node with inline content (doc)
+
+[90mstderr[2m | src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx[2m > [22m[2mCollabTileBody reconnect copy (real store, fake transport)[2m > [22m[2mholds same-guid local edits queued before the marked seed and reconciles once when writable
+[22m[39m[traycer-gui] {"source":"gui-app","level":"error","message":"[open-epic] body update refused by the runtime worker","fields":{"docKey":"artifact-a","error":{"name":"Error","message":"artifact body update could not be admitted","stack":"Error: artifact body update could not be admitted\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/stores/epics/open-epic/store.ts:4549:43"}}}
+
+ [32m✓[39m src/components/epic-canvas/renderers/__tests__/collab-tile-body-reconnect.test.tsx [2m([22m[2m28 tests[22m[2m)[22m[33m 4298[2mms[22m[39m
+   [32m✓[39m CollabTileBody reconnect copy (real store, fake transport) [2m(28)[22m
+     [33m[2m✓[22m[39m retains the composer when the successor updates before prop adoption[33m 489[2mms[22m[39m
+     [33m[2m✓[22m[39m restores a same-size live draft from computer on pool and submits the saved quote[33m 312[2mms[22m[39m
+     [33m[2m✓[22m[39m replays the mapped quote anchor to the host after a held create reply[33m 349[2mms[22m[39m
+     [33m[2m✓[22m[39m retained toolbar cannot write after the real lane marks its tile read-only[33m 466[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m28 passed[39m[22m[90m (28)[39m
+[2m   Start at [22m 10:36:53
+[2m   Duration [22m 9.57s[2m (tests 45%, import 24%, transform 20%, environment 7%, setup 4%)[22m
+

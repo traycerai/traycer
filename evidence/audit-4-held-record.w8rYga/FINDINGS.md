@@ -1,0 +1,26 @@
+# Audit 4 §1b · A held Markdown tab survives an omitted artifact record
+
+## Production path
+
+1. In `clients/gui-app/src/lib/registries/epic-session-controller.ts:2336–2366,2444–2460`, `startRepoint`'s `commitReplacement` accepts a pool with a loaded root and ready pool status. That entry check does not require a record or body for every mounted tile.
+2. `completeReplacement` calls `installCandidate`. `epic-session-body-carry.ts:110–149,153–185` leases the outgoing mounted fragment for the same user and `stores/epics/open-epic/session-registry.ts:2072–2092` installs the hold before notifying. The controller then sets `entry.published` and publishes ready (`epic-session-controller.ts:2574–2596,2600–2638`). `EpicSessionProvider` reads that publication and supplies the successor context (`providers/epic-session-provider.tsx:59–69,106–112`).
+3. The editor body can still read the old fragment and awareness through the hold (`renderers/collab-tile-body.tsx:236–253`). The old parent guard took `useEpicArtifact` from the new context (`lib/epic-selectors.ts:1403–1416`) and returned `DeletedArtifactBody` when the row was omitted (`canvas/tab-group-view.tsx:1748–1757,1877–1897,2101–2149`). Separately, the active effect in `hooks/use-epic-route-synchronization.ts:830–902` closed the canvas tab once its authorized sweep saw a record missing. The pure record-liveness checker returns false for an absent non-chat record at `stores/epics/canvas/canvas-selectors.ts:171–202`.
+4. The two gates now share `use-held-artifact-record-ids.ts`. It subscribes to registry custody and the successor projection. The Markdown exception applies to a held artifact of the current user. A tombstone, task deletion, or projected access loss excludes the hold from that exception. The route sweep uses the same verdict for open tabs and older recovery entries.
+
+## Positive evidence
+
+- An artifact tombstone from `epic.state.subscribe` is authoritative about deletion. `clients/shared/epic-lanes/epic-state-lane-adapter.ts:293–311` translates the frame into a terminal remove plus an upsert of the tombstone in one envelope. `epic-lane-state-replica.ts:399–405,435–444` projects the tombstone into `deletedArtifacts.byId`. On the legacy root path the delete also writes a tombstone alongside removing the row, as in the sibling host checkout's `traycer-host/src/persistence/yjs/storage/epic-artifact-storage.ts:374–391` and the app's optimistic `epic-records-replica.ts:1103–1179`.
+- A terminal body `artifactNotFound` is an answer about that subscription. The protocol defers the reason for absence to the records lane (`protocol/src/host/epic/artifact-subscribe.ts:139–145`). The held editor survives a real parsed `artifactNotFound` frame and closes when the tombstone arrives.
+- `permissionChanged(null)` flows from `clients/shared/epic-lanes/epic-status-lane-adapter.ts:361–381` to `epic-control-replica.ts:707–721,810–812`, which clears write authority and publishes access loss. The real `EpicAccessCoordinator` observes that and closes the task through `tabCommandCoordinator.handleEpicAccessLoss` (`providers/epic-access-coordinator.tsx:225–254,324–342`, `stores/tabs/tab-command-coordinator.ts:1805–1858`). This is separate from the artifact sweep.
+
+## Verification and scope
+
+The React test drives the production controller, provider, registry, lane adapters, stores, real Tiptap editor, `ActiveTabBody`, and route sweep. It releases the rig's stand-in body mount before the transition, so the React editor supplies the lease. It types one unanswered edit, observes the actual outgoing hold when the pool is published, and verifies a loaded successor with no artifact row or tombstone. It checks the same editable DOM and typed content, the terminal body refusal, the independent sweep, a later tombstone, and access revocation.
+
+- `regression.log`: 3 passed.
+- `without-guard.log`: with the shared hold verdict disabled in a scratch copy, the two preservation cases fail independently. The original DOM is absent with the sweep disabled, and the actual tile instance is removed with the sweep enabled.
+- `adjacent-regressions.log`: tab group 61 passed, route synchronization 63 passed, mobile tile view 53 passed. Each file ran individually.
+- `successor-fixture-regression.log`: both existing old-computer successor scenarios passed.
+- Five-file lint, changed-file React Doctor, and `git diff --check` passed.
+
+The fix applies during actual custody. A separate artificial probe (`early-body.log`) sent a body seed for an artifact still absent from the same root. Its successor body key became available, the hold ended, the old editor received no rebind transaction, and the deleted body rendered. The pool code inspected in sibling checkout `9e223523f594` derives the state records and body routes from the same root (`task-root-projection.ts:76–119`) and refuses a seed for a missing route (`task-streams.ts:3241,3469–3477`). I did not establish a production sequence where a healthy body seed precedes its artifact metadata. The ordinary missing-record rule resumes when the hold ends. The test establishes the rendering and sweep failure given an omitted successor row, without claiming that a deployed host was observed omitting one.

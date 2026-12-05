@@ -1,0 +1,15 @@
+Loading the synthetic fixture
+fixture console: debug [vite] connecting...
+fixture console: debug [vite] connected.
+fixture console: info %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold
+fixture console: warning %cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security
+  Policy set or a policy with "unsafe-eval" enabled. This exposes users of
+  this app to unnecessary security risks.
+
+For more information and help, consult
+https://electronjs.org/docs/tutorial/security.
+This warning will not show up
+once the app is packaged.
+{"href":"http://127.0.0.1:43273/","ready":"function","html":"<div id=\"root\"><div class=\"scroller\"><div><div contenteditable=\"true\" data-artifact-editor=\"\" translate=\"no\" class=\"tiptap ProseMirror prose prose-sm sm:prose-base dark:prose-invert md-prose max-w-none focus:outline-none tc-editor-prose\" tabindex=\"0\"><p>A short introduction</p><div class=\"react-renderer node-mermaidBlock\" contenteditable=\"false\"><div class=\"tc-node-mermaid\" data-editing=\"false\" data-node-view-wrapper=\"\" style=\"white-space: normal;\"><div role=\"toolbar\" aria-label=\"Mermaid block a","charts":2}
+Fixture document loaded
+{"anchor":{"pos":{"pos":22,"inside":22},"head":23,"difference":236},"before":63,"after":63,"controlBefore":63,"controlAfter":63,"sameContent":true,"retained":true,"ownsSuccessor":true}

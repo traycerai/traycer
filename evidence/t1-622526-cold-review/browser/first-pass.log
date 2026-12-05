@@ -1,0 +1,14 @@
+fixture console: debug [vite] connecting...
+fixture console: debug [vite] connected.
+fixture console: info %cDownload the React DevTools for a better development experience: https://react.dev/link/react-devtools font-weight:bold
+fixture console: warning %cElectron Security Warning (Insecure Content-Security-Policy) font-weight: bold; This renderer process has either no Content Security
+  Policy set or a policy with "unsafe-eval" enabled. This exposes users of
+  this app to unnecessary security risks.
+
+For more information and help, consult
+https://electronjs.org/docs/tutorial/security.
+This warning will not show up
+once the app is packaged.
+{"scenario":"insert","before":[{"top":-2,"scroll":646},{"top":-2,"scroll":646}],"duringSwap":[{"mapped":179,"measured":{"top":-2,"scroll":806}}],"after":[{"top":158,"scroll":646},{"top":158,"scroll":646}],"prior":{"pos":127,"inside":126},"sameDoc":false,"retained":true,"ownsSuccessor":true}
+{"scenario":"delete","before":[{"top":-2,"scroll":646},{"top":-2,"scroll":646}],"duringSwap":[{"mapped":87,"measured":{"top":-2,"scroll":446}}],"after":[{"top":-202,"scroll":646},{"top":-202,"scroll":646}],"prior":{"pos":127,"inside":126},"sameDoc":false,"retained":true,"ownsSuccessor":true}
+{"scenario":"index","before":[{"top":-2,"scroll":1502},{"top":-2,"scroll":1502}],"duringSwap":[{"mapped":null,"measured":{"top":-2,"scroll":1822}}],"after":[{"top":318,"scroll":1502},{"top":-2,"scroll":1822}],"prior":null,"sameDoc":false,"retained":true,"ownsSuccessor":true}

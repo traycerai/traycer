@@ -1,0 +1,56 @@
+2026-12-05T13:17:20.867Z === started (pid 3419238, agent b358bb79-94f1-4c3d-aaea-270f8d305cda, shell: /bin/sh)
+2026-12-05T13:17:21.316Z err| (!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+2026-12-05T13:17:21.316Z err|   - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+2026-12-05T13:17:21.316Z err|   - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+2026-12-05T13:17:21.316Z err|   - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+2026-12-05T13:17:21.316Z err| Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+2026-12-05T13:17:21.358Z | 
+2026-12-05T13:17:21.359Z | [1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+2026-12-05T13:17:21.359Z | 
+2026-12-05T13:17:25.305Z err| [90mstderr[2m | src/components/epic-canvas/__tests__/tab-group-view.test.tsx
+2026-12-05T13:17:25.305Z err| [22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+2026-12-05T13:17:25.305Z err| 
+2026-12-05T13:17:27.874Z err| [90mstderr[2m | src/components/epic-canvas/__tests__/tab-group-view.test.tsx[2m > [22m[2m<TabGroupView />[2m > [22m[2mcollapses a hidden pane to the active tab plus terminals
+2026-12-05T13:17:27.874Z err| [22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[draft-mirror] TabDraftMirrorMount skipped: HostRuntimeProvider is not mounted; tab drafts stay device-local","fields":{}}
+2026-12-05T13:17:27.874Z err| 
+2026-12-05T13:17:29.498Z |  [32m✓[39m src/components/epic-canvas/__tests__/tab-group-view.test.tsx [2m([22m[2m61 tests[22m[2m)[22m[33m 2192[2mms[22m[39m
+2026-12-05T13:17:29.502Z | 
+2026-12-05T13:17:29.503Z | [2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+2026-12-05T13:17:29.503Z | [2m      Tests [22m [1m[32m61 passed[39m[22m[90m (61)[39m
+2026-12-05T13:17:29.503Z | [2m   Start at [22m 13:17:21
+2026-12-05T13:17:29.503Z | [2m   Duration [22m 8.01s[2m (transform 30%, import 30%, tests 28%, environment 8%, setup 5%)[22m
+2026-12-05T13:17:29.505Z | 
+2026-12-05T13:17:30.196Z err| (!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+2026-12-05T13:17:30.196Z err|   - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+2026-12-05T13:17:30.196Z err|   - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+2026-12-05T13:17:30.196Z err|   - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+2026-12-05T13:17:30.196Z err| Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+2026-12-05T13:17:30.196Z | 
+2026-12-05T13:17:30.196Z | [1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+2026-12-05T13:17:30.196Z | 
+2026-12-05T13:17:34.698Z |  [32m✓[39m src/components/epic-canvas/__tests__/use-epic-route-synchronization.test.tsx [2m([22m[2m63 tests[22m[2m)[22m[33m 846[2mms[22m[39m
+2026-12-05T13:17:34.706Z | 
+2026-12-05T13:17:34.706Z | [2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+2026-12-05T13:17:34.706Z | [2m      Tests [22m [1m[32m63 passed[39m[22m[90m (63)[39m
+2026-12-05T13:17:34.706Z | [2m   Start at [22m 13:17:30
+2026-12-05T13:17:34.706Z | [2m   Duration [22m 4.38s[2m (transform 30%, import 26%, tests 20%, environment 15%, setup 8%)[22m
+2026-12-05T13:17:34.706Z | 
+2026-12-05T13:17:35.316Z err| (!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+2026-12-05T13:17:35.316Z err|   - `__dirname` (vitest.config.ts:172:46). Use `import.meta.dirname` instead
+2026-12-05T13:17:35.316Z err|   - import "../../scripts/vitest-run-temp" without a file extension (vitest.config.ts:9:31). Add the file extension
+2026-12-05T13:17:35.316Z err|   - ESM syntax in a file loaded as CommonJS (../../scripts/vitest-run-temp.ts:1:1). Use a `.mjs` extension or set `"type": "module"` in the closest package.json
+2026-12-05T13:17:35.316Z err| Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+2026-12-05T13:17:35.359Z | 
+2026-12-05T13:17:35.360Z | [1m[30m[46m RUN [49m[39m[22m [36mv5.0.4 [39m[90m/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app[39m
+2026-12-05T13:17:35.360Z | 
+2026-12-05T13:17:39.113Z err| [90mstderr[2m | src/components/epic-canvas/__tests__/mobile-epic-tile-view.test.tsx
+2026-12-05T13:17:39.113Z err| [22m[39m[traycer-gui] {"source":"gui-app","level":"warn","message":"[landing-image-gc] startup reconcile failed","fields":{"error":{"name":"ReferenceError","message":"indexedDB is not defined","stack":"ReferenceError: indexedDB is not defined\n    at getDB (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:14:25)\n    at file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:26:34\n    at /home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-app/src/lib/composer/landing-image-store.ts:129:5\n    at keys (file:///home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/node_modules/.bun/idb-keyval@6.3.0/node_modules/idb-keyval/dist/index.js:155:12)\n    at imageHashKeys (/home/hardikshingala/.traycer/epics/25df20d7-bbb0-4c32-9cfe-601cb00ce2a8/scratch/typing/t1-editor-document-swap/clients/gui-a...<truncated>"}}}
+2026-12-05T13:17:39.113Z err| 
+2026-12-05T13:17:46.884Z |  [32m✓[39m src/components/epic-canvas/__tests__/mobile-epic-tile-view.test.tsx [2m([22m[2m53 tests[22m[2m)[22m[33m 1058[2mms[22m[39m
+2026-12-05T13:17:46.889Z | 
+2026-12-05T13:17:46.889Z | [2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+2026-12-05T13:17:46.889Z | [2m      Tests [22m [1m[32m53 passed[39m[22m[90m (53)[39m
+2026-12-05T13:17:46.889Z | [2m   Start at [22m 13:17:35
+2026-12-05T13:17:46.890Z | [2m   Duration [22m 11.40s[2m (import 45%, transform 37%, tests 9%, environment 6%, setup 3%)[22m
+2026-12-05T13:17:46.893Z | 
+2026-12-05T13:17:47.114Z === exited (code 0)

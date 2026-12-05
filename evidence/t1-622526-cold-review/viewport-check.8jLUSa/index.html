@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Synthetic artifact viewport review</title>
+<style>
+body { margin: 0; }
+#root { display: grid; grid-template-columns: 480px 480px; gap: 10px; }
+.scroller { box-sizing: border-box; display: flex; flex-direction: column; height: 240px; overflow-y: auto; padding: 32px 24px; }
+.surface { display: flex; flex-direction: column; width: 100%; gap: 16px; }
+.ProseMirror p { margin-block: 12px; min-height: 28px; }
+.index { min-height: 450px; }
+</style>
+</head>
+<body><div id="root"></div><script type="module" src="./viewport.tsx"></script></body>
+</html>

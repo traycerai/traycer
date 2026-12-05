@@ -1,0 +1,192 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React, { useLayoutEffect, useRef } from "react";
+import { createRoot } from "react-dom/client";
+import { EditorContent, type Editor } from "@tiptap/react";
+import * as Y from "yjs";
+import { Awareness } from "y-protocols/awareness";
+import { TableMap } from "@tiptap/pm/tables";
+import { useCollabTileEditor, type EditorHandoff } from "@/components/epic-canvas/renderers/use-collab-tile-editor";
+import type { CollaborationBinding } from "@/editor-core/prepare-collaboration-transaction";
+
+function paragraph(text: string) {
+  const node = new Y.XmlElement("paragraph");
+  if (text.length > 0) node.insert(0, [new Y.XmlText(text)]);
+  return node;
+}
+function element(name: string, children: Y.XmlElement[]) {
+  const node = new Y.XmlElement(name);
+  node.insert(0, children);
+  return node;
+}
+function body(nodes: Y.XmlElement[]): CollaborationBinding {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment("default");
+  fragment.insert(0, nodes);
+  return { doc, fragment, awareness: new Awareness(doc) };
+}
+function completeTableBody() {
+  const cell = (text: string) => element("tableCell", [paragraph(text)]);
+  const row = (texts: string[]) => element("tableRow", texts.map(cell));
+  return body([
+    paragraph("Reading the artifact"),
+    element("table", [row(["Cell A", "Cell B"]), row(["Cell C", ""])]),
+    ...Array.from({ length: 25 }, (_, index) => paragraph(`Line ${index + 1}`)),
+    paragraph("Tail"),
+  ]);
+}
+function paragraphText(fragment: Y.XmlFragment, index: number): Y.XmlText {
+  const block = fragment.get(index);
+  if (!(block instanceof Y.XmlElement)) throw new Error("Expected paragraph element");
+  const text = block.get(0);
+  if (!(text instanceof Y.XmlText)) throw new Error("Expected paragraph text");
+  return text;
+}
+const originals = {
+  swap: completeTableBody(),
+  control: completeTableBody(),
+  typing: body([paragraph("Outgoing")]),
+};
+const user = { name: "Synthetic", color: "#112233" };
+type Tile = { editor: Editor; handoff: EditorHandoff; scroller: HTMLDivElement };
+const tiles = new Map<string, Tile>();
+function Fixture({ name, binding }: { name: string; binding: CollaborationBinding }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const registration = useRef<EditorHandoff | null>(null);
+  const editor = useCollabTileEditor({
+    ...binding, editable: true, user, onCommentShortcut: null, anchorScope: null,
+    placeholderText: "Write", titlePlaceholderText: "Title",
+    scrollContainerRef: scroller,
+    registerHandoff: (handoff) => {
+      registration.current = handoff;
+      return () => { registration.current = null; };
+    },
+  });
+  useLayoutEffect(() => {
+    if (editor !== null && registration.current !== null && scroller.current !== null)
+      tiles.set(name, { editor, handoff: registration.current, scroller: scroller.current });
+  }, [editor, name]);
+  return <div ref={scroller} className="scroller"><EditorContent editor={editor} /></div>;
+}
+function read(name: string) {
+  const value = tiles.get(name);
+  if (value === undefined) throw new Error(`Missing tile ${name}`);
+  return value;
+}
+function install(tile: Tile, candidate: CollaborationBinding) {
+  if (!tile.handoff.drain()) throw new Error("Input drain refused");
+  const prepared = tile.handoff.prepareInstall(candidate);
+  if (prepared === null) throw new Error("Install preparation refused");
+  prepared.install();
+}
+function tableCandidate(source: CollaborationBinding) {
+  const peer = body([]);
+  Y.applyUpdate(peer.doc, Y.encodeStateAsUpdate(source.doc));
+  const table = peer.fragment.get(1);
+  const row = table instanceof Y.XmlElement ? table.get(1) : null;
+  if (!(row instanceof Y.XmlElement)) throw new Error("Expected second table row");
+  row.delete(1, 1);
+  return peer;
+}
+function anchor(tile: Tile) {
+  const { editor, scroller } = tile;
+  const rect = scroller.getBoundingClientRect();
+  const contentRect = editor.view.dom.getBoundingClientRect();
+  const hit = editor.view.posAtCoords({
+    left: Math.max(rect.left, contentRect.left) + 1,
+    top: Math.max(rect.top, contentRect.top) + 1,
+  });
+  if (hit === null) throw new Error("No viewport hit");
+  return hit.pos;
+}
+function anchorElement(tile: Tile): HTMLParagraphElement {
+  const paragraph = Array.from(tile.editor.view.dom.querySelectorAll("p"))
+    .find((node) => node.textContent === "Line 7");
+  if (!paragraph) throw new Error("Missing anchor paragraph");
+  return paragraph;
+}
+function topInScroller(tile: Tile) {
+  return anchorElement(tile).getBoundingClientRect().top - tile.scroller.getBoundingClientRect().top;
+}
+function setReadingPosition(tile: Tile) {
+  tile.scroller.scrollTop += topInScroller(tile) + 2;
+}
+let next: CollaborationBinding | null = null;
+let originalRoot: HTMLElement | null = null;
+const editableMutations: (string | null)[] = [];
+let observer: MutationObserver | null = null;
+
+Object.assign(window, {
+  ready: () => tiles.size === 3,
+  tableViewport: () => {
+    const swap = read("swap");
+    const control = read("control");
+    setReadingPosition(swap);
+    setReadingPosition(control);
+    const before = swap.scroller.scrollTop;
+    const controlBefore = control.scroller.scrollTop;
+    const beforeLineTop = topInScroller(swap);
+    const controlBeforeLineTop = topInScroller(control);
+    const beforeHit = anchor(swap);
+    let rootMap: number | null = null;
+    let followedMap: number | null = null;
+    const onTransaction = ({ transaction, appendedTransactions }) => {
+      if (!transaction.docChanged) return;
+      rootMap = transaction.mapping.map(beforeHit);
+      followedMap = rootMap;
+      for (const appended of appendedTransactions) followedMap = appended.mapping.map(followedMap);
+    };
+    const candidate = tableCandidate(originals.swap);
+    const peer = tableCandidate(originals.control);
+    const beforeDoc = swap.editor.state.doc;
+    swap.editor.on("transaction", onTransaction);
+    install(swap, candidate);
+    swap.editor.off("transaction", onTransaction);
+    Y.applyUpdate(originals.control.doc, Y.encodeStateAsUpdate(peer.doc, Y.encodeStateVector(originals.control.doc)));
+    return {
+      before, after: swap.scroller.scrollTop, controlBefore, controlAfter: control.scroller.scrollTop,
+      beforeLineTop, afterLineTop: topInScroller(swap), controlBeforeLineTop, controlAfterLineTop: topInScroller(control),
+      beforeHit, rootMap, followedMap, equalFinalDoc: swap.editor.state.doc.eq(control.editor.state.doc),
+      equalBeforeAfter: swap.editor.state.doc.eq(beforeDoc),
+      normalizedProblem: TableMap.get(swap.editor.state.doc.child(1)).problems,
+      retained: read("swap").editor === swap.editor, ownsSuccessor: swap.handoff.ownsBinding(candidate),
+    };
+  },
+  focusTyping: () => {
+    const tile = read("typing");
+    const { editor } = tile;
+    originalRoot = editor.view.dom;
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editor.view.focus();
+    observer = new MutationObserver((records) => {
+      for (const record of records) editableMutations.push(record.oldValue);
+    });
+    observer.observe(originalRoot, { attributes: true, attributeOldValue: true, attributeFilter: ["contenteditable"] });
+    return editor.view.hasFocus() && editor.view.editable;
+  },
+  handoffTyping: () => {
+    const tile = read("typing");
+    if (!tile.handoff.drain()) throw new Error("Input drain refused");
+    const drained = paragraphText(originals.typing.fragment, 0).toJSON();
+    if (drained !== "Outgoing!") throw new Error(`Outgoing key was not captured: ${drained}`);
+    next = body([paragraph("Peer insertion"), paragraph(drained)]);
+    install(tile, next);
+    return { drained, focused: tile.editor.view.hasFocus(), editable: tile.editor.view.editable, sameRoot: tile.editor.view.dom === originalRoot };
+  },
+  typingResult: () => {
+    const tile = read("typing");
+    return {
+      outgoing: paragraphText(originals.typing.fragment, 0).toJSON(),
+      successor: next === null ? null : paragraphText(next.fragment, 1).toJSON(),
+      editor: tile.editor.state.doc.textContent,
+      focus: tile.editor.view.hasFocus(),
+      editable: tile.editor.view.editable,
+      wasEverNonEditable: editableMutations.some((state) => state !== "true"),
+      ownsSuccessor: next !== null && tile.handoff.ownsBinding(next),
+    };
+  },
+});
+createRoot(document.getElementById("root")!).render(
+  <QueryClientProvider client={new QueryClient()}>
+    {Object.entries(originals).map(([name, binding]) => <Fixture key={name} name={name} binding={binding} />)}
+  </QueryClientProvider>,
+);
