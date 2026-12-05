@@ -438,6 +438,50 @@ describe("undelivered sends on the desktop", () => {
     expect(stored(relaunched, SENDS, id)).toMatchObject({ dispatch: null });
   });
 
+  it("sends no create for a first message whose save main could neither prove nor put back", async () => {
+    // The next folder sync fails after its rename landed, and so does the
+    // rollback's write; every later call works.
+    let fault: "idle" | "sync" | "rollback" = "idle";
+    const fs: UndeliveredSendsFs = {
+      ...nodeUndeliveredSendsFs,
+      writeFile(path, data) {
+        if (fault === "rollback") {
+          fault = "idle";
+          throw Object.assign(new Error("EIO"), { code: "EIO" });
+        }
+        nodeUndeliveredSendsFs.writeFile(path, data);
+      },
+      syncDirectory(path) {
+        if (fault === "sync") {
+          fault = "rollback";
+          throw Object.assign(new Error("EIO"), { code: "EIO" });
+        }
+        nodeUndeliveredSendsFs.syncDirectory(path);
+      },
+    };
+    const main = await start(null, fs);
+    const window = await openWindow(main, "w1");
+    expect(
+      window.handoffs.registerMintedFirstMessageHandoff(
+        handoffFor("epic-saved", "action-saved"),
+      ),
+    ).toBe(true);
+    const heard: string[] = [];
+    main.bridgeFor("w2").onChange((keys) => heard.push(...keys));
+    const key = recordKey(HANDOFFS, `${USER}\x1fepic-unproven`);
+
+    fault = "sync";
+    expect(
+      window.handoffs.registerMintedFirstMessageHandoff(
+        handoffFor("epic-unproven", "action-unproven"),
+      ),
+    ).toBe(false);
+    expect(fault).toBe("idle");
+    // Main serves the change it could not prove, and the other window hears it.
+    expect(main.read(key)).not.toBeNull();
+    expect(heard).toEqual([key]);
+  });
+
   it("tells a writer when main could neither save nor put back its change", async () => {
     vi.resetModules();
     const port = await import("@/lib/persist/undelivered-sends-port");

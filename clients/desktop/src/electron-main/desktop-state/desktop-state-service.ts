@@ -1816,25 +1816,30 @@ export class DesktopStateService {
             record: unit.current,
           };
         }
-        this.options.logger.warn(
-          "[desktop-state] confirmed change remains after rollback failed",
+        // Live at the path but not proven durable: served, rewritten until
+        // proven, and not answered as saved. It supersedes held restores as
+        // a committed save does, so the rewrite cannot put one back over it.
+        unit.current = { value, revision: this.nextRevision() };
+        unit.dirty = true;
+        this.dropHeldEdits(unit);
+        this.scheduleRetry(unit, () => this.writeRecord(unit));
+        this.noteConfirmedFailure(unit, outcome.error);
+        this.emitRecord(request.requestId, unit);
+        return {
+          requestId: request.requestId,
+          saved: false,
+          record: unit.current,
+        };
+      }
+      this.noteRecovery(unit, unit.route.key);
+      if (unit.confirmedFailures > 0) {
+        this.options.logger.info(
+          "[desktop-state] confirmed change saved again",
           {
             store: unit.route.key,
-            error: loggableError(outcome.error),
           },
         );
-      }
-      if (outcome.kind === "committed") {
-        this.noteRecovery(unit, unit.route.key);
-        if (unit.confirmedFailures > 0) {
-          this.options.logger.info(
-            "[desktop-state] confirmed change saved again",
-            {
-              store: unit.route.key,
-            },
-          );
-          unit.confirmedFailures = 0;
-        }
+        unit.confirmedFailures = 0;
       }
       unit.current = { value: value, revision: this.nextRevision() };
       unit.durable = unit.current;

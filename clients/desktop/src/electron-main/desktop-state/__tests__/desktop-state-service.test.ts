@@ -2197,11 +2197,11 @@ describe("DesktopStateService", () => {
     "rollback-sync",
     "rollback-unlink",
   ] as const)(
-    "answers a confirmed save by the live file after %s",
+    "answers a confirmed save as unsaved, serving the live file, after %s",
     async (phase) => {
       const dir = requireDirectory();
       const control = new FsControl();
-      const { service } = start(dir, control);
+      const { service, clock, fs } = start(dir, control);
       await service.load();
       await scanEmpty(service);
       const previous = themeRecord("previous");
@@ -2243,18 +2243,90 @@ describe("DesktopStateService", () => {
       const result = await service.saveConfirmed(
         confirmPin("faulted-confirm", proposed),
       );
-      const saved = phase === "rollback-rename" || phase === "rollback-unlink";
-      const expected = saved ? proposed : previous;
+      const remains =
+        phase === "rollback-rename" || phase === "rollback-unlink";
+      const expected = remains ? proposed : previous;
       const fresh = start(dir, new FsControl());
       const opened = await fresh.service.open({
         requestId: "reopen-confirm-decision",
         importReport: { kind: "failed" },
       });
       expect(opened.records[LAYOUT_KEY].value).toEqual(expected);
-      expect(result.saved).toBe(saved);
+      expect(result.saved).toBe(false);
       expect(result.record.value).toEqual(expected);
+      if (!remains) return;
+
+      // With the disk working again, the scheduled rewrite proves the change.
+      control.renameError = () => null;
+      control.syncDirectoryError = () => null;
+      control.unlinkError = () => null;
+      await advanceSettled(clock, fs, 60_000);
+      // No write can land now, so only an already proven record answers saved.
+      control.renameError = () => errno("EIO");
+      const repeated = await service.saveConfirmed(
+        confirmPin("repeated-confirm", proposed),
+      );
+      expect(repeated.saved).toBe(true);
+      expect(repeated.record.value).toEqual(proposed);
     },
   );
+
+  it("rewrites an unproven confirmed save without putting an earlier held restore back over it", async () => {
+    const dir = requireDirectory();
+    const control = new FsControl();
+    const syncFault = failArmedSync(control, 1);
+    const { service, clock, fs } = start(dir, control);
+    await service.load();
+    await scanEmpty(service);
+    const previous = pinnedOn(null, "previous");
+    await service.setItem({
+      requestId: "seed-restore",
+      id: layoutId,
+      value: previous,
+    });
+    await service.flush();
+    // Still owed: the clock has not reached its write.
+    await service.setItem({
+      requestId: "owed-edit",
+      id: layoutId,
+      value: pinnedOn(previous, "owed"),
+    });
+    // Each confirmed save renames twice: its change, then its rollback.
+    let recordRenames = 0;
+    control.renameError = (_from, to) => {
+      if (basename(to) !== "layout.json") return null;
+      recordRenames += 1;
+      return recordRenames === 4 ? errno("EIO") : null;
+    };
+
+    // Rolled back: the owed edit is held to be restored by a retry.
+    syncFault.arm();
+    const first = await service.saveConfirmed(
+      confirmPin("confirm-rolled-back", pinnedOn(previous, "first")),
+    );
+    expect(first.saved).toBe(false);
+    expect(first.record.value).toEqual(previous);
+
+    // Before that retry, a second save whose rollback fails stays live.
+    const confirmed = pinnedOn(previous, "second");
+    syncFault.arm();
+    const second = await service.saveConfirmed(
+      confirmPin("confirm-unproven", confirmed),
+    );
+    expect(second.saved).toBe(false);
+    expect(second.record.value).toEqual(confirmed);
+
+    await advanceSettled(clock, fs, 60_000);
+
+    expect((await readEnvelope(join(dir, "layout.json"))).body).toEqual(
+      confirmed,
+    );
+    const served = await service.open({
+      requestId: "after-rewrite",
+      importReport: { kind: "failed" },
+    });
+    expect(served.records[LAYOUT_KEY].value).toEqual(confirmed);
+  });
 
   it("keeps a committed confirmed save when a subsequent cleanup sync would fail", async () => {
     const dir = requireDirectory();
