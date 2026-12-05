@@ -1430,15 +1430,6 @@ export function createEpicReplicaRuntime(
                       callbacks.onSnapshot(frame, durability);
                       poolStatusAuthority = frame.authorityEpoch;
                       notePoolTaskReady();
-                      if (
-                        !poolTaskReady &&
-                        !poolTaskFenced &&
-                        control.facts.isWritableRole()
-                      ) {
-                        delivery.publish({
-                          poolTaskStatus: "awaiting-records",
-                        });
-                      }
                       if (hasCarriedWritesToSend())
                         drainWritePathsAfterReconnect();
                     });
@@ -1514,7 +1505,7 @@ export function createEpicReplicaRuntime(
                 event.ownsControlCycle &&
                 event.continuity === null
               ) {
-                clearPoolStatusAuthority();
+                poolStatusAuthority = null;
               }
               applyControlEvent(event);
               if (onPool && event.kind === "transport-status")
@@ -1666,14 +1657,6 @@ export function createEpicReplicaRuntime(
       fencePoolTask("failed");
   }
 
-  function clearPoolStatusAuthority(): void {
-    if (poolStatusAuthority === null) return;
-    poolStatusAuthority = null;
-    if (!poolTaskReady && !poolTaskFenced) {
-      delivery.publish({ poolTaskStatus: null });
-    }
-  }
-
   function notePoolTaskReady(): void {
     if (
       poolTaskFenced ||
@@ -1823,7 +1806,7 @@ export function createEpicReplicaRuntime(
   function resetAllPlanes(cause: ReplicaResetCause): void {
     records.overlay.invalidateDeleteAssociations();
     poolRecordsAuthority = null;
-    clearPoolStatusAuthority();
+    poolStatusAuthority = null;
     records.clearUnsyncedQueue();
     if (replacesTransportUnderReset(cause)) {
       control.beginFreshCycle();

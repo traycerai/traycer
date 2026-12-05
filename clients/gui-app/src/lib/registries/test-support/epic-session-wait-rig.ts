@@ -1059,7 +1059,7 @@ export async function openWaitRig(options: {
       authority.goCold(COMPUTER_HOST_ID);
     },
     poolServesAgain: async (sessionIndex) => {
-      await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
+      await waitFor(() => expect(spy.sessions.at(sessionIndex)).toBeDefined());
       const session = spy.sessions.at(sessionIndex);
       assertTestFixture(session, "expected the pool's new session");
       poolEpoch = `${name}-pool-${String(sessionIndex)}`;

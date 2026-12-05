@@ -141,7 +141,9 @@ export function EpicShell(props: EpicShellProps) {
           {waitingForSuccessor && presentation.targetHostId === POOL_HOST_ID ? (
             <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1">
               <span role="status" className="text-ui-sm">
-                Still connecting to {POOL_HOST_LABEL}…
+                {presentation.retryAtCapacity
+                  ? `Two attempts are still connecting to ${POOL_HOST_LABEL}.`
+                  : `Still connecting to ${POOL_HOST_LABEL}…`}
               </span>
               <RepointActions presentation={presentation} />
             </div>
@@ -379,7 +381,14 @@ function RepointActions(props: {
 }) {
   return (
     <div className="flex flex-wrap gap-2">
-      <Button size="sm" onClick={props.presentation.retry}>
+      <Button
+        size="sm"
+        disabled={
+          props.presentation.kind === "failed" &&
+          props.presentation.retryAtCapacity
+        }
+        onClick={props.presentation.retry}
+      >
         Retry
       </Button>
       {props.presentation.originalHostId !== null ? (

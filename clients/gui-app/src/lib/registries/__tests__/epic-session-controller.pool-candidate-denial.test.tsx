@@ -253,7 +253,7 @@ describe("a pool task loss reported to a session still being built", () => {
           kind: "failed",
           successorPending: true,
         });
-        expect(spy.sessions).toHaveLength(2);
+        expect(spy.sessions).toHaveLength(3);
 
         const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
           hasBinaryPayload: false,
@@ -281,7 +281,7 @@ describe("a pool task loss reported to a session still being built", () => {
         });
 
         expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
-        expect(spy.sessions).toHaveLength(2);
+        expect(spy.sessions).toHaveLength(3);
         expect(toastInfo).toHaveBeenCalledWith(
           expect.stringContaining(
             kind === "permissionChanged"

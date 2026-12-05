@@ -103,7 +103,7 @@ describe("pool successor records after the establishment deadline", () => {
       await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 1);
     });
     expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
-    expect(spy.sessions).toHaveLength(2);
+    expect(spy.sessions).toHaveLength(3);
     expect(
       controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation,
     ).toMatchObject({
@@ -121,7 +121,53 @@ describe("pool successor records after the establishment deadline", () => {
       expect(registry.peek(EPIC_ID)).not.toBe(outgoingHandle),
     );
     expect(registry.peek(EPIC_ID)?.hostId).toBe(POOL_HOST_ID);
-    expect(spy.sessions).toHaveLength(2);
+    expect(spy.sessions).toHaveLength(3);
+  });
+
+  it("reopens a retry slot after repeated losses and lets manual Retry fill it immediately", async () => {
+    const { authority, controller, spy } = await openSeededTask(
+      COMPUTER,
+      "Pool retry slot",
+    );
+    act(() => {
+      authority.goCold(COMPUTER);
+    });
+    await waitFor(() => expect(spy.sessions).toHaveLength(2));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+    });
+    expect(spy.sessions).toHaveLength(3);
+    const first = spy.sessions.at(1);
+    const second = spy.sessions.at(2);
+    assertPoolTaskLanes(first, "expected first candidate");
+    assertPoolTaskLanes(second, "expected concurrent candidate");
+    const presentation = () =>
+      controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation;
+    expect(presentation()).toMatchObject({ retryAtCapacity: true });
+    act(() =>
+      first.status.onConnectionStatus("closed", { kind: "caller" }, null, null),
+    );
+    await waitFor(() => expect(spy.sessions).toHaveLength(4));
+    act(() =>
+      second.status.onConnectionStatus(
+        "closed",
+        { kind: "caller" },
+        null,
+        null,
+      ),
+    );
+    expect(spy.sessions).toHaveLength(4);
+    expect(presentation()).toMatchObject({
+      successorPending: true,
+      retryAtCapacity: false,
+    });
+    act(() => controller.retry(EPIC_ID));
+    expect(spy.sessions).toHaveLength(5);
+    expect(presentation()).toMatchObject({ retryAtCapacity: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(spy.sessions).toHaveLength(5);
   });
 
   it("stops automatic retries after a terminal refusal before status admission", async () => {
@@ -168,7 +214,7 @@ describe("pool successor records after the establishment deadline", () => {
     expect(presentation).not.toMatchObject({ successorPending: true });
   });
 
-  it("backs off after a silent candidate, retaining the outgoing handle until the next rung", async () => {
+  it("caps silent pool attempts at two and installs the first even after a long wait", async () => {
     const { registry, spy, outgoing, outgoingHandle } = await openSeededTask(
       POOL_HOST_ID,
       "Silent pool task",
@@ -207,9 +253,20 @@ describe("pool successor records after the establishment deadline", () => {
     expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
     });
-    await waitFor(() => expect(spy.sessions).toHaveLength(4));
+    expect(spy.sessions).toHaveLength(3);
     expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
+    act(() =>
+      second.status.onSnapshot(poolStatusLaneSnapshot("other-epoch"), true),
+    );
+    seedLanes(first, "pool-deploy-epoch", "Original attempt won");
+    await waitFor(() =>
+      expect(registry.peek(EPIC_ID)?.store.getState().snapshotLoaded).toBe(
+        true,
+      ),
+    );
+    expect(registry.peek(EPIC_ID)).not.toBe(outgoingHandle);
+    expect(spy.sessions).toHaveLength(3);
   });
 });
