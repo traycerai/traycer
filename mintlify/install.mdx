@@ -157,13 +157,13 @@ For an existing installation, quit Desktop and use `traycer data migrate` rather
 
 ### The App
 
-On Arch Linux, download the new `.pkg.tar.zst` from GitHub Releases and install it with the same `pacman -U` command.
+On Arch Linux, update the app manually, including when a host requires a newer version. Download the new `.pkg.tar.zst` from [GitHub Releases](https://github.com/traycerai/traycer/releases) and install it with `pacman -U`.
 
 On macOS, Windows, and Linux AppImage, `.deb`, and `.rpm` installs, Traycer checks for new versions in the background. You choose when to download them.
 
 To check yourself, choose **Help › Check for Updates**, or **Check for Updates** in the tray menu.
 
-Traycer installs stable releases. It offers a release candidate only when a host you use needs one, and asks you first.
+Traycer installs stable releases. On macOS, Windows, and Linux AppImage, `.deb`, and `.rpm` installs, Traycer offers a release candidate only when a host you use needs one and asks before switching.
 
 - **macOS:** Traycer has to run from your Applications folder to update. If you open it from somewhere else, such as the disk image, it offers **Move to Applications Folder**.
 - **Windows:** once an update is downloaded, restart Traycer from the update button to install it.
