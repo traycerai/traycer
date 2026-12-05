@@ -835,6 +835,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.identity.get": "target-host",
   "host.identity.set": "target-host",
   "host.accountSettings.refresh": "target-host",
+  "host.previousAccount.read": "target-host",
+  "host.previousAccount.remove": "target-host",
   "host.notificationHooks.save": "target-host",
   "host.notificationHooks.status": "target-host",
   "host.notificationHooks.test": "target-host",

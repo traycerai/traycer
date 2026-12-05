@@ -18,6 +18,11 @@ import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { formatServiceLifecycleWarning } from "../service";
 import {
+  PREVIOUS_ACCOUNT_STILL_HERE,
+  readPreviousAccount,
+  REMOVE_PREVIOUS_COMMAND,
+} from "../host/previous-account";
+import {
   formatCredentialProvisionNote,
   maybeProvisionCredential,
   runSignInPreflight,
@@ -210,6 +215,11 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
               args.team,
             )
           : null;
+        const held =
+          args.lifecycleOrigin === "terminal" &&
+          result.running &&
+          result.postSwapError === null &&
+          (await readPreviousAccount())?.held === true;
         let human = buildHuman(
           result,
           responsiveness,
@@ -238,8 +248,9 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             authPreflight,
             credentialProvision,
           },
-          human:
-            teamBinding !== null
+          human: held
+            ? `✗ ${PREVIOUS_ACCOUNT_STILL_HERE}.\n  Remove them: ${REMOVE_PREVIOUS_COMMAND}`
+            : teamBinding !== null
               ? `${human}; belongs to ${teamBinding.environment.label}`
               : teamInstallReceipt !== null && attended?.kind === "enrol"
                 ? `${human}\n${teamEnrolmentConfirmation(attended.slug)}`
@@ -253,6 +264,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           // payload is unchanged: Desktop trusts a terminal `ok` line over a
           // non-zero exit and already maps `postSwapError` to a failed converge.
           exitCode:
+            held ||
             result.postSwapError !== null ||
             (args.team !== null &&
               teamBinding === null &&
