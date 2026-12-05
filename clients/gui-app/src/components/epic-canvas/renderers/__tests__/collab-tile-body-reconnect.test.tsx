@@ -2456,7 +2456,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(screen.queryByText(/reconnect/i)).toBeNull();
   });
 
-  it("holds same-guid local edits queued before the marked seed and reconciles once when writable", async () => {
+  it("replays same-GUID edits queued while read-only once the body becomes writable", async () => {
     const rig = createBodyRig(new Map(), TEST_USER_ID);
     opened.push(rig.handle);
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
@@ -2468,9 +2468,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     const editorContent = screen.getByTestId("editor-content");
     expect(editorContent.dataset.editorReady).toBe("true");
-    expect(latestBodyEditor()?.view.dom.getAttribute("contenteditable")).toBe(
-      "true",
-    );
+    expect(
+      editorContent
+        .querySelector("[data-artifact-editor]")
+        ?.getAttribute("contenteditable"),
+    ).toBe("true");
 
     const body = rig.handle.store.getState().getArtifactFragment(NODE_A.id);
     if (body === null) throw new Error("the seeded body should be resident");
@@ -2584,9 +2586,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     const editorContent = screen.getByTestId("editor-content");
     expect(editorContent.dataset.editorReady).toBe("true");
-    expect(latestBodyEditor()?.view.dom.getAttribute("contenteditable")).toBe(
-      "true",
-    );
+    expect(
+      editorContent
+        .querySelector("[data-artifact-editor]")
+        ?.getAttribute("contenteditable"),
+    ).toBe("true");
 
     await rig.seedDoc(NODE_A.id, "guid-viewer", true);
     expect(latestBodyEditor()?.isEditable).toBe(false);
@@ -2658,9 +2662,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     const incomingEditor = screen.getByTestId("editor-content");
     expect(incomingEditor.dataset.editorReady).toBe("true");
-    expect(latestBodyEditor()?.view.dom.getAttribute("contenteditable")).toBe(
-      "false",
-    );
+    expect(
+      incomingEditor
+        .querySelector("[data-artifact-editor]")
+        ?.getAttribute("contenteditable"),
+    ).toBe("false");
     expect(incoming.outboundWrites).toHaveLength(0);
     expect(outgoing.outboundWrites).toHaveLength(outgoingWritesAtRepoint);
     expect(registry.retainedQueueSizesForTests(EPIC_ID)).toEqual([
