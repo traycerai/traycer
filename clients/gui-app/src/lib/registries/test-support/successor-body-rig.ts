@@ -35,6 +35,7 @@ import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
@@ -677,7 +678,13 @@ export async function openProofScenario(
     handle: OpenEpicStoreHandle | null;
     release: () => void;
     closed: boolean;
-  } = { handle: null, release: () => undefined, closed: false };
+    ensureHandoff: () => void;
+  } = {
+    handle: null,
+    release: () => undefined,
+    closed: false,
+    ensureHandoff: () => undefined,
+  };
   const followTile = (): void => {
     if (tile.closed) return;
     const current = registry.peek(epicId);
@@ -689,6 +696,27 @@ export async function openProofScenario(
       .getState()
       .acquireArtifactBodyLease(artifactId);
     const unmount = shownBy.observeMountedBody?.(artifactId);
+    let unregisterHandoff: (() => void) | null = null;
+    let unsubscribeForBody: (() => void) | null = null;
+    const ensureHandoff = (): boolean => {
+      if (unregisterHandoff !== null) return true;
+      if (shownBy.store.getState().getArtifactFragment(artifactId) === null)
+        return false;
+      const registration = registerRecordingBodyEditorHandoff(
+        shownBy,
+        artifactId,
+        () => true,
+      );
+      unregisterHandoff = () => registration.unregister();
+      unsubscribeForBody?.();
+      unsubscribeForBody = null;
+      return true;
+    };
+    if (!ensureHandoff()) {
+      const subscribe = shownBy.store.subscribe;
+      unsubscribeForBody = subscribe.call(shownBy.store, ensureHandoff);
+      ensureHandoff();
+    }
     const stopWriter = shownBy.registerBodyWriter?.(
       artifactId,
       () => undefined,
@@ -696,10 +724,14 @@ export async function openProofScenario(
     tile.handle = shownBy;
     tile.release = () => {
       stopWriter?.();
+      unsubscribeForBody?.();
+      unregisterHandoff?.();
       unmount?.();
       releaseLease();
     };
+    tile.ensureHandoff = ensureHandoff;
     releasePrevious();
+    tile.ensureHandoff();
   };
   onTestFinished(() => tile.release());
   const shownTexts = (): string[] | null => {
