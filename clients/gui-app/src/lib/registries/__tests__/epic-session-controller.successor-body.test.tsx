@@ -548,7 +548,7 @@ describe("the successor holds what the old server confirmed", () => {
     });
 
     it("keeps the existing 30-second pool-send pause when a request has no answer", async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1 });
       const scenario = await open(
         "minimum-position-pause-limit",
         [pool(6), computer(6)],
