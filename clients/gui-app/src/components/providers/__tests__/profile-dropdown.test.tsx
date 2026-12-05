@@ -267,7 +267,7 @@ describe("<ProfileDropdown />", () => {
           {},
         ),
         profileId: "signed-out",
-        label: "Signed out account",
+        label: "Lapsed",
       },
       {
         ...base,
@@ -294,7 +294,7 @@ describe("<ProfileDropdown />", () => {
     for (const [label, status] of [
       ["Revoking", "Disconnecting: signed out."],
       ["Refused", "Refused by provider"],
-      ["Signed out account", "Signed out"],
+      ["Lapsed", "Signed out"],
       ["Waiting", "Not ready yet"],
       ["Unreadable", "Unreadable profile"],
     ] as const) {

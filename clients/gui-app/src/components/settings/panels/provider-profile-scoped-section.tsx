@@ -780,7 +780,7 @@ function ProfileSummary({
           hold everything, and the email truncates only once it has a line
           largely to itself. */}
         <ProfileIdentity profile={profile} />
-        <Badge variant="outline" size="xs" className="shrink-0">
+        <Badge variant="outline" size="xs" wrap className="shrink-0">
           {inventory.badge}
         </Badge>
         {planText !== null ? (

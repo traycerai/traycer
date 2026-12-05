@@ -1,7 +1,6 @@
 import { isSyncedProviderProfile as profileUsesRecord } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   CREDENTIAL_STANDING_TEXT,
-  PERSON_NOTICE_TEXT,
   profileAccountStatusText,
   profileMissingHomeText,
   profileRevocationText,
@@ -131,15 +130,6 @@ export function resolvedProfileRow(
   return resolution.kind === "row" ? resolution.profile : null;
 }
 
-export function profilePersonNoticeText(
-  profile: ProviderProfile,
-): string | null {
-  const notice = profile.personNotice;
-  return notice === null || notice === undefined
-    ? null
-    : PERSON_NOTICE_TEXT[notice];
-}
-
 export function profileTerminalAccountLine(
   profile: ProviderProfile,
   computerName: string | null,
@@ -234,14 +224,13 @@ export function profileInventorySummary(
   if (status === null) return { badge: missingHome ?? probeText, detail: null };
   if (missingHome !== null) return { badge: status, detail: missingHome };
   // The computer's word for the person replaces the status words, detail included.
-  const unreadableReason =
-    profilePersonNoticeText(profile) === null &&
-    profile.readability?.kind === "unreadable"
-      ? profile.readability.reason
-      : null;
+  const showsUnreadableReason =
+    (profile.personNotice === null || profile.personNotice === undefined) &&
+    profile.readability?.kind === "unreadable" &&
+    profile.readability.reason !== null;
   return {
     badge: status,
-    detail: unreadableReason === null ? null : profileInventoryNotice(profile),
+    detail: showsUnreadableReason ? profileInventoryNotice(profile) : null,
   };
 }
 

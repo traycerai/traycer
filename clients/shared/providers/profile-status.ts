@@ -21,14 +21,12 @@ type UnusableMaterial = Exclude<
   "usable"
 >;
 
-export const PERSON_NOTICE_TEXT: Readonly<
+const PERSON_NOTICE_TEXT: Readonly<
   Record<ProviderProfilePersonNotice, string>
 > = {
   "needs-sign-in": "Needs a sign-in",
   waiting: "Not ready yet",
 };
-
-export const NOT_ON_THIS_COMPUTER_YET_TEXT = "Not on this computer yet";
 
 const REVOCATION_TEXT: Readonly<Record<RevocationCause, string>> = {
   "host-left-environment": "Disconnecting: this host left the environment.",
@@ -55,9 +53,7 @@ export function profileRevocationText(cause: RevocationCause | null): string {
  * sign-ins by itself is named a computer.
  */
 export function profileMissingHomeText(offersSignIns: boolean): string {
-  return offersSignIns
-    ? NOT_ON_THIS_COMPUTER_YET_TEXT
-    : "Not on this device yet";
+  return offersSignIns ? "Not on this computer yet" : "Not on this device yet";
 }
 
 /**
