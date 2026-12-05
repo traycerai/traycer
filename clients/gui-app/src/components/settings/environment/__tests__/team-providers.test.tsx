@@ -19,6 +19,7 @@ import {
 } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState, reachableHost } from "./mcp-skills-test-support";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -109,6 +110,8 @@ afterEach(() => {
   resetNegotiatedManifests();
   apiKeyPageHost.hostId = null;
   useSettingsEnvironmentPickStore.setState({ pick: null });
+  useProvidersFocusStore.getState().clearFocusHarnessId();
+  useProvidersFocusStore.getState().clearFocusTab();
   setSystemTabModalApi(null);
   vi.restoreAllMocks();
 });
@@ -684,5 +687,37 @@ describe("TeamProviders items", () => {
     expect(
       harness.paramsOf("environment.configuration.items").length,
     ).toBeGreaterThan(0);
+  });
+
+  it("opens a Providers link that lands here on its provider and keeps none of it for a later page", async () => {
+    // A chat's Sign in once Settings has placed it on this team (its computer
+    // serves the team, or could not be entered): the computer is spent, the
+    // provider, account, sign-in and tab are not. Only a computer's own rail
+    // acts on an account or a sign-in, so a later visit to one must find
+    // nothing left.
+    useProvidersFocusStore.setState({
+      focusHarnessId: "cursor",
+      focusHostId: null,
+      focusTargetHostId: "host-chat",
+      focusProfileId: "profile-work",
+      startSignIn: true,
+      focusTab: "env",
+    });
+    const harness = mountTeamPage(
+      poolSource("editor"),
+      handlers(() => []),
+    );
+    render(<TeamProviders />, { wrapper: harness.Wrapper });
+
+    await screen.findByRole("navigation", { name: "Providers" });
+    expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
+    expect(useProvidersFocusStore.getState()).toMatchObject({
+      focusHarnessId: null,
+      focusHostId: null,
+      focusTargetHostId: null,
+      focusProfileId: null,
+      startSignIn: false,
+      focusTab: null,
+    });
   });
 });
