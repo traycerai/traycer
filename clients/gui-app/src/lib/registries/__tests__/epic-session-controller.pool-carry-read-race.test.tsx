@@ -142,7 +142,7 @@ interface ParkedSwap {
  * candidate becomes ready while the outgoing worker's chat read stays queued.
  */
 async function parkCarryRead(
-  replacement: "rollout" | "retry",
+  replacement: "rollout" | "retry" | "late-rollout",
 ): Promise<ParkedSwap> {
   const registry = __getOpenEpicRegistryForTests();
   const { controller, spy } = openPoolTab(TAB);
@@ -178,6 +178,8 @@ async function parkCarryRead(
   );
 
   assertPoolTaskLanes(outgoing, "expected the outgoing pool lanes");
+  if (replacement === "late-rollout")
+    vi.useFakeTimers({ shouldAdvanceTime: true });
   if (replacement === "retry") {
     closeUnavailable(outgoing.status);
     expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind).toBe(
@@ -195,6 +197,12 @@ async function parkCarryRead(
     expect(spy.sessions.at(1)?.status).not.toBeNull();
     expect(spy.sessions.at(1)?.state).not.toBeNull();
   });
+  if (replacement === "late-rollout") {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000);
+    });
+    expect(spy.sessions).toHaveLength(3);
+  }
   const outgoingWorker = spy.workers.at(0);
   assertTestFixture(outgoingWorker, "expected the outgoing worker");
   outgoingWorker.setDelivery("queued");
@@ -203,7 +211,7 @@ async function parkCarryRead(
   assertPoolTaskLanes(candidate, "expected the candidate pool lanes");
   // Ready, and still not installed: the swap is waiting on the read.
   expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
-  expect(presented).not.toContain("failed");
+  if (replacement !== "late-rollout") expect(presented).not.toContain("failed");
   const candidateFatal = fatals.at(-1);
   assertTestFixture(candidateFatal, "expected the candidate's fatal trigger");
   const candidateIndex = terminations.length - 1;
@@ -275,14 +283,14 @@ describe("a pool candidate that changes while the outgoing chat read is parked",
     expect(swap.candidateTerminated()).toBe(true);
   });
 
-  it("presents failed, installs nothing and disposes the candidate when its worker dies during the read", async () => {
+  it("replaces the candidate without installing it when its worker dies during the read", async () => {
     const swap = await parkCarryRead("rollout");
 
     act(() => {
       swap.candidateFatal();
     });
     await releaseRead(swap);
-    await waitFor(() => expect(swap.presented).toContain("failed"));
+    await waitFor(() => expect(swap.sessions).toHaveLength(3));
 
     expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(
       swap.outgoingHandle,
@@ -377,4 +385,34 @@ describe("a pool candidate that changes while the outgoing chat read is parked",
       expect(swap.presented).not.toContain("failed");
     },
   );
+
+  it("replaces a fully seeded winner whose status lane ends during the outgoing read", async () => {
+    try {
+      const swap = await parkCarryRead("late-rollout");
+      const alternative = swap.sessions.at(2);
+      assertPoolTaskLanes(alternative, "expected the live alternative");
+      expect(alternative.statusClosed && alternative.stateClosed).toBe(true);
+      act(() =>
+        swap.candidate.status.onConnectionStatus(
+          "closed",
+          { kind: "caller" },
+          null,
+          null,
+        ),
+      );
+      await releaseRead(swap);
+      const registry = __getOpenEpicRegistryForTests();
+      expect(registry.peek(EPIC_ID)).toBe(swap.outgoingHandle);
+      expect(swap.installed.size).toBe(0);
+      expect(swap.sessions).toHaveLength(4);
+      seedLanes(swap.sessions.at(3), NEXT_EPOCH);
+      await releaseRead(swap);
+      await waitFor(() => expect(swap.installed.size).toBe(1));
+      expect(registry.peek(EPIC_ID)?.store.getState().hostTransportStatus).toBe(
+        "open",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

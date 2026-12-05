@@ -2168,7 +2168,11 @@ function createEpicSessionController(): EpicSessionController {
     });
     run.cleanup = pool.stop;
     run.hasPendingSuccessor = () => entry.session === current && pool.pending();
-    run.outlivesCandidate = pool.runtimeFailed;
+    run.outlivesCandidate = (handle) => {
+      if (handle !== current.handle) return pool.runtimeFailed(handle);
+      pool.outgoingFailed();
+      return true;
+    };
     run.retryPoolMove = pool.retry;
     present(entry, {
       kind: "establishing",
@@ -2587,6 +2591,28 @@ function createEpicSessionController(): EpicSessionController {
       return false;
     }
 
+    function replaceLostPoolWinner(): boolean {
+      if (poolWinner === undefined) return false;
+      const state = poolWinner.store.getState();
+      if (
+        state.accessLost ||
+        state.epicDeleted !== null ||
+        state.poolTaskStatus === "failed"
+      )
+        return false;
+      if (
+        !isEpicSessionHandleDead(poolWinner) &&
+        state.hostTransportStatus !== "closed"
+      )
+        return false;
+      // A selected candidate may lose a required subscription while the
+      // outgoing session is still reading its pending writes.
+      settled = false;
+      run.cleanup();
+      bumpRetry(entry);
+      return true;
+    }
+
     function candidateReady(): boolean {
       const state = nextHandle.store.getState();
       if (targetHostId !== POOL_HOST_ID) return state.snapshotLoaded;
@@ -2595,6 +2621,7 @@ function createEpicSessionController(): EpicSessionController {
       // coordinator closes the tab. Presenting it "failed" offered a Retry
       // that meets the same verdict.
       if (state.accessLost || state.epicDeleted !== null) return true;
+      if (replaceLostPoolWinner()) return false;
       if (
         state.poolTaskStatus === "replace" &&
         !isEpicSessionHandleDead(nextHandle)
@@ -2606,9 +2633,7 @@ function createEpicSessionController(): EpicSessionController {
       }
       if (
         state.poolTaskStatus === "failed" ||
-        (poolWinner !== undefined &&
-          state.snapshotFetchError !== null &&
-          state.snapshotFetchError.code !== "EPIC_ACCESS_DENIED") ||
+        state.poolTaskStatus === "closed" ||
         isEpicSessionHandleDead(nextHandle)
       ) {
         failPending(state.poolTaskStatus === "failed");
@@ -2707,6 +2732,7 @@ function createEpicSessionController(): EpicSessionController {
         return;
       // A SECOND liveness question: not whether this re-point is still
       // wanted, but whether the thing it is about to install still exists.
+      if (replaceLostPoolWinner()) return;
       if (isEpicSessionHandleDead(nextHandle)) {
         failReplacement(outgoing);
         return;

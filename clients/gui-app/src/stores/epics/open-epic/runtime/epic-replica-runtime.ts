@@ -1651,10 +1651,24 @@ export function createEpicReplicaRuntime(
       fatal !== "EPIC_NOT_FOUND"
     ) {
       endPoolOpenStatus(fatal === null ? "closed" : "failed");
-      return;
-    }
-    if (fatal !== null || (event.carriesRecords && poolOpenStatus === "failed"))
+    } else if (
+      fatal !== null ||
+      (event.carriesRecords && poolOpenStatus === "failed")
+    )
       fencePoolTask("failed");
+    retireClosedPoolLanes();
+  }
+
+  function retireClosedPoolLanes(): void {
+    // Either subscription may still deliver the authoritative access verdict.
+    if (
+      !poolTaskReady &&
+      !poolTaskFenced &&
+      poolOpenStatus !== "pending" &&
+      control.sink.read().recordsTransportStatus === "closed"
+    ) {
+      fencePoolTask("closed");
+    }
   }
 
   function notePoolTaskReady(): void {
@@ -1670,7 +1684,7 @@ export function createEpicReplicaRuntime(
     delivery.publish({ poolTaskStatus: "status-ready" });
   }
 
-  function fencePoolTask(outcome: "replace" | "failed"): void {
+  function fencePoolTask(outcome: "replace" | "failed" | "closed"): void {
     if (poolTaskFenced) return;
     poolTaskFenced = true;
     if (outcome === "replace") {

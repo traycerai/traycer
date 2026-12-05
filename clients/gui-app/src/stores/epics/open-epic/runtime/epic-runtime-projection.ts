@@ -468,7 +468,12 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
  */
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
-  readonly poolTaskStatus: "status-ready" | "failed" | "replace" | null;
+  readonly poolTaskStatus:
+    | "status-ready"
+    | "failed"
+    | "replace"
+    | "closed"
+    | null;
   readonly poolReplacementWriteEvidence:
     | readonly PoolReplacementWriteEvidence[]
     | null;

@@ -56,6 +56,7 @@ const SLOW_POOL_DELAYS: Readonly<Record<string, number>> = {
   "slow-pool-worker-fatal": 5_000,
   "slow-pool-14s": 14_000,
   "slow-pool-16s": 16_000,
+  "slow-pool-outgoing-worker-fatal": 16_000,
   "slow-pool-40s": 40_000,
 };
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -297,6 +298,24 @@ async function exerciseSlowPoolFallback(options: {
         .disabled,
     ).toBe(true);
   }
+  if (loss === "slow-pool-outgoing-worker-fatal") {
+    const outgoing = rig.registry.peek(rig.epicId);
+    expect(outgoing?.hostId).toBe("host-a");
+    expect(rig.presentation()).toMatchObject({
+      kind: "failed",
+      successorPending: true,
+      retryAtCapacity: true,
+    });
+    rig.computerDies(rig.candidateAt(2));
+    await rig.flush();
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(
+      (result.getByRole("button", { name: "Retry" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(result.getByText(/two attempts are still connecting/i)).toBeTruthy();
+    return;
+  }
   expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
   expectFence(true);
   expect(editor()).toBe(held);
@@ -345,6 +364,7 @@ describe("canvas structure during a server move", () => {
     "pool-fenced-deadline",
     "slow-pool-14s",
     "slow-pool-16s",
+    "slow-pool-outgoing-worker-fatal",
     "slow-pool-40s",
     "slow-pool-worker-fatal",
   ])(

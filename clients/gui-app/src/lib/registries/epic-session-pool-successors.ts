@@ -57,17 +57,13 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       state.epicDeleted !== null ||
       state.poolTaskStatus === "replace" ||
       state.poolTaskStatus === "failed" ||
-      (delayed &&
-        state.snapshotFetchError !== null &&
-        state.snapshotFetchError.code !== "EPIC_ACCESS_DENIED") ||
       (state.snapshotLoaded && state.poolTaskStatus === "status-ready")
     ) {
       stop(handle);
       options.onDecision(handle);
     } else if (
       isEpicSessionHandleDead(handle) ||
-      (state.hostTransportStatus === "closed" &&
-        state.snapshotFetchError === null)
+      state.poolTaskStatus === "closed"
     ) {
       remove(handle);
       showDelay();
@@ -100,8 +96,6 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       deadlineTimer = window.setTimeout(
         () => {
           delayed = true;
-          // A terminal response can already be waiting for a corroborating lane.
-          for (const handle of attempts.keys()) decide(handle);
           if (attempts.size > 0) open();
           showDelay();
         },
@@ -110,6 +104,10 @@ export function createPoolSuccessors(options: PoolSuccessorOptions) {
       open();
     },
     pending: () => active,
+    outgoingFailed: () => {
+      delayed = true;
+      showDelay();
+    },
     retry: (): void => {
       if (!active || attempts.size === 2) return;
       options.backoff.cancel();

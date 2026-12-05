@@ -144,18 +144,23 @@ describe("pool successor records after the establishment deadline", () => {
     const presentation = () =>
       controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation;
     expect(presentation()).toMatchObject({ retryAtCapacity: true });
-    act(() =>
-      first.status.onConnectionStatus("closed", { kind: "caller" }, null, null),
-    );
-    await waitFor(() => expect(spy.sessions).toHaveLength(4));
-    act(() =>
-      second.status.onConnectionStatus(
+    const closeBoth = (session: typeof first) => {
+      session.status.onConnectionStatus(
         "closed",
         { kind: "caller" },
         null,
         null,
-      ),
-    );
+      );
+      session.state.onConnectionStatus(
+        "closed",
+        { kind: "caller" },
+        null,
+        null,
+      );
+    };
+    act(() => closeBoth(first));
+    await waitFor(() => expect(spy.sessions).toHaveLength(4));
+    act(() => closeBoth(second));
     expect(spy.sessions).toHaveLength(4);
     expect(presentation()).toMatchObject({
       successorPending: true,
@@ -187,7 +192,7 @@ describe("pool successor records after the establishment deadline", () => {
         {
           kind: "fatalError",
           details: {
-            code: "POOL_TASK_UNAVAILABLE",
+            code: "EPIC_NOT_FOUND",
             reason: "Pool task unavailable",
             incompatibleMethods: null,
             upgradeGuidance: null,
