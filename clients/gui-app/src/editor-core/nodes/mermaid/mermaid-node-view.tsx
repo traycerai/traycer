@@ -64,13 +64,9 @@ interface RenderState {
   readonly error: string;
 }
 
-function diagramDisplayCode(
-  editing: boolean,
-  pending: boolean,
-  draft: string,
-  raw: string,
-): string {
-  return editing && pending ? draft : raw;
+interface PendingAttributeCommit {
+  readonly id: number;
+  readonly run: () => void;
 }
 
 export function MermaidNodeView(props: NodeViewProps) {
@@ -112,9 +108,10 @@ export function MermaidNodeView(props: NodeViewProps) {
   const openFullscreen = () =>
     readEditorOverlayAnchor(editor, () => setFullscreenOpen(true));
 
-  const activeCode = diagramDisplayCode(editing, pendingDraft, draft, rawCode);
+  const activeCode = editing ? draft : rawCode;
 
   const draftRef = useRef(draft);
+  const attrTimerRef = useRef<PendingAttributeCommit | null>(null);
   const sourceRef = useRef<EditorView | null>(null);
   const setSourceView = useCallback((view: EditorView | null) => {
     sourceRef.current = view;
@@ -130,11 +127,13 @@ export function MermaidNodeView(props: NodeViewProps) {
       if (!editor.isEditable) return;
       draftEdited.current = true;
       draftRef.current = code;
-      pendingDraftRef.current = true;
-      setPendingDraft(true);
+      const hasPendingChange = code !== rawCode;
+      pendingDraftRef.current = hasPendingChange;
+      setPendingDraft(hasPendingChange);
       setDraft(code);
+      if (!hasPendingChange) notifyEditorInputSettled(editor);
     },
-    [editor],
+    [editor, rawCode],
   );
   useEffect(() => {
     draftRef.current = draft;
@@ -174,37 +173,43 @@ export function MermaidNodeView(props: NodeViewProps) {
         if (!editing) return true;
         const source = sourceRef.current;
         if (source?.composing || source?.compositionStarted) return false;
-        if (!pendingDraftRef.current) return true;
         const pos = getPos();
         if (typeof pos !== "number") return false;
         const current = editor.state.doc.nodeAt(pos);
         if (current === null || current.type.name !== "mermaidBlock")
           return false;
-        if (current.attrs.code !== draftRef.current) {
-          commitDraft(draftRef.current);
-        } else {
-          pendingDraftRef.current = false;
-          setPendingDraft(false);
-        }
-        return editor.state.doc.nodeAt(pos)?.attrs.code === draftRef.current;
+        const timer = attrTimerRef.current;
+        if (timer === null) return !pendingDraftRef.current;
+        window.clearTimeout(timer.id);
+        timer.run();
+        const installed = editor.state.doc.nodeAt(pos);
+        return (
+          installed !== null &&
+          installed.type.name === current.type.name &&
+          installed.attrs.code === draftRef.current
+        );
       }),
-    [commitDraft, editing, editor, getPos],
+    [editing, editor, getPos],
   );
 
   // Debounced attribute commit - writes flow to Yjs at most every 300ms.
-  const attrTimerRef = useRef<number | null>(null);
   useEffect(() => {
     if (!editing || !editable || !pendingDraft) return;
     if (draft === rawCode) return;
     if (attrTimerRef.current !== null)
-      window.clearTimeout(attrTimerRef.current);
-    attrTimerRef.current = window.setTimeout(() => {
+      window.clearTimeout(attrTimerRef.current.id);
+    let timer: PendingAttributeCommit | null = null;
+    const run = () => {
+      if (timer === null || attrTimerRef.current !== timer) return;
       attrTimerRef.current = null;
       if (pendingDraftRef.current) commitDraft(draftRef.current);
-    }, ATTR_DEBOUNCE_MS);
+    };
+    const id = window.setTimeout(run, ATTR_DEBOUNCE_MS);
+    timer = { id, run };
+    attrTimerRef.current = timer;
     return () => {
-      if (attrTimerRef.current !== null) {
-        window.clearTimeout(attrTimerRef.current);
+      window.clearTimeout(id);
+      if (attrTimerRef.current === timer) {
         attrTimerRef.current = null;
       }
     };
@@ -290,7 +295,7 @@ export function MermaidNodeView(props: NodeViewProps) {
     if (editing) {
       // Flush any pending debounce on close.
       if (attrTimerRef.current !== null) {
-        clearTimeout(attrTimerRef.current);
+        clearTimeout(attrTimerRef.current.id);
         attrTimerRef.current = null;
       }
       if (pendingDraftRef.current && draftRef.current !== rawCode) {

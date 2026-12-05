@@ -99,8 +99,8 @@ describe("Mermaid handoff drain", () => {
     act(() => {
       firstSource.dispatch({ changes: { from: 0, insert: "graph A" } });
       secondSource.dispatch({ changes: { from: 0, insert: "graph B" } });
-      expect(drainEditorInput(first.editor)).toBe(true);
     });
+    act(() => expect(drainEditorInput(first.editor)).toBe(true));
     const outgoing = JSON.stringify(first.fragment.toJSON());
     expect(outgoing).toContain("graph A");
     expect(outgoing).toContain("graph B");
@@ -207,8 +207,8 @@ describe("Mermaid handoff drain", () => {
     expect(handoff.current.drain()).toBe(true);
     act(() => {
       sourceView.dispatch({ changes: { from: 0, insert: "graph TD" } });
-      expect(drainEditorInput(editor)).toBe(true);
     });
+    act(() => expect(drainEditorInput(editor)).toBe(true));
     const draft = sourceView.state.doc.toString();
     const next = makeBody(draft);
     const outgoingBefore = Y.encodeStateAsUpdate(first.doc);
@@ -216,19 +216,21 @@ describe("Mermaid handoff drain", () => {
     if (prepared === null) throw new Error("Expected prepared handoff");
     act(() => {
       prepared.install();
+    });
+    act(() => {
       sourceView.dispatch({
         changes: { from: sourceView.state.doc.length, insert: "!" },
       });
-      expect(drainEditorInput(editor)).toBe(true);
     });
+    act(() => expect(drainEditorInput(editor)).toBe(true));
     expect(editor.state.doc.firstChild?.attrs.code).toBe(`${draft}!`);
     expect(Y.encodeStateAsUpdate(first.doc)).toEqual(outgoingBefore);
     act(() => {
       sourceView.dispatch({
         changes: { from: sourceView.state.doc.length, insert: "?" },
       });
-      expect(drainEditorInput(editor)).toBe(true);
     });
+    act(() => expect(drainEditorInput(editor)).toBe(true));
     expect(editor.state.doc.firstChild?.attrs.code).toBe(`${draft}!?`);
     expect(Y.encodeStateAsUpdate(first.doc)).toEqual(outgoingBefore);
     hook.unmount();
@@ -236,6 +238,300 @@ describe("Mermaid handoff drain", () => {
     next.awareness.destroy();
     first.doc.destroy();
     next.doc.destroy();
+  });
+
+  it("matches the post-commit input latch when the handoff drains the timer callback", async () => {
+    const run = async () => {
+      const user = { name: "Synthetic", color: "#112233" };
+      const makeBody = (code: string) => {
+        const doc = new Y.Doc();
+        const fragment = doc.getXmlFragment("default");
+        const awareness = new Awareness(doc);
+        const block = new Y.XmlElement("mermaidBlock");
+        block.setAttribute("code", code);
+        fragment.insert(0, [block]);
+        return { doc, fragment, awareness };
+      };
+      const first = makeBody("graph TD");
+      const handoff: { current: EditorHandoff | null } = { current: null };
+      const hook = renderHook(() =>
+        useCollabTileEditor({
+          ...first,
+          editable: true,
+          user,
+          onCommentShortcut: null,
+          anchorScope: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+          registerHandoff: (value) => {
+            handoff.current = value;
+            return () => {
+              handoff.current = null;
+            };
+          },
+        }),
+      );
+      await waitFor(() => expect(hook.result.current).not.toBeNull());
+      const editor = hook.result.current;
+      if (editor === null || handoff.current === null)
+        throw new Error("Expected editor handoff");
+      const rendered = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EditorContext.Provider value={{ editor }}>
+            <EditorContent editor={editor} />
+          </EditorContext.Provider>
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        await rendered.findByRole("button", { name: "Edit source" }),
+      );
+      const sourceRef: { current: EditorView | null } = { current: null };
+      await waitFor(() => {
+        const content =
+          rendered.container.querySelector<HTMLElement>(".cm-content");
+        sourceRef.current =
+          content === null ? null : EditorView.findFromDOM(content);
+        expect(sourceRef.current).not.toBeNull();
+      });
+      if (sourceRef.current === null) throw new Error("Expected source view");
+      const source = sourceRef.current;
+      const incoming = "graph TD!\nA-->B";
+      const successor = makeBody(incoming);
+      try {
+        vi.useFakeTimers();
+        act(() => {
+          source.dispatch({
+            changes: { from: source.state.doc.length, insert: "!" },
+          });
+        });
+        act(() => {
+          expect(handoff.current?.drain()).toBe(true);
+          const drained = first.fragment.get(0);
+          if (!(drained instanceof Y.XmlElement))
+            throw new Error("Expected drained diagram");
+          expect(String(drained.getAttribute("code"))).toBe("graph TD!");
+          const install = handoff.current?.prepareInstall(successor);
+          if (install === null || install === undefined)
+            throw new Error("Missing successor install");
+          install.install();
+        });
+        act(() => {
+          source.dispatch({
+            changes: { from: source.state.doc.length, insert: "?" },
+          });
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(201);
+        });
+        expect(source.state.doc.toString()).toBe("graph TD!?");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(350);
+        });
+        const resultNode = successor.fragment.get(0);
+        if (!(resultNode instanceof Y.XmlElement))
+          throw new Error("Expected persisted diagram");
+        expect(String(resultNode.getAttribute("code"))).toBe("graph TD!?");
+        return source.state.doc.toString();
+      } finally {
+        vi.useRealTimers();
+        rendered.unmount();
+        hook.unmount();
+        first.awareness.destroy();
+        successor.awareness.destroy();
+        first.doc.destroy();
+        successor.doc.destroy();
+      }
+    };
+
+    expect(await run()).toBe("graph TD!?");
+  });
+
+  it("waits for the scheduled commit after a pre-effect drain and settles a reverted draft", async () => {
+    const user = { name: "Synthetic", color: "#112233" };
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment("default");
+    const awareness = new Awareness(doc);
+    const block = new Y.XmlElement("mermaidBlock");
+    block.setAttribute("code", "graph TD");
+    fragment.insert(0, [block]);
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        doc,
+        fragment,
+        awareness,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor handoff");
+    const rendered = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorContext.Provider value={{ editor }}>
+          <EditorContent editor={editor} />
+        </EditorContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      await rendered.findByRole("button", { name: "Edit source" }),
+    );
+    const sourceRef: { current: EditorView | null } = { current: null };
+    await waitFor(() => {
+      const content =
+        rendered.container.querySelector<HTMLElement>(".cm-content");
+      sourceRef.current =
+        content === null ? null : EditorView.findFromDOM(content);
+      expect(sourceRef.current).not.toBeNull();
+    });
+    if (sourceRef.current === null) throw new Error("Expected source view");
+    const source = sourceRef.current;
+    vi.useFakeTimers();
+    let settled = 0;
+    const stopListening = handoff.current.onInputSettled(() => {
+      settled += 1;
+    });
+    let writes = 0;
+    doc.on("update", () => {
+      writes += 1;
+    });
+    try {
+      let earlyDrain = true;
+      act(() => {
+        source.dispatch({
+          changes: { from: source.state.doc.length, insert: "!" },
+        });
+        earlyDrain = handoff.current?.drain() ?? false;
+      });
+      expect(earlyDrain).toBe(false);
+      expect(String(block.getAttribute("code"))).toBe("graph TD");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(String(block.getAttribute("code"))).toBe("graph TD!");
+      expect(settled).toBeGreaterThan(0);
+      expect(writes).toBe(1);
+
+      act(() => {
+        source.dispatch({
+          changes: { from: source.state.doc.length, insert: "?" },
+        });
+      });
+      act(() => {
+        source.dispatch({
+          changes: {
+            from: source.state.doc.length - 1,
+            to: source.state.doc.length,
+          },
+        });
+      });
+      act(() => expect(handoff.current?.drain()).toBe(true));
+      expect(String(block.getAttribute("code"))).toBe("graph TD!");
+      expect(writes).toBe(1);
+    } finally {
+      stopListening();
+      vi.useRealTimers();
+      rendered.unmount();
+      hook.unmount();
+      awareness.destroy();
+      doc.destroy();
+    }
+  });
+
+  it("does not run a pending callback after its Mermaid node is replaced", async () => {
+    const user = { name: "Synthetic", color: "#112233" };
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment("default");
+    const awareness = new Awareness(doc);
+    const block = new Y.XmlElement("mermaidBlock");
+    block.setAttribute("code", "graph TD");
+    fragment.insert(0, [block]);
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        doc,
+        fragment,
+        awareness,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null) throw new Error("Expected editor");
+    const rendered = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorContext.Provider value={{ editor }}>
+          <EditorContent editor={editor} />
+        </EditorContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      await rendered.findByRole("button", { name: "Edit source" }),
+    );
+    const sourceRef: { current: EditorView | null } = { current: null };
+    await waitFor(() => {
+      const content =
+        rendered.container.querySelector<HTMLElement>(".cm-content");
+      sourceRef.current =
+        content === null ? null : EditorView.findFromDOM(content);
+      expect(sourceRef.current).not.toBeNull();
+    });
+    if (sourceRef.current === null) throw new Error("Expected source view");
+    const source = sourceRef.current;
+    vi.useFakeTimers();
+    let writes = 0;
+    doc.on("update", () => {
+      writes += 1;
+    });
+    try {
+      act(() => {
+        source.dispatch({
+          changes: { from: source.state.doc.length, insert: "!" },
+        });
+      });
+      act(() => {
+        const replacement = editor.schema.nodes.paragraph.create(
+          null,
+          editor.schema.text("replacement"),
+        );
+        editor.view.dispatch(
+          editor.state.tr.replaceWith(
+            0,
+            editor.state.doc.content.size,
+            replacement,
+          ),
+        );
+        expect(drainEditorInput(editor)).toBe(false);
+      });
+      const writesAfterReplacement = writes;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(editor.state.doc.firstChild?.type.name).toBe("paragraph");
+      expect(writes).toBe(writesAfterReplacement);
+    } finally {
+      vi.useRealTimers();
+      rendered.unmount();
+      hook.unmount();
+      awareness.destroy();
+      doc.destroy();
+    }
   });
 
   const unreadInputOutcomes: string[] = [];
@@ -401,12 +697,13 @@ describe("Mermaid handoff drain", () => {
         });
         if (sourceRef.current === null) throw new Error("Expected source view");
         const source: EditorView = sourceRef.current;
+        vi.useFakeTimers();
         act(() => {
           source.dispatch({
             changes: { from: source.state.doc.length, insert: "!" },
           });
-          expect(drainEditorInput(editor)).toBe(true);
         });
+        act(() => expect(drainEditorInput(editor)).toBe(true));
         const localCode = source.state.doc.toString();
         const incoming =
           sourceMode === "equal" ? localCode : `${localCode}\nB-->C`;
@@ -447,8 +744,8 @@ describe("Mermaid handoff drain", () => {
             source.dispatch({
               changes: { from: source.state.doc.length, insert: "?" },
             });
-            expect(drainEditorInput(editor)).toBe(true);
           });
+          act(() => expect(drainEditorInput(editor)).toBe(true));
           const getCode = (fragment: Y.XmlFragment) => {
             const block = fragment.get(0);
             if (!(block instanceof Y.XmlElement))
@@ -469,15 +766,20 @@ describe("Mermaid handoff drain", () => {
               cancelable: true,
             });
           pressUndo();
-          act(() => expect(drainEditorInput(editor)).toBe(true));
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(501);
+          });
           const afterImmediateUndo = getCode(currentTarget);
           pressUndo();
-          act(() => expect(drainEditorInput(editor)).toBe(true));
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(501);
+          });
           return {
             afterImmediateUndo,
             afterSecondUndo: getCode(currentTarget),
           };
         } finally {
+          vi.useRealTimers();
           hook.unmount();
           first.awareness.destroy();
           successor.awareness.destroy();

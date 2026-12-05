@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
+import { readCollaborationRebind } from "@/editor-core/artifact-collaboration-rebind";
+import type { CollaborationBinding } from "@/editor-core/prepare-collaboration-transaction";
 import {
   useCollabTileEditor,
   type EditorHandoff,
@@ -20,7 +22,203 @@ function body(text: string) {
   return { doc, fragment, awareness: new Awareness(doc) };
 }
 
+async function openEditor(
+  binding: CollaborationBinding,
+  normalization: "append" | "clear",
+) {
+  const registration: { handoff: EditorHandoff | null } = { handoff: null };
+  const hook = renderHook(() =>
+    useCollabTileEditor({
+      ...binding,
+      editable: true,
+      user: { name: "Synthetic", color: "#112233" },
+      onCommentShortcut: null,
+      anchorScope: null,
+      placeholderText: "Start",
+      titlePlaceholderText: "Title",
+      registerHandoff: (handoff) => {
+        registration.handoff = handoff;
+        return () => {
+          registration.handoff = null;
+        };
+      },
+    }),
+  );
+  await waitFor(() => expect(hook.result.current).not.toBeNull());
+  const editor = hook.result.current;
+  const handoff = registration.handoff;
+  if (editor === null || handoff === null)
+    throw new Error("Expected editor and handoff");
+  void act(() => {
+    editor.registerPlugin(
+      new Plugin({
+        appendTransaction(transactions, _oldState, state) {
+          if (
+            !transactions.some(
+              (transaction) =>
+                readCollaborationRebind(transaction) !== undefined,
+            )
+          )
+            return null;
+          if (normalization === "clear")
+            return state.tr.delete(1, state.doc.content.size - 1);
+          if (state.doc.textContent.endsWith("!")) return null;
+          return state.tr.insertText("!", state.doc.content.size - 1);
+        },
+      }),
+    );
+  });
+  return { editor, handoff, hook };
+}
+
 describe("transactional editor handoff", () => {
+  it("refreshes the second prepared editor after the first normalizes the shared successor", async () => {
+    const firstBody = body("old first");
+    const secondBody = body("old second");
+    const successor = body("secured");
+    const first = await openEditor(firstBody, "append");
+    const second = await openEditor(secondBody, "append");
+    const writes: string[] = [];
+    successor.doc.on("update", () => writes.push(successor.fragment.toJSON()));
+    try {
+      const firstInstall = first.handoff.prepareInstall(successor);
+      const secondInstall = second.handoff.prepareInstall(successor);
+      if (firstInstall === null || secondInstall === null)
+        throw new Error("Expected both preparations");
+      const views = [first.editor.view, second.editor.view];
+      act(() => {
+        firstInstall.install();
+        secondInstall.install();
+      });
+      expect(first.hook.result.current).toBe(first.editor);
+      expect(second.hook.result.current).toBe(second.editor);
+      expect(first.editor.view).toBe(views[0]);
+      expect(second.editor.view).toBe(views[1]);
+      expect([
+        first.editor.state.doc.textContent,
+        second.editor.state.doc.textContent,
+      ]).toEqual(["secured!", "secured!"]);
+      expect(writes).toEqual(["<paragraph>secured!</paragraph>"]);
+      expect([
+        firstBody.fragment.toJSON(),
+        secondBody.fragment.toJSON(),
+      ]).toEqual([
+        "<paragraph>old first</paragraph>",
+        "<paragraph>old second</paragraph>",
+      ]);
+    } finally {
+      first.hook.unmount();
+      second.hook.unmount();
+      for (const binding of [firstBody, secondBody, successor])
+        binding.doc.destroy();
+    }
+  });
+
+  it("rebuilds on the secured successor when stock write-back skips clearing to the default", async () => {
+    const outgoing = body("old");
+    const successor = body("secured");
+    const outgoingBefore = Y.encodeStateAsUpdate(outgoing.doc);
+    const successorBefore = Y.encodeStateAsUpdate(successor.doc);
+    const { editor, handoff, hook } = await openEditor(outgoing, "clear");
+    try {
+      const proposal = handoff.prepareInstall(successor);
+      if (proposal === null) throw new Error("Expected preparation");
+      act(() => {
+        let fault: unknown;
+        try {
+          proposal.install();
+        } catch (error) {
+          fault = error;
+        }
+        expect(fault).toEqual(
+          new Error("Successor normalization did not write back"),
+        );
+        proposal.fallback(fault);
+      });
+      expect(editor.isDestroyed).toBe(true);
+      await waitFor(() =>
+        expect(hook.result.current?.state.doc.textContent).toBe("secured"),
+      );
+      expect(Y.encodeStateAsUpdate(successor.doc)).toEqual(successorBefore);
+      expect(Y.encodeStateAsUpdate(outgoing.doc)).toEqual(outgoingBefore);
+    } finally {
+      hook.unmount();
+      outgoing.doc.destroy();
+      successor.doc.destroy();
+    }
+  });
+
+  it.each([
+    "root dispatch sibling",
+    "root dispatch target",
+    "normalization observer",
+    "Yjs before normalization",
+  ])("falls back after a foreign successor write during %s", async (phase) => {
+    const outgoing = body("old");
+    const successor = body("secured");
+    const { editor, handoff, hook } = await openEditor(outgoing, "append");
+    const sibling = successor.doc.getText("sibling");
+    const writeToTarget = phase === "root dispatch target";
+    const beforePublication =
+      phase === "root dispatch sibling" || writeToTarget;
+    const foreignWrite = () => {
+      if (writeToTarget) {
+        const paragraph = successor.fragment.get(0);
+        const text =
+          paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+        if (!(text instanceof Y.XmlText))
+          throw new Error("Expected successor text");
+        successor.doc.transact(
+          () => text.insert(text.length, " peer"),
+          ySyncPluginKey,
+        );
+        return;
+      }
+      if (sibling.length === 0)
+        successor.doc.transact(
+          () => sibling.insert(0, "foreign"),
+          ySyncPluginKey,
+        );
+    };
+    try {
+      const proposal = handoff.prepareInstall(successor);
+      if (proposal === null) throw new Error("Expected preparation");
+      if (beforePublication) {
+        editor.on("beforeTransaction", ({ transaction }) => {
+          if (readCollaborationRebind(transaction) !== undefined)
+            foreignWrite();
+        });
+      } else if (phase === "normalization observer")
+        successor.doc.on("update", foreignWrite);
+      else successor.doc.on("beforeTransaction", foreignWrite);
+      act(() => {
+        let fault: unknown;
+        try {
+          proposal.install();
+        } catch (error) {
+          fault = error;
+        }
+        expect(fault).toEqual(new Error("Binding changed during handoff"));
+        proposal.fallback(fault);
+      });
+      expect(editor.isDestroyed).toBe(true);
+      const expectedText =
+        "secured" +
+        (beforePublication ? "" : "!") +
+        (writeToTarget ? " peer" : "");
+      await waitFor(() =>
+        expect(hook.result.current?.state.doc.textContent).toBe(expectedText),
+      );
+      expect(sibling.toJSON()).toBe(writeToTarget ? "" : "foreign");
+      expect(outgoing.fragment.toJSON()).toBe("<paragraph>old</paragraph>");
+    } finally {
+      successor.doc.off("update", foreignWrite);
+      successor.doc.off("beforeTransaction", foreignWrite);
+      hook.unmount();
+      outgoing.doc.destroy();
+      successor.doc.destroy();
+    }
+  });
   it("installs a nonidentical projection through the retained view and ordinary transaction path", async () => {
     const outgoing = body("old body");
     const successor = body("new body");

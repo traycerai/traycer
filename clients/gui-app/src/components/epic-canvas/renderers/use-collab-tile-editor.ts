@@ -154,10 +154,10 @@ function rebuildEditor(
   editor: Editor,
   prepared: PreparedCollaborationTransaction | null,
   recreate: () => void,
-  options: { reportFault: boolean; afterDestroy: () => void },
+  reportFault: boolean,
 ): void {
   try {
-    if (options.reportFault)
+    if (reportFault)
       captureReportIssueError({
         error: new Error("Editor installation failed"),
         componentStack: null,
@@ -169,13 +169,9 @@ function rebuildEditor(
       editor.destroy();
     } finally {
       try {
-        options.afterDestroy();
+        prepared?.dispose();
       } finally {
-        try {
-          prepared?.dispose();
-        } finally {
-          recreate();
-        }
+        recreate();
       }
     }
   }
@@ -438,50 +434,81 @@ export function useCollabTileEditor(
       )
         return null;
       let mutations = 0;
+      let installBaseline = 0;
       let outgoingMutations = 0;
+      let authorizedWrites = 0;
       let writingSuccessor = false;
-      const onMutation: Parameters<typeof binding.fragment.observeDeep>[0] = (
-        _events,
-        transaction,
-      ) => {
-        if (!writingSuccessor || transaction.origin !== ySyncPluginKey)
-          mutations += 1;
+      const onMutation = (transaction: Y.Transaction) => {
+        if (
+          transaction.changed.size === 0 &&
+          transaction.deleteSet.clients.size === 0 &&
+          transaction.beforeState.size === transaction.afterState.size &&
+          Array.from(transaction.afterState).every(
+            ([client, clock]) => transaction.beforeState.get(client) === clock,
+          )
+        )
+          return;
+        if (writingSuccessor) {
+          const confined = Array.from(transaction.changed.keys()).every(
+            (type) => {
+              for (
+                let parent: typeof type | null = type;
+                parent !== null;
+                parent = parent.parent
+              ) {
+                if (Object.is(parent, binding.fragment)) return true;
+              }
+              return false;
+            },
+          );
+          if (confined) {
+            authorizedWrites += 1;
+            return;
+          }
+        }
+        mutations += 1;
       };
-      binding.fragment.observeDeep(onMutation);
+      binding.doc.on("afterTransaction", onMutation);
       let observing = true;
       const stopObserving = () => {
         if (!observing) return;
         observing = false;
-        binding.fragment.unobserveDeep(onMutation);
+        binding.doc.off("afterTransaction", onMutation);
       };
       const assertFresh = () => {
-        if (mutations !== 0 || outgoingMutations !== 0)
+        if (mutations !== installBaseline || outgoingMutations !== 0)
           throw new Error("Binding changed during handoff");
       };
-      let prepared: PreparedCollaborationTransaction | null;
-      try {
-        prepared = prepareGuardedCollaborationTransaction(
-          editor,
-          binding,
-          user,
-          {
-            assertFresh,
-            withWriteback: (write) => {
-              writingSuccessor = true;
-              withCleanup(write, () => {
-                writingSuccessor = false;
-              });
-            },
+      const prepare = (): PreparedCollaborationTransaction | null =>
+        prepareGuardedCollaborationTransaction(editor, binding, user, {
+          assertFresh,
+          withWriteback: (write) => {
+            assertFresh();
+            const beforeWriteback = authorizedWrites;
+            writingSuccessor = true;
+            withCleanup(write, () => {
+              writingSuccessor = false;
+            });
+            assertFresh();
+            if (
+              authorizedWrites === beforeWriteback &&
+              !editor.state.doc.eq(prepared.transaction.doc)
+            )
+              throw new Error("Successor normalization did not write back");
           },
-        );
+        });
+      let initial: PreparedCollaborationTransaction | null;
+      try {
+        initial = prepare();
       } catch {
         stopObserving();
         return null;
       }
-      if (prepared === null) {
+      if (initial === null) {
         stopObserving();
         return null;
       }
+      let prepared = initial;
       const outgoingBinding = editorYjsBinding(editor);
       const outgoingFragment = outgoingBinding?.type;
       const outgoingDoc = outgoingBinding?.doc;
@@ -494,24 +521,34 @@ export function useCollabTileEditor(
       };
       const scroller = scrollContainerRef?.current ?? null;
       const scrollTop = scroller?.scrollTop ?? 0;
-      let anchor: { readonly position: number; readonly top: number } | null =
-        null;
-      try {
-        anchor = readScrollAnchor(editor, scroller, prepared);
-      } catch {
-        anchor = null;
-      }
       let status: "prepared" | "installed" | "disposed" | "failed" = "prepared";
       const validate = () => status === "prepared" && !editor.isDestroyed;
       return {
         install: () => {
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
+          installBaseline = mutations;
           if (observeOutgoingDoc) outgoingDoc.on("update", onOutgoingMutation);
           else if (observeOutgoing)
             outgoingFragment.observeDeep(onOutgoingMutation);
           withCleanup(
             () => {
+              if (installBaseline !== 0) {
+                const refreshed = prepare();
+                if (refreshed === null)
+                  throw new Error("Cannot refresh successor projection");
+                prepared.dispose();
+                prepared = refreshed;
+              }
+              let anchor: {
+                readonly position: number;
+                readonly top: number;
+              } | null = null;
+              try {
+                anchor = readScrollAnchor(editor, scroller, prepared);
+              } catch {
+                anchor = null;
+              }
               focusHandover?.capture(editor);
               captureCollaborationAnchors(editor, prepared.transaction);
               withHandoffGuard(editor, () => {
@@ -569,10 +606,7 @@ export function useCollabTileEditor(
             editor,
             prepared,
             () => setGeneration((value) => value + 1),
-            {
-              reportFault: true,
-              afterDestroy: () => {},
-            },
+            true,
           );
         },
       };
@@ -655,7 +689,7 @@ export function useCollabTileEditor(
         setFallbackBinding({ doc, fragment, awareness });
         setGeneration((value) => value + 1);
       },
-      { reportFault: false, afterDestroy: () => {} },
+      false,
     );
   }, [editor, doc, fragment, awareness, focusHandover, ownsBinding]);
   return editor;
