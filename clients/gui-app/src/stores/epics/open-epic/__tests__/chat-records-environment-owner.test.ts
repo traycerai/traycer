@@ -493,6 +493,71 @@ describe("an environment-owned `own` row, through the record table", () => {
       } finally {
         newerForeign.dispose();
       }
+
+      const streamed = newSession();
+      try {
+        const streamStore = streamed.store;
+        streamStore.getState().applyChatRecordDelta({
+          kind: "upsert",
+          epicId: "epic-test",
+          record: envRecord({
+            chatId: "chat-1",
+            originHostId: "synthetic-host",
+            origin: "own",
+            revision: 1,
+          }),
+        });
+        expect(streamStore.getState().chats.byId["chat-1"]).toMatchObject({
+          ownedByViewer: true,
+          docResident: null,
+        });
+
+        streamStore
+          .getState()
+          .applyChatRecords(
+            list18.chats,
+            streamStore.getState().peekChatIngestSeq(),
+          );
+
+        expect(streamStore.getState().chats.byId["chat-1"]).toMatchObject({
+          ownedByViewer: true,
+          docResident: false,
+        });
+      } finally {
+        streamed.dispose();
+      }
+
+      const archiveRead = newSession();
+      try {
+        archiveRead.store.getState().applyChatRecordDelta({
+          kind: "upsert",
+          epicId: "epic-test",
+          record: envRecord({
+            chatId: "chat-1",
+            originHostId: "synthetic-host",
+            origin: "own",
+            revision: 1,
+          }),
+        });
+        archiveRead.store.getState().applyConfirmedChatMutation({
+          kind: "upsert",
+          record: {
+            ...list18.chats[0],
+            archived: true,
+            archivedAt: null,
+          },
+        });
+
+        expect(archiveRead.store.getState().chats.byId["chat-1"]).toMatchObject(
+          {
+            ownedByViewer: true,
+            docResident: false,
+            archivedAt: 2,
+          },
+        );
+      } finally {
+        archiveRead.dispose();
+      }
     } finally {
       handle.dispose();
     }
@@ -645,6 +710,44 @@ describe("an environment-owned `own` row, through the record table", () => {
       expect(handle.store.getState().chats.allIds).toEqual(["creator-chat"]);
       expect(handle.store.getState().chats.byId["creator-chat"]).toMatchObject({
         ownedByViewer: true,
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+});
+
+describe("doc-resident chat record snapshots", () => {
+  it("keeps revision-zero document refreshes flowing through the record table", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      handle.store.getState().applyChatRecords(
+        [
+          record({
+            chatId: "doc-chat",
+            revision: 0,
+            docResident: true,
+            title: "Before document refresh",
+          }),
+        ],
+        null,
+      );
+      handle.store.getState().applyChatRecords(
+        [
+          record({
+            chatId: "doc-chat",
+            revision: 0,
+            docResident: true,
+            title: "After document refresh",
+          }),
+        ],
+        null,
+      );
+
+      expect(handle.store.getState().chats.byId["doc-chat"]).toMatchObject({
+        docResident: true,
+        title: "After document refresh",
       });
     } finally {
       handle.dispose();

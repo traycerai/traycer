@@ -238,10 +238,10 @@ function recordKey(ownerUserId: string, chatId: string): string {
  * demote retained rows before merging the next viewer's answer, and a higher
  * revision follows the ordinary revision ordering.
  *
- * This exception applies to snapshots and upserts. It changes only the
- * provenance stamp; the held summary remains intact at equal revision.
+ * Equal-revision creator changes keep the own stamp while admitting the
+ * separately ordered home and archive facts. Other held metadata stays intact.
  */
-function isSameRevisionCreatorOwnershipUpgrade(
+function isSameRevisionCreatorOwnershipChange(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): boolean {
@@ -249,29 +249,47 @@ function isSameRevisionCreatorOwnershipUpgrade(
     candidate.revision === held.revision &&
     candidate.originHostId === held.originHostId &&
     candidate.ownerUserId.startsWith("env_") &&
-    held.origin === "foreign" &&
-    candidate.origin === "own"
+    candidate.origin !== held.origin
   );
 }
 
-function preserveEqualRevisionUpgrade(
+function preserveEqualRevisionCreatorOwnership(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow | null,
 ): HeldChatRecordRow {
-  return held !== null && isSameRevisionCreatorOwnershipUpgrade(candidate, held)
-    ? {
-        ...held,
-        origin: candidate.origin,
-        docResident: held.docResident ?? candidate.docResident,
-      }
-    : candidate;
+  if (held === null || !isSameRevisionCreatorOwnershipChange(candidate, held)) {
+    return candidate;
+  }
+  return {
+    ...held,
+    origin: "own",
+    docResident: held.docResident ?? candidate.docResident,
+    archived: candidate.archived,
+    archivedAt: candidate.archivedAt,
+  };
+}
+
+function isSameRevisionCreatorArchiveChange(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    candidate.revision === held.revision &&
+    candidate.originHostId === held.originHostId &&
+    candidate.ownerUserId.startsWith("env_") &&
+    candidate.origin === "own" &&
+    held.origin === "own" &&
+    (candidate.archived !== held.archived ||
+      candidate.archivedAt !== held.archivedAt)
+  );
 }
 
 function chatRowSupersedesOnSnapshot(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): boolean {
-  if (isSameRevisionCreatorOwnershipUpgrade(candidate, held)) return true;
+  if (isSameRevisionCreatorOwnershipChange(candidate, held)) return true;
+  if (isSameRevisionCreatorArchiveChange(candidate, held)) return true;
   if (held.docResident === null) return true;
   if (held.docResident && candidate.docResident === true) return true;
   return candidate.revision > held.revision;
@@ -514,7 +532,7 @@ export function createChatRecordTable(
        */
       supersedesOnUpsert: (candidate, held) =>
         candidate.revision > held.revision ||
-        isSameRevisionCreatorOwnershipUpgrade(candidate, held),
+        isSameRevisionCreatorOwnershipChange(candidate, held),
       recency: {
         // The patch addresses the same owner-scoped identity the rows are
         // keyed by - `id` on the wire is this plane's `chatId`.
@@ -664,7 +682,7 @@ export function createChatRecordTable(
               const held = table.retainedRow(
                 recordKey(record.ownerUserId, record.chatId),
               );
-              return [preserveEqualRevisionUpgrade(record, held)];
+              return [preserveEqualRevisionCreatorOwnership(record, held)];
             }
             const held = table.retainedRow(
               recordKey(record.ownerUserId, record.chatId),
@@ -700,7 +718,11 @@ export function createChatRecordTable(
             return published(table.republish());
           }
         }
-        return published(table.applyPointRead(mutation.record));
+        return published(
+          table.applyPointRead(
+            preserveEqualRevisionCreatorOwnership(mutation.record, held),
+          ),
+        );
       }
       confirmedDeletions.add(identityKey(mutation));
       confirmedDeletionsOnHost.add(
@@ -763,7 +785,7 @@ export function createChatRecordTable(
       const heldHome = held === null ? null : held.docResident;
       return published(
         table.applyUpsert(
-          preserveEqualRevisionUpgrade(
+          preserveEqualRevisionCreatorOwnership(
             { ...delta.record, docResident: heldHome },
             held,
           ),
