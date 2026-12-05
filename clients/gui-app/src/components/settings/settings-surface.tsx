@@ -1,3 +1,7 @@
+import {
+  SettingsDefaultHost,
+  useOpenSettingsHost,
+} from "@/components/settings/settings-default-host";
 import { useRouterState } from "@tanstack/react-router";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
@@ -37,7 +41,8 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
   // the index falls through to General exactly as its `<Navigate>` did.
   const isMobile = useIsMobileViewport();
 
-  return (
+  const held = useOpenSettingsHost();
+  const content = (
     <div
       data-settings-touch-scope
       className={cn(
@@ -63,6 +68,7 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
       </div>
     </div>
   );
+  return <SettingsDefaultHost value={held}>{content}</SettingsDefaultHost>;
 }
 
 /** The section this path selects, or `null` at the `/settings` index. */

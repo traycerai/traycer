@@ -915,7 +915,18 @@ function readFleetMembership(input: unknown): {
   };
 }
 
+function readDepartures(value: unknown): {
+  departedHostIds?: readonly string[];
+} {
+  return Array.isArray(value) &&
+    value.every((id): id is string => typeof id === "string")
+    ? { departedHostIds: value }
+    : {};
+}
+
 export interface SelectionChange {
+  returnedToDepartedHost?: true;
+  departedHostIds?: readonly string[];
   fleetMembership?: SelectionFleetMembership;
   preferredHostId: string | null;
   /**
@@ -963,6 +974,10 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       ? cause
       : "failover";
   return {
+    ...(record.returnedToDepartedHost === true
+      ? { returnedToDepartedHost: true }
+      : {}),
+    ...readDepartures(record.departedHostIds),
     ...readFleetMembership(record.fleetMembership),
     preferredHostId,
     targetHostId,
@@ -1034,6 +1049,7 @@ export function parseActivateResult(raw: unknown): ActivateResult {
  * state is always reconstructible from (snapshot, later events).
  */
 export interface SelectionAuthoritySnapshot {
+  departedHostIds?: readonly string[];
   fleetMembership?: SelectionFleetMembership;
   contractVersion: number;
   revision: number;
@@ -1149,6 +1165,7 @@ export function parseSelectionAttachResult(
       ok: true,
       incarnationId,
       snapshot: {
+        ...readDepartures(snapshot.departedHostIds),
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
         revision: snapshot["revision"],
