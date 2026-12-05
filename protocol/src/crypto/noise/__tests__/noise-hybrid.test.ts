@@ -37,6 +37,7 @@ import {
   x25519Pair,
 } from "./hybrid-fixtures";
 import {
+  lowOrderX25519Cases,
   outOfRangeCoefficientKeys,
   xwingKeyWithMlKemHalf,
 } from "../../pq/__tests__/negative-vectors";
@@ -142,18 +143,17 @@ describe("a changed field or a wrong key", () => {
     },
   );
 
-  it("binds K into the transcript hash", async () => {
-    const hashWith = async (pqSeed: number): Promise<string> => {
-      const { initiator, responder } = await seededPair({
-        ...VECTOR_SECRETS,
-        pqSeed,
-      });
-      await responder.readMessage(await initiator.writeMessage(EMPTY));
-      await initiator.readMessage(await responder.writeMessage(EMPTY));
-      return bytesToHex(initiator.getHandshakeHash());
+  it("binds K into the transcript hash before any message", async () => {
+    const hashWith = async (pqSeed: number): Promise<Uint8Array> => {
+      const initiator = await createInitiator(
+        VECTOR_SECRETS,
+        S.publicKey,
+        initiatorHybrid(VECTOR_SECRETS, pqPublicKeyOf(pqSeed)),
+      );
+      return initiator.getHandshakeHash();
     };
 
-    expect(await hashWith(0x22)).not.toBe(await hashWith(0x23));
+    expect(await hashWith(0x22)).not.toEqual(await hashWith(0x23));
   });
 });
 
@@ -207,20 +207,19 @@ describe("each leg alone", () => {
     leg: Leg,
     truth: boolean,
   ): Promise<{
-    readonly message0: Uint8Array;
-    readonly rebuilt0: Uint8Array;
+    readonly honestHash: Uint8Array;
+    readonly adversaryHash: Uint8Array;
     readonly initiator: NoiseHandshakeState;
     readonly reply: Uint8Array;
   }> {
     const run = singleLeg(leg, truth);
     const initiator = await NoiseHandshakeState.create(run.honest());
     const message0 = await initiator.writeMessage(EMPTY);
-    const rebuilt0 = await run.rebuildMessage0();
-    const adversary = await NoiseHandshakeState.create(run.adversary());
-    await adversary.readMessage(rebuilt0);
+    const adversary = await run.adversary();
+    await adversary.readMessage(message0);
     return {
-      message0,
-      rebuilt0,
+      honestHash: initiator.getHandshakeHash(),
+      adversaryHash: adversary.getHandshakeHash(),
       initiator,
       reply: await adversary.writeMessage(EMPTY),
     };
@@ -230,7 +229,7 @@ describe("each leg alone", () => {
     "rejects the reply of a responder knowing the $leg results but not $missing",
     async ({ leg }) => {
       const run = await falseReply(leg, false);
-      expect(run.rebuilt0).not.toEqual(run.message0);
+      expect(run.adversaryHash).toEqual(run.honestHash);
 
       await expect(run.initiator.readMessage(run.reply)).rejects.toThrow(
         NoiseDecryptError,
@@ -244,8 +243,6 @@ describe("each leg alone", () => {
     "accepts the same construction once it also has $missing (control)",
     async ({ leg }) => {
       const run = await falseReply(leg, true);
-      expect(run.rebuilt0).toEqual(run.message0);
-
       await run.initiator.readMessage(run.reply);
 
       expect(run.initiator.isHandshakeComplete()).toBe(true);
@@ -536,6 +533,10 @@ describe("key validation", () => {
     ...outOfRangeCoefficientKeys.map(({ name, publicKey }) => ({
       name,
       value: Buffer.from(xwingKeyWithMlKemHalf(publicKey)).toString("base64"),
+    })),
+    ...lowOrderX25519Cases.map(({ name, publicKey }) => ({
+      name: `a low-order X25519 half (${name})`,
+      value: Buffer.from(publicKey).toString("base64"),
     })),
   ])("refuses $name", ({ value }) => {
     expect(() => decodeHostPqPublicKey(value)).toThrow(PqKeyError);

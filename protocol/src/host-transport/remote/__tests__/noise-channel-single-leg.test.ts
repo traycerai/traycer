@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NoiseDecryptError } from "../../../crypto/noise/errors";
-import {
-  NoiseHandshakeState,
-  type NoiseHandshakeConfig,
-} from "../../../crypto/noise/handshake-state";
+import { type NoiseHandshakeConfig } from "../../../crypto/noise/handshake-state";
 import {
   SINGLE_LEGS,
   singleLeg,
@@ -39,8 +36,6 @@ async function falseReply(
   leg: Leg,
   truth: boolean,
 ): Promise<{
-  readonly message0: Uint8Array;
-  readonly rebuilt0: Uint8Array;
   readonly channel: NoiseChannel;
   readonly reply: Uint8Array;
 }> {
@@ -51,12 +46,9 @@ async function falseReply(
     run.pq.publicKey,
   );
   const message0 = await channel.writeInitiatorMessage();
-  const rebuilt0 = await run.rebuildMessage0();
-  const adversary = await NoiseHandshakeState.create(run.adversary());
-  await adversary.readMessage(rebuilt0);
+  const adversary = await run.adversary();
+  await adversary.readMessage(message0);
   return {
-    message0,
-    rebuilt0,
     channel,
     reply: await adversary.writeMessage(new Uint8Array(0)),
   };
@@ -80,9 +72,6 @@ describe("the app's channel and a responder holding one leg", () => {
     "accepts the same construction once it also has $missing (control)",
     async ({ leg }) => {
       const run = await falseReply(leg, true);
-      // The channel ran the injected config, or these would differ.
-      expect(run.rebuilt0).toEqual(run.message0);
-
       await run.channel.readResponderMessage(run.reply);
 
       expect(run.channel.isEstablished()).toBe(true);

@@ -11,7 +11,6 @@ import {
   type MlKem768KeyPair,
   type XWingKeyPair,
 } from "@traycer/protocol/crypto/pq";
-import { bytesToHex } from "../../crypto/noise/bytes";
 import {
   NoiseHandshakeState,
   type NoiseDh,
@@ -39,10 +38,12 @@ export interface SingleLeg {
   readonly pq: XWingKeyPair;
   /** The initiator under test; each call holds its own copy of the one-time keys. */
   honest(): NoiseHandshakeConfig;
-  /** Message 0 as the adversary rebuilds it from what it knows. */
-  rebuildMessage0(): Promise<Uint8Array>;
-  /** The false responder, which reads the rebuilt message 0. */
-  adversary(): NoiseHandshakeConfig;
+  /**
+   * The false responder. It hashes the honest message 0's three sealed fields
+   * into its transcript without opening them, taking their plaintexts as known,
+   * so its transcript hash is the honest one and only its secrets differ.
+   */
+  adversary(): Promise<NoiseHandshakeState>;
 }
 
 /**
@@ -87,16 +88,7 @@ export function singleLeg(leg: Leg, truth: boolean): SingleLeg {
     leg === "X25519" && !truth
       ? new Uint8Array(32).fill(0x01)
       : kemSecret(staticSecret);
-  // The adversary's `es` in the rebuild: made with the private S it holds.
-  const rebuildDh: NoiseDh = (keyPair, publicKey) =>
-    leg === "KEM" && bytesToHex(publicKey) === bytesToHex(staticKeys.publicKey)
-      ? dh(heldStatic, ephemeral.publicKey)
-      : sharedDh(keyPair, publicKey);
-
-  function initiator(
-    stateDh: NoiseDh,
-    secret: () => Uint8Array,
-  ): NoiseHandshakeConfig {
+  function initiator(): NoiseHandshakeConfig {
     const keys = oneTime();
     return {
       role: "initiator",
@@ -108,10 +100,10 @@ export function singleLeg(leg: Leg, truth: boolean): SingleLeg {
         role: "initiator",
         remotePqPublicKey: pq.publicKey,
         localEphemeralKemKeyPair: keys.kemEphemeral,
-        dh: stateDh,
+        dh: sharedDh,
         encapsulateStatic: () => ({
           ciphertext: encapsulation.ciphertext.slice(),
-          sharedSecret: secret(),
+          sharedSecret: kemSecret(staticSecret),
         }),
         decapsulateEphemeral: (secretKey, ciphertext) =>
           kemSecret(mlKem768Decapsulate(secretKey, ciphertext)),
@@ -119,17 +111,8 @@ export function singleLeg(leg: Leg, truth: boolean): SingleLeg {
     };
   }
 
-  return {
-    staticKeys,
-    pq,
-    honest: () => initiator(sharedDh, () => kemSecret(staticSecret)),
-    rebuildMessage0: async () => {
-      const rebuild = await NoiseHandshakeState.create(
-        initiator(rebuildDh, adversaryStaticSecret),
-      );
-      return rebuild.writeMessage(new Uint8Array(0));
-    },
-    adversary: () => ({
+  async function adversary(): Promise<NoiseHandshakeState> {
+    const state = await NoiseHandshakeState.create({
       role: "responder",
       prologue: NOISE_PROLOGUE,
       localStaticKeyPair: heldStatic,
@@ -148,6 +131,27 @@ export function singleLeg(leg: Leg, truth: boolean): SingleLeg {
           };
         },
       },
-    }),
+    });
+    const symmetric = state["symmetric"];
+    const open = symmetric.decryptAndHash.bind(symmetric);
+    const known = [
+      encapsulation.ciphertext,
+      kemEphemeral.publicKey,
+      new Uint8Array(0),
+    ];
+    symmetric.decryptAndHash = async (ciphertext) => {
+      const plaintext = known.shift();
+      if (plaintext === undefined) return open(ciphertext);
+      await symmetric.mixHash(ciphertext);
+      return plaintext.slice();
+    };
+    return state;
+  }
+
+  return {
+    staticKeys,
+    pq,
+    honest: initiator,
+    adversary,
   };
 }

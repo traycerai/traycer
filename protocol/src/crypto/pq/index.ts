@@ -53,6 +53,117 @@ const MLKEM768_ENCODED_T_BYTES = 1152;
 /** The ML-KEM modulus. */
 const MLKEM_Q = 3329;
 
+const X25519_PUBLIC_KEY_BYTES = 32;
+
+/** A little-endian X25519 key: `first`, `middle` repeated, then `last`. */
+function x25519Key(first: number, middle: number, last: number): Uint8Array {
+  const bytes = new Uint8Array(X25519_PUBLIC_KEY_BYTES).fill(middle);
+  bytes[0] = first;
+  bytes[X25519_PUBLIC_KEY_BYTES - 1] = last;
+  return bytes;
+}
+
+/**
+ * The seven X25519 public keys of small order: 0 and 1, the two points of
+ * order 8, `p - 1`, and the non-canonical `p` and `p + 1` (libsodium's list).
+ * Every clamped scalar sends them to the all-zero result.
+ */
+const X25519_LOW_ORDER_KEYS: readonly Uint8Array[] = [
+  x25519Key(0x00, 0x00, 0x00),
+  x25519Key(0x01, 0x00, 0x00),
+  Uint8Array.of(
+    0xe0,
+    0xeb,
+    0x7a,
+    0x7c,
+    0x3b,
+    0x41,
+    0xb8,
+    0xae,
+    0x16,
+    0x56,
+    0xe3,
+    0xfa,
+    0xf1,
+    0x9f,
+    0xc4,
+    0x6a,
+    0xda,
+    0x09,
+    0x8d,
+    0xeb,
+    0x9c,
+    0x32,
+    0xb1,
+    0xfd,
+    0x86,
+    0x62,
+    0x05,
+    0x16,
+    0x5f,
+    0x49,
+    0xb8,
+    0x00,
+  ),
+  Uint8Array.of(
+    0x5f,
+    0x9c,
+    0x95,
+    0xbc,
+    0xa3,
+    0x50,
+    0x8c,
+    0x24,
+    0xb1,
+    0xd0,
+    0xb1,
+    0x55,
+    0x9c,
+    0x83,
+    0xef,
+    0x5b,
+    0x04,
+    0x44,
+    0x5c,
+    0xc4,
+    0x58,
+    0x1c,
+    0x8e,
+    0x86,
+    0xd8,
+    0x22,
+    0x4e,
+    0xdd,
+    0xd0,
+    0x9f,
+    0x11,
+    0x57,
+  ),
+  // p - 1, p and p + 1, for p = 2^255 - 19.
+  x25519Key(0xec, 0xff, 0x7f),
+  x25519Key(0xed, 0xff, 0x7f),
+  x25519Key(0xee, 0xff, 0x7f),
+];
+
+/**
+ * Whether `publicKey` (32 bytes) is one of {@link X25519_LOW_ORDER_KEYS}. The
+ * top bit is ignored, as X25519 ignores it.
+ */
+function isLowOrderX25519PublicKey(publicKey: Uint8Array): boolean {
+  const view = new DataView(
+    publicKey.buffer,
+    publicKey.byteOffset,
+    publicKey.byteLength,
+  );
+  const last = X25519_PUBLIC_KEY_BYTES - 1;
+  return X25519_LOW_ORDER_KEYS.some((lowOrder) =>
+    lowOrder.every((byte, index) => {
+      const keyByte = view.getUint8(index);
+      return byte === (index === last ? keyByte & 0x7f : keyByte);
+    }),
+  );
+}
+
 /** A key or ciphertext of the wrong length, or one the key checks refuse. */
 export class PqKeyError extends Error {
   override name = "PqKeyError";
@@ -134,13 +245,19 @@ export function assertMlKem768PublicKey(publicKey: Uint8Array): void {
 }
 
 /**
- * The X-Wing public key check: 1,216 bytes and {@link assertMlKem768PublicKey}
- * on its ML-KEM half. Every 32-byte X25519 half is well formed; a low-order
- * one is refused when it yields an all-zero shared secret.
+ * The X-Wing public key check: 1,216 bytes, {@link assertMlKem768PublicKey} on
+ * its ML-KEM half, and an X25519 half of more than small order. A low-order
+ * half gives every encapsulation an all-zero X25519 result, so no session
+ * could use the key.
  */
 export function assertXWingPublicKey(publicKey: Uint8Array): void {
   requireLength(publicKey, XWING_PUBLIC_KEY_BYTES, "an X-Wing public key");
   assertMlKem768PublicKey(publicKey.subarray(0, MLKEM768_PUBLIC_KEY_BYTES));
+  if (
+    isLowOrderX25519PublicKey(publicKey.subarray(MLKEM768_PUBLIC_KEY_BYTES))
+  ) {
+    throw new PqKeyError("an X-Wing public key has a low-order X25519 half");
+  }
 }
 
 export function generateXWingKeyPair(): XWingKeyPair {

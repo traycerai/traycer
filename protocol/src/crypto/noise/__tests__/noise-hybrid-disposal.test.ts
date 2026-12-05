@@ -6,7 +6,11 @@ import {
 } from "../../../host-transport/remote/noise-channel";
 import { lowOrderX25519Cases } from "../../pq/__tests__/negative-vectors";
 import { DEFAULT_REPLAY_WINDOW_SIZE, NOISE_SUITE_V1 } from "../constants";
-import { NoiseDecryptError, NoiseStateError } from "../errors";
+import {
+  NoiseDecryptError,
+  NoiseHandshakeError,
+  NoiseStateError,
+} from "../errors";
 import { NoiseHandshakeState } from "../handshake-state";
 import { createResponderHandshake, generateStaticKeyPair } from "../index";
 import { NoiseSession } from "../session";
@@ -201,6 +205,49 @@ describe("a read that resumes after a wipe", () => {
   });
 });
 
+/** Holds this state's next turn after its last step, before it returns. */
+function holdAfterLastStep(state: NoiseHandshakeState): {
+  readonly entered: Promise<void>;
+  readonly release: () => void;
+} {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const finish = state["finishMessage"].bind(state);
+  state["finishMessage"] = async () => {
+    await finish();
+    entered.resolve();
+    await release.promise;
+  };
+  return { entered: entered.promise, release: release.resolve };
+}
+
+describe("a wipe between a turn's last step and its return", () => {
+  it.each<{ readonly turn: "write 0" | "write 1" | "read 1" }>([
+    { turn: "write 0" },
+    { turn: "write 1" },
+    { turn: "read 1" },
+  ])("returns nothing from $turn", async ({ turn }) => {
+    const { initiator, responder } = await seededPair(VECTOR_SECRETS);
+    if (turn !== "write 0") {
+      await responder.readMessage(await initiator.writeMessage(EMPTY));
+    }
+    const message1 =
+      turn === "read 1" ? await responder.writeMessage(EMPTY) : EMPTY;
+    const wiped = turn === "write 1" ? responder : initiator;
+    const held = holdAfterLastStep(wiped);
+    const running =
+      turn === "read 1"
+        ? wiped.readMessage(message1)
+        : wiped.writeMessage(EMPTY);
+    await held.entered;
+
+    wiped.wipe();
+    held.release();
+
+    await expect(running).rejects.toThrow(NoiseStateError);
+  });
+});
+
 describe("NoiseChannel closed under its own turn", () => {
   it.each([
     { name: "no session", digest: false },
@@ -230,19 +277,33 @@ describe("NoiseChannel closed under its own turn", () => {
     expect(failure).not.toBeInstanceOf(HostHasPqKeyError);
     expect(channel.noiseSuite()).toBeNull();
   });
+});
 
-  it("is wiped when message 0 cannot be written", async () => {
-    const wipe = vi.spyOn(NoiseChannel.prototype, "wipe");
-    onTestFinished(() => wipe.mockRestore());
-    const channel = await NoiseChannel.begin(
-      generateStaticKeyPair().publicKey,
-      lowOrderX25519Cases[0].publicKey,
-    );
+describe("a channel begun against a low-order K", () => {
+  it.each(lowOrderX25519Cases)(
+    "is refused, with the one-time secrets zeroed ($name)",
+    async ({ publicKey }) => {
+      const create = vi.spyOn(NoiseHandshakeState, "create");
+      onTestFinished(() => create.mockRestore());
 
-    await expect(channel.writeInitiatorMessage()).rejects.toThrow();
+      await expect(
+        NoiseChannel.begin(generateStaticKeyPair().publicKey, publicKey),
+      ).rejects.toBeInstanceOf(NoiseHandshakeError);
 
-    expect(wipe).toHaveBeenCalled();
-  });
+      const [config] = create.mock.calls[0];
+      expect(config.localEphemeralKeyPair.privateKey).toEqual(
+        new Uint8Array(32),
+      );
+      if (config.hybrid?.role !== "initiator") {
+        throw new Error("expected a hybrid initiator");
+      }
+      expect(
+        config.hybrid.localEphemeralKemKeyPair.secretKey.every(
+          (byte) => byte === 0,
+        ),
+      ).toBe(true);
+    },
+  );
 });
 
 describe("the suite in the frame header", () => {

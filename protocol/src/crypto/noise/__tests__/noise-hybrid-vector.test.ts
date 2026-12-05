@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { NOISE_PROLOGUE } from "../../../host-transport/mux";
 import { bytesToHex, hexToBytes } from "../bytes";
 import { aesGcmEncrypt, importAesGcmKey, sha256 } from "../primitives";
 import {
@@ -16,6 +17,7 @@ import {
 const vectorDirectory = join(import.meta.dirname, "vectors", "nkhyb");
 const vector = z
   .object({
+    prologue: z.string(),
     secrets: z.record(z.string(), z.string()),
     message0: z.string(),
     message1: z.string(),
@@ -65,7 +67,8 @@ async function sealFirst(keyHex: string): Promise<Uint8Array> {
 }
 
 describe("Noise_NKhyb vector", () => {
-  it("records the secrets the fixtures use", () => {
+  it("records the production prologue and the secrets the fixtures use", () => {
+    expect(new TextEncoder().encode(vector.prologue)).toEqual(NOISE_PROLOGUE);
     expect(vector.secrets).toMatchObject({
       staticPrivate: bytesToHex(filled(32, VECTOR_SECRETS.staticPrivate)),
       pqSeed: bytesToHex(filled(32, VECTOR_SECRETS.pqSeed)),

@@ -45,20 +45,31 @@ export async function sha256(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(digest);
 }
 
-/** HMAC-SHA256 with the given key (32-byte keys in this suite). */
+/**
+ * HMAC-SHA256 with the given key (32-byte keys in this suite). Both inputs are
+ * key material on the handshake path, so the copies made for WebCrypto are
+ * zeroed once it is done with them.
+ */
 export async function hmacSha256(
   key: Uint8Array,
   data: Uint8Array,
 ): Promise<Uint8Array> {
-  const cryptoKey = await subtle.importKey(
-    "raw",
-    toArrayBuffer(key),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = await subtle.sign("HMAC", cryptoKey, toArrayBuffer(data));
-  return new Uint8Array(mac);
+  const keyCopy = toArrayBuffer(key);
+  const dataCopy = toArrayBuffer(data);
+  try {
+    const cryptoKey = await subtle.importKey(
+      "raw",
+      keyCopy,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const mac = await subtle.sign("HMAC", cryptoKey, dataCopy);
+    return new Uint8Array(mac);
+  } finally {
+    new Uint8Array(keyCopy).fill(0);
+    new Uint8Array(dataCopy).fill(0);
+  }
 }
 
 /**
@@ -66,6 +77,9 @@ export async function hmacSha256(
  * returns 2 or 3 pseudo-random 32-byte outputs. This is HKDF-Extract (with the
  * chaining key as the salt) followed by counter-mode HKDF-Expand, written out
  * explicitly to mirror the spec pseudocode.
+ *
+ * The caller owns the outputs. The intermediate key and every joined input are
+ * zeroed here, and so are the outputs already made when a later step fails.
  */
 export async function hkdf(
   chainingKey: Uint8Array,
@@ -73,19 +87,38 @@ export async function hkdf(
   numOutputs: 2 | 3,
 ): Promise<Uint8Array[]> {
   const tempKey = await hmacSha256(chainingKey, inputKeyMaterial);
-  const output1 = await hmacSha256(tempKey, Uint8Array.of(0x01));
-  const output2 = await hmacSha256(
-    tempKey,
-    concatBytes([output1, Uint8Array.of(0x02)]),
-  );
-  if (numOutputs === 2) {
-    return [output1, output2];
+  const outputs: Uint8Array[] = [];
+  try {
+    const output1 = await hmacSha256(tempKey, Uint8Array.of(0x01));
+    outputs.push(output1);
+    const output2 = await hkdfExpandStep(tempKey, output1, 0x02);
+    outputs.push(output2);
+    if (numOutputs === 3) {
+      outputs.push(await hkdfExpandStep(tempKey, output2, 0x03));
+    }
+    return outputs;
+  } catch (error) {
+    for (const output of outputs) {
+      output.fill(0);
+    }
+    throw error;
+  } finally {
+    tempKey.fill(0);
   }
-  const output3 = await hmacSha256(
-    tempKey,
-    concatBytes([output2, Uint8Array.of(0x03)]),
-  );
-  return [output1, output2, output3];
+}
+
+/** HMAC(tempKey, previous || counter), zeroing the joined input after use. */
+async function hkdfExpandStep(
+  tempKey: Uint8Array,
+  previous: Uint8Array,
+  counter: number,
+): Promise<Uint8Array> {
+  const input = concatBytes([previous, Uint8Array.of(counter)]);
+  try {
+    return await hmacSha256(tempKey, input);
+  } finally {
+    input.fill(0);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -103,15 +136,20 @@ export function encodeAesGcmNonce(counter: bigint): Uint8Array {
   return nonce;
 }
 
-/** Import a raw 32-byte key as a non-extractable AES-GCM CryptoKey. */
+/**
+ * Import a raw 32-byte key as a non-extractable AES-GCM CryptoKey. The copy
+ * made for WebCrypto is zeroed once the import is done.
+ */
 export async function importAesGcmKey(key: Uint8Array): Promise<CryptoKey> {
-  return subtle.importKey(
-    "raw",
-    toArrayBuffer(key),
-    { name: "AES-GCM" },
-    false,
-    ["encrypt", "decrypt"],
-  );
+  const keyCopy = toArrayBuffer(key);
+  try {
+    return await subtle.importKey("raw", keyCopy, { name: "AES-GCM" }, false, [
+      "encrypt",
+      "decrypt",
+    ]);
+  } finally {
+    new Uint8Array(keyCopy).fill(0);
+  }
 }
 
 /** AES-256-GCM seal. The 16-byte tag is appended to the ciphertext. */

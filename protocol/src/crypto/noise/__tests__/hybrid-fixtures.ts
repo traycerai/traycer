@@ -10,6 +10,7 @@ import {
   xwingEncapsulateDerand,
   xwingKeyPairFromSeed,
 } from "@traycer/protocol/crypto/pq";
+import { NOISE_PROLOGUE } from "../../../host-transport/mux";
 import {
   NoiseHandshakeState,
   type NoiseHybridInitiatorConfig,
@@ -17,10 +18,6 @@ import {
 } from "../handshake-state";
 import { dh, publicKeyFromPrivate } from "../primitives";
 import type { NoiseKeyPair } from "../types";
-
-export const HYBRID_PROLOGUE = new TextEncoder().encode(
-  "traycer-remote-host/mux/v1",
-);
 
 /** The recorded secrets of the vector; `vectors/nkhyb/vector.json` holds the same. */
 export interface HybridSecrets {
@@ -101,7 +98,7 @@ export function createInitiator(
 ): Promise<NoiseHandshakeState> {
   return NoiseHandshakeState.create({
     role: "initiator",
-    prologue: HYBRID_PROLOGUE,
+    prologue: NOISE_PROLOGUE,
     localStaticKeyPair: null,
     remoteStaticPublicKey,
     localEphemeralKeyPair: x25519Pair(secrets.initiatorEphemeral),
@@ -116,7 +113,7 @@ export function createResponder(
 ): Promise<NoiseHandshakeState> {
   return NoiseHandshakeState.create({
     role: "responder",
-    prologue: HYBRID_PROLOGUE,
+    prologue: NOISE_PROLOGUE,
     localStaticKeyPair: staticKeyPair,
     remoteStaticPublicKey: null,
     localEphemeralKeyPair: x25519Pair(secrets.responderEphemeral),

@@ -1181,6 +1181,13 @@ interface ActiveConnection {
    */
   responderMessageTaken: boolean;
   /**
+   * The pre-ready park wiped {@link channel}. Every way out of that park
+   * builds a new connection, so this channel's handshake and keys are dropped
+   * at once, and work still pending on them ends without a verdict: it neither
+   * writes nor fails the connection the park is holding.
+   */
+  channelRetired: boolean;
+  /**
    * The two counters that gate inbound frames across an exchange. A frame is
    * stamped with `startedExchanges` on ARRIVAL, because a frame already on the
    * socket when `host_attached` landed belongs to the old count and one after
@@ -3249,6 +3256,7 @@ export class RemoteSession<
       streamsReset: false,
       resumeExchange: null,
       responderMessageTaken: false,
+      channelRetired: false,
       startedExchanges: 0,
       admittedExchanges: 0,
       inboundTail: Promise.resolve(),
@@ -3337,7 +3345,11 @@ export class RemoteSession<
     );
     void (async () => {
       const msg0 = await handshake.writeInitiatorMessage();
-      if (!this.isCurrent(generation) || this.phase !== "handshaking") {
+      if (
+        !this.isCurrent(generation) ||
+        this.phase !== "handshaking" ||
+        connection.channelRetired
+      ) {
         return;
       }
       if (!connection.socket.sendData(msg0)) {
@@ -3347,15 +3359,18 @@ export class RemoteSession<
           "host-transport-plane",
         );
       }
-    })().catch(() =>
-      // A message 0 that could not be written (a key the KEM refuses) ends
-      // the attempt like a failed read.
+    })().catch(() => {
+      if (connection.channelRetired) {
+        return;
+      }
+      // A message 0 that could not be written ends the attempt like a failed
+      // read.
       this.handleConnectionLost(
         generation,
         "handshake-send-failed",
         "host-transport-plane",
-      ),
-    );
+      );
+    });
   }
 
   private onData(
@@ -3368,8 +3383,13 @@ export class RemoteSession<
     }
     const connection = this.connection;
     // A claim's leg speaks only after its ack, which says whose frames these
-    // are. Nothing is counted before that.
-    if (connection === null || connection.relinking) {
+    // are. Nothing is counted before that. A retired channel has no host to
+    // read for.
+    if (
+      connection === null ||
+      connection.relinking ||
+      connection.channelRetired
+    ) {
       return;
     }
     if (this.phase === "handshaking") {
@@ -3381,21 +3401,27 @@ export class RemoteSession<
       connection.responderMessageTaken = true;
       void (async () => {
         await handshake.readResponderMessage(bytes);
-        if (!this.isCurrent(generation) || this.phase !== "handshaking") {
+        // The host leg can drop between its responder frame arriving and this
+        // read completing; the park that follows retires the channel. Opening
+        // then would arm an open-ack timer against a host that is gone, and
+        // its expiry would restart the redial loop the park exists to end.
+        // Stay parked; `host_attached` rebuilds.
+        if (
+          !this.isCurrent(generation) ||
+          this.phase !== "handshaking" ||
+          connection.channelRetired
+        ) {
           return;
         }
         // Only a VERIFIED responder message is the host speaking: before its
         // final tag checks, it is traffic and proves nothing.
         this.noteInChannelEvidence(connection);
-        // The host leg can drop between its responder frame arriving and this
-        // read completing. Opening then would arm an open-ack timer against
-        // a host that is gone, and its expiry would restart the redial loop
-        // the park exists to end. Stay parked; `host_attached` rebuilds.
-        if (!connection.hostAttached) {
-          return;
-        }
         this.sendOpenFrame(generation, connection);
       })().catch((cause: unknown) => {
+        // The park wiped the handshake under this read.
+        if (connection.channelRetired) {
+          return;
+        }
         if (cause instanceof HostHasPqKeyError) {
           this.onHostHasPqKey(generation, cause);
           return;
@@ -3427,7 +3453,7 @@ export class RemoteSession<
     connection.inboundTail = (async () => {
       try {
         const muxBytes = await connection.channel.decrypt(bytes);
-        if (!this.isCurrent(generation)) {
+        if (!this.isCurrent(generation) || connection.channelRetired) {
           return;
         }
         // Here, before anything can drop the frame: the count is of frames that
@@ -3526,6 +3552,9 @@ export class RemoteSession<
         this.clearReassemblyWatchdog(message.streamId);
         this.dispatchInbound(generation, connection, message);
       } catch {
+        if (connection.channelRetired) {
+          return;
+        }
         // In this frame's own turn, because the frames behind it resume next:
         // the drop is what stops them being counted past a frame that never
         // was. This session's channel failed, whichever leg carried the frame.
@@ -5099,9 +5128,9 @@ export class RemoteSession<
     }
     if (connection === null || !connection.hostAttached) {
       // Already parked. The relay answers every frame sent while it has no
-      // host with another `host_detached` (the Noise initiator this session
-      // sent right after `attach_ack` earns one), and a second pass here would
-      // report a second refusal for the same absence.
+      // host with another `host_detached` (a Noise initiator written before
+      // the park earns one), and a second pass here would report a second
+      // refusal for the same absence.
       return;
     }
     connection.hostAttached = false;
@@ -5154,6 +5183,11 @@ export class RemoteSession<
     //  - The handshake continuation, `forceReconnect` and `runClientReauth`
     //    each consult the parked state at their own site.
     if (this.phase === "handshaking" || this.phase === "opening") {
+      // The host that would answer this handshake is gone with its Noise
+      // state, and every exit from this park builds a new connection, so the
+      // one-time secrets and keys go now rather than when the park ends.
+      connection.channelRetired = true;
+      connection.channel.wipe();
       this.clearPhaseTimer();
       this.clearStandingTimer();
       this.reportParkedRefusal(generation);
@@ -7403,9 +7437,11 @@ export class RemoteSession<
     // A frame whose leg went, or whose resume round was cancelled, while it
     // sealed is in the ledger, sealed or not: the next exchange resends it, so
     // neither ending here speaks for the leg or the round that replaced it.
-    // The skipped seal's Noise counter is never reused.
+    // The skipped seal's Noise counter is never reused. A frame sealed under a
+    // retired channel is never written: the park's rebuild opens afresh.
     const current = (): boolean =>
       this.isLegCurrent(connection, leg) &&
+      !connection.channelRetired &&
       (exchange === null || connection.resumeExchange === exchange);
     let sealed: Uint8Array;
     try {

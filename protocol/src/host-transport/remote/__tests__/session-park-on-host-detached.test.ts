@@ -97,6 +97,16 @@ class FakeSocket implements StreamWebSocketLike {
   /** Text frames the session sent, keepalive pings excluded (`reauth`). */
   readonly textSends: string[] = [];
   closeCalls = 0;
+  /** Controls this leg has been given, and who waits for a detach. */
+  private detached = false;
+  private readonly detachWaiters: (() => void)[] = [];
+
+  /** This leg, once the session has handled a `host_detached` on it. */
+  parked(): Promise<void> {
+    return this.detached
+      ? Promise.resolve()
+      : new Promise((resolve) => this.detachWaiters.push(resolve));
+  }
 
   private readonly onSend: (data: string | Uint8Array) => void;
 
@@ -126,6 +136,10 @@ class FakeSocket implements StreamWebSocketLike {
 
   deliverControl(type: "host_detached" | "host_attached"): void {
     this.onmessage?.({ type: "text", data: JSON.stringify({ type }) });
+    if (type === "host_detached") {
+      this.detached = true;
+      for (const resolve of this.detachWaiters.splice(0)) resolve();
+    }
   }
 }
 
@@ -147,9 +161,31 @@ class FakeRelay {
   } | null = null;
 
   private readonly binarySendListeners = new Set<() => void>();
+  private readonly legListeners: (() => void)[] = [];
 
   get hostStaticPublicKey(): Uint8Array {
     return this.hostKeys.publicKey;
+  }
+
+  /**
+   * The `legNumber`th leg (1-based) once a `host_detached` parked it. A park
+   * ahead of the Noise initiator means none is ever written.
+   */
+  parkedOn(legNumber: number): Promise<FakeSocket> {
+    return new Promise((resolve) => {
+      const watch = (socket: FakeSocket): void => {
+        void socket.parked().then(() => resolve(socket));
+      };
+      const socket = this.sockets[legNumber - 1];
+      if (socket !== undefined) {
+        watch(socket);
+        return;
+      }
+      this.legListeners.push(() => {
+        const created = this.sockets[legNumber - 1];
+        if (created !== undefined) watch(created);
+      });
+    });
   }
 
   /**
@@ -176,6 +212,7 @@ class FakeRelay {
         this.onClientSend(socket, data),
       );
       this.sockets.push(socket);
+      for (const listener of this.legListeners) listener();
       const sid = this.sockets.length;
       queueMicrotask(() => {
         socket.onopen?.({ type: "open" });
@@ -396,17 +433,14 @@ function refusalNumbers(
     .map((refusal) => refusal.n);
 }
 
-/** Start a hostless session and wait until it is parked after its initiator. */
+/** Start a hostless session and wait until it is parked. */
 async function startParked(
   relay: FakeRelay,
   session: RemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>,
 ): Promise<void> {
   session.start();
-  // attach_ack, the relay's immediate host_detached, then the session's Noise
-  // initiator - which the hostless relay answers with a SECOND host_detached.
-  await vi.waitFor(() => {
-    expect(relay.sockets[0]?.binarySends).toHaveLength(1);
-  });
+  // attach_ack, then the relay's immediate host_detached.
+  await relay.parkedOn(1);
   await vi.advanceTimersByTimeAsync(0);
 }
 
@@ -468,7 +502,7 @@ async function parkAfterFailedDials(
     relay.hostless = index === FAILED_DIAL_WAITS_MS.length - 1;
     await expectRedialAfterDrop(grants, leg, waitMs);
   }
-  return relay.initiatorSentOn(FAILED_DIAL_WAITS_MS.length + 1);
+  return relay.parkedOn(FAILED_DIAL_WAITS_MS.length + 1);
 }
 
 interface CallOutcome {
@@ -909,9 +943,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       // `sendUnary` starts the session and parks, before any attach landed.
       const outcome = trackOutcome(hostStatusCall(session));
       expect(outcome.settled).toBe(false);
-      await vi.waitFor(() => {
-        expect(relay.sockets[0]?.binarySends).toHaveLength(1);
-      });
+      await relay.parkedOn(1);
       await vi.advanceTimersByTimeAsync(0);
 
       // Promptly - not at a 30 s unary timeout, and not never.
@@ -1036,12 +1068,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
 
       // No backoff and no host_attached: the force pulls the redial to now.
       await vi.advanceTimersByTimeAsync(0);
-      await vi.waitFor(() => {
-        expect(relay.sockets).toHaveLength(2);
-      });
-      await vi.waitFor(() => {
-        expect(relay.sockets[1]?.binarySends).toHaveLength(1);
-      });
+      await relay.parkedOn(2);
       await vi.advanceTimersByTimeAsync(0);
 
       expect(refusalNumbers(spies, 2)).toEqual([1]);

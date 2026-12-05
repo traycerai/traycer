@@ -274,8 +274,9 @@ export class NoiseHandshakeState {
    * key, the handshake hash and the handshake cipher key, and transport
    * ciphers nobody took. Idempotent. Borrowed
    * long-lived keys (the responder's static pair, `K`'s decapsulation) are not
-   * touched. Zeroing JavaScript buffers is best effort: copies made by the
-   * runtime or by earlier MixKey and MixHash steps are not reachable here.
+   * touched. The chaining and cipher keys an earlier MixKey replaced were
+   * zeroed then. Zeroing JavaScript buffers is best effort: copies the runtime
+   * makes inside WebCrypto are not reachable here.
    */
   wipe(): void {
     this.closed = true;
@@ -511,10 +512,15 @@ export class NoiseHandshakeState {
     return this.patterns[this.messageIndex];
   }
 
-  /** Runs one claimed turn; any failure closes the handshake. */
+  /**
+   * Runs one claimed turn; any failure closes the handshake. A wipe while the
+   * step was settling fails the turn here, so a closed state returns no bytes.
+   */
   private async failClosed<T>(step: () => Promise<T>): Promise<T> {
     try {
-      return await step();
+      const result = await step();
+      this.assertOpen();
+      return result;
     } catch (error) {
       this.wipe();
       throw error;

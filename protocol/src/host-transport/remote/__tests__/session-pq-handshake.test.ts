@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { CLIENT_REAUTH_INTERVAL_MS, CLIENT_REAUTH_JITTER_MS } from "../config";
 import {
   createResponderHandshake,
   createResponderHandshakeV2,
+  NoiseHandshakeError,
   generateStaticKeyPair,
   NOISE_SUITE_V1,
   NOISE_SUITE_V2,
@@ -128,11 +130,22 @@ class FakeSocket implements StreamWebSocketLike {
   onerror: ((event: WebSocketErrorEvent) => void) | null = null;
   onclose: ((event: WebSocketCloseEvent) => void) | null = null;
   readonly sent: Uint8Array[] = [];
+  /** Text frames the session sent, keepalive pings excluded. */
+  readonly texts: string[] = [];
   private readonly waiters: (() => void)[] = [];
   readonly closed = Promise.withResolvers<void>();
 
   send(data: string | Uint8Array): void {
-    if (typeof data === "string") return;
+    if (typeof data === "string") {
+      if (data === "relay-ping") {
+        queueMicrotask(() => {
+          this.onmessage?.({ type: "text", data: "relay-pong" });
+        });
+      } else {
+        this.texts.push(data);
+      }
+      return;
+    }
     this.sent.push(data);
     for (const wake of this.waiters.splice(0)) wake();
   }
@@ -146,6 +159,10 @@ class FakeSocket implements StreamWebSocketLike {
       await new Promise<void>((resolve) => this.waiters.push(resolve));
     }
     return this.sent[index];
+  }
+
+  control(type: "host_detached" | "host_attached"): void {
+    this.onmessage?.({ type: "text", data: JSON.stringify({ type }) });
   }
 
   deliver(data: Uint8Array): void {
@@ -344,12 +361,36 @@ describe("RemoteSession and the hybrid handshake", () => {
     expect(started.session.noiseSuite()).toBe(NOISE_SUITE_V1);
   });
 
-  it("ends the attempt when message 0 cannot be written", async () => {
-    // A K that decodes but whose X25519 part is a low-order point, so
-    // encapsulating to it fails.
+  it("opens no socket for a K that does not decode", async () => {
+    const begin = NoiseChannel.begin.bind(NoiseChannel);
+    const begun: Promise<NoiseChannel>[] = [];
+    vi.spyOn(NoiseChannel, "begin").mockImplementationOnce((s, k) => {
+      const attempt = begin(s, k);
+      begun.push(attempt);
+      return attempt;
+    });
+
     const started = startSession(
       generateStaticKeyPair().publicKey,
       lowOrderX25519Cases[0].publicKey,
+      () => undefined,
+      () => undefined,
+    );
+    await vi.waitFor(() => expect(begun).toHaveLength(1));
+    await expect(begun[0]).rejects.toBeInstanceOf(NoiseHandshakeError);
+    await settleNoise();
+
+    expect(started.sockets).toHaveLength(0);
+  });
+
+  it("ends the attempt when message 0 cannot be written", async () => {
+    vi.spyOn(
+      NoiseChannel.prototype,
+      "writeInitiatorMessage",
+    ).mockRejectedValueOnce(new Error("the KEM refused"));
+    const started = startSession(
+      generateStaticKeyPair().publicKey,
+      null,
       () => undefined,
       () => undefined,
     );
@@ -587,5 +628,190 @@ describe("a key digest observer that throws", () => {
     expect(socket.sent).toHaveLength(1);
     expect(started.sockets).toHaveLength(1);
     expect(logged).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a host leg that parks before the session is ready", () => {
+  type Step =
+    | "writeInitiatorMessage"
+    | "readResponderMessage"
+    | "encrypt"
+    | "decrypt";
+
+  /**
+   * Holds the next call of one channel step, before it runs or after it, until
+   * released.
+   */
+  function hold(
+    step: Step,
+    when: "before" | "after",
+  ): {
+    readonly entered: Promise<NoiseChannel>;
+    readonly release: () => void;
+  } {
+    const entered = Promise.withResolvers<NoiseChannel>();
+    const release = Promise.withResolvers<void>();
+    const around = async <T>(
+      channel: NoiseChannel,
+      run: () => Promise<T>,
+    ): Promise<T> => {
+      if (when === "before") {
+        entered.resolve(channel);
+        await release.promise;
+        return run();
+      }
+      const result = await run();
+      entered.resolve(channel);
+      await release.promise;
+      return result;
+    };
+    const proto = NoiseChannel.prototype;
+    if (step === "writeInitiatorMessage") {
+      const actual = proto.writeInitiatorMessage;
+      vi.spyOn(proto, step).mockImplementationOnce(
+        function (this: NoiseChannel) {
+          return around(this, () => actual.call(this));
+        },
+      );
+    } else if (step === "readResponderMessage") {
+      const actual = proto.readResponderMessage;
+      vi.spyOn(proto, step).mockImplementationOnce(
+        function (this: NoiseChannel, message) {
+          return around(this, () => actual.call(this, message));
+        },
+      );
+    } else {
+      const actual = proto[step];
+      vi.spyOn(proto, step).mockImplementationOnce(
+        function (this: NoiseChannel, frame) {
+          return around(this, () => actual.call(this, frame));
+        },
+      );
+    }
+    return { entered: entered.promise, release: release.resolve };
+  }
+
+  async function reply(
+    keys: NoiseKeyPair,
+    pq: XWingKeyPair | null,
+    msg0: Uint8Array,
+  ): Promise<Uint8Array> {
+    if (pq === null) return nkReply(keys, msg0, EMPTY);
+    const responder = await createResponderHandshakeV2(
+      keys,
+      {
+        publicKey: pq.publicKey,
+        decapsulate: (ciphertext) =>
+          Promise.resolve(xwingDecapsulate(pq.seed, ciphertext)),
+      },
+      NOISE_PROLOGUE,
+    );
+    await responder.readMessage(msg0);
+    return responder.writeMessage(EMPTY);
+  }
+
+  const CASES: readonly {
+    readonly name: string;
+    readonly step: Step;
+    readonly when: "before" | "after";
+    /** Binary frames already on the wire at the park. */
+    readonly sent: number;
+  }[] = [
+    {
+      name: "message 0 is being written",
+      step: "writeInitiatorMessage",
+      when: "before",
+      sent: 0,
+    },
+    {
+      name: "message 0 is written and not yet sent",
+      step: "writeInitiatorMessage",
+      when: "after",
+      sent: 0,
+    },
+    {
+      name: "the responder read is in flight",
+      step: "readResponderMessage",
+      when: "before",
+      sent: 1,
+    },
+    {
+      name: "the responder read has resolved",
+      step: "readResponderMessage",
+      when: "after",
+      sent: 1,
+    },
+    { name: "OPEN is being sealed", step: "encrypt", when: "before", sent: 1 },
+    { name: "OPEN is sealed", step: "encrypt", when: "after", sent: 1 },
+    {
+      name: "an inbound frame is being opened",
+      step: "decrypt",
+      when: "before",
+      sent: 2,
+    },
+  ];
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe.each<{ readonly suite: "NK" | "hybrid" }>([
+    { suite: "NK" },
+    { suite: "hybrid" },
+  ])("over $suite", ({ suite }) => {
+    it.each(CASES)(
+      "retires the channel when $name, and host_attached starts a new one",
+      async ({ step, when, sent }) => {
+        countWebCrypto();
+        vi.useFakeTimers();
+        const keys = generateStaticKeyPair();
+        const pq = suite === "NK" ? null : generateXWingKeyPair();
+        const wipe = vi.spyOn(NoiseChannel.prototype, "wipe");
+        const held = hold(step, when);
+        const started = startSession(
+          keys.publicKey,
+          pq === null ? null : pq.publicKey,
+          () => undefined,
+          () => undefined,
+        );
+        const socket = await started.socket;
+        if (step === "readResponderMessage" || step === "encrypt") {
+          socket.deliver(await reply(keys, pq, await socket.binary(0)));
+        }
+        if (step === "decrypt") {
+          socket.deliver(await reply(keys, pq, await socket.binary(0)));
+          await socket.binary(1);
+          // Any frame: the open is held before it is judged.
+          socket.deliver(new Uint8Array(64).fill(1));
+        }
+        const channel = await held.entered;
+
+        socket.control("host_detached");
+
+        expect(wipe.mock.contexts).toContain(channel);
+        held.release();
+        await settleNoise();
+        // Past every phase deadline and the reauth point.
+        await vi.advanceTimersByTimeAsync(
+          CLIENT_REAUTH_INTERVAL_MS + CLIENT_REAUTH_JITTER_MS,
+        );
+        await settleNoise();
+        expect(socket.sent).toHaveLength(sent);
+        expect(started.sockets).toHaveLength(1);
+        expect(started.session.terminalFatal()).toBeNull();
+        expect(socket.texts.some((text) => text.includes("reauth"))).toBe(true);
+
+        socket.control("host_attached");
+        await vi.advanceTimersByTimeAsync(0);
+        while (started.sockets.length < 2) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          await settleNoise();
+        }
+        const next = started.sockets[1];
+        next.deliver(await reply(keys, pq, await next.binary(0)));
+        // OPEN over the new channel.
+        await next.binary(1);
+      },
+    );
   });
 });

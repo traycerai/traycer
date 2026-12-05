@@ -1,5 +1,5 @@
 import { concatBytes } from "./bytes";
-import { HASH_LEN, KEY_LEN } from "./constants";
+import { HASH_LEN } from "./constants";
 import { CipherState } from "./cipher-state";
 import { hkdf, sha256 } from "./primitives";
 
@@ -38,11 +38,16 @@ export class SymmetricState {
     return new SymmetricState(h.slice(), h.slice(), new CipherState(null));
   }
 
-  /** MixKey: (ck, tempK) = HKDF(ck, ikm, 2); re-key the CipherState with tempK. */
+  /**
+   * MixKey: (ck, tempK) = HKDF(ck, ikm, 2); re-key the CipherState with tempK.
+   * The replaced chaining key is zeroed, and tempK goes to the cipher whole:
+   * HASHLEN equals the AES-256 key length, so no truncation is needed.
+   */
   async mixKey(inputKeyMaterial: Uint8Array): Promise<void> {
     const [nextCk, tempK] = await hkdf(this.ck, inputKeyMaterial, 2);
+    this.ck.fill(0);
     this.ck = nextCk;
-    this.cipher.initializeKey(tempK.slice(0, KEY_LEN));
+    this.cipher.initializeKey(tempK);
   }
 
   /** MixHash: h = SHA-256(h || data). */
@@ -71,8 +76,8 @@ export class SymmetricState {
 
   /**
    * Zero the chaining key, the handshake hash and the handshake cipher key.
-   * Best effort: earlier values replaced by MixKey and MixHash are not
-   * reachable from here.
+   * MixKey has already zeroed the chaining and cipher keys it replaced. Earlier
+   * transcript hashes are public values and are dropped, not zeroed.
    */
   wipe(): void {
     this.ck.fill(0);
@@ -82,13 +87,11 @@ export class SymmetricState {
 
   /**
    * Split: derive the two transport keys. (tempK1, tempK2) = HKDF(ck, empty, 2).
-   * The caller maps them to send/receive per role.
+   * The caller maps them to send/receive per role. Each output goes to its
+   * CipherState whole, as in {@link mixKey}.
    */
   async split(): Promise<[CipherState, CipherState]> {
     const [tempK1, tempK2] = await hkdf(this.ck, new Uint8Array(0), 2);
-    return [
-      new CipherState(tempK1.slice(0, KEY_LEN)),
-      new CipherState(tempK2.slice(0, KEY_LEN)),
-    ];
+    return [new CipherState(tempK1), new CipherState(tempK2)];
   }
 }
