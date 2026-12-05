@@ -1399,6 +1399,89 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.jar.observed).toHaveLength(2);
   });
 
+  it(
+    "reopens on a new transport, with no failed state, when the host changes K and nothing else about its row changes",
+    async () => {
+      const hostId = "remote-host-1";
+      const before = "pq-old";
+      const after = "pq-new";
+      let pq: string | null = before;
+      const listRegisteredHosts = vi.fn(
+        (
+          _authnBaseUrl: string,
+          _bearer: string,
+        ): Promise<HostListFetchResult> => {
+          const base = hostListResultForOwner(hostId, PERSONAL_OWNER);
+          if (base.kind !== "ok") throw new Error("fixture");
+          return Promise.resolve({
+            kind: "ok",
+            response: {
+              hosts: base.response.hosts.map((host) => ({
+                ...host,
+                pqPublicKey: pq,
+              })),
+            },
+          });
+        },
+      );
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => "test-bearer",
+        listRegisteredHosts,
+        now: () => 1_000_000,
+      });
+      await directory.resolve(hostId);
+
+      registry.dispose();
+      registry = new BrowserSessionsRegistry({
+        ...harness.deps,
+        directory,
+      });
+      const firstClientPromise = harness.nextClient();
+      registry.open("window-1", { ...OPEN_REQUEST, hostId });
+      const firstClient = await firstClientPromise;
+      const firstSession = firstClient.sessions[0];
+      if (firstSession === undefined) {
+        throw new Error("no stream was subscribed");
+      }
+      firstSession.emitStatus("open");
+      firstSession.emit(snapshotFrame(), null);
+      firstSession.emit(observedProfileFrame(), null);
+      expect(harness.jar.observed).toHaveLength(1);
+      const failuresBefore = lifecycles(harness.emitted).filter(
+        (lifecycle) => lifecycle === "failed",
+      ).length;
+
+      // Only K moves: S, owner, version and status are byte-identical.
+      const reopenedClientPromise = harness.nextClient();
+      pq = after;
+      directory.invalidate(hostId);
+      await directory.resolve(hostId);
+
+      const reopenedClient = await reopenedClientPromise;
+      expect(harness.closedTransports).toEqual([0]);
+      const reopenedSession = reopenedClient.sessions[0];
+      if (reopenedSession === undefined) {
+        throw new Error("no reopened stream was subscribed");
+      }
+      reopenedSession.emitStatus("open");
+      reopenedSession.emit(snapshotFrame(), null);
+
+      // The retired transport can no longer reach the jar; the new one can.
+      firstSession.emit(observedProfileFrame(), null);
+      expect(harness.jar.observed).toHaveLength(1);
+      reopenedSession.emit(observedProfileFrame(), null);
+      expect(harness.jar.observed).toHaveLength(2);
+      expect(
+        lifecycles(harness.emitted).filter(
+          (lifecycle) => lifecycle === "failed",
+        ).length,
+      ).toBe(failuresBefore);
+    },
+  );
+
   it("sends a cookie delta from main and fans it out to no renderer", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
 

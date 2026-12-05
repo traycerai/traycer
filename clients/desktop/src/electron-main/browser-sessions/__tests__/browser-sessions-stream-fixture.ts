@@ -350,6 +350,7 @@ export function hostListResultForOwner(
           platform: "linux",
           kind: "personal",
           publicKey: "cHVibGljS2V5",
+          pqPublicKey: "pq-k",
           createdAt: "2026-01-01T00:00:00.000Z",
           updatePolicy: "auto",
           status: {

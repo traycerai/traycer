@@ -5204,6 +5204,7 @@ describe("RemoteSession wake", () => {
       hostId: "host-reconnect-all-sweep",
       userId: "user-1",
       hostPublicKey: "public-key",
+      hostPqPublicKey: null,
       relayAttachUrl: "wss://relay.test/attach",
       authRecovery: "revalidate",
       authEpoch: "epoch-1",

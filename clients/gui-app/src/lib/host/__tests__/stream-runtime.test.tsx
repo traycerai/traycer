@@ -406,6 +406,7 @@ function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
     transportDialability: "dialable",
     publicKey,
     owner: null,
+    pqPublicKey: "pq-k",
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {
@@ -501,6 +502,7 @@ function remoteIdentity(publicKey: string): RemoteSessionIdentity {
     hostId: "remote-host-a",
     userId: FIXTURE_USER_ID,
     hostPublicKey: publicKey,
+    hostPqPublicKey: null,
     relayAttachUrl: RELAY_URL,
     // The stream runtime always supplies the app revalidator.
     authRecovery: "revalidate",
@@ -530,6 +532,7 @@ function installRemoteTransport(sessionsByKey: {
           hostId: options.hostId,
           userId: options.userId,
           hostPublicKey: options.hostPublicKey,
+          hostPqPublicKey: null,
           relayAttachUrl: options.relayAttachUrl,
           authRecovery: "revalidate",
           authEpoch: FIXTURE_AUTH_EPOCH,

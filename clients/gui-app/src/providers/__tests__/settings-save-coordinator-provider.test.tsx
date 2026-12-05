@@ -362,6 +362,7 @@ const REMOTE_IDENTITY: RemoteSessionIdentity = {
   hostId: HOST_ID,
   userId: ACCOUNT_A,
   hostPublicKey: "host-public-key",
+  hostPqPublicKey: null,
   relayAttachUrl: "wss://relay.test/attach",
   authRecovery: "revalidate",
   authEpoch: "lease-1",

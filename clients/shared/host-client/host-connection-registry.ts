@@ -513,6 +513,7 @@ export function hostDirectoryEntryEquals(
     // A host with a populated cache and nobody holding it is exactly the case
     // this module cannot see.
     remotePublicKeyOf(a) === remotePublicKeyOf(b) &&
+    remotePqPublicKeyOf(a) === remotePqPublicKeyOf(b) &&
     hostOwnerKeyOf(a) === hostOwnerKeyOf(b) &&
     remoteAppVersionOf(a) === remoteAppVersionOf(b) &&
     remoteUpdateStateOf(a) === remoteUpdateStateOf(b) &&
@@ -547,6 +548,10 @@ function hostOwnerKeyOf(entry: HostDirectoryEntry): string | null {
 
 function remotePublicKeyOf(entry: HostDirectoryEntry): string | null {
   return isRemoteHostDirectoryEntry(entry) ? entry.publicKey : null;
+}
+
+function remotePqPublicKeyOf(entry: HostDirectoryEntry): string | null {
+  return isRemoteHostDirectoryEntry(entry) ? entry.pqPublicKey : null;
 }
 
 function sandboxStateKeyOf(entry: HostDirectoryEntry): string | null {

@@ -322,6 +322,52 @@ describe("main resolves the browser.sessions host itself", () => {
     expect(listRegisteredHosts).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["gains a K", null, "pq-new"],
+    ["changes K", "pq-old", "pq-new"],
+    ["loses its K", "pq-old", null],
+  ])(
+    "a re-read in which a host %s, with S and every other field unchanged, replaces the cached row and notifies subscribers",
+    async (_name, before, after) => {
+      let pq: string | null = before;
+      const listRegisteredHosts = vi.fn(() => {
+        const base = remoteResponse("host-2");
+        if (base.kind !== "ok") throw new Error("fixture");
+        return Promise.resolve({
+          kind: "ok",
+          response: {
+            hosts: base.response.hosts.map((host) => ({
+              ...host,
+              pqPublicKey: pq,
+            })),
+          },
+        } satisfies HostListFetchResult);
+      });
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => "bearer",
+        listRegisteredHosts,
+        now: () => now,
+      });
+      const first = await directory.resolve("host-2");
+      expect(first).toMatchObject({ pqPublicKey: before });
+
+      let notified = 0;
+      directory.subscribe(() => {
+        notified += 1;
+      });
+      pq = after;
+      directory.invalidate("host-2");
+      const second = await directory.resolve("host-2");
+
+      expect(second).toMatchObject({ pqPublicKey: after });
+      expect(second).not.toBe(first);
+      expect(notified).toBeGreaterThan(0);
+    },
+  );
+
   it("drops the whole cache AND the cooldown when the identity changes", async () => {
     const listRegisteredHosts = vi.fn(() =>
       Promise.resolve(remoteResponse("host-2")),

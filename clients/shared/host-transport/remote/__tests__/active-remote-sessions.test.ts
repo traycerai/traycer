@@ -530,10 +530,12 @@ describe("acquireRemoteSession", () => {
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: "pubkey-a",
+      hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: "pubkey-b",
+      hostPqPublicKey: null,
     };
     const sessionForKeyA = fakeSession();
     const sessionForKeyB = fakeSession();
@@ -577,15 +579,106 @@ describe("acquireRemoteSession", () => {
     expect(sessionForKeyB.closeCalls).toBe(1);
   });
 
+  it("a session cached under (S, null) is not reused for (S, K), is closed when K is known, and (S, K) is reused for (S, K)", () => {
+    const base = freshIdentity();
+    const classical: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: "pubkey-s",
+      hostPqPublicKey: null,
+    };
+    const hybrid: RemoteSessionIdentity = {
+      ...classical,
+      hostPqPublicKey: "pq-k",
+    };
+    expect(remoteSessionCacheKey(hybrid)).not.toBe(
+      remoteSessionCacheKey(classical),
+    );
+    const classicalSession = fakeSession();
+    const hybridSession = fakeSession();
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(classicalSession)
+      .mockReturnValueOnce(hybridSession);
+
+    const classicalView = acquireRemoteSession(
+      classical,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    const hybridView = acquireRemoteSession(
+      hybrid,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    expect(createSession).toHaveBeenCalledTimes(2);
+
+    const hybridAgain = acquireRemoteSession(
+      { ...hybrid },
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(remoteSessionRefCountForTest(hybrid)).toBe(2);
+    // The no-K entry was closed when K became known; it is not reused.
+    expect(classicalSession.closeCalls).toBe(1);
+    expect(remoteSessionRefCountForTest(classical)).toBe(0);
+
+    classicalView.close();
+    hybridView.close();
+    hybridAgain.close();
+    expireLinger();
+  });
+
+  it("closes a session made without K the moment K becomes known for that host and S, even while a consumer still holds it", () => {
+    const base = freshIdentity();
+    const classical: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: "pubkey-s",
+      hostPqPublicKey: null,
+    };
+    const hybrid: RemoteSessionIdentity = {
+      ...classical,
+      hostPqPublicKey: "pq-k",
+    };
+    const classicalSession = fakeSession();
+    const hybridSession = fakeSession();
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(classicalSession)
+      .mockReturnValueOnce(hybridSession);
+    const heldView = acquireRemoteSession(
+      classical,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+    expect(classicalSession.closeCalls).toBe(0);
+
+    const hybridView = acquireRemoteSession(
+      hybrid,
+      ELIGIBLE_POLICY,
+      createSession,
+    );
+
+    // Closed now, with its owner still holding it: the owner re-acquires.
+    expect(classicalSession.closeCalls).toBe(1);
+    expect(hybridSession.closeCalls).toBe(0);
+
+    heldView.close();
+    hybridView.close();
+    expireLinger();
+  });
+
   it("refuses to ADOPT a superseded-but-held entry: a re-acquire of that key displaces it and builds fresh, and the displaced holder's release closes the old session outright", () => {
     const base = freshIdentity();
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: "pubkey-a",
+      hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: "pubkey-b",
+      hostPqPublicKey: null,
     };
     const oldSession = fakeSession();
     const newKeySession = fakeSession();
@@ -908,6 +1001,7 @@ describe("auth-recovery policy is part of the session identity", () => {
     const rotatedDurable: RemoteSessionIdentity = {
       ...oneShot,
       hostPublicKey: "pubkey-rotated",
+      hostPqPublicKey: null,
       authRecovery: "revalidate",
     };
     const dialing = fakeSession();

@@ -29,6 +29,7 @@ export function remoteEntry(
     version: "2.0.0",
     transportDialability: "dialable",
     publicKey: `pubkey-${hostId}`,
+    pqPublicKey: "pq-k",
     relayFuseGrace: false,
     sandbox,
     owner: null,
