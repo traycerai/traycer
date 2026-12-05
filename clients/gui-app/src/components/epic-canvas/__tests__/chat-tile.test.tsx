@@ -17,6 +17,7 @@ import type {
   SandboxCreateRequest,
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
@@ -162,6 +163,8 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       sandboxControlUnavailableReason: () => null,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       fetchAuthenticatedUser: () => Promise.resolve(account.user),
+      getTeamEnvironment:
+        vi.fn<(teamId: string) => Promise<TeamEnvironmentFetchResult>>(),
       revalidateCurrentContext: () =>
         Promise.resolve({ kind: "valid" as const }),
       createSandbox:
@@ -564,12 +567,10 @@ const taskSandboxTestState = vi.hoisted(
     task: TaskSandboxHost | null;
     sandboxes: SandboxSummary[] | null;
     personalEnvironmentId: string | null;
-    restingSandbox: RestingChatSandbox | null;
   } => ({
     task: null,
     sandboxes: null,
     personalEnvironmentId: null,
-    restingSandbox: null,
   }),
 );
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
@@ -595,13 +596,7 @@ vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", async (importOriginal) => {
     >();
   return {
     ...actual,
-    useChatSandboxState: (
-      epicId: string,
-      hostId: string | null,
-      reachable: boolean,
-    ) =>
-      taskSandboxTestState.restingSandbox ??
-      actual.useChatSandboxState(epicId, hostId, reachable),
+    useChatSandboxState: actual.useChatSandboxState,
   };
 });
 vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
@@ -1314,7 +1309,6 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
-import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { openMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
@@ -3616,6 +3610,10 @@ describe("<ChatTile />", () => {
       kind: "network-error",
       detail: "fake failure",
     });
+    poolComposerActionsTestState.auth.getTeamEnvironment.mockReset();
+    poolComposerActionsTestState.auth.getTeamEnvironment.mockResolvedValue({
+      kind: "not-a-member",
+    });
     poolComposerActionsTestState.activate.mockReset();
     poolComposerActionsTestState.activate.mockResolvedValue("declined");
     poolComposerActionsTestState.openTransport.mockReset();
@@ -3712,7 +3710,6 @@ describe("<ChatTile />", () => {
     taskSandboxTestState.task = null;
     taskSandboxTestState.sandboxes = null;
     taskSandboxTestState.personalEnvironmentId = null;
-    taskSandboxTestState.restingSandbox = null;
     cloudChatListTestState.creatorUserId = null;
     cloudChatListTestState.ownerUserId = null;
     useInitialChatHandoffStore.getState().resetForTests();
@@ -4316,21 +4313,29 @@ describe("<ChatTile />", () => {
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     cloudChatListTestState.creatorUserId = "owner-1";
     cloudChatListTestState.ownerUserId = "env_team";
-    taskSandboxTestState.restingSandbox = {
-      kind: "resting",
-      sandbox: sandboxSummaryFixture({
+    taskSandboxTestState.sandboxes = [
+      sandboxSummaryFixture({
         id: teamSandboxId,
         hostId: teamHostId,
         state: "stopped",
         displayName: "Acme sandbox",
         environmentId: "team-env",
       }),
-      configuration: {
-        kind: "team",
-        teamId: "team-1",
-        teamName: "Acme",
-      },
-    };
+    ];
+    poolComposerActionsTestState.account.user = userWith(
+      userSubscription({
+        totalPlanCredits: 100,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 100,
+      }),
+      [teamSubscription(100)],
+    );
+    poolComposerActionsTestState.auth.getTeamEnvironment.mockResolvedValue({
+      kind: "ok",
+      environmentId: "team-env",
+    });
     sandboxCatalogueTestState.catalogue = {
       providers: [],
       offeredAgents: ["codex"],
@@ -4353,6 +4358,9 @@ describe("<ChatTile />", () => {
       HOST_ID,
     );
     expect(poolHandle?.servingHostId).toBe(POOL_HOST_ID);
+    expect(
+      poolComposerActionsTestState.auth.getTeamEnvironment,
+    ).toHaveBeenCalledWith("team-1");
     act(() => {
       chatHarness.callbacks().onConnectionStatus("open", null, null, null);
       const frame = poolWindowedSnapshot({ ownerUserId: "env_team" });
