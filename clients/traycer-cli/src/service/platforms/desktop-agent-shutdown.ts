@@ -21,6 +21,7 @@ import {
   type HostPidMetadata,
 } from "../../host/pid-metadata";
 import { isHostBelowCompatibilityFloor } from "../../host/compat-recovery";
+import { retryWindowsHostStopClaim } from "../../host/windows-host-stop-handoff";
 import { isProcessAlive } from "../../store/cli-lock";
 import {
   getPublishedProcessIdentityVerdict,
@@ -429,26 +430,31 @@ async function beginShutdownClaim(
     return { kind: "unreachable", cause };
   };
   try {
-    await verifyServiceMutationAuthority();
-    reportBoundedWait("asking the host to shut down");
     const ttl = Math.min(ttlMs, SHUTDOWN_CLAIM_MAX_TTL_MS);
     // The remote expiry is set only after this instant, when the host grants it.
-    const expiresNoEarlierThan = performance.now() + ttl;
+    let expiresNoEarlierThan = performance.now() + ttl;
     const params = {
       transitionId,
       ttl,
       intent,
       ...(restartCause === undefined ? {} : { restartCause }),
     };
-    const claimed =
-      gate === undefined
-        ? await sendShutdownRpc("lifecycle.claimShutdown", params)
-        : await callHostRpcAtEndpointRequiringCapability(
-            "lifecycle.claimShutdown",
-            params,
-            endpoint,
-            GUARDED_HOST_STOP_CAPABILITY,
-          );
+    const claimed = await retryWindowsHostStopClaim(
+      async () => {
+        await verifyServiceMutationAuthority();
+        reportBoundedWait("asking the host to shut down");
+        expiresNoEarlierThan = performance.now() + ttl;
+        return gate === undefined
+          ? sendShutdownRpc("lifecycle.claimShutdown", params)
+          : callHostRpcAtEndpointRequiringCapability(
+              "lifecycle.claimShutdown",
+              params,
+              endpoint,
+              GUARDED_HOST_STOP_CAPABILITY,
+            );
+      },
+      (answer) => "denied" in answer,
+    );
     if (gate !== undefined) gate.answered = true;
     if ("denied" in claimed) return { kind: "busy" };
     const { token } = claimed.granted;

@@ -187,6 +187,11 @@ export async function dataRecover(
       acceptedSessionImpactDigest: null,
       reviewImpact: false,
     });
+    if (result.kind === "done" && result.handoff !== undefined)
+      return settleMigrationRun(deps, engine, result, {
+        prompt: false,
+        fromStart: false,
+      });
     return result.kind === "stopped"
       ? stoppedOutcome(result, [])
       : ok({ migrationId: null }, ["No data migration needs recovery."]);
