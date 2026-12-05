@@ -838,7 +838,7 @@ test("a link still opens the other page while Comments is off, and that page sti
 
   const counter = pageFrame(page).locator("#counter");
   try {
-    await counter.click();
+    await clickInPage(page, "#counter");
     await expect(counter).toHaveText("count 1");
     // Still the document that took the click, not a second load of it.
     expect((await memory(page)).loadId).toBe(loadedAs);
