@@ -49,7 +49,7 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
-import type { DesktopCanvasProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import {
   CHAT_A,
   GIT_FILE_A,
@@ -913,15 +913,10 @@ describe("canvas tile identity invariant: desktop-projection ingress", () => {
     store.openTileInTab(tabId, SPEC_A);
 
     const updates: Array<DesktopPerWindowStatePatch> = [];
-    const bridge: DesktopCanvasProjectionBridge = {
+    const bridge: DesktopPerWindowProjectionBridge = {
       update: (patch) => {
         updates.push(patch);
         return Promise.resolve();
-      },
-      readPendingLocalCanvases: () => new Map(),
-      reconcileCanvases: (_incoming, canvasByTabId) => {
-        if (Object.keys(canvasByTabId).length > 0)
-          updates.push({ canvasByTabId });
       },
       flush: () => Promise.resolve(),
       dispose: () => {},

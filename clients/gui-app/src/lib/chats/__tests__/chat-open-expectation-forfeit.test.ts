@@ -256,11 +256,6 @@ function useBridge(): void {
       bridgeUpdates.push(patch);
       return Promise.resolve();
     },
-    readPendingLocalCanvases: () => new Map(),
-    reconcileCanvases: (_incoming, correction) => {
-      if (Object.keys(correction).length === 0) return;
-      bridgeUpdates.push({ canvasByTabId: correction });
-    },
     flush: () => Promise.resolve(),
     dispose: () => undefined,
   });
@@ -453,19 +448,8 @@ describe("a tile tagged with another owner arriving at the address of a held ope
         const state = useEpicCanvasStore.getState();
         expect(focusOf(state.canvasByTabId[path.aTab])?.tileInstanceId).toBe(A);
         expect(state.activeTabId).toBe(path.activeTab());
-        if (path.bridge) {
-          expect(bridgeUpdates.length).toBeGreaterThan(bridgeCalls);
-          const update = lastUpdate();
-          if (
-            path.aTab === OTHER_TAB &&
-            name === "a desktop snapshot holding A being applied"
-          ) {
-            expect(Object.keys(update.canvasByTabId ?? {})).toEqual([TAB]);
-          } else {
-            expect(ownerSerialized(update)).toContain(A);
-          }
-          expect(ownerSerialized(update)).not.toContain(B);
-        }
+        // Applying the desktop's own snapshot publishes nothing back.
+        if (path.bridge) expect(bridgeUpdates).toHaveLength(bridgeCalls);
       },
     );
   });
@@ -625,7 +609,7 @@ describe("an incoming layout that still holds a retired tile", () => {
   });
 });
 
-describe("retirement corrections in the desktop write queue", () => {
+describe("an incoming desktop layout and the desktop write queue", () => {
   function refuseB(token: string): void {
     const sealed = sealRefusedChatOpenExpectation(ADDRESS, token, B);
     if (sealed === null) throw new Error("the refusal was not sealed");
@@ -634,6 +618,51 @@ describe("retirement corrections in the desktop write queue", () => {
       .retireRefusedChatTiles(ADDRESS.epicId, sealed.members, TAB);
     sealed.announce();
   }
+
+  it("applies the same dirty desktop snapshot twice with no reappearance at any notification, one refusal notice, the other incoming tiles kept, and no canvas write, until a later ordinary rename projects the displayed canvas", async () => {
+    vi.useFakeTimers();
+    let dirty = echoSnapshot();
+    withAElsewhere(() => {
+      useEpicCanvasStore
+        .getState()
+        .openTileInTab(TAB, chatTileOf("inst-x", null, "chat-x"));
+      dirty = echoSnapshot();
+    });
+    const token = fileB(false);
+    const desktop = desktopWith(echoSnapshot());
+    const seen: string[][] = [];
+    const stop = useEpicCanvasStore.subscribe((state) => {
+      seen.push(chatInstances(state));
+    });
+    try {
+      desktop.receive({ ...dirty, revision: 16 });
+      desktop.receive({ ...dirty, revision: 17 });
+      await desktop.bridge.flush();
+
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      expect(seen.length).toBeGreaterThan(0);
+      for (const instances of seen) expect(instances).not.toContain(B);
+      expect(openChatInstances()).toEqual([A, "inst-x"].sort());
+      expect(refusalNotices(token)).toHaveLength(1);
+      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(desktop.update).not.toHaveBeenCalled();
+
+      useEpicCanvasStore.getState().renameTab(TAB, "Renamed");
+      await desktop.bridge.flush();
+
+      const displayed = Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[TAB]?.tilesByInstanceId ??
+          {},
+      );
+      expect(displayed).toContain("inst-x");
+      expect(displayed).not.toContain(B);
+      expect(desktop.savedInstances(TAB).sort()).toEqual(displayed.sort());
+    } finally {
+      stop();
+      desktop.bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
 
   it.each(["debounced", "in flight", "behind a held write"])(
     "keeps a local tile %s when a newer draft-move snapshot replays B",
@@ -698,34 +727,7 @@ describe("retirement corrections in the desktop write queue", () => {
     },
   );
 
-  it("scrubs B from a pending edit when the incoming snapshot itself forfeits B", async () => {
-    vi.useFakeTimers();
-    let incoming = echoSnapshot();
-    withAElsewhere(() => {
-      incoming = echoSnapshot();
-    });
-    fileB(false);
-    const desktop = desktopWith(echoSnapshot());
-    try {
-      useEpicCanvasStore
-        .getState()
-        .openTileInTab(TAB, chatTileOf("inst-ordinary", null, "chat-ordinary"));
-      expect(desktop.update).not.toHaveBeenCalled();
-      desktop.receive({ ...incoming, revision: 16 });
-      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-      await desktop.bridge.flush();
-
-      expect({
-        ordinary: desktop.savedInstances(TAB).includes("inst-ordinary"),
-        retired: desktop.savedInstances(TAB).includes(B),
-      }).toEqual({ ordinary: true, retired: false });
-    } finally {
-      desktop.bridge.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it("scrubs a pending B absent from the received snapshot: foreign tile", async () => {
+  it("retires B for an incoming layout that carries a foreign tile and lacks B: the entry is forfeited, A is shown, one notice, nothing is written back", async () => {
     vi.useFakeTimers();
     useEpicCanvasStore
       .getState()
@@ -735,97 +737,43 @@ describe("retirement corrections in the desktop write queue", () => {
     const desktop = desktopWith(before);
     try {
       openB();
-      fileB(false);
-      expect(desktop.update).not.toHaveBeenCalled();
+      const token = fileB(false);
+      await desktop.bridge.flush();
+      const sent = desktop.update.mock.calls.length;
+
       desktop.receive({ ...before, revision: 16 });
-      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
       await desktop.bridge.flush();
 
-      setEpicCanvasDesktopProjectionBridge(null);
-      resetBaseline();
-      applyEpicCanvasDesktopProjection(desktop.saved());
-      expect(openChatInstances()).not.toContain(B);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      expect(openChatInstances()).toEqual([A]);
+      expect(refusalNotices(token)).toHaveLength(1);
+      expect(desktop.update).toHaveBeenCalledTimes(sent);
     } finally {
       desktop.bridge.dispose();
       vi.useRealTimers();
     }
   });
 
-  it("keeps an unfinished local create under a lagged pre-create snapshot, retires it when the desktop's own later snapshot removes it, and keeps it retired on replay", async () => {
+  it("ends the entry when the desktop's own layout lacks its last tile, and a replay of the layout that still holds it restores nothing", async () => {
     vi.useFakeTimers();
-    const lagged = echoSnapshot();
-    const desktop = desktopWith(lagged);
+    const without = echoSnapshot();
+    const desktop = desktopWith(without);
     try {
       openB();
       fileB(false);
       const withB = echoSnapshot();
-      expect(desktop.update).not.toHaveBeenCalled();
-
-      desktop.receive({ ...lagged, revision: 16 });
-      expect(readChatOpenExpectation(ADDRESS)).not.toBeNull();
-      expect(openChatInstances()).toContain(B);
       await desktop.bridge.flush();
-      expect(desktop.savedInstances(TAB)).toContain(B);
+      const sent = desktop.update.mock.calls.length;
 
-      desktop.receive({ ...lagged, revision: 17 });
+      desktop.receive({ ...without, revision: 16 });
       expect(readChatOpenExpectation(ADDRESS)).toBeNull();
       expect(openChatInstances()).not.toContain(B);
-      await desktop.bridge.flush();
-      expect(desktop.savedInstances(TAB)).not.toContain(B);
 
-      desktop.receive({ ...withB, revision: 18 });
+      desktop.receive({ ...withB, revision: 17 });
       await desktop.bridge.flush();
+
       expect(openChatInstances()).not.toContain(B);
-      expect(desktop.savedInstances(TAB)).not.toContain(B);
-    } finally {
-      desktop.bridge.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it("corrects a tab with no pending local edit and suppresses an ordinary echo", async () => {
-    vi.useFakeTimers();
-    openB();
-    const token = fileB(false);
-    const stale = echoSnapshot();
-    refuseB(token);
-    const desktop = desktopWith(stale);
-    try {
-      desktop.receive({ ...echoSnapshot(), revision: 16 });
-      await desktop.bridge.flush();
-      expect(desktop.update).not.toHaveBeenCalled();
-
-      desktop.receive({ ...stale, revision: 17 });
-      await desktop.bridge.flush();
-      expect(desktop.update).toHaveBeenCalledTimes(1);
-      expect(desktop.savedInstances(TAB)).not.toContain(B);
-    } finally {
-      desktop.bridge.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it("drops a queued repair when a clean remote layout with an unrelated tile supersedes it before the flush", async () => {
-    vi.useFakeTimers();
-    openB();
-    const token = fileB(false);
-    const stale = echoSnapshot();
-    refuseB(token);
-    useEpicCanvasStore
-      .getState()
-      .openTileInTab(OTHER_TAB, chatTileOf("inst-x", null, "chat-x"));
-    const clean = echoSnapshot();
-    closeTile(OTHER_TAB, "inst-x");
-    const desktop = desktopWith(stale);
-    try {
-      desktop.receive({ ...stale, revision: 17 });
-      desktop.receive({ ...clean, revision: 18 });
-      await desktop.bridge.flush();
-
-      expect(desktop.update).not.toHaveBeenCalled();
-      expect(desktop.savedInstances(OTHER_TAB)).toContain("inst-x");
-      expect(desktop.savedInstances(TAB)).not.toContain(B);
-      expect(openChatInstances()).toContain("inst-x");
+      expect(desktop.update).toHaveBeenCalledTimes(sent);
     } finally {
       desktop.bridge.dispose();
       vi.useRealTimers();

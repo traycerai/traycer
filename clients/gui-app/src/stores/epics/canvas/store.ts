@@ -61,7 +61,7 @@ import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
-import type { DesktopCanvasProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { evictChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { evictPendingHydrationRestores } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
@@ -167,7 +167,7 @@ import {
 } from "@/stores/epics/canvas/canvas-persistence";
 import {
   buildDesktopProjectionPatch,
-  projectChangedCanvasesForDesktop,
+  projectCanvasByTabIdForDesktop,
   projectTabsForDesktop,
 } from "@/stores/epics/canvas/canvas-desktop-projection";
 import { serializeEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
@@ -970,10 +970,8 @@ export { createEpicName } from "@/lib/epic-name";
 let localPersistenceEnabled = true;
 let browserPersistenceStorage: StateStorage | null = null;
 let browserPersistenceHydrating = false;
-let desktopProjectionBridge: DesktopCanvasProjectionBridge | null = null;
+let desktopProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
 let applyingDesktopProjection = false;
-/** Tabs the canvas rule corrected while applying a desktop snapshot. */
-const desktopProjectionOwed = new Set<string>();
 // Declared before the store is created: its first hydration may merge.
 let canvasWriteRule: {
   readonly rule: CanvasWriteRule;
@@ -1048,7 +1046,7 @@ export function setEpicCanvasLocalPersistenceEnabled(enabled: boolean): void {
 }
 
 export function setEpicCanvasDesktopProjectionBridge(
-  bridge: DesktopCanvasProjectionBridge | null,
+  bridge: DesktopPerWindowProjectionBridge | null,
 ): void {
   desktopProjectionBridge = bridge;
   if (bridge !== null) {
@@ -4306,28 +4304,12 @@ function setGuardedCanvasState(
     // Zustand publishes the state before writing it to storage. Persist
     // failures still leave subscribers, receipts and recoverable tiles to settle.
     try {
-      if (ruled !== null) {
-        trackDesktopProjectionCorrections(
-          resolved.canvasByTabId ?? state.canvasByTabId,
-          ruled.next.canvasByTabId,
-        );
-        ruled.afterPublish();
-      }
+      ruled?.afterPublish();
     } finally {
       filing?.announce();
     }
   }
   return true;
-}
-
-function trackDesktopProjectionCorrections(
-  incoming: CanvasTiles["canvasByTabId"],
-  ruled: CanvasTiles["canvasByTabId"],
-): void {
-  if (!applyingDesktopProjection) return;
-  for (const [tabId, canvas] of Object.entries(ruled)) {
-    if (canvas !== incoming[tabId]) desktopProjectionOwed.add(tabId);
-  }
 }
 
 useEpicCanvasStore.setState = (partial, replace): void => {
@@ -4422,56 +4404,37 @@ export function resolveTabEpicIdentity(
 export function applyEpicCanvasDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
-  const bridge = desktopProjectionBridge;
-  const local = bridge?.readPendingLocalCanvases();
-  const candidate =
-    local === undefined || local.size === 0
-      ? snapshot
-      : {
-          ...snapshot,
-          canvasByTabId: {
-            ...snapshot.canvasByTabId,
-            ...Object.fromEntries(local),
-          },
-        };
+  const wasApplyingDesktopProjection = applyingDesktopProjection;
   applyingDesktopProjection = true;
   try {
     // The guarded public `setState` wrapper validates this patch itself -
     // no separate guard call needed here, it would just re-check the
     // identical patch a second time.
     useEpicCanvasStore.setState((state) =>
-      buildDesktopProjectionPatch(state, candidate),
+      buildDesktopProjectionPatch(state, snapshot),
     );
   } finally {
     // Always release the suppression flag, even when the dev/test guard
     // throws mid-`setState` - otherwise every later outbound projection is
     // silently dropped by the subscriber below for the module's lifetime.
-    applyingDesktopProjection = false;
+    applyingDesktopProjection = wasApplyingDesktopProjection;
   }
-  const corrected = [...desktopProjectionOwed];
-  desktopProjectionOwed.clear();
-  if (bridge === null) return;
-  const state = useEpicCanvasStore.getState();
-  const openTabs = new Set(state.openTabOrder);
-  bridge.reconcileCanvases(
-    snapshot.canvasByTabId,
-    Object.fromEntries(
-      corrected.flatMap((tabId) => {
-        const canvas = state.canvasByTabId[tabId];
-        return canvas === undefined || !openTabs.has(tabId)
-          ? []
-          : [[tabId, serializeEpicCanvasState(canvas)]];
-      }),
-    ),
-  );
 }
 
 useEpicCanvasStore.subscribe((state, previous) => {
   if (applyingDesktopProjection || desktopProjectionBridge === null) return;
+  // Even a metadata update can supersede a queued canvas after inbound state
+  // changes what is displayed. Removed canvases still need explicit nulls.
+  const canvasByTabId = { ...projectCanvasByTabIdForDesktop(state) };
+  for (const [tabId, canvas] of Object.entries(previous.canvasByTabId)) {
+    if (canvas !== undefined && state.canvasByTabId[tabId] === undefined) {
+      canvasByTabId[tabId] = null;
+    }
+  }
   void desktopProjectionBridge.update({
     epicTabs: projectTabsForDesktop(state),
     activeTabId: state.activeTabId,
-    canvasByTabId: projectChangedCanvasesForDesktop(state, previous),
+    canvasByTabId,
   });
 });
 

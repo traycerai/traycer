@@ -33,6 +33,7 @@ import { useEpicOpenInNewWindowFlow } from "@/components/layout/hooks/use-epic-o
 import type { EpicNewWindowFlow } from "@/components/layout/hooks/use-epic-open-in-new-window";
 import { setDesktopEpicOwnershipBridge } from "@/lib/windows/desktop-epic-ownership";
 import type {
+  DesktopPerWindowStatePatch,
   DesktopOpenEpicInNewWindowResult,
   DesktopPerWindowSnapshot,
   DesktopPerWindowStateUpdateAcknowledgement,
@@ -48,6 +49,7 @@ import {
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
 import {
+  applyEpicCanvasDesktopProjection,
   setEpicCanvasDesktopProjectionBridge,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
@@ -62,6 +64,24 @@ import {
   SPEC_C,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import {
+  projectCanvasByTabIdForDesktop,
+  projectTabsForDesktop,
+} from "@/stores/epics/canvas/canvas-desktop-projection";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
+import {
+  __resetChatOpenExpectationsForTests,
+  chatPlacementAuthority,
+  installChatOpenExpectation,
+  sealRefusedChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -248,6 +268,71 @@ function seedPairedSplit(): void {
     stripOrder: [MOVING, PARTNER],
     systemTabs: { history: null, settings: null },
   });
+}
+
+const MEMBER_CHAT = { chatId: "chat-member", hostId: "host-member" };
+
+interface AdmittedMember {
+  readonly instanceId: string;
+  readonly refuse: () => void;
+}
+
+/**
+ * `tab` gains a chat tile that is a genuine admitted member of a fresh
+ * expectation, placed by exact authority. `refuse` retires it through the real
+ * store action, as a refused open does.
+ */
+function placeAdmittedMember(tab: TabRef, epicId: string): AdmittedMember {
+  const address = { epicId, ...MEMBER_CHAT };
+  const expected = { ownerUserId: "owner-1", publicId: "agt-member" };
+  const install = installChatOpenExpectation(
+    address,
+    expected,
+    expected.publicId,
+  );
+  if (install.kind !== "filed") throw new Error("the filing was refused");
+  const { placement } = openTileReportingPlacement(
+    {
+      ...tileIntent(
+        makeOpenableNodeRef({
+          id: address.chatId,
+          instanceId: "inst-member",
+          type: "chat",
+          name: "Member",
+          hostId: address.hostId,
+        }),
+        { tabId: tab.id },
+        "explicit",
+        "direct_ui",
+      ),
+      addressAuthority: chatPlacementAuthority({
+        address,
+        token: install.token,
+        ownerUserId: expected.ownerUserId,
+        focusOnly: false,
+        checkDestination: () => true,
+      }),
+    },
+    commitWithoutNavigation,
+    { ...MANUAL_TILE_OPEN, provenance: "user" },
+  );
+  if (placement.kind !== "created") throw new Error("the open was refused");
+  const { instanceId } = placement;
+  return {
+    instanceId,
+    refuse: () => {
+      const sealed = sealRefusedChatOpenExpectation(
+        address,
+        install.token,
+        instanceId,
+      );
+      if (sealed === null) throw new Error("the refusal was not sealed");
+      useEpicCanvasStore
+        .getState()
+        .retireRefusedChatTiles(address.epicId, sealed.members, tab.id);
+      sealed.announce();
+    },
+  };
 }
 
 let flowRef: EpicNewWindowFlow | null = null;
@@ -525,6 +610,170 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     expect(windows.openInNewWindowCalls).toEqual([
       { epicId: "epic-moving", title: "Moving", tabId: MOVING.id },
     ]);
+  });
+
+  describe.each([
+    {
+      name: "a member refused in the moving tab, lagged inbound [A,B]",
+      memberIn: "moving",
+      extra: false,
+    },
+    {
+      name: "a member refused in the moving tab, inbound [A,B] plus an unrelated D",
+      memberIn: "moving",
+      extra: true,
+    },
+    {
+      name: "a member refused in the other open tab, filtered in the same apply, inbound [A]",
+      memberIn: "partner",
+      extra: false,
+    },
+    {
+      name: "no member anywhere, clean inbound [A,D] with nothing filtered",
+      memberIn: null,
+      extra: true,
+    },
+  ] as const)("the moving tab with $name", ({ memberIn, extra }) => {
+    it("hands the destination the displayed canvas at the original move: the queued C is absent, B stays out, D survives, and the incoming apply itself is silent", async () => {
+      seedPairedSplit();
+      const windows = createControllableWindowsBridge();
+      const moved = Promise.withResolvers<void>();
+      const saved: Record<string, unknown> = {};
+      const savedAtMove: { tiles: string[] | null } = { tiles: null };
+      const published: DesktopPerWindowStatePatch[] = [];
+      const tilesOf = (canvas: unknown): string[] =>
+        Object.keys(parseEpicCanvasState(canvas)?.tilesByInstanceId ?? {});
+      setDesktopEpicOwnershipBridge({
+        ...windows.bridge,
+        requestOpenEpicInNewWindow: (epicId, title, tabId) => {
+          savedAtMove.tiles = tilesOf(saved[MOVING.id]);
+          moved.resolve();
+          return windows.bridge.requestOpenEpicInNewWindow(
+            epicId,
+            title,
+            tabId,
+          );
+        },
+      });
+      const persistence = installControllableDesktopTabsPersistence();
+      const projection = createDebouncedDesktopPerWindowProjectionBridge(
+        {
+          update: (patch) => {
+            for (const [id, canvas] of Object.entries(
+              patch.canvasByTabId ?? {},
+            )) {
+              if (canvas === null) delete saved[id];
+              else saved[id] = canvas;
+            }
+            return Promise.resolve();
+          },
+        },
+        60_000,
+      );
+      onTestFinished(() => {
+        projection.dispose();
+        __resetChatOpenExpectationsForTests();
+      });
+      setActiveDesktopPerWindowProjectionBridge(projection);
+      // What the store publishes is recorded on its way into the real bridge.
+      setEpicCanvasDesktopProjectionBridge({
+        ...projection,
+        update: (patch) => {
+          published.push(patch);
+          return projection.update(patch);
+        },
+      });
+      const store = useEpicCanvasStore.getState();
+      const echo = (): DesktopPerWindowSnapshot => {
+        const state = useEpicCanvasStore.getState();
+        const epicTabs = projectTabsForDesktop(state);
+        const canvasByTabId = projectCanvasByTabIdForDesktop(state);
+        if (epicTabs === undefined || canvasByTabId === undefined) {
+          throw new Error("expected a whole desktop projection");
+        }
+        return {
+          ...emptySnapshot(),
+          epicTabs,
+          activeTabId: state.activeTabId,
+          canvasByTabId,
+        };
+      };
+
+      // Persisted: the moving tab holds A; a member B sits in the moving tab or the other open tab.
+      store.openTileInTab(MOVING.id, SPEC_A);
+      let admitted: AdmittedMember | null = null;
+      if (memberIn === "moving") {
+        admitted = placeAdmittedMember(MOVING, "epic-moving");
+      } else if (memberIn === "partner") {
+        admitted = placeAdmittedMember(PARTNER, "epic-partner");
+      }
+      let inbound = echo();
+      if (extra) {
+        store.openTileInTab(MOVING.id, SPEC_B);
+        inbound = echo();
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[MOVING.id];
+        const pane = canvas
+          ? collectPanes(canvas.root).find((candidate) =>
+              candidate.tabInstanceIds.includes("inst-b"),
+            )
+          : undefined;
+        if (pane === undefined) throw new Error("D is not open");
+        store.closeCanvasTab(MOVING.id, pane.id, "inst-b");
+      }
+      await projection.flush();
+      expect(tilesOf(saved[MOVING.id])).toContain("inst-a");
+
+      // Locally: C is queued, B (if any) is refused, leaving [A, C] queued.
+      store.openTileInTab(MOVING.id, SPEC_C);
+      admitted?.refuse();
+      // The desktop's own lagged layout arrives; applying it publishes nothing.
+      Object.assign(saved, inbound.canvasByTabId);
+      const publishedBefore = published.length;
+      applyEpicCanvasDesktopProjection({ ...inbound, revision: 16 });
+      expect(published).toHaveLength(publishedBefore);
+      useEpicCanvasStore.getState().renameTab(MOVING.id, "Renamed");
+
+      const renamed = published.slice(publishedBefore);
+      const displayed = Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[MOVING.id]
+          ?.tilesByInstanceId ?? {},
+      );
+
+      renderFlow();
+      await flush();
+      act(() => {
+        flowRef?.requestOpenInNewWindow({
+          epicId: "epic-moving",
+          tabId: MOVING.id,
+          title: "Moving",
+        });
+      });
+      await flush();
+      act(() => {
+        persistence.resolve({ capabilities: CAPABILITIES, revision: 1 });
+      });
+      await act(async () => {
+        await moved.promise;
+      });
+
+      // D, when the inbound carried it, survived to the destination.
+      expect(savedAtMove.tiles?.includes("inst-b")).toBe(extra);
+      // The queued C is absent whatever happened to B.
+      expect(savedAtMove.tiles).not.toContain("inst-c");
+      expect(savedAtMove.tiles).toEqual(displayed);
+      if (admitted !== null) {
+        expect(savedAtMove.tiles).not.toContain(admitted.instanceId);
+      }
+
+      // The ordinary rename published every displayed open canvas.
+      expect(renamed).toHaveLength(1);
+      expect(Object.keys(renamed[0]?.canvasByTabId ?? {}).sort()).toEqual(
+        [MOVING.id, PARTNER.id].sort(),
+      );
+      expect(tilesOf(renamed[0]?.canvasByTabId?.[MOVING.id])).toEqual(
+        displayed,
+      );
+    });
   });
 
   it("aborts cleanly and never calls the move IPC if the tab is closed while the flush is in flight", async () => {

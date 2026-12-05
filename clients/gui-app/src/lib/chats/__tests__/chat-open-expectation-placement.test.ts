@@ -28,7 +28,10 @@ import {
   setEpicCanvasDesktopProjectionBridge,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
+import type {
+  DesktopPerWindowSnapshot,
+  DesktopPerWindowStatePatch,
+} from "@/lib/windows/types";
 import {
   A,
   ADDRESS,
@@ -39,8 +42,6 @@ import {
   TAB,
   chatInstances,
   chatTile,
-  chatTileOf,
-  desktopWith,
   echoSnapshot,
   fileB,
   openChatInstances,
@@ -78,7 +79,8 @@ useEpicCanvasStore.subscribe((state) => {
 });
 
 let toastError!: MockInstance<typeof toast.error>;
-let bridgeCanvases: string[] = [];
+/** Every write the desktop bridge received, in order. */
+let desktopWrites: DesktopPerWindowStatePatch[] = [];
 
 function setBaseline(): void {
   __resetChatOpenExpectationsForTests();
@@ -90,16 +92,11 @@ function setBaseline(): void {
 }
 
 function useBridge(): void {
-  bridgeCanvases = [];
+  desktopWrites = [];
   setEpicCanvasDesktopProjectionBridge({
     update: (patch) => {
-      bridgeCanvases.push(JSON.stringify(patch.canvasByTabId));
+      desktopWrites.push(patch);
       return Promise.resolve();
-    },
-    readPendingLocalCanvases: () => new Map(),
-    reconcileCanvases: (_incoming, correction) => {
-      if (Object.keys(correction).length === 0) return;
-      bridgeCanvases.push(JSON.stringify(correction));
     },
     flush: () => Promise.resolve(),
     dispose: () => undefined,
@@ -154,7 +151,7 @@ describe("several ordinary arrivals in one desktop snapshot while an entry is he
       // H was admitted under the entry, then closed: it is history, not a member.
       store.closeCanvasTab(TAB_H, paneOf(TAB_H, H), H);
       mounted.delete(H);
-      const sentBefore = bridgeCanvases.length;
+      const writesBefore = desktopWrites.length;
       observing = true;
 
       applyEpicCanvasDesktopProjection(snapshot);
@@ -183,9 +180,8 @@ describe("several ordinary arrivals in one desktop snapshot while an entry is he
       for (const id of [A, U, H]) {
         expect(isTileInstanceUnrestorable(id)).toBe(false);
       }
-      const sent = bridgeCanvases.slice(sentBefore).join();
-      expect(sent).not.toContain(`"${B}"`);
-      expect(sent).not.toContain(`"${B2}"`);
+      // Applying the desktop's snapshot writes nothing back to the desktop.
+      expect(desktopWrites).toHaveLength(writesBefore);
       expect(toastError).toHaveBeenCalledTimes(1);
     });
   });
@@ -275,121 +271,6 @@ describe("a closed tile restored after the entry was forfeited", () => {
     store.restoreClosedTilePreview(TAB_H, null, chatTile(H, null));
 
     expect(openChatInstances()).toEqual([A, H].sort());
-  });
-});
-
-describe("a local edit pending in the desktop write queue while a snapshot retires the entry's members", () => {
-  const LOCAL = "inst-local";
-  const REMOTE = "inst-remote";
-  type Where = "debounced" | "unrelated store change" | "in flight";
-
-  /** B (TAB) and B2 (OTHER_TAB) are the members; the incoming layout carries both beside a foreign tile. */
-  function baselineAndIncoming() {
-    const incoming = capture(() => {
-      const store = useEpicCanvasStore.getState();
-      store.openTileInTab(TAB, chatTile(B, null));
-      store.openTileInTab(TAB, chatTileOf(REMOTE, null, "chat-remote"));
-      store.openTileInTab(OTHER_TAB, chatTile(B2, null));
-      store.openTileInTab(TAB_A, chatTile(A, OWNER_A));
-    });
-    const store = useEpicCanvasStore.getState();
-    store.openTileInTab(TAB, chatTile(B, null));
-    store.openTileInTab(OTHER_TAB, chatTile(B2, null));
-    mounted.add(B).add(B2);
-    fileB(false);
-    return incoming;
-  }
-
-  function tilesOf(tabId: string): string[] {
-    return Object.keys(
-      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
-        {},
-    );
-  }
-
-  it.each<Where>(["debounced", "unrelated store change", "in flight"])(
-    "keeps the local winner on the overlapping tab and filters the members from both tabs, saved and reloaded (%s)",
-    async (where) => {
-      vi.useFakeTimers();
-      const incoming = baselineAndIncoming();
-      const desktop = desktopWith(echoSnapshot());
-      try {
-        const store = useEpicCanvasStore.getState();
-        store.openTileInTab(TAB, chatTileOf(LOCAL, null, "chat-local"));
-        const held = desktop.holdNextWrite();
-        try {
-          if (where === "in flight") {
-            void desktop.bridge.flush();
-            await held.started;
-          }
-
-          desktop.receive({ ...incoming, revision: 16 });
-          if (where === "unrelated store change") {
-            useEpicCanvasStore
-              .getState()
-              .openTileInTab(
-                TAB_H,
-                chatTileOf("inst-unrelated", null, "chat-unrelated"),
-              );
-          }
-
-          expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-          expect(tilesOf(TAB)).toContain(LOCAL);
-          expect(tilesOf(TAB)).not.toContain(B);
-          expect(tilesOf(TAB)).not.toContain(REMOTE);
-          expect(tilesOf(OTHER_TAB)).not.toContain(B2);
-          expect(openChatInstances()).toContain(A);
-        } finally {
-          held.release();
-        }
-        await desktop.bridge.flush();
-
-        expect(desktop.savedInstances(TAB)).toContain(LOCAL);
-        expect(desktop.savedInstances(TAB)).not.toContain(REMOTE);
-        for (const tab of [TAB, OTHER_TAB]) {
-          expect(desktop.savedInstances(tab)).not.toContain(B);
-          expect(desktop.savedInstances(tab)).not.toContain(B2);
-        }
-        expect(desktop.savedInstances(TAB_A)).toContain(A);
-
-        setEpicCanvasDesktopProjectionBridge(null);
-        setBaseline();
-        applyEpicCanvasDesktopProjection(desktop.saved());
-        expect(tilesOf(TAB)).toContain(LOCAL);
-        expect(tilesOf(TAB)).not.toContain(REMOTE);
-        expect(tilesOf(TAB_A)).toContain(A);
-        expect(openChatInstances()).not.toContain(B);
-        expect(openChatInstances()).not.toContain(B2);
-        expect(openChatInstances()).toContain(A);
-      } finally {
-        desktop.bridge.dispose();
-        vi.useRealTimers();
-      }
-    },
-  );
-
-  it("does not bring the members back to a tab whose canvas was deleted locally", async () => {
-    vi.useFakeTimers();
-    const incoming = baselineAndIncoming();
-    const desktop = desktopWith(echoSnapshot());
-    try {
-      useEpicCanvasStore.setState((state) => ({
-        canvasByTabId: Object.fromEntries(
-          Object.entries(state.canvasByTabId).filter(([id]) => id !== TAB),
-        ),
-      }));
-
-      desktop.receive({ ...incoming, revision: 16 });
-      await desktop.bridge.flush();
-
-      expect(tilesOf(TAB)).not.toContain(B);
-      expect(desktop.saved().canvasByTabId[TAB]).toBeUndefined();
-      expect(desktop.savedInstances(OTHER_TAB)).not.toContain(B2);
-      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-    } finally {
-      desktop.bridge.dispose();
-      vi.useRealTimers();
-    }
   });
 });
 

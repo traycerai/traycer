@@ -26,6 +26,11 @@ import {
   type DesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
+import {
+  setEpicCanvasDesktopProjectionBridge,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { appLogger } from "@/lib/logger";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicSessionRegistry } from "@/stores/epics/open-epic/session-registry";
@@ -264,6 +269,19 @@ function installLegacyAppLifecycleFake(): LegacyAppLifecycleFake {
 
 type WindowMutable = Window & RunnerHostOnWindow;
 
+const TAB_ID = "tab-T";
+
+/** A spec tile `name`, openable in the canvas, under the instance id `inst-<name>`. */
+function specTile(name: string) {
+  return makeOpenableNodeRef({
+    id: `spec-${name}`,
+    instanceId: `inst-${name}`,
+    type: "spec",
+    name,
+    hostId: "test-host",
+  });
+}
+
 function clearRegistry(): void {
   __getOpenEpicRegistryForTests().disposeAll();
 }
@@ -286,6 +304,8 @@ describe("QuitInterceptBridge", () => {
     clearRegistry();
     clearRunnerHost();
     setActiveDesktopPerWindowProjectionBridge(null);
+    setEpicCanvasDesktopProjectionBridge(null);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     vi.restoreAllMocks();
   });
 
@@ -695,8 +715,6 @@ describe("QuitInterceptBridge", () => {
 
   it("replies only after the desktop acknowledged the canvas queued before the quit request, though a later local edit and a held unrelated write sit around it", async () => {
     const fake = installAppLifecycleFake();
-    const queuedBeforeQuit = { tiles: ["A", "C"] };
-    const editedAfterQuitRequest = { tiles: ["A", "C", "D"] };
     // Only the unrelated write is held; every IPC after it is acknowledged at
     // once, so the order of writes and the moment of the reply are decided by
     // the test's own signals.
@@ -716,6 +734,8 @@ describe("QuitInterceptBridge", () => {
       100,
     );
     setActiveDesktopPerWindowProjectionBridge(bridge);
+    // The canvas store is the real producer of every canvas write below.
+    setEpicCanvasDesktopProjectionBridge(bridge);
     // What the desktop had acknowledged at the moment the reply went out.
     const replied = Promise.withResolvers<{
       readonly acknowledgedAtReply: ReadonlyArray<DesktopPerWindowStatePatch>;
@@ -731,25 +751,92 @@ describe("QuitInterceptBridge", () => {
     void bridge.flush();
     await unrelatedStarted.promise;
 
-    // T = [A, C] is queued, then the quit request asks for a fresh snapshot,
-    // which flushes behind the unrelated write.
-    void bridge.update({ canvasByTabId: { T: queuedBeforeQuit } });
+    // T = [A, C] comes from genuine canvas writes, then the quit request
+    // asks for a fresh snapshot: its flush detaches [A, C] synchronously,
+    // behind the unrelated write.
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(TAB_ID, "epic-T", "T");
+    store.openTileInTab(TAB_ID, specTile("A"));
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, specTile("C"));
     act(() => {
       fake.emitFreshQuery({ requestId: "req-quit-barrier" });
     });
     expect(fake.respondFreshUnsyncedSnapshot).not.toHaveBeenCalled();
 
-    // A later local edit of the same tab lands before anything is released.
-    void bridge.update({ canvasByTabId: { T: editedAfterQuitRequest } });
+    // Only now does a later local edit of the same tab land: D.
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, specTile("D"));
     releaseUnrelated.resolve();
 
     const { acknowledgedAtReply } = await replied.promise;
     expect(fake.respondFreshUnsyncedSnapshot.mock.calls[0][0].requestId).toBe(
       "req-quit-barrier",
     );
-    expect(acknowledgedAtReply).toContainEqual(
-      expect.objectContaining({ canvasByTabId: { T: queuedBeforeQuit } }),
+    const tilesAtReply = acknowledgedAtReply.flatMap((patch) => {
+      const canvas = patch.canvasByTabId?.[TAB_ID];
+      return canvas === undefined ? [] : [JSON.stringify(canvas)];
+    });
+    expect(tilesAtReply).toContainEqual(
+      expect.stringMatching(/inst-A[\s\S]*inst-C/),
     );
+    expect(tilesAtReply.at(-1)).not.toContain("inst-D");
+  });
+
+  it("still replies with the current unsynced edits when the real projection bridge's write is rejected", async () => {
+    const fake = installAppLifecycleFake();
+    const handle = buildHandle("eDirty", "Dirty epic");
+    __getOpenEpicRegistryForTests().acquire("eDirty", () => handle);
+    handle.setDirty(true, 2);
+    const rejected = Promise.withResolvers<void>();
+    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+      {
+        update: () => {
+          rejected.resolve();
+          return Promise.reject(new Error("the desktop refused the write"));
+        },
+      },
+      100,
+    );
+    setActiveDesktopPerWindowProjectionBridge(bridge);
+    setEpicCanvasDesktopProjectionBridge(bridge);
+    const replied = Promise.withResolvers<FreshReply>();
+    fake.respondFreshUnsyncedSnapshot.mockImplementation((reply) => {
+      replied.resolve(reply);
+      return Promise.resolve();
+    });
+    // The terminal error a rejected flush would reach if the quit handler
+    // waited on it with a fail-fast combinator instead of settling it.
+    const replyFailed = Promise.withResolvers<void>();
+    vi.spyOn(appLogger, "error").mockImplementation((message) => {
+      if (message === "[quit-intercept] fresh-snapshot reply failed") {
+        replyFailed.resolve();
+      }
+    });
+    render(<QuitInterceptBridge />);
+
+    // A genuine canvas write whose projection the desktop will refuse.
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(TAB_ID, "epic-T", "T");
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, specTile("A"));
+    act(() => {
+      fake.emitFreshQuery({ requestId: "req-rejected-write" });
+    });
+    await rejected.promise;
+
+    const first = await Promise.race([
+      replied.promise.then(() => "reply" as const),
+      replyFailed.promise.then(() => "error-log" as const),
+    ]);
+    expect(first).toBe("reply");
+    const reply = await replied.promise;
+    expect(reply.requestId).toBe("req-rejected-write");
+    expect(reply.snapshot).toEqual([
+      expect.objectContaining({
+        epicId: "eDirty",
+        title: "Dirty epic",
+        queueSize: 2,
+        isDirty: true,
+      }),
+    ]);
   });
 
   it("defers the fresh-snapshot reply until file recovery persistence completes", async () => {
