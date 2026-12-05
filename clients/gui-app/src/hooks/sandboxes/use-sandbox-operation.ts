@@ -13,6 +13,10 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  sandboxListReadSentAt,
+  useSandboxList,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 
 export type SandboxRowVerb = SandboxLifecycleVerb | "destroy";
 
@@ -107,6 +111,27 @@ export function useSandboxOperation(
     reference,
     destroyRequest: destroyRetryRequest(latest.variables),
   };
+}
+
+/** A fresh awake list answer completes the Resume control, not the request. */
+export function useSandboxControlOperation(
+  sandboxId: string,
+): SandboxRowOperation | null {
+  const operation = useSandboxOperation(sandboxId);
+  const list = useSandboxList();
+  const sentAt = sandboxListReadSentAt(list.data);
+  if (
+    operation?.kind === "pending" &&
+    operation.verb === "resume" &&
+    sentAt !== null &&
+    sentAt > operation.submittedAt &&
+    list.data?.sandboxes.some(
+      (sandbox) => sandbox.id === sandboxId && sandbox.state === "awake",
+    )
+  ) {
+    return null;
+  }
+  return operation;
 }
 
 /**

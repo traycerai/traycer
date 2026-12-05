@@ -38,7 +38,7 @@ import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-hos
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
-  useSandboxOperation,
+  useSandboxControlOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
@@ -155,7 +155,7 @@ function SandboxLifecycleRowActions(
   const chooseAnother = useChooseAnotherHost();
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxOperation(summary.id);
+  const operation = useSandboxControlOperation(summary.id);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);

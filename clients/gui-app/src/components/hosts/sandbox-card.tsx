@@ -54,7 +54,7 @@ import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-wa
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
-  useSandboxOperation,
+  useSandboxControlOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
@@ -1143,7 +1143,7 @@ function SandboxHeaderActionSet(props: {
     sandbox.teamOwned,
   );
   const operation = sandboxOperationShown(
-    useSandboxOperation(summary.id),
+    useSandboxControlOperation(summary.id),
     (action) => actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;

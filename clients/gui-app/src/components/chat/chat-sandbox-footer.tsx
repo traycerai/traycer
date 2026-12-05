@@ -6,7 +6,7 @@ import {
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useSandboxControlOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type {
   ChatSandboxLine,
@@ -61,7 +61,7 @@ function FrozenSandboxFooter(props: {
 }): ReactNode {
   const { sandbox, configuration } = props.state;
   const verb = useSandboxVerb(sandbox.id);
-  const operation = useSandboxOperation(sandbox.id);
+  const operation = useSandboxControlOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const retryVerb =
     configuration.kind === "team" &&
@@ -138,7 +138,7 @@ function UnreachableSandboxFooter(props: {
       ? null
       : Math.max(0, Math.floor((now - lastSeenAt) / 60_000));
   const stop = useSandboxVerb(sandbox.id);
-  const operation = useSandboxOperation(sandbox.id);
+  const operation = useSandboxControlOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const retryVerb =
     operation?.kind === "failed" && operation.verb === "stop"

@@ -27,7 +27,7 @@ import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useSandboxControlOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
@@ -287,7 +287,7 @@ function SandboxTileWakeButton(props: {
   readonly label: string;
 }): ReactNode {
   const verb = useSandboxVerb(props.summary.id);
-  const operation = useSandboxOperation(props.summary.id);
+  const operation = useSandboxControlOperation(props.summary.id);
   const pending = operation?.kind === "pending";
   return (
     <>
