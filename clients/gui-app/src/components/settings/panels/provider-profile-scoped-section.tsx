@@ -38,6 +38,8 @@ import {
   profileDisplayLabel,
   profileOtherNames,
   profilePersonNoticeText,
+  profileSignInReconnects,
+  profileSignInWithheld,
   profileTerminalAccountLine,
   removedProfilesForProvider,
   resolveProfilePin,
@@ -678,9 +680,9 @@ function profileOffersSignIn(
   state: ProviderCliState,
   profile: ProviderProfile,
 ): boolean {
+  if (profileSignInWithheld(profile)) return false;
   return (
-    profilePersonNoticeText(profile) !== null ||
-    profileReadsSignedOut(state, profile)
+    profileSignInReconnects(profile) || profileReadsSignedOut(state, profile)
   );
 }
 
