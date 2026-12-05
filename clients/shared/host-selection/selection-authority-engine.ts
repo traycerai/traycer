@@ -674,6 +674,72 @@ function decideWindow(f: WindowDecisionFacts): {
   };
 }
 
+interface LeaseDecisionFacts {
+  readonly hostId: string;
+  readonly incompatibility: SelectionIncompatibility | null;
+  readonly live: boolean;
+  readonly ensureInFlight: boolean;
+  readonly expectedOutage: boolean;
+  readonly finalStop: boolean;
+  readonly ensureFailed: boolean;
+  readonly silenceDead: boolean;
+  readonly silenceExpired: boolean;
+  readonly incumbent: boolean;
+  readonly evidencePresent: boolean;
+  readonly refusalStreak: number;
+  readonly preview: boolean;
+}
+
+/** Lease verdict and evidence effect, derived without mutating the authority. */
+function decideLease(f: LeaseDecisionFacts): {
+  lease: HostLeaseSnapshot;
+  latchSilence: boolean;
+} {
+  const ready = (): HostLeaseSnapshot => ({
+    hostId: f.hostId,
+    status: "ready",
+    dead: null,
+  });
+  const connecting = (): HostLeaseSnapshot => ({
+    hostId: f.hostId,
+    status: "connecting",
+    dead: null,
+  });
+  const offline = (): HostLeaseSnapshot => ({
+    hostId: f.hostId,
+    status: "dead",
+    dead: { reason: "offline" },
+  });
+  if (f.incompatibility !== null)
+    return {
+      lease: {
+        hostId: f.hostId,
+        status: "dead",
+        dead: { reason: "incompatible", detail: f.incompatibility },
+      },
+      latchSilence: false,
+    };
+  if (f.ensureInFlight && !f.finalStop) {
+    if (f.live) return { lease: ready(), latchSilence: false };
+    if (f.silenceDead || (f.preview && f.silenceExpired && f.incumbent))
+      return { lease: offline(), latchSilence: false };
+    return { lease: connecting(), latchSilence: false };
+  }
+  if (f.expectedOutage)
+    return {
+      lease: { hostId: f.hostId, status: "restarting-expected", dead: null },
+      latchSilence: false,
+    };
+  if (f.live) return { lease: ready(), latchSilence: false };
+  if (f.finalStop || f.ensureFailed || f.silenceDead)
+    return { lease: offline(), latchSilence: false };
+  if (f.evidencePresent && f.silenceExpired && f.incumbent)
+    return { lease: offline(), latchSilence: true };
+  if (f.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK)
+    return { lease: offline(), latchSilence: false };
+  return { lease: connecting(), latchSilence: false };
+}
+
 /**
  * Incarnation ids identify a client instance to the engine that minted them;
  * they never cross a trust boundary and are never persisted, so a process
@@ -3751,127 +3817,26 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       !silenceExpired &&
       this.preferredHostId === hostId &&
       (cause === "activate" || this.selection.effectiveHostId === hostId);
-    const silenceDead = evidence?.silenceDead === true && !explicitlyRetrying;
-    const compat = evidence?.compat ?? null;
-    if (compat !== null && compat.incompatibility !== null) {
-      return {
-        hostId,
-        status: "dead",
-        dead: { reason: "incompatible", detail: compat.incompatibility },
-      };
+    const result = decideLease({
+      hostId,
+      incompatibility: evidence?.compat?.incompatibility ?? null,
+      live: this.hasLiveSession(hostId),
+      ensureInFlight: isLocal && this.localEnsureToken?.hostId === hostId,
+      expectedOutage: this.inExpectedOutage(hostId, isLocal, now),
+      finalStop: evidence?.finalStop === true,
+      ensureFailed: isLocal && this.localEnsureFailedAt(now),
+      silenceDead: evidence?.silenceDead === true && !explicitlyRetrying,
+      silenceExpired,
+      incumbent: this.isIncumbentHost(hostId),
+      evidencePresent: evidence !== null,
+      refusalStreak: evidence?.refusalStreak ?? 0,
+      preview,
+    });
+    if (!preview && result.latchSilence && evidence !== null) {
+      evidence.silenceDead = true;
+      evidence.explicitSilenceRetry = false;
     }
-    if (
-      isLocal &&
-      this.localEnsureToken?.hostId === hostId &&
-      evidence?.finalStop !== true
-    ) {
-      // A LIVE SESSION ANSWERS FROM INSIDE THIS ARM, and it answers `ready`.
-      // The launch-time ensure fires on every cold boot (never-dialed is
-      // trivially true at t=0), and on a machine whose host is already up the
-      // converge is a 30-45s CLI run - lock waits, a registry probe -
-      // that says nothing about the host's ability to serve. Holding the
-      // lease at `connecting` for that whole run held the window narrator's
-      // "Setting up Traycer" over a fully mounted, fully working app, which
-      // is the measured 30-60s "startup" this arm used to cost. A session is
-      // firsthand proof of service (invariant 5) and outranks the engine's
-      // own busywork; when the converge later stops the host for a swap, the
-      // session drops and this arm's non-committal answer below resumes.
-      //
-      // Deliberately INSIDE the arm rather than re-ranking it below the
-      // live-session arm at :2219: both branches here still preempt the
-      // expected-outage arm, which is the F3(c) property the COMPOSITION pin
-      // stands guard over - see the next paragraph.
-      if (this.hasLiveSession(hostId)) {
-        return { hostId, status: "ready", dead: null };
-      }
-      if (
-        silenceDead ||
-        (preview && silenceExpired && this.isIncumbentHost(hostId))
-      ) {
-        return { hostId, status: "dead", dead: { reason: "offline" } };
-      }
-      // The engine's own provisioning request is in flight (D14). It outranks
-      // the expected-outage arm below deliberately: that arm's signal is the
-      // HostController mutation lane, which THIS request drives, so deferring
-      // to it would render the local host `restarting-expected` - unusable -
-      // and put the ∅ modal in front of a user whose host is being started
-      // for them. `connecting` is the honest non-committal answer, and it is
-      // what registry §5 names. A restart the engine did NOT ask for still
-      // reaches the arm below and still holds.
-      //
-      // WHY NOTHING STAMPED ON THE TOKEN CAN REFINE THIS (F3 completion, and
-      // a refuted design - do not rebuild it). The obvious refinement is to
-      // record the outage signal at mint and yield here when the outage
-      // PREDATED the request, on the grounds that such an outage cannot be
-      // ours. That stamp is provably always false: an ensure is minted from
-      // exactly two arms, and both guarantee a false signal at mint - the
-      // never-dialed arm is guarded on it explicitly (see
-      // `requestLocalEnsureIfDown`), and `dead` is unreachable while
-      // `inExpectedOutage` is true because THIS ORDER puts the outage arm
-      // above every dead arm. The one residue - a ceiling-lapsed outage whose
-      // start is still recorded - has `inExpectedOutage` answering false
-      // anyway, so a yield would change nothing there either.
-      //
-      // The remaining case, an outage that begins AFTER the mint, is the one
-      // the signal genuinely cannot attribute: our own `convergeReady` busies
-      // that lane, so "it started after I asked" is true of ourselves. Ranking
-      // the outage arm first instead resolves it in the direction that hurts,
-      // and it passes every OTHER test in the suite - measured, not assumed.
-      // The engine suite's `COMPOSITION: an ensure the ENGINE started
-      // outranks the outage signal it busies` pin is what stands between that
-      // green re-rank and shipping ∅ during provisioning.
-      return { hostId, status: "connecting", dead: null };
-    }
-    if (this.inExpectedOutage(hostId, isLocal, now)) {
-      return { hostId, status: "restarting-expected", dead: null };
-    }
-    if (this.hasLiveSession(hostId)) {
-      return { hostId, status: "ready", dead: null };
-    }
-    if (evidence?.finalStop === true) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    if (isLocal && this.localEnsureFailedAt(now)) {
-      // "The ensure path is unavailable or has failed" (registry §5), as lease
-      // state - which is what makes the ∅ definitions one. Below the
-      // live-session arm on purpose: if a session exists the host is alive
-      // whatever an earlier provisioning attempt concluded.
-      //
-      // THE NARROWNESS THIS ORDER BUYS, and what it does NOT buy. Because this
-      // arm sits below the live-session one, a proof of life that LEAVES A
-      // SESSION STANDING (an attach announcement, a session established)
-      // already masks a stale cooldown here for as long as that session lives
-      // - so `onHostProvedAlive`'s clear and `completeLocalEnsure`'s
-      // re-arm suppression are not what rescue those two kinds. They are what
-      // rescue the proof kinds that leave NO session behind: a successful dial
-      // and a successful ensure, where nothing above this arm intervenes and
-      // the cooldown would otherwise render an answering host `dead`.
-      //
-      // Arm order alone was never sufficient, in two places it cannot reach:
-      // `requestLocalEnsureIfDown` reads the cooldown DIRECTLY, under no arm
-      // ordering at all (it is separately declined under a live session, by
-      // the never-dialed conjunct), and the masking lapses the moment the
-      // session drops, resurfacing a cooldown whose premise the host has since
-      // refuted. Hence the clear, rather than a rule about which arm wins.
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    if (silenceDead) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    if (evidence !== null && silenceExpired && this.isIncumbentHost(hostId)) {
-      if (!preview) {
-        evidence.silenceDead = true;
-        evidence.explicitSilenceRetry = false;
-      }
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    if (
-      evidence !== null &&
-      evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK
-    ) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    return { hostId, status: "connecting", dead: null };
+    return result.lease;
   }
 
   /**
