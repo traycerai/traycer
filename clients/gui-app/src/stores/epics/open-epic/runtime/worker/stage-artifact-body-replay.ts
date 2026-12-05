@@ -2,7 +2,11 @@ import {
   placeAuthoredBodyChanges,
   type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
-import { completeUpdatesEqual, type OwedBodyWork } from "./owed-body-work";
+import {
+  completeUpdatesEqual,
+  type BodyReplayBlocks,
+  type OwedBodyWork,
+} from "./owed-body-work";
 import { writeBodyChildren } from "./write-body-splices";
 import {
   artifactProofSchema,
@@ -60,7 +64,7 @@ export function stageArtifactBodyReplay(
   artifactId: string,
   fresh: Y.Doc,
   source: ArtifactBodyReplaySource,
-  tail: readonly Uint8Array[],
+  replay: readonly Uint8Array[] | BodyReplayBlocks,
 ): ArtifactBodyReplayPlacement {
   const base = new Y.Doc();
   const local = new Y.Doc();
@@ -68,7 +72,8 @@ export function stageArtifactBodyReplay(
     try {
       Y.applyUpdate(base, source.baseUpdate);
       Y.applyUpdate(local, source.localUpdate);
-      for (const update of tail) Y.applyUpdate(local, update);
+      if (!("translated" in replay))
+        for (const update of replay) Y.applyUpdate(local, update);
     } catch {
       return { kind: "unplaced" };
     }
@@ -92,7 +97,13 @@ export function stageArtifactBodyReplay(
       return { kind: "unplaced" };
     const applyMarkdown =
       base.share.has(bodyName) || local.share.has(bodyName)
-        ? prepareMarkdownPlacement({ base, local, fresh, bodyName })
+        ? prepareMarkdownPlacement({
+            base,
+            local,
+            fresh,
+            bodyName,
+            blocks: "translated" in replay ? replay : undefined,
+          })
         : undefined;
     if (applyMarkdown === null) return { kind: "unplaced" };
 
@@ -240,8 +251,8 @@ function stageOriginalBodyCuts(
     const placed = input.work?.place(
       fresh,
       authored,
-      (remaining, candidate) =>
-        stageArtifactBodyReplay(key, candidate, remaining, []),
+      (remaining, candidate, blocks) =>
+        stageArtifactBodyReplay(key, candidate, remaining, blocks),
       {
         readSource: (doc) =>
           readArtifactBodyReplayProof(doc, key)?.snapshot ?? null,
@@ -674,11 +685,13 @@ function prepareMarkdownPlacement({
   local,
   fresh,
   bodyName,
+  blocks,
 }: {
   readonly base: Y.Doc;
   readonly local: Y.Doc;
   readonly fresh: Y.Doc;
   readonly bodyName: string;
+  readonly blocks: BodyReplayBlocks | undefined;
 }): (() => void) | null {
   const original = readReplayBody(base, bodyName, artifactReplaySchema);
   const edited = readReplayBody(local, bodyName, artifactReplaySchema);
@@ -688,9 +701,19 @@ function prepareMarkdownPlacement({
     Y.applyUpdate(shadow, Y.encodeStateAsUpdate(fresh));
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const placement = placeAuthoredBodyChanges(original, edited, seed);
+    const placement = placeAuthoredBodyChanges(
+      original,
+      edited,
+      seed,
+      blocks?.previous,
+    );
     shadow.transact(() =>
-      writeBodyChildren(artifactReplaySchema, seed.fragment, placement),
+      writeBodyChildren(
+        artifactReplaySchema,
+        seed.fragment,
+        placement,
+        blocks?.translated,
+      ),
     );
     const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (
