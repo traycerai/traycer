@@ -1118,6 +1118,7 @@ describe("mountSelectionAuthorityBridge", () => {
   });
 
   it("matches ordinary host recovery for a window opened during the outage", async () => {
+    const toastSpy = vi.spyOn(toast, "info");
     const authority = buildAuthority({
       localHostId: null,
       hosts: [
@@ -1206,6 +1207,15 @@ describe("mountSelectionAuthorityBridge", () => {
       const openedDuringOutage = await openWindow("window-three");
       const openedEffectiveHost =
         openedDuringOutage.store.getState().effectiveHostId;
+      const poolSupported = true;
+      const servingForNewWindow = (): string => {
+        const peer = openedDuringOutage.store.getState().servingPeer;
+        return peer?.kind === "computer" ? peer.hostId : (peer?.kind ?? "none");
+      };
+      const trace = [
+        `during:${openedEffectiveHost ?? "none"}/${servingForNewWindow()}/pool-supported:${poolSupported}/notice:${toastSpy.mock.calls.length}`,
+      ];
+      toastSpy.mockClear();
       firstRelay.session.close();
       first.bridge.dispose();
       first.kernel.dispose();
@@ -1228,6 +1238,13 @@ describe("mountSelectionAuthorityBridge", () => {
       expect(openedDuringOutage.store.getState().effectiveHostId).toBe(
         "host-1",
       );
+      trace.push(
+        `after:${openedDuringOutage.store.getState().effectiveHostId ?? "none"}/${servingForNewWindow()}/pool-supported:${poolSupported}/notice:${toastSpy.mock.calls.length}`,
+      );
+      expect(trace).toEqual([
+        "during:none/pool/pool-supported:true/notice:0",
+        "after:host-1/host-1/pool-supported:true/notice:0",
+      ]);
       openedDuringOutage.bridge.dispose();
       openedDuringOutage.kernel.dispose();
       openedDuringOutage.client.dispose();
