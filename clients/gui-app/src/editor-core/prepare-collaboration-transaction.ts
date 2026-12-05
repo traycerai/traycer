@@ -67,17 +67,6 @@ function trackUnattachedUndoManagers(undo: Plugin<unknown>): () => void {
 }
 
 /** Read and validate a successor without changing either Y.Doc. */
-export function prepareCollaborationTransaction(
-  editor: Editor,
-  binding: CollaborationBinding,
-  user: CollabUser,
-): PreparedCollaborationTransaction | null {
-  return prepareGuardedCollaborationTransaction(editor, binding, user, {
-    assertFresh: () => {},
-    withWriteback: (write) => write(),
-  });
-}
-
 export function prepareGuardedCollaborationTransaction(
   editor: Editor,
   binding: CollaborationBinding,

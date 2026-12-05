@@ -144,10 +144,9 @@ import {
   type OutgoingBodyRuling,
   type SuccessorCopy,
 } from "./runtime/held-window-rule";
-import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
 import {
+  hasProvedBodySource,
   noteProvedBodySource,
-  provedBodyPlacement,
 } from "./runtime/worker/proved-body-sources";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -1327,7 +1326,7 @@ export interface PreparedBodyEditorInstall {
   dispose(): void;
 }
 
-export type PrepareBodyEditorInstall = (
+type PrepareBodyEditorInstall = (
   binding: BodyEditorBinding,
 ) => PreparedBodyEditorInstall | null;
 
@@ -1445,7 +1444,7 @@ export interface OpenEpicBodyCarryPlacement {
   readonly acknowledged?: { readonly origin: object; readonly cutId: string };
   readonly isCurrent?: () => boolean;
   /** Set when the copy is proved to hold the text the edits were made on. */
-  readonly proved?: ProvedBodyPlacement;
+  readonly proved?: true;
   readonly covered: () => void;
 }
 
@@ -4063,10 +4062,11 @@ export function createOpenEpicStore(
         sourceDocGuid,
         successorDocGuid,
       };
-      if (ruling.kind === "proved")
-        noteProvedBodySource(succession, ruling.placement);
-      const placement = provedBodyPlacement(succession);
-      return placement === null ? ruling : { kind: "proved", placement };
+      if (ruling.kind === "proved") {
+        noteProvedBodySource(succession);
+        return ruling;
+      }
+      return hasProvedBodySource(succession) ? { kind: "proved" } : ruling;
     }
 
     /** The held display, when it has no acknowledged archive and owes nothing. */
@@ -4610,9 +4610,7 @@ export function createOpenEpicStore(
               return {
                 ...carry,
                 source: rebaseSavedBodyOffer(artifactId, carry.source, ruling),
-                ...(ruling.kind === "proved"
-                  ? { proved: ruling.placement }
-                  : {}),
+                ...(ruling.kind === "proved" ? { proved: true as const } : {}),
               };
             });
             return stageHeldCarryCandidate(
@@ -4772,13 +4770,13 @@ export function createOpenEpicStore(
             return heldRuling?.docGuid === carry.source.sourceDocGuid
               ? heldRuling.ruling
               : "none";
-          const placement = provedBodyPlacement({
+          const proved = hasProvedBodySource({
             source: carry.origin,
             artifactId,
             sourceDocGuid: carry.source.sourceDocGuid,
             successorDocGuid: target.docGuid,
           });
-          return placement === null ? "unknown" : { kind: "proved", placement };
+          return proved ? { kind: "proved" } : "unknown";
         }
 
         async function readOutgoingRequirements(

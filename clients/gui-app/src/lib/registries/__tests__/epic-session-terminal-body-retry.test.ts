@@ -21,7 +21,7 @@ afterEach(() => {
 
 it("retries a terminally unavailable successor body while the outgoing editor remains mounted", async () => {
   const rig = await openReleaseRig({
-    name: "terminal-body-retry-witness",
+    name: "terminal-body-retry",
     paragraphs: ["saved"],
     staysOnComputer: false,
     minors: { pool: 5, computer: 5 },
@@ -32,7 +32,7 @@ it("retries a terminally unavailable successor body while the outgoing editor re
   rig.typeWithoutSending(edits.append(0, "outgoing edit"));
   await rig.computerSeeds({ paragraphs: ["saved pool edit"], position: 71 });
   const held = __getOpenEpicRegistryForTests().heldArtifactBody(
-    "epic-terminal-body-retry-witness",
+    "epic-terminal-body-retry",
     rig.artifactId,
   );
   assertTestFixture(held, "expected outgoing body to remain held");

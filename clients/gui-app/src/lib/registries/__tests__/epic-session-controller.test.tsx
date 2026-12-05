@@ -3051,7 +3051,7 @@ function appendArtifactParagraph(fragment: Y.XmlFragment, text: string): void {
   fragment.insert(fragment.length, [paragraph]);
 }
 
-type Run3WitnessEvent =
+type CarryScheduleEvent =
   | "proof withdrawal"
   | "lease release"
   | "supersession"
@@ -3059,7 +3059,7 @@ type Run3WitnessEvent =
   | "stale ACK"
   | "target-ready";
 
-interface Run3WitnessSchedule {
+interface CarryEventSchedule {
   readonly seed: number;
   readonly label: string;
   readonly beforeSupersession: readonly (
@@ -3071,14 +3071,14 @@ interface Run3WitnessSchedule {
     | "stale ACK"
     | "target-ready"
   )[];
-  readonly events: readonly Run3WitnessEvent[];
+  readonly events: readonly CarryScheduleEvent[];
 }
 
-type Run3AfterSupersessionEvent =
-  Run3WitnessSchedule["afterSupersession"][number];
+type AfterCarrySupersessionEvent =
+  CarryEventSchedule["afterSupersession"][number];
 
-const RUN3_AFTER_SUPERSESSION_PROGRESS_EVENT: Record<
-  Run3AfterSupersessionEvent,
+const AFTER_SUPERSESSION_PROGRESS_EVENT: Record<
+  AfterCarrySupersessionEvent,
   string
 > = {
   "refused capture": "superseded pool grant refused",
@@ -3100,7 +3100,7 @@ function permutations<T>(values: readonly T[]): T[][] {
   );
 }
 
-function generateRun3WitnessSchedules(): Run3WitnessSchedule[] {
+function generateCarryEventSchedules(): CarryEventSchedule[] {
   const beforeOrders = permutations([
     "proof withdrawal",
     "lease release",
@@ -3110,7 +3110,7 @@ function generateRun3WitnessSchedules(): Run3WitnessSchedule[] {
     "stale ACK",
     "target-ready",
   ] as const);
-  const schedules: Run3WitnessSchedule[] = [];
+  const schedules: CarryEventSchedule[] = [];
   let seed = 4425;
   for (const beforeSupersession of beforeOrders) {
     for (const afterSupersession of afterOrders) {
@@ -14339,8 +14339,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
   it("replays a held normal G2 carry request on same-GUID reset before the current ACK", async () =>
     verifyPoolCarryTargetGuidReset(true));
 
-  it.each(generateRun3WitnessSchedules())(
-    "keeps an independent progress witness through Run 3 event order $label",
+  it.each(generateCarryEventSchedules())(
+    "retains authored body edits through a computer-pool-computer move with event order $label",
     async ({
       seed: scheduleSeed,
       beforeSupersession,
@@ -14349,11 +14349,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     }) => {
       expect(events).toHaveLength(6);
       expect(new Set(events).size).toBe(6);
-      const seed = `run3-computer-pool-computer-${scheduleSeed}`;
+      const seed = `computer-pool-computer-${scheduleSeed}`;
       const rig = await openDirtyComputerBodyRig({
         epicId: `epic-progress-witness-${seed}`,
         tabId: `tab-progress-witness-${seed}`,
-        artifactId: "spec-progress-witness-run3",
+        artifactId: "spec-progress-witness",
         sourceEpoch: "progress-witness-source-epoch",
         sourceGuid: "progress-witness-source-guid",
         sourceClientId: 911,
@@ -14403,7 +14403,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           coverage: Y.encodeStateVector(sourceDoc),
         });
         Y.applyUpdate(oracleDoc, bytes);
-        if (name === "run3 word one") {
+        if (name === "first typed words") {
           firstWordCoverage = encodeDocStateVectorBase64(sourceDoc);
         }
         expect(
@@ -14714,7 +14714,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         assertPinnedSourceCut(at);
       };
 
-      recordPublicEdit("run3 word one");
+      recordPublicEdit("first typed words");
       assertProgress(
         "first public edit before worker drain",
         rig.sourceHandle,
@@ -14726,7 +14726,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       await sourceWorker.flush();
       await waitFor(() => expect(rig.sourceLane.updates).toHaveLength(1));
       await pinCurrentPublicCut("first authored cut pinned");
-      recordPublicEdit("run3 word two before pool proof");
+      recordPublicEdit("more words before pool proof");
       assertProgress(
         "second public edit before worker drain",
         rig.sourceHandle,
@@ -15248,7 +15248,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
               firstFrame = await deliverTargetReady();
             }
             assertProgress(
-              RUN3_AFTER_SUPERSESSION_PROGRESS_EVENT[eventName],
+              AFTER_SUPERSESSION_PROGRESS_EVENT[eventName],
               computerHandle,
               computerSession,
               "progress-witness-computer-epoch",
