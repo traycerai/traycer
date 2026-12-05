@@ -35,6 +35,7 @@ const PICKED_HOST_ID = "host-picked";
 
 const harness = vi.hoisted(() => ({
   hosts: [] as HostScopeOption[],
+  pageDefault: null as string | null,
   activeHostId: null as string | null,
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   overrideClient: null as HostClient<HostRpcRegistry> | null,
@@ -88,6 +89,7 @@ import {
   useHostScopeFor,
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import { SettingsDefaultHost } from "@/components/settings/settings-default-host";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -100,7 +102,11 @@ function renderHookWithQueryClient<Result>(callback: () => Result) {
   });
   return renderHook(callback, {
     wrapper: ({ children }: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <SettingsDefaultHost value={harness.pageDefault}>
+          {children}
+        </SettingsDefaultHost>
+      </QueryClientProvider>
     ),
   });
 }
@@ -173,6 +179,7 @@ afterEach(() => {
     pick: null,
     defaultPick: PERSONAL_PICK,
   });
+  harness.pageDefault = null;
   harness.hosts = [];
   harness.activeHostId = null;
   harness.ambientClient = null;
@@ -207,6 +214,14 @@ describe("usePersonalHostScope", () => {
     expect(result.current.status).toBe("unreachable");
     expect(harness.overrideClient).not.toBeNull();
     expect(result.current.client).toBeNull();
+  });
+
+  it("uses the held page computer's requester while the window serves another computer", () => {
+    installTwoHosts();
+    harness.pageDefault = PICKED_HOST_ID;
+    const { result } = renderHookWithQueryClient(() => useAccountHostScope());
+    expect(result.current.activeHostId).toBe(WINDOW_HOST_ID);
+    expect(result.current.client?.getActiveHostId()).toBe(PICKED_HOST_ID);
   });
 
   it("reads the window's own host while the Host group is pointed at another host", () => {

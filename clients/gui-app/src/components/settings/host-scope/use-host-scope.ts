@@ -1,3 +1,4 @@
+import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
@@ -498,7 +499,9 @@ function useHostScopeWithOptions(
   const runnerHost = useRunnerHost();
   const { hosts, activeHostId, listsResolved, listsFailed, nowMs } = options;
 
-  const { scopedHostId, setScopedHostId, defaultsToFirstHost } = selection;
+  const { setScopedHostId, defaultsToFirstHost } = selection;
+  const pageHostId = useSettingsDefaultHostId(null);
+  const scopedHostId = selection.scopedHostId ?? pageHostId;
   const { makeActive, isActivating } = useMakeActiveHost(hosts);
 
   // Still loading is not the same as gone, and a list that FAILED cannot prove

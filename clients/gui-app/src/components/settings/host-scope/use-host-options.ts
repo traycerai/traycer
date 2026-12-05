@@ -1,4 +1,3 @@
-import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useMemo } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
@@ -161,7 +160,7 @@ export function useHostOptions(): HostOptions {
   // of a directory round trip. That distinction is P4.2's, written at the
   // hook - narrators take this one, gates take that one - and this file is a
   // narrator in all four of its consumers.
-  const activeHostId = useSettingsDefaultHostId(useEffectiveHostId());
+  const activeHostId = useEffectiveHostId();
   // A minute: this clock only feeds relative-time labels, which are allowed to
   // be up to a tick behind. Nothing here holds a gate on it.
   const nowMs = useNowMs(HOST_OPTION_LABEL_TICK_MS);

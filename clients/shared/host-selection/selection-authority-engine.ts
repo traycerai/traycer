@@ -946,8 +946,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * candidate is already known) rather than recomputed by the timer, so the
    * two can never disagree about which move is waiting.
    */
-  private readonly departures = new Map<string, number | null>();
   private pendingDampingDeadline: number | null = null;
+  /** In departure order, with the start of each uninterrupted authenticated return. */
+  private readonly departures = new Map<string, number | null>();
   /**
    * The host the cold-start hold is waiting on and when that wait began, or
    * null while the hold is not engaged (see `deriveDesiredEffective`).
