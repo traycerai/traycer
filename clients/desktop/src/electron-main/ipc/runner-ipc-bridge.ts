@@ -292,6 +292,7 @@ export interface IpcPerWindowState
     Pick<
       PerWindowState,
       | "holdsNoTabs"
+      | "closeWindow"
       | "landingProjection"
       | "landingDraftMoveAdmission"
       | "waitForLandingDraftMove"

@@ -1,3 +1,4 @@
+import { useAuthStore, admitsLocalPlane } from "@/stores/auth/auth-store";
 import {
   allocateLandingDraftId,
   desktopLandingDraftIsDelivered,
@@ -147,6 +148,7 @@ export interface SandboxSetupDraftOrigin {
  */
 export interface LandingDraftTab {
   readonly id: string;
+  readonly draftAccountId?: string;
   readonly ownershipEpoch?: string;
   /**
    * Full editor JSON - the persisted source of truth for the draft. Replaces
@@ -490,6 +492,29 @@ export function offerDesktopLandingUndo(
 let localPersistenceEnabled = true;
 let desktopProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
 let applyingDesktopProjection = false;
+let landingDraftAccountId: string | null =
+  useAuthStore.getState().contextMetadata?.userId ?? null;
+let pendingAccountProjection: DesktopPerWindowSnapshot | null = null;
+
+function landingDraftOwner(): { readonly draftAccountId?: string } {
+  return desktopProjectionBridge === null || landingDraftAccountId === null
+    ? {}
+    : { draftAccountId: landingDraftAccountId };
+}
+
+export function landingDraftPublicationBelongsTo(
+  draftId: string,
+  accountId: string | null,
+): boolean {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  return (
+    draft !== undefined &&
+    (draft.draftAccountId === undefined || draft.draftAccountId === accountId)
+  );
+}
+
 let hasAppliedDesktopProjection = false;
 /**
  * The last clear of local app state this window's landing drafts went
@@ -532,6 +557,7 @@ export function setLandingDraftDesktopProjectionBridge(
 ): void {
   if (desktopProjectionBridge !== bridge) appliedLandingRecoveries.clear();
   desktopProjectionBridge = bridge;
+  pendingAccountProjection = null;
   if (bridge === null) {
     projectedLandingLineage = {};
     pendingLandingLineage = [];
@@ -551,6 +577,14 @@ export function flushLandingDraftProjection(): Promise<void> {
 export function applyLandingDraftDesktopProjection(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
+  if (snapshot.landingDraftAccountId !== undefined) {
+    if (snapshot.landingDraftAccountId !== landingDraftAccountId) {
+      if (snapshot.landingDraftLineageOnly !== true)
+        pendingAccountProjection = snapshot;
+      return;
+    }
+    pendingAccountProjection = null;
+  }
   const clearRevision = snapshot.landingClearRevision ?? 0;
   // Made before a clear this window has already emptied its drafts for.
   if (clearRevision < landingClearFence) return;
@@ -881,6 +915,9 @@ function readProjectedDrafts(
     return [
       {
         id: draft.id,
+        ...(draft.draftAccountId === undefined
+          ? {}
+          : { draftAccountId: draft.draftAccountId }),
         ...(draft.ownershipEpoch === undefined
           ? {}
           : { ownershipEpoch: draft.ownershipEpoch }),
@@ -1281,6 +1318,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           emptyLandingDraftWorkspaceSnapshot();
         const next: LandingDraftTab = {
           id,
+          ...landingDraftOwner(),
           content: EMPTY_LANDING_DRAFT_CONTENT,
           selection: null,
           lastTouchedAt: Date.now(),
@@ -1351,6 +1389,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           return false;
         const next: LandingDraftTab = {
           id: nextId,
+          ...landingDraftOwner(),
           ...(accountPreferencesServedByMainProcess()
             ? { runSettingsKey: source.runSettingsKey ?? sourceId }
             : {}),
@@ -1401,6 +1440,7 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
         const initialSettings = copyChatRunSettings(input.settings);
         const next: LandingDraftTab = {
           id: input.id,
+          ...landingDraftOwner(),
           ...(input.runSettingsKey === undefined
             ? {}
             : { runSettingsKey: input.runSettingsKey }),
@@ -1981,6 +2021,7 @@ function sameLandingLocalPlacement(
     left.namedHostId === right.namedHostId &&
     left.workspaceSeedPending === right.workspaceSeedPending &&
     left.runSettingsKey === right.runSettingsKey &&
+    left.draftAccountId === right.draftAccountId &&
     left.ownershipEpoch === right.ownershipEpoch
   );
 }
@@ -2152,6 +2193,40 @@ useLandingDraftStore.subscribe((state, previous) => {
   projectLandingDraftsToDesktop(state, previous);
 });
 
+useAuthStore.subscribe((state) => {
+  if (
+    !admitsLocalPlane(state.status) &&
+    state.namedRetirementAccountId === null
+  )
+    return;
+  const accountId = admitsLocalPlane(state.status)
+    ? (state.contextMetadata?.userId ?? null)
+    : null;
+  if (accountId === landingDraftAccountId) return;
+
+  // Flush the outgoing editor while its original row still names its owner.
+  if (desktopProjectionBridge !== null) draftRuntimeRegistry.teardown();
+  landingDraftAccountId = accountId;
+  if (desktopProjectionBridge === null) return;
+
+  hasAppliedDesktopProjection = false;
+  appliedLandingRecoveries.clear();
+  applyingDesktopProjection = true;
+  try {
+    useLandingDraftStore.setState({
+      drafts: [],
+      activeDraftId: null,
+      resumeDraftId: null,
+      pendingLandingDraftId: null,
+    });
+  } finally {
+    applyingDesktopProjection = false;
+  }
+  const pending = pendingAccountProjection;
+  if (pending !== null && pending.landingDraftAccountId === accountId)
+    applyLandingDraftDesktopProjection(pending);
+});
+
 // A clear in any window empties this window's landing drafts, and the
 // subscription above removes them from the main process's copy of the window.
 // From then on this window's edits name the clear, and a projection main made
@@ -2278,6 +2353,9 @@ function projectLandingDraftForDesktop(
   );
   return {
     id: draft.id,
+    ...(draft.draftAccountId === undefined
+      ? {}
+      : { draftAccountId: draft.draftAccountId }),
     ...projectLandingMirrorState(draft),
     ...(draft.ownershipEpoch === undefined
       ? {}
@@ -3250,6 +3328,7 @@ function landingRowFromHostDocument(
 ): LandingDraftTab {
   return {
     id: document.draftId,
+    ...landingDraftOwner(),
     content,
     selection: document.portable.selection,
     lastTouchedAt: document.lastTouchedAt,

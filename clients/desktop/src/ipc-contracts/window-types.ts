@@ -97,6 +97,7 @@ export interface PerWindowStateUnwritten {
 
 export interface PerWindowLandingDraft {
   readonly id: string;
+  readonly draftAccountId?: string;
   /** Main-issued incarnation of a row that moved between windows. */
   readonly ownershipEpoch?: string;
   /**
@@ -148,6 +149,7 @@ export interface PerWindowLandingDraft {
 }
 
 export interface PerWindowSnapshot {
+  readonly landingDraftAccountId?: string | null;
   /** Monotonic, per-window persisted revision. Legacy snapshots begin at 0. */
   readonly revision?: number;
   /** The last clear of local app state main applied to the landing drafts. */

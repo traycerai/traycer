@@ -141,6 +141,9 @@ export function parseLandingDraft(
   const sandboxSetupStage = parseJsonValue(obj.sandboxSetupStage);
   return {
     id: obj.id,
+    ...(typeof obj.draftAccountId === "string" && obj.draftAccountId.length > 0
+      ? { draftAccountId: obj.draftAccountId }
+      : {}),
     content,
     selection: parseJsonValue(obj.selection) ?? null,
     lastTouchedAt:

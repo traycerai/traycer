@@ -23,6 +23,7 @@ import { config } from "../../config";
 import type {
   JsonValue,
   OwnershipEntry,
+  PerWindowLandingDraft,
   PerWindowSnapshot,
 } from "../../ipc-contracts/window-types";
 import {
@@ -343,15 +344,19 @@ export class DesktopStateStore {
     };
   }
 
-  heldLandingRoute(windowId: string): string | undefined {
+  heldLandingRoute(
+    windowId: string,
+    admits: ((draft: PerWindowLandingDraft) => boolean) | undefined,
+  ): string | undefined {
     const held = this.heldLanding?.windows.get(windowId);
     const route = this.payload.windows[windowId]?.activeRoute;
     return held?.landingDrafts.find(
-      ({ id, closed }) =>
-        closed !== true &&
+      (draft) =>
+        (admits === undefined || admits(draft)) &&
+        draft.closed !== true &&
         (held.activeLandingDraftId === null ||
-          held.activeLandingDraftId === id) &&
-        buildDraftInitialRoute(id) === route,
+          held.activeLandingDraftId === draft.id) &&
+        buildDraftInitialRoute(draft.id) === route,
     )?.id;
   }
 
@@ -818,10 +823,24 @@ export class DesktopStateStore {
   }
 
   deleteWindowSnapshot(windowId: string): void {
+    this.replaceClosedWindowSnapshot(windowId, null);
+  }
+
+  replaceClosedWindowSnapshot(
+    windowId: string,
+    destination: {
+      readonly windowId: string;
+      readonly snapshot: PerWindowSnapshot;
+    } | null,
+  ): void {
     const windows: Record<string, PerWindowSnapshot> = {
       ...this.payload.windows,
     };
     delete windows[windowId];
+    if (destination !== null) {
+      windows[destination.windowId] = destination.snapshot;
+      this.unread?.windows.set(destination.windowId, destination.snapshot);
+    }
     this.payload = { ...this.payload, windows };
     this.unread?.windows.set(windowId, null);
     if (this.heldLanding?.windows.has(windowId) === true) {
@@ -1283,7 +1302,7 @@ export class DesktopStateStore {
     if (held === null || fence === null) return;
     const restored = new Map<string, readonly string[]>();
     for (const windowId of held.windows.keys()) {
-      if (this.heldLandingRoute(windowId) !== undefined)
+      if (this.heldLandingRoute(windowId, undefined) !== undefined)
         restored.set(windowId, []);
     }
     this.heldLanding = null;

@@ -146,7 +146,11 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
       // and keeps live-session ownership consistent with the closed window.
       bridge.ownership.releaseWindow(windowId);
       if (!preserveClosedSnapshots) {
-        bridge.perWindowState.clear(windowId);
+        const remainingWindowId =
+          bridge.windowRegistry.getMruRecord()?.windowId ??
+          nextLiveWindowIds.values().next().value ??
+          null;
+        bridge.perWindowState.closeWindow(windowId, remainingWindowId);
       }
     }
     liveWindowIds = nextLiveWindowIds;

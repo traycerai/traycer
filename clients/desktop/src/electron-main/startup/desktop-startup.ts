@@ -1042,6 +1042,19 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     stashLegacyApplier(perWindowState),
   );
   await desktopStateService.recoverLegacy();
+  const desktopStateAdmissions = new DesktopStateAdmissions(authSession);
+  const bindLandingAccount = (accountId: string | null): Promise<void> =>
+    perWindowState.setLandingAccount(accountId).catch((error: Error) => {
+      log.warn("Could not save landing draft ownership", {
+        message: error.message,
+      });
+    });
+  await bindLandingAccount(desktopStateAdmissions.current().accountId);
+  const stopLandingAccount = desktopStateAdmissions.onAdmission(
+    ({ accountId }) => {
+      void bindLandingAccount(accountId);
+    },
+  );
   // After recovery: a recovered stash can give a window its first saved
   // drafts, and it opens with the rest. A blank window only when there is
   // none to restore.
@@ -1266,8 +1279,8 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     quitState: shellQuitState,
   });
   bridge.install();
-  const desktopStateAdmissions = new DesktopStateAdmissions(authSession);
   bridge.disposeFns.push(() => {
+    stopLandingAccount();
     desktopStateAdmissions.dispose();
   });
   bridge.installDesktopState(

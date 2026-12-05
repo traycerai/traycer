@@ -83,6 +83,7 @@ export interface DesktopPerWindowStateUpdateAcknowledgement {
 
 export interface DesktopPerWindowLandingDraft {
   readonly id: string;
+  readonly draftAccountId?: string;
   readonly ownershipEpoch?: string;
   /**
    * Full editor JSON (hash-only image nodes, no base64). Crosses the IPC
@@ -126,6 +127,7 @@ export interface DesktopPerWindowLandingDraft {
 }
 
 export interface DesktopPerWindowSnapshot {
+  readonly landingDraftAccountId?: string | null;
   readonly revision?: number;
   /** The last clear of local app state main applied to the landing drafts. */
   readonly landingClearRevision?: number;

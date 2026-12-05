@@ -835,9 +835,7 @@ export class DraftMirrorSession {
    * it means for the receipt.
    */
   async deleteOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
-    return this.removeOnHost(draftId, () =>
-      this.runDeleteOnHost(draftId, null),
-    );
+    return this.removeOnHost(draftId, () => this.runDeleteOnHost(draftId));
   }
 
   /** A desktop delivery belongs to the account that sent it. */
@@ -849,9 +847,7 @@ export class DraftMirrorSession {
     if (this.sessionOwner !== accountId || this.sessionOwnerChanged())
       return Promise.resolve("failed");
     return this.removeOnHost(draftId, () =>
-      retract
-        ? this.runRetractOnHost(draftId, accountId)
-        : this.runDeleteOnHost(draftId, accountId),
+      retract ? this.runRetractOnHost(draftId) : this.runDeleteOnHost(draftId),
     );
   }
 
@@ -864,9 +860,7 @@ export class DraftMirrorSession {
    * the drafts capability itself is intact, so the session stays up.
    */
   async retractOnHostOutcome(draftId: string): Promise<DraftDeleteOutcome> {
-    return this.removeOnHost(draftId, () =>
-      this.runRetractOnHost(draftId, null),
-    );
+    return this.removeOnHost(draftId, () => this.runRetractOnHost(draftId));
   }
 
   private removeOnHost(
@@ -888,26 +882,26 @@ export class DraftMirrorSession {
     return removing;
   }
 
-  private async runRetractOnHost(
-    draftId: string,
-    deliveryAccountId: string | null,
-  ): Promise<DraftDeleteOutcome> {
+  private removalIsCurrent(signal: AbortSignal): boolean {
+    return (
+      !this.closed &&
+      !this.sessionOwnerChanged() &&
+      draftMirrorWriteIsCurrent(signal)
+    );
+  }
+
+  private async runRetractOnHost(draftId: string): Promise<DraftDeleteOutcome> {
     const signal = draftMirrorWriteSignal();
     this.clearTimer(draftId);
     await this.sendChain.get(draftId)?.promise;
-    if (
-      !draftMirrorWriteIsCurrent(signal) ||
-      this.closed ||
-      (deliveryAccountId !== null && this.sessionOwnerChanged())
-    )
-      return "failed";
+    if (!this.removalIsCurrent(signal)) return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
       const response = await this.rpc.retract(draftId, signal);
-      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
+      if (!this.removalIsCurrent(signal)) return "failed";
       return response.retracted ? "deleted" : "absent";
     } catch (error: unknown) {
-      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
+      if (!this.removalIsCurrent(signal)) return "failed";
       if (isDraftsCapabilityMissing(error)) return "unsupported";
       appLogger.warn("[draft-mirror] drafts.retract failed", {
         error: describeLogError(error),
@@ -916,25 +910,17 @@ export class DraftMirrorSession {
     }
   }
 
-  private async runDeleteOnHost(
-    draftId: string,
-    deliveryAccountId: string | null,
-  ): Promise<DraftDeleteOutcome> {
+  private async runDeleteOnHost(draftId: string): Promise<DraftDeleteOutcome> {
     const signal = draftMirrorWriteSignal();
     this.clearTimer(draftId);
     // An upsert may already have passed its send-time fence. Serialize the
     // tombstone behind it so the host can never observe create-after-delete.
     await this.sendChain.get(draftId)?.promise;
-    if (
-      !draftMirrorWriteIsCurrent(signal) ||
-      this.closed ||
-      (deliveryAccountId !== null && this.sessionOwnerChanged())
-    )
-      return "failed";
+    if (!this.removalIsCurrent(signal)) return "failed";
     if (this.capabilityMissing) return "unsupported";
     try {
       const response = await this.rpc.delete(draftId, signal);
-      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
+      if (!this.removalIsCurrent(signal)) return "failed";
       if (!response.deleted) return "absent";
       this.held.set(draftId, {
         kind: "tombstone",
@@ -944,7 +930,7 @@ export class DraftMirrorSession {
       this.sink.rememberSynced(draftId, 0, Number.POSITIVE_INFINITY, null);
       return "deleted";
     } catch (error: unknown) {
-      if (!draftMirrorWriteIsCurrent(signal)) return "failed";
+      if (!this.removalIsCurrent(signal)) return "failed";
       if (isDraftDeleteAbsent(error)) return "absent";
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
@@ -1109,7 +1095,7 @@ export class DraftMirrorSession {
     // Before anything is read OR written: this frame belongs to whoever this
     // stream was opened for, and if that account is gone the frame is not this
     // window's to apply. `closed` cannot answer it - the close is on its way.
-    if (this.sessionOwnerChanged()) return;
+    if (this.isAbandoned() || this.sessionOwnerChanged()) return;
     const localDirty = this.sink.isDirty(frame.draftId);
     const held = this.held.get(frame.draftId) ?? { kind: "absent" };
     const applies = clientDraftSubscribeFrameApplies({
@@ -1329,7 +1315,11 @@ export class DraftMirrorSession {
   }
 
   private isCurrentWrite(signal: AbortSignal): boolean {
-    return draftMirrorWriteIsCurrent(signal) && !this.isAbandoned();
+    return (
+      draftMirrorWriteIsCurrent(signal) &&
+      !this.isAbandoned() &&
+      !this.sessionOwnerChanged()
+    );
   }
 
   private writeIsRetired(draftId: string): boolean {

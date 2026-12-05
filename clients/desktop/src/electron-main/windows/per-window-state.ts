@@ -41,7 +41,8 @@ export interface PerWindowStateChange {
     | "landing-transfer"
     | "landing-restore"
     | "landing-delivered"
-    | "account-layout";
+    | "account-layout"
+    | "landing-account";
 }
 
 /** Durable landing draft admission and the content evidence retained for Send. */
@@ -155,6 +156,7 @@ export class PerWindowState {
   /** The stash import whose rows this launch put and has not announced. */
   private unannouncedStash: number | null = null;
   private delivered: DeliveredLandingDrafts | null = null;
+  private landingAccountId: string | null | undefined;
 
   /** A base for edits already in transit when the delivery removed an ID. */
   private readonly deliveredRows = new Map<
@@ -174,7 +176,12 @@ export class PerWindowState {
         for (const [windowId, draftIds] of restored) {
           const snapshot = store.getWindowSnapshots()[windowId];
           if (snapshot === undefined) continue;
-          this.takeSnapshot(windowId, snapshot);
+          const claimed = this.claimLandingSnapshot(snapshot);
+          this.takeSnapshot(windowId, claimed);
+          if (claimed !== snapshot)
+            void store
+              .setWindowSnapshots({ [windowId]: claimed }, [], null)
+              .catch(() => undefined);
           this.events.emit("change", {
             windowId,
             snapshot: {
@@ -186,6 +193,67 @@ export class PerWindowState {
         }
       });
     }
+  }
+
+  setLandingAccount(accountId: string | null): Promise<void> {
+    if (this.landingAccountId === accountId) return Promise.resolve();
+    this.landingAccountId = accountId;
+    const claimed: Record<string, PerWindowSnapshot> = {};
+    for (const [windowId, snapshot] of this.snapshots) {
+      const owned = this.claimLandingSnapshot(snapshot);
+      if (owned === snapshot) continue;
+      const next = { ...owned, revision: (snapshot.revision ?? 0) + 1 };
+      this.snapshots.set(windowId, next);
+      claimed[windowId] = next;
+    }
+    const saved =
+      Object.keys(claimed).length === 0
+        ? undefined
+        : this.store?.setWindowSnapshots(claimed, [], null);
+    for (const windowId of this.snapshots.keys()) {
+      this.events.emit("change", {
+        windowId,
+        snapshot: this.landingProjection(windowId),
+        origin: "landing-account",
+      });
+    }
+    return saved ?? Promise.resolve();
+  }
+
+  private claimLandingSnapshot(snapshot: PerWindowSnapshot): PerWindowSnapshot {
+    if (this.landingAccountId === undefined || this.landingAccountId === null)
+      return snapshot;
+    if (
+      snapshot.landingDrafts.every(
+        ({ draftAccountId }) => draftAccountId !== undefined,
+      )
+    )
+      return snapshot;
+    return {
+      ...snapshot,
+      landingDrafts: snapshot.landingDrafts.map((draft) =>
+        this.claimLandingDraft(draft),
+      ),
+    };
+  }
+
+  private claimLandingDraft(
+    draft: PerWindowLandingDraft,
+  ): PerWindowLandingDraft {
+    const accountId = this.landingAccountId;
+    return accountId === undefined ||
+      accountId === null ||
+      draft.draftAccountId !== undefined
+      ? draft
+      : { ...draft, draftAccountId: accountId };
+  }
+
+  private landingDraftBelongsToAccount(draft: PerWindowLandingDraft): boolean {
+    return (
+      this.landingAccountId === undefined ||
+      (this.landingAccountId !== null &&
+        draft.draftAccountId === this.landingAccountId)
+    );
   }
 
   accountRetirementEvidenceChanged(): void {
@@ -263,9 +331,32 @@ export class PerWindowState {
 
   get(windowId: string): PerWindowSnapshot {
     const snapshot = this.servedLandingSnapshot(windowId);
-    if (this.store === null) return snapshot;
+    const landingDrafts = snapshot.landingDrafts.filter((draft) =>
+      this.landingDraftBelongsToAccount(draft),
+    );
+    const exposed =
+      this.landingAccountId === undefined
+        ? snapshot
+        : {
+            ...snapshot,
+            landingDraftAccountId: this.landingAccountId,
+            landingDrafts,
+            activeLandingDraftId: landingDrafts.some(
+              ({ id }) => id === snapshot.activeLandingDraftId,
+            )
+              ? snapshot.activeLandingDraftId
+              : null,
+            activeRoute: snapshot.landingDrafts.some(
+              (draft) =>
+                !this.landingDraftBelongsToAccount(draft) &&
+                buildDraftInitialRoute(draft.id) === snapshot.activeRoute,
+            )
+              ? null
+              : snapshot.activeRoute,
+          };
+    if (this.store === null) return exposed;
     this.projectedOrganizationWindows.add(windowId);
-    return this.store.projectOrganizationLayout(snapshot);
+    return this.store.projectOrganizationLayout(exposed);
   }
 
   /** Whether main keeps no tab for the window, drafts withheld from it included. */
@@ -288,6 +379,7 @@ export class PerWindowState {
     const stored = this.storedSnapshot(windowId);
     const heldRoute = stored.landingDrafts.find(
       (draft) =>
+        this.landingDraftBelongsToAccount(draft) &&
         draft.closed !== true &&
         draft.id === stored.activeLandingDraftId &&
         buildDraftInitialRoute(draft.id) === stored.activeRoute &&
@@ -296,7 +388,9 @@ export class PerWindowState {
     const pending =
       this.pendingLandingMoves.get(windowId) ??
       heldRoute?.id ??
-      this.store?.heldLandingRoute(windowId);
+      this.store?.heldLandingRoute(windowId, (draft) =>
+        this.landingDraftBelongsToAccount(draft),
+      );
     const served = this.get(windowId);
     const upgradeClaims = this.delivered?.landingRecoveryUpgrades?.(windowId);
     const landingRecoveryUpgrades = Object.fromEntries(
@@ -407,7 +501,10 @@ export class PerWindowState {
     const next: PerWindowSnapshot = {
       ...current,
       revision: (current.revision ?? 0) + 1,
-      landingDrafts: [...current.landingDrafts, ...added],
+      landingDrafts: [
+        ...current.landingDrafts,
+        ...added.map((draft) => this.claimLandingDraft(draft)),
+      ],
     };
     this.snapshots.set(windowId, next);
     this.unannouncedStash = generation;
@@ -835,7 +932,7 @@ export class PerWindowState {
         rows.set(
           id,
           this.orderLocalContentEdit(
-            { ...edit.draft, settings: null },
+            this.claimLandingDraft({ ...edit.draft, settings: null }),
             undefined,
           ),
         );
@@ -864,6 +961,7 @@ export class PerWindowState {
       const parsed = parseLandingDraft({
         ...previous,
         ...edit.fields,
+        draftAccountId: previous.draftAccountId,
         id: row.id,
         ownershipEpoch: row.ownershipEpoch,
         settings: row.settings,
@@ -927,7 +1025,10 @@ export class PerWindowState {
     if (token === undefined || token === null) return null;
     const draft: PerWindowLandingDraft =
       previous === undefined
-        ? this.orderLocalContentEdit({ ...offered, settings: null }, undefined)
+        ? this.orderLocalContentEdit(
+            this.claimLandingDraft({ ...offered, settings: null }),
+            undefined,
+          )
         : { ...previous, content: offered.content, localContentEdit: true };
     return { token, windowId, draft, upgrade: previousFingerprint !== null };
   }
@@ -1003,13 +1104,16 @@ export class PerWindowState {
     drafts: readonly PerWindowLandingDraft[],
     current: PerWindowSnapshot,
   ): readonly PerWindowLandingDraft[] {
-    const accepted = uniqueLandingDrafts(drafts).filter((draft) => {
-      return this.ownsLandingIncarnation(
-        windowId,
-        draft.id,
-        draft.ownershipEpoch ?? null,
-      );
-    });
+    const accepted = uniqueLandingDrafts(drafts)
+      .map((draft) => this.claimLandingDraft(draft))
+      .filter((draft) => {
+        if (!this.landingDraftBelongsToAccount(draft)) return false;
+        return this.ownsLandingIncarnation(
+          windowId,
+          draft.id,
+          draft.ownershipEpoch ?? null,
+        );
+      });
     const rejected = new Set(
       drafts
         .filter((draft) => !accepted.some((entry) => entry.id === draft.id))
@@ -1020,6 +1124,11 @@ export class PerWindowState {
     );
     const protectedDrafts = accepted.map((draft) => {
       const previous = sources.get(draft.id);
+      if (
+        previous !== undefined &&
+        !this.landingDraftBelongsToAccount(previous)
+      )
+        return previous;
       if (
         draft.settings !== null ||
         previous?.settings === null ||
@@ -1039,7 +1148,11 @@ export class PerWindowState {
     });
     return [
       ...protectedDrafts,
-      ...current.landingDrafts.filter((draft) => rejected.has(draft.id)),
+      ...current.landingDrafts.filter(
+        (draft) =>
+          !protectedDrafts.some(({ id }) => id === draft.id) &&
+          (rejected.has(draft.id) || !this.landingDraftBelongsToAccount(draft)),
+      ),
     ];
   }
 
@@ -1111,7 +1224,9 @@ export class PerWindowState {
     // Windows a file unread at launch brings back are filtered as they come,
     // and their removals count once that file is written.
     this.store?.filterRecoveredWindows((windowId, snapshot) =>
-      this.reconcileLandingSnapshot(windowId, snapshot, "store"),
+      this.claimLandingSnapshot(
+        this.reconcileLandingSnapshot(windowId, snapshot, "store"),
+      ),
     );
     this.store?.onRecovered(reconcile);
     reconcile();
@@ -1271,7 +1386,8 @@ export class PerWindowState {
     draftId: string,
   ): LandingDraftRetiredState {
     return this.storedSnapshot(sourceWindowId).landingDrafts.some(
-      (draft) => draft.id === draftId,
+      (draft) =>
+        draft.id === draftId && this.landingDraftBelongsToAccount(draft),
     )
       ? (this.delivered?.retiredState(draftId) ?? "live")
       : "retired";
@@ -1493,10 +1609,68 @@ export class PerWindowState {
     }
   }
 
+  closeWindow(windowId: string, remainingWindowId: string | null): void {
+    if (remainingWindowId === null || this.landingAccountId === undefined) {
+      this.clear(windowId);
+      return;
+    }
+    const current = this.storedSnapshot(remainingWindowId);
+    const rows = new Map(
+      current.landingDrafts.map((draft) => [draft.id, draft]),
+    );
+    let changed = false;
+    for (const draft of this.storedSnapshot(windowId).landingDrafts) {
+      if (this.landingDraftBelongsToAccount(draft)) continue;
+      const existing = rows.get(draft.id);
+      if (
+        existing !== undefined &&
+        (existing.draftAccountId !== draft.draftAccountId ||
+          existing.localContentEdit === true ||
+          draft.localContentEdit !== true)
+      )
+        continue;
+      const moved =
+        existing === undefined
+          ? draft
+          : {
+              ...draft,
+              ownershipEpoch: existing.ownershipEpoch,
+            };
+      rows.set(draft.id, moved);
+      const owner = this.transferredDrafts.get(draft.id);
+      if (owner?.windowId === windowId) this.transferredDrafts.delete(draft.id);
+      if (moved.ownershipEpoch !== undefined)
+        this.transferredDrafts.set(draft.id, {
+          windowId: remainingWindowId,
+          epoch: moved.ownershipEpoch,
+        });
+      changed = true;
+    }
+    if (!changed) {
+      this.clear(windowId);
+      return;
+    }
+    const snapshot = {
+      ...current,
+      revision: (current.revision ?? 0) + 1,
+      landingDrafts: [...rows.values()],
+    };
+    this.snapshots.set(remainingWindowId, snapshot);
+    this.store?.replaceClosedWindowSnapshot(windowId, {
+      windowId: remainingWindowId,
+      snapshot,
+    });
+    this.forgetWindow(windowId);
+  }
+
   clear(windowId: string): void {
+    this.store?.deleteWindowSnapshot(windowId);
+    this.forgetWindow(windowId);
+  }
+
+  private forgetWindow(windowId: string): void {
     this.snapshots.delete(windowId);
     this.projectedOrganizationWindows.delete(windowId);
-    this.store?.deleteWindowSnapshot(windowId);
     // Local listeners (e.g. the menu controller) still observe the wipe so they
     // rebuild; the IPC forwarder drops `origin: "clear"` before it can reach a
     // renderer, so a still-alive window is never handed an empty snapshot.

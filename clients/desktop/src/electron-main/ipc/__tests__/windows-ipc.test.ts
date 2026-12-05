@@ -1400,6 +1400,74 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     }
   });
 
+  it("keeps the dirty draft for the hidden account when its window closes", async () => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "traycer-hidden-draft-close-"),
+    );
+    const fixture = await registerDurableDraftWindows(directory);
+    try {
+      const { perWindowState, registry } = fixture;
+      const accountB = "account-b";
+      const clean = buildDraft("b-landing-draft");
+      const dirty: PerWindowLandingDraft = {
+        ...clean,
+        content: {
+          type: "doc",
+          content: [{ type: "text", text: "unsent edit" }],
+        },
+        localContentEdit: true,
+      };
+      registry.add("window-b", 102, buildWindow());
+      await perWindowState.setLandingAccount(accountB);
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDrafts: [dirty],
+      });
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 102, {
+        landingDrafts: [clean],
+      });
+      await perWindowState.setLandingAccount(ACCOUNT);
+      const current = buildDraft("closing-account-draft");
+      await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+        landingDraftEdits: [
+          { kind: "create", draft: current, clearRevision: 0 },
+        ],
+      });
+
+      await registry.closeById("window-a");
+      await fixture.snapshots.flush();
+      expect(fixture.snapshots.getWindowSnapshots()).not.toHaveProperty(
+        "window-a",
+      );
+      expect(
+        perWindowState.landingProjection("window-b").landingDrafts,
+      ).toEqual([]);
+
+      const reopened = new DesktopStateStore({
+        filePath: join(directory, "desktop-windows.json"),
+        logger: { warn: vi.fn(), error: vi.fn() },
+      });
+      await reopened.load();
+      expect(reopened.getWindowSnapshots()).toMatchObject({
+        "window-b": { landingDrafts: [{ ...dirty, draftAccountId: accountB }] },
+      });
+      expect(reopened.getWindowSnapshots()).not.toHaveProperty("window-a");
+
+      await perWindowState.setLandingAccount(accountB);
+      expect(
+        await draftWindowInvoke(
+          RunnerHostInvoke.perWindowStateGet,
+          102,
+          undefined,
+        ),
+      ).toMatchObject({
+        landingDrafts: [{ ...dirty, draftAccountId: accountB }],
+      });
+    } finally {
+      await closeDraftWindows(fixture);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("does not reopen a closed draft after its close reaches disk before the tab route write", async () => {
     const directory = await mkdtemp(
       join(tmpdir(), "traycer-closed-draft-route-"),
@@ -2266,6 +2334,7 @@ describe("landing drafts held while the import ledger cannot be read", () => {
       },
     });
     const perWindowState = new PerWindowState(store);
+    await perWindowState.setLandingAccount(ACCOUNT);
     const registry = new FakeWindowRegistry();
     const source = buildWindow();
     registry.add("window-a", 101, source);
@@ -2293,9 +2362,14 @@ describe("landing drafts held while the import ledger cannot be read", () => {
           .map(({ payload }) =>
             parseLandingDrafts(
               (payload as { landingDrafts: unknown }).landingDrafts,
-            ).map(({ id }) => id),
+            ).map(({ id, draftAccountId }) => ({ id, draftAccountId })),
           ),
-      ).toEqual([["fresh", "held"]]);
+      ).toEqual([
+        [
+          { id: "fresh", draftAccountId: ACCOUNT },
+          { id: "held", draftAccountId: ACCOUNT },
+        ],
+      ]);
       // Written before the ledger could say whether a clear came after it.
       await expect(fresh).resolves.toMatchObject({
         runnerHostFault: { code: null, name: "Error" },
@@ -2306,8 +2380,14 @@ describe("landing drafts held while the import ledger cannot be read", () => {
       expect(
         reopened
           .getWindowSnapshots()
-          ["window-a"]?.landingDrafts.map(({ id }) => id),
-      ).toEqual(["fresh", "held"]);
+          ["window-a"]?.landingDrafts.map(({ id, draftAccountId }) => ({
+            id,
+            draftAccountId,
+          })),
+      ).toEqual([
+        { id: "fresh", draftAccountId: ACCOUNT },
+        { id: "held", draftAccountId: ACCOUNT },
+      ]);
     } finally {
       bridge.dispose();
       await store.flush();

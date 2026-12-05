@@ -13,7 +13,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
-import { draftsUpsertRequestSchema } from "@traycer/protocol/host/drafts/schemas";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -64,7 +63,7 @@ const IMAGE_HASH = "a".repeat(64);
 const OTHER_IMAGE_HASH = "b".repeat(64);
 const WINDOW_IMAGE_HASH = "c".repeat(64);
 
-function doc(text: string): JsonContent {
+function doc(text: string) {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
@@ -438,12 +437,229 @@ describe("landing drafts saved by 1.5.x", () => {
     };
   }
 
+  it("switches both windows' mirror sessions and keeps an unsent edit for its original account", async () => {
+    vi.useRealTimers();
+    const main = await launchMain();
+    const { windows } = await openWindowFile(main);
+    const legacyId = "saved-before-account-ownership";
+    const legacyContent = doc("A's saved local-only draft");
+    await windows.update("w0", {
+      landingDrafts: [
+        { ...BEFORE_CLEAR, id: legacyId, content: legacyContent },
+      ],
+    });
+    await windows.setLandingAccount(null);
+    expect(windows.landingProjection("w0").landingDrafts).toEqual([]);
+    await windows.setLandingAccount(ACCOUNT_A);
+    const entry = { ...mockLocalHostEntry, hostId: "host-1" };
+    const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
+    const messenger = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => crypto.randomUUID(),
+      handlers: {},
+    });
+    const host = new HostClient({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(new QueryClient()),
+      findHostById: (id) => (id === entry.hostId ? entry : null),
+      messenger,
+    });
+    const hostRow = (
+      accountId: string,
+    ): Extract<DraftDocument, { kind: "landing" }> => ({
+      draftId: `draft-${accountId}`,
+      kind: "landing",
+      target: { epicId: null, chatId: null, blockId: null },
+      revision: 1,
+      lastTouchedAt: 1,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: entry.hostId,
+      origin: "own",
+      adoption: { state: "adopted", hostId: entry.hostId },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      portable: {
+        content: doc(accountId),
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        closed: false,
+      },
+    });
+    let listed = hostRow(ACCOUNT_A);
+    messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
+      drafts: [listed],
+      tombstones: [],
+      snapshotSeq: listed.revision,
+    }));
+    messenger.setHandlerAtVersion(
+      "drafts.upsert",
+      callerVersion,
+      ({ draft }) => {
+        if (draft.kind !== "landing")
+          throw new Error("expected a landing upsert");
+        listed = { ...listed, ...draft, revision: listed.revision + 1 };
+        return { draft: listed };
+      },
+    );
+    const setHostAccount = (accountId: string): void => {
+      host.setRequestContext(
+        createRequestContextFixture({
+          identity: {
+            userId: accountId,
+            username: accountId,
+            providerHandle: null,
+          },
+          origin: "renderer",
+        }),
+      );
+    };
+    setHostAccount(ACCOUNT_A);
+    const open = async (windowId: string) => {
+      await launchDesktopDraftWindow(main, windowId, null);
+      const landing = await import("@/stores/home/landing-draft-store");
+      const { useAuthStore } = await import("@/stores/auth/auth-store");
+      const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
+      const { createDesktopPerWindowProjectionBridge } =
+        await import("@/lib/windows/per-window-projection-debounce");
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) => windows.update(windowId, patch),
+      });
+      const setAccount = (accountId: string): void =>
+        useAuthStore.setState({
+          status: "signed-in",
+          contextMetadata: { userId: accountId, username: accountId },
+        });
+      setAccount(ACCOUNT_A);
+      landing.setLandingDraftDesktopProjectionBridge(projection);
+      landing.applyLandingDraftDesktopProjection(
+        windows.landingProjection(windowId),
+      );
+      const project = (change: {
+        windowId: string;
+        origin: string;
+        snapshot: DesktopPerWindowSnapshot;
+      }): void => {
+        if (change.windowId === windowId && change.origin !== "update")
+          landing.applyLandingDraftDesktopProjection(change.snapshot);
+      };
+      windows.on("change", project);
+      const args = {
+        hostId: entry.hostId,
+        client: host.createRequester(entry),
+        streamClient: fakeDraftStreamClient(),
+        timing: { debounceMs: 10_000, maxWaitMs: 10_000 },
+      };
+      const drafts = () => landing.useLandingDraftStore.getState().drafts;
+      const hold = () => mirror.holdDraftMirrorSession(args);
+      const converge = async () => {
+        const session = mirror.acquireDraftMirrorSession(args);
+        try {
+          await session.refresh();
+        } finally {
+          mirror.releaseDraftMirrorSession(entry.hostId);
+        }
+      };
+      return {
+        drafts,
+        setAccount,
+        hold,
+        mirrorMounted: () => mirror.hasDraftMirrorSession(entry.hostId),
+        converge,
+        projection,
+        edit: (id: string, content: JsonContent) =>
+          landing.useLandingDraftStore
+            .getState()
+            .setDraftContent(id, content, null),
+        close: () => {
+          windows.off("change", project);
+          projection.dispose();
+          landing.setLandingDraftDesktopProjectionBridge(null);
+          mirror.resetDraftMirrorCoordinatorForTests();
+        },
+      };
+    };
+
+    const first = await open("w0");
+    const second = await open("w1");
+    try {
+      const releaseOld = [first.hold(), second.hold()];
+      for (const renderer of [first, second]) await renderer.converge();
+      const outgoingId = listed.draftId;
+      const unsent = doc("A's edit that has not reached the host");
+      first.edit(outgoingId, unsent);
+      await first.projection.flush();
+      await second.projection.flush();
+
+      // Each renderer can hear main's new projection on either side of auth.
+      second.setAccount(ACCOUNT_B);
+      expect(second.drafts()).toEqual([]);
+      await windows.setLandingAccount(ACCOUNT_B);
+      first.setAccount(ACCOUNT_B);
+      expect(first.drafts()).toEqual([]);
+      listed = hostRow(ACCOUNT_B);
+      setHostAccount(ACCOUNT_B);
+      const releaseIncoming = [first.hold(), second.hold()];
+      for (const release of releaseOld) release();
+      for (const renderer of [first, second]) {
+        expect(renderer.mirrorMounted()).toBe(true);
+        await renderer.converge();
+        expect(renderer.drafts().map(({ id }) => id)).toEqual([listed.draftId]);
+        await renderer.projection.flush();
+      }
+      expect(
+        messenger.calls.filter(({ method }) => method === "drafts.upsert"),
+      ).toEqual([]);
+      for (const release of releaseIncoming) release();
+
+      listed = hostRow(ACCOUNT_A);
+      setHostAccount(ACCOUNT_A);
+      await windows.setLandingAccount(ACCOUNT_A);
+      first.setAccount(ACCOUNT_A);
+      second.setAccount(ACCOUNT_A);
+      expect(first.drafts()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: outgoingId,
+            content: unsent,
+            draftAccountId: ACCOUNT_A,
+          }),
+          expect.objectContaining({
+            id: legacyId,
+            content: legacyContent,
+            draftAccountId: ACCOUNT_A,
+          }),
+        ]),
+      );
+      await first.converge();
+      expect(
+        messenger.calls.filter(({ method }) => method === "drafts.upsert"),
+      ).toMatchObject([
+        {
+          authority: { bearer: { identity: { userId: ACCOUNT_A } } },
+          params: {
+            draft: { draftId: outgoingId, portable: { content: unsent } },
+          },
+        },
+      ]);
+    } finally {
+      first.close();
+      second.close();
+      host.dispose();
+    }
+  });
+
   it.each([
     "older live row",
     "newer live row",
     "tombstone",
     "older live row with a restart before upload",
-    "older live row with an account switch before upload",
   ] as const)(
     "reconciles a saved draft with a host %s and keeps the result after restart",
     async (hostState) => {
@@ -485,8 +701,6 @@ describe("landing drafts saved by 1.5.x", () => {
         await import("@/stores/home/landing-draft-content");
       const reopens =
         hostState === "older live row with a restart before upload";
-      const switchesAccount =
-        hostState === "older live row with an account switch before upload";
       const keepsLocal = hostState.startsWith("older live row");
       const hostContent =
         hostState === "newer live row"
@@ -529,7 +743,7 @@ describe("landing drafts saved by 1.5.x", () => {
       });
       const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
       messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-        drafts: hostState === "tombstone" || switchesAccount ? [] : [document],
+        drafts: hostState === "tombstone" ? [] : [document],
         tombstones: hostState === "tombstone" ? [{ draftId, revision: 2 }] : [],
         snapshotSeq: 2,
       }));
@@ -549,7 +763,7 @@ describe("landing drafts saved by 1.5.x", () => {
         findHostById: (id) => (id === entry.hostId ? entry : null),
         messenger,
       });
-      const account = switchesAccount ? ACCOUNT_B : ACCOUNT_A;
+      const account = ACCOUNT_A;
       host.setRequestContext(
         createRequestContextFixture({
           identity: {
@@ -573,29 +787,6 @@ describe("landing drafts saved by 1.5.x", () => {
           renderer = await openLandingRenderer(activeMain, windowId);
           expect(renderer.landing.landingDraftIsDirty(draftId)).toBe(true);
         }
-        let authoredId: string | null = null;
-        if (switchesAccount) {
-          const { useAuthStore } = await import("@/stores/auth/auth-store");
-          const { draftRuntimeRegistry } =
-            await import("@/stores/home/draft-runtime-registry");
-          useAuthStore.setState({
-            status: "signed-in",
-            contextMetadata: { userId: ACCOUNT_A, username: ACCOUNT_A },
-          });
-          const { landing } = renderer;
-          landing.applyLandingHostDocument(document, hostContent);
-          const store = landing.useLandingDraftStore.getState();
-          authoredId = store.createDraft(null);
-          landing.adoptLandingDraft(authoredId, entry.hostId);
-          store.setDraftContent(authoredId, localContent, null);
-          expect(landing.landingDraftIsDirty(draftId)).toBe(true);
-          expect(landing.landingDraftIsDirty(authoredId)).toBe(true);
-          draftRuntimeRegistry.teardown();
-          useAuthStore.setState({
-            status: "signed-in",
-            contextMetadata: { userId: ACCOUNT_B, username: ACCOUNT_B },
-          });
-        }
         const session = renderer.mirror.acquireDraftMirrorSession({
           hostId: entry.hostId,
           streamClient: fakeDraftStreamClient(),
@@ -603,22 +794,6 @@ describe("landing drafts saved by 1.5.x", () => {
           client: host.createRequester(entry),
         });
         await session.refresh();
-        if (authoredId !== null) {
-          const listedAccounts = messenger.calls
-            .filter(({ method }) => method === "drafts.list")
-            .map(({ authority }) => authority.bearer.identity.userId);
-          expect(new Set(listedAccounts)).toEqual(new Set([ACCOUNT_B]));
-          const accountsWriting = (id: string) =>
-            messenger.calls
-              .filter(({ method }) => method === "drafts.upsert")
-              .filter(
-                ({ params }) =>
-                  draftsUpsertRequestSchema.parse(params).draft.draftId === id,
-              )
-              .map(({ authority }) => authority.bearer.identity.userId);
-          expect(accountsWriting(draftId)).toEqual(accountsWriting(authoredId));
-          return;
-        }
         await renderer.projection.flush();
         await activeMain.quit();
         const next = await launchMain();

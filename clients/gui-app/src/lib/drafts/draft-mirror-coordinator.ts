@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
 import {
   guardHostDispatch,
@@ -84,6 +85,7 @@ import {
   dropForeignLandingMirrorsAbsent,
   dropLandingAbsentFromList,
   landingDraftIsDirty,
+  landingDraftPublicationBelongsTo,
   landingDraftRememberSynced,
   landingRowIsForeign,
   rememberLandingBlobsOnHost,
@@ -177,6 +179,7 @@ import {
 } from "./landing-draft-retirement";
 
 type SessionEntry = {
+  readonly accountId: string | null;
   session: DraftMirrorSession;
   attemptedVersion: string | null;
   refCount: number;
@@ -1703,6 +1706,13 @@ export function upsertMirroredDraft(
   signal: AbortSignal,
 ) {
   const accountId = currentDraftBlobOwnerId();
+  const sourceIsCurrent = (): boolean =>
+    draft.kind !== "landing" ||
+    landingDraftPublicationBelongsTo(draft.draftId, accountId);
+  if (!sourceIsCurrent())
+    return Promise.reject(
+      new DOMException("Draft publication cancelled", "AbortError"),
+    );
   let dispatchSignal = signal;
   if (
     desktopLandingSends() &&
@@ -1726,6 +1736,7 @@ export function upsertMirroredDraft(
       () =>
         hostDispatchIsCurrent(signal) &&
         currentDraftBlobOwnerId() === accountId &&
+        sourceIsCurrent() &&
         desktopLandingDraftAdmission(draft.draftId) === "allowed",
     );
   }
@@ -1753,12 +1764,27 @@ export function acquireDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
 ): DraftMirrorSession {
   const existing = sessions.get(args.hostId);
-  if (existing !== undefined) {
+  if (
+    existing !== undefined &&
+    existing.accountId === currentDraftBlobOwnerId()
+  ) {
     existing.refCount += 1;
     return existing.session;
   }
+  if (existing !== undefined) closeDraftMirrorSession(args.hostId, existing);
   const version = readHostDirectoryEntry(args.hostId)?.version ?? null;
   return openDraftMirrorSession(args, undefined, version);
+}
+
+export function holdDraftMirrorSession(
+  args: AcquireDraftMirrorArgs,
+): () => void {
+  acquireDraftMirrorSession(args);
+  const lease = sessions.get(args.hostId);
+  return () => {
+    if (lease !== undefined && sessions.get(args.hostId) === lease)
+      releaseDraftMirrorSession(args.hostId);
+  };
 }
 
 export function readDraftMirrorRetryVersion(hostId: string): string | null {
@@ -1789,28 +1815,41 @@ function openDraftMirrorSession(
   forgetBlobUnsupportedHost(args.hostId);
   // Same signal, same reason, for the cloud payload read this host pipes.
   forgetCloudDraftPayloadUnsupportedHost(args.hostId);
-  const session = new DraftMirrorSession({
+  const accountId = currentDraftBlobOwnerId();
+  const forSession = (signal: AbortSignal): AbortSignal =>
+    guardHostDispatch(
+      AbortSignal.any([signal]),
+      () =>
+        hostDispatchIsCurrent(signal) &&
+        sessions.get(args.hostId)?.session === session &&
+        currentDraftBlobOwnerId() === accountId,
+    );
+  const session: DraftMirrorSession = new DraftMirrorSession({
     hostId: args.hostId,
     rpc: {
       list: async () => {
         const listed = await args.client.requestAsVersion(
           "drafts.list",
           {},
-          RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+          {
+            ...RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS,
+            ...draftMirrorRequestLifetime(forSession(draftMirrorWriteSignal())),
+          },
         );
         if (sessions.get(args.hostId)?.session === session) {
           setCloudScopeId(args.hostId, listed.scopeId ?? null);
         }
         return listed;
       },
-      upsert: (draft, signal) => upsertMirroredDraft(args, draft, signal),
+      upsert: (draft, signal) =>
+        upsertMirroredDraft(args, draft, forSession(signal)),
       delete: (draftId, signal) =>
         args.client.requestAsVersion(
           "drafts.delete",
           { draftId },
           {
             ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
+            ...draftMirrorRequestLifetime(forSession(signal)),
           },
         ),
       retract: (draftId, signal) =>
@@ -1819,7 +1858,7 @@ function openDraftMirrorSession(
           { draftId },
           {
             ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
-            ...draftMirrorRequestLifetime(signal),
+            ...draftMirrorRequestLifetime(forSession(signal)),
           },
         ),
     },
@@ -1836,6 +1875,7 @@ function openDraftMirrorSession(
   sessionClients.set(args.hostId, args.client);
   if (existing === undefined) {
     sessions.set(args.hostId, {
+      accountId,
       session,
       attemptedVersion: version,
       refCount: 1,
@@ -1879,17 +1919,31 @@ export function releaseDraftMirrorSession(hostId: string): void {
   if (existing === undefined) return;
   existing.refCount -= 1;
   if (existing.refCount > 0) return;
-  for (const [id, promise] of existing.session.pendingWrites()) {
+  closeDraftMirrorSession(hostId, existing);
+}
+
+function closeDraftMirrorSession(hostId: string, entry: SessionEntry): void {
+  for (const [id, promise] of entry.session.pendingWrites()) {
     const write = promise.catch(() => undefined);
     drainWhenDelivered(id, write);
   }
-  existing.session.close();
+  entry.session.close();
   sessions.delete(hostId);
   sessionClients.delete(hostId);
   cloudScopeIdByHost.delete(hostId);
   notifyCloudScopeListeners();
   notifySessionListeners();
 }
+
+useAuthStore.subscribe((state, previous) => {
+  if (state.contextMetadata?.userId === previous.contextMetadata?.userId)
+    return;
+  for (const [hostId, entry] of sessions) {
+    if (entry.accountId !== currentDraftBlobOwnerId())
+      closeDraftMirrorSession(hostId, entry);
+  }
+  inheritableLandingTabs.clear();
+});
 
 export async function flushDraftMirrorSessions(
   draftIds: ReadonlyArray<string> | null,
@@ -1934,17 +1988,22 @@ export async function adoptUnadoptedLandingDraftsForHost(
   // each draft's blobs in turn put N serialized round trips in front of the
   // first upsert of every bootstrap flush. The uploads are independent.
   const uploads: Promise<void>[] = [];
+  const accountId = currentDraftBlobOwnerId();
   for (const draft of collectUnadoptedLandingDrafts()) {
+    if (
+      draft.draftAccountId !== undefined &&
+      draft.draftAccountId !== accountId
+    )
+      continue;
     if (wanted !== null && !wanted.has(draft.id)) continue;
     adoptLandingDraft(draft.id, hostId);
     if (client === undefined) continue;
     const hashes = blobHashesFromContent(draft.content);
     uploads.push(
-      putDraftBlobs(hostId, client, hashes, currentDraftBlobOwnerId()).then(
-        (confirmed) => {
+      putDraftBlobs(hostId, client, hashes, accountId).then((confirmed) => {
+        if (currentDraftBlobOwnerId() === accountId)
           rememberLandingBlobsOnHost(draft.id, confirmed);
-        },
-      ),
+      }),
     );
   }
   await Promise.all(uploads);

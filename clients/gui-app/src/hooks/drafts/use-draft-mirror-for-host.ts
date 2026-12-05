@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -6,11 +7,15 @@ import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  accountPlacementReady,
+  accountPreferencesServedByMainProcess,
+  subscribeAccountPlacement,
+} from "@/lib/persist/preference-storage";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
-  acquireDraftMirrorSession,
+  holdDraftMirrorSession,
   readDraftMirrorRetryVersion,
-  releaseDraftMirrorSession,
   retryDraftMirrorSession,
   type AcquireDraftMirrorArgs,
   subscribeDraftMirrorStopped,
@@ -22,6 +27,15 @@ import {
  * (`E_HOST_UNSUPPORTED` / missing manifest) — stores stay device-local.
  */
 export function useDraftMirrorForHost(hostId: string | null): void {
+  const accountId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const accountReady = useSyncExternalStore(
+    subscribeAccountPlacement,
+    () =>
+      !accountPreferencesServedByMainProcess() ||
+      accountPlacementReady(accountId),
+  );
   const client = useHostClientForHostId(hostId);
   const entry = useHostDirectoryEntryForHostId(hostId);
   const auth = useStreamAuthRevalidator();
@@ -50,6 +64,7 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   );
   const mirror = useMemo((): AcquireDraftMirrorArgs | null => {
     if (
+      !accountReady ||
       hostId === null ||
       hostId === POOL_HOST_ID ||
       client === null ||
@@ -63,15 +78,19 @@ export function useDraftMirrorForHost(hostId: string | null): void {
       streamClient: streamBinding.client,
       timing: undefined,
     };
-  }, [client, hostId, readiness.isReady, streamBinding, unarySupport]);
+  }, [
+    accountReady,
+    client,
+    hostId,
+    readiness.isReady,
+    streamBinding,
+    unarySupport,
+  ]);
 
   useEffect(() => {
     if (mirror === null) return;
-    acquireDraftMirrorSession(mirror);
-    return () => {
-      releaseDraftMirrorSession(mirror.hostId);
-    };
-  }, [mirror]);
+    return holdDraftMirrorSession(mirror);
+  }, [accountId, mirror]);
 
   useEffect(() => {
     if (mirror !== null && retryVersion !== null)
