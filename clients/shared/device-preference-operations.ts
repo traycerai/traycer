@@ -136,6 +136,11 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     preference: z.record(z.string(), z.unknown()),
   }),
   z.strictObject({ kind: z.literal("theme-reset") }),
+  z.strictObject({
+    kind: z.literal("watch-host-select"),
+    hostId: z.string().nullable(),
+    name: z.string().nullable(),
+  }),
   ...botBoxDraftOperationSchemas,
   ...draftEntryOperationSchemas,
 ]);
@@ -183,6 +188,8 @@ export function devicePreferenceOperationKey(
     case "theme-appearance":
     case "theme-reset":
       return "traycer-gui-app:theme-library";
+    case "watch-host-select":
+      return "traycer-gui-app:watch-host";
     case "bot-box-write":
     case "bot-box-reply":
       return BOT_BOX_DRAFTS_ROUTE_KEY;
@@ -232,6 +239,20 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
     operations("landingDismissedAttemptIds"),
   ],
   "traycer-gui-app:settings": [operations("browserDevOrigins")],
+  // One pick each, whose fields describe each other: a field-by-field merge of
+  // two windows' picks would store a value neither window chose (Personal with
+  // a team, a repo path on another host, a memory size from another rung).
+  "traycer-gui-app:account-context:v1": [whole("diff", "accountContext")],
+  "traycer-gui-app:git-panel": [
+    whole("diff", "stateByEpicId", "*", "selectedRepo"),
+  ],
+  "traycer-gui-app:sandbox-shape-memory": [whole("diff", "byHost", "*", "*")],
+  // Its two fields sit at the top of the record, where no path can send them
+  // whole, so a pick is the named operation alone.
+  "traycer-gui-app:watch-host": [
+    operations("scopedHostId"),
+    operations("scopedHostName"),
+  ],
   "traycer-gui-app:workspace-folders": [operations("byHost")],
   "traycer-gui-app:composer-run-settings": [
     operations("landingRunSettingsByDraftId"),

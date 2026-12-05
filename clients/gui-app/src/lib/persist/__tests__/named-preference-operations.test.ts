@@ -4,58 +4,32 @@
  * to the live record, so both edits land and every cap holds at apply.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DesktopStateRecordValue } from "../../../../../desktop/src/ipc-contracts/desktop-state-types";
-import {
+import type {
+  DesktopStateTestBridge,
   DesktopStateTestMain,
-  type DesktopStateTestBridge,
 } from "./desktop-state-test-bridge";
+import {
+  closeMains,
+  createMain,
+  openWindow,
+  reopenedState,
+  seed,
+  THEME_KEY,
+} from "./two-window-preferences.fixture";
 
 const MIRROR_KEY = "traycer-gui-app:composer-mirror-line-seen";
 const FOLDERS_KEY = "traycer-gui-app:workspace-folders";
 const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
 const ANNOUNCEMENTS_KEY = "traycer-gui-app:feature-announcements";
-const THEME_KEY = "traycer-gui-app:theme-library";
 const FILE_TREE_KEY = "traycer-gui-app:file-tree";
 const PALETTE_KEY = "traycer-gui-app:command-palette";
 const SETTINGS_KEY = "traycer-gui-app:settings";
 const HOST_ID = "host-1";
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
-const mains: DesktopStateTestMain[] = [];
-
-async function createMain(): Promise<DesktopStateTestMain> {
-  const main = await DesktopStateTestMain.create();
-  mains.push(main);
-  return main;
-}
-
-/** A window: its own module graph, opened on its own bridge to `main`. */
-async function openWindow(
-  main: DesktopStateTestMain,
-  windowId: string,
-): Promise<void> {
-  vi.resetModules();
-  const storage = await import("@/lib/persist/preference-storage");
-  await storage.openDesktopPreferences(
-    windowId === "window-1" ? main.bridge : main.openWindow(windowId),
-  );
-}
-
-async function seed(
-  main: DesktopStateTestMain,
-  key: string,
-  value: DesktopStateRecordValue,
-): Promise<void> {
-  await main.service.open({
-    requestId: "seed-open",
-    importReport: { kind: "complete", values: {} },
-  });
-  await main.service.setItem({
-    requestId: `seed-${key}`,
-    id: { key, accountId: null },
-    value,
-  });
-  await main.flush();
+async function settle(): Promise<void> {
+  for (let step = 0; step < 30; step += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 /**
@@ -73,31 +47,6 @@ async function openRefusedWindow(
   );
   await storage.openDesktopPreferences(bridge);
   return bridge;
-}
-
-/** What a fresh main process reads from disk for `key`. */
-async function reopenedState(
-  main: DesktopStateTestMain,
-  key: string,
-): Promise<Record<string, unknown>> {
-  await main.flush();
-  const fresh = await main.reopen();
-  const snapshot = await fresh.open({
-    requestId: "reopen",
-    importReport: { kind: "complete", values: {} },
-  });
-  const value = snapshot.records[key]?.value ?? null;
-  if (value === null) throw new Error(`no record for ${key}`);
-  const state = key === THEME_KEY ? value : value.state;
-  if (typeof state !== "object" || state === null || Array.isArray(state)) {
-    throw new Error(`record for ${key} has no state`);
-  }
-  return { ...state };
-}
-
-async function settle(): Promise<void> {
-  for (let step = 0; step < 30; step += 1) await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function lightTheme(id: string) {
@@ -119,7 +68,7 @@ describe("named preference operations across windows", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const main of mains.splice(0)) await main.close();
+    await closeMains();
   });
 
   it("two windows each marking a mirror task at the cap keep the cap and both marks", async () => {
@@ -402,7 +351,7 @@ describe("a window whose first open is refused", () => {
   afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
-    for (const main of mains.splice(0)) await main.close();
+    await closeMains();
   });
 
   it("serves defaults, answers no save until it opens, then lands its edits for every window", async () => {
@@ -574,7 +523,7 @@ describe("a window that hears another window's Clear shows it", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    for (const main of mains.splice(0)) await main.close();
+    await closeMains();
   });
 
   it("puts a store that follows no other window back on its defaults, and its next write brings nothing back", async () => {
