@@ -3185,6 +3185,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     if (
       cause !== "activate" &&
+      servingBefore !== undefined &&
+      servingBefore.effectiveHostId !== this.selection.effectiveHostId &&
       incumbent?.kind === "computer" &&
       incumbent.hostId !== effectiveHostId &&
       incumbentLease?.status === "ready" &&
