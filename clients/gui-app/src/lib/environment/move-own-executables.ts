@@ -29,10 +29,11 @@ export function ownExecutablesToSave(
 }
 
 /**
- * Reads each row's text from the computer and saves it into Personal as a new item, then
+ * Reads every row's text from the computer, then saves each into Personal as a new item and
  * hands the environment over once. Where Personal already holds the item, authn answers a
  * conflict and Personal's stands; this computer's own is set aside once it joins. Throws
- * when a row cannot be read or a save does not land, so no acceptance is posted.
+ * when a row cannot be read, before anything is saved, or when a save does not land, so no
+ * acceptance is posted.
  */
 export async function saveOwnExecutables(
   client: HostClient<HostRpcRegistry>,
