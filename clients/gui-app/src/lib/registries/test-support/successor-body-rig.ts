@@ -678,12 +678,10 @@ export async function openProofScenario(
     handle: OpenEpicStoreHandle | null;
     release: () => void;
     closed: boolean;
-    ensureHandoff: () => void;
   } = {
     handle: null,
     release: () => undefined,
     closed: false,
-    ensureHandoff: () => undefined,
   };
   const followTile = (): void => {
     if (tile.closed) return;
@@ -698,19 +696,26 @@ export async function openProofScenario(
     const unmount = shownBy.observeMountedBody?.(artifactId);
     let unregisterHandoff: (() => void) | null = null;
     let unsubscribeForBody: (() => void) | null = null;
+    let registering = false;
     const ensureHandoff = (): boolean => {
       if (unregisterHandoff !== null) return true;
+      if (registering) return false;
       if (shownBy.store.getState().getArtifactFragment(artifactId) === null)
         return false;
-      const registration = registerRecordingBodyEditorHandoff(
-        shownBy,
-        artifactId,
-        () => true,
-      );
-      unregisterHandoff = () => registration.unregister();
-      unsubscribeForBody?.();
-      unsubscribeForBody = null;
-      return true;
+      registering = true;
+      try {
+        const registration = registerRecordingBodyEditorHandoff(
+          shownBy,
+          artifactId,
+          () => true,
+        );
+        unregisterHandoff = () => registration.unregister();
+        unsubscribeForBody?.();
+        unsubscribeForBody = null;
+        return true;
+      } finally {
+        registering = false;
+      }
     };
     if (!ensureHandoff()) {
       const subscribe = shownBy.store.subscribe;
@@ -729,9 +734,8 @@ export async function openProofScenario(
       unmount?.();
       releaseLease();
     };
-    tile.ensureHandoff = ensureHandoff;
     releasePrevious();
-    tile.ensureHandoff();
+    ensureHandoff();
   };
   onTestFinished(() => tile.release());
   const shownTexts = (): string[] | null => {
