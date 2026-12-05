@@ -79,6 +79,7 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { interviewDraftKey } from "@/lib/persist";
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
@@ -5398,6 +5399,7 @@ describe("createChatSessionStore", () => {
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
 
+    const sendLifetime = captureAccountWriteLifetime();
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -5417,6 +5419,7 @@ describe("createChatSessionStore", () => {
       messageId: frame.messageId,
       content: CONTENT,
       browserAnnotations: [],
+      lifetime: sendLifetime,
       reason: "Message was not confirmed after reconnect.",
       displacedReason: "Message was not confirmed after reconnect.",
       worktreeIntent: null,
@@ -5436,6 +5439,7 @@ describe("createChatSessionStore", () => {
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
 
+    const sendLifetime = captureAccountWriteLifetime();
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -5471,6 +5475,7 @@ describe("createChatSessionStore", () => {
       messageId: first.messageId,
       content: CONTENT,
       browserAnnotations: [],
+      lifetime: sendLifetime,
       reason: "Message was not confirmed after reconnect.",
       displacedReason: "Message was not confirmed after reconnect.",
       worktreeIntent: null,
@@ -13619,6 +13624,7 @@ describe("turn-settled stranded-send reconciliation", () => {
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
 
+    const sendLifetime = captureAccountWriteLifetime();
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -13664,6 +13670,7 @@ describe("turn-settled stranded-send reconciliation", () => {
       messageId: frame.messageId,
       content: CONTENT,
       browserAnnotations: [],
+      lifetime: sendLifetime,
       reason: "The message was not recorded before the turn stopped.",
       displacedReason: "The message was not recorded before the turn stopped.",
       worktreeIntent: null,
@@ -13738,6 +13745,7 @@ describe("turn-settled stranded-send reconciliation", () => {
     const callbacks = harness.callbacks();
     emitSnapshot(callbacks, "owner");
 
+    const sendLifetime = captureAccountWriteLifetime();
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -13768,6 +13776,7 @@ describe("turn-settled stranded-send reconciliation", () => {
       messageId: frame.messageId,
       content: CONTENT,
       browserAnnotations: [],
+      lifetime: sendLifetime,
       reason: "The message was not recorded before the turn stopped.",
       displacedReason: "The message was not recorded before the turn stopped.",
       worktreeIntent: null,

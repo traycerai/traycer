@@ -18,6 +18,10 @@ import {
 import { PickerProfileDropdown } from "@/components/home/pickers/picker-profile-dropdown";
 import { TerminalAccountFirstMention } from "@/components/home/pickers/terminal-account-first-mention";
 import { isProfileUsageSidecarTarget } from "@/components/providers/profile-usage-sidecar-target";
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { pickerProfileShortcutHintForIndex } from "@/components/home/pickers/harness-model-picker-shortcut-hint";
 import type {
@@ -412,11 +416,16 @@ export function HarnessModelPickerPanelBody(
                   }
                   onCreateProfile={() => {
                     onClosePicker();
+                    // The sign-in can outlast a Clear or an account switch.
+                    const lifetime = captureAccountWriteLifetime();
                     openAddProfile(
                       resolvedActiveProviderId,
                       createProfileHostId,
-                      (profileId) =>
-                        onProfileChange(resolvedActiveProviderId, profileId),
+                      (profileId) => {
+                        applyAccountWrite(lifetime, () =>
+                          onProfileChange(resolvedActiveProviderId, profileId),
+                        );
+                      },
                     );
                   }}
                   createProfileDisabled={createProfileDisabled}

@@ -1,3 +1,4 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   NO_TRANSPORT_EVIDENCE,
   type TransportEvidenceReporter,
@@ -431,6 +432,7 @@ function makeReleasedUnaryRig(input: {
     doorRefusals: () => doorRefusals,
     mintAttempts: mutable.mintAttempts,
     setCurrent: mutable.setCurrent,
+    callerSignal: callerLifetime.signal,
     abortCaller: () => callerLifetime.abort(),
     start: async (responseTimeoutMs: number | undefined) => {
       const previousCount = sockets.length;
@@ -1103,6 +1105,51 @@ describe("WsRpcClient", () => {
         RELEASED_TEST_SIGN_IN,
       ]);
     });
+
+    it.each([
+      ["on its own socket", []],
+      ["on an adopted session", [UNARY_CAPABILITY_PERSISTENT_SESSION]],
+    ])(
+      "sends nothing %s for a write a Clear ended while the computer was registering",
+      async (_path, capabilities) => {
+        const rig = makeReleasedUnaryRig({
+          row: { owner: { kind: "user", id: RELEASED_TEST_USER } },
+          initialToken: null,
+          outcomes: [unavailable, unavailable],
+        });
+        let cleared = false;
+        guardHostDispatch(rig.callerSignal, () => !cleared);
+
+        const first = await rig.start(undefined);
+        const outcome = first.pending.catch((error: unknown) => error);
+        first.socket.fireMessage(
+          doorFatal(
+            "registering",
+            "This computer does not know its owner yet",
+            true,
+          ),
+        );
+        const second = await socketAfter(rig.sockets, 1);
+        await openRecordedSocket(second);
+        second.socket.fireMessage(
+          doorFatal("owner_sign_in", "sign-in invited", false),
+        );
+        const invited = await socketAfter(rig.sockets, 2);
+        await openRecordedSocket(invited);
+        const nextFrame = invited.socket.nextSend();
+        cleared = true;
+        invited.socket.fireMessage(
+          openAckWithOptionalHostEchoAndCapabilities(
+            { major: 1, minor: 0 },
+            capabilities,
+          ),
+        );
+
+        await Promise.race([outcome, nextFrame]);
+        expect(invited.sent.map(({ kind }) => kind)).toEqual(["open"]);
+        expect(await outcome).toBeInstanceOf(HostRequestAbortedError);
+      },
+    );
 
     it("returns the existing no-token error when registering lasts through a unary response deadline", async () => {
       vi.useFakeTimers();

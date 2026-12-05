@@ -1,3 +1,4 @@
+import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   afterEach,
@@ -21,7 +22,7 @@ import {
   __parseQuitSnapshotForTests,
 } from "@/components/layout/bridges/quit-intercept-bridge";
 import {
-  createDebouncedDesktopPerWindowProjectionBridge,
+  createDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
   type DesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
@@ -713,7 +714,7 @@ describe("QuitInterceptBridge", () => {
     );
   });
 
-  it("replies only after the desktop acknowledged the canvas queued before the quit request, though a later local edit and a held unrelated write sit around it", async () => {
+  it("includes the later canvas edit sent while a fresh quit reply waits for desktop", async () => {
     const fake = installAppLifecycleFake();
     // Only the unrelated write is held; every IPC after it is acknowledged at
     // once, so the order of writes and the moment of the reply are decided by
@@ -721,18 +722,16 @@ describe("QuitInterceptBridge", () => {
     const releaseUnrelated = Promise.withResolvers<void>();
     const unrelatedStarted = Promise.withResolvers<void>();
     const acknowledged: Array<DesktopPerWindowStatePatch> = [];
-    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-      {
-        update: async (patch) => {
-          if (patch.activeTabId === "unrelated") {
-            unrelatedStarted.resolve();
-            await releaseUnrelated.promise;
-          }
-          acknowledged.push(patch);
-        },
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: async (patch) => {
+        if (patch.activeTabId === "unrelated") {
+          unrelatedStarted.resolve();
+          await releaseUnrelated.promise;
+        }
+        acknowledged.push(patch);
+        return { revision: acknowledged.length };
       },
-      100,
-    );
+    });
     setActiveDesktopPerWindowProjectionBridge(bridge);
     // The canvas store is the real producer of every canvas write below.
     setEpicCanvasDesktopProjectionBridge(bridge);
@@ -746,14 +745,14 @@ describe("QuitInterceptBridge", () => {
     });
     render(<QuitInterceptBridge />);
 
-    // An unrelated write is in flight and holds the queue.
+    // The unrelated acknowledgement keeps the fresh reply in flight.
     void bridge.update({ activeTabId: "unrelated" });
     void bridge.flush();
     await unrelatedStarted.promise;
 
     // T = [A, C] comes from genuine canvas writes, then the quit request
-    // asks for a fresh snapshot: its flush detaches [A, C] synchronously,
-    // behind the unrelated write.
+    // asks for a fresh snapshot and flushes [A, C] while the unrelated write
+    // is still in flight.
     const store = useEpicCanvasStore.getState();
     store.openEpicTabWithId(TAB_ID, "epic-T", "T");
     store.openTileInTab(TAB_ID, specTile("A"));
@@ -773,12 +772,18 @@ describe("QuitInterceptBridge", () => {
     );
     const tilesAtReply = acknowledgedAtReply.flatMap((patch) => {
       const canvas = patch.canvasByTabId?.[TAB_ID];
-      return canvas === undefined ? [] : [JSON.stringify(canvas)];
+      return canvas === undefined ? [] : [canvas];
     });
-    expect(tilesAtReply).toContainEqual(
-      expect.stringMatching(/inst-A[\s\S]*inst-C/),
-    );
-    expect(tilesAtReply.at(-1)).not.toContain("inst-D");
+    expect(
+      tilesAtReply.map((canvas) =>
+        Object.keys(
+          parseEpicCanvasState(canvas)?.tilesByInstanceId ?? {},
+        ).sort(),
+      ),
+    ).toEqual([
+      ["inst-A", "inst-C"],
+      ["inst-A", "inst-C", "inst-D"],
+    ]);
   });
 
   it("still replies with the current unsynced edits when the real projection bridge's write is rejected", async () => {
@@ -790,15 +795,12 @@ describe("QuitInterceptBridge", () => {
     // refuses, and announces when the write has reached IPC.
     const refusal = Promise.withResolvers<never>();
     const writeStarted = Promise.withResolvers<void>();
-    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-      {
-        update: () => {
-          writeStarted.resolve();
-          return refusal.promise;
-        },
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: () => {
+        writeStarted.resolve();
+        return refusal.promise;
       },
-      100,
-    );
+    });
     setActiveDesktopPerWindowProjectionBridge(bridge);
     setEpicCanvasDesktopProjectionBridge(bridge);
     const replied = Promise.withResolvers<FreshReply>();

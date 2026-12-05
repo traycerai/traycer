@@ -54,7 +54,7 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
-  createDebouncedDesktopPerWindowProjectionBridge,
+  createDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
 import {
@@ -226,8 +226,14 @@ function createControllableWindowsBridge(): ControllableWindowsBridge {
     },
     authSession: {
       get: () =>
-        Promise.resolve({ status: "signed-out", token: null, profile: null }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+        Promise.resolve({
+          status: "signed-out",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+        }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };
@@ -500,17 +506,14 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const projectionWrite: { resolve: (() => void) | null } = {
       resolve: null,
     };
-    const projection = createDebouncedDesktopPerWindowProjectionBridge(
-      {
-        update: (patch) => {
-          expect(patch.canvasByTabId?.[MOVING.id]).toBeDefined();
-          return new Promise<void>((resolve) => {
-            projectionWrite.resolve = resolve;
-          });
-        },
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        expect(patch.canvasByTabId?.[MOVING.id]).toBeDefined();
+        return new Promise<{ readonly revision: number }>((resolve) => {
+          projectionWrite.resolve = () => resolve({ revision: 1 });
+        });
       },
-      60_000,
-    );
+    });
     setActiveDesktopPerWindowProjectionBridge(projection);
     setEpicCanvasDesktopProjectionBridge(projection);
     useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_A);
@@ -544,7 +547,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     ]);
   });
 
-  it("moves the canvas the flush barrier detached, even when another ordinary edit is queued behind an unrelated write in flight", async () => {
+  it("moves the later edit sent while an unrelated projection is still in flight", async () => {
     seedPairedSplit();
     const windows = createControllableWindowsBridge();
     const moved = Promise.withResolvers<void>();
@@ -565,26 +568,23 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
       },
     });
     const persistence = installControllableDesktopTabsPersistence();
-    const projection = createDebouncedDesktopPerWindowProjectionBridge(
-      {
-        update: async (patch) => {
-          updates += 1;
-          if (updates === 1) {
-            // Only the unrelated write is held; every later IPC acknowledges
-            // as soon as it has saved its patch.
-            unrelatedStarted.resolve();
-            await unrelatedWrite.promise;
-          }
-          Object.assign(saved, patch.canvasByTabId);
-        },
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: async (patch) => {
+        updates += 1;
+        if (updates === 1) {
+          // Only the unrelated write is held; every later IPC acknowledges
+          // as soon as it has saved its patch.
+          unrelatedStarted.resolve();
+          await unrelatedWrite.promise;
+        }
+        Object.assign(saved, patch.canvasByTabId);
+        return { revision: updates };
       },
-      60_000,
-    );
+    });
     onTestFinished(() => {
       projection.dispose();
     });
-    // The move's barrier reaches the debounced bridge through this wrapper,
-    // which signals once the real flush has detached what it will write.
+    // Signal when the move has started its real projection flush.
     setActiveDesktopPerWindowProjectionBridge({
       ...projection,
       flush: () => {
@@ -603,11 +603,6 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     // The moving tab's canvas is [A, C] when the move is requested.
     store.openTileInTab(MOVING.id, SPEC_A);
     store.openTileInTab(MOVING.id, SPEC_C);
-    const expected = Object.keys(
-      useEpicCanvasStore.getState().canvasByTabId[MOVING.id]
-        ?.tilesByInstanceId ?? {},
-    );
-    expect(expected).toHaveLength(2);
 
     renderFlow();
     await flush();
@@ -626,8 +621,9 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     await act(async () => {
       await detached.promise;
     });
-    // Another ordinary edit lands after the barrier detached [A, C] and
-    // while its write still waits behind the unrelated one.
+    expect(savedAtMove.tiles).toBeNull();
+    // The later edit sends at the end of this task while the earlier flush
+    // still waits for the unrelated acknowledgement.
     useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_B);
 
     unrelatedWrite.resolve();
@@ -635,7 +631,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
       await moved.promise;
     });
 
-    expect(savedAtMove.tiles).toEqual(expected);
+    expect(savedAtMove.tiles?.sort()).toEqual(["inst-a", "inst-b", "inst-c"]);
     expect(windows.openInNewWindowCalls).toEqual([
       { epicId: "epic-moving", title: "Moving", tabId: MOVING.id },
     ]);
@@ -683,20 +679,17 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
         },
       });
       const persistence = installControllableDesktopTabsPersistence();
-      const projection = createDebouncedDesktopPerWindowProjectionBridge(
-        {
-          update: (patch) => {
-            for (const [id, canvas] of Object.entries(
-              patch.canvasByTabId ?? {},
-            )) {
-              if (canvas === null) delete saved[id];
-              else saved[id] = canvas;
-            }
-            return Promise.resolve();
-          },
+      const projection = createDesktopPerWindowProjectionBridge({
+        update: (patch) => {
+          for (const [id, canvas] of Object.entries(
+            patch.canvasByTabId ?? {},
+          )) {
+            if (canvas === null) delete saved[id];
+            else saved[id] = canvas;
+          }
+          return Promise.resolve({ revision: 1 });
         },
-        60_000,
-      );
+      });
       onTestFinished(() => {
         projection.dispose();
         __resetChatOpenExpectationsForTests();

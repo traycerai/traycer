@@ -479,9 +479,7 @@ describe("AuthService restored session profile", () => {
         expect(useAuthStore.getState().status).toBe("signed-out");
       });
 
-      expect
-        .soft(useAuthStore.getState().signedOutCause)
-        .toBe("attempt-failed");
+      expect.soft(useAuthStore.getState().signedOutCause).toBe("unclassified");
       expect.soft(readVerifiedProfile("user-a")).not.toBeNull();
       expect.soft(deleteBrowserCache).not.toHaveBeenCalled();
 

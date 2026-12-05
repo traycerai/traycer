@@ -46,6 +46,10 @@ import {
 import { createFailure } from "@/lib/sandboxes/staged-sandbox-run";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { finishPoolSandboxStart } from "@/lib/sandboxes/pool-sandbox-start";
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { toastWakeFailed } from "@/lib/sandboxes/sandbox-wake";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HandoffOwnerWatch } from "@/stores/composer/staged-sandbox-store";
@@ -88,7 +92,7 @@ interface SandboxFlight {
 }
 
 // An accepted start can outlive its composer. Only the run that took this
-// slot can release it, and a sign-in change leaves the next account free.
+// slot can release it, and a sign-in change or a Clear leaves the slot free.
 const flights = new WeakMap<PoolSandboxAuth, Map<string, SandboxFlight>>();
 const flightListeners = new Set<() => void>();
 
@@ -234,7 +238,10 @@ function StartSandbox(
     const { configuration, shape } = row;
     if (shape === null) return;
     const operation = auth.environmentCloud();
-    const current = operation.onOriginSignIn;
+    // The pick it saves belongs to the preferences of the click.
+    const lifetime = captureAccountWriteLifetime();
+    const current = (): boolean =>
+      operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime);
     const release = claimSandboxFlight(
       auth,
       surfaceKey,
@@ -268,7 +275,12 @@ function StartSandbox(
           kind: "network-error",
           detail: "",
         }));
-      if (!current()) return;
+      // A Clear drops the placement but not the account's sandbox lists.
+      if (!operation.onOriginSignIn()) return;
+      if (!current()) {
+        refreshSandboxCreateLists(queryClient, directory, result);
+        return;
+      }
 
       const finishing =
         result.kind === "ok"

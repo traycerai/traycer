@@ -25,7 +25,7 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
-import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { appLogger } from "@/lib/logger";
 import { desktopWith } from "./placement-fixtures";
 import { epicCanvasKey } from "@/lib/persist";
@@ -494,12 +494,9 @@ describe("an incoming layout that still holds a retired tile", () => {
     async (retirement) => {
       vi.useFakeTimers();
       const update = vi.fn<
-        (patch: DesktopPerWindowStatePatch) => Promise<void>
-      >(() => Promise.resolve());
-      const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-        { update },
-        100,
-      );
+        (patch: DesktopPerWindowStatePatch) => Promise<{ revision: number }>
+      >(() => Promise.resolve({ revision: 1 }));
+      const bridge = createDesktopPerWindowProjectionBridge({ update });
       try {
         openB();
         const token = fileB(false);

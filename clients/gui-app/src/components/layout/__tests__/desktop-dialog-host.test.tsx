@@ -416,6 +416,7 @@ function createBaseRunnerHost(): IRunnerHost {
     beginAuthAttempt: () => undefined,
     onAuthCallback: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
+    accountCaches: null,
     secureStorage: {
       get: () => Promise.resolve(null),
       set: () => Promise.resolve(),
@@ -457,6 +458,7 @@ function createBaseRunnerHost(): IRunnerHost {
         }),
       delete: () => Promise.resolve(),
       deleteIfToken: () => Promise.resolve("kept" as const),
+      deleteIfAccount: () => Promise.resolve({ kind: "absent" as const }),
       subscribe: () => ({ dispose: () => undefined }),
       migrateLegacyCredentials: () =>
         Promise.resolve("identity-unknown" as const),
@@ -543,8 +545,10 @@ function createDesktopWindowsBridgeForTests(calls: {
           status: "signed-out" as const,
           token: null,
           profile: null,
+          credentialVersion: 0,
         }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };

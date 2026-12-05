@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { RunnerHostInvoke } from "../ipc-contracts/ipc-channels";
 import type {
   TraycerDetectedShell,
@@ -41,61 +41,61 @@ export interface TraycerCliBridgeSurface {
 export function buildTraycerCliBridge(): TraycerCliBridgeSurface {
   return {
     hostStatus: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerHostStatus,
       ) as Promise<TraycerHostStatusSnapshot>,
     shellConfigGet: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigShellGet,
       ) as Promise<TraycerShellConfig>,
     shellConfigSet: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigShellSet,
         input,
       ) as Promise<void>,
     shellConfigReset: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigShellReset,
       ) as Promise<void>,
     shellConfigAdd: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigShellAdd,
         input,
       ) as Promise<void>,
     shellConfigRemove: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigShellRemove,
         input,
       ) as Promise<void>,
     shellRevertArgs: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigShellRevertArgs,
         input,
       ) as Promise<void>,
     shellProbe: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigShellProbe,
         input,
       ) as Promise<TraycerShellProbeResult>,
     pickShellProgramFile: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigShellPickProgramFile,
       ) as Promise<string | null>,
     shellListDetected: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerConfigShellList) as Promise<
+      invokeRunnerHost(RunnerHostInvoke.traycerConfigShellList) as Promise<
         readonly TraycerDetectedShell[]
       >,
     envOverrideList: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.traycerConfigEnvList) as Promise<
+      invokeRunnerHost(RunnerHostInvoke.traycerConfigEnvList) as Promise<
         readonly TraycerEnvOverride[]
       >,
     envOverrideSet: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigEnvSet,
         input,
       ) as Promise<void>,
     envOverrideDelete: (input) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.traycerConfigEnvDelete,
         input,
       ) as Promise<void>,

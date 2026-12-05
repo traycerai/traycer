@@ -12,11 +12,13 @@ export interface CreateWindowRequest {
 
 export interface WindowRegistryCreateOptions {
   readonly initialRoute: string | null;
-  readonly beforeLoad: ((windowId: string) => void) | null;
+  readonly beforeLoad: ((windowId: string) => void | Promise<void>) | null;
 }
 
-export interface WindowRegistryCreateWithIdOptions extends WindowRegistryCreateOptions {
+export interface WindowRegistryCreateWithIdOptions {
   readonly windowId: string;
+  readonly initialRoute: string | null;
+  readonly beforeLoad: ((windowId: string) => void) | null;
 }
 
 export interface RegistryManagedWindow {
@@ -46,6 +48,7 @@ export interface WindowRegistryOptions<
   loadWindow(window: TWindow): Promise<void>;
   readonly beforeForceClose?: (
     windowId: string,
+    authorize: () => boolean,
     destroy: () => void,
   ) => Promise<void>;
 }
@@ -94,8 +97,9 @@ export class WindowRegistry<
     this.createWithId({
       windowId,
       initialRoute: options.initialRoute,
-      beforeLoad: options.beforeLoad,
+      beforeLoad: null,
     });
+    await options.beforeLoad?.(windowId);
     await this.loadById(windowId);
     return windowId;
   }
@@ -211,20 +215,21 @@ export class WindowRegistry<
 
   async forceCloseById(
     windowId: string,
-    beforeDestroy: (() => void) | undefined,
+    authorizeDestroy: (() => boolean) | undefined,
   ): Promise<void> {
     const record = this.recordsByWindowId.get(windowId);
     if (record === undefined) return;
+    const authorize = (): boolean =>
+      this.recordsByWindowId.get(windowId) === record &&
+      (authorizeDestroy === undefined || authorizeDestroy());
     const destroy = (): void => {
-      if (this.recordsByWindowId.get(windowId) !== record) return;
-      beforeDestroy?.();
       this.unregister(record);
       if (!record.window.isDestroyed()) record.window.destroy();
     };
-    if (this.beforeForceClose === undefined) {
+    if (this.beforeForceClose !== undefined) {
+      await this.beforeForceClose(windowId, authorize, destroy);
+    } else if (authorize()) {
       destroy();
-    } else {
-      await this.beforeForceClose(windowId, destroy);
     }
   }
 

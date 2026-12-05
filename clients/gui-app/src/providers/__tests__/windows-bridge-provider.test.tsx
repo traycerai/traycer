@@ -1,4 +1,9 @@
 import "fake-indexeddb/auto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DesktopStateStore } from "../../../../desktop/src/electron-main/windows/desktop-state-store";
+import { PerWindowState } from "../../../../desktop/src/electron-main/windows/per-window-state";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -19,7 +24,6 @@ import {
   setDesktopEpicOwnershipBridge,
 } from "@/lib/windows/desktop-epic-ownership";
 import {
-  DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
   flushActiveDesktopPerWindowProjection,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
@@ -43,6 +47,11 @@ import {
 import { useTracySurfaceStore } from "@/stores/bots/tracy-surface-store";
 import { emptyTabStripLayout, flattenLayoutRefs } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  consumeDesktopRestoredRoute,
+  flushDesktopTabsPersistence,
+  updateDesktopTabsActiveRoute,
+} from "@/stores/tabs/desktop-tabs-persistence";
 import { getTabSplitCompatibility } from "@/stores/tabs/tab-split-compatibility";
 import {
   __resetEpicParkingForTests,
@@ -144,7 +153,10 @@ function createDesktopWindowsBridge(): FakeWindowsBridgeHandle {
           }),
         update: (patch) => {
           perWindowUpdates.push(patch);
-          return Promise.resolve();
+          return Promise.resolve({
+            capabilities: { schemaVersion: 0, features: [] },
+            revision: perWindowUpdates.length,
+          });
         },
         onChange: (handler) => {
           perWindowHandlers.add(handler);
@@ -161,10 +173,14 @@ function createDesktopWindowsBridge(): FakeWindowsBridgeHandle {
             status: "signed-out" as const,
             token: null,
             profile: null,
+            credentialVersion: 0,
           }),
         set: (snapshot) => {
           authSessionSets.push(snapshot);
-          return Promise.resolve({ outcome: "accepted" as const });
+          return Promise.resolve({
+            outcome: "accepted" as const,
+            credentialVersion: 0,
+          });
         },
         onChange: (handler) => {
           authSessionHandlers.add(handler);
@@ -494,6 +510,103 @@ describe("<WindowsBridgeProvider />", () => {
     });
   });
 
+  it("saves and restores the reordered, split window after an unchanged launch probe", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "desktop-tab-layout-"));
+    const filePath = join(directory, "desktop-windows.json");
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const fake = createDesktopWindowsBridge();
+    const windowId = fake.bridge.windowId;
+    const mountWindow = (main: PerWindowState) => {
+      const bridge: DesktopWindowsBridge = {
+        ...fake.bridge,
+        perWindowState: {
+          ...fake.bridge.perWindowState,
+          get: () => Promise.resolve(main.landingProjection(windowId)),
+          capabilities: () => Promise.resolve(main.capabilities()),
+          update: (patch) => main.update(windowId, patch),
+        },
+      };
+      return render(
+        <RunnerHostProvider runnerHost={createRunnerHostWithWindows(bridge)}>
+          <WindowsBridgeProvider>
+            <HydrationProbe />
+          </WindowsBridgeProvider>
+        </RunnerHostProvider>,
+      );
+    };
+    const tabA = { kind: "epic", id: "tab-a" } as const;
+    const tabB = { kind: "epic", id: "tab-b" } as const;
+    const tabC = { kind: "epic", id: "tab-c" } as const;
+    const route = "/epics/epic-c/tab-c";
+    try {
+      const disk = new DesktopStateStore({ filePath, logger });
+      await disk.load();
+      const main = new PerWindowState(disk);
+      const legacy = await main.update(windowId, {
+        epicTabs: [
+          { id: tabA.id, epicId: "epic-a", name: "Alpha" },
+          { id: tabB.id, epicId: "epic-b", name: "Beta" },
+          { id: tabC.id, epicId: "epic-c", name: "Gamma" },
+        ],
+        activeTabId: tabA.id,
+      });
+      const before = await readFile(filePath, "utf8");
+      const mounted = mountWindow(main);
+      await waitFor(() => {
+        expect(screen.getByTestId("hydration-state").textContent).toBe(
+          "hydrated",
+        );
+      });
+      expect(getTabSplitCompatibility().supported).toBe(true);
+      expect(main.landingProjection(windowId).revision).toBe(legacy.revision);
+      expect(await readFile(filePath, "utf8")).toBe(before);
+
+      const savedLayout = await act(async () => {
+        const tabs = useTabsStore.getState();
+        tabs.setStripOrder([tabC, tabA, tabB]);
+        tabs.pair({
+          left: tabA,
+          right: tabB,
+          splitId: "saved-split",
+          leftRatio: 0.4,
+        });
+        tabs.focusRef(tabC);
+        updateDesktopTabsActiveRoute(route);
+        await flushDesktopTabsPersistence();
+        return useTabsStore.getState().items;
+      });
+      expect(savedLayout.map(({ kind }) => kind)).toEqual(["tab", "split"]);
+      expect(flattenLayoutRefs(useTabsStore.getState())).toEqual([
+        tabC,
+        tabA,
+        tabB,
+      ]);
+      await disk.flush();
+      mounted.unmount();
+      resetStores();
+
+      const restartedDisk = new DesktopStateStore({ filePath, logger });
+      await restartedDisk.load();
+      const restarted = new PerWindowState(restartedDisk);
+      expect(restarted.landingProjection(windowId)).toMatchObject({
+        tabStripLayout: { items: savedLayout },
+        activeRoute: route,
+      });
+      mountWindow(restarted);
+      await waitFor(() => {
+        expect(screen.getByTestId("hydration-state").textContent).toBe(
+          "hydrated",
+        );
+      });
+      expect(getTabSplitCompatibility().supported).toBe(true);
+      expect(useTabsStore.getState().items).toEqual(savedLayout);
+      expect(consumeDesktopRestoredRoute()).toBe(route);
+    } finally {
+      cleanup();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed when the capability handshake acknowledges an older revision", async () => {
     const fake = createDesktopWindowsBridge();
     const capabilities = {
@@ -528,6 +641,66 @@ describe("<WindowsBridgeProvider />", () => {
     });
     expect(getTabSplitCompatibility().supported).toBe(false);
   });
+
+  it.each([
+    [
+      "safe IPC fault",
+      "Desktop state fault: DesktopStateFileUnreadableError (EACCES)",
+      { code: "EACCES", name: "DesktopStateFileUnreadableError" },
+    ],
+    [
+      "legacy IPC fault",
+      "the window state was not saved: EACCES: permission denied, open '/home/alice/.traycer/desktop-windows.json'",
+      { code: null, name: "Error" },
+    ],
+  ])(
+    "logs a failed capability probe with safe fault fields (%s)",
+    async (_kind, message, error) => {
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      const { bridge } = createDesktopWindowsBridge();
+      const failingBridge: DesktopWindowsBridge = {
+        ...bridge,
+        perWindowState: {
+          ...bridge.perWindowState,
+          capabilities: () =>
+            Promise.resolve({
+              schemaVersion: 2,
+              features: ["tab-strip-layout-v2", "active-route-v1"],
+            }),
+          update: () => Promise.reject(new Error(message)),
+        },
+      };
+      try {
+        render(
+          <RunnerHostProvider
+            runnerHost={createRunnerHostWithWindows(failingBridge)}
+          >
+            <WindowsBridgeProvider>
+              <HydrationProbe />
+            </WindowsBridgeProvider>
+          </RunnerHostProvider>,
+        );
+        await waitFor(() => {
+          expect(screen.getByTestId("hydration-state").textContent).toBe(
+            "hydrated",
+          );
+        });
+        expect(warn).toHaveBeenCalledWith(
+          `[traycer-gui] ${JSON.stringify({
+            source: "gui-app",
+            level: "warn",
+            message: "[windows-bridge] desktop tab persistence unavailable",
+            fields: { error },
+          })}`,
+        );
+        expect(getTabSplitCompatibility().supported).toBe(false);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("restores the window's own Tracy surface before its layout and sweeps the records of windows the desktop no longer has", async () => {
     const surfaceKey = persistKey(STORE_KEYS.botTabs);
@@ -937,9 +1110,7 @@ describe("<WindowsBridgeProvider />", () => {
     expect(fake.perWindowUpdates).toEqual([]);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toEqual([]);
@@ -1058,9 +1229,7 @@ describe("<WindowsBridgeProvider />", () => {
 
     expect(fake.perWindowUpdates).toEqual([]);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toHaveLength(1);
@@ -1069,8 +1238,13 @@ describe("<WindowsBridgeProvider />", () => {
       { id: tabId, epicId: "epic-a", name: "A Prime" },
     ]);
     expect(firstUpdate.activeTabId).toBe(tabId);
-    expect(firstUpdate.landingDrafts?.map((draft) => draft.content)).toEqual([
-      landingDesktopContent("first prompt"),
+    expect(firstUpdate.landingDraftEdits).toMatchObject([
+      { kind: "create", draft: { id: draftId } },
+      {
+        kind: "set",
+        draftId,
+        fields: { content: landingDesktopContent("first prompt") },
+      },
     ]);
   });
 
@@ -1104,9 +1278,7 @@ describe("<WindowsBridgeProvider />", () => {
       expect(draftId.length).toBeGreaterThan(0);
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
 
     expect(fake.perWindowUpdates).toHaveLength(1);
@@ -1116,23 +1288,26 @@ describe("<WindowsBridgeProvider />", () => {
       { id: tabB, epicId: "epic-b", name: "B" },
     ]);
     expect(latestUpdate.activeTabId).toBe(tabB);
-    // `lastTouchedAt` is a live `Date.now()` stamp; substitute the actual value
-    // so `toEqual` stays strict on the deterministic fields without an
-    // `expect.any` `any`-typed literal (repo lint forbids the unsafe assignment).
-    const latestDrafts = latestUpdate.landingDrafts;
-    expect(latestDrafts).toEqual([
+    expect(latestUpdate.landingDraftEdits).toMatchObject([
       {
-        id: draftId,
-        content: landingDesktopContent("new prompt"),
-        selection: null,
-        lastTouchedAt: latestDrafts?.[0].lastTouchedAt,
-        settings: null,
-        workspace: emptyLandingDraftWorkspaceSnapshot(),
-        closed: false,
-        accountFollowsDefault: true,
+        kind: "create",
+        draft: {
+          id: draftId,
+          settings: null,
+          workspace: emptyLandingDraftWorkspaceSnapshot(),
+        },
+      },
+      {
+        kind: "set",
+        draftId,
+        fields: { content: landingDesktopContent("old prompt") },
+      },
+      {
+        kind: "set",
+        draftId,
+        fields: { content: landingDesktopContent("new prompt") },
       },
     ]);
-    expect(typeof latestDrafts?.[0].lastTouchedAt).toBe("number");
     expect(latestUpdate.activeLandingDraftId).toBeDefined();
   });
 
@@ -1173,25 +1348,17 @@ describe("<WindowsBridgeProvider />", () => {
       { id: tabB, epicId: "epic-b", name: "B" },
     ]);
     expect(flushedUpdate.activeTabId).toBe(tabB);
-    const flushedDrafts = flushedUpdate.landingDrafts;
-    expect(flushedDrafts).toEqual([
+    expect(flushedUpdate.landingDraftEdits).toMatchObject([
+      { kind: "create", draft: { id: draftId } },
       {
-        id: draftId,
-        content: landingDesktopContent("final prompt"),
-        selection: null,
-        lastTouchedAt: flushedDrafts?.[0].lastTouchedAt,
-        settings: null,
-        workspace: emptyLandingDraftWorkspaceSnapshot(),
-        closed: false,
-        accountFollowsDefault: true,
+        kind: "set",
+        draftId,
+        fields: { content: landingDesktopContent("final prompt") },
       },
     ]);
-    expect(typeof flushedDrafts?.[0].lastTouchedAt).toBe("number");
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(
-        DESKTOP_PER_WINDOW_PROJECTION_DEBOUNCE_MS,
-      );
+      await Promise.resolve();
     });
     expect(fake.perWindowUpdates).toHaveLength(1);
   });

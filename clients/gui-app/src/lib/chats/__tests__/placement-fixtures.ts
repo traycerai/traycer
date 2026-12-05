@@ -3,7 +3,7 @@
  * real expectation module, one task with two tabs and a held entry for B.
  */
 import { vi } from "vitest";
-import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import type {
   DesktopPerWindowSnapshot,
   DesktopPerWindowStatePatch,
@@ -159,11 +159,9 @@ export function desktopWith(snapshot: DesktopPerWindowSnapshot) {
       else canvasByTabId[tabId] = canvas;
     }
     saved = { ...saved, ...patch, canvasByTabId };
+    return { revision: saved.revision };
   });
-  const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-    { update },
-    100,
-  );
+  const bridge = createDesktopPerWindowProjectionBridge({ update });
   setEpicCanvasDesktopProjectionBridge(bridge);
   return {
     bridge,

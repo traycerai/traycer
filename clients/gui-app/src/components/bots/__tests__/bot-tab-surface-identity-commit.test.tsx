@@ -313,6 +313,30 @@ describe("<BotTabSurface /> what the tree shows at the commit an identity change
     expect(textOf(channelBox())).toBe("");
   });
 
+  it("never shows a signed-out viewer any of A's content while main has not yet named A's retirement, and opens empty once it does", async () => {
+    await refusedEditWithMovedAnswer();
+    channelHandles.observed.length = 0;
+
+    act(() => useAuthStore.getState().setCommittedSignOutDisplay());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5);
+    });
+
+    expect(
+      channelHandles.observed.filter(
+        (seen) => seen.viewer === null && seen.markers.length > 0,
+      ),
+    ).toEqual([]);
+
+    act(() => useAuthStore.getState().noteNamedRetirement(ACCOUNT_A));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5);
+    });
+
+    expect(screen.queryByTestId("bot-tab-connecting")).toBeNull();
+    expect(textOf(channelBox())).toBe("");
+  });
+
   it("keeps A's tree, box, edit and draft through a sign-in attempt in flight, a failed attempt and A admitted again, with no connecting state and no retirement", async () => {
     const box = await editingAFailedPost();
     const generation = useBotDraftsStore.getState().generation;
@@ -657,8 +681,11 @@ describe("<BotTabSurface /> the account's stored drafts and the bot tab", () => 
   it("opens the thread box for editing as soon as its own image is read, while the channel box still waits for its own", async () => {
     installFreshIndexedDb();
     const channelHash = await storeImageBytes();
-    const { putImage } = await import("@/lib/composer/landing-image-store");
-    const threadHash = await putImage(new Uint8Array([9, 8, 7, 6]));
+    const { startImageWrite } =
+      await import("@/lib/composer/landing-image-store");
+    const threadHash = await startImageWrite().put(
+      new Uint8Array([9, 8, 7, 6]),
+    );
     // The channel's image read is held until the thread box has opened.
     const channelGate = Promise.withResolvers<void>();
     channelHandles.imageGates.set(channelHash, channelGate);

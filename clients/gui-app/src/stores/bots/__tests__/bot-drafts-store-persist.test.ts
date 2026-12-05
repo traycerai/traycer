@@ -960,12 +960,17 @@ describe("a write a newer one overtakes while it stores an image", () => {
       const real = await importOriginal<typeof LandingImageStore>();
       return {
         ...real,
-        putImage: (bytes: ImageBytes): Promise<string> => {
-          if (!holds(bytes)) return real.putImage(bytes);
-          const put = gate.then(() => real.putImage(bytes));
-          puts.push(put);
-          enter();
-          return put;
+        startImageWrite: () => {
+          const write = real.startImageWrite();
+          return {
+            put: (bytes: ImageBytes): Promise<string> => {
+              if (!holds(bytes)) return write.put(bytes);
+              const put = gate.then(() => write.put(bytes));
+              puts.push(put);
+              enter();
+              return put;
+            },
+          };
         },
       };
     });
@@ -1432,11 +1437,16 @@ describe("a page hide that left an image out of a draft, and the page stays", ()
       const real = await importOriginal<typeof LandingImageStore>();
       return {
         ...real,
-        putImage: (bytes: ImageBytes): Promise<string> => {
-          settledAtEntry.push(settledDigests());
-          return real.putImage(bytes).finally(() => {
-            ended += 1;
-          });
+        startImageWrite: () => {
+          const write = real.startImageWrite();
+          return {
+            put: (bytes: ImageBytes): Promise<string> => {
+              settledAtEntry.push(settledDigests());
+              return write.put(bytes).finally(() => {
+                ended += 1;
+              });
+            },
+          };
         },
       };
     });
@@ -1453,7 +1463,7 @@ describe("a page hide that left an image out of a draft, and the page stays", ()
 
   /**
    * Counts the digests that have settled. Each put takes one inside
-   * `putImage` before it can look for a put of the same image in flight.
+   * `LandingImageWrite.put` before it can look for a put of the same image in flight.
    */
   function countSettledDigests(): () => number {
     const real = crypto.subtle.digest.bind(crypto.subtle);
@@ -1538,7 +1548,7 @@ describe("a page hide that left an image out of a draft, and the page stays", ()
     await vi.advanceTimersByTimeAsync(300);
     await untilClockless(() => counted.asked() === 2);
     // The follow-up's put is in: the next digest to settle is its own, inside
-    // `putImage`, which comes just before it looks for a put of the image in
+    // `LandingImageWrite.put`, which comes just before it looks for a put of the image in
     // flight. The first put, still waiting to write its bytes, is what it finds.
     const entered = counted.settledAtEntry()[1];
     await untilClockless(() => settledDigests() > entered);

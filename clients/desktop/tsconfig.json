@@ -21,6 +21,7 @@
     "paths": {
       "@traycer-clients/shared/*": ["../shared/*"],
       "@traycer-clients/desktop/*": ["./src/*"],
+      "@traycer-clients/gui-app/preferences": ["../gui-app/preferences"],
       "@traycer-clients/gui-app": ["../gui-app/index"],
       "@traycer/protocol/utils/*": ["../../protocol/utils/*"],
       "@traycer/protocol/*": ["../../protocol/src/*"],

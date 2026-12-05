@@ -21,7 +21,7 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type {
@@ -326,15 +326,12 @@ describe("projecting a task that is permanently removed while its header is clos
   it("sends a null canvas to desktop when a task is deleted after its header closed", async () => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     const writes: DesktopPerWindowStatePatch[] = [];
-    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-      {
-        update: (patch) => {
-          writes.push(patch);
-          return Promise.resolve();
-        },
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        writes.push(patch);
+        return Promise.resolve({ revision: 1 });
       },
-      60_000,
-    );
+    });
     setEpicCanvasDesktopProjectionBridge(bridge);
     try {
       const store = useEpicCanvasStore.getState();
@@ -402,22 +399,19 @@ describe("a metadata-only write queued before a clean incoming snapshot is appli
     // The renderer holds [A], with nothing queued.
     seedTab([TILE_A]);
     const writes: DesktopPerWindowStatePatch[] = [];
-    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-      {
-        update: (patch) => {
-          writes.push(patch);
-          return Promise.resolve();
-        },
+    const bridge = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        writes.push(patch);
+        return Promise.resolve({ revision: 1 });
       },
-      60_000,
-    );
+    });
     setEpicCanvasDesktopProjectionBridge(bridge);
     try {
       // A metadata-only rename: it queues, and nothing is flushed yet.
       useEpicCanvasStore.getState().renameTab(TAB_ID, "Renamed");
       expect(writes).toEqual([]);
 
-      // The clean snapshot is applied silently before the debounce fires.
+      // The clean snapshot is applied silently before the queued patch is sent.
       applyEpicCanvasDesktopProjection(incoming);
       expect(tileIds()).toEqual(["inst-a", "inst-x"]);
       expect(writes).toEqual([]);
