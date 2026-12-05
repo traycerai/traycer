@@ -57,6 +57,7 @@ const SLOW_POOL_DELAYS: Readonly<Record<string, number>> = {
   "slow-pool-14s": 14_000,
   "slow-pool-16s": 16_000,
   "slow-pool-outgoing-worker-fatal": 16_000,
+  "slow-pool-outgoing-worker-fatal-retarget": 16_000,
   "slow-pool-40s": 40_000,
 };
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -298,7 +299,7 @@ async function exerciseSlowPoolFallback(options: {
         .disabled,
     ).toBe(true);
   }
-  if (loss === "slow-pool-outgoing-worker-fatal") {
+  if (loss.startsWith("slow-pool-outgoing-worker-fatal")) {
     const outgoing = rig.registry.peek(rig.epicId);
     expect(outgoing?.hostId).toBe("host-a");
     expect(rig.presentation()).toMatchObject({
@@ -314,6 +315,27 @@ async function exerciseSlowPoolFallback(options: {
         .disabled,
     ).toBe(true);
     expect(result.getByText(/two attempts are still connecting/i)).toBeTruthy();
+    const first = rig.candidateAt(3).session;
+    const second = rig.candidateAt(4).session;
+    act(() => rig.republishSelection());
+    await rig.flush();
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect([first, second]).toEqual([
+      expect.objectContaining({ statusClosed: false, stateClosed: false }),
+      expect.objectContaining({ statusClosed: false, stateClosed: false }),
+    ]);
+    if (loss.endsWith("-retarget")) {
+      act(() => rig.controller.openOnOriginalHost(rig.epicId));
+      await rig.flush();
+      expect(first.statusClosed && first.stateClosed).toBe(true);
+      expect(second.statusClosed && second.stateClosed).toBe(true);
+      expect(rig.presentation().targetHostId).toBe("host-a");
+    } else {
+      await rig.poolServesAgain(3);
+      expect(rig.presentation().kind).toBe("ready");
+      expect(second.statusClosed && second.stateClosed).toBe(true);
+      expect(rig.spy.sessions).toHaveLength(5);
+    }
     return;
   }
   expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
@@ -365,6 +387,7 @@ describe("canvas structure during a server move", () => {
     "slow-pool-14s",
     "slow-pool-16s",
     "slow-pool-outgoing-worker-fatal",
+    "slow-pool-outgoing-worker-fatal-retarget",
     "slow-pool-40s",
     "slow-pool-worker-fatal",
   ])(

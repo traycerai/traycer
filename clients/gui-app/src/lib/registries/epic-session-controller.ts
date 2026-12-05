@@ -1598,19 +1598,32 @@ function createEpicSessionController(): EpicSessionController {
     ];
   }
 
+  function reconcileInputsForSession(entry: ControllerEntry): ReconcileInputs {
+    if (
+      entry.session === null ||
+      !isEpicSessionHandleDead(entry.session.handle)
+    )
+      return readReconcileInputs(entry);
+
+    // The pool move still owns the displayed handle until a successor installs.
+    // Dropping it before comparing scopes would read owner identity from the
+    // target instead, making an unchanged notification cancel the move.
+    if (entry.run?.hasPendingSuccessor() === true) {
+      const inputs = readReconcileInputs(entry);
+      if (
+        inputs.targetHostId === POOL_HOST_ID &&
+        computeRunKey(entry, inputs) === entry.runKey
+      )
+        return inputs;
+    }
+    forgetSession(entry);
+    return readReconcileInputs(entry);
+  }
+
   function reconcile(entry: ControllerEntry): void {
     if (entries.get(entry.epicId) !== entry) return;
-    // A handle whose runtime worker died is not a session; it is a corpse
-    // every arm below would treat as live. FORGETTING ONLY: the retirement
-    // belongs to `acquireMounted`, the one line that hands a handle out.
-    if (
-      entry.session !== null &&
-      isEpicSessionHandleDead(entry.session.handle)
-    ) {
-      forgetSession(entry);
-    }
     claimTabsInDemand(entry);
-    const inputs = readReconcileInputs(entry);
+    const inputs = reconcileInputsForSession(entry);
     if (inputs.targetHostId !== POOL_HOST_ID) entry.poolRetry = null;
     syncBackoffScope(entry, inputs);
     syncGapPresentation(entry, inputs);

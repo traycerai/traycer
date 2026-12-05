@@ -325,6 +325,8 @@ export interface WaitRig {
   poolTaskStateChanges(artifactId: string): Promise<void>;
   /** The computer goes away: the pool serves the task again. */
   computerGoesAway(): void;
+  /** Publish the same selection authority snapshot again. */
+  republishSelection(): void;
   /**
    * The pool's new session opens its task and serves every open document from
    * the copy the pool holds.
@@ -1054,6 +1056,9 @@ export async function openWaitRig(options: {
       if (frame.kind !== "delta") throw new Error("expected a state delta");
       act(() => poolSession.state.onDelta(frame));
       await flush();
+    },
+    republishSelection: () => {
+      authority.advance(0);
     },
     computerGoesAway: () => {
       authority.goCold(COMPUTER_HOST_ID);
