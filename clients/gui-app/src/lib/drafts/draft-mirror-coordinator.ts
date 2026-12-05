@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
 import {
   guardHostDispatch,
@@ -177,6 +178,7 @@ import {
 } from "./landing-draft-retirement";
 
 type SessionEntry = {
+  readonly accountId: string | null;
   session: DraftMirrorSession;
   attemptedVersion: string | null;
   refCount: number;
@@ -1753,12 +1755,28 @@ export function acquireDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
 ): DraftMirrorSession {
   const existing = sessions.get(args.hostId);
-  if (existing !== undefined) {
+  if (
+    existing !== undefined &&
+    existing.accountId === currentDraftBlobOwnerId()
+  ) {
     existing.refCount += 1;
     return existing.session;
   }
+  if (existing !== undefined) closeDraftMirrorSession(args.hostId, existing);
   const version = readHostDirectoryEntry(args.hostId)?.version ?? null;
   return openDraftMirrorSession(args, undefined, version);
+}
+
+/** Release the account's entry, even if another account has since used this host. */
+export function holdDraftMirrorSession(
+  args: AcquireDraftMirrorArgs,
+): () => void {
+  acquireDraftMirrorSession(args);
+  const entry = sessions.get(args.hostId);
+  return () => {
+    if (sessions.get(args.hostId) === entry)
+      releaseDraftMirrorSession(args.hostId);
+  };
 }
 
 export function readDraftMirrorRetryVersion(hostId: string): string | null {
@@ -1771,7 +1789,12 @@ export function readDraftMirrorRetryVersion(hostId: string): string | null {
 export function retryDraftMirrorSession(args: AcquireDraftMirrorArgs): void {
   const version = readDraftMirrorRetryVersion(args.hostId);
   const entry = sessions.get(args.hostId);
-  if (version === null || entry === undefined) return;
+  if (
+    version === null ||
+    entry === undefined ||
+    entry.accountId !== currentDraftBlobOwnerId()
+  )
+    return;
 
   entry.attemptedVersion = version;
   entry.session.close();
@@ -1836,6 +1859,7 @@ function openDraftMirrorSession(
   sessionClients.set(args.hostId, args.client);
   if (existing === undefined) {
     sessions.set(args.hostId, {
+      accountId: currentDraftBlobOwnerId(),
       session,
       attemptedVersion: version,
       refCount: 1,
@@ -1879,17 +1903,29 @@ export function releaseDraftMirrorSession(hostId: string): void {
   if (existing === undefined) return;
   existing.refCount -= 1;
   if (existing.refCount > 0) return;
-  for (const [id, promise] of existing.session.pendingWrites()) {
+  closeDraftMirrorSession(hostId, existing);
+}
+
+function closeDraftMirrorSession(hostId: string, entry: SessionEntry): void {
+  for (const [id, promise] of entry.session.pendingWrites()) {
     const write = promise.catch(() => undefined);
     drainWhenDelivered(id, write);
   }
-  existing.session.close();
+  entry.session.close();
   sessions.delete(hostId);
   sessionClients.delete(hostId);
   cloudScopeIdByHost.delete(hostId);
   notifyCloudScopeListeners();
   notifySessionListeners();
 }
+
+useAuthStore.subscribe((state, previous) => {
+  const accountId = state.contextMetadata?.userId ?? null;
+  if (accountId === (previous.contextMetadata?.userId ?? null)) return;
+  for (const [hostId, entry] of sessions) {
+    if (entry.accountId !== accountId) closeDraftMirrorSession(hostId, entry);
+  }
+});
 
 export async function flushDraftMirrorSessions(
   draftIds: ReadonlyArray<string> | null,

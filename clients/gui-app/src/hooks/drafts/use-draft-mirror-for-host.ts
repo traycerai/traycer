@@ -1,3 +1,5 @@
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -5,12 +7,14 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
+import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
+import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
-  acquireDraftMirrorSession,
+  holdDraftMirrorSession,
   readDraftMirrorRetryVersion,
-  releaseDraftMirrorSession,
   retryDraftMirrorSession,
   type AcquireDraftMirrorArgs,
   subscribeDraftMirrorStopped,
@@ -26,6 +30,11 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   const entry = useHostDirectoryEntryForHostId(hostId);
   const auth = useStreamAuthRevalidator();
   const streamBinding = useHostStreamClientBindingFor(entry, auth);
+  const accountId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const requestAccountId = useRequestContextUserId(client);
+  const transportKey = remoteAwareOwnerIdentityKey(entry, accountId);
   const unarySupport = useHostMethodSupport(hostId, "drafts.upsert");
   const readiness = useReactiveHostReadiness(client);
   const subscribe = useCallback(
@@ -53,7 +62,10 @@ export function useDraftMirrorForHost(hostId: string | null): void {
       hostId === null ||
       hostId === POOL_HOST_ID ||
       client === null ||
-      streamBinding === null
+      accountId === null ||
+      accountId !== requestAccountId ||
+      streamBinding === null ||
+      streamBinding.transportKey !== transportKey
     )
       return null;
     if (unarySupport !== true || !readiness.isReady) return null;
@@ -63,18 +75,39 @@ export function useDraftMirrorForHost(hostId: string | null): void {
       streamClient: streamBinding.client,
       timing: undefined,
     };
-  }, [client, hostId, readiness.isReady, streamBinding, unarySupport]);
+  }, [
+    accountId,
+    client,
+    hostId,
+    readiness.isReady,
+    requestAccountId,
+    streamBinding,
+    transportKey,
+    unarySupport,
+  ]);
 
   useEffect(() => {
-    if (mirror === null) return;
-    acquireDraftMirrorSession(mirror);
-    return () => {
-      releaseDraftMirrorSession(mirror.hostId);
-    };
-  }, [mirror]);
+    if (mirror === null || !stillOwnsMirror(client, accountId)) return;
+    return holdDraftMirrorSession(mirror);
+  }, [accountId, client, mirror]);
 
   useEffect(() => {
-    if (mirror !== null && retryVersion !== null)
+    if (
+      mirror !== null &&
+      retryVersion !== null &&
+      stillOwnsMirror(client, accountId)
+    )
       retryDraftMirrorSession(mirror);
-  }, [mirror, retryVersion]);
+  }, [accountId, client, mirror, retryVersion]);
+}
+
+function stillOwnsMirror(
+  client: HostClient<HostRpcRegistry> | null,
+  accountId: string | null,
+): boolean {
+  return (
+    accountId !== null &&
+    useAuthStore.getState().contextMetadata?.userId === accountId &&
+    client?.getRequestContextUserId() === accountId
+  );
 }
