@@ -28,6 +28,7 @@ import {
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
   type ComposerToolbarValues,
+  type SelectionOnList,
 } from "@/stores/composer/composer-toolbar-store";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
@@ -39,6 +40,9 @@ import { useRegisterFocusedComposerControls } from "@/hooks/command-palette/use-
 import { useResolvedSeededProfileId } from "@/hooks/providers/use-resolved-seeded-profile-id";
 import type { FocusedComposerKind } from "@/lib/commands/types";
 import type { ComposerSeedSource } from "@/lib/composer/composer-seed-source";
+import { accountOnList } from "@/lib/composer/resolve-seeded-profile-id";
+import { providerCliIdForHarness } from "@/lib/provider-ordering";
+import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
@@ -300,6 +304,7 @@ export function useComposerToolbarStore(
   // no-op on an unchanged account and host keep this synchronous timing
   // side-effect-free for every other render.
   const seeded = settingsSeed !== null;
+  const selectionOnList = useSelectionOnList(store, hostClient, activityEnabled);
   useLayoutEffect(() => {
     const state = store.getState();
     state.applySeed(seedKey, seededValues);
@@ -308,8 +313,9 @@ export function useComposerToolbarStore(
         seedKey,
         hostId,
         seededValues.selection.profileId,
+        selectionOnList,
       );
-  }, [store, seedKey, seededValues, seeded, hostId]);
+  }, [store, seedKey, seededValues, seeded, hostId, selectionOnList]);
 
   // Feed the catalog. The models query follows the store's RESOLVED harness
   // (availability rerouting included); `modelsHarnessId` rides along so a
@@ -439,6 +445,41 @@ export function useComposerToolbarStore(
   );
 
   return store;
+}
+
+/**
+ * The selection's own account, and what this composer's computer's providers
+ * list says about it. The store checks an account held off the seed's
+ * against a new computer with it (`followSeedProfile`).
+ */
+function useSelectionOnList(
+  store: ComposerToolbarStore,
+  hostClient: HostClient<HostRpcRegistry> | null,
+  activityEnabled: boolean,
+): SelectionOnList {
+  const harnessId = useStore(store, (s) => s.values.selection.harnessId);
+  const profileId = useStore(store, (s) => s.values.selection.profileId);
+  const list = useProvidersListForClient(hostClient, {
+    enabled: activityEnabled,
+    subscribed: activityEnabled,
+  }).data;
+  return useMemo(() => {
+    const providerId = providerCliIdForHarness(harnessId);
+    const profiles =
+      providerId === null
+        ? undefined
+        : list?.providers.find((provider) => provider.providerId === providerId)
+            ?.profiles;
+    return {
+      account: { harnessId, profileId },
+      onList: accountOnList(
+        profileId,
+        profiles,
+        removedProfilesForProvider(list, providerId),
+        providerId !== null && list !== undefined,
+      ),
+    };
+  }, [harnessId, profileId, list]);
 }
 
 interface ComposerToolbarDefaults {
