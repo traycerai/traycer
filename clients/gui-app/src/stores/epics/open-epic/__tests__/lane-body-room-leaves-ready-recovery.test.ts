@@ -88,6 +88,7 @@ const ARTIFACT = "art-1";
 const EPOCH = "epoch-1";
 const RESTARTED_EPOCH = "epoch-2";
 const DOC_GUID = "guid-1";
+let nextRecoveryEpicId = 0;
 
 function statusSnapshot(authorityEpoch: string): EpicStatusSnapshotFrame {
   const parsed = epicStatusSubscribeServerFrameSchemaV12.parse({
@@ -378,7 +379,7 @@ function createRecoveryRig(): RecoveryRig {
   };
 
   const handle = openStoreForTest({
-    epicId: "epic-room-leaves-ready-recovery",
+    epicId: `epic-room-leaves-ready-recovery-${++nextRecoveryEpicId}`,
     userId: "synthetic-user",
     factories: {
       streamClientFactory: () => {
@@ -388,7 +389,12 @@ function createRecoveryRig(): RecoveryRig {
     },
     writeCommand: null,
   });
-  __getOpenEpicRegistryForTests().acquire(handle.epicId, () => handle);
+  const acquired = __getOpenEpicRegistryForTests().acquire(
+    handle.epicId,
+    () => handle,
+  );
+  if (acquired !== handle)
+    throw new Error("expected the registry to acquire this test handle");
 
   // Keep the real in-process worker and bridge. Only the selected call's
   // admission/reply boundary is stepped by the test: `runWorker` lets B
@@ -1409,6 +1415,9 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     if (aRequest === undefined) throw new Error("expected A's worker update");
     const aCall = await aCallReady;
     expect(aCall.request.update.byteLength).toBeGreaterThan(0);
+    const priorFragment = residentFragment(rig);
+    const priorDoc = priorFragment.doc;
+    if (priorDoc === null) throw new Error("expected A's displayed document");
     await rig.dropRoom();
     aCall.rejectBeforeWorker(new Error("hold A bytes in the renderer"));
     await rig.handle.flush();
@@ -1416,13 +1425,8 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     expect(rig.writes()).toHaveLength(0);
     expect(rig.handle.store.getState().isDirty).toBe(true);
 
-    // B loses its resident doc but keeps A's unconfirmed host batch. The new
-    // materialize establishes its worker hold while the renderer reply is
-    // parked. A scoped ordinary B update then reaches the pending attempt as
-    // target body traffic before A stages its equality completion.
-    const priorFragment = residentFragment(rig);
-    const priorDoc = priorFragment.doc;
-    if (priorDoc === null) throw new Error("expected A's displayed document");
+    // B's native retry reaches the worker while its materialize reply remains
+    // parked. The host batch stays unconfirmed until the matching ACK.
     expect(rig.handle.store.getState().getArtifactFragment(ARTIFACT)).toBe(
       priorFragment,
     );
