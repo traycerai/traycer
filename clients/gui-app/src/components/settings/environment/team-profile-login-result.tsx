@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { profileDisplayLabel } from "@/components/providers/provider-profile-model";
 import type {
   ProviderId,
   ProviderProfile,
@@ -87,6 +89,9 @@ export function TeamProfileLoginResult(
           {...props}
           profileId={outcome.profileId}
           already={outcome.kind === "already-signed-in"}
+          restored={
+            outcome.kind === "signed-in" && outcome.restoredExisting === true
+          }
           legacy={false}
         />
       );
@@ -148,6 +153,7 @@ function TeamLegacyLoginResult(
           props.entryProfile === null &&
           legacy.payload.existingProfileId !== null
         }
+        restored={false}
         legacy
       />
     );
@@ -193,6 +199,7 @@ interface NamedProfileRead {
 function TeamNamedLoginResult(props: {
   readonly profileId: string;
   readonly already: boolean;
+  readonly restored: boolean;
   readonly legacy: boolean;
   readonly switchSourceProfileId: string | null;
   readonly controls: ProviderTargetLoginControls | null;
@@ -243,6 +250,7 @@ function TeamNamedLoginResult(props: {
     read,
     profile,
     already: props.already,
+    restored: props.restored,
     controls: props.controls,
     profileId,
     onCompletedUnlisted: props.onCompletedUnlisted,
@@ -251,6 +259,8 @@ function TeamNamedLoginResult(props: {
   });
   const done = (): void => {
     if (mounted.current && profile !== null) {
+      if (props.restored)
+        toast.success(`Signed in to ${profileDisplayLabel(profile)}`);
       props.onSelect(profileId);
       props.onClose();
     }
@@ -258,7 +268,12 @@ function TeamNamedLoginResult(props: {
   const saveColor = async (): Promise<void> => {
     if (profile === null || saving) return;
     const color = props.controls?.accentColor;
-    if (props.already || color === undefined || profile.accentColor === color) {
+    if (
+      props.already ||
+      props.restored ||
+      color === undefined ||
+      profile.accentColor === color
+    ) {
       done();
       return;
     }
@@ -372,6 +387,7 @@ function useUnlistedTeamSignIn(args: {
   readonly read: NamedProfileRead | null;
   readonly profile: ProviderProfile | null;
   readonly already: boolean;
+  readonly restored: boolean;
   readonly controls: ProviderTargetLoginControls | null;
   readonly profileId: string;
   readonly onCompletedUnlisted: TeamLoginResultOptions["onCompletedUnlisted"];
@@ -382,7 +398,7 @@ function useUnlistedTeamSignIn(args: {
     args.read !== null && !args.read.failed && args.profile === null;
   const completed = useRef(false);
   useEffect(() => {
-    if (!unlisted || args.already || completed.current) return;
+    if (!unlisted || args.already || args.restored || completed.current) return;
     completed.current = true;
     args.onCompletedUnlisted(args.profileId, args.controls?.accentColor);
     args.onSelect(args.profileId);

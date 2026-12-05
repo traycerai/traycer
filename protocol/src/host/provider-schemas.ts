@@ -4548,10 +4548,7 @@ export const providersAwaitLoginResponseSchemaV23 = lazySchema(() =>
   }),
 );
 
-/**
- * Signed-in ids name destination list rows; a leave-staged id names the exact folder,
- * which may be an alias in the list, not its admission handle.
- */
+/** Frozen 2.4–2.6 profile outcomes. */
 export const providerLoginProfileOutcomeSchemaV26 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("waiting-for-profile") }),
@@ -4580,6 +4577,10 @@ export const providerLoginProfileOutcomeSchemaV26 = lazySchema(() =>
     }),
   ]),
 );
+/**
+ * Signed-in ids name destination list rows; a leave-staged id names the exact folder,
+ * which may be an alias in the list, not its admission handle.
+ */
 export const providerLoginProfileOutcomeSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("waiting-for-profile") }),

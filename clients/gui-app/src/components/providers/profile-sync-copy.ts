@@ -31,7 +31,7 @@ export function keepNameAndHideText(name: string): string {
 }
 
 export const PROFILE_SIGN_OUT_IN_PROGRESS_TEXT =
-  "This profile is signing out. Try again after its work finishes.";
+  "This account is still signing out. Try again in a moment.";
 export const SIGN_IN_TEXT = "Sign in";
 export const ADD_PROFILE_DIALOG_TITLE = "Add a profile";
 export const SIGN_IN_AGAIN_DIALOG_TITLE = "Sign in again";

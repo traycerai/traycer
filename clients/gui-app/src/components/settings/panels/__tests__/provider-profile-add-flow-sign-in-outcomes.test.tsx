@@ -514,7 +514,7 @@ describe("Add a profile around one sign-in", () => {
     await pressAccount();
     expect(
       await screen.findByText(
-        "This profile is signing out. Try again after its work finishes.",
+        "This account is still signing out. Try again in a moment.",
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
