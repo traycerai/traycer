@@ -17,6 +17,10 @@ import {
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { buildHostKeyRotationSweep } from "@/lib/host/host-key-rotation-sweep";
 
 /**
@@ -73,35 +77,35 @@ function buildSweepRecorder(): {
 describe("buildHostKeyRotationSweep", () => {
   it("sweeps a host whose public key changed between two emits, and only that host", () => {
     const { sweep, swept } = buildSweepRecorder();
-    const other = remoteEntry({ hostId: "other-host", publicKey: "pk-other" });
-    sweep([remoteEntry({ publicKey: "pk-a" }), other]);
+    const other = remoteEntry({ hostId: "other-host", publicKey: staticKeyHex("pk-other") });
+    sweep([remoteEntry({ publicKey: staticKeyHex("pk-a") }), other]);
     expect(swept).toEqual([]);
 
-    sweep([remoteEntry({ publicKey: "pk-b" }), other]);
+    sweep([remoteEntry({ publicKey: staticKeyHex("pk-b") }), other]);
 
     expect(swept).toEqual([mockRemoteHostEntry.hostId]);
   });
 
   it.each([
-    ["gains a K", null, "pq-1"],
-    ["changes K", "pq-1", "pq-2"],
-    ["loses its K", "pq-1", null],
+    ["gains a K", null, pqKeyWire("pq-1")],
+    ["changes K", pqKeyWire("pq-1"), pqKeyWire("pq-2")],
+    ["loses its K", pqKeyWire("pq-1"), null],
   ])(
     "sweeps a host that %s while S is unchanged, and only that host",
     (_name, before, after) => {
       const { sweep, swept } = buildSweepRecorder();
       const other = remoteEntry({
         hostId: "other-host",
-        publicKey: "pk-other",
+        publicKey: staticKeyHex("pk-other"),
       });
       sweep([
-        { ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: before },
+        { ...remoteEntry({ publicKey: staticKeyHex("pk-a") }), pqPublicKey: before },
         other,
       ]);
       expect(swept).toEqual([]);
 
       sweep([
-        { ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: after },
+        { ...remoteEntry({ publicKey: staticKeyHex("pk-a") }), pqPublicKey: after },
         other,
       ]);
 
@@ -111,7 +115,7 @@ describe("buildHostKeyRotationSweep", () => {
 
   it("does not sweep when S and K both repeat", () => {
     const { sweep, swept } = buildSweepRecorder();
-    const row = { ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: "pq-1" };
+    const row = { ...remoteEntry({ publicKey: staticKeyHex("pk-a") }), pqPublicKey: pqKeyWire("pq-1") };
     sweep([row]);
     sweep([{ ...row }]);
 
@@ -121,17 +125,17 @@ describe("buildHostKeyRotationSweep", () => {
   it("does not sweep a host's FIRST sighting - an arrival is not a rotation", () => {
     const { sweep, swept } = buildSweepRecorder();
 
-    sweep([remoteEntry({ publicKey: "pk-a" })]);
+    sweep([remoteEntry({ publicKey: staticKeyHex("pk-a") })]);
 
     expect(swept).toEqual([]);
   });
 
   it("does not sweep when the same key repeats across emits", () => {
     const { sweep, swept } = buildSweepRecorder();
-    sweep([remoteEntry({ publicKey: "pk-a" })]);
+    sweep([remoteEntry({ publicKey: staticKeyHex("pk-a") })]);
 
-    sweep([remoteEntry({ publicKey: "pk-a" })]);
-    sweep([remoteEntry({ publicKey: "pk-a" })]);
+    sweep([remoteEntry({ publicKey: staticKeyHex("pk-a") })]);
+    sweep([remoteEntry({ publicKey: staticKeyHex("pk-a") })]);
 
     expect(swept).toEqual([]);
   });
@@ -167,7 +171,7 @@ describe("buildHostKeyRotationSweep", () => {
     const hostId = mockRemoteHostEntry.hostId;
 
     // Arrival.
-    sweep([remoteEntry({ hostId, publicKey: "pk-1" })]);
+    sweep([remoteEntry({ hostId, publicKey: staticKeyHex("pk-1") })]);
     expect(swept).toEqual([]);
 
     // The directory empties for a reason that has nothing to do with a
@@ -176,13 +180,13 @@ describe("buildHostKeyRotationSweep", () => {
 
     // Reappears with the SAME key - the map was never pruned on the way out,
     // so this reads as "nothing rotated", not as a second arrival.
-    sweep([remoteEntry({ hostId, publicKey: "pk-1" })]);
+    sweep([remoteEntry({ hostId, publicKey: staticKeyHex("pk-1") })]);
     expect(swept).toEqual([]);
 
     // Absent again, then reappears with a DIFFERENT key - a genuine rotation
     // that happened to straddle the host's absence from the directory.
     sweep([]);
-    sweep([remoteEntry({ hostId, publicKey: "pk-2" })]);
+    sweep([remoteEntry({ hostId, publicKey: staticKeyHex("pk-2") })]);
 
     expect(swept).toEqual([hostId]);
   });
@@ -272,13 +276,13 @@ describe("buildHostKeyRotationSweep wired to a real HostClient", () => {
         client.invalidateHostScopeAfterKeyRotation(hostId),
     });
 
-    sweep([remoteEntry({ publicKey: "pk-1" })]);
+    sweep([remoteEntry({ publicKey: staticKeyHex("pk-1") })]);
     await flushAvailabilityCoalescing();
     // No rotation yet - only a first sighting - so nothing to flush.
     expect(invalidator.calls).toEqual([]);
     expect(events).toEqual([]);
 
-    sweep([remoteEntry({ publicKey: "pk-2" })]);
+    sweep([remoteEntry({ publicKey: staticKeyHex("pk-2") })]);
     await flushAvailabilityCoalescing();
 
     expect(invalidator.calls).toEqual([mockRemoteHostEntry.hostId]);

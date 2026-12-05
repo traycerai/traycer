@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
@@ -78,7 +82,7 @@ vi.mock("@traycer-clients/shared/host-transport/ws-stream-client", () => ({
 }));
 
 import {
-  browserSessionsOwnerKey,
+  browserSessionsTransportKey,
   openBrowserSessionsTransport,
 } from "../browser-sessions-transport";
 
@@ -106,6 +110,9 @@ const DEPS = {
   hostTokens: HOST_TOKENS,
 };
 
+const ROW_S = staticKeyHex("browser-transport");
+const ROW_K = pqKeyWire("browser-transport");
+
 function remoteEntry(
   kind: "personal" | "sandbox" | "team",
   ownerId: string | null,
@@ -115,8 +122,8 @@ function remoteEntry(
     displayName: "Remote",
     platform: "linux",
     kind: kind === "sandbox" ? "sandbox" : "personal",
-    publicKey: "cHVibGljS2V5",
-    pqPublicKey: "pq-k",
+    publicKey: ROW_S,
+    pqPublicKey: ROW_K,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatePolicy: "auto",
     status: {
@@ -243,16 +250,16 @@ describe("openBrowserSessionsTransport", () => {
 
     const options = remote.createRemoteHostTransport.mock.calls.at(0)?.[0];
     expect(options).toMatchObject({
-      hostPublicKey: "cHVibGljS2V5",
-      hostPqPublicKey: "pq-k",
+      hostPublicKey: ROW_S,
+      hostPqPublicKey: ROW_K,
     });
     // A digest learned from an old-handshake answer refuses a later different K for this host and S.
     const digest = new Uint8Array(32).fill(7);
     options?.onHostPqKeyDigest(digest);
-    expect(acceptHostPqKeyForDial("host-r", "cHVibGljS2V5", null)).toBe(false);
+    expect(acceptHostPqKeyForDial("host-r", ROW_S, null)).toBe(false);
   });
 
-  it("gives two spellings of one S the same owner key", () => {
+  it("gives two spellings of one S the same transport key", () => {
     const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x60 + index);
     const hexRow = {
       ...remoteEntry("personal", "user-1"),
@@ -265,8 +272,8 @@ describe("openBrowserSessionsTransport", () => {
       publicKey: Buffer.from(s32).toString("base64"),
     };
 
-    expect(browserSessionsOwnerKey(base64Row)).toBe(
-      browserSessionsOwnerKey(hexRow),
+    expect(browserSessionsTransportKey(base64Row)).toBe(
+      browserSessionsTransportKey(hexRow),
     );
   });
 

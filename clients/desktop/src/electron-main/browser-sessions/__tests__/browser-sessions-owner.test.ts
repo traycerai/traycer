@@ -1,4 +1,15 @@
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+// The first-K reopen below starts from a row with no K, which a build with the
+// floor on never dials; every other case here carries a K and is unaffected.
+vi.mock("@traycer/protocol/host/minimum-host-version", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@traycer/protocol/host/minimum-host-version")
+  >()),
+  APP_BUILD_PQ_FLOOR: false,
+}));
+
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
   async (importOriginal) => {
@@ -1399,11 +1410,13 @@ describe("the browser.sessions jar plane lives in main", () => {
     expect(harness.jar.observed).toHaveLength(2);
   });
 
-  it("reopens on a new transport, with no failed state, when the host changes K and nothing else about its row changes", async () => {
-    const hostId = "remote-host-1";
-    const before = "pq-old";
-    const after = "pq-new";
-    let pq: string | null = before;
+  it("reopens on a new transport, with no failed state, when the host gains its first K and nothing else about its row changes", async () => {
+    // First sight of this host's K is what the pin gate admits, so the host id
+    // must be one no earlier case in this process has held a K for.
+    const hostId = "remote-host-first-k";
+    clearHostKeyPinStore();
+    const gained = pqKeyWire("owner-gains-k");
+    let pq: string | null = null;
     const listRegisteredHosts = vi.fn(
       (
         _authnBaseUrl: string,
@@ -1452,9 +1465,9 @@ describe("the browser.sessions jar plane lives in main", () => {
       (lifecycle) => lifecycle === "failed",
     ).length;
 
-    // Only K moves: S, owner, version and status are byte-identical.
+    // Only K appears: S, owner, version and status are byte-identical.
     const reopenedClientPromise = harness.nextClient();
-    pq = after;
+    pq = gained;
     directory.invalidate(hostId);
     await directory.resolve(hostId);
 

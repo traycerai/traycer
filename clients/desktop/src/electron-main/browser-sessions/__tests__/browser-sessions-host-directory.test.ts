@@ -432,13 +432,11 @@ describe("main resolves the browser.sessions host itself", () => {
     expect(listRegisteredHosts).toHaveBeenCalledTimes(2);
   });
 
-  it.each([
-    ["gains a K", null, "pq-new"],
-    ["changes K", "pq-old", "pq-new"],
-    ["loses its K", "pq-old", null],
-  ])(
-    "a re-read in which a host %s, with S and every other field unchanged, replaces the cached row and notifies subscribers",
-    async (_name, before, after) => {
+  it(
+    "a re-read in which a host gains its first K, with S and every other field unchanged, replaces the cached keyless row and notifies subscribers",
+    async () => {
+      const before: string | null = null;
+      const after = pqKeyWire("directory-gains-k");
       let pq: string | null = before;
       const listRegisteredHosts = vi.fn(() => {
         const base = remoteResponse("host-2");

@@ -285,6 +285,10 @@ function harness() {
       sandbox = remoteEntry("sandbox-a", "key-2");
       return sandbox;
     },
+    setSandbox: (entry: RemoteHostDirectoryEntry) => {
+      sandbox = entry;
+      return sandbox;
+    },
     rekeySandboxPq: (pqPublicKey: string | null) => {
       sandbox = { ...sandbox, pqPublicKey };
       return sandbox;
@@ -447,15 +451,22 @@ describe("RuntimeHostMessenger binding map", () => {
 
   it("rebuilds the sandbox's binding when only its K changes, and the new K reaches transport construction with the same S", async () => {
     const h = harness();
-    await h.request(h.sandbox());
-    expect(h.opened.at(0)?.hostPqPublicKey).toBe("pq-k");
+    const sandboxS = staticKeyHex("sandbox-k-only");
+    const firstK = pqKeyWire("sandbox-k-only-1");
+    const secondK = pqKeyWire("sandbox-k-only-2");
+    const first = h.setSandbox({
+      ...remoteEntry("sandbox-a", sandboxS),
+      pqPublicKey: firstK,
+    });
+    await h.request(first);
+    expect(h.opened.at(0)?.hostPqPublicKey).toBe(firstK);
 
-    const rekeyed = h.rekeySandboxPq("pq-k2");
+    const rekeyed = h.rekeySandboxPq(secondK);
     await h.request(rekeyed);
 
     expect(h.opened).toHaveLength(2);
-    expect(h.opened.at(1)?.hostPublicKey).toBe(h.opened.at(0)?.hostPublicKey);
-    expect(h.opened.at(1)?.hostPqPublicKey).toBe("pq-k2");
+    expect(h.opened.at(1)?.hostPublicKey).toBe(sandboxS);
+    expect(h.opened.at(1)?.hostPqPublicKey).toBe(secondK);
     expect(h.sessions[0]?.closeCalls).toBe(1);
     expect(h.sessions[1]?.closeCalls).toBe(0);
     h.dispose();

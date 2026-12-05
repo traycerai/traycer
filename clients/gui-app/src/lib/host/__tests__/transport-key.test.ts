@@ -3,7 +3,11 @@ import {
   acceptHostPqKeyForDial,
   clearHostKeyPinStore,
 } from "@traycer-clients/shared/host-client/host-key-pin";
-import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { projectHeldHostPqKey } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -282,7 +286,7 @@ describe("remoteAwareOwnerIdentityKey", () => {
     );
   });
 
-  it("gives two spellings of one S the same owner identity, and a keyless row whose K this process holds the identity of that K", () => {
+  it("gives two spellings of one S the same owner identity; a raw keyless row keeps its own identity after a K is held, and its held-K projection has the identity of that K", () => {
     const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x20 + index);
     const sHex = Array.from(s32, (byte) =>
       byte.toString(16).padStart(2, "0"),
@@ -304,42 +308,48 @@ describe("remoteAwareOwnerIdentityKey", () => {
         "user-1",
       ),
     ).toBe(keyed);
+    const rawKeyless = remoteEntry({
+      hostId: "host-held",
+      publicKey: sBase64,
+      pqPublicKey: null,
+    });
+    const rawBefore = remoteAwareOwnerIdentityKey(rawKeyless, "user-1");
+
     // The K was held when the keyed row above was admitted by the pin gate.
     expect(acceptHostPqKeyForDial("host-held", sHex, key)).toBe(true);
+
+    // The pure identity of a raw keyless row does not move when a K is held:
+    // that projection happens at the caller, through `projectHeldHostPqKey`.
+    expect(remoteAwareOwnerIdentityKey(rawKeyless, "user-1")).toBe(rawBefore);
+    expect(rawBefore).not.toBe(keyed);
     expect(
-      remoteAwareOwnerIdentityKey(
-        remoteEntry({
-          hostId: "host-held",
-          publicKey: sBase64,
-          pqPublicKey: null,
-        }),
-        "user-1",
-      ),
+      remoteAwareOwnerIdentityKey(projectHeldHostPqKey(rawKeyless), "user-1"),
     ).toBe(keyed);
     clearHostKeyPinStore();
   });
 
   it("gives (S, null) and (S, K) different owner identities, and the same K the same one", () => {
     const classical = remoteAwareOwnerIdentityKey(
-      remoteEntry({ publicKey: "pubkey-a", pqPublicKey: null }),
+      remoteEntry({ publicKey: staticKeyHex("owner-identity-k"), pqPublicKey: null }),
       "user-1",
     );
     const hybrid = remoteAwareOwnerIdentityKey(
-      remoteEntry({ publicKey: "pubkey-a", pqPublicKey: "pq-k" }),
+      remoteEntry({ publicKey: staticKeyHex("owner-identity-k"), pqPublicKey: pqKeyWire("owner-identity-k") }),
       "user-1",
     );
     const hybridAgain = remoteAwareOwnerIdentityKey(
-      remoteEntry({ publicKey: "pubkey-a", pqPublicKey: "pq-k" }),
+      remoteEntry({ publicKey: staticKeyHex("owner-identity-k"), pqPublicKey: pqKeyWire("owner-identity-k") }),
       "user-1",
     );
     const rotated = remoteAwareOwnerIdentityKey(
-      remoteEntry({ publicKey: "pubkey-a", pqPublicKey: "pq-k2" }),
+      remoteEntry({ publicKey: staticKeyHex("owner-identity-k"), pqPublicKey: pqKeyWire("owner-identity-k2") }),
       "user-1",
     );
     expect(classical).not.toBeNull();
     expect(hybrid).not.toBe(classical);
     expect(hybrid).toBe(hybridAgain);
     expect(rotated).not.toBe(hybrid);
+    clearHostKeyPinStore();
   });
 
   it("is mode-aware: a local host's identity ignores a websocket URL move (self-healed live by the owned transport, not by owner rebuild)", () => {

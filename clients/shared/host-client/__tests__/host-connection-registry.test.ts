@@ -1,3 +1,7 @@
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostLeaseSnapshot } from "../../host-selection/selection-authority-contract";
 import type { Disposable } from "../../platform/uri-callback";
@@ -408,16 +412,19 @@ describe("hostDirectoryEntryEquals — each field is load-bearing", () => {
 
   it("breaks on a K-only change, in either direction, and not on an identical K", () => {
     const hostId = freshHostId();
-    const classical = remoteEntry(hostId, { pqPublicKey: null });
+    const classical = remoteEntry(hostId, {
+      publicKey: staticKeyHex(hostId),
+      pqPublicKey: null,
+    });
     const keyed: RemoteHostDirectoryEntry = {
       ...classical,
-      pqPublicKey: "pq-k",
+      pqPublicKey: pqKeyWire("registry-k"),
     };
     expect(hostDirectoryEntryEquals(classical, keyed)).toBe(false);
     expect(hostDirectoryEntryEquals(keyed, classical)).toBe(false);
     const rekeyed: RemoteHostDirectoryEntry = {
       ...keyed,
-      pqPublicKey: "pq-k2",
+      pqPublicKey: pqKeyWire("registry-k2"),
     };
     expect(hostDirectoryEntryEquals(keyed, rekeyed)).toBe(false);
     expect(hostDirectoryEntryEquals(keyed, { ...keyed })).toBe(true);

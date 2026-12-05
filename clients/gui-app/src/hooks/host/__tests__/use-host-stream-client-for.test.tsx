@@ -36,6 +36,7 @@ import {
   type CreateRemoteTransportOptions,
   type IRemoteSession,
 } from "@traycer-clients/shared/host-transport/remote/index";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { inertHostTokenSource } from "../../../../__tests__/create-fake-runner-host";
 import type {
   FatalErrorDetails,
@@ -1006,7 +1007,7 @@ describe("a live stream on a transient host client", () => {
     { field: "public key", next: { ...TEAM_HOST, publicKey: "rotated-key" } },
     {
       field: "post-quantum key alone",
-      next: { ...TEAM_HOST, pqPublicKey: "pq-k2" },
+      next: { ...TEAM_HOST, pqPublicKey: pqKeyWire("team-host-k2") },
     },
     {
       field: "relay address",
