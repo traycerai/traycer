@@ -143,7 +143,13 @@ function renderHookWithQueryClient<Result>(callback: () => Result) {
   return renderHook(callback, {
     wrapper: ({ children }: { readonly children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>
-        <SettingsDefaultHost value={harness.pageDefault}>
+        <SettingsDefaultHost
+          value={
+            harness.pageDefault === null
+              ? null
+              : { hostId: harness.pageDefault, capture: () => undefined }
+          }
+        >
           {children}
         </SettingsDefaultHost>
       </QueryClientProvider>
