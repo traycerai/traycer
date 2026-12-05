@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { HostPidMetadata } from "./pid-metadata";
@@ -31,7 +32,10 @@ export async function readServingState(
   try {
     const data: unknown = JSON.parse(
       await readFile(
-        join(hostHomeDir(environment), `serving-state.${host.pid}.json`),
+        join(
+          hostHomeDir(environment),
+          `serving-state.${host.pid}.${createHash("sha256").update(host.processStartIdentity).digest("hex")}.json`,
+        ),
         "utf8",
       ),
     );

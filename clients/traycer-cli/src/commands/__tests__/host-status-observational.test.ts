@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -868,7 +869,12 @@ describe("serving state", () => {
     mocks.isProcessAliveMock.mockReturnValue(true);
     mkdirSync(mocks.hostHome, { recursive: true });
     writeFileSync(
-      join(mocks.hostHome, `serving-state.${metadata.pid}.json`),
+      join(
+        mocks.hostHome,
+        `serving-state.${metadata.pid}.${createHash("sha256")
+          .update(metadata.processStartIdentity ?? "")
+          .digest("hex")}.json`,
+      ),
       JSON.stringify({
         version: 1,
         pid: metadata.pid,
@@ -887,7 +893,7 @@ describe("serving state", () => {
 describe("host serving record states", () => {
   it("reports the running host when an older process writes last", async () => {
     mkdirSync(mocks.hostHome, { recursive: true });
-    const script = `const {writeFileSync}=require('node:fs'); const {join}=require('node:path'); const [dir, reason]=process.argv.slice(1); process.on('message', () => { writeFileSync(join(dir, 'serving-state.' + process.pid + '.json'), JSON.stringify({version:1,pid:process.pid,processStartIdentity:'linux:test 123',state:'not_serving',reason,since:'2026-08-01T00:00:00.000Z'})); process.send('written'); }); process.send('ready');`;
+    const script = `const {writeFileSync}=require('node:fs'); const {join}=require('node:path'); const [dir, reason]=process.argv.slice(1); process.on('message', () => { writeFileSync(join(dir, 'serving-state.' + process.pid + '.' + require('node:crypto').createHash('sha256').update('linux:test 123').digest('hex') + '.json'), JSON.stringify({version:1,pid:process.pid,processStartIdentity:'linux:test 123',state:'not_serving',reason,since:'2026-08-01T00:00:00.000Z'})); process.send('written'); }); process.send('ready');`;
     const old = spawn(
       process.execPath,
       ["-e", script, mocks.hostHome, "owner_change"],
@@ -938,7 +944,12 @@ describe("host serving record states", () => {
     mocks.isProcessAliveMock.mockReturnValue(true);
     mkdirSync(mocks.hostHome, { recursive: true });
     writeFileSync(
-      join(mocks.hostHome, `serving-state.${metadata.pid}.json`),
+      join(
+        mocks.hostHome,
+        `serving-state.${metadata.pid}.${createHash("sha256")
+          .update(metadata.processStartIdentity ?? "")
+          .digest("hex")}.json`,
+      ),
       JSON.stringify({
         version: 1,
         pid: metadata.pid,
@@ -962,7 +973,12 @@ describe("host serving record states", () => {
     mocks.isProcessAliveMock.mockReturnValue(true);
     mkdirSync(mocks.hostHome, { recursive: true });
     writeFileSync(
-      join(mocks.hostHome, `serving-state.${metadata.pid}.json`),
+      join(
+        mocks.hostHome,
+        `serving-state.${metadata.pid}.${createHash("sha256")
+          .update(metadata.processStartIdentity ?? "")
+          .digest("hex")}.json`,
+      ),
       JSON.stringify({
         version: 1,
         pid: metadata.pid,
@@ -994,7 +1010,12 @@ describe("unverified serving records", () => {
       mkdirSync(mocks.hostHome, { recursive: true });
       if (variant !== "absent")
         writeFileSync(
-          join(mocks.hostHome, `serving-state.${metadata.pid}.json`),
+          join(
+            mocks.hostHome,
+            `serving-state.${metadata.pid}.${createHash("sha256")
+              .update(metadata.processStartIdentity ?? "")
+              .digest("hex")}.json`,
+          ),
           variant === "malformed"
             ? "{"
             : JSON.stringify({
@@ -1023,7 +1044,12 @@ it("keeps the status headline when team authorization is refused", async () => {
   mocks.isProcessAliveMock.mockReturnValue(true);
   mkdirSync(mocks.hostHome, { recursive: true });
   writeFileSync(
-    join(mocks.hostHome, `serving-state.${metadata.pid}.json`),
+    join(
+      mocks.hostHome,
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
     JSON.stringify({
       version: 1,
       pid: metadata.pid,
@@ -1049,7 +1075,12 @@ it("treats an expired refusal record as unknown", async () => {
   mocks.isProcessAliveMock.mockReturnValue(true);
   mkdirSync(mocks.hostHome, { recursive: true });
   writeFileSync(
-    join(mocks.hostHome, `serving-state.${metadata.pid}.json`),
+    join(
+      mocks.hostHome,
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
     JSON.stringify({
       version: 1,
       pid: metadata.pid,
@@ -1074,7 +1105,12 @@ it("keeps an enrolled personal bearer current until its expiry", async () => {
   mocks.isProcessAliveMock.mockReturnValue(true);
   mkdirSync(mocks.hostHome, { recursive: true });
   writeFileSync(
-    join(mocks.hostHome, `serving-state.${metadata.pid}.json`),
+    join(
+      mocks.hostHome,
+      `serving-state.${metadata.pid}.${createHash("sha256")
+        .update(metadata.processStartIdentity ?? "")
+        .digest("hex")}.json`,
+    ),
     JSON.stringify({
       version: 1,
       pid: metadata.pid,
