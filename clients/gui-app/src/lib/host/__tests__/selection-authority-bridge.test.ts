@@ -8,6 +8,14 @@ import {
   vi,
 } from "vitest";
 import { toast } from "sonner";
+import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import {
+  FakeRelayHost,
+  emptyStreamRegistry,
+} from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
@@ -930,6 +938,112 @@ describe("mountSelectionAuthorityBridge", () => {
       dead: null,
     });
     expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to target");
+  });
+
+  it("records service and notice through a real relay return", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      identityKey: "acct-real-relay-return",
+      poolConfigured: true,
+    });
+    const kernel = await startKernel(authority.client);
+    const bridge = mountBridge({ client: authority.client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    const relay = new FakeRelayHost();
+    let nextId = 0;
+    const evidence: TransportEvidenceReporter = {
+      reportDialSuccess: (...args) => kernel.reportDialSuccess(...args),
+      sessionEstablished: (...args) => kernel.sessionEstablished(...args),
+      sessionLost: (...args) => kernel.sessionLost(...args),
+      reportDialRefusal: (...args) => kernel.reportDialRefusal(...args),
+      reportDialHostAbsent: (...args) => kernel.reportDialHostAbsent(...args),
+      reportHostAbsenceEnded: (...args) =>
+        kernel.reportHostAbsenceEnded(...args),
+      reportDialTimeout: (...args) => kernel.reportDialTimeout(...args),
+      reportDialIndeterminate: (...args) =>
+        kernel.reportDialIndeterminate(...args),
+      reportCompatVerdict: (input) => kernel.reportCompatVerdict(input),
+      reportRestartIntent: (...args) => kernel.reportRestartIntent(...args),
+      reportFinalStop: (...args) => kernel.reportFinalStop(...args),
+    };
+    const session = new RemoteSession({
+      hostId: "host-1",
+      attachBaseUrl: "wss://relay.test/attach",
+      hostStaticPublicKey: relay.hostStaticPublicKey,
+      grantProvider: () =>
+        Promise.resolve({
+          kind: "ok",
+          grant: { grant: "fake-grant", expiresInSeconds: 300 },
+        }),
+      releasedSignOn: null,
+      hostToken: () => "fake-host-token",
+      auth: null,
+      door: null,
+      showsNobodySignedIn: false,
+      clock: null,
+      rpcRegistry: defineVersionedRpcRegistry({}),
+      streamRegistry: emptyStreamRegistry,
+      webSocketFactory: relay.factory,
+      requestId: () => `request-${++nextId}`,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      livenessProbe: null,
+      evidence,
+    });
+    const start = (): Promise<void> =>
+      new Promise((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        session.start();
+      });
+    const sequence: string[] = [];
+    try {
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      await start();
+      sequence.push(
+        `ready:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}`,
+      );
+      relay.sendHostAttachment("host_detached");
+      authority.clock.advance(90_000);
+      sequence.push(
+        `lost:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}`,
+      );
+      toastSpy.mockClear();
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        relay.sendHostAttachment("host_attached");
+      });
+      sequence.push(
+        `returned:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
+      );
+      authority.clock.advance(5_000);
+      sequence.push(
+        `credit:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
+      );
+      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS - 5_000);
+      sequence.push(
+        `stable:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
+      );
+      expect(sequence).toEqual([
+        "ready:host-1/computer",
+        "lost:null/pool",
+        "returned:host-1/pool/notice:0",
+        "credit:host-1/computer/notice:0",
+        "stable:host-1/computer/notice:0",
+      ]);
+    } finally {
+      session.close();
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    }
   });
 
   it("(f) dispose unsubscribes and resets the store", async () => {
