@@ -145,6 +145,138 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 
 describe("return admission during other decisions", () => {
   it.each(["timer-first", "completion-first"] as const)(
+    "does not apply a superseded ensure timeout to the new local host in %s order",
+    async (order) => {
+      const clock = createFakeAuthorityClock(0);
+      const completions: Array<() => void> = [];
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: "l1",
+          hosts: [fleetHost("l1", "local"), fleetHost("r", "remote")],
+        },
+        initialIdentityKey: "acct",
+        poolConfigured: true,
+        clock,
+        localHostEnsure: {
+          ensureReady: () =>
+            new Promise((resolve) =>
+              completions.push(() => resolve({ ok: true })),
+            ),
+        },
+      });
+      const engine = authority.engine;
+      const attached = engine.attach(WINDOW, {
+        attachSeq: engine.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          { hostId: "pool", sessionId: "p", transportKind: "pool-direct" },
+        ],
+      });
+      if (!attached.ok) throw new Error("attach refused");
+      engine.ingestEvidence(WINDOW, attached.incarnationId, {
+        kind: "session",
+        hostId: "r",
+        sessionId: "r",
+        transition: "established",
+        transportKind: "remote-relay",
+        at: clock.now(),
+      });
+      clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS - 1);
+      authority.fleet.publish(0, "l2", [
+        fleetHost("l2", "local"),
+        fleetHost("r", "remote"),
+      ]);
+      if (order === "timer-first") clock.advance(1);
+      else clock.elapseWithoutFiring(1);
+      completions.shift()?.();
+      await Promise.resolve();
+      clock.advance(0);
+      expect([
+        engine.snapshot().effectiveHostId,
+        engine.snapshot().servingPeer,
+      ]).toEqual(["l2", computer("l2")]);
+      expect(
+        engine.snapshot().leases.find((lease) => lease.hostId === "l2")?.status,
+      ).toBe("connecting");
+      authority.dispose();
+    },
+  );
+  it.each(["timer-first", "fleet-first"] as const)(
+    "leaves an ineligible returned host immediately on ownership change in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      s.clock.advance(CEILING_MS);
+      s.answer("a");
+      s.clock.advance(RETURN_MS - 2_000);
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "restart-intent",
+        hostId: "b",
+        tombstoneId: "b-restart",
+        expiresAt: null,
+        at: s.clock.now(),
+      });
+      s.drop("b");
+      s.clock.advance(1_000);
+      s.answer("b");
+      expect(s.effective()).toBe("b");
+      if (order === "timer-first") s.clock.advance(1_000);
+      else s.clock.elapseWithoutFiring(1_000);
+      s.authority.fleet.publish(0, null, [
+        { ...fleetHost("a", "remote"), teamOwned: true },
+        fleetHost("b", "remote"),
+      ]);
+      s.clock.advance(0);
+      expect(s.effective()).toBe("b");
+      expect(s.servingPeer()).toEqual(computer("b"));
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "loss-first"] as const)(
+    "keeps a ready serving fallback when a return loses its session in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: "a-success",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.answer("b");
+      s.refuse("a");
+      s.answer("a");
+      expect(s.effective()).toBe("b");
+      expect(s.servingPeer()).toEqual(computer("b"));
+      if (order === "timer-first") s.clock.advance(RETURN_MS);
+      else s.clock.elapseWithoutFiring(RETURN_MS);
+      s.drop("a");
+      s.clock.advance(0);
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(
+        computer(order === "timer-first" ? "a" : "b"),
+      );
+      s.clock.advance(60_000);
+      expect(s.servingPeer()).toEqual(
+        computer(order === "timer-first" ? "a" : "b"),
+      );
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "completion-first"] as const)(
     "never leaves a dead local serving across a clock boundary in %s order",
     async (order) => {
       const base = createFakeAuthorityClock(0);

@@ -525,6 +525,7 @@ function decideDesiredWindow(f: DesiredWindowFacts): {
 interface WindowDecisionFacts extends DesiredWindowFacts {
   readonly servingHost: string | null;
   readonly heldOnlyByEnsure: string | null;
+  readonly appWideEligible: readonly string[];
   readonly usableSince: readonly {
     readonly hostId: string;
     readonly since: number;
@@ -652,6 +653,10 @@ function decideWindow(f: WindowDecisionFacts): ReturnWindowDecision {
     f.effective === f.target ||
     desired === null ||
     !usable(f.effective, undefined) ||
+    (f.cause === "fleet-shift" &&
+      f.effective !== f.target &&
+      f.effective !== f.local &&
+      !f.appWideEligible.includes(f.effective)) ||
     (hasAdmitted &&
       f.departures.some((entry) => entry.hostId === f.effective) &&
       lease(desired, undefined)?.status === "ready") ||
@@ -755,6 +760,7 @@ interface PriorWindowFacts {
   readonly leases: readonly LeaseDecisionFacts[];
   readonly priorLeases: readonly HostLeaseSnapshot[];
   readonly ensureExpiresAt: number | null;
+  readonly ensureHostId: string | null;
   readonly allowGone: boolean;
 }
 
@@ -772,7 +778,10 @@ function decidePriorWindow(f: PriorWindowFacts): {
     ...item,
     ensureInFlight: item.ensureInFlight && !expired,
     ensureFailed:
-      item.ensureFailed || (item.hostId === f.window.local && expired),
+      item.ensureFailed ||
+      (item.hostId === f.window.local &&
+        item.hostId === f.ensureHostId &&
+        expired),
   }));
   const first = inputs.map(decideLease);
   const localInput = inputs.find((item) => item.hostId === f.window.local);
@@ -2985,6 +2994,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           ? this.localEnsureToken.hostId
           : null,
       leases,
+      appWideEligible: ordered
+        .filter((entry) => this.ownershipAllowsAppWideSelection(entry))
+        .map((entry) => entry.hostId),
       automatic: ordered
         .filter(
           (entry) =>
@@ -3168,6 +3180,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         (incumbentLease?.status === "connecting" &&
           effective?.status !== "ready"));
     if (heldDuringDiscovery) {
+      this.returnReady = null;
+      return incumbent;
+    }
+    if (
+      cause !== "activate" &&
+      incumbent?.kind === "computer" &&
+      incumbent.hostId !== effectiveHostId &&
+      incumbentLease?.status === "ready" &&
+      effective?.status === "connecting"
+    ) {
       this.returnReady = null;
       return incumbent;
     }
@@ -3819,7 +3841,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         expired &&
         this.localEnsureToken === null &&
         this.identityGeneration === token.generation &&
-        this.fleet.localHostId === token.hostId
+        (this.fleet.localHostId === token.hostId ||
+          dueContext.stagedRevision === this.revision)
       ) {
         this.commit("failover", this.validServingContext(dueContext));
       }
@@ -4047,7 +4070,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const token = this.localEnsureToken;
     this.localEnsureToken = null;
     this.localEnsureExpiresAt = null;
-    this.localEnsureFailedUntil = now + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
+    if (token?.hostId === this.fleet.localHostId) {
+      this.localEnsureFailedUntil = now + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
+    }
     this.options.log.warn(
       "[selection-authority] local ensure exceeded its ceiling",
       { hostId: token === null ? null : token.hostId },
@@ -4152,6 +4177,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       ),
       priorLeases: this.leases.map((lease) => ({ ...lease })),
       ensureExpiresAt: this.localEnsureExpiresAt,
+      ensureHostId: this.localEnsureToken?.hostId ?? null,
       allowGone,
     };
     const decision = decidePriorWindow(facts);
