@@ -640,7 +640,8 @@ export function createComposerToolbarStore(
         const state = get();
         if (state.seedKey !== seedKey) return;
         const current = state.values.selection;
-        const picked = accountPick !== null && sameAccount(current, accountPick);
+        const picked =
+          accountPick !== null && sameAccount(current, accountPick);
         const following = sameAccount(current, seedAccount) && !picked;
         if (hostId !== seedAccountHostId) {
           seedAccountHostId = hostId;
@@ -659,7 +660,10 @@ export function createComposerToolbarStore(
           if (onList.kind === "kept") {
             nextProfileId = onList.profileId;
             if (picked)
-              accountPick = { harnessId: current.harnessId, profileId: nextProfileId };
+              accountPick = {
+                harnessId: current.harnessId,
+                profileId: nextProfileId,
+              };
           } else {
             nextProfileId = seedHarness ? profileId : null;
             accountPick = null;

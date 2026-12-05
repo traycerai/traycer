@@ -406,6 +406,11 @@ const rowBWithAlphaAlias = managed({
   label: "Beta",
   aliases: ["row-a"],
 });
+const rowEWithBetaAlias = managed({
+  profileId: "row-e",
+  label: "Epsilon",
+  aliases: ["row-b"],
+});
 const rowCWithAlphaAlias = managed({
   profileId: "row-c",
   label: "Gamma",
@@ -566,5 +571,69 @@ describe("ChatForkDialog explicit account pick", () => {
     const request = await submitFork();
     expect(request.hostId).toBe("other-host-id");
     expect(request.settings?.profileId).toBeNull();
+  });
+
+  it("R1: seed A, pick B, the other computer lists A and B: B is sent", async () => {
+    renderForkDialog("row-a");
+    await chooseBetaAccount();
+    await retargetTo([rowA, rowB]);
+    const request = await submitFork();
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings?.profileId).toBe("row-b");
+  });
+
+  it("R2: Terminal seed, pick B, the other computer lists B: B is sent", async () => {
+    renderForkDialog(null);
+    await chooseBetaAccount();
+    await retargetTo([rowB]);
+    const request = await submitFork();
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings?.profileId).toBe("row-b");
+  });
+
+  it("R3: the other computer lists the pick only through an alias: that row is sent", async () => {
+    renderForkDialog("row-a");
+    await chooseBetaAccount();
+    await retargetTo([rowEWithBetaAlias]);
+    await waitFor(() => {
+      expect(committedAccount()).toBe("row-e");
+    });
+    const request = await submitFork();
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings?.profileId).toBe("row-e");
+  });
+
+  it("R4: the pick is held until the other computer's list answers, then dropped when it is not listed", async () => {
+    renderForkDialog("row-a");
+    await chooseBetaAccount();
+    fireEvent.click(screen.getByRole("button", { name: "Select other host" }));
+    expect(committedAccount()).toBe("row-b");
+    await deliverLists({
+      profiles: [rowD],
+      removed: [],
+      client: OTHER_HOST_CLIENT,
+    });
+    await waitFor(() => {
+      expect(committedAccount()).toBe("none");
+    });
+    const request = await submitFork();
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings?.profileId).toBeNull();
+  });
+
+  it("R4: the pick is held until the other computer's list answers, then kept when it is listed", async () => {
+    renderForkDialog("row-a");
+    await chooseBetaAccount();
+    fireEvent.click(screen.getByRole("button", { name: "Select other host" }));
+    expect(committedAccount()).toBe("row-b");
+    await deliverLists({
+      profiles: [rowA, rowB],
+      removed: [],
+      client: OTHER_HOST_CLIENT,
+    });
+    expect(committedAccount()).toBe("row-b");
+    const request = await submitFork();
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings?.profileId).toBe("row-b");
   });
 });

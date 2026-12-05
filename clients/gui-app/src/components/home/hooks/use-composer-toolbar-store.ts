@@ -304,7 +304,11 @@ export function useComposerToolbarStore(
   // no-op on an unchanged account and host keep this synchronous timing
   // side-effect-free for every other render.
   const seeded = settingsSeed !== null;
-  const selectionOnList = useSelectionOnList(store, hostClient, activityEnabled);
+  const selectionOnList = useSelectionOnList(
+    store,
+    hostClient,
+    activityEnabled,
+  );
   useLayoutEffect(() => {
     const state = store.getState();
     state.applySeed(seedKey, seededValues);
