@@ -1045,10 +1045,12 @@ describe("<WindowHostModalHost />", () => {
     installTaggedOpenFetch(hostId);
 
     const publicKey = btoa(String.fromCharCode(...relay.hostStaticPublicKey));
+    const pqPublicKey = relay.hostPqPublicKeyWire;
     const entry: RemoteHostDirectoryEntry = {
       ...remoteHostEntry("9.9.9", "current"),
       hostId,
       publicKey,
+      pqPublicKey,
       websocketUrl: "wss://relay.test/attach",
       owner: { kind: "user", id: "user-1" },
     };
@@ -2074,7 +2076,6 @@ describe("<WindowHostModalHost />", () => {
       {
         ...entry,
         transportDialability: "not-dialable",
-        pqPublicKey: null,
         relayFuseGrace: false,
         remoteStatus: { ...entry.remoteStatus, connectivity: "offline" },
       },

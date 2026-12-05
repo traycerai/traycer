@@ -31,6 +31,7 @@ import {
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
@@ -833,7 +834,7 @@ function directoryEntry(
     version: null,
     publicKey: "public-key-a",
     owner: null,
-    pqPublicKey: null,
+    pqPublicKey: pqKeyWire("comm-graph-cloud-authority"),
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {
