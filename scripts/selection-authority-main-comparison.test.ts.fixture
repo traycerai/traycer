@@ -162,3 +162,27 @@ it.each([false, true])("matches pinned main on team ownership with no departure,
   };
   expect(run(false)).toEqual(run(true));
 });
+
+it.each([false, true])("matches pinned main when a restarting incumbent becomes team-owned, pool %s", (poolConfigured) => {
+  const run = (baseline: boolean) => {
+    const clock = baseline ? mainClock(0) : createFakeAuthorityClock(0);
+    const hosts = ["a", "b", "c"].map(id => fleetHost(id, "remote"));
+    const options = { initialFleet: { identityGeneration: 0, localHostId: null, hosts }, initialIdentityKey: "account", seedPreferred: null, clock, poolConfigured };
+    const a = baseline ? mainAuthority(options) : createTestAuthority(options);
+    const e = a.engine, w = "window";
+    const attached = e.attach(w, { attachSeq: e.allocateAttachSeq(w), callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION, liveSessions: [] });
+    if (!attached.ok) throw new Error("attach failed");
+    const report = (evidence: SelectionEvidenceReport) => e.ingestEvidence(w, attached.incarnationId, evidence);
+    const session = (hostId: string, transition: "established" | "lost") => report({kind:"session",hostId,sessionId:hostId,transition,transportKind:hostId === "pool" ? "pool-direct" : "remote-relay",at:clock.now()});
+    if (poolConfigured) session("pool", "established");
+    for (const host of ["a", "b", "c"]) session(host, "established");
+    const state = () => { const s = e.snapshot(); return [s.effectiveHostId, s.servingPeer, s.preferredHostId]; };
+    const out = [state()];
+    report({kind:"restart-intent",hostId:"a",tombstoneId:"restart",expiresAt:null,at:clock.now()});
+    session("a", "lost"); out.push(state());
+    a.fleet.publish(0, null, [{...hosts[0], teamOwned:true}, hosts[1], hosts[2]]); out.push(state());
+    clock.advance(5_000); out.push(state()); clock.advance(55_000); out.push(state());
+    a.dispose(); return out;
+  };
+  expect(run(false)).toEqual(run(true));
+});

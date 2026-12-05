@@ -499,7 +499,8 @@ function decideDesiredWindow(f: DesiredWindowFacts): {
   const effective = f.hypothetical ?? f.effective;
   const restarting =
     effective !== null &&
-    (effective === f.target ||
+    ((f.departures.length === 0 && effective === f.effective) ||
+      effective === f.target ||
       effective === f.local ||
       f.appWideEligible.includes(effective)) &&
     lease(effective)?.status === "restarting-expected"
@@ -3301,7 +3302,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       effective !== null &&
       heldEffective &&
-      (effective.hostId === targetHostId ||
+      ((this.departures.length === 0 &&
+        effective.status === "restarting-expected" &&
+        incumbent?.kind === "computer" &&
+        incumbent.hostId === effective.hostId) ||
+        effective.hostId === targetHostId ||
         effective.hostId === this.fleet.localHostId ||
         this.allowsAutomaticFallback(effective.hostId)) &&
       !(this.poolAfterLoss && poolOpen)
@@ -3883,7 +3888,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const preserveCredit =
       (expired ||
         token.hostId !== this.fleet.localHostId ||
-        (!ok && this.evidence.get(token.hostId)?.finalStop === true) ||
+        (this.evidence.get(token.hostId)?.finalStop === true &&
+          !this.hasLiveSession(token.hostId)) ||
         (localLease?.status === "dead" &&
           localLease.dead.reason === "incompatible")) &&
       this.canSettlePoolCreditBeforeFleet(this.fleet, now);

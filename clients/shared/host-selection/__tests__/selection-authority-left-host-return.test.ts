@@ -311,7 +311,12 @@ describe("return admission during other decisions", () => {
       s.authority.dispose();
     },
   );
-  it.each(["expired-failure", "expired-success", "stopped"] as const)(
+  it.each([
+    "expired-failure",
+    "expired-success",
+    "stopped-failure",
+    "stopped-success",
+  ] as const)(
     "preserves earned pool credit across a %s current-local ensure completion in both orders",
     async (condition) => {
       for (const order of ["timer-first", "completion-first"] as const) {
@@ -325,7 +330,7 @@ describe("return admission during other decisions", () => {
               new Promise((resolve) =>
                 completions.push(() =>
                   resolve(
-                    condition === "expired-success"
+                    condition.endsWith("success")
                       ? { ok: true }
                       : { ok: false, deferred: false, reason: "fixture" },
                   ),
@@ -343,7 +348,7 @@ describe("return admission during other decisions", () => {
         );
         s.authority.fleet.publish(0, "l", [...rows, fleetHost("l", "local")]);
         expect(completions).toHaveLength(1);
-        if (condition !== "stopped")
+        if (condition.startsWith("expired"))
           s.clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS - RETURN_MS);
         else
           s.engine.ingestEvidence(WINDOW, s.incarnationId, {
@@ -1311,7 +1316,7 @@ describe("return admission during other decisions", () => {
       s.authority.dispose();
     },
   );
-  it("releases a restarted effective host immediately when it becomes team-owned", () => {
+  it("keeps main's restart hold after a returned host becomes team-owned", () => {
     const s = scene({
       hostIds: ["a", "b"],
       preferred: null,
@@ -1343,6 +1348,9 @@ describe("return admission during other decisions", () => {
       { ...fleetHost("a", "remote"), teamOwned: true },
       fleetHost("b", "remote"),
     ]);
+    expect(s.effective()).toBe("a");
+    expect(s.servingPeer()).toEqual(computer("a"));
+    s.clock.advance(RESTART_INTENT_EPISODE_MS);
     expect(s.effective()).toBe("b");
     expect(s.servingPeer()).toEqual(computer("b"));
     s.authority.dispose();
