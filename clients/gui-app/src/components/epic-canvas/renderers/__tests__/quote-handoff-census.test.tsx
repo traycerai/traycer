@@ -151,7 +151,6 @@ async function openTile(
       anchorScope: null,
       placeholderText: "Write",
       titlePlaceholderText: "Title",
-      scrollContainerRef: { current: scroller },
       registerHandoff(handoff) {
         registration.handoff = handoff;
         return () => {

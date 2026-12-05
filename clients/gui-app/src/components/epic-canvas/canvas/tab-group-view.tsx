@@ -41,6 +41,7 @@ import {
 import { Button } from "@/components/ui/button";
 import type { ChatRecordRemovalReason } from "@traycer/protocol/host/epic/chat-records";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
+import { useHeldArtifactRecordIds } from "@/components/epic-canvas/hooks/use-held-artifact-record-ids";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -1754,6 +1755,9 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const liveArtifact = useEpicArtifact(activeTab.id);
+  const heldRecordIds = useHeldArtifactRecordIds(
+    liveArtifact === null && isMarkdownArtifactKind(activeTab.type),
+  );
   // The projection feeding `liveArtifact` is served by the EPIC SESSION's
   // host - NOT the app-wide active one, which is what this comment used to
   // say and what the read below used to be. `EpicSessionProvider` keeps the
@@ -1810,6 +1814,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       snapshotLoaded,
       isSelfDeleted,
       isPendingCreate,
+      recordHeld: heldRecordIds.has(activeTab.id),
       recordListAuthorizesChatAbsence: chatRecordListAuthoritative,
       retractedAsDeleted: tabRetraction === "deleted",
     },
@@ -2053,6 +2058,7 @@ interface ComputeIsRemoteDeletedArgs {
    * creation. The projection miss is "creation in flight", not deletion.
    */
   readonly isPendingCreate: boolean;
+  readonly recordHeld: boolean;
   /** The host whose projection `liveArtifact` was resolved from. */
   readonly projectionHostId: string | null;
   /**
@@ -2105,13 +2111,8 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   } = args;
   if (!snapshotLoaded) return false;
   if (leafArtifact === null) return false;
-  // POSITIVE evidence, so it outranks every exemption below - each of those
-  // exists because a missing projection is not proof of deletion, and this is
-  // the one signal that IS proof. In particular it outranks the cross-host
-  // exemption (a record on another host is invisible to this projection, but
-  // a delete the host announced is not an inference) and the cloud-known
-  // exemption (a published copy outliving the chat is exactly the ghost row
-  // the record plane's tombstones exist to retract).
+  // The chat record plane's deletion delta is positive evidence, including
+  // when the bound chat is cross-host or its published copy still exists.
   if (retractedAsDeleted) return true;
   // Until the app-wide host binding and both record lists answer, absence
   // cannot be classified. A disabled or failed query is not evidence that the
@@ -2141,7 +2142,7 @@ function computeIsRemoteDeleted(args: ComputeIsRemoteDeletedArgs): boolean {
   ) {
     return false;
   }
-  if (liveArtifact !== null) return false;
+  if (liveArtifact !== null || args.recordHeld) return false;
   if (isSelfDeleted) return false;
   if (isPendingCreate) return false;
   if (leafArtifact.type === "chat" && isCloudKnown) return false;

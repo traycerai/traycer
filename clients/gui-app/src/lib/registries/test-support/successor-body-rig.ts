@@ -101,6 +101,7 @@ export interface ProofBodyLane {
     doc: Y.Doc,
     extras: { readonly publishedSeq?: number },
   ): void;
+  refuseNotFound(): void;
   /** The stream loses its connection, or gets it back. */
   setStatus(status: ConnectionStatus): void;
 }
@@ -281,6 +282,17 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
                 docGuid,
                 coverageStateVectorBase64: encodeDocStateVectorBase64(doc),
                 ...published(extras.publishedSeq),
+              },
+              null,
+            ),
+          refuseNotFound: () =>
+            send(
+              {
+                kind: "unavailable",
+                ...base,
+                code: "artifactNotFound",
+                reason: "The artifact is not in the task",
+                terminal: true,
               },
               null,
             ),
@@ -477,6 +489,9 @@ function stateSnapshot(authorityEpoch: string, artifactId: string) {
 export interface ProofServer {
   readonly hostId: string;
   readonly minor: number;
+  readonly authorityEpoch: string;
+  readonly stateLane: EpicStateStreamCallbacks;
+  readonly statusLane: EpicStatusStreamCallbacks;
   /** The document guid its stream serves. */
   readonly guid: string;
   /** The server's own copy of the document. */
@@ -545,6 +560,10 @@ export interface MoveOptions {
   /** The server's copy: its seed once the app opens a stream. */
   readonly seed: Y.Doc;
   readonly seedPosition: number | undefined;
+  /** A loaded state snapshot with neither the artifact record nor its tombstone. */
+  readonly omitArtifactRecord?: boolean;
+  /** Leave a successor document request unanswered while its metadata is absent. */
+  readonly deferBodySeed?: boolean;
   /** A server that comes back keeps its document guid and its epoch. */
   readonly sameAs?: ProofServer;
   /** The seed carries a receipt: a snapshot of this server's copy as it is now. */
@@ -698,6 +717,8 @@ export async function openProofScenario(
     readonly seedPosition: number | undefined;
     readonly sameAs: ProofServer | undefined;
     readonly receiptFrom: Pick<ProofServer, "guid" | "doc"> | undefined;
+    readonly omitArtifactRecord?: boolean;
+    readonly deferBodySeed?: boolean;
   }
   interface ServerRecord {
     readonly server: ProofServer;
@@ -707,6 +728,7 @@ export async function openProofScenario(
     doc: Y.Doc;
     seedPosition: number | undefined;
     readonly seedCoverage: ArtifactSeedCoverage | undefined;
+    readonly deferBodySeed: boolean;
     seeded: boolean;
     taken: number;
   }
@@ -732,7 +754,7 @@ export async function openProofScenario(
     for (const record of records) {
       const { server } = record;
       const lane = streamOf(record);
-      if (lane === null) continue;
+      if (lane === null || record.deferBodySeed) continue;
       if (!seededLanes.has(lane)) lane.setStatus("open");
       if (!record.seeded || !seededLanes.has(lane)) {
         record.seeded = true;
@@ -827,12 +849,21 @@ export async function openProofScenario(
     seedPosition: move.seedPosition,
     sameAs: move.sameAs,
     receiptFrom: move.receiptFrom,
+    omitArtifactRecord: move.omitArtifactRecord === true,
+    deferBodySeed: move.deferBodySeed === true,
   });
 
   // The session for the next server is open and has had its snapshots.
   const openSession = async (
     index: number,
-    { seed, seedPosition, sameAs, receiptFrom }: SessionSeed,
+    {
+      seed,
+      seedPosition,
+      sameAs,
+      receiptFrom,
+      omitArtifactRecord,
+      deferBodySeed,
+    }: SessionSeed,
   ): Promise<ServerRecord> => {
     const host = hosts[index];
     assertTestFixture(host, "expected a host for this server");
@@ -852,7 +883,12 @@ export async function openProofScenario(
       status.onConnectionStatus("open", null, null, null);
       state.onConnectionStatus("open", null, null, null);
       status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
-      state.onSnapshot(stateSnapshot(epoch, artifactId));
+      const snapshot = stateSnapshot(epoch, artifactId);
+      state.onSnapshot(
+        omitArtifactRecord === true
+          ? { ...snapshot, artifactRecords: [] }
+          : snapshot,
+      );
     });
     const doc = new Y.Doc();
     doc.clientID = 6002 + index * 10;
@@ -868,10 +904,14 @@ export async function openProofScenario(
         receiptFrom === undefined
           ? undefined
           : snapshotCoverage(receiptFrom.guid, receiptFrom.doc),
+      deferBodySeed: deferBodySeed === true,
       seeded: false,
       taken: 0,
       server: {
         hostId: host.hostId,
+        authorityEpoch: epoch,
+        stateLane: state,
+        statusLane: status,
         get minor() {
           return session.minor;
         },
