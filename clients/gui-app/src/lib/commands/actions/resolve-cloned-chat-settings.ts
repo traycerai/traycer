@@ -16,6 +16,11 @@ import type {
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import {
+  removedProfilesForProvider,
+  resolvedProfileRow,
+  type RemovedProviderProfile,
+} from "@/components/providers/provider-profile-model";
+import {
   fallbackPermissionMode,
   autoModeOfferableHere,
   composerOffersPermissionMode,
@@ -127,13 +132,11 @@ export async function resolveClonedChatSettings(input: {
     };
   }
 
-  const targetProfiles = await readProviderProfiles(
-    input.targetClient,
-    providerId,
-  );
-  if (targetProfiles === null) {
+  const targetList = await readProviderList(input.targetClient, providerId);
+  if (targetList === null) {
     return { status: "catalog-unavailable", providerId };
   }
+  const targetProfiles = targetList.profiles;
   let sourceKey =
     sourceSettings.profileBinding?.kind === "key"
       ? sourceSettings.profileBinding.key
@@ -144,13 +147,18 @@ export async function resolveClonedChatSettings(input: {
     input.explicitTargetProfileId === null &&
     input.sourceClient !== null
   ) {
-    const sourceProfiles = await readProviderProfiles(
-      input.sourceClient,
-      providerId,
-    );
-    const identity = sourceProfiles?.find(
-      (profile) => normalizedProfileId(profile) === sourceSettings.profileId,
-    )?.credentialIdentity;
+    // Through the source list's own pin rule, so a pin the source publishes
+    // only as an alias of a moved account still names that account. A
+    // removed id, or one more than one row lists, stays unidentified.
+    const sourceList = await readProviderList(input.sourceClient, providerId);
+    const identity =
+      sourceList === null
+        ? undefined
+        : resolvedProfileRow(
+            sourceList.profiles,
+            sourceList.removedProfiles,
+            sourceSettings.profileId,
+          )?.credentialIdentity;
     if (identity?.kind === "spend-scoped") sourceKey = identity.spendScopeKey;
   }
 
@@ -290,14 +298,22 @@ function demotionChain(value: PermissionMode): ReadonlyArray<PermissionMode> {
   }
 }
 
-async function readProviderProfiles(
+/** `null` when the read fails; an older computer sends no removed profiles. */
+async function readProviderList(
   client: HostClient<HostRpcRegistry>,
   providerId: ProviderId,
-): Promise<ReadonlyArray<ProviderProfile> | null> {
+): Promise<{
+  readonly profiles: ReadonlyArray<ProviderProfile>;
+  readonly removedProfiles: readonly RemovedProviderProfile[];
+} | null> {
   return client.request("providers.list", { native: null }).then(
-    (response) =>
-      response.providers.find((provider) => provider.providerId === providerId)
-        ?.profiles ?? [],
+    (response) => ({
+      profiles:
+        response.providers.find(
+          (provider) => provider.providerId === providerId,
+        )?.profiles ?? [],
+      removedProfiles: removedProfilesForProvider(response, providerId),
+    }),
     () => null,
   );
 }
