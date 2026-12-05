@@ -2,7 +2,10 @@ import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  applyHostKeyPinsGuarded,
+  resolveHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { retireStagedCreatesBeforeSignOut } from "@/stores/composer/staged-sandbox-store";
 import {
   recordSignInRequestViaHttp,
@@ -3164,11 +3167,17 @@ export class AuthService
     if (!current()) throw new SupersededAuthEraError();
     pinned.notify();
     if (!current()) throw new SupersededAuthEraError();
+    // Another current read may have held a key while admission was awaiting.
+    const hosts = pinned.hosts.map((host) => {
+      if (host.pqPublicKey != null) return host;
+      const held = resolveHeldHostPqKey(host.hostId, host.publicKey, null);
+      return held === null ? host : { ...host, pqPublicKey: held };
+    });
     // Admission only copies a row to supply its held key. Preserve the response
     // object when it made no change, because mobile associates adoption with it.
     const unchanged =
-      pinned.hosts.length === result.response.hosts.length &&
-      pinned.hosts.every((host, index) => {
+      hosts.length === result.response.hosts.length &&
+      hosts.every((host, index) => {
         const original = result.response.hosts[index];
         return (
           original !== undefined &&
@@ -3177,7 +3186,7 @@ export class AuthService
       });
     return unchanged
       ? result.response
-      : { ...result.response, hosts: pinned.hosts };
+      : { ...result.response, hosts };
   }
 
   /**

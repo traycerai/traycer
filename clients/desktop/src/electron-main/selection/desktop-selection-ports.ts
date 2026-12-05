@@ -720,6 +720,20 @@ export class DesktopHostFleetSource implements HostFleetSource {
       generation !== this.options.identity.current().generation
     )
       return;
+    // Trust observations belong to the accepted read, even if its membership
+    // loses the later ordering check while the pin operations are in flight.
+    personal?.notify();
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
+    team?.notify();
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
     const stillCurrent =
       generation === this.options.identity.current().generation;
     admitted = {
@@ -744,19 +758,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
       if (stillCurrent) this.publishHeldKeys(identity.identityKey, generation);
       return;
     }
-    if (admitted.personal !== null) personal?.notify();
-    if (
-      this.disposed ||
-      generation !== this.options.identity.current().generation
-    )
-      return;
-    if (admitted.team !== null) team?.notify();
-    if (
-      stillCurrent &&
-      (this.disposed ||
-        generation !== this.options.identity.current().generation)
-    )
-      return;
     if (stillCurrent) {
       admitted = {
         personal: this.admitScope("personal", admitted, true, seq, readAtMs, {

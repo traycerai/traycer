@@ -21,6 +21,18 @@ import {
   type ParamsOf,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { HOST_HAS_PQ_KEY_FATAL_CODE } from "@traycer/protocol/host-transport/remote/noise-channel";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  acquireRemoteSession,
+  retireAllRemoteSessions,
+} from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import {
@@ -373,6 +385,91 @@ describe("usePrListSubscription", () => {
     expect(message).toBe(
       "The Pull Requests stream failed (RPC_ERROR): Remote session is closed",
     );
+  });
+
+  it("shows a subscription requested after its session's host key was learned as the existing closed-stream failure, through the real cache view and adapter", async () => {
+    const sHex = staticKeyHex("pr-hook-retired");
+    // A session that does not report itself closed, so the hook still reaches
+    // the retired view and meets the late-subscribe reason itself.
+    const session = {
+      start: () => undefined,
+      isClosed: () => false,
+      isReady: () => true,
+      isSilentFor: () => false,
+      sendUnary: () => Promise.resolve({}),
+      subscribe: () => {
+        throw new Error("a retired view must not reach the session");
+      },
+      subscribeAtVersion: () => {
+        throw new Error("a retired view must not reach the session");
+      },
+      subscribeWithParamsProvider: () => {
+        throw new Error("a retired view must not reach the session");
+      },
+      subscribeWithParamsProviderAtVersion: () => {
+        throw new Error("a retired view must not reach the session");
+      },
+      notifyBearerRotated: () => undefined,
+      notifyCloudVerdictChanged: () => undefined,
+      wake: () => undefined,
+      forceReconnect: () => undefined,
+      redialIfWaiting: () => undefined,
+      onClosed: () => () => undefined,
+      subscribeAvailabilityRecovered: () => () => undefined,
+      subscribeReadinessLost: () => () => undefined,
+      getMethodSupport: () => "unknown",
+      getMethodSchemaVersion: () => null,
+      subscribeMethodSupport: () => () => undefined,
+      noiseSuite: () => 1,
+      terminalFatal: () => null,
+      close: () => undefined,
+    };
+    const view = acquireRemoteSession(
+      {
+        hostId: "host1",
+        userId: "user-1",
+        hostPublicKey: sHex,
+        hostPqPublicKey: null,
+        relayAttachUrl: "wss://relay.test/attach",
+        authRecovery: "revalidate",
+        authEpoch: "lease-1",
+        openAuth: "session-grant-or-sign-in",
+      },
+      { proactiveWakeEligible: true },
+      () => session as never,
+    );
+    acceptHostPqKeyForDial("host1", sHex, pqKeyWire("pr-hook-retired"));
+    const adapter = new RemoteStreamClient(view);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <StreamRuntimeContext.Provider
+          value={{ wsStreamClient: adapter, hostId: null, retain: null }}
+        >
+          {children}
+        </StreamRuntimeContext.Provider>
+      </QueryClientProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        usePrListSubscription({
+          hostId: "host1",
+          epicId: "epic1",
+          mode: "foreground",
+          enabled: true,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.error).not.toBeNull();
+    });
+    const message = result.current.error?.message ?? "";
+    expect(message.toLowerCase()).not.toContain("superseded");
+    expect(message.toLowerCase()).not.toContain("post-quantum");
+    expect(message).toContain("CLIENT_CLOSED");
+    clearHostKeyPinStore();
+    retireAllRemoteSessions();
   });
 
   it("flipping enabled from true to false tears down the underlying session (renderer-side proof that a whole-sidebar collapse unsubscribes)", async () => {

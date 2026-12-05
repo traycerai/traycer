@@ -1,3 +1,7 @@
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { describe, expect, it } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
@@ -194,7 +198,8 @@ describe("buildHostScopeOptions connectable — composed against real mapped ent
       displayName,
       platform: "darwin-arm64",
       kind: "personal",
-      publicKey: "pk-a",
+      publicKey: staticKeyHex("host-scope-model"),
+      pqPublicKey: pqKeyWire("host-scope-model"),
       createdAt: "2026-01-01T00:00:00Z",
       updatePolicy: "manual",
       status: {

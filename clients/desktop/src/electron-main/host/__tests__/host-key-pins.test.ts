@@ -56,6 +56,52 @@ const storeState = vi.hoisted((): StoreState => ({
   saveStartWaiters: [],
 }));
 
+// Records each host the installed pin store is asked to `pin`, at the moment of
+// the call, so a test can tell that a second read has reached the contested
+// first-sight pin without waiting for its save (which correct serialisation
+// holds behind the first host's).
+const pinArrivals = vi.hoisted(() => ({
+  hosts: [] as string[],
+  waiters: [] as Array<{ hostId: string; resolve: () => void }>,
+}));
+
+vi.mock(
+  "@traycer-clients/shared/host-client/host-key-pin",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-key-pin")
+      >();
+    return {
+      ...actual,
+      installHostKeyPinStore: (
+        pinning: Parameters<typeof actual.installHostKeyPinStore>[0],
+      ) =>
+        actual.installHostKeyPinStore({
+          ...pinning,
+          store: {
+            ...pinning.store,
+            pin: (hostId, publicKey) => {
+              pinArrivals.hosts.push(hostId);
+              for (const waiter of pinArrivals.waiters) {
+                if (waiter.hostId === hostId) waiter.resolve();
+              }
+              return pinning.store.pin(hostId, publicKey);
+            },
+          },
+        }),
+    };
+  },
+);
+
+/** Resolves once the pin store has been asked to pin `hostId`. */
+function pinRequested(hostId: string): Promise<void> {
+  if (pinArrivals.hosts.includes(hostId)) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    pinArrivals.waiters.push({ hostId, resolve });
+  });
+}
+
 vi.mock("electron", () => ({
   app: { getPath: (): string => "/tmp/traycer-host-key-pin-test" },
 }));
@@ -156,6 +202,8 @@ beforeEach(() => {
   storeState.saveScript = [];
   storeState.saveStarts = 0;
   storeState.saveStartWaiters = [];
+  pinArrivals.hosts = [];
+  pinArrivals.waiters = [];
   installDesktopHostKeyPins();
 });
 
@@ -431,12 +479,21 @@ describe("desktop host post-quantum key pins", () => {
       },
     ];
 
+    // Both reads start while the store's load is held open, so A and B are both
+    // parked at the store before either can claim anything; releasing the load
+    // lets them proceed in the order they arrived, A first.
+    let releaseLoad = (): void => undefined;
+    storeState.loadGate = new Promise<void>((resolve) => {
+      releaseLoad = resolve;
+    });
     const a = applyHostKeyPins([itemForHost("host-A", "pk-A", undefined)]);
-    // A's strict save is now in flight, held open.
-    await saveStarted(1);
     const b = applyHostKeyPins([itemForHost("host-B", "pk-B", undefined)]);
-    // B has had every chance to claim its pin in memory before A's save runs.
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    releaseLoad();
+    // A's strict save is in flight, held open, and B has reached its own
+    // first-sight pin - the overlap this case exists for - before A is let go.
+    // B's save is not awaited: correct serialisation holds it behind A's.
+    await saveStarted(1);
+    await pinRequested("host-B");
     releaseA();
     await saveStarted(2);
     releaseB();

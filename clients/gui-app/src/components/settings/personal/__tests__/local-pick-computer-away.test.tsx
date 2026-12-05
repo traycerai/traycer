@@ -1,3 +1,7 @@
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 // A development computer advertises no `environment.secrets.*`: secrets live in
 // the cloud. These tests stage the Environment pages the way the app does, with
 // the REAL scope hooks, status derivation, pick store, `PersonalPageFrame`,
@@ -258,7 +262,8 @@ function listItem(
     displayName: hostId === AWAY_HOST_ID ? AWAY_HOST_NAME : "window-box",
     platform: "Ubuntu",
     kind: "personal",
-    publicKey: `pk-${hostId}`,
+    publicKey: staticKeyHex(hostId),
+    pqPublicKey: pqKeyWire(hostId),
     createdAt: "2026-07-01T12:00:00.000Z",
     status: {
       connectivity,

@@ -32,6 +32,8 @@ vi.mock("../../app/logger", () => ({
   describeLogError: (error: unknown) => String(error),
 }));
 
+const ROW_S = staticKeyHex("browser-directory-row");
+
 function remoteResponse(hostId: string): HostListFetchResult {
   return {
     kind: "ok",
@@ -42,7 +44,7 @@ function remoteResponse(hostId: string): HostListFetchResult {
           displayName: "Remote",
           platform: "linux",
           kind: "personal",
-          publicKey: "cHVibGljS2V5",
+          publicKey: ROW_S,
           createdAt: "2026-01-01T00:00:00.000Z",
           updatePolicy: "auto",
           status: {
@@ -258,7 +260,7 @@ describe("main resolves the browser.sessions host itself", () => {
     expect(keyless).toMatchObject({ kind: "remote", pqPublicKey: null });
 
     const learned = pqKeyWire("held-by-another-read");
-    expect(acceptHostPqKeyForDial("host-held-k", "cHVibGljS2V5", learned)).toBe(
+    expect(acceptHostPqKeyForDial("host-held-k", ROW_S, learned)).toBe(
       true,
     );
 

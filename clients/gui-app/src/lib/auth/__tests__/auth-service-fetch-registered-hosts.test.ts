@@ -9,6 +9,16 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import { AuthService, SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -398,5 +408,129 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
       "Bearer token-b",
       "Bearer token-b",
     ]);
+  });
+});
+
+describe("AuthService.fetchRegisteredHosts — host-key admission", () => {
+  const hostS = staticKeyHex("auth-admission-host");
+  let restoreFetch: () => void = () => undefined;
+
+  function hostsAnswer(pqPublicKey: string | null): Response {
+    return new Response(
+      JSON.stringify({
+        hosts: [
+          {
+            hostId: "admission-host",
+            displayName: "admission-host",
+            platform: "Ubuntu",
+            kind: "personal",
+            publicKey: hostS,
+            ...(pqPublicKey === null ? {} : { pqPublicKey }),
+            createdAt: "2026-08-01T00:00:00.000Z",
+            updatePolicy: "manual",
+            status: {
+              connectivity: "connectable",
+              viewerReachability: "unknown",
+              clientCloud: "ok",
+              updateState: "current",
+              appVersion: "1.0.0",
+              lastSeenAt: "2026-08-01T00:00:00.000Z",
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }
+
+  async function serviceAnswering(
+    answers: Array<string | null>,
+  ): Promise<AuthService> {
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "user-token", refreshToken: "user-token-refresh" },
+      { id: "user-1", email: "test@example.com", name: "Test User" },
+    );
+    await service.start();
+    restoreFetch();
+    restoreFetch = installFetch((input) => {
+      const url = requestUrl(input);
+      if (url === HOSTS_URL) {
+        const next = answers.shift();
+        return Promise.resolve(hostsAnswer(next === undefined ? null : next));
+      }
+      if (url === VALIDATION_URL) return okWithProfile();
+      return Promise.resolve(new Response(null, { status: 500 }));
+    });
+    return service;
+  }
+
+  beforeEach(() => {
+    useAuthStore.getState().setSignedOut();
+    restoreFetch = installFetch(() => okWithProfile());
+  });
+
+  afterEach(() => {
+    while (trackedServices.length > 0) {
+      trackedServices.pop()?.dispose();
+    }
+    clearHostKeyPinStore();
+    useAuthStore.getState().setSignedOut();
+    restoreFetch();
+  });
+
+  it("returns the held K for a later keyless answer for the same host and S, and keeps an explicitly offered K as offered", async () => {
+    const key = pqKeyWire("auth-admission");
+    const service = await serviceAnswering([key, null, key]);
+
+    const first = await service.fetchRegisteredHosts(service.currentAuthEra());
+    const keyless = await service.fetchRegisteredHosts(service.currentAuthEra());
+    const offered = await service.fetchRegisteredHosts(service.currentAuthEra());
+
+    expect(first?.hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+    expect(keyless?.hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+    expect(offered?.hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+  });
+
+  it("returns a K another continuation of the same era claimed after this answer's row was classified keyless", async () => {
+    const key = pqKeyWire("auth-admission-race");
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "user-token", refreshToken: "user-token-refresh" },
+      { id: "user-1", email: "test@example.com", name: "User" },
+    );
+    await service.start();
+    let answerRunner = (_result: HostListFetchResult): void => undefined;
+    host.listRegisteredHosts = () =>
+      new Promise<HostListFetchResult>((resolve) => {
+        answerRunner = resolve;
+      });
+    const keyless = (await hostsAnswer(null).json()) as HostListResponse;
+
+    const answer = service.fetchRegisteredHosts(service.currentAuthEra());
+    // The runner answer resolves, then the K claim is queued right behind it:
+    // the service's continuation classifies the keyless row first, the claim
+    // runs second, and the post-admission join runs last.
+    answerRunner({ kind: "ok", response: keyless });
+    queueMicrotask(() => {
+      acceptHostPqKeyForDial("admission-host", hostS, key);
+    });
+
+    expect((await answer)?.hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+  });
+
+  it("returns the runner's own response object when every row already carries its offered K", async () => {
+    const key = pqKeyWire("auth-admission-identity");
+    const { service, host } = makeService();
+    await host.tokenStore.signIn(
+      { token: "user-token", refreshToken: "user-token-refresh" },
+      { id: "user-1", email: "test@example.com", name: "User" },
+    );
+    await service.start();
+    const raw = (await hostsAnswer(key).json()) as HostListResponse;
+    host.listRegisteredHosts = () =>
+      Promise.resolve({ kind: "ok", response: raw });
+
+    expect(await service.fetchRegisteredHosts(service.currentAuthEra())).toBe(raw);
   });
 });

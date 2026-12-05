@@ -1,4 +1,6 @@
 import { NOISE_SUITE_V1 } from "@traycer/protocol/crypto/noise";
+import { QosClass } from "@traycer/protocol/host-transport/mux";
+import { PriorityScheduler } from "@traycer/protocol/host-transport/remote/scheduler";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -193,11 +195,29 @@ describe("with APP_BUILD_PQ_FLOOR false", () => {
       cursor: null,
     });
     const statuses: string[] = [];
+    const delivered = vi.fn();
+    stream.onServerFrame(delivered);
     stream.onStatusChange((status) => statuses.push(status));
     built.session.start();
     await vi.waitFor(() => {
       expect(relay.subscribeStreamIds).toHaveLength(1);
     }, WAIT);
+
+    // The stream is genuinely open: the host answers its subscription id and
+    // the frame reaches this side's handler.
+    const streamId = relay.subscribeStreamIds[0];
+    if (streamId === undefined) throw new Error("expected the subscription");
+    const snapshot = { kind: "snapshot", hasBinaryPayload: false };
+    await relay.sendStreamFrame(streamId, snapshot, null, QosClass.INTERACTIVE);
+    await vi.waitFor(() => {
+      expect(delivered).toHaveBeenCalledWith(snapshot, null);
+    }, WAIT);
+
+    // A live client frame reaches the outbound scheduler: this is the
+    // prototype the retired stream's send goes through.
+    const enqueued = vi.spyOn(PriorityScheduler.prototype, "enqueue");
+    stream.sendClientFrame({ kind: "noop", hasBinaryPayload: false }, null);
+    expect(enqueued).toHaveBeenCalledTimes(1);
 
     acceptHostPqKeyForDial(
       hostId,
@@ -209,9 +229,11 @@ describe("with APP_BUILD_PQ_FLOOR false", () => {
     await vi.waitFor(() => {
       expect(statuses.at(-1)).toBe("closed");
     }, WAIT);
-    const framesAtClose = relay.clientFrames.length;
+    // The retired, still-held stream cannot hand anything to the scheduler.
+    enqueued.mockClear();
     stream.sendClientFrame({ kind: "noop", hasBinaryPayload: false }, null);
-    expect(relay.clientFrames).toHaveLength(framesAtClose);
+    expect(enqueued).not.toHaveBeenCalled();
+    enqueued.mockRestore();
     expect(relay.subscribeStreamIds).toHaveLength(1);
 
     built.session.close();

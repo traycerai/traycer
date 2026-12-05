@@ -3,6 +3,12 @@ import {
   NOISE_SUITE_V2,
   type NoiseSuite,
 } from "@traycer/protocol/crypto/noise";
+import {
+  mayHaveReachedHost,
+  wasRequestNotSent,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
+import { HostTransportFailureError } from "../../host-messenger";
+import type { StreamCloseReason } from "../../i-stream-session";
 import { createInertStreamSession } from "../../ws-stream-client";
 import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import {
@@ -747,6 +753,57 @@ describe("acquireRemoteSession", () => {
     expireLinger();
     expect(freshSession.closeCalls).toBe(1);
     expect(newKeySession.closeCalls).toBe(1);
+  });
+
+  it("closes a displaced, still-held keyless session when K is first learned for its host and S, and rejects its late work", async () => {
+    const base = freshIdentity();
+    const identityKeyA: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: staticKeyHex("displaced-a"),
+      hostPqPublicKey: null,
+    };
+    const identityKeyB: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: staticKeyHex("displaced-b"),
+      hostPqPublicKey: null,
+    };
+    const oldSession = fakeSession();
+    const sessionB = fakeSession();
+    const replacementA = fakeSession();
+    const createSession = vi
+      .fn()
+      .mockReturnValueOnce(oldSession)
+      .mockReturnValueOnce(sessionB)
+      .mockReturnValueOnce(replacementA);
+    const heldOldView = acquireRemoteSession(identityKeyA, ELIGIBLE_POLICY, createSession);
+    const viewB = acquireRemoteSession(identityKeyB, ELIGIBLE_POLICY, createSession);
+    // Re-acquiring A displaces the marked entry; its first holder still holds it.
+    const reacquiredView = acquireRemoteSession(identityKeyA, ELIGIBLE_POLICY, createSession);
+    expect(oldSession.closeCalls).toBe(0);
+
+    expect(
+      acceptHostPqKeyForDial(
+        identityKeyA.hostId,
+        identityKeyA.hostPublicKey,
+        pqKeyWire("displaced-a"),
+      ),
+    ).toBe(true);
+
+    // Asserted before any release: the displaced session and A's replacement
+    // are both retired by the observation, and the other S's session is not.
+    expect(oldSession.closeCalls).toBe(1);
+    expect(replacementA.closeCalls).toBe(1);
+    expect(sessionB.closeCalls).toBe(0);
+    const sendsBefore = vi.mocked(oldSession.sendUnary).mock.calls.length;
+    await expect(
+      heldOldView.sendUnary("m" as never, {} as never, null, null, null, undefined, false, null),
+    ).rejects.toThrow();
+    expect(vi.mocked(oldSession.sendUnary).mock.calls.length).toBe(sendsBefore);
+
+    heldOldView.close();
+    reacquiredView.close();
+    viewB.close();
+    expireLinger();
   });
 
   it("(review finding #3) release() targets the entry captured at acquire time, not a key-string relookup - a stale release after a full teardown+re-acquire cycle never corrupts the successor's refCount", () => {
@@ -2191,6 +2248,56 @@ describe("negotiated suite and key observation (rule 4)", () => {
       ),
     ).toThrow();
     expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("late work on a key-retired view fails with the existing closed-session errors: not-sent before dispatch, possibly dispatched when in flight, and an already-closed stream", async () => {
+    const keyless: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: staticKeyHex("retired-copy"),
+      hostPqPublicKey: null,
+    };
+    const session = fakeSession();
+    const pending = deferredResponse();
+    session.sendUnary = vi.fn(() => pending.promise as never);
+    const createSession = vi.fn().mockReturnValue(session);
+    const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
+    const inFlight = view
+      .sendUnary("m" as never, {} as never, null, null, null, undefined, false, null)
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    acceptHostPqKeyForDial(keyless.hostId, keyless.hostPublicKey, pqKeyWire("retired-copy"));
+    pending.resolve({ ok: true });
+    const afterDispatch = await inFlight;
+    const beforeDispatch = await view
+      .sendUnary("m" as never, {} as never, null, null, null, undefined, false, null)
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    const stream = view.subscribe("s" as never, {} as never);
+    const closes: StreamCloseReason[] = [];
+    stream.onStatusChange((_status, reason) => {
+      if (reason !== null) closes.push(reason);
+    });
+    await Promise.resolve();
+
+    expect(afterDispatch).toBeInstanceOf(HostTransportFailureError);
+    expect(afterDispatch).toMatchObject({ message: "Remote session is closed" });
+    expect(mayHaveReachedHost(afterDispatch)).toBe(true);
+    expect(beforeDispatch).toBeInstanceOf(HostTransportFailureError);
+    expect(beforeDispatch).toMatchObject({ message: "Remote session is closed" });
+    expect(mayHaveReachedHost(beforeDispatch)).toBe(false);
+    expect(
+      beforeDispatch instanceof HostTransportFailureError && wasRequestNotSent(beforeDispatch),
+    ).toBe(true);
+    expect(closes).toHaveLength(1);
+    expect(JSON.stringify(closes[0])).not.toContain("superseded");
+    expect(closes[0]).toMatchObject({ kind: "fatalError", details: { code: "CLIENT_CLOSED" } });
+
+    view.close();
   });
 
   it("a stream opened before key retirement comes from the session, which the retirement closes; a stream requested after comes back already closed and never reaches the session", async () => {
