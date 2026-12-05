@@ -740,8 +740,8 @@ export interface IRemoteSession<
 > {
   start(): void;
   isClosed(): boolean;
-  /** Retain an existing parked leg until an ordinary retry would be needed. */
-  observeRelayPark?(onRetry: () => void): (() => void) | null;
+  /** Reports a parked relay leg and withdraws it before an ordinary retry. */
+  observeRelayPark?(listener: (parked: boolean) => void): () => void;
   isReady(): boolean;
   /** Identity and capabilities of this pool's current ready handshake. */
   getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
@@ -1701,20 +1701,19 @@ export class RemoteSession<
     }
   }
 
-  private onParkRetry: (() => void) | null = null;
+  private parkObserver: ((parked: boolean) => void) | null = null;
 
-  observeRelayPark(onRetry: () => void): (() => void) | null {
-    const connection = this.connection;
-    if (
-      !connection ||
-      connection.hostAttached ||
-      connection.relinking ||
-      !connection.socket.hasOpened()
-    )
-      return null;
-    this.onParkRetry = onRetry;
+  observeRelayPark(listener: (parked: boolean) => void): () => void {
+    this.parkObserver = listener;
+    const leg = this.connection;
+    listener(
+      leg !== null &&
+        !leg.hostAttached &&
+        !leg.relinking &&
+        leg.socket.hasOpened(),
+    );
     return () => {
-      this.onParkRetry = null;
+      this.parkObserver = null;
     };
   }
 
@@ -5054,6 +5053,7 @@ export class RemoteSession<
       return;
     }
     const connection = this.connection;
+    if (connection !== null && !connection.relinking) this.parkObserver?.(true);
     if (
       connection !== null &&
       connection.resumeNegotiated &&
@@ -6738,7 +6738,7 @@ export class RemoteSession<
     this.backoffTimer = setTimeout(
       () => {
         this.backoffTimer = null;
-        this.onParkRetry?.();
+        this.parkObserver?.(false);
         this.beginConnectGuarded();
       },
       Math.max(0, armedAt + delayMs - now),

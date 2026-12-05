@@ -119,6 +119,7 @@ export interface RemoteSessionIdentity {
 }
 
 interface CacheEntry {
+  parkRetained: boolean;
   endParkObservation: (() => void) | null;
   closeAfterPark: (() => void) | null;
   readonly session: IRemoteSession<
@@ -293,13 +294,17 @@ export function refreshReturnParks(
     const release = (): void => {
       entry.endParkObservation?.();
       entry.endParkObservation = null;
+      entry.parkRetained = false;
       const close = entry.closeAfterPark;
       entry.closeAfterPark = null;
       close?.();
     };
     if (use === "departed") {
       entry.endParkObservation ??=
-        entry.session.observeRelayPark?.(release) ?? null;
+        entry.session.observeRelayPark?.((parked) => {
+          entry.parkRetained = parked;
+          if (!parked) entry.closeAfterPark?.();
+        }) ?? null;
     } else if (entry.endParkObservation !== null) {
       // The return event precedes React acquiring the newly serving stream.
       // Keep retry guarded during that handoff, even after ordinary linger.
@@ -402,6 +407,7 @@ export function acquireRemoteSession<
   if (entry === undefined) {
     const session = createSession();
     const created: CacheEntry = {
+      parkRetained: false,
       endParkObservation: null,
       closeAfterPark: null,
       session,
@@ -422,7 +428,10 @@ export function acquireRemoteSession<
     const offRecovered = session.subscribeAvailabilityRecovered(
       notifyReadinessChanged,
     );
-    const offClosed = session.onClosed(notifyReadinessChanged);
+    const offClosed = session.onClosed(() => {
+      created.closeAfterPark?.();
+      notifyReadinessChanged();
+    });
     // The DOWN edge, and the reason this trio is not a pair. Both wirings
     // above point UP - a session becoming ready, and a session dying - so a
     // relay `host_detached` or a drop into `reconnecting` flipped
@@ -556,7 +565,7 @@ export function acquireRemoteSession<
     };
     entry.lingerTimer = setTimeout(() => {
       entry.lingerTimer = null;
-      if (entry.endParkObservation === null) closeIdle();
+      if (!entry.parkRetained || entry.session.isClosed()) closeIdle();
       else entry.closeAfterPark = closeIdle;
     }, REMOTE_SESSION_LINGER_MS);
     // BORROWABILITY changed (1 -> 0 consumers, linger now armed): this entry

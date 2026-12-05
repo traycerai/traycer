@@ -26,7 +26,10 @@ import {
 } from "@/lib/host/host-door-observer";
 import { refreshReturnParks } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { authEpochFor } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
-import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/index";
+import {
+  retireAllRemoteSessions,
+  subscribeRemoteSessionReadiness,
+} from "@traycer-clients/shared/host-transport/remote/index";
 import {
   createDoorAwareRetryingMessenger,
   DEFAULT_TRANSPORT_RETRY_POLICY,
@@ -593,8 +596,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         });
       };
       const parkSelection = selectionKernel.onChange(updateParks);
-      const parkDirectory = directory.onChange(updateParks);
-      const parkContext = requestContextProvider.onChange(updateParks);
+      const parkReadiness = subscribeRemoteSessionReadiness(updateParks);
       updateParks();
       const rotationSweepSubscription = directory.onChange(
         sweepRotatedHostScopes,
@@ -602,6 +604,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       // The same directory signal resumes reads cancelled below the minimum
       // after a local or remote update, and drops thawed sandbox verdicts.
       const thawedVerdictSubscription = directory.onChange(() => {
+        updateParks();
         runtimeMessenger?.hostListChanged();
       });
       void (async () => {
@@ -687,8 +690,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           taskHostRefusalResetSubscription();
           signInReadsReaskSubscription();
           parkSelection.dispose();
-          parkDirectory.dispose();
-          parkContext();
+          parkReadiness();
           refreshReturnParks(() => null);
           rotationSweepSubscription.dispose();
           thawedVerdictSubscription.dispose();
@@ -719,8 +721,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         taskHostRefusalResetSubscription();
         signInReadsReaskSubscription();
         parkSelection.dispose();
-        parkDirectory.dispose();
-        parkContext();
+        parkReadiness();
         refreshReturnParks(() => null);
         rotationSweepSubscription.dispose();
         thawedVerdictSubscription.dispose();
