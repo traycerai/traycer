@@ -160,7 +160,7 @@ interface BindingWork {
 }
 
 /** Later cuts in one detached candidate can reuse its earlier translations.
- * Only offering the batch makes those translations available to other attempts.
+ * Offering the batch makes its unproved writes available to other attempts.
  */
 export class BodyCarryAttempt {
   private readonly pending = new Map<BindingWork, BodyWrite[]>();
@@ -169,10 +169,10 @@ export class BodyCarryAttempt {
     return this.pending.get(binding) ?? [];
   }
 
-  reserve(binding: BindingWork, writes: BodyWrite[]): void {
+  reserve(binding: BindingWork, write: BodyWrite): void {
     const earlier = this.pending.get(binding);
-    if (earlier === undefined) this.pending.set(binding, writes);
-    else earlier.push(...writes);
+    if (earlier === undefined) this.pending.set(binding, [write]);
+    else earlier.push(write);
   }
 
   offered(): void {
@@ -225,12 +225,18 @@ export class OwedBodyWork {
         target,
         reserved,
       });
-      if (placed.kind === "placed") {
-        if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
-        if (reserved.length > 0) {
-          const binding = this.retainBinding(target.binding);
-          if (target.attempt === undefined) binding.writes.push(...reserved);
-          else target.attempt.reserve(binding, reserved);
+      if (placed.kind === "unplaced") return placed;
+      if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
+      if (reserved.length > 0) {
+        const binding = this.retainBinding(target.binding);
+        for (const write of reserved) {
+          if (
+            target.attempt === undefined ||
+            (target.authority !== null &&
+              snapshotContainsBodyProof(target.authority, write.proof))
+          )
+            binding.writes.push(write);
+          else target.attempt.reserve(binding, write);
         }
       }
       return placed;

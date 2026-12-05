@@ -186,6 +186,42 @@ function deliveredInBothOrders(
   });
 }
 
+it("retains an authority-proved carry across a cancelled prepare and recapture", () => {
+  const { source, work } = authored("append");
+  const authority = replica(201, source.localUpdate);
+  const stage = (capture: typeof source, client: number) =>
+    stageBodyCarries(
+      artifactId,
+      {
+        candidate: replica(client, Y.encodeStateAsUpdate(authority)),
+        authority: Y.snapshot(authority),
+        attempt: new BodyCarryAttempt(),
+      },
+      [{ source: capture, work, sourceBinding: "source-binding" }],
+    );
+
+  const first = stage(source, 301);
+  expect(first.placedCarries).toHaveLength(1);
+  expect(first.update).toBeNull();
+
+  // Abandon the prepare and recapture the same edit with a new upstream basis.
+  const workerBase = replica(401, source.baseUpdate);
+  leaf(workerBase, 1).insert(4, " upstream");
+  const workerLocal = replica(402, Y.encodeStateAsUpdate(workerBase));
+  Y.applyUpdate(workerLocal, source.localUpdate);
+  leaf(authority, 1).insert(4, " downstream");
+  const retry = stage(
+    {
+      ...source,
+      baseUpdate: Y.encodeStateAsUpdate(workerBase),
+      localUpdate: Y.encodeStateAsUpdate(workerLocal),
+    },
+    302,
+  );
+  expect(retry.placedCarries).toHaveLength(1);
+  expect(retry.update).toBeNull();
+});
+
 it("keeps an offered write when a lost answer is retried against a changed same-GUID seed", () => {
   const placement = authored("append");
   const authority = replica(201, null);
