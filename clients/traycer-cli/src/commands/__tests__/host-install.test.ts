@@ -403,6 +403,7 @@ import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { config } from "../../config";
 import type { CommandContext } from "../../runner/runner";
 import type { HostInstallRecord } from "../../manifest/host-install";
+import type { HostCredentialProvisionOutcome } from "../../host/credential-provisioning";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import {
   NO_INSTALL_PHASE_HOOKS,
@@ -620,6 +621,9 @@ function inlineSignInDeviceFlow(token: string): () => Promise<InlineSignIn> {
   };
 }
 
+const RECOVERING_NOTE =
+  "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
+
 describe("buildHostInstallCommand", () => {
   beforeEach(() => {
     mocks.legacyHost = null;
@@ -775,32 +779,58 @@ describe("buildHostInstallCommand", () => {
     );
   });
 
-  it("returns a successful install with recovery guidance when the confirmed give is durably stopped", async () => {
-    registerHostOnMachine();
-    mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
-    mocks.createServiceInstallLifecycleMock.mockReturnValue(
-      sampleLifecycleHandle(),
-    );
-    mocks.commitHostInstallSourceMock.mockResolvedValue({
-      record: sampleRecord("2.0.0"),
-      previous: null,
-      installGeneration: "id:install-2.0.0",
-    });
-    mocks.completeTeamInstallMock.mockRejectedValue(
-      new installAuthModule.TeamGivePending("Acme"),
-    );
+  const pendingGiveProbes: readonly {
+    readonly probe: string;
+    readonly credentialProvision: HostCredentialProvisionOutcome;
+    readonly human: string;
+  }[] = [
+    {
+      probe: "confirmed the host",
+      credentialProvision: { kind: "active", minted: false },
+      human: `installed host 2.0.0 (executable=/tmp/traycer-host); belongs to Acme\n${RECOVERING_NOTE}`,
+    },
+    {
+      probe: "ended unreachable",
+      credentialProvision: { kind: "unreachable" },
+      human: `installed host 2.0.0 (executable=/tmp/traycer-host); ${RECOVERING_NOTE}; belongs to Acme`,
+    },
+  ];
 
-    const result = await buildHostInstallCommand(baseArgs({ team: "acme" }))(
-      fakeCtx(),
-    );
+  it.each(pendingGiveProbes)(
+    "install --team names the team and prints the still-recovering note once, exit 0, when the give ends pending and the credential probe $probe",
+    async ({ credentialProvision, human }) => {
+      registerHostOnMachine();
+      mocks.stageHostInstallSourceMock.mockResolvedValue(sampleStaged());
+      mocks.createServiceInstallLifecycleMock.mockReturnValue(
+        sampleLifecycleHandle(),
+      );
+      mocks.commitHostInstallSourceMock.mockResolvedValue({
+        record: sampleRecord("2.0.0"),
+        previous: null,
+        installGeneration: "id:install-2.0.0",
+      });
+      mocks.provisionInstalledHostCredentialMock.mockResolvedValue(
+        credentialProvision,
+      );
+      mocks.completeTeamInstallMock.mockRejectedValue(
+        new installAuthModule.TeamGivePending("Acme"),
+      );
 
-    expect(result).toMatchObject({
-      data: { teamBinding: null, teamRecoveryPending: true },
-      human: expect.stringContaining("belongs to Acme"),
-      exitCode: 0,
-    });
-    expect(result.human).toContain("the host is still recovering");
-  });
+      const result = await buildHostInstallCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      );
+
+      expect(result).toMatchObject({
+        data: {
+          teamBinding: null,
+          teamRecoveryPending: true,
+          credentialProvision,
+        },
+        human,
+        exitCode: 0,
+      });
+    },
+  );
 
   it.each(
     [

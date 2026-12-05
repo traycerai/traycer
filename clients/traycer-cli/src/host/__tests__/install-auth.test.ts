@@ -260,7 +260,6 @@ import {
   provisionRunningHostCredential,
   warnIfTeamInstallSignInRemains,
 } from "../install-auth";
-import * as installAuthModule from "../install-auth";
 import type {
   HostInstallAuthPreflight,
   TeamInstallAuthSession,
@@ -1413,22 +1412,6 @@ describe("install auth helpers", () => {
         TEAM_TRANSFER_DISCLOSURE.some((disclosure) => disclosure === message),
       );
     expect(disclosureMessages).toEqual([...TEAM_TRANSFER_DISCLOSURE]);
-  });
-
-  it("returns success with recovery guidance when the confirmed give is stopped durably", async () => {
-    vi.spyOn(installAuthModule, "useInstalledHostTeam").mockRejectedValue(
-      new installAuthModule.TeamGivePending("Acme"),
-    );
-
-    await expect(buildHostUseCommand("acme")(fakeCtx())).resolves.toMatchObject(
-      {
-        data: { binding: null, recoveryPending: true },
-        human: expect.stringContaining(
-          "This computer belongs to Acme.\nhost authorization not confirmed (the host is still recovering)",
-        ),
-        exitCode: 0,
-      },
-    );
   });
 
   it("returns team confirmation and recovery guidance when the committed give stays held through readiness expiry", async () => {

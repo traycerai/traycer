@@ -610,6 +610,11 @@ describe("buildHostClaimCommand", () => {
       owner: { kind: "user", id: "member-1" },
       sharingGeneration: null,
     },
+    {
+      label: "the row shows the claimant at a generation other than the next",
+      owner: { kind: "user", id: "member-1" },
+      sharingGeneration: 9,
+    },
   ] as const)(
     "does not accept a concurrent not-found release when $label",
     async ({ owner, sharingGeneration }) => {
@@ -772,6 +777,26 @@ describe("buildHostClaimCommand", () => {
               kind: "personal",
               remoteAccess: false,
               sharingGeneration: null,
+              environmentId: null,
+            },
+          ],
+        },
+      },
+      code: CLI_ERROR_CODES.CLOUD_UNREACHABLE,
+      message: OWNERSHIP_LINE,
+    },
+    {
+      label: "shows the claimant at a generation other than the next",
+      reread: {
+        status: 200,
+        body: {
+          hosts: [
+            {
+              hostId: HOST_ID,
+              owner: { kind: "user", id: "member-1" },
+              kind: "personal",
+              remoteAccess: false,
+              sharingGeneration: 9,
               environmentId: null,
             },
           ],

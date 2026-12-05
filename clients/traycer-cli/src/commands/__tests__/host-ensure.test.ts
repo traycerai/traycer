@@ -434,6 +434,9 @@ function inlineSignInDeviceFlow(token: string): () => Promise<InlineSignIn> {
   };
 }
 
+const RECOVERING_NOTE =
+  "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
+
 describe("buildHostEnsureCommand", () => {
   beforeEach(() => {
     mocks.pidMetadata = null;
@@ -518,26 +521,53 @@ describe("buildHostEnsureCommand", () => {
     );
   });
 
-  it("returns successful ensure with recovery guidance when the confirmed give is durably stopped", async () => {
-    registerHostOnMachine();
-    mocks.ensureHostMock.mockResolvedValue(
-      baseEnsureResult({ action: "noop", serviceLifecycle: null }),
-    );
-    mocks.completeTeamInstallMock.mockRejectedValue(
-      new installAuthModule.TeamGivePending("Acme"),
-    );
+  const pendingGiveProbes: readonly {
+    readonly probe: string;
+    readonly credentialProvision: HostCredentialProvisionOutcome;
+    readonly human: string;
+  }[] = [
+    {
+      probe: "confirmed the host",
+      credentialProvision: { kind: "active", minted: false },
+      human: `started the registered host service (version=1.2.3); belongs to Acme\n${RECOVERING_NOTE}`,
+    },
+    {
+      probe: "ended unreachable",
+      credentialProvision: { kind: "unreachable" },
+      human: `started the registered host service (version=1.2.3); ${RECOVERING_NOTE}; belongs to Acme`,
+    },
+  ];
 
-    const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
-      fakeCtx(),
-    );
+  it.each(pendingGiveProbes)(
+    "ensure --team names the team and prints the still-recovering note once, exit 0, when the give ends pending and the credential probe $probe",
+    async ({ credentialProvision, human }) => {
+      registerHostOnMachine();
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({
+          action: "started",
+          serviceLifecycle: lifecycle({ postSwapAction: "start" }),
+        }),
+      );
+      mocks.maybeProvisionCredentialMock.mockResolvedValue(credentialProvision);
+      mocks.completeTeamInstallMock.mockRejectedValue(
+        new installAuthModule.TeamGivePending("Acme"),
+      );
 
-    expect(result).toMatchObject({
-      data: { teamBinding: null, teamRecoveryPending: true },
-      human: expect.stringContaining("belongs to Acme"),
-      exitCode: 0,
-    });
-    expect(result.human).toContain("the host is still recovering");
-  });
+      const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+        fakeCtx(),
+      );
+
+      expect(result).toMatchObject({
+        data: {
+          teamBinding: null,
+          teamRecoveryPending: true,
+          credentialProvision,
+        },
+        human,
+        exitCode: 0,
+      });
+    },
+  );
 
   it.each(
     [

@@ -253,6 +253,7 @@ const mocks = vi.hoisted(() => {
   );
 
   return {
+    hostRpcMock: vi.fn(),
     callOrder: [] as string[],
     sessions: [] as FakeStreamSession[],
     capturedOptions: null as CapturedStreamClientOptions | null,
@@ -342,6 +343,18 @@ vi.mock("../../auth/host-credential-mint", async (importOriginal) => {
   return {
     ...actual,
     createCliHostCredentialMintFlow: mocks.createMintFlowMock,
+  };
+});
+
+// Only a repeat claim asks the running process for its binding.
+vi.mock("../../internal/host-rpc", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/host-rpc")>();
+  return {
+    ...actual,
+    callHostRpcAtResolvedEndpoint: (
+      ...callArgs: Parameters<typeof actual.callHostRpcAtResolvedEndpoint>
+    ) => mocks.hostRpcMock(...callArgs),
   };
 });
 
@@ -585,6 +598,7 @@ beforeEach(() => {
       ]),
     ],
   ]);
+  mocks.hostRpcMock.mockReset();
   mocks.hostTokenMintMock.mockReset();
   mocks.hostTokenMintMock.mockResolvedValue({
     kind: "ok",
@@ -1584,6 +1598,135 @@ describe("provisionInstalledHostCredential", () => {
     expect(mocks.sessions).toHaveLength(4);
     expect(outcome).toEqual(expected);
     expectCleanTeardown(clearIntervalSpy);
+  });
+
+  describe("a repeat claim confirming the process that already runs", () => {
+    /**
+     * The probe over one running process that acks `active` on its owner
+     * invitation every lap, as a personal host does for its owner.
+     */
+    function confirmRunningProcess(
+      deadlineMs: number,
+    ): Promise<HostCredentialProvisionOutcome> {
+      const running = localHostMetadata();
+      mocks.readHostPidMetadataMock.mockResolvedValue(running);
+      mocks.onSessionCreated = (): void => {
+        setTimeout(() => {
+          const invitation =
+            capturedProbeOptions().releasedSignOn?.ownerInvitation;
+          if (invitation === undefined)
+            throw new Error("claim did not require an owner invitation");
+          invitation.onCredentialState(
+            running.hostId,
+            "active",
+            processReleasedHosts.currentInstance(running.hostId),
+          );
+        }, 0);
+      };
+      return provisionInstalledHostCredential(
+        makeOptions({
+          deadlineMs,
+          afterClaim: {
+            endpoint: {
+              hostId: running.hostId,
+              websocketUrl: running.websocketUrl,
+            },
+            beforeRelease: running,
+            allowCurrentProcess: true,
+            claimantUserId: caseUserId,
+            endedGeneration: null,
+          },
+        }),
+      );
+    }
+
+    it("reports active once the process answers with the claimant's own personal binding", async () => {
+      mocks.hostRpcMock.mockResolvedValue({
+        hostId: "host-1",
+        environment: {
+          environmentId: "environment-personal",
+          ownerKind: "user",
+          ownerId: caseUserId,
+          roomId: "room-personal",
+          label: "Personal",
+        },
+        explicit: false,
+        enrolledByUserId: null,
+        canUnbind: false,
+        sharingGeneration: null,
+      });
+
+      const outcome = await confirmRunningProcess(5_000);
+
+      expect(outcome).toEqual({ kind: "active", minted: false });
+      expect(mocks.hostRpcMock).toHaveBeenCalledExactlyOnceWith(
+        "environment.host.read",
+        {},
+        { hostId: "host-1", websocketUrl: localHostMetadata().websocketUrl },
+        makeOptions({}).auth,
+        expect.objectContaining({ responseTimeoutMs: 2_000 }),
+      );
+      expectCleanTeardown(clearIntervalSpy);
+    });
+
+    it("never reports active for a process that answers with a team's binding", async () => {
+      mocks.hostRpcMock.mockResolvedValue({
+        hostId: "host-1",
+        environment: {
+          environmentId: "environment-acme",
+          ownerKind: "organization",
+          ownerId: "team-acme",
+          roomId: "room-acme",
+          label: "Acme",
+        },
+        explicit: true,
+        enrolledByUserId: caseUserId,
+        canUnbind: true,
+        sharingGeneration: 2,
+      });
+
+      const outcome = await confirmRunningProcess(400);
+
+      expect(outcome).toEqual({ kind: "mint-unavailable" });
+      expect(mocks.hostRpcMock).toHaveBeenCalled();
+      expectCleanTeardown(clearIntervalSpy);
+    });
+
+    it("returns by its deadline when the process never answers the binding read", async () => {
+      const deadlineMs = 400;
+      const responseTimeouts: (number | undefined)[] = [];
+      mocks.hostRpcMock.mockImplementation(
+        (
+          _method: string,
+          _params: unknown,
+          _endpoint: unknown,
+          _auth: unknown,
+          dispatch: {
+            readonly signal: AbortSignal;
+            readonly responseTimeoutMs?: number;
+          },
+        ) => {
+          responseTimeouts.push(dispatch.responseTimeoutMs);
+          // Settles only as the transport does for a call whose signal aborts.
+          return new Promise<never>((_resolve, reject) => {
+            dispatch.signal.addEventListener(
+              "abort",
+              () => {
+                reject(dispatch.signal.reason);
+              },
+              { once: true },
+            );
+          });
+        },
+      );
+
+      const outcome = await confirmRunningProcess(deadlineMs);
+
+      expect(outcome).toEqual({ kind: "mint-unavailable" });
+      expect(responseTimeouts).toEqual([expect.any(Number)]);
+      expect(responseTimeouts[0]).toBeLessThanOrEqual(deadlineMs);
+      expectCleanTeardown(clearIntervalSpy);
+    }, 3_000);
   });
 
   it("reports team-unavailable without invoking a personal credential mint", async () => {
