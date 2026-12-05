@@ -1,4 +1,3 @@
-import { act } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type {
   DesktopLocalAuthSessionExpected,
@@ -42,9 +41,7 @@ describe("main owns retirement: desktop local restore", () => {
     });
     try {
       const storage = await import("@/lib/persist/preference-storage");
-      await act(async () => {
-        expect(await reply.promise).toBe("superseded");
-      });
+      expect(await reply.promise).toBe("superseded");
       expect(shared.windowFace(joiner).userId).toBe("user-2");
       expect(storage.accountPlacementReady("user-2")).toBe(false);
 

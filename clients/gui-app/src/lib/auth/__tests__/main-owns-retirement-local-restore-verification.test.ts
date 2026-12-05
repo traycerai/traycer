@@ -1,4 +1,3 @@
-import { act } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { DesktopLocalAuthSessionExpected } from "@/lib/windows/types";
 import * as shared from "./main-owns-retirement.fixture";
@@ -265,9 +264,7 @@ describe("main owns retirement: desktop local restore", () => {
     try {
       await restoreAsked.promise;
       // Whatever checks the window started, A's included, have answered.
-      await act(async () => {
-        await Promise.all(checks);
-      });
+      await Promise.all(checks);
       expect(shared.windowFace(joiner)).toEqual({
         status: "unverified",
         userId: "user-2",

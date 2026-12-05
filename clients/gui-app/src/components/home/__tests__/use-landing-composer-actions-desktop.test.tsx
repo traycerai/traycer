@@ -263,7 +263,7 @@ describe("useLandingComposerActions", () => {
       );
 
       submitDraft(result, "draft-held");
-      await act(() => dispatchedCreate.promise);
+      await dispatchedCreate.promise;
       expect(createCalls()).toHaveLength(1);
       const epicId = createdEpicIdFromRequests();
       expect(desktop.stamps()["draft-held"]).toMatchObject({
@@ -713,12 +713,10 @@ describe("useLandingComposerActions", () => {
       await vi.waitFor(() => {
         expect(useLandingDraftStore.getState().drafts).toEqual([]);
       });
-      await act(async () => {
-        const deliveries = await finalized.promise;
-        expect(deliveries).toMatchObject([
-          { draftId: "draft-answered", final: true },
-        ]);
-      });
+      const deliveries = await finalized.promise;
+      expect(deliveries).toMatchObject([
+        { draftId: "draft-answered", final: true },
+      ]);
       expect(desktop.draftIds("w2")).toHaveLength(1);
       expect(desktop.draftIds("w2")).not.toContain("draft-answered");
       expect(landingDraftIsRetired("draft-answered")).toBe(true);

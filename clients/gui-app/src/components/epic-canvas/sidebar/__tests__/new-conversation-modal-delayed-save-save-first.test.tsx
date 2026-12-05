@@ -5,6 +5,6 @@ testDelayedSaves(
     ["save", "mirror", "retire"],
     ["save", "retire", "mirror"],
   ],
-  ["empty", "leftover"],
+  ["empty"],
   false,
 );

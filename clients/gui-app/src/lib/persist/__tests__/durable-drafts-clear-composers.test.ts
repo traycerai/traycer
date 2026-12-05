@@ -231,8 +231,8 @@ describe("Clear local app state", () => {
 
     await act(async () => {
       await main.service.clear({ requestId: "clear" });
-      await late.attach();
     });
+    await late.attach();
     expect(editor.resetContent).toHaveBeenLastCalledWith(EMPTY_COMPOSER_DOC, {
       from: 1,
       to: 1,
@@ -249,9 +249,7 @@ describe("Clear local app state", () => {
     const main = await launchMain();
     const late = await openDraftWindowLateAttach(main, "w2", () => undefined);
     const { editor, view } = await renderLateComposer(late);
-    await act(async () => {
-      await late.attach();
-    });
+    await late.attach();
     const preferences = await import("@/lib/persist/preference-storage");
 
     await act(async () => {
@@ -268,9 +266,7 @@ describe("Clear local app state", () => {
     const late = await openDraftWindowLateAttach(main, "w2", () => undefined);
     const { editor, view, EMPTY_COMPOSER_DOC } = await renderLateComposer(late);
 
-    await act(async () => {
-      await late.attach();
-    });
+    await late.attach();
     expect(editor.resetContent).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -296,9 +292,7 @@ describe("Clear local app state", () => {
       to: 1,
     });
 
-    await act(async () => {
-      await late.attach();
-    });
+    await late.attach();
     expect(editor.resetContent).toHaveBeenCalledTimes(1);
     view.unmount();
   });

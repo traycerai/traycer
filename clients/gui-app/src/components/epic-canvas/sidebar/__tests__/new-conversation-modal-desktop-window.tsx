@@ -161,9 +161,7 @@ export async function openModalWindow(
         : extractPlainTextFromComposerJSONContent(content);
     },
     attachPreferences: () =>
-      rtl.act(async () => {
-        await attachLate(persistKey(STORE_KEYS.newConversationDraft));
-      }),
+      attachLate(persistKey(STORE_KEYS.newConversationDraft)),
     clearInAnotherWindow: () =>
       rtl.act(async () => {
         await clearing.service.clear({ requestId: "clear" });
