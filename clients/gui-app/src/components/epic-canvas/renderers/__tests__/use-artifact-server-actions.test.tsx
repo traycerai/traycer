@@ -206,6 +206,8 @@ describe("useArtifactServerActions", () => {
         },
       }));
     });
+    expect(canWriteNow()).toBe(true);
+    expect(canCommentNow()).toBe(true);
     unsubscribe();
   });
 

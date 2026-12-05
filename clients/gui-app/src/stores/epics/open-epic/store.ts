@@ -132,7 +132,6 @@ import {
 import {
   positionProvesArchive,
   proveAcknowledgedArchive,
-  proveArchiveServedAgain,
   type AcknowledgedArchiveProof,
   withUnansweredEdits,
   type ArtifactSeedRequirement,
@@ -150,7 +149,6 @@ import {
 } from "./runtime/worker/proved-body-sources";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
-  servedByItsConfirmer,
   servesOnlyTheRoom,
   type DocumentStreamMinor,
 } from "./runtime/judge-successor-body";
@@ -3898,20 +3896,7 @@ export function createOpenEpicStore(
     }
 
     /**
-     * Whether this session's computer is the one that confirmed what `origin`
-     * archived, on a document that session knew to be on the chain.
-     */
-    function isServedAgain(origin: OpenEpicStoreHandle): boolean {
-      return servedByItsConfirmer(
-        origin.bodiesOnChain?.().has(artifactId) === true,
-        origin.hostId,
-        hostId,
-      );
-    }
-
-    /**
-     * Whether the seed's chain position, or its being served again by the
-     * computer that confirmed the words, proves a held display whose only work
+     * Whether the seed's chain position proves a held display whose only work
      * is words the host acknowledged: the seed holds them, and the display owes
      * nothing else a seed must hold (design C §2, §7 row 3). Other content it
      * shows may be older on the seed, as for any display that owes nothing.
@@ -3930,10 +3915,8 @@ export function createOpenEpicStore(
         owedCuts === 0 &&
         held.source.mountedBodyOwesUnacknowledgedWork?.(artifactId) === false &&
         archived.length > 0 &&
-        archived.every(
-          ({ origin, archive }) =>
-            isServedAgain(origin) ||
-            positionProvesArchive(archive, seed.publishedSeq),
+        archived.every(({ archive }) =>
+          positionProvesArchive(archive, seed.publishedSeq),
         )
       );
     }
@@ -3982,8 +3965,7 @@ export function createOpenEpicStore(
     }): HeldBodyFollow | null {
       if (
         held === null ||
-        !positionProvesHeldDisplay(held, owedCuts, archived, seed) ||
-        !proveArchivedSources(archived, seed, new Map(), null)
+        !positionProvesHeldDisplay(held, owedCuts, archived, seed)
       )
         return null;
       const awaitsService = () =>
@@ -4134,7 +4116,7 @@ export function createOpenEpicStore(
       }));
       const archived = readAcknowledgedSources();
       const archives = new Map<object, AcknowledgedArchiveProof>();
-      if (held === null && archived.length === 0)
+      if (held === null && archived.length === 0 && owedCuts === 0)
         return {
           kind: "ready",
           seed: null,
@@ -4207,9 +4189,7 @@ export function createOpenEpicStore(
       const heldRuling =
         held === null ? null : await ruleOnHeldDisplay(held, seed, isFresh);
       if (heldRuling !== null && heldRuling.kind !== "ruled") return heldRuling;
-      const confirmedCopy =
-        heldRuling?.ruling.kind === "proved" ? heldRuling : null;
-      if (!proveArchivedSources(archived, seed, archives, confirmedCopy))
+      if (!proveArchivedSources(archived, seed, archives))
         return { kind: "wait", for: "proof" };
       return { kind: "ready", seed, archives, isFresh, heldRuling };
     }
@@ -4217,7 +4197,6 @@ export function createOpenEpicStore(
     /** The held display's document, and what the seed allows for it. */
     interface HeldBodyRuling {
       readonly kind: "ruled";
-      readonly origin: OpenEpicStoreHandle;
       readonly docGuid: string | null;
       readonly ruling: OutgoingBodyRuling;
     }
@@ -4247,7 +4226,6 @@ export function createOpenEpicStore(
         ? { kind: "wait", for: "proof" }
         : {
             kind: "ruled",
-            origin,
             docGuid: requirement.sourceDocGuid,
             ruling,
           };
@@ -4257,29 +4235,15 @@ export function createOpenEpicStore(
      * Proves each acknowledged archive against the seed into `archives`, false
      * until the seed holds every acknowledged cut. A host keeps the words it
      * acknowledged, so one is settled when a seed holds it and never replayed
-     * onto another seed: the body waits for that seed. `confirmedCopy` names a
-     * document whose whole confirmed copy the seed is proved to hold, and so
-     * every cut acknowledged on it.
+     * onto another seed: the body waits for that seed.
      */
     function proveArchivedSources(
       archived: readonly AcknowledgedSource[],
       seed: ArtifactBodyTakeoverSeed,
       archives: Map<object, AcknowledgedArchiveProof>,
-      confirmedCopy: {
-        readonly origin: OpenEpicStoreHandle;
-        readonly docGuid: string | null;
-      } | null,
     ): boolean {
       for (const { origin, archive } of archived) {
-        const held =
-          isServedAgain(origin) ||
-          (confirmedCopy?.origin === origin &&
-            archive.every(
-              ({ source }) => source.sourceDocGuid === confirmedCopy.docGuid,
-            ));
-        const proof = held
-          ? proveArchiveServedAgain(artifactId, archive, seed)
-          : proveAcknowledgedArchive(artifactId, archive, seed);
+        const proof = proveAcknowledgedArchive(artifactId, archive, seed);
         if (
           proof === null ||
           archive.some(({ cutId }) => proof.cuts.get(cutId) !== true)
@@ -4703,8 +4667,7 @@ export function createOpenEpicStore(
             const documents = unknown.get(origin);
             if (documents === undefined) continue;
             const requirements = await readOutgoingRequirements(origin);
-            const copy = readSuccessorCopy();
-            if (copy === null) break;
+            if (seed === null || !isFresh()) break;
             const known =
               rulings.get(origin) ?? new Map<string, OutgoingBodyRuling>();
             rulings.set(origin, known);
@@ -4716,7 +4679,7 @@ export function createOpenEpicStore(
               const outgoing = withUnansweredEdits(requirement, requirements);
               known.set(
                 docGuid,
-                ruleOnSource(origin, outgoing, target.docGuid, copy),
+                ruleOnSource(origin, outgoing, target.docGuid, seed),
               );
             }
           }
@@ -4768,24 +4731,6 @@ export function createOpenEpicStore(
             );
             return [];
           }
-        }
-
-        /** The copy read for the proof, or the one this window shows. */
-        function readSuccessorCopy(): Pick<
-          SuccessorCopy,
-          "update" | "receipt" | "publishedSeq"
-        > | null {
-          if (seed !== null) return seed;
-          const resident = bodyDocs.fragment(artifactId, artifactId)?.doc;
-          if (resident === null || resident === undefined) return null;
-          return {
-            update: Y.encodeStateAsUpdate(resident),
-            receipt: undefined,
-            publishedSeq:
-              storeApi?.getState().artifactRooms.bodyPublishedSeqByArtifactId?.[
-                artifactId
-              ],
-          };
         }
 
         function tryAcknowledgeArchivePrefix(

@@ -801,16 +801,32 @@ describe("readBodyDelivery on the session that served the pool", () => {
 });
 
 describe("guard: the same computer returns without a word it confirmed", () => {
-  // The window does not move. The computer set its log aside and serves a copy
-  // without `vda`. Words typed while it was away are kept as a whole line, so
-  // `vda` may be there twice and is never lost (RELEASE.md, "Where the only
-  // proof is ..."). `confirmed only` is proof's test 13.
+  // The replacement seed omits the original confirmed edit. The held editor
+  // stays writable until that exact Yjs edit reaches the replacement.
   it.each([
-    { label: "in the same epoch", epoch: "same" as const },
-    { label: "in a new epoch", epoch: "new" as const },
+    {
+      label: "in the same epoch after the editor visibly waits",
+      epoch: "same" as const,
+      catchUpOrder: "after-visible-wait" as const,
+    },
+    {
+      label: "in a new epoch after the editor visibly waits",
+      epoch: "new" as const,
+      catchUpOrder: "after-visible-wait" as const,
+    },
+    {
+      label: "in the same epoch before the first proof read",
+      epoch: "same" as const,
+      catchUpOrder: "before-first-proof-read" as const,
+    },
+    {
+      label: "in a new epoch before the first proof read",
+      epoch: "new" as const,
+      catchUpOrder: "before-first-proof-read" as const,
+    },
   ])(
-    "the line typed while it was away is kept whole, $label",
-    async ({ epoch }) => {
+    "the outgoing edit is placed once after destination coverage, $label",
+    async ({ epoch, catchUpOrder }) => {
       const rig = await openReleaseRig({
         name: nextName(),
         paragraphs: line(),
@@ -821,15 +837,46 @@ describe("guard: the same computer returns without a word it confirmed", () => {
       await rig.sameComputerAnswers();
       rig.sameComputerAway();
       await rig.type(edits.append(0, "vdb"));
-      await rig.sameComputerReturns(line(), epoch);
+      await rig.sameComputerReturns(line(), epoch, catchUpOrder);
+
+      let writesBeforeCatchup = 0;
+      if (catchUpOrder === "after-visible-wait") {
+        const waiting = rig.snapshot();
+        expect(waiting).toMatchObject({
+          shown: line("vda", "vdb"),
+          computer: line(),
+          held: "host-a",
+          unsynced: true,
+          computerWrites: 0,
+        });
+        expect(waiting.carrySources).toBeGreaterThan(0);
+        writesBeforeCatchup = waiting.computerWrites;
+        await rig.sameComputerPublishesConfirmedEdit();
+      }
 
       await rig.reaches({
-        text: [...line(), ...line("vda", "vdb")],
+        text: line("vda", "vdb"),
         order: "exact",
       });
       const end = rig.snapshot();
+      expect(end.computerWrites).toBe(writesBeforeCatchup + 1);
       expect(occurrences(end.computer, "vdb")).toBe(1);
       expect(occurrences(end.computer, "vda")).toBe(1);
+      const saved = new Y.Doc();
+      try {
+        Y.applyUpdate(saved, rig.computerSavedUpdate());
+        const paragraph = saved
+          .getXmlFragment(artifactBodyFragmentName(rig.artifactId))
+          .get(0);
+        if (!(paragraph instanceof Y.XmlElement))
+          throw new Error("expected saved paragraph");
+        const text = paragraph.get(0);
+        if (!(text instanceof Y.XmlText))
+          throw new Error("expected saved paragraph text");
+        expect([text.toString()]).toEqual(line("vda", "vdb"));
+      } finally {
+        saved.destroy();
+      }
     },
     20_000,
   );

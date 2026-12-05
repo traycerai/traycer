@@ -1,5 +1,5 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import { yXmlFragmentToProseMirrorRootNode } from "@tiptap/y-tiptap";
+import { containsUniqueBodyBasis } from "@/lib/editor/place-uncovered-body-changes";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
   ArtifactBodyCarryManifest,
@@ -280,7 +280,7 @@ export type ArchiveProofSeed = Pick<
  * Which archived cuts `seed` holds. Where the seed and an entry's
  * acknowledgement both state a position, the positions alone decide: a seed at
  * an earlier one has not taken the entry in, whatever its receipt or content
- * shows. Otherwise the seed's receipt or the archive's structure proves it.
+ * shows. Otherwise the receipt, covered Yjs history or exact authored content proves it.
  */
 export function proveAcknowledgedArchive(
   artifactId: string,
@@ -292,35 +292,78 @@ export function proveAcknowledgedArchive(
   const receipted = receiptCoveredCuts(artifactId, archive, seed.receipt);
   const positioned = positionCoveredCuts(archive, seed.publishedSeq);
   const structural = proveArchiveStructure(artifactId, archive, destination);
-  if (structural === null && receipted.size === 0 && positioned.size === 0)
-    return null;
   const cuts = new Map(
-    archive.map(({ cutId, publishedSeq }) => [
+    archive.map(({ cutId, publishedSeq, source }) => [
       cutId,
       publishedSeq !== null && seed.publishedSeq !== undefined
         ? positioned.has(cutId)
-        : receipted.has(cutId) || structural?.get(cutId) === true,
+        : receipted.has(cutId) ||
+          snapshotContainsBodyUpdate(destination.snapshot, source.rawUpdate) ||
+          structural?.get(cutId) === true,
     ]),
   );
+  if (structural === null && ![...cuts.values()].some(Boolean)) return null;
   return { seedSnapshot: Y.encodeSnapshot(destination.snapshot), cuts };
 }
 
-/**
- * The proof of an archive whose own computer serves the seed
- * (`servedByItsConfirmer`): the seed holds every entry. Null while the seed
- * cannot be read.
- */
-export function proveArchiveServedAgain(
+function sharesHistory(a: Y.Snapshot, b: Y.Snapshot): boolean {
+  return [...a.sv.keys()].some((client) => b.sv.has(client));
+}
+
+function containsIndependentBasis(
+  needed: ArtifactBodyReplayProof,
+  seed: ArtifactBodyReplayProof,
+): boolean {
+  return (
+    needed.canvas === null &&
+    seed.canvas === null &&
+    needed.body !== null &&
+    seed.body !== null &&
+    containsUniqueBodyBasis(needed.body, seed.body)
+  );
+}
+
+/** A match among additional peer blocks cannot prove a missing deletion or a block's insertion site. */
+function editedExistingBlocks(
   artifactId: string,
-  archive: readonly AcknowledgedBodyCarry[],
-  seed: ArchiveProofSeed,
-): AcknowledgedArchiveProof | null {
-  const destination = decodeArchiveAuthority(artifactId, seed.update);
-  if (destination === null) return null;
-  return {
-    seedSnapshot: Y.encodeSnapshot(destination.snapshot),
-    cuts: new Map(archive.map(({ cutId }) => [cutId, true])),
-  };
+  source: AcknowledgedBodyCarry["source"],
+): boolean {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, source.baseUpdate);
+    const fragment = doc.getXmlFragment(artifactBodyFragmentName(artifactId));
+    const original = fragment.toArray();
+    Y.applyUpdate(doc, source.localUpdate);
+    const edited = fragment.toArray();
+    return (
+      original.length === edited.length &&
+      original.every((block, i) => block === edited[i])
+    );
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** An exact document boundary proves its preceding chain. A block match proves this edit alone. */
+function matchArchiveBoundary(
+  entry: AcknowledgedBodyCarry,
+  base: ArtifactBodyReplayProof,
+  local: ArtifactBodyReplayProof,
+  destination: ArtifactBodyReplayProof,
+): "before" | "after" | "blocks" | null {
+  if (!sharesHistory(destination.snapshot, local.snapshot)) {
+    if (sameArchiveContent(destination, local)) return "after";
+    if (
+      containsIndependentBasis(local, destination) &&
+      snapshotContainsSnapshot(local.snapshot, base.snapshot) &&
+      editedExistingBlocks(entry.artifactId, entry.source)
+    )
+      return "blocks";
+  }
+  return !sharesHistory(destination.snapshot, base.snapshot) &&
+    sameArchiveContent(destination, base)
+    ? "before"
+    : null;
 }
 
 function proveArchiveStructure(
@@ -332,7 +375,6 @@ function proveArchiveStructure(
   if (first === undefined) return null;
 
   const independent = new Map<string, boolean>();
-  let allMatchIndependently = true;
   let matchesChain = true;
   let coveredThrough = -1;
   let latestRequiredBoundary = 0;
@@ -343,15 +385,13 @@ function proveArchiveStructure(
     const base = decodeArchiveAuthority(artifactId, source.baseUpdate);
     const local = decodeArchiveAuthority(artifactId, source.localUpdate);
     if (base === null || local === null) return null;
-    const matchesBase = sameArchiveContent(destination, base);
-    const matchesLocal = sameArchiveContent(destination, local);
-    if (matchesBase || matchesLocal) independent.set(entry.cutId, matchesLocal);
-    else allMatchIndependently = false;
+    const match = matchArchiveBoundary(entry, base, local, destination);
+    if (match !== null) independent.set(entry.cutId, match !== "before");
     if (!followsArchive(first, entry, previous, base)) matchesChain = false;
     if (previous !== null && !sameArchiveContent(previous.proof, base))
       latestRequiredBoundary = index;
-    if (matchesBase) coveredThrough = index;
-    if (matchesLocal) coveredThrough = index + 1;
+    if (match === "before") coveredThrough = index;
+    if (match === "after") coveredThrough = index + 1;
     previous = { proof: local, sequence: source.includedLocalSequence };
   }
   if (matchesChain && coveredThrough >= latestRequiredBoundary) {
@@ -359,7 +399,10 @@ function proveArchiveStructure(
       archive.map(({ cutId }, index) => [cutId, index < coveredThrough]),
     );
   }
-  return allMatchIndependently ? independent : null;
+  return independent.size === archive.length ||
+    [...independent.values()].some(Boolean)
+    ? independent
+    : null;
 }
 
 /**
@@ -400,53 +443,25 @@ export function seedCoversOutgoingBody(
       ? "unknown"
       : compareArtifactSeedCoverage(receipt, requirement.receipt);
   if (verdict === "covered") return true;
-  if (verdict === "insufficient")
-    return coversConfirmedBasis(requirement, receipt);
+  if (verdict === "insufficient" && coversConfirmedBasis(requirement, receipt))
+    return true;
   if (requirement.coveredUpdate === null) return false;
 
-  // Compare persisted nodes and marks across Yjs identities. Rendering as
-  // Markdown would discard information such as anchored comment ranges.
-  const covered = new Y.Doc();
-  const seed = new Y.Doc();
-  try {
-    Y.applyUpdate(covered, requirement.coveredUpdate);
-    Y.applyUpdate(seed, seedUpdate);
-    if (
-      covered.store.pendingStructs !== null ||
-      covered.store.pendingDs !== null ||
-      seed.store.pendingStructs !== null ||
-      seed.store.pendingDs !== null
-    ) {
-      return false;
-    }
-    // The schema reader can repair unreadable content by deleting it from
-    // the scratch replica. A repaired view cannot prove the seed covers it.
-    const decoding = { repaired: false };
-    const noteRepair = () => {
-      decoding.repaired = true;
-    };
-    covered.on("update", noteRepair);
-    seed.on("update", noteRepair);
-    const name = artifactBodyFragmentName(requirement.artifactId);
-    // Compare with the proof schema: the replay schema's nodes and marks with
-    // the attributes the host keeps. A host-written reference then reads as
-    // the host wrote it, and an attribute only this app's editor declares,
-    // which the host drops from its copy, does not fail the comparison. An
-    // element the schema does not declare is still repaired away and refuses
-    // the comparison, as readReplayBody refuses it.
-    const coveredBody = yXmlFragmentToProseMirrorRootNode(
-      covered.getXmlFragment(name),
-      artifactProofSchema,
-    );
-    const seedBody = yXmlFragmentToProseMirrorRootNode(
-      seed.getXmlFragment(name),
-      artifactProofSchema,
-    );
-    return !decoding.repaired && coveredBody.eq(seedBody);
-  } catch {
-    return false;
-  } finally {
-    covered.destroy();
-    seed.destroy();
-  }
+  const confirmed = decodeArchiveAuthority(
+    requirement.artifactId,
+    requirement.coveredUpdate,
+  );
+  const destination = decodeArchiveAuthority(
+    requirement.artifactId,
+    seedUpdate,
+  );
+  if (confirmed === null || destination === null) return false;
+  if (snapshotContainsSnapshot(destination.snapshot, confirmed.snapshot))
+    return true;
+  return (
+    verdict !== "insufficient" &&
+    !sharesHistory(destination.snapshot, confirmed.snapshot) &&
+    (sameArchiveContent(destination, confirmed) ||
+      containsIndependentBasis(confirmed, destination))
+  );
 }

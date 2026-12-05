@@ -299,6 +299,10 @@ export interface ReleaseRig {
   readonly newPoolSeeds: (
     seed: Pick<SeedOptions, "paragraphs" | "position" | "receipt">,
   ) => Promise<void>;
+  /** The same computer restarts and serves a fresh snapshot on a new session. */
+  readonly restartComputer: (
+    seed: Pick<SeedOptions, "paragraphs" | "position" | "makeBody">,
+  ) => Promise<void>;
   /** The computer the window is on takes what was sent and answers it. */
   readonly sameComputerAnswers: () => Promise<void>;
   /** That computer's lane drops. */
@@ -310,7 +314,10 @@ export interface ReleaseRig {
   readonly sameComputerReturns: (
     paragraphs: readonly string[],
     epoch: "same" | "new",
+    catchUpOrder: "after-visible-wait" | "before-first-proof-read",
   ) => Promise<void>;
+  /** The computer sends the previously confirmed edit on its current body lane. */
+  readonly sameComputerPublishesConfirmedEdit: () => Promise<void>;
   /** From now on the computer takes what it is sent and never answers. */
   readonly computerStopsAnswering: () => void;
   /** That computer's lane drops. */
@@ -752,6 +759,8 @@ export async function openReleaseRig(
 
   const source = await openHost("host-a", 0, `${name}-first-epoch`);
   const sourceDoc = served(base, initialParagraphs, undefined);
+  const sourceBaseUpdate = Y.encodeStateAsUpdate(sourceDoc);
+  const confirmedSourceUpdates: Uint8Array[] = [];
   await act(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
       position: undefined,
@@ -1073,8 +1082,11 @@ export async function openReleaseRig(
       await waitFor(() =>
         expect(source.lane.updates.length).toBeGreaterThan(sourceTaken),
       );
-      for (const { update } of source.lane.updates.slice(sourceTaken))
+      const writes = source.lane.updates.slice(sourceTaken);
+      for (const { update } of writes) {
         Y.applyUpdate(sourceDoc, update);
+        confirmedSourceUpdates.push(update);
+      }
       sourceTaken = source.lane.updates.length;
       await act(async () => {
         sendAck(source.lane, source.guid, sourceDoc, undefined);
@@ -1091,35 +1103,69 @@ export async function openReleaseRig(
           null,
         ),
       ),
-    sameComputerReturns: async (paragraphs, epoch) => {
+    sameComputerReturns: async (paragraphs, epoch, catchUpOrder) => {
       const nextEpoch = epoch === "new" ? `${source.epoch}-2` : source.epoch;
-      if (epoch === "new")
+      const oldLane = source.session.bodyLanes.findLast(
+        (lane) => lane.artifactId === artifactId && !lane.closed,
+      );
+      assertTestFixture(oldLane, "expected the computer's outgoing body lane");
+      const returned = served(
+        base + 4,
+        paragraphs,
+        makeBodyFromUpdate(sourceBaseUpdate),
+      );
+      const returnedGuid = `${source.guid}-2`;
+      if (epoch === "new") {
         act(() => {
           source.session.status.onSnapshot(statusSnapshot(nextEpoch), true);
           source.session.state.onSnapshot(stateSnapshot(nextEpoch));
         });
-      await flushAll();
-      const live = () =>
-        source.session.bodyLanes
-          .filter((lane) => lane.artifactId === artifactId && !lane.closed)
-          .at(-1);
-      await waitFor(() => expect(live()?.authorityEpoch).toBe(nextEpoch));
-      const lane = live();
-      assertTestFixture(lane, "expected the computer's body lane");
-      const returned = served(base + 4, paragraphs, undefined);
-      computerRef.doc = returned;
-      computerRef.lane = lane;
-      computerRef.worker = source.worker;
-      computerRef.epoch = nextEpoch;
-      computerRef.guid = `${source.guid}-2`;
-      computerRef.taken = lane.updates.length;
-      act(() => lane.callbacks.onConnectionStatus("open", null, null, null));
-      await act(async () => {
-        sendDoc(lane, computerRef.guid, returned, {
+      } else {
+        act(() =>
+          oldLane.callbacks.onConnectionStatus("open", null, null, null),
+        );
+        sendDoc(oldLane, returnedGuid, returned, {
           position: undefined,
           receipt: undefined,
         });
         await source.worker.flush();
+      }
+      const next = await openHost("host-a", 1, nextEpoch);
+      computerSession = next.session;
+      computerRef.doc = returned;
+      computerRef.lane = next.lane;
+      computerRef.worker = next.worker;
+      computerRef.epoch = nextEpoch;
+      computerRef.guid = returnedGuid;
+      computerRef.taken = 0;
+      computerRef.answers = true;
+      computerRef.position = undefined;
+      await act(async () => {
+        sendDoc(next.lane, returnedGuid, returned, {
+          position: undefined,
+          receipt: undefined,
+        });
+        if (catchUpOrder === "before-first-proof-read") {
+          const update = confirmedSourceUpdates.at(0);
+          assertTestFixture(update, "expected a previously confirmed edit");
+          Y.applyUpdate(returned, update);
+          sendUpdate(next.lane, returnedGuid, update, undefined);
+        }
+        await next.worker.flush();
+      });
+      await serveComputer();
+    },
+    sameComputerPublishesConfirmedEdit: async () => {
+      const update = confirmedSourceUpdates.at(0);
+      assertTestFixture(update, "expected a previously confirmed edit");
+      const { doc, lane, worker } = computerRef;
+      assertTestFixture(doc, "the computer has no saved copy");
+      assertTestFixture(lane, "the computer has no body lane");
+      assertTestFixture(worker, "the computer has no worker");
+      Y.applyUpdate(doc, update);
+      await act(async () => {
+        sendUpdate(lane, computerRef.guid, update, undefined);
+        await worker.flush();
       });
       await serveComputer();
     },
@@ -1250,6 +1296,31 @@ export async function openReleaseRig(
       await waitFor(() =>
         expect(active.store.getState().accessLost).toBe(true),
       );
+    },
+    restartComputer: async (seed) => {
+      const nextEpoch = `${name}-computer-restart`;
+      act(() => {
+        source.session.status.onSnapshot(statusSnapshot(nextEpoch), true);
+      });
+      const next = await openHost("host-a", 1, nextEpoch);
+      const doc = served(base + 6, seed.paragraphs, seed.makeBody);
+      computerSession = next.session;
+      computerRef.doc = doc;
+      computerRef.lane = next.lane;
+      computerRef.worker = next.worker;
+      computerRef.epoch = next.epoch;
+      computerRef.guid = next.guid;
+      computerRef.taken = 0;
+      computerRef.answers = true;
+      computerRef.position = seed.position;
+      await act(async () => {
+        sendDoc(next.lane, next.guid, doc, {
+          position: seed.position,
+          receipt: undefined,
+        });
+        await next.worker.flush();
+      });
+      await serveComputer();
     },
     newPoolSeeds: async (seed) => {
       const old = pool();
