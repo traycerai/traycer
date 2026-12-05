@@ -609,6 +609,17 @@ describe("resolveActiveProfileForHarness", () => {
     ).toBeNull();
   });
 
+  it("keeps the committed account when the picker browsed Terminal before the seed moved it", () => {
+    expect(
+      resolveActiveProfileForHarness({
+        harnessId: "claude",
+        profiles: profilesWithAmbient,
+        browsedProfileId: null,
+        selectedProfileId: "work-uuid",
+      }),
+    ).toBe("work-uuid");
+  });
+
   it("falls back to the selected profile id when the browsed one doesn't belong here", () => {
     expect(
       resolveActiveProfileForHarness({

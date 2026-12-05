@@ -1,5 +1,6 @@
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -13,7 +14,10 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
+import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type {
   ProviderCliState,
   ProviderProfile,
@@ -25,8 +29,9 @@ import {
 import type { RemovedProviderProfile } from "@/components/providers/provider-profile-model";
 
 const dialogMocks = vi.hoisted(() => ({
-  createMutate:
-    vi.fn<(input: { readonly settings: ChatRunSettings | null }) => void>(),
+  createRequests: [] as CreateChatMutationInput[],
+  listVersion: 0,
+  listeners: new Set<() => void>(),
   providersByClient: new Map<unknown, ProviderCliState[]>(),
   removedByClient: new Map<unknown, RemovedProviderProfile[]>(),
   clientsByHostId: new Map<string, unknown>(),
@@ -41,30 +46,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 });
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({ data: undefined }),
-}));
-vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
-  useEpicCreateChatForHost: () => ({
-    mutate: dialogMocks.createMutate,
-    isPending: false,
-    error: null,
-    variables: null,
-    reset: () => undefined,
-    data: null,
-    isError: false,
-    isSuccess: false,
-    status: "idle",
-  }),
-  useEpicCreateChatForHostClient: () => ({
-    mutate: dialogMocks.createMutate,
-    isPending: false,
-    error: null,
-    variables: null,
-    reset: () => undefined,
-    data: null,
-    isError: false,
-    isSuccess: false,
-    status: "idle",
-  }),
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) => {
@@ -107,90 +88,97 @@ vi.mock("@/hooks/epic/use-epic-attach-environment-mutation", () => ({
     },
   }),
 }));
-vi.mock("@/hooks/host/use-host-query", () => ({
-  useHostQuery: (args: {
-    readonly client: unknown;
-    readonly options: { readonly enabled: boolean } | null | undefined;
-  }) => {
-    const enabled =
-      args.options !== null &&
-      args.options !== undefined &&
-      args.options.enabled;
-    if (!enabled) return { data: undefined };
-    const providers = dialogMocks.providersByClient.get(args.client);
-    if (providers === undefined) return { data: undefined };
-    return {
-      data: {
-        providers,
-        native: null,
-        removedProfiles: dialogMocks.removedByClient.get(args.client) ?? [],
-      },
-    };
-  },
-}));
+// Reads the answer through `useSyncExternalStore`, so `deliverLists` re-renders
+// every reader of the providers list, the way a query answer does.
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...actual,
+    useHostQuery: (args: {
+      readonly client: unknown;
+      readonly options: { readonly enabled: boolean } | null | undefined;
+    }) => {
+      useSyncExternalStore(
+        (listener) => {
+          dialogMocks.listeners.add(listener);
+          return () => dialogMocks.listeners.delete(listener);
+        },
+        () => dialogMocks.listVersion,
+      );
+      const enabled =
+        args.options !== null &&
+        args.options !== undefined &&
+        args.options.enabled;
+      if (!enabled) return { data: undefined };
+      const providers = dialogMocks.providersByClient.get(args.client);
+      if (providers === undefined) return { data: undefined };
+      return {
+        data: {
+          providers,
+          native: null,
+          removedProfiles: dialogMocks.removedByClient.get(args.client) ?? [],
+        },
+      };
+    },
+  };
+});
+// The real picker's same-provider account row commits through
+// `commitProfileSelection`; model rows through `commitSelection` with the
+// committed account.
 vi.mock("@/components/home/pickers/harness-model-picker", async () => {
-  const { commitSelection } =
+  const { commitSelection, commitProfileSelection } =
     await import("@/stores/composer/commit-selection");
   const { ProfileDropdown } =
     await import("@/components/providers/profile-dropdown");
   const { resolveProfilePin } =
     await import("@/components/providers/provider-profile-model");
+  const { useStore } = await import("zustand");
   return {
-    HarnessModelPicker: (props: {
-      readonly store: Parameters<typeof commitSelection>[0];
-    }) => (
-      <>
-        <ProfileDropdown
-          providerLabel="Claude"
-          profiles={dialogMocks.profiles}
-          pin={resolveProfilePin(dialogMocks.profiles, [], "row-a")}
-          unresolvedTriggerProfile={null}
-          onSelectProfile={(profileId) => {
-            commitSelection(
-              props.store,
-              "claude",
-              "claude-opus-4-7",
-              profileId,
-            );
-          }}
-          onCreateProfile={null}
-          createProfileDisabled={false}
-          createProfileDisabledReason={undefined}
-          shortcutHintForIndex={() => null}
-          profileEnablementPending={null}
-          contentContainer={null}
-          onCloseAutoFocus={null}
-          usagePresentation={null}
-          eligibilityControls={null}
-          admissionByProfileId={null}
-          showTerminalBadge
-          terminalComputerName={null}
-        />
-        <button
-          type="button"
-          aria-label="Pick row-b"
-          onClick={() => {
-            commitSelection(props.store, "claude", "claude-opus-4-7", "row-b");
-          }}
-        >
-          Pick row-b
-        </button>
-        <button
-          type="button"
-          aria-label="Pick another model"
-          onClick={() => {
-            commitSelection(
-              props.store,
-              "claude",
-              "claude-sonnet-4-5",
-              "row-a",
-            );
-          }}
-        >
-          Pick another model
-        </button>
-      </>
-    ),
+    HarnessModelPicker: (props: { readonly store: ComposerToolbarStore }) => {
+      const committed = useStore(props.store, (s) => s.selection.profileId);
+      return (
+        <>
+          <ProfileDropdown
+            providerLabel="Claude"
+            profiles={dialogMocks.profiles}
+            pin={resolveProfilePin(dialogMocks.profiles, [], committed)}
+            unresolvedTriggerProfile={null}
+            onSelectProfile={(profileId) => {
+              commitProfileSelection(props.store, profileId);
+            }}
+            onCreateProfile={null}
+            createProfileDisabled={false}
+            createProfileDisabledReason={undefined}
+            shortcutHintForIndex={() => null}
+            profileEnablementPending={null}
+            contentContainer={null}
+            onCloseAutoFocus={null}
+            usagePresentation={null}
+            eligibilityControls={null}
+            admissionByProfileId={null}
+            showTerminalBadge
+            terminalComputerName={null}
+          />
+          <output aria-label="Committed account">{committed ?? "none"}</output>
+          <button
+            type="button"
+            aria-label="Pick another model"
+            onClick={() => {
+              commitSelection(
+                props.store,
+                "claude",
+                "claude-sonnet-4-5",
+                props.store.getState().selection.profileId,
+              );
+            }}
+          >
+            Pick another model
+          </button>
+        </>
+      );
+    },
   };
 });
 vi.mock("@/components/home/pickers/agent-mode-toggle", () => ({
@@ -287,9 +275,21 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => `req-${hostId}`,
-      handlers: {},
+      handlers: {
+        "epic.createChat": (params) => {
+          dialogMocks.createRequests.push(params);
+          return { chatId: params.chatId };
+        },
+      },
     }),
   });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "token-fork-test",
+      user: createAuthenticatedUserFixture(undefined),
+    }),
+  );
   return spine.createRequester(entry);
 }
 
@@ -348,23 +348,34 @@ function forkTarget(
   };
 }
 
-function install(input: {
+/** Delivers an answer for a host's providers list and re-renders its readers. */
+async function deliverLists(input: {
   readonly profiles: readonly ProviderProfile[];
   readonly removed: readonly RemovedProviderProfile[];
-}): void {
-  dialogMocks.profiles = [...input.profiles];
-  dialogMocks.providersByClient.set(TAB_HOST_CLIENT, [
-    providerState({
-      providerId: "claude-code",
-      authStatus: "authenticated",
-      profiles: input.profiles,
-    }),
-  ]);
-  dialogMocks.removedByClient.set(TAB_HOST_CLIENT, [...input.removed]);
+  readonly client: unknown;
+}): Promise<void> {
+  await act(() => {
+    if (input.client === TAB_HOST_CLIENT) {
+      dialogMocks.profiles = [...input.profiles];
+    }
+    dialogMocks.providersByClient.set(input.client, [
+      providerState({
+        providerId: "claude-code",
+        authStatus: "authenticated",
+        profiles: input.profiles,
+      }),
+    ]);
+    dialogMocks.removedByClient.set(input.client, [...input.removed]);
+    dialogMocks.listVersion += 1;
+    for (const listener of dialogMocks.listeners) listener();
+    return Promise.resolve();
+  });
 }
 
-function forkButton(): HTMLButtonElement {
-  return screen.getByRole<HTMLButtonElement>("button", { name: "Fork" });
+async function deliverTabList(
+  profiles: readonly ProviderProfile[],
+): Promise<void> {
+  await deliverLists({ profiles, removed: [], client: TAB_HOST_CLIENT });
 }
 
 function titleTheFork(): void {
@@ -373,119 +384,135 @@ function titleTheFork(): void {
   });
 }
 
-async function submitFork(): Promise<{
-  readonly settings: ChatRunSettings | null;
-}> {
+/** The `epic.createChat` request that reached the host's messenger. */
+async function submitFork(): Promise<CreateChatMutationInput> {
   titleTheFork();
+  const fork = screen.getByRole<HTMLButtonElement>("button", { name: "Fork" });
   await waitFor(() => {
-    expect(forkButton().disabled).toBe(false);
+    expect(fork.disabled).toBe(false);
   });
-  fireEvent.click(forkButton());
+  fireEvent.click(fork);
   await waitFor(() => {
-    expect(dialogMocks.createMutate).toHaveBeenCalled();
+    expect(dialogMocks.createRequests).toHaveLength(1);
   });
-  return dialogMocks.createMutate.mock.calls[0][0];
+  return dialogMocks.createRequests[0];
 }
 
 const rowA = managed({ profileId: "row-a", label: "Alpha", aliases: [] });
 const rowB = managed({ profileId: "row-b", label: "Beta", aliases: [] });
-const rowC = managed({
+const rowD = managed({ profileId: "row-d", label: "Delta", aliases: [] });
+const rowBWithAlphaAlias = managed({
+  profileId: "row-b",
+  label: "Beta",
+  aliases: ["row-a"],
+});
+const rowCWithAlphaAlias = managed({
   profileId: "row-c",
   label: "Gamma",
   aliases: ["row-a"],
 });
 
-function renderForkDialog(): {
-  readonly rerender: () => void;
-} {
-  const target = forkTarget("row-a", null);
-  const ui = (
+function renderForkDialog(seedProfileId: string | null): void {
+  render(
     <ChatForkDialog
       open
-      target={target}
+      target={forkTarget(seedProfileId, null)}
       epicId="epic-test"
       tabId="tab-test"
       onOpenChange={() => undefined}
-    />
+    />,
+    { wrapper: WithTestQueryClient },
   );
-  const view = render(ui, { wrapper: WithTestQueryClient });
-  return { rerender: () => view.rerender(ui) };
+}
+
+function committedAccount(): string {
+  return screen.getByRole("status", { name: "Committed account" }).textContent;
 }
 
 describe("ChatForkDialog explicit account pick", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     dialogMocks.providersByClient.clear();
     dialogMocks.removedByClient.clear();
     dialogMocks.clientsByHostId.clear();
     dialogMocks.clientsByHostId.set("tab-host-id", TAB_HOST_CLIENT);
     dialogMocks.clientsByHostId.set("other-host-id", OTHER_HOST_CLIENT);
-    dialogMocks.createMutate.mockReset();
-    install({ profiles: [rowA, rowB], removed: [] });
+    dialogMocks.createRequests.length = 0;
+    await deliverTabList([rowA, rowB]);
   });
-
-  async function chooseBetaAccount(): Promise<void> {
-    fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Claude profile: Alpha" }),
-      { button: 0, ctrlKey: false },
-    );
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Beta" }));
-  }
 
   afterEach(() => {
     cleanup();
   });
 
-  it("a list update that moves the seed to an alias keeps the picked account", async () => {
-    const { rerender } = renderForkDialog();
-    await chooseBetaAccount();
-    install({ profiles: [rowB, rowC], removed: [] });
-    rerender();
-    // The corrected seed now equals the explicit pick. Losing the alias in a
-    // subsequent answer must not make that corrected value look unchosen.
-    install({ profiles: [rowB], removed: [] });
-    rerender();
-    const request = await submitFork();
-    expect(request.settings?.profileId).toBe("row-b");
-  });
-
-  it("keeps an explicit pick after the seed alias is added and later disappears", async () => {
-    const { rerender } = renderForkDialog();
-    await chooseBetaAccount();
-    const betaWithSeedAlias = managed({
-      profileId: "row-b",
-      label: "Beta",
-      aliases: ["row-a"],
+  async function chooseBetaAccount(): Promise<void> {
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: /^Claude profile:/ }),
+      { button: 0, ctrlKey: false },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Beta" }));
+    await waitFor(() => {
+      expect(committedAccount()).toBe("row-b");
     });
-    install({ profiles: [betaWithSeedAlias], removed: [] });
-    rerender();
-    install({ profiles: [rowB], removed: [] });
-    rerender();
-    const request = await submitFork();
-    expect(request.settings?.profileId).toBe("row-b");
-  });
+  }
 
-  it("a list update that drops the seed keeps the picked account", async () => {
-    const { rerender } = renderForkDialog();
+  async function retargetTo(
+    profiles: readonly ProviderProfile[],
+  ): Promise<void> {
+    await deliverLists({
+      profiles,
+      removed: [],
+      client: OTHER_HOST_CLIENT,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Select other host" }));
+  }
+
+  it("F1: B takes the seed's alias, then the alias goes: the pick stays", async () => {
+    renderForkDialog("row-a");
     await chooseBetaAccount();
-    install({ profiles: [rowB], removed: [] });
-    rerender();
+    await deliverTabList([rowBWithAlphaAlias]);
+    expect(committedAccount()).toBe("row-b");
+    await deliverTabList([rowB]);
+    expect(committedAccount()).toBe("row-b");
     const request = await submitFork();
     expect(request.settings?.profileId).toBe("row-b");
   });
 
-  it("without a pick, the same alias update still moves the fork to the new row", async () => {
-    const { rerender } = renderForkDialog();
-    install({ profiles: [rowB, rowC], removed: [] });
-    rerender();
+  it("F2: another row takes the seed's alias, then it goes: the pick stays", async () => {
+    renderForkDialog("row-a");
+    await chooseBetaAccount();
+    await deliverTabList([rowB, rowCWithAlphaAlias]);
+    expect(committedAccount()).toBe("row-b");
+    await deliverTabList([rowB]);
+    expect(committedAccount()).toBe("row-b");
+    const request = await submitFork();
+    expect(request.settings?.profileId).toBe("row-b");
+  });
+
+  it("a list that drops the seed keeps the picked account", async () => {
+    renderForkDialog("row-a");
+    await chooseBetaAccount();
+    await deliverTabList([rowB]);
+    const request = await submitFork();
+    expect(request.settings?.profileId).toBe("row-b");
+  });
+
+  it("F3: without a pick, the alias update moves the fork to the new row", async () => {
+    renderForkDialog("row-a");
+    await deliverTabList([rowB, rowCWithAlphaAlias]);
+    await waitFor(() => {
+      expect(committedAccount()).toBe("row-c");
+    });
     const request = await submitFork();
     expect(request.settings?.profileId).toBe("row-c");
   });
 
   it("keeps a model edit while the late list resolves the seed account", async () => {
-    const { rerender } = renderForkDialog();
+    renderForkDialog("row-a");
     fireEvent.click(screen.getByRole("button", { name: "Pick another model" }));
-    install({ profiles: [rowB, rowC], removed: [] });
-    rerender();
+    await deliverTabList([rowB, rowCWithAlphaAlias]);
+    await waitFor(() => {
+      expect(committedAccount()).toBe("row-c");
+    });
     const request = await submitFork();
     expect(request.settings).toMatchObject({
       model: "claude-sonnet-4-5",
@@ -493,19 +520,51 @@ describe("ChatForkDialog explicit account pick", () => {
     });
   });
 
-  it("does not carry an explicit host-local pick when the fork is retargeted", async () => {
-    renderForkDialog();
+  it("F4: a retarget to a computer that lists neither account sends the Terminal login", async () => {
+    renderForkDialog("row-a");
     await chooseBetaAccount();
-    dialogMocks.providersByClient.set(OTHER_HOST_CLIENT, [
-      providerState({
-        providerId: "claude-code",
-        authStatus: "authenticated",
-        profiles: [],
-      }),
-    ]);
-    dialogMocks.removedByClient.set(OTHER_HOST_CLIENT, []);
-    fireEvent.click(screen.getByRole("button", { name: "Select other host" }));
+    await retargetTo([rowD]);
+    await waitFor(() => {
+      expect(committedAccount()).toBe("none");
+    });
     const request = await submitFork();
-    expect(request.settings?.profileId).not.toBe("row-b");
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings?.profileId).toBeNull();
+  });
+
+  it("F4: a retarget to a computer that lists the seed's account sends it", async () => {
+    renderForkDialog("row-a");
+    await chooseBetaAccount();
+    await retargetTo([rowA]);
+    await waitFor(() => {
+      expect(committedAccount()).toBe("row-a");
+    });
+    const request = await submitFork();
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings?.profileId).toBe("row-a");
+  });
+
+  it("F4: a model edit made before the retarget is still sent after it", async () => {
+    renderForkDialog("row-a");
+    fireEvent.click(screen.getByRole("button", { name: "Pick another model" }));
+    await retargetTo([rowA]);
+    const request = await submitFork();
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings).toMatchObject({
+      model: "claude-sonnet-4-5",
+      profileId: "row-a",
+    });
+  });
+
+  it("F5: a Terminal seed and a pick on the tab host: a retarget sends the Terminal login", async () => {
+    renderForkDialog(null);
+    await chooseBetaAccount();
+    await retargetTo([rowD]);
+    await waitFor(() => {
+      expect(committedAccount()).toBe("none");
+    });
+    const request = await submitFork();
+    expect(request.hostId).toBe("other-host-id");
+    expect(request.settings?.profileId).toBeNull();
   });
 });

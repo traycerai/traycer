@@ -4,9 +4,31 @@
  * explicit account row replaces it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { Fragment, type Key, type ReactNode } from "react";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import {
+  Fragment,
+  useEffect,
+  useSyncExternalStore,
+  type Key,
+  type ReactNode,
+} from "react";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  hostRpcRegistry,
+  type HostRpcRegistry,
+} from "@traycer/protocol/host/index";
+import type {
+  ProviderCliState,
+  ProviderProfile,
+} from "@traycer/protocol/host/provider-schemas";
 import type {
   HarnessOption,
   ModelOption,
@@ -37,7 +59,21 @@ const mocks = vi.hoisted(() => ({
   modelsByHarness: new Map<string, ReadonlyArray<ModelOption>>(),
   onTeamSandbox: { current: false },
   providers: [] as ProviderCliState[],
+  // `false`: the providers list has not answered yet.
+  providersAnswered: true,
+  providersVersion: 0,
+  providersListeners: new Set<() => void>(),
 }));
+
+function useProvidersVersion(): void {
+  useSyncExternalStore(
+    (listener) => {
+      mocks.providersListeners.add(listener);
+      return () => mocks.providersListeners.delete(listener);
+    },
+    () => mocks.providersVersion,
+  );
+}
 
 // Mocked: its host-options read needs the runner-host provider.
 vi.mock("@/components/home/pickers/terminal-account-first-mention", () => ({
@@ -48,6 +84,7 @@ vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
   useOnTeamSandbox: (): boolean => mocks.onTeamSandbox.current,
   useHostOwnerTeamId: (): string | null =>
     mocks.onTeamSandbox.current ? "t1" : null,
+  useSandboxHostConfiguration: (): null => null,
 }));
 
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
@@ -70,16 +107,23 @@ vi.mock("@/hooks/providers/use-providers-ensure-pack-mutation", () => ({
 }));
 
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersList: (activity: QueryActivity) => ({
-    data: activity.enabled ? { providers: mocks.providers } : undefined,
-    isPending: false,
-    isError: false,
-    isFetching: false,
-  }),
+  useProvidersList: (activity: QueryActivity) => {
+    useProvidersVersion();
+    return {
+      data:
+        activity.enabled && mocks.providersAnswered
+          ? { providers: mocks.providers }
+          : undefined,
+      isPending: false,
+      isError: false,
+      isFetching: false,
+    };
+  },
   useProvidersListForClient: (
     client: MockHostClient | null,
     activity: QueryActivity,
   ) => {
+    useProvidersVersion();
     if (client === null) {
       return {
         data: undefined,
@@ -90,7 +134,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       };
     }
     return {
-      data: activity.enabled ? { providers: mocks.providers } : undefined,
+      data:
+        activity.enabled && mocks.providersAnswered
+          ? { providers: mocks.providers }
+          : undefined,
       isPending: false,
       isError: false,
       error: null,
@@ -98,6 +145,31 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
     };
   },
 }));
+
+// The seed's account is resolved by the real `useResolvedSeededProfileId`
+// from the same list the picker reads.
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-host-query")>();
+  return {
+    ...actual,
+    useHostQuery: (args: {
+      readonly options: { readonly enabled: boolean } | null | undefined;
+    }) => {
+      useProvidersVersion();
+      const enabled =
+        args.options !== null &&
+        args.options !== undefined &&
+        args.options.enabled;
+      return {
+        data:
+          enabled && mocks.providersAnswered
+            ? { providers: mocks.providers, native: null, removedProfiles: [] }
+            : undefined,
+      };
+    },
+  };
+});
 
 vi.mock("@/hooks/providers/use-providers-set-profile-enabled-mutation", () => ({
   useProviderProfileEnablementPending: () => () => false,
@@ -271,6 +343,7 @@ import {
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import {
   legacyProfile,
   providerState,
@@ -340,42 +413,37 @@ function installUnknownPinList(): void {
   ];
 }
 
-function installAmbientResolvedList(): void {
-  mocks.providers = [
-    providerState({
-      providerId: "claude-code",
-      authStatus: "authenticated",
-      profiles: [
-        legacyProfile({
-          profileId: "ambient",
-          label: "Terminal",
-          kind: "ambient",
-          enabled: true,
-          authStatus: "authenticated",
-        }),
-      ],
-    }),
-  ];
+/** Delivers a providers list and re-renders every reader of it. */
+async function deliverProviders(profiles: ProviderProfile[]): Promise<void> {
+  await act(() => {
+    mocks.providers = [
+      providerState({
+        providerId: "claude-code",
+        authStatus: "authenticated",
+        profiles,
+      }),
+    ];
+    mocks.providersAnswered = true;
+    mocks.providersVersion += 1;
+    for (const listener of mocks.providersListeners) listener();
+    return Promise.resolve();
+  });
 }
 
-function installNamedAliasList(): void {
-  mocks.providers = [
-    providerState({
-      providerId: "claude-code",
-      authStatus: "authenticated",
-      profiles: [
-        legacyProfile({
-          profileId: "loc-new",
-          label: "Work",
-          kind: "managed",
-          enabled: true,
-          authStatus: "authenticated",
-          aliases: ["ambient"],
-        }),
-      ],
-    }),
-  ];
-}
+const terminalRow = legacyProfile({
+  profileId: "ambient",
+  label: "Terminal",
+  kind: "ambient",
+  enabled: true,
+  authStatus: "authenticated",
+});
+const workRow = legacyProfile({
+  profileId: "loc-new",
+  label: "Work",
+  kind: "managed",
+  enabled: true,
+  authStatus: "authenticated",
+});
 
 interface RenderedPicker {
   readonly store: ComposerToolbarStore;
@@ -526,32 +594,172 @@ describe("a chat pinned to an account the list does not resolve", () => {
     fireEvent.pointerOver(modelTrigger);
     expect(await screen.findByText("Unavailable")).toBeDefined();
   });
+});
 
-  it("a model click uses the newly resolved seed pin", async () => {
-    installAmbientResolvedList();
-    const { store, rerender } = renderPicker("ambient");
-    await openPicker();
+const SEED_CLIENT = new HostClient<HostRpcRegistry>({
+  registry: hostRpcRegistry,
+  invalidator: { invalidateHostScope: () => undefined },
+  findHostById: () => null,
+  messenger: new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "req-seed",
+    handlers: {},
+  }),
+}).createRequester({
+  hostId: HOST_ID,
+  label: HOST_ID,
+  kind: "local",
+  websocketUrl: `ws://127.0.0.1:0/${HOST_ID}`,
+  version: "0.0.0-mock",
+  transportDialability: "dialable",
+});
 
-    installNamedAliasList();
-    rerender();
-    const state = store.getState();
-    state.followSeedProfile(state.seedKey, "loc-new");
-    rerender();
-    expect(store.getState().selection.profileId).toBe("loc-new");
-    fireEvent.click(screen.getByRole("option", { name: /claude-other/ }));
-    expect(store.getState().selection.profileId).toBe("loc-new");
+const seeded = { store: null as ComposerToolbarStore | null };
+
+/** The picker under the real toolbar hook, seeded the way a fork dialog seeds it. */
+function SeededPicker(props: {
+  readonly pin: string;
+  readonly onStore: (store: ComposerToolbarStore) => void;
+}): ReactNode {
+  const store = useComposerToolbarStore(
+    null,
+    {
+      kind: "fallback",
+      client: SEED_CLIENT,
+      settings: {
+        ultracode: false,
+        harnessId: "claude",
+        model: "claude-main",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: props.pin,
+      },
+    },
+    null,
+    {
+      hostClient: SEED_CLIENT,
+      hostId: HOST_ID,
+      chatLineCarriesAutoMode: null,
+      ultracodeCarried: false,
+      stagedSurfaceKey: null,
+      sendsToRestingSandbox: false,
+    },
+  );
+  const { onStore } = props;
+  useEffect(() => {
+    onStore(store);
+  }, [onStore, store]);
+  return (
+    <HarnessModelPicker
+      withUltracode={false}
+      labelDisplay="responsive"
+      store={store}
+      maxModeContext={{ kind: "none" }}
+      withServiceTier={false}
+      withReasoning
+      disabled={false}
+      registerActivation={false}
+      createProfileHostId={null}
+      runTargetHostId={null}
+      profileAdmission={null}
+      terminalLoginSurface={null}
+      embedding={null}
+    />
+  );
+}
+
+function seededStore(): ComposerToolbarStore {
+  if (seeded.store === null) throw new Error("no picker mounted");
+  return seeded.store;
+}
+
+function renderSeededPicker(pin: string): void {
+  render(
+    <SurfaceActivityProvider active>
+      <TooltipProvider delayDuration={0}>
+        <SeededPicker
+          pin={pin}
+          onStore={(store) => {
+            seeded.store = store;
+          }}
+        />
+      </TooltipProvider>
+    </SurfaceActivityProvider>,
+  );
+}
+
+describe("a seed pin the list resolves while the picker is open", () => {
+  beforeEach(async () => {
+    installUnknownPinList();
+    mocks.onTeamSandbox.current = false;
+    useComposerHarnessMemoryStore.getState().resetForTests();
+    seeded.store = null;
+    // The first answer lists Terminal only: the seed's `loc-new` is unresolved.
+    await deliverProviders([terminalRow]);
+  });
+  afterEach(() => {
+    cleanup();
+    resetPaneActivationFocusIntentsForTests();
+    useComposerHarnessMemoryStore.getState().resetForTests();
+    mocks.providersAnswered = true;
   });
 
-  it("a rail click uses the newly resolved seed pin", async () => {
-    installAmbientResolvedList();
-    const { store, rerender } = renderPicker("ambient");
+  async function openOnTerminalThenResolveSeed(): Promise<void> {
+    renderSeededPicker("loc-new");
+    expect(seededStore().getState().selection.profileId).toBeNull();
     await openPicker();
-    installNamedAliasList();
-    rerender();
-    const state = store.getState();
-    state.followSeedProfile(state.seedKey, "loc-new");
-    rerender();
+    await deliverProviders([terminalRow, workRow]);
+    await waitFor(() => {
+      expect(seededStore().getState().selection.profileId).toBe("loc-new");
+    });
+  }
+
+  it("P1: a model click keeps the account the seed followed to", async () => {
+    await openOnTerminalThenResolveSeed();
+    fireEvent.click(screen.getByRole("option", { name: /claude-other/ }));
+    expect(seededStore().getState().selection).toMatchObject({
+      modelSlug: "claude-other",
+      profileId: "loc-new",
+    });
+    expect(
+      screen.getByRole("button", { name: "Claude profile: Work" }),
+    ).toBeDefined();
+  });
+
+  it("P1: a re-click of the Claude rail entry keeps the account the seed followed to", async () => {
+    await openOnTerminalThenResolveSeed();
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
-    expect(store.getState().selection.profileId).toBe("loc-new");
+    expect(seededStore().getState().selection.profileId).toBe("loc-new");
+  });
+});
+
+describe("a pinned account before the providers list has answered", () => {
+  beforeEach(() => {
+    installUnknownPinList();
+    mocks.onTeamSandbox.current = false;
+    useComposerHarnessMemoryStore.getState().resetForTests();
+  });
+  afterEach(() => {
+    cleanup();
+    resetPaneActivationFocusIntentsForTests();
+    useComposerHarnessMemoryStore.getState().resetForTests();
+    mocks.providersAnswered = true;
+  });
+
+  it("P2: shows no account trigger and names no account on the chip", async () => {
+    mocks.providersAnswered = false;
+    renderPicker("rec-old");
+    await openPicker();
+
+    expect(
+      screen.queryByRole("button", { name: /^Claude profile:/ }),
+    ).toBeNull();
+    const chipName = screen
+      .getByRole("button", { name: /^claude-main/ })
+      .getAttribute("aria-label");
+    expect(chipName).toContain("claude-main");
+    expect(chipName).not.toMatch(/Unavailable|Terminal|Work/);
   });
 });
