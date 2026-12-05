@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,8 @@ import {
   vi,
 } from "vitest";
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
+import { config } from "../../config";
+import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { SERVICE_RUNS_ANOTHER_HOME } from "../../service/home-binding";
 import type { stopHostForRestartWithAttempt } from "../update-mutation";
 import type {
@@ -630,6 +632,7 @@ import {
 } from "../../manifest/host-install";
 import {
   writeHostStagedRecordAt,
+  readHostStagedRecordAt,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
 import { hostStagedDir } from "../../store/paths";
@@ -3525,6 +3528,46 @@ describe("runHostUpdate - bound intents", () => {
     );
     expect(world.installedVersion).toBe("1.0.0");
   });
+
+  // chmod cannot make a file unreadable to root, nor on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    ["a higher version", "3.0.0"],
+    ["another stage of the same version", "2.0.0"],
+  ])(
+    "a resumed park neither transfers nor applies over %s whose evidence cannot be read",
+    async (_name, replacement) => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      const attemptId = await parkUpgrade("2.0.0");
+      await seedStaged(replacement);
+      const evidencePath = join(
+        hostStagedDir(ENVIRONMENT),
+        "staged.mldsa.json",
+      );
+      await writeFile(evidencePath, "{}", { mode: 0o000 });
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      try {
+        await expect(
+          runUpdate({
+            intent: "continue",
+            expectAttempt: attemptId,
+            versionRequest: "2.0.0",
+          }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+
+        expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+        const onDisk = await readHostStagedRecordAt(hostStagedDir(ENVIRONMENT));
+        expect(onDisk?.stageId).toBe(world.stageId);
+        expect(existsSync(evidencePath)).toBe(true);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
 
   it("a resume that re-downloads applies with the fingerprint of the stage IT placed, not the claim's", async () => {
     await seedInstalled("1.0.0");

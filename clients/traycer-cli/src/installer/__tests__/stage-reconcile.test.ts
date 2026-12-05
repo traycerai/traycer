@@ -43,6 +43,9 @@ const mocks = vi.hoisted(() => ({
   forceUnlinkFailureForPath: null as string | null,
   forceRmFailureForPath: null as string | null,
   rejectRenameVerifier: false,
+  // Faults on the handle the evidence reader opens.
+  evidenceReadLimit: null as number | null,
+  evidenceCloseFails: false,
   unlinkCalls: 0,
   rmCalls: 0,
 }));
@@ -51,6 +54,36 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      const limit = mocks.evidenceReadLimit;
+      const closeFails = mocks.evidenceCloseFails;
+      if (
+        !String(args[0]).endsWith("staged.mldsa.json") ||
+        (limit === null && !closeFails)
+      ) {
+        return handle;
+      }
+      return {
+        stat: () => handle.stat(),
+        read: (
+          buffer: Buffer,
+          offset: number,
+          length: number,
+          position: number,
+        ) =>
+          handle.read(
+            buffer,
+            offset,
+            Math.min(length, limit ?? length),
+            position,
+          ),
+        close: async () => {
+          await handle.close();
+          if (closeFails) throw new Error("simulated close failure");
+        },
+      };
+    },
     unlink: async (path: PathLike) => {
       mocks.unlinkCalls += 1;
       if (path === mocks.forceUnlinkFailureForPath) {
@@ -602,6 +635,8 @@ describe("reconcileHostStage countersignature evidence", () => {
   });
 
   afterEach(() => {
+    mocks.evidenceReadLimit = null;
+    mocks.evidenceCloseFails = false;
     config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
@@ -710,7 +745,9 @@ describe("reconcileHostStage countersignature evidence", () => {
       expect(result.stageDeletedReason).toBeNull();
       expect(existsSync(join(stagedDirFor(ENV), "staged.json"))).toBe(true);
       expect(existsSync(evidencePath)).toBe(true);
-      expect(await readHostStagedRecord(ENV)).toBeNull();
+      await expect(readHostStagedRecord(ENV)).rejects.toMatchObject({
+        code: "E_HOST_INSTALL_RECORD_INVALID",
+      });
 
       chmodSync(evidencePath, 0o600);
       expect((await reconcileHostStage(ENV)).stageDeletedReason).toBeNull();
@@ -746,7 +783,9 @@ describe("reconcileHostStage countersignature evidence", () => {
       expect(result.stageDeletedReason).toBeNull();
       expect(existsSync(join(stagedDirFor(ENV), "staged.json"))).toBe(true);
       expect(existsSync(evidencePath)).toBe(true);
-      expect(await readHostStagedRecord(ENV)).toBeNull();
+      await expect(readHostStagedRecord(ENV)).rejects.toMatchObject({
+        code: "E_HOST_INSTALL_RECORD_INVALID",
+      });
 
       chmodSync(evidencePath, 0o600);
       expect((await reconcileHostStage(ENV)).stageDeletedReason).toBeNull();
@@ -838,6 +877,30 @@ describe("reconcileHostStage countersignature evidence", () => {
 
     expect(result.stagedAsideOutcome).toBe("restored");
     expect(result.stageDeletedReason).toBe("stale-or-equal-version");
+  });
+
+  it("reads valid evidence across short reads", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+    mocks.evidenceReadLimit = 8;
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect((await readHostStagedRecord(ENV))?.stageId).toBe("test-stage-id");
+  });
+
+  it("treats evidence whose handle fails to close as unreadable", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeEvidence("test-stage-id", record.archiveSha256);
+    mocks.evidenceCloseFails = true;
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    await expect(readHostStagedRecord(ENV)).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
   });
 
   it("deletes a stage whose evidence file reads 'unreadable'", async () => {

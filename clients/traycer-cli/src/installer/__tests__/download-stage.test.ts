@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -1060,97 +1059,20 @@ describe("downloadAndStageHost", () => {
     }
   });
 
-  // chmod cannot make a file unreadable to root, nor on Windows.
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "keeps a newer stage with unreadable evidence over an older latest download",
-    async () => {
-      await writeInstall("1.0.0", {});
-      let downloads = 0;
-      const stage = (versionRequest: string | null, latest: string) =>
-        stageFrom(
-          versionRequest,
-          latest,
-          () => {
-            downloads += 1;
-          },
-          null,
-        );
-      const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
-      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
-      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
-      try {
-        await stage("1.6.0", "1.6.0");
-        chmodSync(evidencePath, 0o000);
-
-        const outcome = await stage(null, "1.5.0");
-
-        expect(downloads).toBe(2);
-        expect(outcome).toMatchObject({ outcome: "discarded" });
-        expect(existsSync(evidencePath)).toBe(true);
-        chmodSync(evidencePath, 0o600);
-        expect((await readHostStagedRecord(ENV))?.version).toBe("1.6.0");
-      } finally {
-        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
-      }
-    },
-  );
-
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "replaces a same-version stage whose evidence is unreadable, once",
-    async () => {
-      await writeInstall("1.0.0", {});
-      let downloads = 0;
-      const stage = () =>
-        stageFrom(
-          null,
-          "1.5.0",
-          () => {
-            downloads += 1;
-          },
-          null,
-        );
-      const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
-      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
-      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
-      try {
-        await stage();
-        const first = await readHostStagedRecord(ENV);
-        chmodSync(evidencePath, 0o000);
-        downloads = 0;
-
-        const outcome = await stage();
-
-        expect(outcome).toMatchObject({ outcome: "promoted" });
-        const second = await readHostStagedRecord(ENV);
-        expect(second?.stageId).not.toBe(first?.stageId);
-        expect(JSON.parse(readFileSync(evidencePath, "utf8"))).toEqual({
-          stageId: second?.stageId,
-          archiveSha256: second?.archiveSha256,
-        });
-        expect(await stage()).toMatchObject({
-          outcome: "short-circuit",
-          reason: "already-staged",
-        });
-        expect(downloads).toBe(1);
-      } finally {
-        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
-      }
-    },
-  );
-
-  // A 1.5.0 stage of `archiveSha256` whose evidence cannot be opened.
-  async function writeUnreadableStage(archiveSha256: string): Promise<void> {
+  // A stage whose evidence cannot be opened. chmod cannot do that to root,
+  // nor on Windows.
+  async function writeUnreadableStage(version: string): Promise<void> {
     const stagedDir = stagedDirFor(ENV);
     mkdirSync(stagedDir, { recursive: true });
     writeFileSync(join(stagedDir, executableBasename()), "binary");
     await writeHostStagedRecordAt(stagedDir, {
       schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
       stageId: "unreadable-stage",
-      version: "1.5.0",
+      version,
       runtimeVersion: null,
-      archiveSha256,
+      archiveSha256: "b".repeat(64),
       sizeBytes: 1,
-      source: { kind: "registry", value: "1.5.0" },
+      source: { kind: "registry", value: version },
       signatureKeyId: "test-key",
       signatureVerifiedAt: new Date().toISOString(),
       executablePath: executableBasename(),
@@ -1160,9 +1082,6 @@ describe("downloadAndStageHost", () => {
     });
     writeFileSync(join(stagedDir, "staged.mldsa.json"), "{}", { mode: 0o000 });
   }
-
-  // The digest the fake catalog's asset carries.
-  const CATALOG_SHA256 = "unused-in-fake";
 
   async function withBakedKey(run: () => Promise<void>): Promise<void> {
     const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
@@ -1174,41 +1093,44 @@ describe("downloadAndStageHost", () => {
     }
   }
 
+  // The stage and its unreadable evidence are exactly as they were left.
+  async function expectUntouchedStage(): Promise<void> {
+    expect((await readHostStagedRecordAt(stagedDirFor(ENV)))?.stageId).toBe(
+      "unreadable-stage",
+    );
+    expect(
+      statSync(join(stagedDirFor(ENV), "staged.mldsa.json")).mode & 0o777,
+    ).toBe(0);
+  }
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "does not transfer over an unreadable same-version stage of another archive",
+    "stops before any transfer on a stage whose evidence cannot be read",
     async () => {
       await writeInstall("1.0.0", {});
       await withBakedKey(async () => {
-        await writeUnreadableStage("another-archive");
+        await writeUnreadableStage("1.5.0");
         let downloads = 0;
 
-        const outcome = await stageFrom(
-          null,
-          "1.5.0",
-          () => {
-            downloads += 1;
-          },
-          null,
-        );
+        await expect(
+          stageFrom(
+            null,
+            "1.5.0",
+            () => {
+              downloads += 1;
+            },
+            null,
+          ),
+        ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
 
-        expect(outcome).toMatchObject({
-          outcome: "discarded",
-          reason: "not-strictly-newer",
-        });
         expect(downloads).toBe(0);
-        expect((await readHostStagedRecordAt(stagedDirFor(ENV)))?.stageId).toBe(
-          "unreadable-stage",
-        );
+        await expectUntouchedStage();
       });
     },
   );
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
-    ["replaces", "the same archive", CATALOG_SHA256, "promoted"],
-    ["keeps", "another archive", "another-archive", "discarded"],
-  ])(
-    "at promotion %s an unreadable stage of %s that appeared mid-download",
-    async (_verb, _which, archiveSha256, expected) => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "promotes nothing over an unreadable stage that appeared mid-download",
+    async () => {
       await writeInstall("1.0.0", {});
       await withBakedKey(async () => {
         let started = (): void => undefined;
@@ -1221,22 +1143,45 @@ describe("downloadAndStageHost", () => {
         });
         const run = stageFrom(null, "1.5.0", () => started(), gate);
         await downloading;
-        await writeUnreadableStage(archiveSha256);
+        await writeUnreadableStage("1.5.0");
         release();
 
-        const outcome = await run;
+        await expect(run).rejects.toMatchObject({
+          code: "E_HOST_INSTALL_RECORD_INVALID",
+        });
+        await expectUntouchedStage();
+      });
+    },
+  );
 
-        expect(outcome).toMatchObject({ outcome: expected });
-        const onDisk = await readHostStagedRecordAt(stagedDirFor(ENV));
-        if (expected === "promoted") {
-          expect(onDisk?.stageId).not.toBe("unreadable-stage");
-          expect((await readHostStagedRecord(ENV))?.stageId).toBe(
-            onDisk?.stageId,
-          );
-        } else {
-          expect(outcome).toMatchObject({ reason: "not-strictly-newer" });
-          expect(onDisk?.stageId).toBe("unreadable-stage");
-        }
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "purges a withdrawn stage with unreadable evidence and stages the replacement",
+    async () => {
+      await writeInstall("1.0.0", {});
+      await withBakedKey(async () => {
+        await writeUnreadableStage("1.6.0");
+
+        const outcome = await downloadAndStageHost({
+          environment: ENV,
+          versionRequest: null,
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: fakeRegistryClient({
+            latest: "1.5.0",
+            versions: [
+              { version: "1.6.0", yanked: true },
+              { version: "1.5.0", yanked: false },
+            ],
+            downloadGate: null,
+            onDownloadStart: null,
+          }),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        });
+
+        expect(outcome).toMatchObject({ outcome: "promoted" });
+        expect((await readHostStagedRecord(ENV))?.version).toBe("1.5.0");
       });
     },
   );

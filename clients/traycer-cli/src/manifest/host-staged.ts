@@ -47,10 +47,12 @@ export async function readHostStagedRecordAt(
 }
 
 // The stage every update decision may act on. A registry stage that a build
-// requiring the ML-DSA countersignature cannot show passed it reads as no
+// requiring the ML-DSA countersignature knows did not pass it reads as no
 // stage at all, so each planner takes its nothing-staged path and downloads
-// the host again through both checks; reconcile deletes the tree itself
-// when its evidence is known to be absent or wrong.
+// the host again through both checks; reconcile deletes the tree itself. A
+// stage whose evidence cannot be read proves nothing either way, so no
+// decision is taken on it: neither applying it nor treating its slot as
+// empty. The command stops, and the stage is left as it is.
 export async function readHostStagedRecord(
   environment: Environment,
 ): Promise<HostStagedRecord | null> {
@@ -67,6 +69,15 @@ export async function readHostStagedRecord(
     countersignature,
     version: record?.version ?? null,
   });
+  if (countersignature === "unreadable") {
+    const evidencePath = join(stagedDir, COUNTERSIGNATURE_EVIDENCE_FILENAME);
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      message: `staged host: ${evidencePath} cannot be read, so the staged host can be neither applied nor replaced; restore read access to it, or delete ${stagedDir} to download the host again`,
+      details: { stagedDir },
+      exitCode: 1,
+    });
+  }
   return countersignature === "eligible" ? record : null;
 }
 
@@ -103,7 +114,7 @@ export async function writeStageCountersignatureEvidence(
 
 // `ineligible`: the evidence is known to be absent or wrong, so the stage may
 // never be applied. `unreadable`: reading it failed, which proves nothing
-// either way; the stage is not applied, but nor is it discarded for that.
+// either way; the stage is neither applied nor discarded for that.
 type StageCountersignatureEligibility =
   | "eligible"
   | "ineligible"
@@ -159,22 +170,43 @@ async function readStageEvidence(
     const code = isErrnoException(err) ? err.code : null;
     return code === "ENOENT" || code === "ELOOP" ? null : "unreadable";
   }
+  let result: Buffer | null | "unreadable";
   try {
-    // Where `open` cannot refuse links (Windows) the entry itself must be the
-    // regular file, not only what it leads to.
-    if (!(await handle.stat()).isFile() || !(await lstat(path)).isFile()) {
-      return null;
-    }
-    const buffer = Buffer.alloc(EVIDENCE_MAX_BYTES + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return bytesRead > EVIDENCE_MAX_BYTES
-      ? null
-      : buffer.subarray(0, bytesRead);
+    result = await readOpenedStageEvidence(handle, path);
+  } catch {
+    result = "unreadable";
+  }
+  try {
+    await handle.close();
   } catch {
     return "unreadable";
-  } finally {
-    await handle.close();
   }
+  return result;
+}
+
+async function readOpenedStageEvidence(
+  handle: FileHandle,
+  path: string,
+): Promise<Buffer | null> {
+  // Where `open` cannot refuse links (Windows) the entry itself must be the
+  // regular file, not only what it leads to.
+  if (!(await handle.stat()).isFile() || !(await lstat(path)).isFile()) {
+    return null;
+  }
+  // Up to one byte past the cap, across short reads, until end of file.
+  const buffer = Buffer.alloc(EVIDENCE_MAX_BYTES + 1);
+  let length = 0;
+  while (length < buffer.length) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      length,
+      buffer.length - length,
+      length,
+    );
+    if (bytesRead === 0) break;
+    length += bytesRead;
+  }
+  return length > EVIDENCE_MAX_BYTES ? null : buffer.subarray(0, length);
 }
 
 // Writes the sidecar atomically at an explicit directory - used both to

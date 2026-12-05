@@ -205,7 +205,7 @@ async function evaluateStageForDeletion(
     return "stale-or-equal-version";
   }
   // Unreadable evidence proves nothing either way: the stage stays on disk,
-  // and `readHostStagedRecord` keeps it from being applied meanwhile.
+  // and `readHostStagedRecord` refuses every update decision on it meanwhile.
   if (
     (await stageCountersignatureEligibility(stagedDir, record)) === "ineligible"
   ) {

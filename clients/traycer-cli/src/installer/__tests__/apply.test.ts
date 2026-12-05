@@ -521,9 +521,12 @@ describe("applyHost", () => {
   );
 
   // chmod cannot make a file unreadable to root, nor on Windows.
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "does not apply a stage whose countersignature evidence cannot be read",
-    async () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    ["unpinned", null],
+    ["pinned to that stage", "test-stage-id"],
+  ])(
+    "refuses to apply (%s) of a stage whose countersignature evidence cannot be read",
+    async (_name, expectedStageFingerprint) => {
       const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
       config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
       try {
@@ -539,16 +542,17 @@ describe("applyHost", () => {
           { mode: 0o000 },
         );
 
-        const result = await applyHost({
-          environment: ENV,
-          command: "host apply",
-          force: false,
-          noService: false,
-          expectedStageFingerprint: null,
-          onProgress: () => {},
-        });
+        await expect(
+          applyHost({
+            environment: ENV,
+            command: "host apply",
+            force: false,
+            noService: false,
+            expectedStageFingerprint,
+            onProgress: () => {},
+          }),
+        ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
 
-        expect(result.outcome).toBe("no-op");
         expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
         expect(mocks.lifecycleCalls).toHaveLength(0);
         expect(existsSync(evidencePath)).toBe(true);
