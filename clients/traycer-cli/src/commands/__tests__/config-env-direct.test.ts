@@ -2513,6 +2513,34 @@ describe("config env on a dev slot whose host runs under a pooled identity", () 
 });
 
 describe("config shell direct environment storage", () => {
+  it.each(["remove", "revertArgs"] as const)(
+    "%s reports a change to a shell selected only in the environment",
+    async (operation) => {
+      await signInAndEnroll();
+      const path = "/environment/shell";
+      shellRows = [
+        {
+          key: "shell",
+          os: null,
+          value: { path, args: ["--custom"] },
+          revision: 9,
+        },
+      ];
+      const result =
+        operation === "remove"
+          ? await buildConfigShellRemoveCommand({ path })(makeCtx())
+          : await buildConfigShellRevertArgsCommand({ path })(makeCtx());
+
+      expect(result.data).toMatchObject(
+        operation === "remove" ? { removed: true } : { reverted: true },
+      );
+      expect(
+        lastCall(operation === "remove" ? "DELETE" : "PUT", SHELL_ITEM_PATH)
+          ?.body,
+      ).toMatchObject({ revision: 9 });
+    },
+  );
+
   it("adds a shell in the environment while keeping the file selection", async () => {
     await signInAndEnroll();
     await setShell("/file/shell", ["--file"]);

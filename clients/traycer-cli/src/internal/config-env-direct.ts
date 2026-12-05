@@ -1023,5 +1023,9 @@ export async function saveEnvironmentShellEntry(
       });
   }
   const { entries, changed } = await changeShellEntries(operation);
-  return { selection: next ?? inForce, entries, entryChanged: changed };
+  return {
+    selection: next ?? inForce,
+    entries,
+    entryChanged: changed || next !== null,
+  };
 }
