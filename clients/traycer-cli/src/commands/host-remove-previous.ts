@@ -5,7 +5,11 @@ import {
   REMOVE_PREVIOUS_COMMAND,
   waitForPreviousAccountPurge,
 } from "../host/previous-account";
-import { callHostRpcWithDispatch, PLAIN_DISPATCH } from "../internal/host-rpc";
+import {
+  callHostRpcWithDispatch,
+  PLAIN_DISPATCH,
+  toAgentCliError,
+} from "../internal/host-rpc";
 import type { Environment } from "../runner/environment";
 import type { CommandFn, CommandResult } from "../runner/runner";
 
@@ -41,10 +45,14 @@ async function removePrevious(
   show: (line: string) => void,
 ): Promise<Outcome> {
   for (;;) {
-    const held = await readPreviousAccount();
-    if (held === null) return "failed";
+    const held = await toAgentCliError(readPreviousAccount());
     if (!held.held) return "not_held";
-    if (!interactive) return "failed";
+    if (!interactive) {
+      show(
+        "Open a terminal and run traycer host remove-previous to confirm removal.",
+      );
+      return "failed";
+    }
     show(previousAccountRemoveLines(held));
     const prompt = createInterface({
       input: process.stdin,
