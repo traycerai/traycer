@@ -68,6 +68,11 @@ const mocks = vi.hoisted(() => ({
   readHostPidMetadataMock: vi.fn(),
   callHostRpcMock: vi.fn(),
   readPreviousAccountMock: vi.fn(),
+  holdProbeMock: vi.fn(),
+}));
+
+vi.mock("../../host/previous-account-probe", () => ({
+  previousAccountHoldMayBePresent: mocks.holdProbeMock,
 }));
 
 vi.mock("../../host/previous-account", async (importOriginal) => ({
@@ -163,6 +168,7 @@ function doctorResult(overrides: Partial<DoctorResult>): DoctorResult {
 }
 
 beforeEach(() => {
+  mocks.holdProbeMock.mockReset().mockResolvedValue(false);
   mocks.readPreviousAccountMock.mockReset();
   mocks.readPreviousAccountMock.mockResolvedValue({ held: false });
   vi.clearAllMocks();
@@ -320,6 +326,7 @@ describe("hostDoctorCommand asks the running host", () => {
   });
 
   it("shows the previous account hold for the newly signed-in owner", async () => {
+    mocks.holdProbeMock.mockResolvedValue(true);
     const actual = await vi.importActual<
       typeof import("../../host/previous-account")
     >("../../host/previous-account");

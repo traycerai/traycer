@@ -1,3 +1,4 @@
+import { previousAccountHoldMayBePresent } from "../host/previous-account-probe";
 import { managedAccountNote } from "../internal/managed-host-auth";
 import {
   withStagedTeamToken,
@@ -219,6 +220,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           args.lifecycleOrigin === "terminal" &&
           result.running &&
           result.postSwapError === null &&
+          (await previousAccountHoldMayBePresent(ctx.runtime.environment)) &&
           (await readPreviousAccount().catch(() => null))?.held === true;
         let human = buildHuman(
           result,
