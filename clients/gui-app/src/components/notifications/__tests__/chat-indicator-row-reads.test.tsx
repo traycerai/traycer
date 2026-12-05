@@ -23,12 +23,9 @@ import {
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { useSurfaceNotificationIndicatorState } from "@/components/notifications/notification-indicator-context";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
-import { IndicatorVisibilityContext } from "@/components/notifications/indicator-visibility-context";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import { createAppQueryClient } from "@/lib/query-client";
-import { clearNotificationIndicatorCaches } from "@/lib/notifications/notification-indicator-cache";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
@@ -78,6 +75,10 @@ vi.mock("@/hooks/host/use-host-directory-reading", async (importOriginal) => {
     >();
   return {
     ...actual,
+    useHostDirectoryReading: () => ({
+      entries: [mockLocalHostEntry],
+      loading: false,
+    }),
     useHostDirectoryReadingWhen: () => ({
       entries: [mockLocalHostEntry],
       loading: false,
@@ -481,107 +482,6 @@ describe("rows of a surface whose requests answer one by one", () => {
     });
     await expectShown(laterChunk, "unreadDone");
     expect(shownBy(cleared)).toBe("pendingApproval");
-  });
-
-  it("cancels an unanswered batch when its surface becomes hidden", async () => {
-    const harness = createHarness();
-    const visibleIds = CHAT_IDS.slice(0, 5);
-    const tree = (visible: boolean) => (
-      <QueryClientProvider client={harness.queryClient}>
-        <IndicatorVisibilityContext.Provider value={visible}>
-          <ChatIndicatorHostScopes
-            freshnessMode="base"
-            scopes={chatIndicatorHostScopes(
-              visibleIds.map((chatId) => ({ hostId: HOST_ID, chatId })),
-            )}
-          >
-            {rowsOf([rowOf(FIRST)], [])}
-          </ChatIndicatorHostScopes>
-        </IndicatorVisibilityContext.Provider>
-      </QueryClientProvider>
-    );
-    const view = render(tree(true));
-    await expectReads(harness, 1);
-    expect(harness.queryClient.isFetching()).toBe(1);
-
-    view.rerender(tree(false));
-    await vi.waitFor(() => {
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
-    expect(harness.reads).toHaveLength(1);
-    expect(shownBy(rowOf(FIRST))).toBe("");
-  });
-
-  it("retains the same keyed dots through a hidden whitelist change beyond query GC while offline", async () => {
-    const harness = createHarness();
-    harness.queryClient.setDefaultOptions({
-      queries: {
-        ...harness.queryClient.getDefaultOptions().queries,
-        gcTime: 100,
-      },
-    });
-    const initialIds = CHAT_IDS.slice(0, 5);
-    const visibleRows = [rowOf(FIRST)];
-    const log: RenderedRow[] = [];
-    const tree = (visible: boolean, chatIds: ReadonlyArray<string>) => (
-      <QueryClientProvider client={harness.queryClient}>
-        <IndicatorVisibilityContext.Provider value={visible}>
-          <ChatIndicatorHostScopes
-            freshnessMode="base"
-            scopes={chatIndicatorHostScopes(
-              chatIds.map((chatId) => ({ hostId: HOST_ID, chatId })),
-            )}
-          >
-            {rowsOf(visibleRows, log)}
-          </ChatIndicatorHostScopes>
-        </IndicatorVisibilityContext.Provider>
-      </QueryClientProvider>
-    );
-    const view = render(tree(true, initialIds));
-    await expectReads(harness, 1);
-    await answerChunk(harness, 0, {
-      [FIRST]: lit({ pendingFork: true }),
-    });
-    await expectShown(rowOf(FIRST), "pendingFork");
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
-        {
-          hostId: OTHER_HOST_ID,
-          kind: "local",
-          teamOwned: false,
-          route: "relay",
-        },
-      ],
-      localHostId: OTHER_HOST_ID,
-      readyComputers: [HOST_ID],
-      pool: "disabled",
-    });
-    act(() => {
-      authority.goCold(HOST_ID);
-    });
-    expect(
-      authority.snapshot().leases.find((lease) => lease.hostId === HOST_ID)
-        ?.status,
-    ).toBe("dead");
-
-    view.rerender(tree(false, CHAT_IDS.slice(0, 48)));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(101);
-    });
-    expect(harness.reads).toHaveLength(1);
-
-    view.rerender(tree(true, initialIds));
-    expect(shownBy(rowOf(FIRST))).toBe("pendingFork");
-    expect(harness.reads).toHaveLength(1);
-
-    act(() => {
-      clearNotificationIndicatorCaches(harness.queryClient);
-      view.rerender(tree(false, initialIds));
-    });
-    view.rerender(tree(true, initialIds));
-    expect(shownBy(rowOf(FIRST))).toBe("");
-    expect(harness.reads).toHaveLength(1);
   });
 
   it("draws each request's dots as it answers, before the others have", async () => {

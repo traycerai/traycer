@@ -1,6 +1,3 @@
-import { useStore } from "zustand";
-import { useVisibleIndicatorStore } from "@/components/notifications/indicator-visibility-context";
-import { selectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -9,10 +6,7 @@ import {
   useHostClient,
   type HostRpcRegistry,
 } from "@/lib/host";
-import {
-  resolveNamedHostClient,
-  resolveSubtreeHostClient,
-} from "@/lib/host/binding-host-client";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 
 /**
@@ -39,28 +33,6 @@ export function useHostClientForHostId(
 ): HostClient<HostRpcRegistry> | null {
   const followingClient = useHostClient();
   const binding = useHostBinding();
-  const namedClient = useMemo(
-    () => (hostId === null ? null : resolveNamedHostClient(binding, hostId)),
-    [binding, hostId],
-  );
-  return hostId === null ? followingClient : namedClient;
-}
-
-/** Resolve the same client without subscribing to host selection while hidden. */
-export function useHostClientForHostIdWhen(
-  hostId: string | null,
-  enabled: boolean,
-): HostClient<HostRpcRegistry> | null {
-  const binding = useHostBinding();
-  const store = useVisibleIndicatorStore(
-    selectionAuthorityStore,
-    enabled && hostId === null,
-  );
-  const effectiveHostId = useStore(store, (state) => state.effectiveHostId);
-  const followingClient = useMemo(
-    () => resolveSubtreeHostClient(binding, effectiveHostId),
-    [binding, effectiveHostId],
-  );
   const namedClient = useMemo(
     () => (hostId === null ? null : resolveNamedHostClient(binding, hostId)),
     [binding, hostId],

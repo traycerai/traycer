@@ -67,10 +67,7 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: directoryState.data }),
 }));
 
-import {
-  useHostClientForHostId,
-  useHostClientForHostIdWhen,
-} from "@/hooks/host/use-host-client-for-host-id";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 
 const TARGET_B: HostDirectoryEntry = {
   ...mockLocalHostEntry,
@@ -184,27 +181,6 @@ describe("useHostClientForHostId", () => {
 
     expect(result.current).not.toBeNull();
     expect(result.current?.getActiveHostId()).toBeNull();
-  });
-
-  it("keeps a visible named requester stable when the effective host changes", () => {
-    const { client: globalClient } = buildGlobalClient(() => [
-      mockLocalHostEntry,
-      TARGET_B,
-    ]);
-    globalClientRef.value = globalClient;
-    useSelectionAuthorityStore.setState({
-      effectiveHostId: mockLocalHostEntry.hostId,
-    });
-
-    const { result } = renderHook(() =>
-      useHostClientForHostIdWhen(TARGET_B.hostId, true),
-    );
-    const namedRequester = result.current;
-
-    useSelectionAuthorityStore.setState({ effectiveHostId: TARGET_B.hostId });
-
-    expect(result.current).toBe(namedRequester);
-    expect(result.current?.getActiveHostId()).toBe(TARGET_B.hostId);
   });
 
   it("keeps an explicit requester pinned when the default host switches", async () => {

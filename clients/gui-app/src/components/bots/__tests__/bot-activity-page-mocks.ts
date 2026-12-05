@@ -329,7 +329,6 @@ export function fleetNotificationIndicatorsMock(): object {
     useFleetNotificationIndicators: (input: {
       readonly scopes: ReadonlyArray<ChatIndicatorHostScope>;
       readonly enabled: boolean;
-      readonly visible: boolean;
     }) => {
       const status = mocks.state.indicatorRead;
       const unreachable = [...mocks.state.unreachable].sort().join("|");
@@ -345,8 +344,7 @@ export function fleetNotificationIndicatorsMock(): object {
       return useMemo(() => {
         void scopeSignature;
         return scopes.map((scope) => {
-          const enabled =
-            input.enabled && input.visible && scope.chatIds.length > 0;
+          const enabled = input.enabled && scope.chatIds.length > 0;
           const data =
             enabled && status !== "unanswered"
               ? mocks.answerIndicators(scope.hostId, [
@@ -370,14 +368,7 @@ export function fleetNotificationIndicatorsMock(): object {
             refetches: [],
           };
         });
-      }, [
-        input.enabled,
-        scopes,
-        scopeSignature,
-        input.visible,
-        status,
-        unreachable,
-      ]);
+      }, [input.enabled, scopes, scopeSignature, status, unreachable]);
     },
   };
 }

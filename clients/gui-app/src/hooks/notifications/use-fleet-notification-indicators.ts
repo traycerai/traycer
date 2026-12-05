@@ -1,9 +1,5 @@
-import { hashAppQueryKey } from "@/lib/query/query-key-hash";
-import { useIndicatorGeneration } from "@/hooks/notifications/use-indicator-generation";
-import { useRetainedIndicatorResponses } from "@/hooks/notifications/use-retained-indicator-responses";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { useVisibleIndicatorStore } from "@/components/notifications/indicator-visibility-context";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   useQueries,
@@ -26,7 +22,7 @@ import {
   hostQueryOptions,
   type UseHostQueriesWithResponseMapOptions,
 } from "@/hooks/host/use-host-queries";
-import { useHostDirectoryReadingWhen } from "@/hooks/host/use-host-directory-reading";
+import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
 import { selectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -35,9 +31,7 @@ import { NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR } from "@/lib/notificat
 import {
   combineIndicatorResults,
   indicatorRequests,
-  type CombinedIndicatorResults,
   type IndicatorResult,
-  mergeIndicatorResponses,
 } from "@/hooks/notifications/indicator-query-utils";
 import type { IndicatorFreshnessMode } from "@/hooks/notifications/use-host-notification-indicators-query";
 import type { ChatIndicatorHostScope } from "@/lib/notifications/chat-indicator-scopes";
@@ -66,30 +60,28 @@ export function useFleetNotificationIndicators(input: {
   readonly freshnessMode: IndicatorFreshnessMode;
   readonly isCloud: boolean;
   readonly enabled: boolean;
-  readonly visible: boolean;
 }) {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const active = input.visible && input.scopes.length > 0;
-  const leaseStore = useVisibleIndicatorStore(selectionAuthorityStore, active);
+  const active = input.scopes.length > 0;
   const deadHosts = useStore(
-    leaseStore,
+    selectionAuthorityStore,
     useShallow((state) =>
-      (input.visible ? input.scopes : []).map(
+      input.scopes.map(
         (scope) =>
           state.leases.find((lease) => lease.hostId === scope.hostId)
             ?.status === "dead",
       ),
     ),
   );
-  const { entries, loading } = useHostDirectoryReadingWhen(active);
+  const { entries, loading } = useHostDirectoryReading();
   const clients = useMemo(
     () =>
-      (input.visible ? input.scopes : []).map((scope) =>
+      input.scopes.map((scope) =>
         resolveNamedHostClient(binding, scope.hostId),
       ),
-    [binding, input.scopes, input.visible],
+    [binding, input.scopes],
   );
   const subscribe = useCallback(
     (notify: () => void) => {
@@ -107,20 +99,26 @@ export function useFleetNotificationIndicators(input: {
   );
   const readinessSnapshot = useCallback(
     () =>
-      (input.visible ? input.scopes : [])
+      input.scopes
         .map((scope, index) => {
           const readiness = readHostReadiness(clients[index]);
           return JSON.stringify([
             readiness.hostId,
             readiness.requestContextUserId,
             readiness.hasRpcEndpoint,
-            hasReadyRemoteSession(scope.hostId),
-            scope.hostId === POOL_HOST_ID &&
-              poolSessionPresence.isRestartExpected(scope.hostId),
+            hostDirectoryVerdict({
+              hostId: scope.hostId,
+              directory: entries,
+              directoryLoading: loading,
+              hasReadySession: hasReadyRemoteSession(scope.hostId),
+              poolRestartExpected:
+                scope.hostId === POOL_HOST_ID &&
+                poolSessionPresence.isRestartExpected(scope.hostId),
+            }).status === "reachable",
           ]);
         })
         .join("\n"),
-    [clients, input.scopes, input.visible],
+    [clients, input.scopes, entries, loading],
   );
   const readinessStamp = useSyncExternalStore(
     subscribe,
@@ -129,7 +127,7 @@ export function useFleetNotificationIndicators(input: {
   );
   const requestsByHost = useMemo(
     () =>
-      (input.visible ? input.scopes : []).map((scope) =>
+      input.scopes.map((scope) =>
         indicatorRequests(
           noIds,
           scope.chatIds,
@@ -140,11 +138,11 @@ export function useFleetNotificationIndicators(input: {
           params,
         })),
       ),
-    [input.visible, input.scopes, input.chatEpicIds, input.isCloud],
+    [input.scopes, input.chatEpicIds, input.isCloud],
   );
   const specs = useMemo(() => {
     void readinessStamp;
-    return (input.visible ? input.scopes : []).map((scope, index) => {
+    return input.scopes.map((scope, index) => {
       const client = clients[index];
       const readiness = readHostReadiness(client);
       const dead = deadHosts[index];
@@ -202,7 +200,6 @@ export function useFleetNotificationIndicators(input: {
       return { scope, dead, reachable, requests, args, readiness };
     });
   }, [
-    input.visible,
     input.scopes,
     input.isCloud,
     input.enabled,
@@ -224,47 +221,23 @@ export function useFleetNotificationIndicators(input: {
       ),
     [specs, queryClient],
   );
-  const generation = useIndicatorGeneration();
-  const combine = useCallback(
-    (values: Result[]) => {
-      void generation;
-      return combineResults(values);
-    },
-    [generation],
-  );
-  const results = useQueries({ queries, combine });
-  const keys = useMemo(
-    () => queries.map((query) => hashAppQueryKey(query.queryKey)),
-    [queries],
-  );
-  const responses = useMemo(
-    () => results.map((result) => result.data),
-    [results],
-  );
-  const displayResponses = useRetainedIndicatorResponses({
-    keys,
-    responses,
-    visible: input.visible,
-    authorized: userId !== null,
-  });
+  const results = useQueries({ queries, combine: combineResults });
   return useMemo(() => {
-    const grouped: Array<
-      CombinedIndicatorResults & {
-        readonly hostId: string;
-        readonly chatIds: readonly string[];
-        readonly dead: boolean;
-        readonly reachable: boolean;
-        readonly displayData: HostNotificationsIndicatorStateResponse;
-      }
-    > = [];
+    const grouped: Array<{
+      readonly hostId: string;
+      readonly chatIds: readonly string[];
+      readonly dead: boolean;
+      readonly reachable: boolean;
+      readonly data: HostNotificationsIndicatorStateResponse;
+      readonly hasAnswer: boolean;
+      readonly isPending: boolean;
+      readonly error: HostRpcError | null;
+    }> = [];
     let offset = 0;
     for (const spec of specs) {
       const count = spec.requests.length;
       const result = combineIndicatorResults(
         results.slice(offset, offset + count),
-      );
-      const displayData = mergeIndicatorResponses(
-        displayResponses.slice(offset, offset + count),
       );
       offset += count;
       grouped.push({
@@ -272,10 +245,12 @@ export function useFleetNotificationIndicators(input: {
         chatIds: spec.scope.chatIds,
         dead: spec.dead,
         reachable: spec.reachable,
-        ...result,
-        displayData,
+        data: result.data,
+        hasAnswer: result.hasAnswer,
+        isPending: result.isPending,
+        error: result.error,
       });
     }
     return grouped;
-  }, [results, specs, displayResponses]);
+  }, [results, specs]);
 }

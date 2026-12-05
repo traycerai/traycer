@@ -1,10 +1,4 @@
-import {
-  Profiler,
-  createElement,
-  useContext,
-  useMemo,
-  type ReactNode,
-} from "react";
+import { Profiler, createElement, useContext, type ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -31,7 +25,6 @@ import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicat
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import {
   useNotificationIndicatorsSnapshot,
-  useNotificationIndicatorsSelector,
   useSurfaceNotificationIndicatorState,
 } from "@/components/notifications/notification-indicator-context";
 import { ChatIndicatorAttestedContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
@@ -52,7 +45,6 @@ import {
 } from "@/stores/notifications/host-notifications-store";
 import { useNotificationIndicatorsWithFreshness } from "@/hooks/notifications/use-notification-indicators-query";
 import { useHostNotificationIndicators } from "@/hooks/notifications/use-host-notification-indicators-query";
-import { IndicatorVisibilityContext } from "@/components/notifications/indicator-visibility-context";
 import { indicatorRequests } from "@/hooks/notifications/indicator-query-utils";
 
 /**
@@ -105,8 +97,6 @@ const indicatorReadBehavior = vi.hoisted(() => ({
   hostId: null as string | null,
   mode: "normal" as "normal" | "pending" | "failed",
 }));
-const hiddenWork = { selectorReads: 0 };
-const groupScopes = vi.fn(chatIndicatorHostScopes);
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
@@ -290,19 +280,6 @@ function Probe(props: {
   );
 }
 
-function HiddenSelectorProbe(): ReactNode {
-  const pendingFork = useNotificationIndicatorsSelector((indicators) => {
-    hiddenWork.selectorReads += 1;
-    if (!Object.hasOwn(indicators.chats, "retained-chat-0")) return false;
-    return indicators.chats["retained-chat-0"].pendingFork;
-  }, Object.is);
-  return (
-    <span data-testid="hidden-selector-probe">
-      {pendingFork ? "fork" : "none"}
-    </span>
-  );
-}
-
 function HostScopeSurface(props: {
   readonly client: QueryClient;
   readonly visible: boolean;
@@ -312,18 +289,14 @@ function HostScopeSurface(props: {
   }>;
   readonly children: ReactNode;
 }): ReactNode {
-  const scopes = useMemo(() => {
-    if (!props.visible) return [];
-    return groupScopes(props.tabs);
-  }, [props.visible, props.tabs]);
+  const scopes = chatIndicatorHostScopes(props.tabs);
   return (
     <QueryClientProvider client={props.client}>
-      <IndicatorVisibilityContext.Provider value={props.visible}>
+      <div style={{ display: props.visible ? undefined : "none" }}>
         <ChatIndicatorHostScopes freshnessMode="base" scopes={scopes}>
-          <HiddenSelectorProbe />
           {props.children}
         </ChatIndicatorHostScopes>
-      </IndicatorVisibilityContext.Provider>
+      </div>
     </QueryClientProvider>
   );
 }
@@ -375,7 +348,7 @@ function SingleHostQueryProbe(props: {
     enabled: true,
     freshnessMode: "base",
   });
-  const displayed = result.displayData;
+  const displayed = result.data;
   return (
     <span data-testid="single-query">
       {displayed.chats[props.chatId]?.pendingFork ? "fork" : "none"}
@@ -671,192 +644,77 @@ describe("ChatIndicatorHostScopes", () => {
     });
   });
 
-  it("updates the top host row across a 100-host surface without a React depth error", async () => {
-    const hostIds = Array.from(
-      { length: 100 },
-      (_unused, index) => `scale-host-${String(index)}`,
-    );
-    const tabs = Array.from({ length: 8560 }, (_unused, index) => ({
-      hostId: hostIds[index % hostIds.length],
-      chatId: `scale-chat-${String(index)}`,
-    }));
-    const visibleTabs = hostIds
-      .map((hostId) => tabs.find((tab) => tab.hostId === hostId))
-      .filter((tab) => tab !== undefined);
-    const harness = createHarnessForHosts([], hostIds);
-    for (const hostId of hostIds) {
-      primeChatQueries(
-        harness.queryClient,
+  it("keeps a retained hidden surface constant-depth at 54 and 500 hosts", async () => {
+    const commitsBySize: number[] = [];
+    for (const count of [54, 500]) {
+      const hostIds = Array.from(
+        { length: count },
+        (_unused, index) => `retained-scale-host-${String(index)}`,
+      );
+      const tabs = hostIds.map((hostId, index) => ({
         hostId,
-        tabs.filter((tab) => tab.hostId === hostId).map((tab) => tab.chatId),
-      );
-    }
-    renderSparseStrip(harness, tabs, visibleTabs, () => undefined);
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId(`probe-${hostIds[0]}-${visibleTabs[0].chatId}`)
-          .textContent,
-      ).toBe("");
-    });
-    const firstHostChats = tabs
-      .filter((tab) => tab.hostId === hostIds[0])
-      .map((tab) => tab.chatId)
-      .sort((left, right) => left.localeCompare(right));
-    const params = { epicIds: [], chatIds: firstHostChats };
-    act(() => {
-      harness.queryClient.setQueryData(
-        [
-          ...queryKeys.hostMethod(
-            hostIds[0],
-            "host.notifications.indicatorState",
-            params,
-          ),
-          notificationsQueryKeys.indicatorIdentity("user-a"),
-        ],
-        {
-          epics: {},
-          chats: {
-            ...Object.fromEntries(
-              firstHostChats.map((chatId) => [chatId, lit({})]),
-            ),
-            [visibleTabs[0].chatId]: lit({ pendingFork: true }),
-          },
-          complete: true,
-        },
-      );
-    });
-    await waitFor(() => {
-      expect(
-        screen.getByTestId(`probe-${hostIds[0]}-${visibleTabs[0].chatId}`)
-          .textContent,
-      ).toBe("fork");
-    });
-  });
-
-  it("retains and reveals coherent dots through a hidden 5-to-48-to-5 host transition", async () => {
-    hiddenWork.selectorReads = 0;
-    groupScopes.mockClear();
-    const visibleHostIds = Array.from(
-      { length: 5 },
-      (_unused, index) => `retained-host-${String(index)}`,
-    );
-    const hiddenHostIds = Array.from(
-      { length: 48 },
-      (_unused, index) => `retained-host-${String(index)}`,
-    );
-    const visibleTabs = visibleHostIds.map((hostId, index) => ({
-      hostId,
-      chatId: `retained-chat-${String(index)}`,
-    }));
-    const hiddenTabs = hiddenHostIds.map((hostId, index) => ({
-      hostId,
-      chatId: `retained-chat-${String(index)}`,
-    }));
-    const harness = createHarnessForHosts(
-      [
-        [
-          visibleHostIds[0],
-          { [visibleTabs[0].chatId]: lit({ pendingFork: true }) },
-        ],
-      ],
-      visibleHostIds,
-    );
-    const tree = (visible: boolean, tabs: typeof visibleTabs) => (
-      <HostScopeSurface
-        client={harness.queryClient}
-        visible={visible}
-        tabs={tabs}
-      >
-        {tabs.map((tab) => (
-          <Probe key={`${tab.hostId}:${tab.chatId}`} {...tab} />
-        ))}
-      </HostScopeSurface>
-    );
-    const view = render(tree(true, visibleTabs));
-    expect(groupScopes).toHaveBeenCalledTimes(1);
-    expect(groupScopes.mock.results[0]?.value).toEqual(
-      chatIndicatorHostScopes(visibleTabs),
-    );
-    await waitFor(() => {
-      expect(harness.hosts.get(visibleHostIds[0])?.asked).toEqual([
-        [visibleTabs[0].chatId],
-      ]);
-      expect(
-        screen.getByTestId(
-          `probe-${visibleHostIds[0]}-${visibleTabs[0].chatId}`,
-        ).textContent,
-      ).toBe("fork");
-    });
-    const hostReadsBeforeHide = [...harness.hosts.values()].reduce(
-      (count, host) => count + host.asked.length,
-      0,
-    );
-
-    view.rerender(tree(false, hiddenTabs));
-    expect(
-      screen.getByTestId(`probe-${visibleHostIds[0]}-${visibleTabs[0].chatId}`)
-        .textContent,
-    ).toBe("fork");
-    expect(harness.queryClient.isFetching()).toBe(0);
-    expect(
-      [...harness.queryClient.getQueryCache().getAll()].every(
-        (query) => query.getObserversCount() === 0,
-      ),
-    ).toBe(true);
-    expect(
-      [...harness.hosts.values()].reduce(
-        (count, host) => count + host.asked.length,
-        0,
-      ),
-    ).toBe(hostReadsBeforeHide);
-    const selectorReadsAfterHide = hiddenWork.selectorReads;
-    const groupingCallsAfterHide = groupScopes.mock.calls.length;
-    const firstParams = { epicIds: [], chatIds: [visibleTabs[0].chatId] };
-    act(() => {
-      harness.queryClient.setQueryData(
-        [
-          ...queryKeys.hostMethod(
-            visibleHostIds[0],
-            "host.notifications.indicatorState",
-            firstParams,
-          ),
-          notificationsQueryKeys.indicatorIdentity("user-a"),
-        ],
-        {
-          epics: {},
-          chats: { [visibleTabs[0].chatId]: lit({ pendingApproval: true }) },
-          complete: true,
-        },
-      );
-    });
-    expect(hiddenWork.selectorReads).toBe(selectorReadsAfterHide);
-    expect(groupScopes.mock.calls).toHaveLength(groupingCallsAfterHide);
-    expect(harness.queryClient.isFetching()).toBe(0);
-    expect(
-      [...harness.hosts.values()].reduce(
-        (count, host) => count + host.asked.length,
-        0,
-      ),
-    ).toBe(hostReadsBeforeHide);
-    expect(
-      screen.getByTestId(`probe-${visibleHostIds[0]}-${visibleTabs[0].chatId}`)
-        .textContent,
-    ).toBe("fork");
-
-    view.rerender(tree(true, visibleTabs));
-    await waitFor(() => {
-      expect(
-        screen.getByTestId(
-          `probe-${visibleHostIds[0]}-${visibleTabs[0].chatId}`,
-        ).textContent,
-      ).toBe("approval");
-      for (const tab of visibleTabs.slice(1)) {
-        expect(
-          screen.getByTestId(`probe-${tab.hostId}-${tab.chatId}`).textContent,
-        ).toBe("");
+        chatId: `retained-scale-chat-${String(index)}`,
+      }));
+      const harness = createHarnessForHosts([], hostIds);
+      for (const tab of tabs) {
+        primeChatQueries(harness.queryClient, tab.hostId, [tab.chatId]);
       }
-    });
+      const tree = (visible: boolean, commits: number[]) => (
+        <Profiler
+          id={`retained-${String(count)}`}
+          onRender={() => commits.push(1)}
+        >
+          <HostScopeSurface
+            client={harness.queryClient}
+            visible={visible}
+            tabs={tabs}
+          >
+            {tabs.map((tab) => (
+              <Probe key={tab.hostId} hostId={tab.hostId} chatId={tab.chatId} />
+            ))}
+          </HostScopeSurface>
+        </Profiler>
+      );
+      const commits: number[] = [];
+      const view = render(tree(true, commits));
+      const first = tabs[0];
+      const params = { epicIds: [], chatIds: [first.chatId] };
+      const cacheKey = [
+        ...queryKeys.hostMethod(
+          first.hostId,
+          "host.notifications.indicatorState",
+          params,
+        ),
+        notificationsQueryKeys.indicatorIdentity("user-a"),
+      ];
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(`probe-${first.hostId}-${first.chatId}`)
+            .textContent,
+        ).toBe("");
+      });
+
+      view.rerender(tree(false, commits));
+      const beforeHiddenUpdate = commits.length;
+      act(() => {
+        harness.queryClient.setQueryData(cacheKey, {
+          epics: {},
+          chats: { [first.chatId]: lit({ pendingFork: true }) },
+          complete: true,
+        });
+      });
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(`probe-${first.hostId}-${first.chatId}`)
+            .textContent,
+        ).toBe("fork");
+      });
+      commitsBySize.push(commits.length - beforeHiddenUpdate);
+      view.rerender(tree(true, commits));
+      cleanup();
+    }
+    expect(commitsBySize[0]).toBeGreaterThan(0);
+    expect(commitsBySize[1]).toBe(commitsBySize[0]);
   });
 
   it("commits the same real host-layer update count at 1, 52, and 500 hosts", async () => {

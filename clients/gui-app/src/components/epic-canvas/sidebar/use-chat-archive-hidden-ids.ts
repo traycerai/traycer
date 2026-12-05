@@ -1,10 +1,3 @@
-import { shallow } from "zustand/shallow";
-import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { useStore } from "zustand";
-import {
-  useIndicatorsVisible,
-  useVisibleIndicatorStore,
-} from "@/components/notifications/indicator-visibility-context";
 /**
  * Which archived agents a panel still shows, and why.
  *
@@ -18,7 +11,7 @@ import {
  * The candidate list is the CALLER's, because each surface knows which rows it
  * renders; what it must not decide for itself is which of those survive.
  */
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
 import {
   useEpicAgentActivityTiers,
@@ -38,7 +31,7 @@ import {
   type NotificationIndicatorState,
   type SurfaceNotificationIndicators,
 } from "@/stores/notifications/notification-indicator-state";
-import { appLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useOpenTileContentIds } from "@/stores/epics/canvas/store";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -237,14 +230,10 @@ export function useChatArchiveHiddenIds(args: {
   const tree = useEpicTreeIndex();
   const openTileContentIds = useOpenTileContentIds(tabId);
   const activityTiers = useEpicAgentActivityTiers();
-  const visible = useIndicatorsVisible();
-  const localStore = useVisibleIndicatorStore(
-    appLocalNotificationsStore,
-    visible,
+  const appLocalNotificationRows = useAppLocalNotificationsStore(
+    (state) => state.byId,
   );
-  const appLocalNotificationRows = useStore(localStore, (state) => state.byId);
-  const currentAlwaysVisibleIds = useMemo((): ReadonlyArray<string> => {
-    if (!visible) return EMPTY_ALWAYS_VISIBLE_IDS;
+  const alwaysVisibleIds = useMemo((): ReadonlyArray<string> => {
     if (archiveVisibility !== CHAT_ARCHIVE_VISIBILITY.Unarchived) {
       return EMPTY_ALWAYS_VISIBLE_IDS;
     }
@@ -268,32 +257,14 @@ export function useChatArchiveHiddenIds(args: {
     chatIds,
     notificationIndicators,
     openTileContentIds,
-    visible,
   ]);
-  const stableVisibleIds = useStableValue(currentAlwaysVisibleIds, shallow);
-  const [lastVisibleIds, setLastVisibleIds] = useState(stableVisibleIds);
-  if (visible && lastVisibleIds !== stableVisibleIds)
-    setLastVisibleIds(stableVisibleIds);
-  const alwaysVisibleIds = visible ? stableVisibleIds : lastVisibleIds;
-  const currentHiddenIdsKey = useMemo(
+  const hiddenIdsKey = useMemo(
     () =>
-      visible
-        ? [
-            ...revealArchiveHiddenIds(
-              baseArchiveHiddenIds,
-              alwaysVisibleIds,
-              tree,
-            ),
-          ]
-            .sort()
-            .join(ID_SEPARATOR)
-        : "",
-    [baseArchiveHiddenIds, alwaysVisibleIds, tree, visible],
+      [...revealArchiveHiddenIds(baseArchiveHiddenIds, alwaysVisibleIds, tree)]
+        .sort()
+        .join(ID_SEPARATOR),
+    [baseArchiveHiddenIds, alwaysVisibleIds, tree],
   );
-  const [lastHiddenIdsKey, setLastHiddenIdsKey] = useState(currentHiddenIdsKey);
-  if (visible && lastHiddenIdsKey !== currentHiddenIdsKey)
-    setLastHiddenIdsKey(currentHiddenIdsKey);
-  const hiddenIdsKey = visible ? currentHiddenIdsKey : lastHiddenIdsKey;
   // Keyed by membership: a dot lighting or clearing that hides or reveals no
   // chat keeps the set, and with it every row reading the sidebar's visible
   // ids, unchanged.

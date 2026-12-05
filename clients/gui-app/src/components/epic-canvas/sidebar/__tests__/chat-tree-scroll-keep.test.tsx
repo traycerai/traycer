@@ -40,7 +40,7 @@ vi.mock(
   async () => (await import("./chat-tree-host-mocks")).ownerPrReferencesMock,
 );
 vi.mock(
-  "@/hooks/notifications/use-fleet-notification-indicators",
+  "@/hooks/notifications/use-host-notification-indicators-query",
   async (importOriginal) =>
     (await import("./chat-tree-host-mocks")).notificationIndicatorsMock(
       importOriginal,
@@ -161,14 +161,10 @@ describe("scroll kept across a tab switch", () => {
     expect(requestsSince(mark)).toEqual([]);
   });
 
-  it("keeps the measured top row through a zero-height commit and reconciles when geometry returns", async () => {
-    chatTreeLayout.setRowHeight((key, _index, estimate) =>
-      key.includes("arrived") ? 26 : estimate,
-    );
-    const handle = mountTree(folderThenRoots(0, 80).slice(1));
-    chatTreeLayout.scrollTo(35);
-    const gap = distanceFromViewportTop("r1");
-    expect(gap).toBeLessThan(0);
+  it("returns at the hidden offset, with no anchoring scroll, when a row arrived above while hidden", async () => {
+    const handle = mountTree(folderThenRoots(CHILDREN, ROOTS));
+    scrollRowToTop("r10", CHILDREN + 11);
+    const offset = chatTreeLayout.scrollOffset();
 
     const mark = requestsMark();
     chatTreeLayout.hide();
@@ -177,9 +173,8 @@ describe("scroll kept across a tab switch", () => {
     });
     chatTreeLayout.show();
 
-    expect(chatTreeLayout.scrollOffset()).toBe(63);
-    expect(distanceFromViewportTop("r1")).toBe(gap);
-    expect(requestsSince(mark)).toEqual([65, 63]);
+    expect(chatTreeLayout.scrollOffset()).toBe(offset);
+    expect(requestsSince(mark)).toEqual([]);
   });
 });
 

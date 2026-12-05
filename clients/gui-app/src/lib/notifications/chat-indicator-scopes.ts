@@ -11,9 +11,6 @@ export interface ChatIndicatorHostScope {
   readonly chatIds: ReadonlyArray<string>;
 }
 
-export const EMPTY_CHAT_INDICATOR_SCOPES: ReadonlyArray<ChatIndicatorHostScope> =
-  [];
-
 /**
  * The scopes for a set of tabs, one per distinct host, ids de-duplicated.
  *

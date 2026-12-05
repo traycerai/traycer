@@ -24,7 +24,6 @@ import {
 } from "@/hooks/host/use-host-query";
 import {
   useReactiveHostReadiness,
-  useReactiveHostReadinessWhen,
   type ReactiveHostReadiness,
 } from "@/hooks/host/use-reactive-host-readiness";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -119,32 +118,6 @@ export function useHostQueries<
     ...args,
     mapResponse: (mapArgs) => mapArgs.response,
   });
-}
-
-/** One batch with an explicitly suspended readiness subscription. */
-export function useHostQueriesWhen<
-  Registry extends HostRpcRegistry,
-  Method extends keyof Registry & keyof HostRpcRegistry & string,
-  TCombinedResult,
->(
-  args: UseHostQueriesWithCombineOptions<Registry, Method, TCombinedResult> & {
-    readonly observe: boolean;
-  },
-): TCombinedResult {
-  const queryClient = useQueryClient();
-  const readiness = useReactiveHostReadinessWhen(args.client, args.observe);
-  const mapped: UseHostQueriesWithResponseMapOptions<
-    Registry,
-    Method,
-    ResponseOfMethod<Registry, Method>
-  > = {
-    ...args,
-    mapResponse: ({ response }) => response,
-  };
-  const queries = args.requests.map((request) =>
-    hostQueryOptions(mapped, request, readiness, queryClient),
-  );
-  return useQueries({ queries, combine: args.combine });
 }
 
 export interface UseHostQueriesWithResponseMapOptions<

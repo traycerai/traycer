@@ -1,4 +1,3 @@
-import { IndicatorVisibilityContext } from "@/components/notifications/indicator-visibility-context";
 import {
   readTaskTitleBusy,
   useTaskTitleBusy,
@@ -173,19 +172,17 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
         )}
         <SidebarKeybindingBridge tabId={tabId} />
         <div className="min-h-0 flex-1">
-          <IndicatorVisibilityContext.Provider value={!mainCollapsed}>
-            {sessionReady ? (
-              <SidebarSnapshotScope>
-                <EpicLeftPanelHost key={epicId} epicId={epicId} tabId={tabId} />
-              </SidebarSnapshotScope>
-            ) : (
-              <EpicLeftPanelLoadingHost
-                key={epicId}
-                epicId={epicId}
-                tabId={tabId}
-              />
-            )}
-          </IndicatorVisibilityContext.Provider>
+          {sessionReady ? (
+            <SidebarSnapshotScope>
+              <EpicLeftPanelHost key={epicId} epicId={epicId} tabId={tabId} />
+            </SidebarSnapshotScope>
+          ) : (
+            <EpicLeftPanelLoadingHost
+              key={epicId}
+              epicId={epicId}
+              tabId={tabId}
+            />
+          )}
         </div>
       </SidebarProvider>
     </div>

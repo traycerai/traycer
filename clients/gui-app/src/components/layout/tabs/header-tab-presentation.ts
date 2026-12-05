@@ -1,8 +1,6 @@
-import { useIndicatorsVisible } from "@/components/notifications/indicator-visibility-context";
 import { useLiveChatEpicIdsForEpics } from "@/lib/registries/epic-session-registry";
 import {
   chatIndicatorHostScopes,
-  EMPTY_CHAT_INDICATOR_SCOPES,
   type ChatIndicatorHostScope,
 } from "@/lib/notifications/chat-indicator-scopes";
 import { useMemo } from "react";
@@ -70,14 +68,10 @@ export function useHeaderTabIndicators(
     [tabs],
   );
   const epicIds = useStableValue(derivedEpicIds, shallow);
-  const indicatorsVisible = useIndicatorsVisible();
-  const chatEpicIds = useLiveChatEpicIdsForEpics(
-    indicatorsVisible ? epicIds : [],
-  );
+  const chatEpicIds = useLiveChatEpicIdsForEpics(epicIds);
   const chatIds = useMemo(() => Object.keys(chatEpicIds), [chatEpicIds]);
   const epicHostIds = useMemo(() => {
     const hostIds: Map<string, ReadonlySet<string>> = new Map();
-    if (!indicatorsVisible) return hostIds;
     for (const tab of tabs) {
       if (tab.kind !== "epic" || tab.hostId === null) continue;
       const epicHostIds = hostIds.get(tab.epicId);
@@ -91,21 +85,19 @@ export function useHeaderTabIndicators(
       );
     }
     return hostIds;
-  }, [tabs, indicatorsVisible]);
+  }, [tabs]);
   const chatScopes = useMemo(
     () =>
-      indicatorsVisible
-        ? chatIndicatorHostScopes(
-            chatIds.flatMap((chatId) => {
-              const epicId = chatEpicIds[chatId];
-              const hostIds = epicHostIds.get(epicId);
-              return hostIds === undefined
-                ? []
-                : [...hostIds].map((hostId) => ({ hostId, chatId }));
-            }),
-          )
-        : EMPTY_CHAT_INDICATOR_SCOPES,
-    [chatEpicIds, chatIds, epicHostIds, indicatorsVisible],
+      chatIndicatorHostScopes(
+        chatIds.flatMap((chatId) => {
+          const epicId = chatEpicIds[chatId];
+          const hostIds = epicHostIds.get(epicId);
+          return hostIds === undefined
+            ? []
+            : [...hostIds].map((hostId) => ({ hostId, chatId }));
+        }),
+      ),
+    [chatEpicIds, chatIds, epicHostIds],
   );
   // The strip and its portalled preview observe the same batch/cache entry.
   // Epics are shared cloud entities, so their indicator scope is app-wide.

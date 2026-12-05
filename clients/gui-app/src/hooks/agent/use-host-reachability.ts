@@ -1,5 +1,3 @@
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   hasReadyRemoteSession,
@@ -11,15 +9,12 @@ import {
   POOL_HOST_ID,
   type HostKind,
 } from "@traycer-clients/shared/host-client/host-directory";
-import {
-  useHostDirectoryReading,
-  useHostDirectoryReadingWhen,
-  type HostDirectoryReading,
-} from "@/hooks/host/use-host-directory-reading";
+import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
-import { useHostLease, useHostLeaseWhen } from "@/hooks/host/use-host-lease";
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import { HOST_STARTING_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
+import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
 
 export {
   hostLabelAtSentenceStart,
@@ -149,48 +144,12 @@ export interface HostReachability {
  */
 export function useHostReachability(hostId: string): HostReachability {
   const lease = useHostLease(hostId);
-  const reading = useHostDirectoryReading();
+  // A panel-provided reading where one exists (the sidebar tree), else this
+  // consumer's own subscription; see `HostDirectoryReadingContext`.
+  const { entries: directory, loading: directoryLoading } =
+    useHostDirectoryReading();
   const hasReadySession = useRemoteSessionPollReadiness(hostId);
-  const poolRestartExpected = usePoolRestartExpected(hostId, true);
-  return useHostReachabilityProjection({
-    hostId,
-    enabled: true,
-    lease,
-    reading,
-    hasReadySession,
-    poolRestartExpected,
-  });
-}
-
-export function useHostReachabilityWhen(
-  hostId: string,
-  enabled: boolean,
-): HostReachability {
-  const lease = useHostLeaseWhen(hostId, enabled);
-  const reading = useHostDirectoryReadingWhen(enabled);
-  const hasReadySession = useRemoteSessionPollReadinessWhen(hostId, enabled);
-  const poolRestartExpected = usePoolRestartExpected(hostId, enabled);
-  return useHostReachabilityProjection({
-    hostId,
-    enabled,
-    lease,
-    reading,
-    hasReadySession,
-    poolRestartExpected,
-  });
-}
-
-function useHostReachabilityProjection(input: {
-  readonly hostId: string;
-  readonly enabled: boolean;
-  readonly lease: HostLeaseSnapshot | null;
-  readonly reading: HostDirectoryReading;
-  readonly hasReadySession: boolean;
-  readonly poolRestartExpected: boolean;
-}): HostReachability {
-  const { hostId, enabled, lease, hasReadySession, poolRestartExpected } =
-    input;
-  const { entries: directory, loading: directoryLoading } = input.reading;
+  const poolRestartExpected = usePoolRestartExpected(hostId);
   const directoryVerdict = useMemo(
     () =>
       hostDirectoryVerdict({
@@ -255,9 +214,7 @@ function useHostReachabilityProjection(input: {
   // the lease's own bounds end that wait, and the 15 s start when it stops
   // vouching, so a restart that outlives its episode still reaches the fall.
   const startingBudgetElapsed = useLoadDeadline(
-    enabled && heldVerdict.status === "host-starting" && !restartExpected
-      ? hostId
-      : null,
+    heldVerdict.status === "host-starting" && !restartExpected ? hostId : null,
     HOST_STARTING_BUDGET_MS,
   );
 
@@ -322,38 +279,28 @@ export function resolvedHostLabel(
  * same frozen-answer bug this hook was written for.
  */
 export function useRemoteSessionPollReadiness(hostId: string): boolean {
-  return useRemoteSessionPollReadinessWhen(hostId, true);
-}
-
-function useRemoteSessionPollReadinessWhen(
-  hostId: string,
-  enabled: boolean,
-): boolean {
   const subscribe = useCallback(
     (onStoreChange: () => void) =>
-      enabled ? subscribeRemoteSessionReadiness(onStoreChange) : () => {},
-    [enabled],
+      subscribeRemoteSessionReadiness(onStoreChange),
+    [],
   );
   const getSnapshot = useCallback(
-    () => enabled && hasReadyRemoteSession(hostId),
-    [hostId, enabled],
+    () => hasReadyRemoteSession(hostId),
+    [hostId],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /** Reactive view of whether the pool behind `hostId` announced a drain. */
-function usePoolRestartExpected(hostId: string, enabled: boolean): boolean {
+function usePoolRestartExpected(hostId: string): boolean {
   const subscribe = useCallback(
-    (onStoreChange: () => void) =>
-      enabled ? poolSessionPresence.subscribe(onStoreChange) : () => {},
-    [enabled],
+    (onStoreChange: () => void) => poolSessionPresence.subscribe(onStoreChange),
+    [],
   );
   const getSnapshot = useCallback(
     () =>
-      enabled &&
-      hostId === POOL_HOST_ID &&
-      poolSessionPresence.isRestartExpected(hostId),
-    [hostId, enabled],
+      hostId === POOL_HOST_ID && poolSessionPresence.isRestartExpected(hostId),
+    [hostId],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

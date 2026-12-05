@@ -1,9 +1,4 @@
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import {
-  useIndicatorsVisible,
-  useVisibleIndicatorStore,
-} from "@/components/notifications/indicator-visibility-context";
-import { useStore } from "zustand";
 import { usePoolSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
@@ -96,10 +91,7 @@ import type { ResourceOwnerKindWire } from "@traycer/protocol/host/resources/sub
 import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
 import { ChatIndicatorScopesProvider } from "@/components/notifications/chat-indicator-host-scopes";
 import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
-import {
-  chatIndicatorHostScopes,
-  EMPTY_CHAT_INDICATOR_SCOPES,
-} from "@/lib/notifications/chat-indicator-scopes";
+import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import {
   useNotificationIndicatorsSelector,
   useSurfaceNotificationIndicatorState,
@@ -122,7 +114,7 @@ import {
   type NotificationIndicatorState,
   type SurfaceNotificationIndicators,
 } from "@/stores/notifications/notification-indicator-state";
-import { appLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
   EpicTreeNodeType,
   TreeSlice,
@@ -451,7 +443,6 @@ const CHAT_STATUS_RANKS: Record<ChatDescendantStatusKind, number> = {
   "terminal-failure": 1,
 };
 
-const EMPTY_INDICATOR_CHAT_IDS: readonly string[] = [];
 const EMPTY_CHAT_DESCENDANT_IDS: ReadonlyArray<string> = [];
 
 /**
@@ -530,13 +521,7 @@ function useChatDescendantStatus(args: {
   const activityTiers = useEpicAgentActivityTiers();
   // The descendants' unread app-local failures alone, each answer a shared
   // object, so the shallow compare holds unless one of them changes.
-  const visible = useIndicatorsVisible();
-  const localStore = useVisibleIndicatorStore(
-    appLocalNotificationsStore,
-    visible,
-  );
-  const localFailures = useStore(
-    localStore,
+  const localFailures = useAppLocalNotificationsStore(
     useShallow((state): ReadonlyArray<UnreadLocalFailures> =>
       descendants.map((chatId, index) =>
         selectUnreadLocalFailures(
@@ -792,33 +777,18 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   // rows carrying attention/unread state are an explicit visibility exception;
   // querying only the already-visible rows would make that exception circular
   // and the activity impossible to discover.
-  const indicatorsVisible = useIndicatorsVisible();
-  const currentIndicatorChatIds = useMemo(
+  const computedIndicatorChatIds = useMemo(
     () =>
-      !indicatorsVisible
-        ? EMPTY_INDICATOR_CHAT_IDS
-        : Object.keys(tree.nodeById)
-            .filter(
-              (id) =>
-                CHATS_TREE_FILTER(tree.nodeById[id].type) &&
-                (filterVisibleIds === null || filterVisibleIds.has(id)),
-            )
-            .sort(),
-    [tree, filterVisibleIds, indicatorsVisible],
+      Object.keys(tree.nodeById)
+        .filter(
+          (id) =>
+            CHATS_TREE_FILTER(tree.nodeById[id].type) &&
+            (filterVisibleIds === null || filterVisibleIds.has(id)),
+        )
+        .sort(),
+    [tree, filterVisibleIds],
   );
-  const stableIndicatorChatIds = useStableValue(
-    currentIndicatorChatIds,
-    shallow,
-  );
-  const [lastVisibleChatIds, setLastVisibleChatIds] = useState(
-    stableIndicatorChatIds,
-  );
-  if (indicatorsVisible && lastVisibleChatIds !== stableIndicatorChatIds) {
-    setLastVisibleChatIds(stableIndicatorChatIds);
-  }
-  const indicatorChatIds = indicatorsVisible
-    ? stableIndicatorChatIds
-    : lastVisibleChatIds;
+  const indicatorChatIds = useStableValue(computedIndicatorChatIds, shallow);
   // Every chat in this tree belongs to THIS epic, and mixed mode's host leg
   // asks for the `home: local` partition per chat - which the host can only
   // resolve with the chat's owning epic. Without the map those chats fall out
@@ -829,28 +799,19 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     [indicatorChatIds, epicId],
   );
   const epicSessionHostId = useEpicSessionHostId();
-  const indicatorChatHostIds = useEpicNodeHostIds(
-    indicatorsVisible ? stableIndicatorChatIds : EMPTY_INDICATOR_CHAT_IDS,
-  );
+  const indicatorChatHostIds = useEpicNodeHostIds(indicatorChatIds);
   const indicatorScopes = useMemo(
     () =>
-      indicatorsVisible
-        ? chatIndicatorHostScopes(
-            indicatorChatIds.map((chatId, index) => ({
-              chatId,
-              hostId:
-                indicatorChatHostIds[index] ??
-                epicSessionHostId ??
-                UNKNOWN_HOST_PLACEHOLDER,
-            })),
-          )
-        : EMPTY_CHAT_INDICATOR_SCOPES,
-    [
-      epicSessionHostId,
-      indicatorChatHostIds,
-      indicatorChatIds,
-      indicatorsVisible,
-    ],
+      chatIndicatorHostScopes(
+        indicatorChatIds.map((chatId, index) => ({
+          chatId,
+          hostId:
+            indicatorChatHostIds[index] ??
+            epicSessionHostId ??
+            UNKNOWN_HOST_PLACEHOLDER,
+        })),
+      ),
+    [epicSessionHostId, indicatorChatHostIds, indicatorChatIds],
   );
   const indicatorValue = useChatIndicatorHostScopes({
     freshnessMode: "base",
@@ -1211,8 +1172,8 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   );
   const setSelectableIds = bulkSelection?.setSelectableIds ?? null;
   useEffect(() => {
-    if (indicatorsVisible) setSelectableIds?.(selectableIds);
-  }, [indicatorsVisible, setSelectableIds, selectableIds]);
+    setSelectableIds?.(selectableIds);
+  }, [setSelectableIds, selectableIds]);
   const resetSelection = bulkSelection?.resetSelection ?? null;
   useEffect(
     () => () => {

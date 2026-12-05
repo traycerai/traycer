@@ -1,26 +1,19 @@
-import { hashAppQueryKey } from "@/lib/query/query-key-hash";
-import { useIndicatorGeneration } from "@/hooks/notifications/use-indicator-generation";
-import type { UseQueryResult } from "@tanstack/react-query";
-import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { useRetainedIndicatorResponses } from "@/hooks/notifications/use-retained-indicator-responses";
-import { mergeIndicatorResponses } from "@/hooks/notifications/indicator-query-utils";
+import { useCallback, useMemo } from "react";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
+import type { HostRpcRegistry } from "@/lib/host";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useNotificationResolveHostId } from "@/hooks/notifications/use-notification-host";
+import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR } from "@/lib/notifications/notification-feed-mode";
+import { notificationsQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
 import {
   combineIndicatorResults,
   indicatorRequests,
   type CombinedIndicatorResults,
 } from "@/hooks/notifications/indicator-query-utils";
-export { indicatorRequests } from "@/hooks/notifications/indicator-query-utils";
-import { useIndicatorsVisible } from "@/components/notifications/indicator-visibility-context";
-import { useCallback, useMemo } from "react";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
-import type { HostRpcRegistry } from "@/lib/host";
-import { useHostClientForHostIdWhen } from "@/hooks/host/use-host-client-for-host-id";
-import { useNotificationResolveHostIdWhen } from "@/hooks/notifications/use-notification-host";
-import { useHostQueriesWhen } from "@/hooks/host/use-host-queries";
-import { NOTIFICATIONS_PARTITIONED_INDICATOR_STATE_MINOR } from "@/lib/notifications/notification-feed-mode";
-import { notificationsQueryKeys, queryKeys } from "@/lib/query-keys";
-import { useAuthStore } from "@/stores/auth/auth-store";
 
 export type IndicatorFreshnessMode = "base" | "activity";
 
@@ -59,7 +52,6 @@ export interface UseHostNotificationIndicatorsArgs {
 
 export interface HostNotificationIndicatorsQuery {
   readonly data: HostNotificationsIndicatorStateResponse;
-  readonly displayData: HostNotificationsIndicatorStateResponse;
   /** Every requested chunk has returned an answer in the current query. */
   readonly hasAnswer: boolean;
   readonly isPending: boolean;
@@ -94,10 +86,9 @@ export function useHostNotificationIndicators(
   // it does. The id-half hook keeps this null-safe in provider-less trees;
   // only when no local host exists does the resolver fall back to the
   // app-wide client, which is the pre-local-room behaviour.
-  const visible = useIndicatorsVisible();
-  const notificationHostId = useNotificationResolveHostIdWhen(visible);
+  const notificationHostId = useNotificationResolveHostId();
   const resolvedHostId = args.hostId ?? notificationHostId;
-  const client = useHostClientForHostIdWhen(resolvedHostId, visible);
+  const client = useHostClientForHostId(resolvedHostId);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const requests = useMemo(
     () =>
@@ -109,26 +100,13 @@ export function useHostNotificationIndicators(
       ),
     [args.epicIds, args.chatIds, args.chatEpicIds, args.home],
   );
-  const generation = useIndicatorGeneration();
-  const combine = useCallback(
-    (
-      results: Array<
-        UseQueryResult<HostNotificationsIndicatorStateResponse, HostRpcError>
-      >,
-    ) => {
-      void generation;
-      return combineIndicatorResults(results);
-    },
-    [generation],
-  );
-  const combined = useHostQueriesWhen<
+  const combined = useHostQueries<
     HostRpcRegistry,
     "host.notifications.indicatorState",
     CombinedIndicatorResults
   >({
     client,
-    observe: visible && requests.length > 0,
-    requests: (visible ? requests : []).map((params) => ({
+    requests: requests.map((params) => ({
       method: "host.notifications.indicatorState",
       params,
     })),
@@ -158,55 +136,19 @@ export function useHostNotificationIndicators(
             },
           },
     options: {
-      notifyOnChangeProps: [
-        "data",
-        "error",
-        "isFetching",
-        "isPending",
-        "isStale",
-      ],
       enabled: args.enabled && userId !== null,
       ...(args.freshnessMode === "activity"
         ? { staleTime: Infinity, refetchOnMount: "always" as const }
         : {}),
     },
-    combine,
+    combine: combineIndicatorResults,
   });
-  const readinessHostId =
-    visible && requests.length > 0 ? readHostReadiness(client).hostId : null;
-  const keys = useMemo(
-    () =>
-      (visible ? requests : []).map((params) =>
-        hashAppQueryKey([
-          ...queryKeys.hostMethod<
-            HostRpcRegistry,
-            "host.notifications.indicatorState"
-          >(readinessHostId, "host.notifications.indicatorState", params),
-          ...(userId === null
-            ? []
-            : [notificationsQueryKeys.indicatorIdentity(userId)]),
-        ]),
-      ),
-    [visible, requests, readinessHostId, userId],
-  );
-  const displayResponses = useRetainedIndicatorResponses({
-    keys,
-    responses: combined.responses,
-    visible,
-    authorized: userId !== null,
-  });
-  const displayData = useMemo(
-    () => mergeIndicatorResponses(displayResponses),
-    [displayResponses],
-  );
-  const { refetches } = combined;
   const refetch = useCallback(async (): Promise<void> => {
-    await Promise.all(refetches.map((run) => run()));
-  }, [refetches]);
+    await Promise.all(combined.refetches.map((run) => run()));
+  }, [combined.refetches]);
   return useMemo(
     () => ({
       data: combined.data,
-      displayData,
       hasAnswer: combined.hasAnswer,
       isPending: combined.isPending,
       isFetching: combined.isFetching,
@@ -214,6 +156,6 @@ export function useHostNotificationIndicators(
       refetch,
       hostId: resolvedHostId,
     }),
-    [combined, displayData, refetch, resolvedHostId],
+    [combined, refetch, resolvedHostId],
   );
 }

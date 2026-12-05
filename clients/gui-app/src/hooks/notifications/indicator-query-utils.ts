@@ -18,7 +18,7 @@ const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
  * around `useHostQueries`, whose `combine` only sees the query results. */
 export type CombinedIndicatorResults = Omit<
   HostNotificationIndicatorsQuery,
-  "hostId" | "refetch" | "displayData"
+  "hostId" | "refetch"
 > & {
   readonly responses: ReadonlyArray<
     HostNotificationsIndicatorStateResponse | undefined
@@ -126,32 +126,40 @@ function chunkIds(
 
 interface ResponseCacheNode {
   readonly children: WeakMap<object, ResponseCacheNode>;
-  value: HostNotificationsIndicatorStateResponse | null;
+  readonly values: Map<string, HostNotificationsIndicatorStateResponse>;
 }
 
-const missingResponse = {};
 const responseCache: ResponseCacheNode = {
   children: new WeakMap(),
-  value: null,
+  values: new Map(),
 };
 
 export function mergeIndicatorResponses(
   responses: ReadonlyArray<HostNotificationsIndicatorStateResponse | undefined>,
 ): HostNotificationsIndicatorStateResponse {
+  if (responses.every((response) => response === undefined)) {
+    return EMPTY_INDICATOR_STATE;
+  }
   // Fetch status can change while every chunk still holds the same answer.
-  // Keep the merged rows keyed by the ordered answers, including missing chunks.
+  // Keep the merged rows keyed by the ordered answers and missing positions.
   let node = responseCache;
   for (const response of responses) {
-    const key = response ?? missingResponse;
-    let child = node.children.get(key);
+    if (response === undefined) continue;
+    let child = node.children.get(response);
     if (child === undefined) {
-      child = { children: new WeakMap(), value: null };
-      node.children.set(key, child);
+      child = { children: new WeakMap(), values: new Map() };
+      node.children.set(response, child);
     }
     node = child;
   }
-  node.value ??= foldIndicatorResponses(responses);
-  return node.value;
+  const positions = responses
+    .map((response) => (response === undefined ? "0" : "1"))
+    .join("");
+  const cached = node.values.get(positions);
+  if (cached !== undefined) return cached;
+  const value = foldIndicatorResponses(responses);
+  node.values.set(positions, value);
+  return value;
 }
 
 function foldIndicatorResponses(

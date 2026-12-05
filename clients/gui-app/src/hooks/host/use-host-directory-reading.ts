@@ -34,14 +34,8 @@ export const HostDirectoryReadingContext =
  * members are, so a consumer may list it as a memo dependency.
  */
 export function useHostDirectoryReading(): HostDirectoryReading {
-  return useHostDirectoryReadingWhen(true);
-}
-
-export function useHostDirectoryReadingWhen(
-  enabled: boolean,
-): HostDirectoryReading {
   const provided = use(HostDirectoryReadingContext);
-  const own = useHostDirectoryListQuery(enabled && provided === null);
+  const own = useHostDirectoryListQuery(provided === null);
   // The own query result tracks which of its properties a render reads and
   // notifies only on those. `fetchStatus` matters only while there is no
   // `data` yet, so it is read only then: reading it on every render tracked

@@ -1,4 +1,3 @@
-import { useIndicatorsVisible } from "@/components/notifications/indicator-visibility-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   readWriteFieldBusy,
@@ -107,10 +106,7 @@ import {
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
 import { useHorizontalWheelScroll } from "@/hooks/use-horizontal-wheel-scroll";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
-import {
-  chatIndicatorHostScopes,
-  EMPTY_CHAT_INDICATOR_SCOPES,
-} from "@/lib/notifications/chat-indicator-scopes";
+import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
 import { useCanvasTabLeaderModifierForIndex } from "@/providers/keybinding-context";
 import { LeaderDigitBadge } from "@/components/ui/leader-digit-badge";
 import {
@@ -293,21 +289,16 @@ export function TabStrip(props: TabStripProps) {
   // `indicatorState` only ever answers about the rows its own host holds: the
   // active-host read left host B's `pendingFork` permanently dark and could
   // light a tab from an unrelated chat on A that shares its host-minted id.
-  const indicatorsVisible = useIndicatorsVisible();
   const indicatorScopes = useMemo(
     () =>
-      indicatorsVisible
-        ? chatIndicatorHostScopes(
-            tabs.flatMap((tab) =>
-              tab.type === "chat"
-                ? [{ hostId: tab.hostId, chatId: tab.id }]
-                : [],
-            ),
-          )
-        : EMPTY_CHAT_INDICATOR_SCOPES,
-    [tabs, indicatorsVisible],
+      chatIndicatorHostScopes(
+        tabs.flatMap((tab) =>
+          tab.type === "chat" ? [{ hostId: tab.hostId, chatId: tab.id }] : [],
+        ),
+      ),
+    [tabs],
   );
-  // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host request ask for its exact
+  // Every chat tab on this strip belongs to the strip's epic; naming the owner lets each host layer ask for its exact
   // `home: local` partition in mixed mode instead of the pendingFork-only
   // import a whole-origin answer permits.
   const chatEpicIds = useMemo<Readonly<Record<string, string>>>(

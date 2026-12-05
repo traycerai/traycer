@@ -844,5 +844,3 @@ function cloudCloseState(
   }
   return "reconnecting";
 }
-
-export const cloudNotificationsStore = useCloudNotificationsStore;

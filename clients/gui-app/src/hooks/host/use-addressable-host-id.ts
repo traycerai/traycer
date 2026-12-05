@@ -1,11 +1,8 @@
-import { useStore } from "zustand";
-import { useVisibleIndicatorStore } from "@/components/notifications/indicator-visibility-context";
-import { selectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useMemo } from "react";
 import { useHostBinding } from "@/lib/host";
 import { resolveSubtreeHostClient } from "@/lib/host/binding-host-client";
-
-import { useReactiveHostReadinessWhen } from "@/hooks/host/use-reactive-host-readiness";
+import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 
 /**
  * Reactively projects the app-wide host id, resolved against the directory.
@@ -34,19 +31,8 @@ import { useReactiveHostReadinessWhen } from "@/hooks/host/use-reactive-host-rea
  * whose entire job is to answer "which host, and can I reach it".
  */
 export function useAddressableHostId(): string | null {
-  return useAddressableHostIdWhen(true);
-}
-
-export function useAddressableHostIdWhen(enabled: boolean): string | null {
   const binding = useHostBinding();
-  const selectionStore = useVisibleIndicatorStore(
-    selectionAuthorityStore,
-    enabled,
-  );
-  const effectiveHostId = useStore(
-    selectionStore,
-    (state) => state.effectiveHostId,
-  );
+  const effectiveHostId = useEffectiveHostId();
   // Null-tolerant, which is the one way this differs from `useHostClient()`:
   // that throws outside a `<HostRuntimeProvider>`. The provider renders a
   // fallback until its binding exists, so no production consumer can observe
@@ -56,5 +42,5 @@ export function useAddressableHostIdWhen(enabled: boolean): string | null {
     () => resolveSubtreeHostClient(binding, effectiveHostId),
     [binding, effectiveHostId],
   );
-  return useReactiveHostReadinessWhen(client, enabled).hostId;
+  return useReactiveHostReadiness(client).hostId;
 }
