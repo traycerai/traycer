@@ -2203,7 +2203,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
-    if (source === "published" && !this.settleDueReturnBeforeFleet(false))
+    if (
+      source === "published" &&
+      !this.settleDueReturnBeforeFleet(false, false)
+    )
       return;
     if (
       snapshot.identityGeneration !== this.identityGeneration ||
@@ -2610,7 +2613,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       ? admittedLeases.filter(
           (lease) =>
             !(
-              this.departures.length > 0 &&
+              (this.departures.length > 0 ||
+                this.leaseFor(this.selection.effectiveHostId, leases)
+                  ?.status === "dead") &&
               readyAlternative &&
               lease.hostId !== targetHostId &&
               lease.hostId !== localHostId &&
@@ -3912,7 +3917,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (this.hasLiveSession(hostId)) {
         return { hostId, status: "ready", dead: null };
       }
-      if (silenceDead) {
+      if (
+        silenceDead ||
+        (preview && silenceExpired && this.isIncumbentHost(hostId))
+      ) {
         return { hostId, status: "dead", dead: { reason: "offline" } };
       }
       // The engine's own provisioning request is in flight (D14). It outranks
@@ -4144,7 +4152,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /** Make an already-due timer visible before a simultaneous observation. */
-  private settleDueReturnBeforeFleet(deferDelivery: boolean): boolean {
+  private settleDueReturnBeforeFleet(
+    deferDelivery: boolean,
+    allowGone: boolean,
+  ): boolean {
     const deadline = this.scheduledDeadline;
     const now = this.options.clock.now();
     if (deadline === null || deadline > now) return !this.disposed;
@@ -4182,13 +4193,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.localEnsureFailedUntil = previousFailure;
     }
     const hostId = desired.effectiveHostId;
+    const current = this.selection.effectiveHostId;
+    const currentGone = this.leaseFor(current, leases)?.status === "dead";
+    const returned =
+      hostId !== null &&
+      this.departures.some((entry) => entry.hostId === hostId) &&
+      this.leaseFor(hostId, leases)?.status === "ready";
+    const readyBoundary =
+      returned &&
+      hostId === current &&
+      this.leaseFor(hostId, this.leases)?.status !== "ready";
     if (
-      hostId === null ||
-      this.leaseFor(hostId, leases)?.status !== "ready" ||
-      hostId === this.selection.effectiveHostId ||
-      (!this.departures.some((entry) => entry.hostId === hostId) &&
-        this.leaseFor(this.selection.effectiveHostId, leases)?.status !==
-          "dead")
+      !readyBoundary &&
+      (hostId === current || (!returned && !(allowGone && currentGone)))
     )
       return !this.disposed;
     this.clearDeadlineTimer();
@@ -4206,7 +4223,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.scheduledDeadline !== null &&
       this.scheduledDeadline <= this.options.clock.now()
     )
-      return this.settleDueReturnBeforeFleet(deferDelivery);
+      return this.settleDueReturnBeforeFleet(deferDelivery, true);
     if (
       this.scheduledDeadline !== null &&
       this.scheduledDeadline <= this.options.clock.now()

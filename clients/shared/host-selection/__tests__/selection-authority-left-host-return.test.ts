@@ -9,6 +9,7 @@ import {
   EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
   FAILOVER_CANDIDATE_STABILITY_MS,
   LOCAL_ENSURE_IN_FLIGHT_CEILING_MS,
+  LOCAL_EXPECTED_OUTAGE_CEILING_MS,
   RESTART_INTENT_EPISODE_MS,
   RETURN_TO_TARGET_STABILITY_MS,
   silentAuthorityLog,
@@ -142,6 +143,236 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["timer-first", "fleet-first"] as const)(
+    "records a same-host ready return before fleet removal in %s order",
+    async (order) => {
+      const clock = createFakeAuthorityClock(0);
+      let busy = false;
+      const listeners = new Set<(busy: boolean) => void>();
+      const completions: Array<() => void> = [];
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: "l",
+          hosts: [fleetHost("l", "local"), fleetHost("b", "remote")],
+        },
+        initialIdentityKey: "acct",
+        clock,
+        localHostEnsure: {
+          ensureReady: () =>
+            new Promise((resolve) =>
+              completions.push(() => resolve({ ok: true })),
+            ),
+        },
+        localHostOutage: {
+          inExpectedOutage: () => busy,
+          onChanged: (fn) => {
+            listeners.add(fn);
+            return { dispose: () => listeners.delete(fn) };
+          },
+        },
+      });
+      const e = authority.engine;
+      const w = e.attach(WINDOW, {
+        attachSeq: e.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      if (!w.ok) throw new Error("attach refused");
+      const session = (
+        hostId: string,
+        id: string,
+        transition: "established" | "lost",
+      ) =>
+        e.ingestEvidence(WINDOW, w.incarnationId, {
+          kind: "session",
+          hostId,
+          sessionId: id,
+          transition,
+          transportKind: hostId === "l" ? "local-ws" : "remote-relay",
+          at: clock.now(),
+        });
+      session("l", "l1", "established");
+      session("b", "b1", "established");
+      completions.shift()?.();
+      await Promise.resolve();
+      session("l", "l1", "lost");
+      clock.advance(CEILING_MS);
+      expect(e.snapshot().effectiveHostId).toBe("b");
+      completions.shift()?.();
+      await Promise.resolve();
+      session("b", "b1", "lost");
+      for (let i = 0; i < 3; i++)
+        e.ingestEvidence(WINDOW, w.incarnationId, {
+          kind: "dial",
+          hostId: "b",
+          attemptId: `b-${i}`,
+          outcome: "confirmed-refusal",
+          absentParkId: null,
+          transportKind: "remote-relay",
+          at: clock.now(),
+        });
+      expect(e.snapshot().effectiveHostId).toBe("l");
+      busy = true;
+      for (const fn of listeners) fn(true);
+      session("l", "l2", "established");
+      const before = selectionChanges(authority).length;
+      if (order === "timer-first")
+        clock.advance(LOCAL_EXPECTED_OUTAGE_CEILING_MS);
+      else clock.elapseWithoutFiring(LOCAL_EXPECTED_OUTAGE_CEILING_MS);
+      authority.fleet.publish(0, null, [fleetHost("b", "remote")]);
+      clock.advance(0);
+      expect(
+        selectionChanges(authority)
+          .slice(before)
+          .some(
+            (change) =>
+              change.previousEffectiveHostId === "l" &&
+              change.effectiveHostId === "l" &&
+              change.returnedToLeftHost,
+          ),
+      ).toBe(true);
+      expect(e.snapshot().awaitedHostIds).not.toContain("b");
+      authority.dispose();
+    },
+  );
+  it.each(["timer-first", "evidence-first"] as const)(
+    "settles a gone window at the pool deadline in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: "d",
+        poolConfigured: true,
+      });
+      s.refuse("d");
+      s.answer("a");
+      s.drop("a");
+      s.refuse("a");
+      s.answer("b");
+      s.drop("b");
+      s.clock.advance(CEILING_MS - 5_000);
+      s.answer("c");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "d",
+        attemptId: "d-proof",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      expect(s.effective()).toBe("b");
+      if (order === "timer-first") s.clock.advance(5_000);
+      else s.clock.elapseWithoutFiring(5_000);
+      s.answer("b");
+      s.clock.advance(0);
+      expect(s.effective()).toBe("d");
+      expect(s.engine.snapshot().awaitedHostIds).toContain("b");
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "fleet-first"] as const)(
+    "keeps the local gone verdict coherent in %s order",
+    async (order) => {
+      const clock = createFakeAuthorityClock(0);
+      const completions: Array<() => void> = [];
+      const hosts = [fleetHost("a", "remote"), fleetHost("l", "local")];
+      const authority = createTestAuthority({
+        initialFleet: { identityGeneration: 0, localHostId: "l", hosts },
+        initialIdentityKey: "acct",
+        seedPreferred: "a",
+        clock,
+        localHostEnsure: {
+          ensureReady: () =>
+            new Promise((resolve) =>
+              completions.push(() => resolve({ ok: true })),
+            ),
+        },
+      });
+      const e = authority.engine;
+      const w = e.attach(WINDOW, {
+        attachSeq: e.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      if (!w.ok) throw new Error("attach refused");
+      const session = (
+        hostId: string,
+        id: string,
+        transition: "established" | "lost",
+      ) =>
+        e.ingestEvidence(WINDOW, w.incarnationId, {
+          kind: "session",
+          hostId,
+          sessionId: id,
+          transition,
+          transportKind: hostId === "l" ? "local-ws" : "remote-relay",
+          at: clock.now(),
+        });
+      session("a", "a1", "established");
+      session("l", "l1", "established");
+      completions.shift()?.();
+      await Promise.resolve();
+      session("a", "a1", "lost");
+      for (let i = 0; i < 3; i++)
+        e.ingestEvidence(WINDOW, w.incarnationId, {
+          kind: "dial",
+          hostId: "a",
+          attemptId: `refuse-${i}`,
+          outcome: "confirmed-refusal",
+          absentParkId: null,
+          transportKind: "remote-relay",
+          at: clock.now(),
+        });
+      session("l", "l1", "lost");
+      clock.advance(CEILING_MS - 15_000);
+      session("a", "a2", "established");
+      const before = selectionChanges(authority).length;
+      if (order === "timer-first") clock.advance(15_000);
+      else clock.elapseWithoutFiring(15_000);
+      authority.fleet.publish(0, null, [fleetHost("l", "remote")]);
+      clock.advance(0);
+      expect(
+        selectionChanges(authority)
+          .slice(before)
+          .some(
+            (change) =>
+              change.previousEffectiveHostId === "l" &&
+              change.effectiveHostId === "a" &&
+              change.returnedToLeftHost,
+          ),
+      ).toBe(true);
+      expect(e.snapshot().effectiveHostId).toBeNull();
+      authority.dispose();
+    },
+  );
+  it("takes a ready fallback on the first gone decision instead of a disconnected MRU host", async () => {
+    const s = scene({
+      hostIds: ["d", "a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("d");
+    s.answer("a");
+    s.answer("b");
+    for (const hostId of ["d", "a", "b"])
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId,
+        probedOnSessionId: `${hostId}-1`,
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+    await s.engine.activate(WINDOW, s.incarnationId, "a");
+    s.drop("d");
+    s.drop("a");
+    s.clock.advance(CEILING_MS);
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual(computer("b"));
+    s.authority.dispose();
+  });
   it.each(["timer-first", "fleet-first"] as const)(
     "keeps a gone verdict at a pool-credit tie in %s order",
     (order) => {
