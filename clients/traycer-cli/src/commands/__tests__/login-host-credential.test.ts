@@ -329,7 +329,7 @@ const SIGNED_IN_LINE = `Signed in as ${signedInIdentity.email}.`;
 const PROVISIONED_LINE = `${SIGNED_IN_LINE} Host authorized.`;
 const UNREACHABLE_LINE =
   SIGNED_IN_LINE +
-  " Host authorization not confirmed (the host did not respond in time) - run `traycer host doctor` to see how to fix it.";
+  " Host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it.";
 function familyBearer(familyId: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "none" })).toString(
     "base64url",

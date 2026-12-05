@@ -732,13 +732,21 @@ export async function provisionInstalledHostCredential(
       };
       if (!(await claimantStored())) return { kind: "unauthorized" };
       if (afterClaim.allowCurrentProcess) {
+        const remainingMs = remaining();
         try {
           const binding = await callHostRpcAtResolvedEndpoint(
             "environment.host.read",
             {},
             { hostId: observed.hostId, websocketUrl: observed.websocketUrl },
             options.auth,
-            { ...PLAIN_DISPATCH, signal: probeAbort.signal },
+            {
+              ...PLAIN_DISPATCH,
+              signal: AbortSignal.any([
+                probeAbort.signal,
+                AbortSignal.timeout(remainingMs),
+              ]),
+              responseTimeoutMs: Math.min(2_000, remainingMs),
+            },
           );
           if (
             binding.explicit ||

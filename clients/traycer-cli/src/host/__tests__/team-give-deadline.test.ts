@@ -316,6 +316,7 @@ const personalBinding = {
   explicit: false,
   enrolledByUserId: null,
   canUnbind: false,
+  sharingGeneration: null,
 };
 
 const teamBinding = {
@@ -773,6 +774,8 @@ beforeEach(async () => {
       owner: { kind: "user", id: USER_ID },
       kind: "personal",
       remoteAccess: false,
+      sharingGeneration: null,
+      environmentId: null,
     },
   });
   vi.useFakeTimers();
@@ -874,6 +877,8 @@ describe("the team give's readiness poll", () => {
         owner,
         kind: "personal" as const,
         remoteAccess: false,
+        sharingGeneration: null,
+        environmentId: null,
       },
     });
     mocks.readHostOwnershipMock.mockReset();

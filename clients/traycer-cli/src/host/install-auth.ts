@@ -561,6 +561,17 @@ export function credentialProvisionForResult(
 const HOST_RECOVERY_PENDING_NOTE =
   "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
 
+/**
+ * Two sharing generations that are both named must agree. One that a
+ * computer or a directory cannot name decides nothing.
+ */
+export function generationsAgree(
+  left: number | null,
+  right: number | null,
+): boolean {
+  return left === null || right === null || left === right;
+}
+
 /** Cloud ownership changed, but the local host has not confirmed readiness. */
 export class TeamGivePending extends Error {
   constructor(readonly label: string) {
@@ -989,7 +1000,8 @@ export async function useInstalledHostTeam(
       }
       if (
         current?.explicit &&
-        current.environment.environmentId === target.environmentId
+        current.environment.environmentId === target.environmentId &&
+        generationsAgree(current.sharingGeneration, expectedGeneration)
       )
         return await confirmBinding(current);
       const binding = await awaitGivenBinding(
@@ -1017,6 +1029,7 @@ export async function useInstalledHostTeam(
         throw new TeamGivePending(target.label);
       if (
         checked.kind === "network-error" &&
+        expectedGeneration !== null &&
         (await giveStoppedSince(startedAt))
       )
         throw new TeamGivePending(target.label);
@@ -1246,7 +1259,16 @@ async function giveInstalledHostToTeam(
   }
   if (token === null) throw teamTransferNotConfirmed();
   const confirmed = await readOwnerThroughOutage(token);
-  if (!cloud.onOriginSignIn() || !namesTheGive(confirmed))
+  if (!cloud.onOriginSignIn()) throw teamTransferNotConfirmed();
+  // The computer serves the team, and the cloud already named this give
+  // before the directory stopped answering.
+  if (confirmed.kind === "network-error" && cloudConfirmed) return binding;
+  if (
+    confirmed.kind !== "ok" ||
+    confirmed.host.owner.kind !== "team" ||
+    confirmed.host.owner.id !== target.ownerId ||
+    !generationsAgree(confirmed.host.sharingGeneration, sent.generation)
+  )
     throw teamTransferNotConfirmed();
   return binding;
 }
@@ -1322,8 +1344,7 @@ async function awaitGivenBinding(
         if (
           !current.explicit ||
           current.environment.environmentId !== target.environmentId ||
-          (expectedGeneration !== null &&
-            current.sharingGeneration !== expectedGeneration)
+          !generationsAgree(current.sharingGeneration, expectedGeneration)
         )
           return false;
         settled.binding = current;

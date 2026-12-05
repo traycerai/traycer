@@ -15,6 +15,7 @@ import { resolveHostAuth, type HostAuth } from "../internal/host-auth";
 import { askWithStoredSignIn, sendAs } from "../internal/sign-in-environments";
 import {
   confirmClaimedHostCredential,
+  generationsAgree,
   formatCredentialProvisionNote,
 } from "../host/install-auth";
 import {
@@ -105,11 +106,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
               ? null
               : ownership.host.sharingGeneration - 1,
         });
-        await confirmClaimantOwnership(
-          auth,
-          endpoint.hostId,
-          ownership.host.sharingGeneration,
-        );
+        await confirmClaimantOwnership(auth, endpoint.hostId);
         const provisionNote =
           formatCredentialProvisionNote(credentialProvision);
         return {
@@ -167,8 +164,9 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       cloudEnvironmentId ?? localTeamBinding?.environment.environmentId ?? null;
     const endedGeneration =
       cloudGeneration ?? localTeamBinding?.sharingGeneration ?? null;
-    if (environmentId === null || endedGeneration === null)
-      throw ownershipUnconfirmed();
+    if (environmentId === null) throw ownershipUnconfirmed();
+    const claimedGeneration =
+      endedGeneration === null ? null : endedGeneration + 1;
     ctx.output.humanRequired(
       confirmLines(
         await readRunningChatCount(endpoint, signedIn, environmentId),
@@ -226,7 +224,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           checked.kind === "ok" &&
           checked.host.owner.kind === "user" &&
           checked.host.owner.id === auth.userId &&
-          checked.host.sharingGeneration === endedGeneration + 1
+          generationsAgree(checked.host.sharingGeneration, claimedGeneration)
         )
           break;
         if (checked.kind === "network-error") throw ownershipUnconfirmed();
@@ -257,13 +255,13 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
         if (
           checked.host.owner.kind === "team" &&
           checked.host.owner.id === owner.id &&
-          checked.host.sharingGeneration === endedGeneration
+          generationsAgree(checked.host.sharingGeneration, endedGeneration)
         )
           throw claimRefused(CLI_ERROR_CODES.AUTH_NETWORK, CLAIM_WORDS.failed);
         if (
           checked.host.owner.kind !== "user" ||
           checked.host.owner.id !== auth.userId ||
-          checked.host.sharingGeneration !== endedGeneration + 1
+          !generationsAgree(checked.host.sharingGeneration, claimedGeneration)
         )
           throw ownershipUnconfirmed();
         break;
@@ -282,7 +280,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       allowCurrentProcess: false,
       endedGeneration,
     });
-    await confirmClaimantOwnership(auth, endpoint.hostId, endedGeneration + 1);
+    await confirmClaimantOwnership(auth, endpoint.hostId);
     const provisionNote = formatCredentialProvisionNote(credentialProvision);
     return {
       data: {
@@ -300,10 +298,14 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
   };
 }
 
+/**
+ * The release's own answer proved the claim; this read only keeps the
+ * claimed line from a claimant the cloud now positively shows another owner
+ * for.
+ */
 async function confirmClaimantOwnership(
   auth: HostAuth,
   hostId: string,
-  generation: number | null,
 ): Promise<void> {
   const current = await askWithStoredSignIn(
     auth.userId,
@@ -315,9 +317,7 @@ async function confirmClaimantOwnership(
   if (
     current.kind !== "ok" ||
     current.host.owner.kind !== "user" ||
-    current.host.owner.id !== auth.userId ||
-    generation === null ||
-    current.host.sharingGeneration !== generation
+    current.host.owner.id !== auth.userId
   )
     throw ownershipUnconfirmed();
 }

@@ -594,7 +594,9 @@ function installFetch(): void {
             hosts: [
               {
                 hostId: HOST_ID,
-                owner: { kind: "team", id: TEAM_ID, name: "Acme" },
+                owner: harness.state.released
+                  ? { kind: "user", id: harness.state.userId }
+                  : { kind: "team", id: TEAM_ID, name: "Acme" },
                 kind: "personal",
                 remoteAccess: true,
               },
@@ -1016,7 +1018,7 @@ describe("buildHostClaimCommand saved host pass", () => {
     await waitForSocket(4);
     await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
       human:
-        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+        "This computer is yours.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     });
 
     const currentTokens = await tokenTable();
@@ -1130,7 +1132,7 @@ describe("buildHostClaimCommand saved host pass", () => {
     await waitForSocket(4);
     await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
       human:
-        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+        "This computer is yours.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     });
 
     expect(
@@ -1187,7 +1189,7 @@ describe("buildHostClaimCommand saved host pass", () => {
     });
     await expect(untilSettled(claiming, 500)).resolves.toMatchObject({
       human:
-        "This computer is yours.\nhost authorization not confirmed (the authorization did not complete) - run `traycer host doctor` to see how to fix it",
+        "This computer is yours.\nhost authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it",
     });
 
     const currentTokens = await tokenTable();
