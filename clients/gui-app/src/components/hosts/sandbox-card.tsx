@@ -54,7 +54,11 @@ import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-wa
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
-  useSandboxOperation,
+  sandboxRetryHandler,
+  sandboxFailureBusy,
+  useSandboxControlOperation,
+  usePendingSandboxResume,
+  resumeActionBlocked,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
@@ -1143,10 +1147,11 @@ function SandboxHeaderActionSet(props: {
     sandbox.teamOwned,
   );
   const operation = sandboxOperationShown(
-    useSandboxOperation(summary.id),
+    useSandboxControlOperation(summary.id),
     (action) => actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const pendingResume = usePendingSandboxResume(summary.id);
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -1184,7 +1189,9 @@ function SandboxHeaderActionSet(props: {
       <Button
         type="button"
         size="sm"
-        disabled={pendingVerb !== null}
+        disabled={
+          pendingVerb !== null || resumeActionBlocked(primary, pendingResume)
+        }
         data-testid={`sandbox-card-${primary}`}
         onClick={() => run(primary)}
       >
@@ -1218,7 +1225,7 @@ function SandboxHeaderActionSet(props: {
         disabled={
           action === "destroy"
             ? pendingVerb === "destroy"
-            : pendingVerb !== null
+            : pendingVerb !== null || resumeActionBlocked(action, pendingResume)
         }
         data-testid={`sandbox-card-${action}`}
         onSelect={() => run(action)}
@@ -1258,25 +1265,37 @@ function SandboxHeaderActionSet(props: {
         name={summary.displayName}
         hostId={summary.hostId}
         operation={operation}
-        busy={pendingVerb !== null}
-        onRetry={(pressed) => {
-          if (pressed === "destroy")
-            destroy.mutate(
-              operation?.kind === "failed"
-                ? operation.destroyRequest
-                : undefined,
-              {
-                onSuccess: (gone) => {
-                  if (gone) props.onDestroyed?.();
+        busy={sandboxFailureBusy(
+          pendingVerb !== null,
+          operation,
+          pendingResume,
+        )}
+        onRetry={sandboxRetryHandler(
+          operation,
+          (action) => actions.includes(action),
+          (pressed) => {
+            if (pressed === "destroy")
+              destroy.mutate(
+                operation?.kind === "failed"
+                  ? operation.destroyRequest
+                  : undefined,
+                {
+                  onSuccess: (gone) => {
+                    if (gone) props.onDestroyed?.();
+                  },
                 },
-              },
-            );
-          else
-            verb.mutate(pressed, {
-              onSuccess: (outcome) =>
-                toastSandboxVerbOutcome(pressed, outcome, summary.displayName),
-            });
-        }}
+              );
+            else
+              verb.mutate(pressed, {
+                onSuccess: (outcome) =>
+                  toastSandboxVerbOutcome(
+                    pressed,
+                    outcome,
+                    summary.displayName,
+                  ),
+              });
+          },
+        )}
       />
       <SandboxDestroyDialog
         sandbox={summary}

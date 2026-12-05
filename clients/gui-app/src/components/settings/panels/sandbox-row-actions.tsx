@@ -38,7 +38,11 @@ import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-hos
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
-  useSandboxOperation,
+  sandboxRetryHandler,
+  sandboxFailureBusy,
+  useSandboxControlOperation,
+  usePendingSandboxResume,
+  controlActionBusy,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
@@ -155,7 +159,8 @@ function SandboxLifecycleRowActions(
   const chooseAnother = useChooseAnotherHost();
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxOperation(summary.id);
+  const operation = useSandboxControlOperation(summary.id);
+  const pendingResume = usePendingSandboxResume(summary.id);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
@@ -198,7 +203,7 @@ function SandboxLifecycleRowActions(
   const [dialog, setDialog] = useRowDialog(offered);
   const shownOperation = sandboxOperationShown(operation, offered);
   const busy =
-    pendingVerb !== null ||
+    controlActionBusy(pendingVerb, actions.primary, pendingResume) ||
     patch.isPending ||
     repair.isPending ||
     repairGuestSetup.isPending ||
@@ -335,8 +340,8 @@ function SandboxLifecycleRowActions(
         name={summary.displayName}
         configuration={props.credits ?? undefined}
         operation={shownOperation}
-        busy={busy}
-        onRetry={(pressed) => {
+        busy={sandboxFailureBusy(busy, shownOperation, pendingResume)}
+        onRetry={sandboxRetryHandler(shownOperation, offered, (pressed) => {
           if (pressed === "destroy")
             destroy.mutate(
               operation?.kind === "failed"
@@ -344,7 +349,7 @@ function SandboxLifecycleRowActions(
                 : undefined,
             );
           else wake(pressed);
-        }}
+        })}
       />
       <SandboxSuspendDialog
         sandbox={summary}

@@ -41,7 +41,7 @@ import { useSandboxKeep } from "@/hooks/sandboxes/use-sandbox-keep-mutation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxSessionReport } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useSandboxControlOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
   SANDBOX_SESSIONS_CAPTION,
   sandboxDestroySessionsSentence,
@@ -198,7 +198,7 @@ function VerbConfirmDialog(
   },
 ): ReactNode {
   const verb = useSandboxVerb(props.sandbox.id);
-  const operation = useSandboxOperation(props.sandbox.id);
+  const operation = useSandboxControlOperation(props.sandbox.id);
   const pending = operation?.kind === "pending";
   const report = useDialogSessions(props.sandbox, props.open);
   return (
@@ -338,7 +338,7 @@ export function SandboxDestroyDialog(
     if (!props.open) setTyped("");
   }
   const destroy = useSandboxDestroy(props.sandbox);
-  const operation = useSandboxOperation(props.sandbox.id);
+  const operation = useSandboxControlOperation(props.sandbox.id);
   const report = useDialogSessions(props.sandbox, props.open);
   const name = props.sandbox.displayName;
   const reason = sandboxTypedNameReason(typed, name);
