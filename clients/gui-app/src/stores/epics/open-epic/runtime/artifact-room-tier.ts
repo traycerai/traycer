@@ -1029,10 +1029,22 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     entry: ArtifactRoomReplicaEntry,
     update: Uint8Array,
+    mode: "full" | "incremental",
   ): void {
     if (docGuidByRoom.has(artifactRoomId)) {
-      entry.coveredDoc ??= new Y.Doc();
-      Y.applyUpdate(entry.coveredDoc, update);
+      // A full seed is the server's current copy even when its GUID survives
+      // a rollback. Keep the editable replica alive for reconciliation.
+      const previous = entry.coveredDoc;
+      const covered =
+        mode === "incremental" && previous !== null ? previous : new Y.Doc();
+      try {
+        Y.applyUpdate(covered, update);
+      } catch (error: unknown) {
+        if (covered !== previous) covered.destroy();
+        throw error;
+      }
+      entry.coveredDoc = covered;
+      if (previous !== covered) previous?.destroy();
     }
     if (entry.carryBaseline !== null)
       Y.applyUpdate(entry.carryBaseline, update);
@@ -1091,14 +1103,19 @@ export function createArtifactRoomTier(
     seedUpdate: Uint8Array,
     deltaSeedHostVector: string | null,
   ): void {
-    const { coveredDoc, offeredUpdate } = entry;
-    if (coveredDoc === null || offeredUpdate === null) return;
+    const { coveredDoc, offeredUpdate, inFlightUpdate } = entry;
+    if (
+      coveredDoc === null ||
+      (offeredUpdate === null && inFlightUpdate === null)
+    )
+      return;
     if (deltaSeedHostVector !== null) {
       const offered = new Y.Doc({ gc: false });
       const onHost = new Y.Doc();
       try {
         Y.applyUpdate(offered, Y.encodeStateAsUpdate(coveredDoc));
-        Y.applyUpdate(offered, offeredUpdate);
+        if (offeredUpdate !== null) Y.applyUpdate(offered, offeredUpdate);
+        if (inFlightUpdate !== null) Y.applyUpdate(offered, inFlightUpdate);
         const hostVector = new Map<number, number>();
         for (const [client, clock] of Y.decodeStateVector(
           decodeBase64(deltaSeedHostVector),
@@ -2769,6 +2786,7 @@ export function createArtifactRoomTier(
       artifactRoomId,
       entry,
       Y.mergeUpdates(coldEntry.updates),
+      "full",
     );
     entry.latestHostStateVectorBase64 = coldEntry.latestHostStateVectorBase64;
     // Replay presence that arrived while the room was cold, so a peer already
@@ -3532,7 +3550,12 @@ export function createArtifactRoomTier(
       // local replica, and dirty tracking drives a reconcile fan-out for any
       // local edits the host has not yet seen.
       const entry = getOrCreateReplica(artifactRoomId);
-      applyAuthorityUpdate(artifactRoomId, entry, snapshotBytes);
+      applyAuthorityUpdate(
+        artifactRoomId,
+        entry,
+        snapshotBytes,
+        seed === "full" ? "full" : "incremental",
+      );
       const deltaSeedHostVector =
         seed === "delta-against-offer" ? hostStateVectorBase64 : null;
       coverOfferedBatches(entry, snapshotBytes, deltaSeedHostVector);
@@ -3606,7 +3629,7 @@ export function createArtifactRoomTier(
         notifyCold(artifactRoomId, coldEntry.bytes);
         return;
       }
-      applyAuthorityUpdate(artifactRoomId, entry, updateBytes);
+      applyAuthorityUpdate(artifactRoomId, entry, updateBytes, "incremental");
       if (hostStateVectorBase64 !== null) {
         entry.latestHostStateVectorBase64 = hostStateVectorBase64;
       }
