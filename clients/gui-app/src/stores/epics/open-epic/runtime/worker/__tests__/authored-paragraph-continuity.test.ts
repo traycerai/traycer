@@ -1,0 +1,903 @@
+import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import {
+  createArtifactRoomTier,
+  type ArtifactBodyReplaySource,
+} from "../../artifact-room-tier";
+import { encodeDocStateVectorBase64 } from "../../dirty-watermark";
+import { createRendererRuntimeEnvironment } from "../../runtime-environment";
+import { isUncoveredBodyCarry } from "../body-carry-coverage";
+import { captureBodyProgress } from "../capture-body-progress";
+import { BodyCarryAttempt, OwedBodyWork } from "../owed-body-work";
+import {
+  captureRendererBodyCut,
+  type RendererBodyCutRef,
+} from "../renderer-body-cut";
+import {
+  stageBodyCarries,
+  type StagedBodyCarryBatch,
+} from "../stage-body-carries";
+import type { OpenEpicBodyCarryPlacement } from "../../../store";
+
+const artifactId = "artifact";
+const bodyName = artifactBodyFragmentName(artifactId);
+const sourceGuid = "source-doc";
+const sourceBinding = "source-binding";
+const target = {
+  attachment: "destination-attachment",
+  docGuid: "destination-doc",
+  hold: "destination-hold",
+};
+const original = "Published text";
+const first = "Published text firstword";
+const final = "Published text firstword secondword";
+
+type Paragraph = readonly [slot: string, text: string];
+type Body = readonly Paragraph[];
+
+interface Triple {
+  readonly name: string;
+  readonly base: Body;
+  readonly middle: Body;
+  readonly local: Body;
+  readonly peer: Body;
+  readonly uncontested?: readonly string[];
+  readonly expectedOrder?: readonly string[];
+}
+
+interface ReplayResult {
+  readonly texts: string[];
+  readonly peer: {
+    slot: string;
+    text: string;
+    index: number;
+    actual: string;
+  }[];
+  readonly placements: { placed: boolean; write: boolean }[];
+}
+
+function elementAt(doc: Y.Doc, index: number): Y.XmlElement {
+  const value = doc.getXmlFragment(bodyName).get(index);
+  if (!(value instanceof Y.XmlElement)) throw new Error("Expected a paragraph");
+  return value;
+}
+
+function paragraphText(paragraph: Y.XmlElement): string {
+  const value = paragraph.get(0);
+  if (!(value instanceof Y.XmlText)) throw new Error("Expected paragraph text");
+  return String(value);
+}
+
+function bodyElements(doc: Y.Doc): Y.XmlElement[] {
+  return Array.from(
+    { length: doc.getXmlFragment(bodyName).length },
+    (_, index) => elementAt(doc, index),
+  );
+}
+
+function bodyText(doc: Y.Doc): string[] {
+  return bodyElements(doc).map(paragraphText);
+}
+
+function writeVersion(doc: Y.Doc, previous: Body, next: Body): void {
+  const fragment = doc.getXmlFragment(bodyName);
+  const nextSlots = new Set(next.map(([slot]) => slot));
+  const retained = new Map(previous);
+  doc.transact(() => {
+    for (let index = previous.length - 1; index >= 0; index--) {
+      if (!nextSlots.has(previous[index][0])) fragment.delete(index, 1);
+    }
+    for (const [index, [slot, text]] of next.entries()) {
+      const old = retained.get(slot);
+      if (old === undefined) {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.push([new Y.XmlText(text)]);
+        fragment.insert(index, [paragraph]);
+      } else if (old !== text) {
+        const leaf = elementAt(doc, index).get(0);
+        if (!(leaf instanceof Y.XmlText)) throw new Error("Expected text");
+        if (text.startsWith(old))
+          leaf.insert(old.length, text.slice(old.length));
+        else {
+          leaf.delete(0, old.length);
+          leaf.insert(0, text);
+        }
+      }
+    }
+  });
+}
+
+function authoredHistory(base: Body, revisions: readonly Body[]) {
+  const doc = new Y.Doc({ guid: sourceGuid });
+  doc.clientID = 104;
+  try {
+    writeVersion(doc, [], base);
+    const initial = Y.encodeStateAsUpdate(doc);
+    const source = (
+      baseUpdate: Uint8Array,
+      localUpdate: Uint8Array,
+      includedLocalSequence: number,
+    ): ArtifactBodyReplaySource => ({
+      sourceDocGuid: sourceGuid,
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence,
+    });
+    let previous = base;
+    let before = initial;
+    const successive = revisions.map((revision, index) => {
+      writeVersion(doc, previous, revision);
+      const after = Y.encodeStateAsUpdate(doc);
+      const cut = source(before, after, index + 1);
+      previous = revision;
+      before = after;
+      return cut;
+    });
+    return { combined: source(initial, before, revisions.length), successive };
+  } finally {
+    doc.destroy();
+  }
+}
+
+function sourceHistory(triple: Triple) {
+  return authoredHistory(triple.base, [triple.middle, triple.local]);
+}
+
+function makeAuthority(peer: Body): Y.Doc {
+  const doc = new Y.Doc({ guid: target.docGuid });
+  doc.clientID = 105;
+  writeVersion(doc, [], peer);
+  return doc;
+}
+
+function stage<C extends Parameters<typeof stageBodyCarries>[2][number]>(
+  authority: Y.Doc,
+  carry: C,
+) {
+  const doc = new Y.Doc({ guid: authority.guid });
+  try {
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(authority));
+    return stageBodyCarries(artifactId, doc, [carry]);
+  } finally {
+    doc.destroy();
+  }
+}
+
+function apply(doc: Y.Doc, update: Uint8Array | null): void {
+  if (update !== null) Y.applyUpdate(doc, update);
+}
+
+function runReplay(
+  triple: Triple,
+  sources: readonly ArtifactBodyReplaySource[],
+): ReplayResult {
+  const authority = makeAuthority(triple.peer);
+  try {
+    const peer = bodyElements(authority);
+    const retained = new Map(
+      triple.peer.map(([slot, text], index) => [peer[index], { slot, text }]),
+    );
+    const work = new OwedBodyWork();
+    const placements = sources.map((source) => {
+      const staged = stage(authority, { source, sourceBinding, work });
+      apply(authority, staged.update);
+      return {
+        placed: staged.placedCarries.length === 1,
+        write: staged.update !== null,
+      };
+    });
+    const result = bodyElements(authority);
+    return {
+      texts: result.map(paragraphText),
+      peer: result.flatMap((block, index) => {
+        const seed = retained.get(block);
+        return seed === undefined
+          ? []
+          : [{ ...seed, index, actual: paragraphText(block) }];
+      }),
+      placements,
+    };
+  } finally {
+    authority.destroy();
+  }
+}
+
+const namedTriple: Triple = {
+  name: "peer independently reached the authored endpoint",
+  base: [["slot", original]],
+  middle: [["slot", first]],
+  local: [["slot", final]],
+  peer: [["slot", final]],
+};
+
+function generatedTriples(): Triple[] {
+  const triples: Triple[] = [];
+  for (let before = 0; before < 4; before++) {
+    for (let after = 0; before + after < 4; after++) {
+      const leading = Array.from({ length: before }, (_, i): Paragraph => [
+        "left-" + i,
+        "Left anchor " + i,
+      ]);
+      const trailing = Array.from({ length: after }, (_, i): Paragraph => [
+        "right-" + i,
+        "Right anchor " + i,
+      ]);
+      const around = (text: string | null): Body => [
+        ...leading,
+        ...(text === null ? [] : [["slot", text] as const]),
+        ...trailing,
+      ];
+      const source = {
+        base: around(original),
+        middle: around(first),
+        local: around(final),
+      };
+      triples.push(
+        { ...source, name: "peer edit", peer: around("Peer changed slot") },
+        { ...source, name: "peer final", peer: around(final) },
+        { ...source, name: "peer first", peer: around(first) },
+        {
+          ...source,
+          name: "equal basis",
+          peer: around(original),
+          uncontested: ["slot"],
+        },
+      );
+      if (before + after > 0)
+        triples.push({ ...source, name: "peer deletion", peer: around(null) });
+      if (before > 0 && before + after < 3) {
+        triples.push({
+          ...source,
+          name: "peer insertion before unchanged anchor",
+          peer: [
+            ["peer-new", "Peer added paragraph"],
+            ...around("Peer changed slot"),
+          ],
+        });
+      }
+      if (before + after > 0 && before + after < 4) {
+        const newCut = {
+          base: around(null),
+          middle: around(first),
+          local: around(final),
+        };
+        triples.push(
+          { ...newCut, name: "authored insertion", peer: around(null) },
+          {
+            ...newCut,
+            name: "concurrent insertion",
+            peer: around("Peer added paragraph"),
+          },
+          { ...newCut, name: "equal concurrent insert", peer: around(final) },
+        );
+      }
+    }
+  }
+  const fixed: Paragraph = ["anchor", "Unchanged separator"];
+  const droppable: Paragraph = ["drop", "Delete this paragraph"];
+  const changedDrop: Paragraph = ["drop", "Peer rewrote the deleted paragraph"];
+  const base: Body = [droppable, fixed, ["slot", original]];
+  const middle: Body = [fixed, ["slot", original]];
+  const local: Body = [fixed, ["slot", final]];
+  triples.push(
+    {
+      name: "uncontested authored delete then edit",
+      base,
+      middle,
+      local,
+      peer: [droppable, fixed, ["slot", "Peer changed slot"]],
+      uncontested: ["drop"],
+    },
+    {
+      name: "conflicting authored delete then edit",
+      base,
+      middle,
+      local,
+      peer: [changedDrop, fixed, ["slot", "Peer changed slot"]],
+    },
+  );
+  return triples;
+}
+
+type ParagraphHistory = readonly [
+  name: string,
+  base: string | null,
+  middle: string | null,
+  local: string | null,
+  peer: string | null,
+];
+
+function pairedParagraphHistories(): Triple[] {
+  const histories: readonly ParagraphHistory[] = [
+    ["peer edit", original, first, final, "Peer changed slot"],
+    ["peer final", original, first, final, final],
+    ["peer first", original, first, final, first],
+    ["equal basis", original, first, final, original],
+    ["peer deletion", original, first, final, null],
+    ["authored insertion", null, first, final, null],
+    ["concurrent insertion", null, first, final, "Peer added paragraph"],
+    ["equal concurrent insert", null, first, final, final],
+    ["peer matched insertion", null, first, final, first],
+    ["uncontested authored delete", original, null, null, original],
+    ["conflicting authored delete", original, null, null, "Peer changed slot"],
+    ["late uncontested edit", original, original, final, original],
+    ["early peer match", original, first, first, first],
+    ["peer-only edit", original, original, original, "Peer changed slot"],
+  ];
+  const paragraph = (slot: string, text: string | null): Body =>
+    text === null ? [] : [[slot, slot + " " + text]];
+  return histories.flatMap(([leftName, ...left]) =>
+    histories.map(([rightName, ...right]) => {
+      const version = (index: number): Body => [
+        ...paragraph("left", left[index]),
+        ["separator", "Unchanged separator"],
+        ...paragraph("right", right[index]),
+      ];
+      const uncontested: string[] = [];
+      if (left[0] === left[3]) uncontested.push("left");
+      if (right[0] === right[3]) uncontested.push("right");
+      return {
+        name: leftName + " / " + rightName,
+        base: version(0),
+        middle: version(1),
+        local: version(2),
+        peer: version(3),
+        uncontested,
+      };
+    }),
+  );
+}
+
+function collapseAdjacent(texts: readonly string[]): string[] {
+  return texts.filter(
+    (value, index) => index === 0 || value !== texts[index - 1],
+  );
+}
+
+function insertionsByGap(body: Body, basis: ReadonlyMap<string, string>) {
+  const positions = new Map<string | undefined, Paragraph[]>();
+  let after: string | undefined;
+  for (const paragraph of body) {
+    const [slot] = paragraph;
+    if (basis.has(slot)) {
+      after = slot;
+      continue;
+    }
+    const additions = positions.get(after);
+    if (additions === undefined) positions.set(after, [paragraph]);
+    else additions.push(paragraph);
+  }
+  return positions;
+}
+
+function placementOrderViolations(
+  triple: Triple,
+  replay: ReplayResult,
+  basis: ReadonlyMap<string, string>,
+): string[] {
+  const errors: string[] = [];
+  const peerText = new Map(triple.peer);
+  const peerPositions = new Map(
+    replay.peer.map(({ slot, index }) => [slot, index]),
+  );
+  const peerIndices = new Set(peerPositions.values());
+  for (const [slot, text] of triple.local) {
+    const original = basis.get(slot);
+    const other = peerText.get(slot);
+    if (
+      original === undefined ||
+      other === undefined ||
+      original === text ||
+      original === other ||
+      text === other
+    )
+      continue;
+    const peerIndex = peerPositions.get(slot);
+    if (
+      peerIndex === undefined ||
+      replay.texts[peerIndex + 1] !== text ||
+      peerIndices.has(peerIndex + 1)
+    )
+      errors.push(
+        JSON.stringify([other, text]) + " must be adjacent in that order",
+      );
+  }
+
+  return [
+    ...errors,
+    ...insertionOrderViolations(triple, replay, basis, peerPositions),
+  ];
+}
+
+function insertionOrderViolations(
+  triple: Triple,
+  replay: ReplayResult,
+  basis: ReadonlyMap<string, string>,
+  peerPositions: ReadonlyMap<string, number>,
+): string[] {
+  const errors: string[] = [];
+  const peerIndices = new Set(peerPositions.values());
+  const peerInsertions = insertionsByGap(triple.peer, basis);
+  for (const [gap, additions] of insertionsByGap(triple.local, basis)) {
+    const other = peerInsertions.get(gap);
+    const lastPeer = other?.at(-1);
+    if (other === undefined || lastPeer === undefined) continue;
+    const lastPeerIndex = peerPositions.get(lastPeer[0]);
+    if (lastPeerIndex === undefined) continue;
+    for (const [, text] of additions) {
+      const authored = replay.texts.flatMap((value, index) =>
+        value === text && !peerIndices.has(index) ? [index] : [],
+      );
+      if (authored.length === 0 && other.some(([, value]) => value === text))
+        continue;
+      if (
+        authored.length === 0 ||
+        authored.some((index) => index <= lastPeerIndex)
+      )
+        errors.push(
+          text + " must follow peer additions ending in " + lastPeer[1],
+        );
+    }
+  }
+  return errors;
+}
+
+function violations(triple: Triple, replay: ReplayResult): string[] {
+  const errors: string[] = [];
+  const base = new Map(triple.base);
+  const authored = triple.local.filter(
+    ([slot, text]) => base.get(slot) !== text,
+  );
+  const expectedPeer = triple.peer.filter(
+    ([slot]) =>
+      !triple.uncontested?.includes(slot) ||
+      triple.local.some(([localSlot]) => localSlot === slot),
+  );
+  const actualPeer = replay.peer.map(({ slot, actual }) => [slot, actual]);
+  const expectedPeerText = expectedPeer.map(([slot, text]) => [
+    slot,
+    triple.uncontested?.includes(slot)
+      ? (triple.local.find(([localSlot]) => localSlot === slot)?.[1] ?? text)
+      : text,
+  ]);
+  if (JSON.stringify(actualPeer) !== JSON.stringify(expectedPeerText))
+    errors.push("peer item, text or order changed");
+  if (
+    triple.expectedOrder !== undefined &&
+    JSON.stringify(replay.texts) !== JSON.stringify(triple.expectedOrder)
+  )
+    errors.push("authored paragraph is out of order");
+  for (const [, text] of authored) {
+    const occurrences = replay.texts.flatMap((value, index) =>
+      value === text ? [index] : [],
+    );
+    if (occurrences.length === 0) errors.push("missing authored text " + text);
+    for (const index of occurrences.slice(1)) {
+      const pair = replay.peer.find(
+        ({ index: peerIndex, actual }) =>
+          actual === text && (peerIndex === index - 1 || peerIndex === index),
+      );
+      if (replay.texts[index - 1] !== text || pair === undefined)
+        errors.push("unexpected repetition of " + text);
+    }
+  }
+  if (replay.placements.some(({ placed }) => !placed))
+    errors.push("cut still unplaced");
+  return [...errors, ...placementOrderViolations(triple, replay, base)];
+}
+
+function expectReplayHistories(triples: readonly Triple[]): void {
+  const failures = triples.flatMap((triple) => {
+    const source = sourceHistory(triple);
+    const one = runReplay(triple, [source.combined]);
+    const two = runReplay(triple, source.successive);
+    const errors = [
+      ...violations(triple, one).map((error) => "one cut: " + error),
+      ...violations(triple, two).map((error) => "two cuts: " + error),
+    ];
+    if (
+      JSON.stringify(collapseAdjacent(one.texts)) !==
+      JSON.stringify(collapseAdjacent(two.texts))
+    )
+      errors.push("one- and two-cut results differ");
+    if (errors.length === 0) return [];
+    return [{ ...triple, one, two, errors }];
+  });
+  if (failures.length > 0)
+    console.error(
+      JSON.stringify({
+        generatedTriples: triples.length,
+        failingTriples: failures.length,
+        failures,
+      }),
+    );
+  expect(
+    failures.slice(0, 5),
+    failures.length + " failing generated triples",
+  ).toEqual([]);
+}
+
+describe("authored paragraph continuity across body writes", () => {
+  it("covers 81 deterministic editor histories with one through four paragraphs", () => {
+    const triples = generatedTriples();
+    expect(triples).toHaveLength(81);
+    expectReplayHistories(triples);
+  });
+
+  it("covers all 196 ordered pairs of independent paragraph histories", () => {
+    const triples = pairedParagraphHistories();
+    expect(triples).toHaveLength(196);
+    expectReplayHistories(triples);
+  });
+
+  it("places a conflicting edit before unrelated peer additions", () => {
+    expectReplayHistories([
+      {
+        name: "peer edit followed by a peer addition",
+        base: [["slot", "red cat"]],
+        middle: [["slot", "red f"]],
+        local: [["slot", "red fox"]],
+        peer: [
+          ["slot", "rouge"],
+          ["peer-addition", "dog"],
+        ],
+        expectedOrder: ["rouge", "red fox", "dog"],
+      },
+    ]);
+  });
+
+  it.each([
+    {
+      name: "finishes the authored paragraph beside a competing edit",
+      peerText: "Peer changed slot",
+      combinedText: ["Peer changed slot", final],
+      combinedWrite: true,
+      firstWrite: true,
+    },
+    {
+      name: "finishes the authored paragraph beside an independently equal endpoint",
+      peerText: final,
+      combinedText: [final],
+      combinedWrite: false,
+      firstWrite: true,
+    },
+    {
+      name: "creates an authored paragraph after an earlier zero-byte peer match",
+      peerText: first,
+      combinedText: [first, final],
+      combinedWrite: true,
+      firstWrite: false,
+    },
+  ])("$name", ({ peerText, combinedText, combinedWrite, firstWrite }) => {
+    const triple = { ...namedTriple, peer: [["slot", peerText] as const] };
+    const { combined, successive } = sourceHistory(triple);
+    const peer = [{ slot: "slot", text: peerText, index: 0, actual: peerText }];
+    const one = runReplay(triple, [combined]);
+    expect(one.texts).toEqual(combinedText);
+    expect(one.peer).toEqual(peer);
+    expect(one.placements).toEqual([{ placed: true, write: combinedWrite }]);
+    const two = runReplay(triple, successive);
+    expect(two.texts).toEqual([peerText, final]);
+    expect(two.peer).toEqual(peer);
+    expect(two.placements).toEqual([
+      { placed: true, write: firstWrite },
+      { placed: true, write: true },
+    ]);
+  });
+
+  it("preserves a seed-proved peer match while other paragraphs write", () => {
+    const base: Body = [
+      ["left", "A"],
+      ["right", "B"],
+    ];
+    const authority = makeAuthority([
+      ["left", "A1"],
+      ["right", "B"],
+    ]);
+    const work = new OwedBodyWork();
+    const { successive } = authoredHistory(base, [
+      [
+        ["left", "A1"],
+        ["right", "B1"],
+      ],
+      [
+        ["left", "A1"],
+        ["right", "B2"],
+      ],
+      [
+        ["left", "A2"],
+        ["right", "B2"],
+      ],
+      [
+        ["left", "A3"],
+        ["right", "B2"],
+      ],
+    ]);
+    const applyCut = (source: ArtifactBodyReplaySource) => {
+      const staged = stage(authority, { source, sourceBinding, work });
+      expect(staged.placedCarries).toHaveLength(1);
+      expect(staged.update).not.toBeNull();
+      apply(authority, staged.update);
+    };
+    try {
+      const peer = elementAt(authority, 0);
+      const peerText = peer.get(0);
+      const right = elementAt(authority, 1);
+      applyCut(successive[0]);
+      expect(bodyText(authority)).toEqual(["A1", "B1"]);
+      applyCut(successive[1]);
+      expect(bodyText(authority)).toEqual(["A1", "B2"]);
+      applyCut(successive[2]);
+      expect(bodyText(authority)).toEqual(["A1", "A2", "B2"]);
+      const authored = elementAt(authority, 1);
+      applyCut(successive[3]);
+      expect(bodyText(authority)).toEqual(["A1", "A3", "B2"]);
+      expect(bodyElements(authority)).toEqual([peer, authored, right]);
+      expect(peer.get(0)).toBe(peerText);
+    } finally {
+      authority.destroy();
+    }
+  });
+
+  it("drops peer alignment when the source binding is released", () => {
+    const triple = { ...namedTriple, peer: [["slot", first] as const] };
+    const { successive } = sourceHistory(triple);
+    const authority = makeAuthority(triple.peer);
+    const work = new OwedBodyWork();
+    try {
+      const peer = elementAt(authority, 0);
+      const matched = stage(authority, {
+        source: successive[0],
+        sourceBinding,
+        work,
+      });
+      expect(matched.placedCarries).toHaveLength(1);
+      expect(matched.update).toBeNull();
+      expect(work.hasBinding(sourceBinding)).toBe(true);
+      work.discard(sourceBinding);
+      expect(work.hasBinding(sourceBinding)).toBe(false);
+      const rebound = stage(authority, {
+        source: successive[1],
+        sourceBinding: "replacement-binding",
+        work,
+      });
+      expect(rebound.placedCarries).toHaveLength(1);
+      expect(rebound.update).not.toBeNull();
+      apply(authority, rebound.update);
+      expect(bodyText(authority)).toEqual([final]);
+      expect(elementAt(authority, 0)).toBe(peer);
+    } finally {
+      authority.destroy();
+    }
+  });
+
+  it("preserves a peer match behind an unrelated write in the same offer", () => {
+    const base: Body = [
+      ["left", "A"],
+      ["right", "B"],
+    ];
+    const authority = makeAuthority([
+      ["left", "A1"],
+      ["right", "B"],
+    ]);
+    const candidate = new Y.Doc({ guid: authority.guid });
+    const work = new OwedBodyWork();
+    const { successive } = authoredHistory(base, [
+      [
+        ["left", "A"],
+        ["right", "B1"],
+      ],
+      [
+        ["left", "A1"],
+        ["right", "B1"],
+      ],
+      [
+        ["left", "A2"],
+        ["right", "B1"],
+      ],
+    ]);
+    try {
+      const peer = elementAt(authority, 0);
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(authority));
+      const staged = stageBodyCarries(
+        artifactId,
+        {
+          candidate,
+          authority: Y.snapshot(authority),
+          attempt: new BodyCarryAttempt(),
+        },
+        successive.map((source) => ({ source, sourceBinding, work })),
+      );
+      expect(staged.placedCarries).toHaveLength(3);
+      expect(staged.update).not.toBeNull();
+      apply(authority, staged.update);
+      expect(bodyText(authority)).toEqual(["A1", "A2", "B1"]);
+      expect(elementAt(authority, 0)).toBe(peer);
+    } finally {
+      candidate.destroy();
+      authority.destroy();
+    }
+  });
+
+  it("retires each captured cut only after the covering write's current ACK", async () => {
+    const authority = makeAuthority(namedTriple.peer);
+    const writes: Uint8Array[] = [];
+    const tier = createArtifactRoomTier({
+      environment: createRendererRuntimeEnvironment(),
+      session: {
+        transportStatus: () => "open",
+        permissionRole: () => "owner",
+        writeGateRole: () => "owner",
+        isWritableRole: () => true,
+        hasFreshRootSnapshotForOpenCycle: () => true,
+        canSendBodyWrites: () => true,
+        degradedReason: () => null,
+      },
+      send: (request) => {
+        if (request.kind === "room-update") writes.push(request.update);
+        return { kind: "sent" };
+      },
+      onDivergenceChanged: () => undefined,
+      isDisposed: () => false,
+      budget: null,
+    });
+    try {
+      const onCovered = vi.fn();
+      const work = new OwedBodyWork();
+      const { successive } = sourceHistory(namedTriple);
+      const cuts = successive.map((source): RendererBodyCutRef => {
+        const raw = Y.diffUpdate(
+          source.localUpdate,
+          Y.encodeStateVectorFromUpdate(source.baseUpdate),
+        );
+        const capture = captureRendererBodyCut(
+          sourceGuid,
+          source.includedLocalSequence,
+          { update: source.baseUpdate, previous: null },
+          raw,
+        );
+        return {
+          artifactId,
+          binding: sourceBinding,
+          cutId: "cut-" + source.includedLocalSequence,
+          attachment: "source-attachment",
+          sequence: source.includedLocalSequence,
+          capture: () => capture,
+          isOwed: () => true,
+          state: () => "recoverable",
+          workerAttachment: () => null,
+          retire: vi.fn(),
+        };
+      });
+      const bodies = cuts.map((cut, index) => ({
+        artifactId,
+        cutId: cut.cutId,
+        source: successive[index],
+        rendererCuts: [cut],
+      }));
+      const captures = await Promise.all(
+        cuts.map(async (cut, index) => {
+          const origin = {
+            pinBodyCarry: () => ({
+              binding: sourceBinding,
+              manifest: Promise.resolve({
+                bodies: [bodies[index]],
+                bodyComplete: true,
+                complete: true,
+              }),
+              isBindingCurrent: () => true,
+              isCurrent: () => true,
+            }),
+          };
+          const result = await captureBodyProgress({
+            work,
+            artifactId,
+            binding: "destination-binding",
+            target,
+            cuts: [cut],
+            signal: new AbortController().signal,
+            onCovered,
+            getOrigin: () => origin,
+            retainedSources: [origin],
+            retireCoveredSource: vi.fn(),
+          });
+          if (result.kind !== "captured")
+            throw new Error("Expected a captured cut");
+          expect(result.placements).toHaveLength(1);
+          return result;
+        }),
+      );
+      const stageCut = (candidate: Y.Doc, index: number) =>
+        stage(candidate, captures[index].placements[0]);
+      const submit = (
+        staged: StagedBodyCarryBatch<OpenEpicBodyCarryPlacement>,
+        index: number,
+      ) => {
+        const settled = tier
+          .acceptExternalCarry(
+            {
+              artifactId,
+              docGuid: target.docGuid,
+              binding: "destination-binding",
+              target,
+              generation: 1,
+              update: staged.update,
+              seedSnapshot: staged.seedSnapshot,
+            },
+            () => true,
+          )
+          .then((accepted) => {
+            if (accepted) {
+              for (const carry of staged.placedCarries) carry.covered();
+              captures[index].covered();
+            }
+            return accepted;
+          });
+        // Fixture teardown can reject an outstanding offer after a failed assertion.
+        void settled.catch(() => undefined);
+        return settled;
+      };
+      const isOwed = (index: number) =>
+        isUncoveredBodyCarry(work, sourceBinding, bodies[index]);
+      const ack = (docGuid: string) =>
+        tier.applyCoverage(
+          artifactId,
+          encodeDocStateVectorBase64(authority),
+          docGuid,
+          undefined,
+        );
+
+      tier.acquireSync(artifactId);
+      tier.applySnapshot({
+        artifactRoomId: artifactId,
+        snapshotBytes: Y.encodeStateAsUpdate(authority),
+        hostStateVectorBase64: encodeDocStateVectorBase64(authority),
+        seed: "full",
+        docGuid: target.docGuid,
+      });
+      const peer = elementAt(authority, 0);
+      const cut1 = stageCut(authority, 0);
+      expect(cut1.update).not.toBeNull();
+      const settled1 = submit(cut1, 0);
+      expect(writes).toHaveLength(1);
+      Y.applyUpdate(authority, writes[0]);
+      expect(bodyText(authority)).toEqual([final, first]);
+      const translated = elementAt(authority, 1);
+
+      const cut2 = stageCut(authority, 1);
+      expect(
+        cut2.update,
+        "the peer's equal text cannot cover the unfinished authored paragraph",
+      ).not.toBeNull();
+      const settled2 = submit(cut2, 1);
+      expect(writes).toHaveLength(1);
+      expect(onCovered).not.toHaveBeenCalled();
+      expect(bodies.map((_, index) => isOwed(index))).toEqual([true, true]);
+      ack("superseded-guid");
+      await Promise.resolve();
+      expect(onCovered).not.toHaveBeenCalled();
+
+      ack(target.docGuid);
+      expect(await settled1).toBe(true);
+      expect(onCovered).toHaveBeenCalledExactlyOnceWith([cuts[0]]);
+      expect(bodies.map((_, index) => isOwed(index))).toEqual([false, true]);
+      expect(writes).toHaveLength(2);
+      expect(bodyText(authority)).toEqual([final, first]);
+
+      Y.applyUpdate(authority, writes[1]);
+      expect(bodyText(authority)).toEqual([final, final]);
+      expect(elementAt(authority, 0)).toBe(peer);
+      expect(elementAt(authority, 1)).toBe(translated);
+      expect(onCovered).toHaveBeenCalledTimes(1);
+      ack(target.docGuid);
+      expect(await settled2).toBe(true);
+      expect(onCovered.mock.calls).toEqual([[[cuts[0]]], [[cuts[1]]]]);
+      expect(bodies.map((_, index) => isOwed(index))).toEqual([false, false]);
+      expect(writes).toHaveLength(2);
+    } finally {
+      tier.dispose();
+      authority.destroy();
+    }
+  });
+});

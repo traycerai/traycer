@@ -8185,7 +8185,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceSeedParagraphs: ["red cat"],
       sourceEditedParagraphs: ["red fox"],
       successorSeedParagraphs: ["rouge", "dog"],
-      expectedFinalParagraphs: ["rouge", "dog", "red fox"],
+      expectedFinalParagraphs: ["rouge", "red fox", "dog"],
       sourceDocGuid: "changed-source-guid-4",
       successorDocGuid: "changed-successor-guid-4",
       sourceClientId: 318,
