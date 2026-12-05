@@ -132,11 +132,11 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
  * under test. Everything outside these two seams is real.
  */
 vi.mock(
-  "@/hooks/notifications/use-host-notification-indicators-query",
+  "@/hooks/notifications/use-fleet-notification-indicators",
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+        typeof import("@/hooks/notifications/use-fleet-notification-indicators")
       >();
     const { EMPTY_INDICATOR_STATE_RESPONSE } =
       await import("@/stores/notifications/notification-indicator-state");

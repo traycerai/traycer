@@ -23,12 +23,18 @@ import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/ho
  * `websocketUrl` on respawn) still propagates.
  */
 export function useReactiveLocalHostEntry(): HostDirectoryEntry | null {
+  return useReactiveLocalHostEntryWhen(true);
+}
+
+export function useReactiveLocalHostEntryWhen(
+  enabled: boolean,
+): HostDirectoryEntry | null {
   const binding = useHostBinding();
   const directory = binding?.directory ?? null;
   const cacheRef = useRef<HostDirectoryEntry | null>(null);
   const subscribe = useCallback(
     (callback: () => void) => {
-      if (directory === null) {
+      if (!enabled || directory === null) {
         return () => undefined;
       }
       const subscription = directory.onChange(() => {
@@ -38,16 +44,17 @@ export function useReactiveLocalHostEntry(): HostDirectoryEntry | null {
         subscription.dispose();
       };
     },
-    [directory],
+    [directory, enabled],
   );
   const getSnapshot = useCallback(() => {
-    const next = directory === null ? null : directory.getLocalEntry();
+    const next =
+      !enabled || directory === null ? null : directory.getLocalEntry();
     if (hostDirectoryEntryEquals(cacheRef.current, next)) {
       return cacheRef.current;
     }
     cacheRef.current = next;
     return next;
-  }, [directory]);
+  }, [directory, enabled]);
 
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

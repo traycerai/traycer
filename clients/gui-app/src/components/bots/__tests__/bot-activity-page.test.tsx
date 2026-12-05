@@ -122,6 +122,14 @@ vi.mock("@/hooks/host/use-host-queries", async () =>
     await import("@/components/bots/__tests__/bot-activity-page-mocks")
   ).hostQueriesMock(),
 );
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", async () =>
+  (
+    await import("@/components/bots/__tests__/bot-activity-page-mocks")
+  ).fleetNotificationIndicatorsMock(),
+);
+vi.mock("@/hooks/notifications/use-indicator-generation", () => ({
+  useIndicatorGeneration: () => 0,
+}));
 
 installPageCaseLifecycle();
 

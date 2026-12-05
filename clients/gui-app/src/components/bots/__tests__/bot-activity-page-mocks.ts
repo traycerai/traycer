@@ -5,10 +5,12 @@
  * module: this file imports nothing the page imports, so a factory can load it
  * while the page is still being imported.
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { vi, type Mock } from "vitest";
 import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
 import type { BotSessionOpen } from "@/stores/bots/bot-open-thread-store";
+import type { ChatIndicatorHostScope } from "@/lib/notifications/chat-indicator-scopes";
 
 type IndicatorParams = {
   readonly epicIds: ReadonlyArray<string>;
@@ -50,7 +52,6 @@ const state = {
   /** The feed mode the notification session negotiated. */
   feedMode: "cloud" as "local" | "cloud" | "upgrade-required",
 };
-const answers = new Map<string, unknown>();
 /** Each agent chat id an enabled indicator read asked a host about. */
 const asked: Array<{ hostId: string | null; chatId: string }> = [];
 
@@ -110,12 +111,7 @@ export const mocks = {
     return { epics, chats, complete: true };
   },
   /** One answer object per request set, as a query cache holds it. */
-  cached(key: string, make: () => unknown): unknown {
-    if (!answers.has(key)) answers.set(key, make());
-    return answers.get(key);
-  },
   forgetAnswers: () => {
-    answers.clear();
     asked.length = 0;
   },
 };
@@ -174,11 +170,18 @@ export function botActivityMock(): { useBotActivity: () => null } {
 
 export function hostReachabilityMock(): {
   useHostReachability: (hostId: string) => { status: string };
+  useHostReachabilityWhen: (
+    hostId: string,
+    visible: boolean,
+  ) => { status: string } | null;
 } {
+  const read = (hostId: string) => ({
+    status: mocks.state.unreachable.has(hostId) ? "unreachable" : "reachable",
+  });
   return {
-    useHostReachability: (hostId: string) => ({
-      status: mocks.state.unreachable.has(hostId) ? "unreachable" : "reachable",
-    }),
+    useHostReachability: read,
+    useHostReachabilityWhen: (hostId, visible) =>
+      visible ? read(hostId) : null,
   };
 }
 
@@ -248,15 +251,28 @@ export function chatRowOpenRefMock(): {
 
 export function notificationHostMock(): {
   useNotificationResolveHostId: () => string;
+  useNotificationResolveHostIdWhen: (visible: boolean) => string | null;
 } {
-  return { useNotificationResolveHostId: () => "host-notifications" };
+  return {
+    useNotificationResolveHostId: () => "host-notifications",
+    useNotificationResolveHostIdWhen: (visible) =>
+      visible ? "host-notifications" : null,
+  };
 }
 
 /** A host's client names the host, so a read answers as the host it went to. */
 export function hostClientForHostIdMock(): {
   useHostClientForHostId: (hostId: string | null) => { hostId: string | null };
+  useHostClientForHostIdWhen: (
+    hostId: string | null,
+    visible: boolean,
+  ) => { hostId: string | null } | null;
 } {
-  return { useHostClientForHostId: (hostId) => ({ hostId }) };
+  return {
+    useHostClientForHostId: (hostId) => ({ hostId }),
+    useHostClientForHostIdWhen: (hostId, visible) =>
+      visible ? { hostId } : null,
+  };
 }
 
 /**
@@ -264,39 +280,104 @@ export function hostClientForHostIdMock(): {
  * flags a case holds for the ids it was asked about, in TanStack's result shape.
  */
 export function hostQueriesMock(): object {
+  const useHostQueries = (args: {
+    client: { hostId: string | null };
+    requests: ReadonlyArray<{ params: IndicatorParams }>;
+    options: { enabled?: boolean } | null;
+    combine: (results: ReadonlyArray<unknown>) => unknown;
+  }) => {
+    const enabled = args.options?.enabled === true;
+    const hostId = args.client.hostId;
+    const { combine } = args;
+    const requests = useStableValue(
+      args.requests,
+      (a, b) => JSON.stringify(a) === JSON.stringify(b),
+    );
+    const requestSignature = JSON.stringify([
+      mocks.state.indicatorRead,
+      mocks.state.epicFlags,
+      mocks.state.chatFlags,
+      mocks.state.chatFlagsByHost,
+    ]);
+    return useMemo(() => {
+      void requestSignature;
+      return combine(
+        requests.map(() => ({
+          // "unanswered": settled with no error and no data, as a host that
+          // does not serve the method leaves it.
+          data:
+            enabled && mocks.state.indicatorRead !== "unanswered"
+              ? mocks.answerIndicators(hostId, requests)
+              : undefined,
+          isPending: mocks.state.indicatorRead === "pending",
+          isFetching: false,
+          error:
+            mocks.state.indicatorRead === "error"
+              ? new Error("indicator read failed")
+              : null,
+          refetch: () => Promise.resolve(),
+        })),
+      );
+    }, [combine, requestSignature, requests, enabled, hostId]);
+  };
+  return { useHostQueries, useHostQueriesWhen: useHostQueries };
+}
+
+/** Fleet boundary fake preserving the host answer and freshness states above. */
+export function fleetNotificationIndicatorsMock(): object {
   return {
-    useHostQueries: (args: {
-      client: { hostId: string | null };
-      requests: ReadonlyArray<{ params: IndicatorParams }>;
-      options: { enabled?: boolean } | null;
-      combine: (results: ReadonlyArray<unknown>) => unknown;
+    useFleetNotificationIndicators: (input: {
+      readonly scopes: ReadonlyArray<ChatIndicatorHostScope>;
+      readonly enabled: boolean;
+      readonly visible: boolean;
     }) => {
-      const enabled = args.options?.enabled === true;
-      const hostId = args.client.hostId;
-      const key = JSON.stringify([
-        enabled,
-        hostId,
-        args.requests.map((r) => r.params),
+      const status = mocks.state.indicatorRead;
+      const unreachable = [...mocks.state.unreachable].sort().join("|");
+      const scopes = useStableValue(
+        input.scopes,
+        (a, b) => JSON.stringify(a) === JSON.stringify(b),
+      );
+      const scopeSignature = JSON.stringify([
+        mocks.state.epicFlags,
+        mocks.state.chatFlags,
+        mocks.state.chatFlagsByHost,
       ]);
-      return mocks.cached(key, () =>
-        args.combine(
-          args.requests.map(() => ({
-            // "unanswered": settled with no error and no data, as a host that
-            // does not serve the method leaves it.
-            data:
-              enabled && mocks.state.indicatorRead !== "unanswered"
-                ? mocks.answerIndicators(hostId, args.requests)
-                : undefined,
-            isPending: mocks.state.indicatorRead === "pending",
+      return useMemo(() => {
+        void scopeSignature;
+        return scopes.map((scope) => {
+          const enabled =
+            input.enabled && input.visible && scope.chatIds.length > 0;
+          const data =
+            enabled && status !== "unanswered"
+              ? mocks.answerIndicators(scope.hostId, [
+                  { params: { epicIds: [], chatIds: scope.chatIds } },
+                ])
+              : { epics: {}, chats: {}, complete: true };
+          return {
+            hostId: scope.hostId,
+            chatIds: scope.chatIds,
+            dead: false,
+            reachable: !unreachable.split("|").includes(scope.hostId),
+            data,
+            displayData: data,
+            hasAnswer: enabled && status === "ok",
+            isPending: enabled && status === "pending",
             isFetching: false,
             error:
-              mocks.state.indicatorRead === "error"
+              enabled && status === "error"
                 ? new Error("indicator read failed")
                 : null,
-            refetch: () => Promise.resolve(),
-          })),
-        ),
-      );
+            refetches: [],
+          };
+        });
+      }, [
+        input.enabled,
+        scopes,
+        scopeSignature,
+        input.visible,
+        status,
+        unreachable,
+      ]);
     },
   };
 }

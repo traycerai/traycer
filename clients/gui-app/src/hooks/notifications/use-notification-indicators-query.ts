@@ -1,3 +1,8 @@
+import { useStore } from "zustand";
+import {
+  useIndicatorsVisible,
+  useVisibleIndicatorStore,
+} from "@/components/notifications/indicator-visibility-context";
 import { useMemo } from "react";
 import {
   useNotificationFeedMode,
@@ -6,10 +11,14 @@ import {
 import {
   useHostNotificationIndicators,
   type IndicatorFreshnessMode,
+  type HostNotificationIndicatorsQuery,
 } from "@/hooks/notifications/use-host-notification-indicators-query";
-import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
-import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
-import { useCloudIndicatorRows } from "@/stores/notifications/host-copy-delta";
+import { useNotificationsServingHostIdWhen } from "@/hooks/host/use-notifications-serving-host-entry";
+import {
+  cloudNotificationsStore,
+  type CloudNotificationsState,
+} from "@/stores/notifications/cloud-notifications-store";
+import { useCloudIndicatorRowsWhenVisible } from "@/stores/notifications/host-copy-delta";
 import {
   cloudFeedLiveElsewhere,
   EMPTY_INDICATOR_STATE_RESPONSE,
@@ -124,6 +133,8 @@ function useNotificationIndicatorsBase(
   readonly hostPositiveIndicators: SurfaceNotificationIndicators;
   readonly hostId: string | null;
 } {
+  const visible = useIndicatorsVisible();
+  const shouldRead = visible && args.enabled;
   const feedMode = useNotificationFeedMode();
   const isMixed = feedMode === "cloud";
   // A held `cloud` whose host is re-negotiating sends no `home: "local"`
@@ -139,7 +150,7 @@ function useNotificationIndicatorsBase(
     chatIds: args.chatIds,
     chatEpicIds: args.chatEpicIds,
     home: isMixed ? "local" : undefined,
-    enabled: args.enabled && !(isMixed && feedModeSettling),
+    enabled: shouldRead && !(isMixed && feedModeSettling),
   });
   // The SAME owner as the RPC, read off the response rather than looked up
   // again: the query resolved the host it ASKED (the caller-named owner, or
@@ -150,15 +161,14 @@ function useNotificationIndicatorsBase(
   // same-id tabs with them. Taking the id from the query instead of asking a
   // second hook is what makes the two unable to disagree.
   const readHostId = hostIndicators.hostId;
-  const servingHostId = useNotificationsServingHostId();
+  const servingHostId = useNotificationsServingHostIdWhen(visible);
   const {
     rows: cloudRows,
     deltaRows,
     forkOnlyHostIds,
-  } = useCloudIndicatorRows();
-  const cloudFresh = useCloudNotificationsStore(
-    (state) => state.hasSnapshot && state.connectionState === "connected",
-  );
+  } = useCloudIndicatorRowsWhenVisible(shouldRead);
+  const cloudStore = useVisibleIndicatorStore(cloudNotificationsStore, visible);
+  const cloudFresh = useStore(cloudStore, cloudFeedIsFresh);
   const cloudIndicators = useMemo<SurfaceNotificationIndicators>(() => {
     if (!isMixed || !args.enabled) return EMPTY_INDICATOR_STATE_RESPONSE;
     return projectIndicators(cloudRows, args.epicIds, args.chatIds);
@@ -200,26 +210,25 @@ function useNotificationIndicatorsBase(
   const mixedIndicators = hostForkOnly
     ? mergeHostPendingForkIntoCloudIndicators(
         cloudIndicators,
-        hostIndicators.data,
+        hostIndicators.displayData,
         readHostId,
       )
     : mergeLocalPartitionIntoCloudIndicators(
         cloudIndicators,
-        hostIndicators.data,
+        hostIndicators.displayData,
         readHostId,
         { epicIds: args.epicIds, chatIds: args.chatIds },
       );
   const indicators = isMixed
     ? mixedIndicators
-    : scopeIndicatorsToOrigin(hostIndicators.data, readHostId);
-  const positiveFresh =
-    args.enabled &&
-    !feedModeSettling &&
-    feedMode !== "upgrade-required" &&
-    readHostId !== null &&
-    hostIndicators.hasAnswer &&
-    !hostIndicators.isPending &&
-    hostIndicators.error === null;
+    : scopeIndicatorsToOrigin(hostIndicators.displayData, readHostId);
+  const positiveFresh = hostAnswerIsFresh({
+    enabled: args.enabled,
+    feedModeSettling,
+    feedMode,
+    readHostId,
+    hostIndicators,
+  });
   const fresh = positiveFresh && isMixed && cloudFresh;
   return {
     indicators,
@@ -250,7 +259,7 @@ function servesDeltaTo(
  * Whether the answering host's `indicatorState` gives `pendingFork` alone:
  * the cloud feed is live through another host (`cloudFeedLiveElsewhere`), or
  * the answering host serves this client a copy delta, whose rows the cloud
- * indicators already hold (`useCloudIndicatorRows`' `forkOnlyHostIds`).
+ * indicators already hold (`useCloudIndicatorRowsWhenVisible`' `forkOnlyHostIds`).
  */
 function answerGivesForkOnly(input: {
   readonly cloudFresh: boolean;
@@ -348,4 +357,26 @@ function scopeIndicatorsToOrigin(
     ...indicators,
     byOriginHostId: { [originHostId]: indicators },
   };
+}
+
+function cloudFeedIsFresh(state: CloudNotificationsState): boolean {
+  return state.hasSnapshot && state.connectionState === "connected";
+}
+
+function hostAnswerIsFresh(input: {
+  readonly enabled: boolean;
+  readonly feedModeSettling: boolean;
+  readonly feedMode: string;
+  readonly readHostId: string | null;
+  readonly hostIndicators: HostNotificationIndicatorsQuery;
+}): boolean {
+  return (
+    input.enabled &&
+    !input.feedModeSettling &&
+    input.feedMode !== "upgrade-required" &&
+    input.readHostId !== null &&
+    input.hostIndicators.hasAnswer &&
+    !input.hostIndicators.isPending &&
+    input.hostIndicators.error === null
+  );
 }

@@ -34,9 +34,12 @@ export function useChatTreeScrollAnchor(api: ChatTreeVirtualApi): void {
   const { virtualizer, model } = api;
   const lastLayout = useRef<LastLayout | null>(null);
   useLayoutEffect(() => {
-    const previous = lastLayout.current;
     const shown = (virtualizer.scrollRect?.height ?? 0) > 0;
-    if (shown && previous !== null && previous.revision !== model.revision) {
+    if (!shown) return;
+    const items = virtualizer.getVirtualItems();
+    if (items.length === 0 && model.rows.length > 0) return;
+    const previous = lastLayout.current;
+    if (previous !== null && previous.revision !== model.revision) {
       const offset = virtualizer.scrollOffset ?? 0;
       const anchor =
         offset > 0

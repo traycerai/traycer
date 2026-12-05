@@ -138,7 +138,33 @@ vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => mockLocalHostEntry.hostId,
+  useAddressableHostIdWhen: (visible: boolean) =>
+    visible ? mockLocalHostEntry.hostId : null,
 }));
+vi.mock("@/hooks/host/use-reactive-local-host-entry", async (importActual) => {
+  const actual =
+    await importActual<
+      typeof import("@/hooks/host/use-reactive-local-host-entry")
+    >();
+  return {
+    ...actual,
+    useReactiveLocalHostEntryWhen: (visible: boolean) =>
+      visible ? mockLocalHostEntry : null,
+  };
+});
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => {
+  const actual =
+    await importActual<
+      typeof import("@/hooks/host/use-host-client-for-host-id")
+    >();
+  return {
+    ...actual,
+    useHostClientForHostIdWhen: (hostId: string | null, visible: boolean) =>
+      visible && hostId !== null
+        ? requireHostClient().createRequesterForHostId(hostId)
+        : null,
+  };
+});
 
 // The fixture used to say "which host" by binding one into the client's slot.
 // P4.2 deleted the slot, so the app-wide host is the SELECTION layer's answer
@@ -155,6 +181,8 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 // describing is unchanged.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => mockLocalHostEntry.hostId,
+  useNotificationResolveHostIdWhen: (visible: boolean) =>
+    visible ? mockLocalHostEntry.hostId : null,
   useNotificationResolveHost: () => ({
     hostId: mockLocalHostEntry.hostId,
     client: requireHostClient(),

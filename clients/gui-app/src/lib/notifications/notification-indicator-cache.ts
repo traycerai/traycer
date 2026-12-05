@@ -1,3 +1,4 @@
+import { advanceIndicatorGeneration } from "@/lib/notifications/notification-indicator-generation";
 import type { QueryClient, QueryFilters } from "@tanstack/react-query";
 import {
   hostNotificationsIndicatorState,
@@ -163,6 +164,7 @@ export function clearNotificationIndicatorCaches(
     predicate: (query) =>
       notificationsQueryKeys.isIndicatorQuery(query.queryKey),
   });
+  advanceIndicatorGeneration(queryClient);
 }
 
 /**

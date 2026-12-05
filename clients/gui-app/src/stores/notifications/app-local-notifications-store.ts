@@ -997,3 +997,5 @@ export function __resetAppLocalNotificationsStoreForTests(): void {
   });
   useAppLocalNotificationsStore.getState().resetForTests();
 }
+
+export const appLocalNotificationsStore = useAppLocalNotificationsStore;

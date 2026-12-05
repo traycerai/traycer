@@ -1,3 +1,10 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import {
+  useIndicatorsVisible,
+  useVisibleIndicatorStore,
+} from "@/components/notifications/indicator-visibility-context";
+import { useStore } from "zustand";
 import {
   useCallback,
   useContext,
@@ -62,7 +69,10 @@ import { postTextOf } from "@/lib/bots/reply-row";
 import { displayTitle } from "@/lib/display-title";
 import { BOT_SEARCH_PAGE_SIZE } from "@/lib/bots/bot-search-model";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
+import {
+  chatIndicatorHostScopes,
+  EMPTY_CHAT_INDICATOR_SCOPES,
+} from "@/lib/notifications/chat-indicator-scopes";
 import { useRegisteredEpicLiveAgents } from "@/lib/epic-selectors";
 import {
   formatAbsoluteDateTime,
@@ -82,7 +92,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useShallow } from "zustand/react/shallow";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { appLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   EMPTY_NOTIFICATION_INDICATOR_STATE,
   notificationIndicatorStateOf,
@@ -549,6 +559,10 @@ type ActiveTaskRowProps = {
   readonly onExpandedChange: (open: boolean) => void;
 };
 
+const NO_CHAT_EPIC_IDS: Readonly<Record<string, string>> = {};
+const NO_LOCAL_FAILURES: ReadonlyArray<UnreadLocalFailures> = [];
+const NO_TASK_AGENT_STATES: ReadonlyArray<TaskAgentState> = [];
+
 /**
  * A task's row under its agents' indicators, each asked of the host that owns
  * the agent, as the Chats panel asks: one host answers only for its own
@@ -557,22 +571,27 @@ type ActiveTaskRowProps = {
 function ActiveTaskRow(props: ActiveTaskRowProps): ReactNode {
   const taskId = props.entry.task.taskId;
   const agents = useBotTaskAgents(taskId);
+  const indicatorsVisible = useIndicatorsVisible();
   const scopes = useMemo(
     () =>
-      chatIndicatorHostScopes(
-        (agents?.nodes ?? []).map((node) => ({
-          chatId: node.id,
-          hostId: agentHostOf(node, agents),
-        })),
-      ),
-    [agents],
+      indicatorsVisible
+        ? chatIndicatorHostScopes(
+            (agents?.nodes ?? []).map((node) => ({
+              chatId: node.id,
+              hostId: agentHostOf(node, agents),
+            })),
+          )
+        : EMPTY_CHAT_INDICATOR_SCOPES,
+    [agents, indicatorsVisible],
   );
   const chatEpicIds = useMemo(
     () =>
-      Object.fromEntries(
-        (agents?.nodes ?? []).map((node) => [node.id, taskId]),
-      ),
-    [agents, taskId],
+      indicatorsVisible
+        ? Object.fromEntries(
+            (agents?.nodes ?? []).map((node) => [node.id, taskId]),
+          )
+        : NO_CHAT_EPIC_IDS,
+    [agents, taskId, indicatorsVisible],
   );
   return (
     <TaskFocusBoundary
@@ -725,31 +744,49 @@ function useTaskAgentStates(
   const chatIndicators = useContext(ChatIndicatorAttestedContext);
   const freshHosts = useContext(ChatIndicatorFreshHostsContext);
   // The agents' unread app-local failures alone, not every app-local row.
-  const localFailures = useAppLocalNotificationsStore(
+  const visible = useIndicatorsVisible();
+  const localStore = useVisibleIndicatorStore(
+    appLocalNotificationsStore,
+    visible,
+  );
+  const localFailures = useStore(
+    localStore,
     useShallow((state): ReadonlyArray<UnreadLocalFailures> =>
-      (agents?.nodes ?? []).map((node) =>
-        selectUnreadLocalFailures(
-          state,
-          { epicId: taskId, chatId: node.id },
-          agentHostOf(node, agents),
-        ),
-      ),
+      visible
+        ? (agents?.nodes ?? []).map((node) =>
+            selectUnreadLocalFailures(
+              state,
+              { epicId: taskId, chatId: node.id },
+              agentHostOf(node, agents),
+            ),
+          )
+        : NO_LOCAL_FAILURES,
     ),
   );
-  return useMemo(
+  const projected = useMemo(
     () =>
-      (agents?.nodes ?? []).map((node, index) => ({
-        id: node.id,
-        fresh: freshHosts[agentHostOf(node, agents)],
-        indicator: notificationIndicatorStateOf(
-          localFailures[index],
-          { epicId: taskId, chatId: node.id },
-          agentHostOf(node, agents),
-          chatIndicators,
-        ),
-      })),
-    [agents, chatIndicators, freshHosts, localFailures, taskId],
+      visible
+        ? (agents?.nodes ?? []).map((node, index) => ({
+            id: node.id,
+            fresh: freshHosts[agentHostOf(node, agents)],
+            indicator: notificationIndicatorStateOf(
+              localFailures[index],
+              { epicId: taskId, chatId: node.id },
+              agentHostOf(node, agents),
+              chatIndicators,
+            ),
+          }))
+        : NO_TASK_AGENT_STATES,
+    [agents, chatIndicators, freshHosts, localFailures, taskId, visible],
   );
+  const stableProjected = useStableValue(
+    projected,
+    (left, right) => replaceEqualDeep(left, right) === left,
+  );
+  const [lastVisible, setLastVisible] = useState(stableProjected);
+  if (visible && lastVisible !== stableProjected)
+    setLastVisible(stableProjected);
+  return visible ? stableProjected : lastVisible;
 }
 
 /**

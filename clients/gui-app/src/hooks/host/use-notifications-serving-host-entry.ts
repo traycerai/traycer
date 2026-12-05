@@ -1,7 +1,13 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
-import { useReactiveLocalHostEntry } from "@/hooks/host/use-reactive-local-host-entry";
+import {
+  useAddressableHostId,
+  useAddressableHostIdWhen,
+} from "@/hooks/host/use-addressable-host-id";
+import {
+  useReactiveLocalHostEntry,
+  useReactiveLocalHostEntryWhen,
+} from "@/hooks/host/use-reactive-local-host-entry";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 /**
@@ -65,15 +71,31 @@ function useServingHostSelection(): ServingHostSelection {
   const localEntry = useReactiveLocalHostEntry();
   const runnerHost = useRunnerHostOrNull();
   const boundHostId = useAddressableHostId();
-  // An undeclared shell (no `RunnerHostProvider` in the tree) is treated as
-  // local-capable, so a harness that never states which shell it is cannot
-  // silently acquire the fallback.
-  const takesFallback =
-    localEntry === null && runnerHost !== null && !runnerHost.hasLocalHost;
-  return {
+  return servingSelection(
     localEntry,
-    fallbackHostId: takesFallback ? boundHostId : null,
-  };
+    runnerHost?.hasLocalHost ?? null,
+    boundHostId,
+  );
+}
+
+function useServingHostSelectionWhen(enabled: boolean): ServingHostSelection {
+  const localEntry = useReactiveLocalHostEntryWhen(enabled);
+  const runnerHost = useRunnerHostOrNull();
+  const boundHostId = useAddressableHostIdWhen(enabled);
+  return servingSelection(
+    localEntry,
+    runnerHost?.hasLocalHost ?? null,
+    boundHostId,
+  );
+}
+
+function servingSelection(
+  localEntry: HostDirectoryEntry | null,
+  hasLocalHost: boolean | null,
+  boundHostId: string | null,
+): ServingHostSelection {
+  const takesFallback = localEntry === null && hasLocalHost === false;
+  return { localEntry, fallbackHostId: takesFallback ? boundHostId : null };
 }
 
 export function useNotificationsServingHostEntry(): HostDirectoryEntry | null {
@@ -112,5 +134,12 @@ export function useNotificationsServingHostEntry(): HostDirectoryEntry | null {
  */
 export function useNotificationsServingHostId(): string | null {
   const { localEntry, fallbackHostId } = useServingHostSelection();
+  return localEntry?.hostId ?? fallbackHostId;
+}
+
+export function useNotificationsServingHostIdWhen(
+  enabled: boolean,
+): string | null {
+  const { localEntry, fallbackHostId } = useServingHostSelectionWhen(enabled);
   return localEntry?.hostId ?? fallbackHostId;
 }

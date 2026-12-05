@@ -1,6 +1,13 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useStore } from "zustand";
+import {
+  useIndicatorsVisible,
+  useVisibleIndicatorStore,
+} from "@/components/notifications/indicator-visibility-context";
 import { useMemo, useState } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { useHostReachabilityWhen } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { BotTaskEntry } from "@traycer/protocol/host/bot/schemas";
 import { useNotificationIndicatorsWithFreshness } from "@/hooks/notifications/use-notification-indicators-query";
@@ -12,7 +19,7 @@ import {
   useActivityFleetCoverage,
   useAttestedEpicsWorkingCounts,
 } from "@/stores/agent-activity-store";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { appLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   EMPTY_INDICATOR_STATE_RESPONSE,
   EMPTY_NOTIFICATION_INDICATOR_STATE,
@@ -39,6 +46,13 @@ export type BotActiveTasks = {
   readonly indicatorOf: (taskId: string) => NotificationIndicatorState;
 };
 
+const EMPTY_ACTIVE_TASKS: BotActiveTasks = {
+  rows: [],
+  recentRows: [],
+  roomFresh: false,
+  indicatorOf: () => EMPTY_NOTIFICATION_INDICATOR_STATE,
+};
+
 /**
  * The bot's listed tasks that are still active (`activeTasksOf`): the
  * agents working in each as the activity plane counts them, and each task's
@@ -50,6 +64,7 @@ export function useBotActiveTasks(
   snapshotFresh: boolean,
   botId: string,
 ): BotActiveTasks {
+  const visible = useIndicatorsVisible();
   const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
   const scope = JSON.stringify([viewerId, servingHostId, botId]);
   const [observed, setObserved] = useState<RecentObservation>(() => ({
@@ -95,10 +110,12 @@ export function useBotActiveTasks(
   }
   const taskIds = useMemo(
     () =>
-      tasks
-        .filter((task) => task.endedReason !== "deleted")
-        .map((t) => t.taskId),
-    [tasks],
+      !visible
+        ? NO_CHAT_IDS
+        : tasks
+            .filter((task) => task.endedReason !== "deleted")
+            .map((t) => t.taskId),
+    [tasks, visible],
   );
   const workingCounts = useAttestedEpicsWorkingCounts(taskIds);
   const fleetCoverage = useActivityFleetCoverage();
@@ -114,10 +131,18 @@ export function useBotActiveTasks(
     chatIds: NO_CHAT_IDS,
     enabled: taskIds.length > 0,
   });
-  const reachability = useHostReachability(hostId ?? UNKNOWN_HOST_PLACEHOLDER);
-  const servingReachability = useHostReachability(servingHostId);
-  const localRows = useAppLocalNotificationsStore((state) => state.byId);
-  return useMemo(() => {
+  const reachability = useHostReachabilityWhen(
+    hostId ?? UNKNOWN_HOST_PLACEHOLDER,
+    visible,
+  );
+  const servingReachability = useHostReachabilityWhen(servingHostId, visible);
+  const localStore = useVisibleIndicatorStore(
+    appLocalNotificationsStore,
+    visible,
+  );
+  const localRows = useStore(localStore, (state) => state.byId);
+  const projected = useMemo(() => {
+    if (!visible) return EMPTY_ACTIVE_TASKS;
     const working = new Map(
       taskIds.map((taskId, index) => [taskId, workingCounts[index] ?? 0]),
     );
@@ -196,5 +221,22 @@ export function useBotActiveTasks(
     snapshotFresh,
     currentObservation,
     scope,
+    visible,
   ]);
+  const stableProjected = useStableValue(
+    projected,
+    (left, right) =>
+      left.roomFresh === right.roomFresh &&
+      replaceEqualDeep(left.rows, right.rows) === left.rows &&
+      replaceEqualDeep(left.recentRows, right.recentRows) === left.recentRows &&
+      taskIds.every(
+        (id) =>
+          replaceEqualDeep(left.indicatorOf(id), right.indicatorOf(id)) ===
+          left.indicatorOf(id),
+      ),
+  );
+  const [lastVisible, setLastVisible] = useState(stableProjected);
+  if (visible && lastVisible !== stableProjected)
+    setLastVisible(stableProjected);
+  return visible ? stableProjected : lastVisible;
 }

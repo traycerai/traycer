@@ -1,6 +1,8 @@
+import { useStore } from "zustand";
+import { useVisibleIndicatorStore } from "@/components/notifications/indicator-visibility-context";
 import { useMemo } from "react";
 import type { HostNotificationsCloudFeedRowV18 } from "@traycer/protocol/host/notifications/contracts";
-import { useNotificationsServingHostId } from "@/hooks/host/use-notifications-serving-host-entry";
+import { useNotificationsServingHostIdWhen } from "@/hooks/host/use-notifications-serving-host-entry";
 import {
   isDroppedNotification,
   notificationSummaryContribution,
@@ -11,11 +13,13 @@ import {
 } from "@/lib/notifications/notification-count-gate";
 import {
   useCloudNotificationsStore,
+  cloudNotificationsStore,
   type CloudNotificationsState,
 } from "@/stores/notifications/cloud-notifications-store";
 import type { CloudIndicatorRow } from "@/stores/notifications/notification-indicator-state";
 import {
   useHostNotificationsStore,
+  hostNotificationsStore,
   type HostNotificationFeedEntry,
   type HostNotificationsCopyDelta,
   type HostOriginSlice,
@@ -424,14 +428,18 @@ export function notificationHostPlaneOf(input: {
 }
 
 export function useNotificationHostPlane(): NotificationHostPlane {
-  const cloudRows = useCloudNotificationsStore((state) => state.rows);
-  const currentCopyVersion = useCloudNotificationsStore(
-    (state) => state.copyVersion,
-  );
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  const copyDelta = useHostNotificationsStore((state) => state.copyDelta);
-  const copyReport = useHostNotificationsStore((state) => state.copyReport);
-  const otherOrigins = useHostNotificationsStore((state) => state.otherOrigins);
+  return useNotificationHostPlaneWhen(true);
+}
+
+function useNotificationHostPlaneWhen(visible: boolean): NotificationHostPlane {
+  const cloudStore = useVisibleIndicatorStore(cloudNotificationsStore, visible);
+  const hostStore = useVisibleIndicatorStore(hostNotificationsStore, visible);
+  const cloudRows = useStore(cloudStore, (state) => state.rows);
+  const currentCopyVersion = useStore(cloudStore, (state) => state.copyVersion);
+  const hostById = useStore(hostStore, (state) => state.byId);
+  const copyDelta = useStore(hostStore, (state) => state.copyDelta);
+  const copyReport = useStore(hostStore, (state) => state.copyReport);
+  const otherOrigins = useStore(hostStore, (state) => state.otherOrigins);
   return useMemo(
     () =>
       notificationHostPlaneOf({
@@ -511,16 +519,23 @@ function otherOriginIndicatorKey(hostId: string, localId: string): string {
  * the copy beside them is stale, so they can attest a surface without the
  * copy being taken as fresh.
  */
-export function useCloudIndicatorRows(): {
+export function useCloudIndicatorRows(): CloudIndicatorRows {
+  return useCloudIndicatorRowsWhenVisible(true);
+}
+
+interface CloudIndicatorRows {
   readonly rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
   readonly deltaRows: Readonly<Partial<Record<string, CloudIndicatorRow>>>;
   readonly forkOnlyHostIds: ReadonlySet<string>;
-} {
-  const plane = useNotificationHostPlane();
-  const servingHostId = useNotificationsServingHostId();
-  const deltaOriginIds = useHostNotificationsStore(
-    (state) => state.deltaOriginIds,
-  );
+}
+
+export function useCloudIndicatorRowsWhenVisible(
+  visible: boolean,
+): CloudIndicatorRows {
+  const plane = useNotificationHostPlaneWhen(visible);
+  const servingHostId = useNotificationsServingHostIdWhen(visible);
+  const hostStore = useVisibleIndicatorStore(hostNotificationsStore, visible);
+  const deltaOriginIds = useStore(hostStore, (state) => state.deltaOriginIds);
   return useMemo(() => {
     const forkOnlyHostIds = new Set<string>(Object.keys(deltaOriginIds));
     const deltaRows: Partial<Record<string, CloudIndicatorRow>> = {};

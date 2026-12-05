@@ -1,9 +1,13 @@
+import {
+  useIndicatorsVisible,
+  useVisibleIndicatorStore,
+} from "@/components/notifications/indicator-visibility-context";
 import { createContext, useCallback, useContext } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifications/contracts";
 import {
-  useAppLocalNotificationsStore,
+  appLocalNotificationsStore,
   type AppLocalNotificationsState,
 } from "@/stores/notifications/app-local-notifications-store";
 import {
@@ -41,7 +45,9 @@ export const NotificationIndicatorsContext =
 /** The whole map, for a reader that folds all of it (a provider layer, a
  * strip's sections); it re-renders on every change. */
 export function useNotificationIndicatorsSnapshot(): SurfaceNotificationIndicators {
-  return useStore(useContext(NotificationIndicatorsContext));
+  const store = useContext(NotificationIndicatorsContext);
+  const visible = useIndicatorsVisible();
+  return useStore(useVisibleIndicatorStore(store, visible));
 }
 
 /** A value derived from the map; the reader re-renders only when `equal`
@@ -50,8 +56,10 @@ export function useNotificationIndicatorsSelector<T>(
   selector: (indicators: SurfaceNotificationIndicators) => T,
   equal: (left: T, right: T) => boolean,
 ): T {
+  const store = useContext(NotificationIndicatorsContext);
+  const visible = useIndicatorsVisible();
   return useStoreWithEqualityFn(
-    useContext(NotificationIndicatorsContext),
+    useVisibleIndicatorStore(store, visible),
     selector,
     equal,
   );
@@ -73,7 +81,12 @@ export function useSurfaceNotificationIndicatorState(
       ),
     [epicId, chatId, originHostId],
   );
-  const localFailures = useAppLocalNotificationsStore(selectLocalFailures);
+  const visible = useIndicatorsVisible();
+  const localStore = useVisibleIndicatorStore(
+    appLocalNotificationsStore,
+    visible,
+  );
+  const localFailures = useStore(localStore, selectLocalFailures);
   const select = useCallback(
     (indicators: SurfaceNotificationIndicators): NotificationIndicatorState =>
       notificationIndicatorStateOf(

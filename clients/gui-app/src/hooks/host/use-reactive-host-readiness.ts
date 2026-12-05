@@ -39,12 +39,24 @@ const SNAPSHOT_SEPARATOR = "\u0000";
 export function useReactiveHostReadiness<Registry extends VersionedRpcRegistry>(
   client: HostRequester<Registry> | null,
 ): ReactiveHostReadiness {
-  const subscribe = useCallback((callback: () => void) => {
-    return subscribeAnyHostRowChanged(callback);
-  }, []);
+  return useReactiveHostReadinessWhen(client, true);
+}
+
+export function useReactiveHostReadinessWhen<
+  Registry extends VersionedRpcRegistry,
+>(
+  client: HostRequester<Registry> | null,
+  enabled: boolean,
+): ReactiveHostReadiness {
+  const subscribe = useCallback(
+    (callback: () => void) => {
+      return enabled ? subscribeAnyHostRowChanged(callback) : () => {};
+    },
+    [enabled],
+  );
   const getSnapshot = useCallback(
-    () => readHostReadinessSnapshot(client),
-    [client],
+    () => readHostReadinessSnapshot(enabled ? client : null),
+    [client, enabled],
   );
   return parseHostReadinessSnapshot(
     useSyncExternalStore(subscribe, getSnapshot, () =>

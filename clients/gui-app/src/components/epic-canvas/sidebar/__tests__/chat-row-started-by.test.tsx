@@ -97,11 +97,11 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerListPrReferences: () => OWNER_PR_REFERENCES,
 }));
 vi.mock(
-  "@/hooks/notifications/use-host-notification-indicators-query",
+  "@/hooks/notifications/use-fleet-notification-indicators",
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import("@/hooks/notifications/use-host-notification-indicators-query")
+        typeof import("@/hooks/notifications/use-fleet-notification-indicators")
       >();
     const { EMPTY_INDICATOR_STATE_RESPONSE } =
       await import("@/stores/notifications/notification-indicator-state");

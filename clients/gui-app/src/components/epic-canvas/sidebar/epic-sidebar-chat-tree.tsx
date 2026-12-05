@@ -1,3 +1,9 @@
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import {
+  useIndicatorsVisible,
+  useVisibleIndicatorStore,
+} from "@/components/notifications/indicator-visibility-context";
+import { useStore } from "zustand";
 import { usePoolSidebarReparentBlocked } from "@/components/epic-canvas/dnd/sidebar-agent-reparent-route";
 import { useNavigatorResourceMetrics } from "@/hooks/resources/use-navigator-resource-metrics";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
@@ -88,8 +94,12 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { NavigatorResourceHotspotChip } from "@/components/resources/resource-usage-chip";
 import type { ResourceOwnerKindWire } from "@traycer/protocol/host/resources/subscribe";
 import { ChatProgressIcon } from "@/components/chat/chat-progress-icon";
-import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
-import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
+import { ChatIndicatorScopesProvider } from "@/components/notifications/chat-indicator-host-scopes";
+import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
+import {
+  chatIndicatorHostScopes,
+  EMPTY_CHAT_INDICATOR_SCOPES,
+} from "@/lib/notifications/chat-indicator-scopes";
 import {
   useNotificationIndicatorsSelector,
   useSurfaceNotificationIndicatorState,
@@ -109,11 +119,10 @@ import {
   notificationIndicatorStateOf,
   selectUnreadLocalFailures,
   type UnreadLocalFailures,
-  EMPTY_INDICATOR_STATE_RESPONSE,
   type NotificationIndicatorState,
   type SurfaceNotificationIndicators,
 } from "@/stores/notifications/notification-indicator-state";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
+import { appLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
   EpicTreeNodeType,
   TreeSlice,
@@ -242,7 +251,6 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -443,6 +451,7 @@ const CHAT_STATUS_RANKS: Record<ChatDescendantStatusKind, number> = {
   "terminal-failure": 1,
 };
 
+const EMPTY_INDICATOR_CHAT_IDS: readonly string[] = [];
 const EMPTY_CHAT_DESCENDANT_IDS: ReadonlyArray<string> = [];
 
 /**
@@ -521,7 +530,13 @@ function useChatDescendantStatus(args: {
   const activityTiers = useEpicAgentActivityTiers();
   // The descendants' unread app-local failures alone, each answer a shared
   // object, so the shallow compare holds unless one of them changes.
-  const localFailures = useAppLocalNotificationsStore(
+  const visible = useIndicatorsVisible();
+  const localStore = useVisibleIndicatorStore(
+    appLocalNotificationsStore,
+    visible,
+  );
+  const localFailures = useStore(
+    localStore,
     useShallow((state): ReadonlyArray<UnreadLocalFailures> =>
       descendants.map((chatId, index) =>
         selectUnreadLocalFailures(
@@ -777,17 +792,33 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   // rows carrying attention/unread state are an explicit visibility exception;
   // querying only the already-visible rows would make that exception circular
   // and the activity impossible to discover.
-  const indicatorChatIds = useMemo(
+  const indicatorsVisible = useIndicatorsVisible();
+  const currentIndicatorChatIds = useMemo(
     () =>
-      Object.keys(tree.nodeById)
-        .filter(
-          (id) =>
-            CHATS_TREE_FILTER(tree.nodeById[id].type) &&
-            (filterVisibleIds === null || filterVisibleIds.has(id)),
-        )
-        .sort(),
-    [tree, filterVisibleIds],
+      !indicatorsVisible
+        ? EMPTY_INDICATOR_CHAT_IDS
+        : Object.keys(tree.nodeById)
+            .filter(
+              (id) =>
+                CHATS_TREE_FILTER(tree.nodeById[id].type) &&
+                (filterVisibleIds === null || filterVisibleIds.has(id)),
+            )
+            .sort(),
+    [tree, filterVisibleIds, indicatorsVisible],
   );
+  const stableIndicatorChatIds = useStableValue(
+    currentIndicatorChatIds,
+    shallow,
+  );
+  const [lastVisibleChatIds, setLastVisibleChatIds] = useState(
+    stableIndicatorChatIds,
+  );
+  if (indicatorsVisible && lastVisibleChatIds !== stableIndicatorChatIds) {
+    setLastVisibleChatIds(stableIndicatorChatIds);
+  }
+  const indicatorChatIds = indicatorsVisible
+    ? stableIndicatorChatIds
+    : lastVisibleChatIds;
   // Every chat in this tree belongs to THIS epic, and mixed mode's host leg
   // asks for the `home: local` partition per chat - which the host can only
   // resolve with the chat's owning epic. Without the map those chats fall out
@@ -798,22 +829,43 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
     [indicatorChatIds, epicId],
   );
   const epicSessionHostId = useEpicSessionHostId();
-  const indicatorChatHostIds = useEpicNodeHostIds(indicatorChatIds);
+  const indicatorChatHostIds = useEpicNodeHostIds(
+    indicatorsVisible ? stableIndicatorChatIds : EMPTY_INDICATOR_CHAT_IDS,
+  );
   const indicatorScopes = useMemo(
     () =>
-      chatIndicatorHostScopes(
-        indicatorChatIds.map((chatId, index) => ({
-          chatId,
-          hostId:
-            indicatorChatHostIds[index] ??
-            epicSessionHostId ??
-            UNKNOWN_HOST_PLACEHOLDER,
-        })),
-      ),
-    [epicSessionHostId, indicatorChatHostIds, indicatorChatIds],
+      indicatorsVisible
+        ? chatIndicatorHostScopes(
+            indicatorChatIds.map((chatId, index) => ({
+              chatId,
+              hostId:
+                indicatorChatHostIds[index] ??
+                epicSessionHostId ??
+                UNKNOWN_HOST_PLACEHOLDER,
+            })),
+          )
+        : EMPTY_CHAT_INDICATOR_SCOPES,
+    [
+      epicSessionHostId,
+      indicatorChatHostIds,
+      indicatorChatIds,
+      indicatorsVisible,
+    ],
   );
-  const [notificationIndicators, setNotificationIndicators] =
-    useState<SurfaceNotificationIndicators>(EMPTY_INDICATOR_STATE_RESPONSE);
+  const indicatorValue = useChatIndicatorHostScopes({
+    freshnessMode: "base",
+    scopes: indicatorScopes,
+    chatEpicIds: indicatorChatEpicIds,
+  });
+  const selectedLitChats = useMemo(
+    () => selectLitChats(indicatorValue.indicators),
+    [indicatorValue.indicators],
+  );
+  const litChats = useStableValue(selectedLitChats, sameLitChats);
+  const notificationIndicators = useMemo(
+    () => ({ epics: {}, chats: litChats }),
+    [litChats],
+  );
   const baseArchiveHiddenIds = useChatArchiveHiddenIds({
     epicId,
     tabId,
@@ -1159,8 +1211,8 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   );
   const setSelectableIds = bulkSelection?.setSelectableIds ?? null;
   useEffect(() => {
-    setSelectableIds?.(selectableIds);
-  }, [setSelectableIds, selectableIds]);
+    if (indicatorsVisible) setSelectableIds?.(selectableIds);
+  }, [indicatorsVisible, setSelectableIds, selectableIds]);
   const resetSelection = bulkSelection?.resetSelection ?? null;
   useEffect(
     () => () => {
@@ -1477,12 +1529,7 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   }
 
   return (
-    <ChatIndicatorHostScopes
-      freshnessMode="base"
-      scopes={indicatorScopes}
-      chatEpicIds={indicatorChatEpicIds}
-    >
-      <NotificationIndicatorSnapshot onChange={setNotificationIndicators} />
+    <ChatIndicatorScopesProvider value={indicatorValue}>
       <SidebarChatSharingContext.Provider value={chatSharingValue}>
         <TaskHostReachContext value={unreachableHostIds}>
           <TaskHostsViewContext value={taskHostsView}>
@@ -1529,31 +1576,8 @@ export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
           </TaskHostsViewContext>
         </TaskHostReachContext>
       </SidebarChatSharingContext.Provider>
-    </ChatIndicatorHostScopes>
+    </ChatIndicatorScopesProvider>
   );
-}
-
-/**
- * Lifts the scopes' indicators up to the body for its archive reveal
- * (`useChatArchiveHiddenIds`), which reads a chat's aggregate record by its
- * flags alone. Only the lit chats are published, so an answer that lights or
- * clears nothing leaves the body unrendered.
- */
-function NotificationIndicatorSnapshot(props: {
-  readonly onChange: (indicators: SurfaceNotificationIndicators) => void;
-}): null {
-  const litChats = useNotificationIndicatorsSelector(
-    selectLitChats,
-    sameLitChats,
-  );
-  const { onChange } = props;
-  const publishLatestIndicators = useEffectEvent((): void => {
-    onChange({ epics: {}, chats: litChats });
-  });
-  useLayoutEffect(() => {
-    publishLatestIndicators();
-  }, [litChats]);
-  return null;
 }
 
 type ChatIndicatorRecords = SurfaceNotificationIndicators["chats"];

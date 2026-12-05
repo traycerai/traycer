@@ -25,6 +25,20 @@ import { forwardRef, type ReactElement, type ReactNode } from "react";
 import { userEvent } from "@testing-library/user-event";
 import type { Mock } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type {
+  HostNotificationsIndicatorState,
+  HostNotificationsIndicatorStateRequest,
+  HostNotificationsIndicatorStateResponse,
+} from "@traycer/protocol/host/notifications/contracts";
+import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { IndicatorVisibilityContext } from "@/components/notifications/indicator-visibility-context";
+import { useSidebarArchiveHiddenIds } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -224,6 +238,10 @@ interface TestState {
   rowHostEntry: unknown;
   rowHostClient: unknown;
   activeHostClient: unknown;
+  realFleetIndicators: boolean;
+  fleetHostClient: HostClient<HostRpcRegistry> | null;
+  fleetHostEntries: readonly HostDirectoryEntry[];
+  indicatorHostIds: Readonly<Record<string, string>>;
   sessionHandleByChatId: Readonly<
     Record<string, ChatSessionStoreHandle | null>
   >;
@@ -291,6 +309,10 @@ const testState = vi.hoisted<TestState>(() => ({
   rowHostEntry: { hostId: "host-1" },
   rowHostClient: { getActiveHostId: () => "host-1" },
   activeHostClient: { getActiveHostId: () => "host-1" },
+  realFleetIndicators: false,
+  fleetHostClient: null,
+  fleetHostEntries: [],
+  indicatorHostIds: {},
   sessionHandleByChatId: {},
 }));
 
@@ -402,28 +424,60 @@ vi.mock("@/components/worktree/worktree-owner-metadata", () => ({
     props.trigger,
 }));
 
-vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
-  useHostNotificationIndicators: (args: {
-    readonly hostId: string | null;
-  }) => ({
-    data: {
-      epics: {},
-      chats:
-        (args.hostId === null
-          ? undefined
-          : testState.indicatorChatsByHost[args.hostId]) ??
-        testState.indicatorChats,
-    },
-    copy: { kind: "released" as const },
-    isPending: false,
-    isFetching: false,
-    error: null,
-    refetch: () => Promise.resolve(),
-    // The host that ANSWERED - the query files its rows under this origin, so
-    // an omitted field (undefined, not null) would scope them to no host.
-    hostId: "host-1",
-  }),
-}));
+vi.mock(
+  "@/hooks/notifications/use-fleet-notification-indicators",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/notifications/use-fleet-notification-indicators")
+      >();
+    return {
+      ...actual,
+      useFleetNotificationIndicators: (args: {
+        readonly scopes: ReadonlyArray<{
+          readonly hostId: string;
+          readonly chatIds: ReadonlyArray<string>;
+        }>;
+        readonly chatEpicIds: Readonly<Record<string, string>> | undefined;
+        readonly freshnessMode: "base" | "activity";
+        readonly isCloud: boolean;
+        readonly enabled: boolean;
+        readonly visible: boolean;
+      }) =>
+        testState.realFleetIndicators
+          ? actual.useFleetNotificationIndicators(args)
+          : args.scopes.map((scope) => {
+              const available =
+                testState.indicatorChatsByHost[scope.hostId] ??
+                testState.indicatorChats;
+              const data = {
+                epics: {},
+                chats: Object.fromEntries(
+                  scope.chatIds.flatMap((chatId) =>
+                    Object.hasOwn(available, chatId)
+                      ? [[chatId, available[chatId]]]
+                      : [],
+                  ),
+                ),
+                complete: true,
+              };
+              return {
+                hostId: scope.hostId,
+                chatIds: scope.chatIds,
+                dead: false,
+                reachable: true,
+                data,
+                displayData: data,
+                hasAnswer: true,
+                isPending: false,
+                isFetching: false,
+                error: null,
+                refetches: [],
+              };
+            }),
+    };
+  },
+);
 
 // Pass-through by default, so every entry is in the DOM without opening its
 // menu. The overflow-to-search focus tests switch to the real Radix menu: what
@@ -587,6 +641,7 @@ vi.mock("@/components/ui/sidebar", () => ({
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => "host-1",
+  useAddressableHostIdWhen: (visible: boolean) => (visible ? "host-1" : null),
 }));
 
 // The row's unreachable-owner lock reads the host directory through
@@ -599,6 +654,10 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
     status: testState.rowHostReachability,
     hostLabel: hostId,
   }),
+  useHostReachabilityWhen: (hostId: string, visible: boolean) =>
+    visible
+      ? { status: testState.rowHostReachability, hostLabel: hostId }
+      : { status: "indeterminate", hostLabel: hostId },
 }));
 
 vi.mock("@/hooks/worktree/use-latest-conversation-workspace-seed", () => ({
@@ -794,8 +853,33 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   // The SPINE, a separate export.
   useHostRuntimeClient: () => testState.activeHostClient,
   // A local chat row asks whether a team owns its host; no sign-in, no read.
-  useHostBinding: () => null,
+  useHostBinding: () =>
+    testState.realFleetIndicators && testState.fleetHostClient !== null
+      ? { hostClient: testState.fleetHostClient }
+      : null,
 }));
+
+vi.mock("@/hooks/host/use-host-directory-reading", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-directory-reading")
+    >();
+  const reading = () => ({
+    entries: testState.fleetHostEntries,
+    loading: false,
+  });
+  return {
+    ...actual,
+    useHostDirectoryReading: () =>
+      testState.realFleetIndicators
+        ? reading()
+        : actual.useHostDirectoryReading(),
+    useHostDirectoryReadingWhen: (enabled: boolean) =>
+      testState.realFleetIndicators
+        ? reading()
+        : actual.useHostDirectoryReadingWhen(enabled),
+  };
+});
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => testState.rowHostClient,
@@ -803,7 +887,9 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
   const useHostDirectoryList = () => ({
-    data: undefined,
+    data: testState.realFleetIndicators
+      ? testState.fleetHostEntries
+      : undefined,
     fetchStatus: "idle",
   });
   return {
@@ -1200,9 +1286,16 @@ vi.mock("@/lib/epic-selectors", async () => {
     useEpicConnectionStatus: () => "open",
     useEpicNodeArchived: (nodeId: string) =>
       testState.archivedIds.includes(nodeId),
-    useEpicNodeHostId: () => testState.rowHostId,
+    useEpicNodeHostId: (nodeId: string) =>
+      testState.realFleetIndicators
+        ? (testState.indicatorHostIds[nodeId] ?? "host-1")
+        : testState.rowHostId,
     useEpicNodeHostIds: (nodeIds: ReadonlyArray<string>) =>
-      nodeIds.map(() => testState.rowHostId ?? "host-1"),
+      nodeIds.map((nodeId) =>
+        testState.realFleetIndicators
+          ? (testState.indicatorHostIds[nodeId] ?? "host-1")
+          : (testState.rowHostId ?? "host-1"),
+      ),
     useEpicNodeOwnerUserId: () => "user-1",
     useEpicNodeOwnerKind: () => "chat",
     // The row's last-activity time. Production reads the chat/TUI PROJECTION
@@ -1289,9 +1382,24 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector(fakeEpicStoreState()),
 }));
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => testState.rowHostClient,
-}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-client-for-host-id")
+    >();
+  const resolveClient = () =>
+    testState.realFleetIndicators
+      ? testState.fleetHostClient
+      : testState.rowHostClient;
+  return {
+    ...actual,
+    useHostClientForHostId: () => resolveClient(),
+    useHostClientForHostIdWhen: (_hostId: string | null, visible: boolean) =>
+      testState.realFleetIndicators && visible
+        ? testState.fleetHostClient
+        : null,
+  };
+});
 
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({
@@ -3918,6 +4026,15 @@ function leadingStatusKinds(nodeId: string): readonly string[] {
   );
 }
 
+function ArchiveHiddenIdsProbe(): ReactNode {
+  const hiddenIds = useSidebarArchiveHiddenIds(EPIC_ID);
+  return (
+    <output data-testid="archive-hidden-set">
+      {[...hiddenIds].sort().join(",")}
+    </output>
+  );
+}
+
 /**
  * The `data-status-glyph` kind drawn inside a leading status testid, for the
  * sidebar tree's rows (the shared vocabulary, which every surface now
@@ -5707,6 +5824,320 @@ describe("chat row archive", () => {
     expect(leadingStatusKinds("chat-root")).toEqual(["done"]);
   });
 
+  it("keeps the real sidebar's archive set, row selection, and collapsed rollup equal across visible and hidden rekeys", async () => {
+    type PendingRead = {
+      readonly params: HostNotificationsIndicatorStateRequest;
+      readonly answer: (
+        response: HostNotificationsIndicatorStateResponse,
+      ) => void;
+    };
+    interface SidebarSnapshot {
+      readonly clearRow: string;
+      readonly parentRollup: string;
+      readonly archiveHidden: string;
+      readonly archivedRowVisible: boolean;
+      readonly archivedRowSelected: boolean;
+    }
+    const runSequence = async (
+      hideAcrossRekey: boolean,
+    ): Promise<ReadonlyArray<SidebarSnapshot>> => {
+      cleanup();
+      queryClient.clear();
+      testState.realFleetIndicators = true;
+      testState.rowHostId = "host-1";
+      const hostEntry: HostDirectoryEntry = {
+        ...mockLocalHostEntry,
+        hostId: "host-1",
+      };
+      const childHostEntry: HostDirectoryEntry = {
+        ...mockLocalHostEntry,
+        hostId: "host-2",
+      };
+      const rekeyedChildHostEntry: HostDirectoryEntry = {
+        ...mockLocalHostEntry,
+        hostId: "host-3",
+      };
+      const hostEntries = [hostEntry, childHostEntry, rekeyedChildHostEntry];
+      testState.fleetHostEntries = hostEntries;
+      testState.indicatorHostIds = { "chat-child": "host-2" };
+      const reads: PendingRead[] = [];
+      const hostClient = new HostClient<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        invalidator: createHostQueryInvalidator(queryClient),
+        findHostById: (hostId) =>
+          hostEntries.find((entry) => entry.hostId === hostId) ?? null,
+        messenger: new MockHostMessenger<HostRpcRegistry>({
+          registry: hostRpcRegistry,
+          requestId: () => `sidebar-indicator-${String(reads.length + 1)}`,
+          handlers: {
+            "host.notifications.indicatorState": (params) =>
+              new Promise<HostNotificationsIndicatorStateResponse>(
+                (resolve) => {
+                  reads.push({ params, answer: resolve });
+                },
+              ),
+          },
+        }),
+      });
+      hostClient.setRequestContext(
+        createRequestContextFixture({
+          origin: "renderer",
+          bearerToken: "token",
+        }),
+      );
+      testState.fleetHostClient = hostClient;
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-1", username: "user-1" },
+      });
+      testState.activePanelId = "chats";
+      testState.expandedIds = new Set<string>();
+      testState.archiveVisibility = "unarchived";
+      testState.archivedIds = ["chat-child"];
+      const root = treeNode("chat-root", null, "Parent", "chat");
+      const child = treeNode(
+        "chat-child",
+        "chat-root",
+        "Archived child",
+        "chat",
+      );
+      const clear = treeNode("a-clear", null, "Cleared row", "chat");
+      const oldA = treeNode("old-a", null, "Old A", "chat");
+      const oldB = treeNode("old-b", null, "Old B", "chat");
+      const initialNodes = [root, child, clear, oldA, oldB];
+      const installTree = (nodes: ReadonlyArray<TestTreeNode>): void => {
+        testState.tree = {
+          rootIds: nodes
+            .filter((node) => node.parentId === null)
+            .map((node) => node.id),
+          childrenByParent: { "chat-root": ["chat-child"] },
+          nodeById: Object.fromEntries(nodes.map((node) => [node.id, node])),
+        };
+        testState.records = nodes.map(recordFromNode);
+      };
+      installTree(initialNodes);
+      const panel = (visible: boolean) => (
+        <IndicatorVisibilityContext.Provider value={visible}>
+          <>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+            <ArchiveHiddenIdsProbe />
+          </>
+        </IndicatorVisibilityContext.Provider>
+      );
+      const view = render(panel(true));
+      const respond = (
+        read: PendingRead,
+        lit: Readonly<Record<string, Partial<HostNotificationsIndicatorState>>>,
+      ): void => {
+        act(() => {
+          read.answer({
+            epics: {},
+            chats: Object.fromEntries(
+              read.params.chatIds.flatMap((chatId) =>
+                Object.hasOwn(lit, chatId)
+                  ? [
+                      [
+                        chatId,
+                        {
+                          unreadFailure: false,
+                          pendingFork: false,
+                          pendingApproval: false,
+                          pendingInterview: false,
+                          unreadDone: false,
+                          unreadCount: 0,
+                          ...lit[chatId],
+                        },
+                      ],
+                    ]
+                  : [],
+              ),
+            ),
+            complete: true,
+          });
+        });
+      };
+      const readCount = async (count: number): Promise<void> => {
+        await waitFor(() => expect(reads).toHaveLength(count));
+      };
+      const snapshot = (): SidebarSnapshot => ({
+        clearRow: leadingStatusKinds("a-clear").join(","),
+        parentRollup:
+          screen.queryByTestId("chat-descendant-status-done-chat-root") === null
+            ? ""
+            : "done",
+        archiveHidden: screen.getByTestId("archive-hidden-set").textContent,
+        archivedRowVisible:
+          screen.queryByTestId("epic-sidebar-item-chat-child") !== null,
+        archivedRowSelected:
+          screen
+            .queryByTestId("epic-sidebar-select-chat-child")
+            ?.matches(":checked") ?? false,
+      });
+
+      await readCount(2);
+      const initialClearChunk = reads.find((read) =>
+        read.params.chatIds.includes("a-clear"),
+      );
+      const initialChildChunk = reads.find((read) =>
+        read.params.chatIds.includes("chat-child"),
+      );
+      if (initialClearChunk === undefined || initialChildChunk === undefined) {
+        throw new Error("initial reads did not include both row hosts");
+      }
+      respond(initialClearChunk, {
+        "a-clear": { unreadDone: true },
+      });
+      respond(initialChildChunk, { "chat-child": { unreadDone: true } });
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("chat-descendant-status-done-chat-root"),
+        ).toBeTruthy();
+        expect(screen.getByTestId("archive-hidden-set").textContent).toBe(
+          "chat-child",
+        );
+      });
+      const states: SidebarSnapshot[] = [snapshot()];
+
+      const added = Array.from({ length: 55 }, (_unused, index) =>
+        treeNode(
+          `b-extra-${String(index).padStart(3, "0")}`,
+          null,
+          `Extra ${index}`,
+          "chat",
+        ),
+      );
+      testState.indicatorHostIds = { "chat-child": "host-3" };
+      installTree([...added, clear, oldA, oldB, root, child]);
+      if (hideAcrossRekey) view.rerender(panel(false));
+      else view.rerender(panel(true));
+      if (hideAcrossRekey) {
+        expect(reads).toHaveLength(2);
+        expect(
+          screen.queryByTestId("chat-descendant-status-done-chat-root"),
+        ).toBeNull();
+        view.rerender(panel(true));
+      }
+      await readCount(4);
+      await waitFor(() => {
+        expect(leadingStatusKinds("a-clear")).toEqual([]);
+        expect(screen.getByTestId("archive-hidden-set").textContent).toBe(
+          "chat-child",
+        );
+      });
+      states.push(snapshot());
+
+      const firstChunk = reads.find(
+        (read, index) => index > 1 && read.params.chatIds.includes("a-clear"),
+      );
+      const archivedChunk = reads.find(
+        (read, index) =>
+          index > 1 && read.params.chatIds.includes("chat-child"),
+      );
+      if (firstChunk === undefined || archivedChunk === undefined) {
+        throw new Error(
+          "rekey did not request both the cleared and archived rows",
+        );
+      }
+      respond(firstChunk, {});
+      await waitFor(() => {
+        expect(leadingStatusKinds("a-clear")).toEqual([]);
+        expect(
+          screen.queryByTestId("chat-descendant-status-done-chat-root"),
+        ).toBeNull();
+      });
+      states.push(snapshot());
+
+      respond(archivedChunk, { "chat-child": { unreadDone: true } });
+      await waitFor(() => {
+        expect(
+          screen.getByTestId("chat-descendant-status-done-chat-root"),
+        ).toBeTruthy();
+        expect(screen.getByTestId("archive-hidden-set").textContent).toBe(
+          "chat-child",
+        );
+      });
+      states.push(snapshot());
+
+      testState.expandedIds = new Set(["chat-root"]);
+      view.rerender(panel(true));
+      await waitFor(() =>
+        expect(screen.getByTestId("epic-sidebar-item-chat-child")).toBeTruthy(),
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "Select agents" }));
+      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+      await waitFor(() => {
+        expect(
+          screen
+            .getByTestId("epic-sidebar-select-chat-child")
+            .matches(":checked"),
+        ).toBe(true);
+      });
+      states.push(snapshot());
+
+      expect(leadingStatusKinds("chat-child")).toEqual(["done"]);
+      const childIndicatorQuery = queryClient
+        .getQueryCache()
+        .findAll()
+        .find((query) => {
+          const key = JSON.stringify(query.queryKey);
+          return key.includes("host-3") && key.includes("chat-child");
+        });
+      if (childIndicatorQuery === undefined) {
+        throw new Error(
+          "settling read did not have a cached child indicator query",
+        );
+      }
+      void queryClient.invalidateQueries({
+        predicate: (query) => query === childIndicatorQuery,
+      });
+      await readCount(5);
+      const settledChunk = reads.at(-1);
+      if (settledChunk === undefined) {
+        throw new Error("settling did not request the child indicator state");
+      }
+      respond(settledChunk, {});
+      await waitFor(() => {
+        expect(leadingStatusKinds("chat-child")).toEqual([]);
+      });
+      testState.expandedIds = new Set<string>();
+      view.rerender(panel(true));
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("chat-descendant-status-done-chat-root"),
+        ).toBeNull();
+      });
+      expect(screen.queryByTestId("epic-sidebar-item-chat-child")).toBeNull();
+      states.push(snapshot());
+      cleanup();
+      testState.realFleetIndicators = false;
+      testState.fleetHostClient = null;
+      testState.fleetHostEntries = [];
+      testState.indicatorHostIds = {};
+      return states;
+    };
+
+    const visible = await runSequence(false);
+    const hidden = await runSequence(true);
+    expect(hidden).toEqual(visible);
+    expect(
+      visible.map((state) => [
+        state.clearRow,
+        state.parentRollup,
+        state.archiveHidden,
+      ]),
+    ).toEqual([
+      ["done", "done", "chat-child"],
+      ["", "", "chat-child"],
+      ["", "", "chat-child"],
+      ["", "done", "chat-child"],
+      ["", "", "chat-child"],
+      ["", "", "chat-child"],
+    ]);
+    expect(visible.at(-2)?.archivedRowVisible).toBe(true);
+    expect(visible.at(-2)?.archivedRowSelected).toBe(true);
+    expect(visible.at(-1)?.archivedRowVisible).toBe(false);
+  });
+
   it("reveals an archived unread chat from the row owner's host", () => {
     seedGuiChatTree();
     testState.archivedIds = ["chat-root"];
@@ -6320,7 +6751,9 @@ function recordFromNode(node: TestTreeNode): TestRecord {
     type: node.type,
     status: node.status,
     createdAt: node.createdAt,
-    hostId: "host-1",
+    hostId: testState.realFleetIndicators
+      ? (testState.indicatorHostIds[node.id] ?? "host-1")
+      : "host-1",
   };
 }
 

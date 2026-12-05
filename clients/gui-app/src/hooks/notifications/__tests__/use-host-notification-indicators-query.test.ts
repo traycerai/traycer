@@ -28,6 +28,8 @@ let hostClient: HostClient<HostRpcRegistry>;
 // `HostClient` itself, so the resolver is pointed straight at it.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => hostClient,
+  useHostClientForHostIdWhen: (_hostId: string | null, visible: boolean) =>
+    visible ? hostClient : null,
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => {
@@ -43,6 +45,8 @@ vi.mock("@/lib/host", async (importOriginal) => {
 // local` partition question is not asked of some other host's local partition.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => hostClient.getActiveHostId(),
+  useNotificationResolveHostIdWhen: (visible: boolean) =>
+    visible ? hostClient.getActiveHostId() : null,
   useNotificationResolveHost: () => ({
     hostId: hostClient.getActiveHostId(),
     client: hostClient,

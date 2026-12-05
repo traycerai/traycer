@@ -1,9 +1,13 @@
+import { useVisibleIndicatorStore } from "@/components/notifications/indicator-visibility-context";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import {
   leaseEquals,
   type HostLeaseSnapshot,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  selectionAuthorityStore,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
 
 /**
  * {@link leaseEquals} lifted over the hook's nullable answer, which the
@@ -74,8 +78,16 @@ function selectedLeaseEquals(
  * every time.
  */
 export function useHostLease(hostId: string | null): HostLeaseSnapshot | null {
+  return useHostLeaseWhen(hostId, true);
+}
+
+export function useHostLeaseWhen(
+  hostId: string | null,
+  enabled: boolean,
+): HostLeaseSnapshot | null {
+  const store = useVisibleIndicatorStore(selectionAuthorityStore, enabled);
   return useStoreWithEqualityFn(
-    useSelectionAuthorityStore,
+    store,
     (state) =>
       hostId === null
         ? null

@@ -1478,3 +1478,5 @@ export function __resetHostNotificationsStoreForTests(): void {
     deltaOriginIds: {},
   });
 }
+
+export const hostNotificationsStore = useHostNotificationsStore;

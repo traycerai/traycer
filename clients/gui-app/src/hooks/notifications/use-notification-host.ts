@@ -5,6 +5,7 @@ import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import {
   useNotificationsServingHostEntry,
   useNotificationsServingHostId,
+  useNotificationsServingHostIdWhen,
 } from "@/hooks/host/use-notifications-serving-host-entry";
 
 export interface NotificationHost {
@@ -74,4 +75,10 @@ export function useNotificationResolveHost(): NotificationHost {
  */
 export function useNotificationResolveHostId(): string | null {
   return useNotificationsServingHostId();
+}
+
+export function useNotificationResolveHostIdWhen(
+  visible: boolean,
+): string | null {
+  return useNotificationsServingHostIdWhen(visible);
 }
