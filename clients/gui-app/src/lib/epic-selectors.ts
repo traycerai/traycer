@@ -608,7 +608,8 @@ function selectEpicSyncPillState(
     hostTransportStatus:
       s.hostTransportStatus === "open" &&
       (hasUnprovenArtifactBody(s.artifactRooms, s.isArtifactBodyReconnecting) ||
-        Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0)
+        (servedByPool &&
+          Object.keys(s.artifactRooms.bodySyncingByArtifactId).length > 0))
         ? "reconnecting"
         : s.hostTransportStatus,
     cloudSyncStatus: s.cloudSyncStatus,

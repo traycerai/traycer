@@ -961,6 +961,58 @@ describe("open-session durability status in the connection pill", () => {
     }
   });
 
+  it("keeps the computer's task pill unchanged when a body is syncing", async () => {
+    const { handle, artifactLanes } = await openStatusRig(
+      COMPUTER_HOST_ID,
+      statusSnapshotForComputerWithArmedProtection(),
+      null,
+      BODY_ARTIFACT_ID,
+    );
+    const releaseBody = handle.store
+      .getState()
+      .acquireArtifactBodyLease(BODY_ARTIFACT_ID);
+    const seed = new Y.Doc();
+    try {
+      renderStatus(handle, undefined);
+      await waitFor(() => expect(artifactLanes).toHaveLength(1));
+      const lane = artifactLanes.at(0);
+      if (lane === undefined) throw new Error("missing artifact lane");
+      const doc = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "doc",
+        hasBinaryPayload: true,
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+        docGuid: "computer-doc",
+        stateVectorBase64: encodeDocStateVectorBase64(seed),
+      });
+      const syncing = artifactSubscribeServerFrameSchemaV13.parse({
+        kind: "bodySync",
+        hasBinaryPayload: false,
+        authorityEpoch: lane.authorityEpoch,
+        artifactId: BODY_ARTIFACT_ID,
+        state: "syncing",
+      });
+      if (doc.kind !== "doc" || syncing.kind !== "bodySync")
+        throw new Error("unexpected frame");
+      await act(async () => {
+        lane.callbacks.onDoc(doc, Y.encodeStateAsUpdate(seed));
+        await drain(handle);
+      });
+      await waitFor(() =>
+        expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
+      );
+      await act(async () => {
+        lane.callbacks.onBodySync(syncing);
+        await drain(handle);
+      });
+      expect(pill().getAttribute("aria-label")).toBe("All changes synced");
+    } finally {
+      seed.destroy();
+      releaseBody();
+      handle.dispose();
+    }
+  });
+
   it.each(["released", "disconnected"] as const)(
     "clears an early body-sync state when the unseeded lane is %s",
     async (reason) => {
