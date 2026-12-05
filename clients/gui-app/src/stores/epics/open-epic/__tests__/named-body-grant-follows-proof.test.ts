@@ -867,6 +867,65 @@ describe("a named body no window shows", () => {
     expect(rig.reconnecting(S), "S is not reconnecting once gone").toBe(false);
   });
 
+  it("recovers a superseded named replay without another key or server change", async () => {
+    const { rig } = await rigWithLeftTab();
+    const guid = "guid-after-restart";
+    await rig.type(S, " first-key");
+    const port = rig.handle.workerPort;
+    const call = port.call.bind(port);
+    const refused = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let submissions = 0;
+    port.call = async function <K extends RuntimeWorkerCallKind>(
+      kind: K,
+      request: RuntimeWorkerCallRequest<K>,
+      transfer: readonly ArrayBuffer[],
+    ): Promise<RuntimeWorkerCallResponse<K>> {
+      if (kind === "body/update") {
+        const update = request as RuntimeWorkerCallRequest<"body/update">;
+        if (update.completion?.target.docGuid === guid && ++submissions === 1) {
+          if (update.binding === undefined)
+            throw new Error("expected a named replay");
+          await call(
+            "body/materialize",
+            { artifactId: S, binding: update.binding, sourceDocGuid: guid },
+            [],
+          );
+          const answer = await call(kind, request, transfer);
+          expect(answer).toMatchObject({ admission: { kind: "refused" } });
+          refused.resolve();
+          await release.promise;
+          return answer;
+        }
+      }
+      return call(kind, request, transfer);
+    };
+    try {
+      const host = await rig.serveReplacement(S, E1, guid);
+      await refused.promise;
+      const paragraph = rig.handle.store
+        .getState()
+        .getArtifactFragment(S)
+        ?.get(1);
+      const leaf = paragraph instanceof Y.XmlElement ? paragraph.get(0) : null;
+      if (!(leaf instanceof Y.XmlText))
+        throw new Error("expected the carried paragraph");
+      leaf.insert(leaf.length, " final-key");
+      await rig.settle();
+      release.resolve();
+      await vi.waitFor(async () => {
+        await rig.settle();
+        expect(submissions).toBe(2);
+        const saved = rig.hostCopyAfterWrites(S, guid, host);
+        expect(JSON.parse(saved)).toBe(
+          `<paragraph>replaced body of ${S}</paragraph><paragraph>body of ${S} first-key final-key</paragraph>`,
+        );
+      });
+    } finally {
+      release.resolve();
+    }
+  });
+
   it("D: unsent edits of a replaced body nobody shows reach its successor without an end first", async () => {
     const { rig, releaseS } = await rigWithLeftTab();
     await rig.type(S, " typed-in-s");

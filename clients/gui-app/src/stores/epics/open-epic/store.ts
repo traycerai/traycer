@@ -9,7 +9,10 @@ import {
   deferUntilUnsyncedExitFenceReleased,
   runEpicWrite,
 } from "@/lib/windows/unsynced-exit-fence";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  SUPERSEDED_BODY_GRANT,
+  type ConfirmedChatMutation,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { isWritablePermissionRole } from "@traycer-clients/shared/epic/permission-role";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 /**
@@ -5376,6 +5379,11 @@ export function createOpenEpicStore(
       pendingBodyDispatches.set(pending, docKey);
       return response.then((answer) => {
         if (answer.outcome.kind === "dropped") {
+          if (
+            completion !== undefined &&
+            answer.outcome.reason === SUPERSEDED_BODY_GRANT
+          )
+            return { kind: "refused", grantSuperseded: true };
           reportBodyUpdateFailure(docKey, new Error(answer.outcome.reason));
           return { kind: "refused" };
         }
