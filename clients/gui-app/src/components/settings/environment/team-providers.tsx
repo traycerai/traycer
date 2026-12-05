@@ -268,10 +268,7 @@ function useProvidersDeepLinkSelection(input: {
   const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
   const focused =
     focusHarnessId === null ? null : guiHarnessIdToProviderId(focusHarnessId);
-  if (
-    focused !== null &&
-    (focused !== input.providerId || !input.userPicked)
-  ) {
+  if (focused !== null && (focused !== input.providerId || !input.userPicked)) {
     input.selectProvider(focused);
   }
   useLayoutEffect(() => {
