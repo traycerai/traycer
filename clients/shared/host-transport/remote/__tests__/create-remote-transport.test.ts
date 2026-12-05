@@ -876,10 +876,185 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     vi.restoreAllMocks();
   });
 
+  function startGrantCallbackHarness(
+    hostId: string,
+    beforeGrant: (stillAsked: () => boolean) => Promise<boolean>,
+  ) {
+    const userId = `user-${hostId}`;
+    let currentToken = "sign-in-A";
+    const requests: { readonly authorization: string | null }[] = [];
+    const responses: ((response: Response) => void)[] = [];
+    const fetchMock = vi.fn<typeof fetch>((_input, init) => {
+      requests.push({
+        authorization: new Headers(init?.headers).get("authorization"),
+      });
+      const pending = deferred<Response>();
+      responses.push(pending.resolve);
+      return pending.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const tokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint: (): Promise<HostTokenMintOutcome> =>
+        Promise.resolve({ kind: "no-sign-in" }),
+      signIn: null,
+      now: () => Date.now(),
+    });
+    const preflightStarted = deferred<void>();
+    const preflightSettled = deferred<void>();
+    const built = createRemoteHostTransport<
+      VersionedRpcRegistry,
+      VersionedStreamRpcRegistry
+    >({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      opensReleasedWay: () => false,
+      confirmRowBeforeSignIn: null,
+      hostId,
+      userId,
+      relayAttachUrl: "wss://relay.invalid/attach",
+      authnBaseUrl: "https://authn.invalid",
+      hostPublicKey: VALID_PUBLIC_KEY,
+      bearer: () => ({
+        getBearerToken: () => currentToken,
+        identity: { userId },
+      }),
+      hostTokens: tokens,
+      beforeGrant: async (stillAsked) => {
+        preflightStarted.resolve();
+        try {
+          return await beforeGrant(stillAsked);
+        } finally {
+          preflightSettled.resolve();
+        }
+      },
+      door: null,
+      showsNobodySignedIn: false,
+      onState: () => undefined,
+      cloudAuthorized: () => true,
+      auth: null,
+      clock: null,
+      rpcRegistry: emptyRpcRegistry,
+      streamRegistry: emptyStreamRegistry,
+      webSocketFactory: { create: () => new InertFakeSocket() },
+      requestId: () => `req-${hostId}`,
+      proactiveWakeEligible: true,
+      evidence: NO_TRANSPORT_EVIDENCE,
+    });
+    if (built === null) throw new Error("expected a built remote transport");
+    built.session.start();
+    return {
+      built,
+      tokens,
+      userId,
+      fetchMock,
+      preflightStarted: preflightStarted.promise,
+      preflightSettled: preflightSettled.promise,
+      requests,
+      answerAt: (index: number, response: Response): void => {
+        const answer = responses[index];
+        if (answer === undefined) throw new Error(`no request ${index}`);
+        answer(response);
+      },
+      rotateTo: (token: string): void => {
+        currentToken = token;
+      },
+    };
+  }
+
+  it("aborts a held attach-grant HTTP request when the transport lifetime ends", async () => {
+    const lifetime = new AbortController();
+    const pending = await startPendingRelayMintImpl(
+      "grant-http-abort-on-close",
+      { mintSignal: lifetime.signal },
+      null,
+    );
+    try {
+      await pending.requestStarted(0);
+      const requestSignal = pending.requestSignal(0);
+      if (requestSignal === null)
+        throw new Error("attach-grant request did not receive a signal");
+      expect(requestSignal.aborted).toBe(false);
+
+      lifetime.abort();
+
+      expect(requestSignal.aborted).toBe(true);
+    } finally {
+      closeAndRetire(pending.built.session);
+    }
+  });
+
+  it("waits for pre-grant sign-in sync and mints with the same-user replacement", async () => {
+    const preflight = deferred<boolean>();
+    const pending = startGrantCallbackHarness(
+      "pre-grant-same-user-replacement",
+      () => preflight.promise,
+    );
+    try {
+      await pending.preflightStarted;
+      expect(pending.fetchMock).not.toHaveBeenCalled();
+      pending.rotateTo("sign-in-B");
+      preflight.resolve(true);
+      await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
+      expect(pending.requests[0]?.authorization).toBe("Bearer sign-in-B");
+      pending.answerAt(
+        0,
+        new Response(
+          JSON.stringify({
+            grant: "preflight-grant",
+            role: "client",
+            expires_in: 300,
+            session_grant: "preflight-host-token",
+            session_grant_expires_in: 3_600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    } finally {
+      closeAndRetire(pending.built.session);
+    }
+  });
+
+  it("adopts a successful grant when the same user's sign-in rotates in flight", async () => {
+    const pending = startGrantCallbackHarness(
+      "same-user-rotation-during-successful-mint",
+      async () => true,
+    );
+    try {
+      await vi.waitFor(() => expect(pending.requests).toHaveLength(1));
+      expect(pending.requests[0]?.authorization).toBe("Bearer sign-in-A");
+      pending.rotateTo("sign-in-B");
+      pending.answerAt(
+        0,
+        new Response(
+          JSON.stringify({
+            grant: "same-account-grant",
+            role: "client",
+            expires_in: 300,
+            session_grant: "same-account-host-token",
+            session_grant_expires_in: 3_600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+      await vi.waitFor(() =>
+        expect(
+          pending.tokens.current(
+            pending.userId,
+            "same-user-rotation-during-successful-mint",
+          )?.token,
+        ).toBe("same-account-host-token"),
+      );
+    } finally {
+      closeAndRetire(pending.built.session);
+    }
+  });
+
   type PendingTokenSource = {
     readonly source?: HostTokenSource;
     readonly persistence?: HostTokenPersistence;
     readonly opensReleasedWay?: () => boolean;
+    readonly mintSignal?: AbortSignal;
   };
 
   type PendingRelayMint = {
@@ -893,6 +1068,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     readonly warnings: string[];
     readonly request: (index: number) => Deferred<Response>;
     readonly requestStarted: (index: number) => Promise<void>;
+    readonly requestSignal: (index: number) => AbortSignal | null;
   };
 
   const DEFAULT_PENDING_TOKEN_SOURCE: PendingTokenSource = {};
@@ -1043,6 +1219,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     type MintRequest = {
       readonly answer: Deferred<Response>;
       readonly started: Deferred<void>;
+      signal: AbortSignal | null;
     };
     const requests = new Map<number, MintRequest>();
     let fetchIndex = 0;
@@ -1052,6 +1229,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       const created = {
         answer: deferred<Response>(),
         started: deferred<void>(),
+        signal: null,
       };
       requests.set(index, created);
       return created;
@@ -1061,8 +1239,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     const requestStarted = (index: number): Promise<void> =>
       requestAt(index).started.promise;
     const warnings: string[] = [];
-    const fetchMock: typeof fetch = () => {
+    const fetchMock: typeof fetch = (_input, init) => {
       const current = requestAt(fetchIndex);
+      current.signal = init?.signal ?? null;
       current.started.resolve(undefined);
       fetchIndex += 1;
       return current.answer.promise;
@@ -1103,6 +1282,9 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
         relay === null ? VALID_PUBLIC_KEY : e17Hex(relay.hostStaticPublicKey),
       bearer: () => bearerSource,
       hostTokens: tokens,
+      ...(tokenSource.mintSignal === undefined
+        ? {}
+        : { mintSignal: tokenSource.mintSignal }),
       door: null,
       showsNobodySignedIn: false,
       onState: (_refusedHostId, state) => states.push(state),
@@ -1133,6 +1315,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       warnings,
       request,
       requestStarted,
+      requestSignal: (index) => requestAt(index).signal,
     };
   }
 
