@@ -81,25 +81,6 @@ type SeedCoverageRequirement = Omit<
   "offered" | "publishedSeq"
 >;
 
-/**
- * `selected`, offered when its server was given an unanswered edit of the same
- * document in any copy: an archived one can stand beside the live one.
- */
-export function withUnansweredEdits(
-  selected: ArtifactSeedRequirement,
-  requirements: readonly ArtifactSeedRequirement[],
-): ArtifactSeedRequirement {
-  return {
-    ...selected,
-    offered: requirements.some(
-      ({ artifactId, sourceDocGuid, offered }) =>
-        offered &&
-        artifactId === selected.artifactId &&
-        sourceDocGuid === selected.sourceDocGuid,
-    ),
-  };
-}
-
 function decodeArchiveAuthority(
   artifactId: string,
   update: Uint8Array,

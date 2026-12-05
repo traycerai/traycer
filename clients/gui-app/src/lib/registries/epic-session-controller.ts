@@ -2175,7 +2175,6 @@ function createEpicSessionController(): EpicSessionController {
         ? createEpicSessionReturnWait({
             outgoing: current.handle,
             successor: nextHandle,
-            successorHostId: targetHostId,
             needsCloud: automaticPoolReturn,
             poolServes: () => poolSessionServes(current),
             computerTooOld: leavesChainBodyBehind,

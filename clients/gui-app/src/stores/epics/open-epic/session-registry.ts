@@ -1,5 +1,4 @@
 import { OwedBodyWork } from "./runtime/worker/owed-body-work";
-import type { ArtifactSeedRequirement } from "./runtime/artifact-seed-coverage";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -808,9 +807,6 @@ export interface HeldArtifactBody {
   readonly artifactId: string;
   readonly source: OpenEpicStoreHandle;
   readonly ownsBinding: () => boolean;
-  readonly readRequirement: (
-    isCurrent: () => boolean,
-  ) => Promise<ArtifactSeedRequirement | null>;
   readonly release: () => void;
 }
 
