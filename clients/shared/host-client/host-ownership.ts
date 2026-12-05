@@ -27,7 +27,7 @@ export async function readHostOwnershipViaHttp(
 ): Promise<HostOwnershipResult> {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const url = new URL("api/v3/hosts", base);
-  url.searchParams.set("include", "owner,remoteAccess,sandboxState,pqKey");
+  url.searchParams.set("include", "owner,remoteAccess,sandboxState");
   const abort = composeRequestAbort(null, 10_000);
   try {
     const response = await untilAborted(

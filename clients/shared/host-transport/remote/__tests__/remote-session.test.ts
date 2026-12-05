@@ -18,6 +18,7 @@ import {
 } from "vitest";
 import { z } from "zod";
 import { cursorStreamRegistry } from "./cursor-stream-registry";
+import { staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { deflateSync } from "fflate";
 import {
   defineFallbackMethodDegrade,
@@ -5182,7 +5183,7 @@ describe("RemoteSession wake", () => {
     const identity: RemoteSessionIdentity = {
       hostId: "host-reconnect-all-sweep",
       userId: "user-1",
-      hostPublicKey: "public-key",
+      hostPublicKey: staticKeyHex("reconnect-all-sweep"),
       hostPqPublicKey: null,
       relayAttachUrl: "wss://relay.test/attach",
       authRecovery: "revalidate",

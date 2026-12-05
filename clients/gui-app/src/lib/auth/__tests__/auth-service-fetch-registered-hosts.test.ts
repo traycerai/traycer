@@ -9,7 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { AuthService } from "@/lib/auth/auth-service";
+import { AuthService, SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 // The identity route `validateAuthTokenIdentity*` calls FIRST (see
@@ -385,10 +385,10 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
     // `host-of-a`.
     expect(resultB?.hosts.map((entry) => entry.hostId)).toEqual(["host-of-b"]);
 
-    // A's request settling afterwards must not retroactively pin anything.
+    // A's request settling afterwards is dropped whole at acceptance: it is
+    // refused as superseded, so it returns no rows for any caller to adopt.
     pendingA.resolve?.(hostsResponseFor("host-of-a"));
-    const resultA = await callA;
-    expect(resultA?.hosts.map((entry) => entry.hostId)).toEqual(["host-of-a"]);
+    await expect(callA).rejects.toBeInstanceOf(SupersededAuthEraError);
 
     // And the slot A's `finally` sees is B's, not its own — a third caller
     // still gets a real read rather than a cleared-then-stale memo.

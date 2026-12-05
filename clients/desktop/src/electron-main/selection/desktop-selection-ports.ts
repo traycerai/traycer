@@ -24,6 +24,7 @@ import {
   resolveHeldHostPqKey,
   sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import { decodeHostPqPublicKey, decodeHostPublicKey } from "@traycer/protocol/host-transport/remote/noise-channel";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostListItem,
@@ -669,12 +670,18 @@ export class DesktopHostFleetSource implements HostFleetSource {
           this.rows[scope].map((row) => [row.hostId, row]),
         );
         const candidates = incoming.flatMap((row) => {
+          if (row.pqPublicKey == null) return [];
+          try {
+            decodeHostPublicKey(row.publicKey);
+            decodeHostPqPublicKey(row.pqPublicKey);
+          } catch {
+            return [];
+          }
           const currentRow = currentRows.get(row.hostId);
-          return row.pqPublicKey != null &&
-            currentRow !== undefined &&
+          return currentRow !== undefined &&
             sameHostStaticKey(row.hostId, row.publicKey, currentRow.publicKey)
             ? [{ ...row, publicKey: currentRow.publicKey }]
-            : [];
+            : [row];
         });
         if (candidates.length === 0) continue;
         const observed = await applyHostKeyPinsDeferred(candidates);

@@ -3164,7 +3164,20 @@ export class AuthService
     if (!current()) throw new SupersededAuthEraError();
     pinned.notify();
     if (!current()) throw new SupersededAuthEraError();
-    return result.response;
+    // Admission only copies a row to supply its held key. Preserve the response
+    // object when it made no change, because mobile associates adoption with it.
+    const unchanged =
+      pinned.hosts.length === result.response.hosts.length &&
+      pinned.hosts.every((host, index) => {
+        const original = result.response.hosts[index];
+        return (
+          original !== undefined &&
+          (host === original || host.pqPublicKey === original.pqPublicKey)
+        );
+      });
+    return unchanged
+      ? result.response
+      : { ...result.response, hosts: pinned.hosts };
   }
 
   /**

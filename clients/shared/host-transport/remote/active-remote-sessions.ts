@@ -1,4 +1,10 @@
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import {
+  HostTransportFailureError,
+  markMayHaveReachedHost,
+  markRequestNotSent,
+  SESSION_CLOSE_REQUEST_ID,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   acceptHostPqKeyForDial,
@@ -288,6 +294,9 @@ export function resetRemoteSessionReadinessListenersForTest(): void {
 const KEY_SEPARATOR = "\u0000";
 
 const entriesByKey = new Map<string, CacheEntry>();
+// A displaced held keyless entry is no longer leasable, but must remain
+// visible to key-observation retirement until its last holder releases it.
+const displacedKeylessEntries = new Map<CacheEntry, string>();
 
 /**
  * The map key, and nothing else: every consumer that needs an identity FIELD
@@ -415,6 +424,14 @@ export function acquireRemoteSession<
       retireEntries([[key, entry]]);
     } else {
       if (entry.lingerTimer !== null) clearTimeout(entry.lingerTimer);
+      if (
+        entry.refCount > 0 &&
+        entry.identity.openAuth !== "pool-bearer" &&
+        entry.identity.hostPqPublicKey === null &&
+        !entry.session.isClosed()
+      ) {
+        displacedKeylessEntries.set(entry, key);
+      }
       entry.disposeReadinessWiring();
       entriesByKey.delete(key);
     }
@@ -534,6 +551,7 @@ export function acquireRemoteSession<
       // that removes a held entry). Nothing will ever hand this entry out
       // again and no sweep or timer can see it, so the last holder closes
       // it here. Idempotent when the session was already closed.
+      displacedKeylessEntries.delete(entry);
       entry.disposeReadinessWiring();
       entry.session.close();
       notifyReadinessChanged();
@@ -620,7 +638,15 @@ export function acquireRemoteSession<
     ) => {
       if (entry.keyRetired) {
         return Promise.reject(
-          new Error("remote session identity was superseded"),
+          markRequestNotSent(
+            new HostTransportFailureError({
+              code: "RPC_ERROR",
+              message: "Remote session is closed",
+              requestId: SESSION_CLOSE_REQUEST_ID,
+              method,
+              fatalDetails: null,
+            }),
+          ),
         );
       }
       return session
@@ -635,22 +661,31 @@ export function acquireRemoteSession<
           versionSelection,
         )
         .then((result) => {
-          if (entry.keyRetired)
-            throw new Error("remote session identity was superseded");
+          if (entry.keyRetired) {
+            const error = new HostTransportFailureError({
+              code: "RPC_ERROR",
+              message: "Remote session is closed",
+              requestId: SESSION_CLOSE_REQUEST_ID,
+              method,
+              fatalDetails: null,
+            });
+            markMayHaveReachedHost(error);
+            throw error;
+          }
           return result;
         });
     },
     subscribe: (method, params) =>
       entry.keyRetired
-        ? createInertStreamSession("identity superseded")
+        ? createInertStreamSession("unknown")
         : session.subscribe(method, params),
     subscribeAtVersion: (method, schemaVersion, params) =>
       entry.keyRetired
-        ? createInertStreamSession("identity superseded")
+        ? createInertStreamSession("unknown")
         : session.subscribeAtVersion(method, schemaVersion, params),
     subscribeWithParamsProvider: (method, paramsProvider) =>
       entry.keyRetired
-        ? createInertStreamSession("identity superseded")
+        ? createInertStreamSession("unknown")
         : session.subscribeWithParamsProvider(method, paramsProvider),
     subscribeWithParamsProviderAtVersion: (
       method,
@@ -658,7 +693,7 @@ export function acquireRemoteSession<
       paramsProvider,
     ) =>
       entry.keyRetired
-        ? createInertStreamSession("identity superseded")
+        ? createInertStreamSession("unknown")
         : session.subscribeWithParamsProviderAtVersion(
             method,
             schemaVersion,
@@ -849,6 +884,7 @@ function closeSupersededIdentities(
 
 function retireEntries(retired: Array<[string, CacheEntry]>): void {
   for (const [key, entry] of retired) {
+    displacedKeylessEntries.delete(entry);
     entry.superseded = true;
     entry.keyRetired = true;
     if (entry.lingerTimer !== null) clearTimeout(entry.lingerTimer);
@@ -871,7 +907,10 @@ export function retireKeylessHostSessions(
   except: object | null,
 ): void {
   retireEntries(
-    [...entriesByKey].filter(
+    [
+      ...entriesByKey,
+      ...[...displacedKeylessEntries].map(([entry, key]): [string, CacheEntry] => [key, entry]),
+    ].filter(
       ([, entry]) =>
         entry.session !== except &&
         entry.identity.openAuth !== "pool-bearer" &&
