@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   CLIENT_REAUTH_INTERVAL_MS,
   CLIENT_REAUTH_JITTER_MS,
+  NOISE_HANDSHAKE_TIMEOUT_MS,
   RECONNECT_MAX_BACKOFF_MS,
+  SESSION_OPEN_ACK_TIMEOUT_MS,
 } from "../config";
 import {
   createResponderHandshake,
@@ -178,10 +180,14 @@ class FakeSocket implements StreamWebSocketLike {
   }
 }
 
+/** What the relay does on a new leg ahead of its `attach_ack`. */
+let beforeAttachAck: (socket: FakeSocket) => void = () => undefined;
+
 const sessions: { close(): void }[] = [];
 
 afterEach(() => {
   for (const session of sessions.splice(0)) session.close();
+  beforeAttachAck = () => undefined;
   vi.restoreAllMocks();
 });
 
@@ -257,6 +263,7 @@ function newSession(
         dial(sockets.length - 1).resolve(socket);
         queueMicrotask(() => {
           socket.onopen?.({ type: "open" });
+          beforeAttachAck(socket);
           socket.onmessage?.({
             type: "text",
             data: JSON.stringify({
@@ -826,6 +833,113 @@ describe("a host leg that parks before the session is ready", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  // The read's two guards, each alone. No public control sets one without the
+  // other: every `host_detached` that clears `hostAttached` before ready also
+  // retires the channel in the same call, or, ahead of `attach_ack`, has the
+  // ack retire it before anything is read.
+  it.each<{
+    readonly state: string;
+    readonly hostAttached: boolean;
+    readonly channelRetired: boolean;
+  }>([
+    {
+      state: "the host is not attached",
+      hostAttached: false,
+      channelRetired: false,
+    },
+    {
+      state: "the channel is retired",
+      hostAttached: true,
+      channelRetired: true,
+    },
+  ])(
+    "starts no OPEN after the responder read when only $state",
+    async ({ hostAttached, channelRetired }) => {
+      countWebCrypto();
+      const keys = generateStaticKeyPair();
+      const held = hold("readResponderMessage", "after");
+      const encrypt = vi.spyOn(NoiseChannel.prototype, "encrypt");
+      const started = startSession(
+        keys.publicKey,
+        null,
+        () => undefined,
+        () => undefined,
+      );
+      const socket = await started.socket;
+      socket.deliver(await reply(keys, null, await socket.binary(0)));
+      await held.entered;
+      const connection = started.session["connection"];
+      if (connection === null) throw new Error("no connection");
+
+      connection.hostAttached = hostAttached;
+      connection.channelRetired = channelRetired;
+      held.release();
+      await settleNoise();
+
+      expect(encrypt).not.toHaveBeenCalled();
+      expect(socket.sent).toHaveLength(1);
+    },
+  );
+
+  describe.each<{ readonly suite: "NK" | "hybrid" }>([
+    { suite: "NK" },
+    { suite: "hybrid" },
+  ])("over $suite, detached before attach_ack", ({ suite }) => {
+    it("writes no message 0, ignores a message 1, and rebuilds on host_attached", async () => {
+      countWebCrypto();
+      vi.useFakeTimers();
+      const keys = generateStaticKeyPair();
+      const pq = suite === "NK" ? null : generateXWingKeyPair();
+      const pqPublicKey = pq === null ? null : pq.publicKey;
+      // A message 1 that is valid for some message 0 under these keys.
+      const other = await NoiseChannel.begin(keys.publicKey, pqPublicKey);
+      const message1 = await reply(
+        keys,
+        pq,
+        await other.writeInitiatorMessage(),
+      );
+      const wipe = vi.spyOn(NoiseChannel.prototype, "wipe");
+      const grant = vi.fn();
+      beforeAttachAck = (socket) => {
+        beforeAttachAck = () => undefined;
+        socket.control("host_detached");
+      };
+      const started = newSession(
+        keys.publicKey,
+        pqPublicKey,
+        () => undefined,
+        () => undefined,
+        grant,
+      );
+      started.session.start();
+      const socket = await started.socket;
+      await settleNoise();
+      expect(wipe).toHaveBeenCalledTimes(1);
+
+      socket.deliver(message1);
+      await settleNoise();
+      await vi.advanceTimersByTimeAsync(
+        2 * (NOISE_HANDSHAKE_TIMEOUT_MS + SESSION_OPEN_ACK_TIMEOUT_MS),
+      );
+
+      expect(socket.sent).toHaveLength(0);
+      expect(started.sockets).toHaveLength(1);
+      expect(grant).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(
+        CLIENT_REAUTH_INTERVAL_MS + CLIENT_REAUTH_JITTER_MS,
+      );
+      expect(socket.texts.some((text) => text.includes("reauth"))).toBe(true);
+      expect(started.sockets).toHaveLength(1);
+
+      socket.control("host_attached");
+      const next = await started.socketAt(1);
+      next.deliver(await reply(keys, pq, await next.binary(0)));
+      // OPEN over the new channel.
+      await next.binary(1);
+    });
   });
 
   describe.each<{ readonly suite: "NK" | "hybrid" }>([

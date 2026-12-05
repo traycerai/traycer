@@ -3350,6 +3350,15 @@ export class RemoteSession<
       return;
     }
     this.phase = "handshaking";
+    if (!connection.hostAttached) {
+      // A `host_detached` that came before this ack found no leg to park.
+      // There is no host to handshake with, so the leg parks now, as that
+      // detach would have parked it here, and writes no message 0.
+      if (this.parkBeforeReady(generation, connection)) {
+        this.notifyBackoffEntered();
+      }
+      return;
+    }
     this.armPhaseTimer(
       generation,
       NOISE_HANDSHAKE_TIMEOUT_MS,
@@ -3413,11 +3422,6 @@ export class RemoteSession<
       connection.responderMessageTaken = true;
       void (async () => {
         await handshake.readResponderMessage(bytes);
-        // The host leg can drop between its responder frame arriving and this
-        // read completing; the park that follows retires the channel. Opening
-        // then would arm an open-ack timer against a host that is gone, and
-        // its expiry would restart the redial loop the park exists to end.
-        // Stay parked; `host_attached` rebuilds.
         if (
           !this.isCurrent(generation) ||
           this.phase !== "handshaking" ||
@@ -3428,6 +3432,13 @@ export class RemoteSession<
         // Only a VERIFIED responder message is the host speaking: before its
         // final tag checks, it is traffic and proves nothing.
         this.noteInChannelEvidence(connection);
+        // The host leg can drop between its responder frame arriving and this
+        // read completing. Opening then would arm an open-ack timer against
+        // a host that is gone, and its expiry would restart the redial loop
+        // the park exists to end. Stay parked; `host_attached` rebuilds.
+        if (!connection.hostAttached) {
+          return;
+        }
         this.sendOpenFrame(generation, connection);
       })().catch((cause: unknown) => {
         // The park wiped the handshake under this read.
@@ -5194,25 +5205,11 @@ export class RemoteSession<
     //    parks here, where nothing re-arms it.
     //  - The handshake continuation, `forceReconnect` and `runClientReauth`
     //    each consult the parked state at their own site.
-    if (this.phase === "handshaking" || this.phase === "opening") {
-      // The host that would answer this handshake is gone with its Noise
-      // state, and every exit from this park builds a new connection, so the
-      // one-time secrets and keys go now rather than when the park ends.
-      connection.channelRetired = true;
-      connection.channel.wipe();
-      this.clearPhaseTimer();
-      this.clearStandingTimer();
-      this.reportParkedRefusal(generation);
-      // The report above can retire this session (see `reportParkedRefusal`).
-      // Through `isClosed()`, not `this.phase`: the branch condition narrowed
-      // the phase and the checker cannot see the re-entrant change.
-      if (this.isClosed() || this.connection !== connection) {
-        return;
-      }
-      this.failReadyWaitersHostDetached();
-      if (this.reauthTimer === null) {
-        this.startReauthLoop();
-      }
+    if (
+      (this.phase === "handshaking" || this.phase === "opening") &&
+      !this.parkBeforeReady(generation, connection)
+    ) {
+      return;
     }
     this.markStreamsReconnecting(null);
     // A park before ready moves only when something outside changes (the
@@ -5220,6 +5217,34 @@ export class RemoteSession<
     // the streams. A ready connection's detach is not: its streams are held.
     if (this.isParkedBeforeReady()) this.notifyBackoffEntered();
     this.takeHostDownEdge();
+  }
+
+  /**
+   * Parks an attached leg that has no host before the ready boundary (see
+   * {@link onHostDetached}). False when the refusal it reports retired the
+   * session or its connection, and the caller stops.
+   */
+  private parkBeforeReady(
+    generation: number,
+    connection: ActiveConnection,
+  ): boolean {
+    // The host that would answer this handshake is gone with its Noise
+    // state, and every exit from this park builds a new connection, so the
+    // one-time secrets and keys go now rather than when the park ends.
+    connection.channelRetired = true;
+    connection.channel.wipe();
+    this.clearPhaseTimer();
+    this.clearStandingTimer();
+    this.reportParkedRefusal(generation);
+    // The report above can retire this session (see `reportParkedRefusal`).
+    if (this.isClosed() || this.connection !== connection) {
+      return false;
+    }
+    this.failReadyWaitersHostDetached();
+    if (this.reauthTimer === null) {
+      this.startReauthLoop();
+    }
+    return true;
   }
 
   /**

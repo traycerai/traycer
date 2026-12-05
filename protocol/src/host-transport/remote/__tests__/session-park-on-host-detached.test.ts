@@ -151,6 +151,8 @@ class FakeRelay {
    * `attach_ack` and answers every client data frame with another one.
    */
   hostless = true;
+  /** While true a hostless leg's `host_detached` precedes its `attach_ack`. */
+  detachBeforeAck = false;
   /** Run a real responder handshake and deliver msg1 (reaches `opening`). */
   answerHandshake = false;
   /** Compute msg1 but hold it in `pendingMsg1` for the test to deliver. */
@@ -216,6 +218,9 @@ class FakeRelay {
       const sid = this.sockets.length;
       queueMicrotask(() => {
         socket.onopen?.({ type: "open" });
+        if (this.hostless && this.detachBeforeAck) {
+          socket.deliverControl("host_detached");
+        }
         socket.onmessage?.({
           type: "text",
           data: JSON.stringify({ type: "attach_ack", role: "client", sid }),
@@ -589,6 +594,34 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       expect(session.isClosed()).toBe(false);
       expect(session.isReady()).toBe(false);
       expect(spies.reportDialRefusal).not.toHaveBeenCalled();
+    } finally {
+      session.close();
+    }
+  });
+
+  it("parks at an attach_ack that follows the host_detached, reporting once per interval", async () => {
+    const relay = new FakeRelay();
+    relay.detachBeforeAck = true;
+    const spies = buildEvidence();
+    const grants = okGrantProvider();
+    const session = buildSession(relay, spies.evidence, grants);
+    try {
+      await startParked(relay, session);
+      expect(refusalNumbers(spies, 1)).toEqual([1]);
+
+      await vi.advanceTimersByTimeAsync(WELL_PAST_OPEN_ACK_TIMEOUT_MS);
+
+      const numbers = refusalNumbers(spies, 1);
+      expect(numbers).toEqual(numbers.map((_, index) => index + 1));
+      expect(numbers).toHaveLength(
+        1 +
+          Math.floor(
+            WELL_PAST_OPEN_ACK_TIMEOUT_MS / NOISE_HANDSHAKE_TIMEOUT_MS,
+          ),
+      );
+      expect(relay.sockets[0]?.binarySends).toEqual([]);
+      expect(grants).toHaveBeenCalledTimes(1);
+      expectStillOneParkedSocket(relay, spies);
     } finally {
       session.close();
     }
