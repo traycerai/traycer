@@ -10,6 +10,7 @@ import {
   HostKeyPinMismatchError,
   installHostKeyPinStore,
   type HostKeyPinStore,
+  acceptHostPqKeyForDial,
 } from "../host-key-pin";
 import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
 
@@ -477,9 +478,9 @@ describe("host post-quantum identity key pin", () => {
       expect(pinPq).not.toHaveBeenCalled();
       expect(pqPins).toEqual({});
       expect(mismatches).toEqual([]);
-      for (const host of admitted) {
-        expect(host.pqPublicKey).not.toBe(malformed);
-      }
+      // Visible but unusable: the row stays, and no dial may use its K.
+      expect(admitted.map((host) => host.pqPublicKey)).toEqual([malformed]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", malformed)).toBe(false);
     },
   );
 

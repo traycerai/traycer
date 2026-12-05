@@ -1156,7 +1156,8 @@ describe("a window's one announce for a token main wrote and handed it back", ()
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: peer.hostPublicKey,
-      hostPqPublicKey: null,
+      hostPqPublicKey: peer.hostPqPublicKeyWire,
+      onHostPqKeyDigest: () => undefined,
       bearer: () => ({
         getBearerToken: () => "sign-in-token",
         identity: { userId: USER },

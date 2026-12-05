@@ -312,6 +312,19 @@ describe("desktop host post-quantum key pins", () => {
     });
   });
 
+  it("retries a K write the disk refused when a later answer carries no K, dials with the held K, and persists it", async () => {
+    storeState.saveError = new Error("EROFS: read-only file system");
+    expect(await applyHostKeyPins([item("pk-1", pqKeyWire("pq-1"))])).toHaveLength(1);
+
+    storeState.saveError = null;
+    const kept = await applyHostKeyPins([item("pk-1", null)]);
+
+    expect(kept.map((host) => host.pqPublicKey)).toEqual([pqKeyWire("pq-1")]);
+    expect(storeState.payload.pqPins).toEqual({
+      "host-1": remembered("pk-1", pqKeyWire("pq-1")),
+    });
+  });
+
   it("K-only recovery: with the S pin removed, the same S arriving with a new K clears the old K and pins the new one in a single read", async () => {
     storeState.rawFile = {
       pins: {},

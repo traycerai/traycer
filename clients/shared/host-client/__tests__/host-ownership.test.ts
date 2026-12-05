@@ -70,7 +70,7 @@ describe("readHostOwnershipViaHttp", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [input, init] = fetchMock.mock.calls[0];
     expect(String(input)).toBe(
-      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState`,
+      `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2CpqKey`,
     );
     expect(init?.method).toBeUndefined();
     expect(new Headers(init?.headers).get("Authorization")).toBe(
@@ -196,7 +196,7 @@ describe("readHostOwnershipViaHttp", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const [input, init] = fetchMock.mock.calls[0];
       expect(String(input)).toBe(
-        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState`,
+        `${AUTHN}/api/v3/hosts?include=owner%2CremoteAccess%2CsandboxState%2CpqKey`,
       );
       expect(init?.redirect).toBe("manual");
       expect(new Headers(init?.headers).get("Authorization")).toBe(

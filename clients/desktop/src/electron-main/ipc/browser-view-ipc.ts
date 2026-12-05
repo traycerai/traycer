@@ -679,6 +679,7 @@ export function registerBrowserViewIpc(
     return { token, userId: profile.userId };
   };
 
+
   // This process's released-host memory learns each local host's process
   // instance, as its pid. The same id under another pid is a restarted host,
   // and nothing the earlier process answered applies to it, including answers

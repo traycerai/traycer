@@ -106,6 +106,7 @@ import {
   sendPoolTaskSnapshots,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 
 const EPIC_ID = "epic-older-host";
 const TAB_ID = "epic-older-host-tab";
@@ -222,7 +223,7 @@ const directory = vi.hoisted(() => ({
       transportDialability: "dialable",
       publicKey: "pubkey-default",
       owner: null,
-      pqPublicKey: null,
+      pqPublicKey: pqKeyWire("epic-shell-older-host"),
       relayFuseGrace: false,
       sandbox: null,
       remoteStatus: {
@@ -431,7 +432,7 @@ function remoteRow(
     transportDialability: "dialable",
     publicKey: "pubkey-tab",
     owner: null,
-    pqPublicKey: null,
+    pqPublicKey: pqKeyWire("epic-shell-older-host"),
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

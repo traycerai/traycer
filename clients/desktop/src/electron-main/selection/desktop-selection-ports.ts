@@ -652,12 +652,6 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }),
     };
     if (admitted.personal === null && admitted.team === null) return;
-    if (!bearer && current) {
-      admitted = {
-        personal: admitted.personal === null ? null : mergeObservedKeys(admitted.personal, this.rows.personal),
-        team: admitted.team === null ? null : mergeObservedKeys(admitted.team, this.rows.team),
-      };
-    }
     const personal = admitted.personal === null ? null : await applyHostKeyPinsDeferred(admitted.personal);
     const team = admitted.team === null ? null : await applyHostKeyPinsDeferred(admitted.team);
     if (this.disposed) return;
@@ -1089,15 +1083,6 @@ interface ScopeWatermark {
    * scope is serving the CURRENT identity's rows.
    */
   generation: number | null;
-}
-
-function mergeObservedKeys(rows: readonly HostListItem[], previous: readonly HostListItem[]): HostListItem[] {
-  const byHost = new Map(previous.map((row) => [row.hostId, row]));
-  return rows.map((row) => {
-    const old = byHost.get(row.hostId);
-    if (row.pqPublicKey != null || old?.publicKey !== row.publicKey || old.pqPublicKey == null) return row;
-    return { ...row, pqPublicKey: old.pqPublicKey };
-  });
 }
 
 /**
