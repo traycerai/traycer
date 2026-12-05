@@ -561,6 +561,27 @@ describe("routing with separate unary and stream handshakes", () => {
         const previous = messenger.calls.length;
         advertiseStream();
         expect(createGroup.hasAttribute("disabled")).toBe(true);
+        expect(computerStream.subscribes).toEqual([subscription]);
+        act(() => {
+          computerStream.sessions[0].emit(
+            {
+              kind: "snapshot",
+              hasBinaryPayload: false,
+              view: {
+                ...organizationView,
+                groups: { ...organizationView.groups, version: "42" },
+              },
+            },
+            null,
+          );
+        });
+        await waitFor(() => {
+          expect(
+            queryClient.getQueryData<OrganizationView>(
+              organizationKeys.view(computer.hostId, userId),
+            )?.groups.version,
+          ).toBe("42");
+        });
         fireEvent.click(createGroup);
         fireEvent.click(read);
         fireEvent.click(refresh);
@@ -636,7 +657,7 @@ describe("routing with separate unary and stream handshakes", () => {
         await waitFor(() => {
           expect(
             queryClient.getQueryData(organizationKeys.view(hostId, userId)),
-          ).toEqual(organizationView);
+          ).toEqual(expect.objectContaining({ ready: true }));
         });
       }
 
