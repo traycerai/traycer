@@ -8,6 +8,10 @@ import {
   vi,
 } from "vitest";
 import { toast } from "sonner";
+import {
+  BufferedSelectionAuthorityClient,
+  type SelectionAuthorityClientTransport,
+} from "@traycer-clients/shared/host-selection/buffered-selection-authority-client";
 import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
 import {
@@ -1109,6 +1113,130 @@ describe("mountSelectionAuthorityBridge", () => {
       session.close();
       bridge.dispose();
       kernel.dispose();
+      authority.dispose();
+    }
+  });
+
+  it("keeps the surviving window on pool until its parked relay returns", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      identityKey: "two-windows",
+      poolConfigured: true,
+    });
+    function windowClient(id: string): BufferedSelectionAuthorityClient {
+      const engine = authority.engine;
+      const transport: SelectionAuthorityClientTransport = {
+        allocateAttachSeq: () => engine.allocateAttachSeq(id),
+        attach: (request) => Promise.resolve(engine.attach(id, request)),
+        reportEvidence: (incarnation, report) => {
+          engine.ingestEvidence(id, incarnation, report);
+          return Promise.resolve();
+        },
+        activate: (incarnation, hostId) =>
+          engine.activate(id, incarnation, hostId),
+        onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
+        onLeasesChanged: (listener) => engine.onLeasesChanged(listener),
+        onReattachRequired: (listener) => engine.onReattachRequired(listener),
+      };
+      return new BufferedSelectionAuthorityClient(
+        transport,
+        silentAuthorityLog,
+      );
+    }
+    async function openWindow(id: string) {
+      const client = windowClient(id);
+      const kernel = await startKernel(client);
+      vi.resetModules();
+      const { mountSelectionAuthorityBridge } =
+        await import("@/lib/host/selection-authority-bridge");
+      const { useSelectionAuthorityStore } =
+        // Separate module graphs model separate renderer stores; the test only reads them.
+        // eslint-disable-next-line selection-test/no-store-write
+        await import("@/stores/host/selection-authority-store");
+      const bridge = mountSelectionAuthorityBridge({
+        client,
+        kernel,
+        hostLabels: HOST_LABELS,
+      });
+      return { client, kernel, bridge, store: useSelectionAuthorityStore };
+    }
+    const first = await openWindow("window-one");
+    const second = await openWindow("window-two");
+    const firstRelay = makeReturnRelay(first.kernel);
+    const secondRelay = makeReturnRelay(second.kernel);
+    const start = (session: typeof firstRelay.session): Promise<void> =>
+      new Promise((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        session.start();
+      });
+    try {
+      first.kernel.sessionEstablished(
+        POOL_HOST_ID,
+        "pool-one",
+        "pool-direct",
+        undefined,
+      );
+      second.kernel.sessionEstablished(
+        POOL_HOST_ID,
+        "pool-two",
+        "pool-direct",
+        undefined,
+      );
+      await start(firstRelay.session);
+      await start(secondRelay.session);
+      expect(first.store.getState().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-1",
+      });
+      expect(second.store.getState().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-1",
+      });
+      firstRelay.relay.sendHostAttachment("host_detached");
+      secondRelay.relay.sendHostAttachment("host_detached");
+      authority.clock.advance(90_000);
+      expect(first.store.getState().servingPeer).toEqual({ kind: "pool" });
+      expect(second.store.getState().servingPeer).toEqual({ kind: "pool" });
+      firstRelay.session.close();
+      first.bridge.dispose();
+      first.kernel.dispose();
+      first.client.dispose();
+      authority.engine.reporterDetached("window-one");
+      await new Promise<void>((resolve) => {
+        const off = secondRelay.session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        secondRelay.relay.sendHostAttachment("host_attached");
+      });
+      expect(second.store.getState().servingPeer).toEqual({ kind: "pool" });
+      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(second.store.getState().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-1",
+      });
+      const reopened = await openWindow("window-three");
+      expect(reopened.store.getState().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "host-1",
+      });
+      reopened.bridge.dispose();
+      reopened.kernel.dispose();
+      reopened.client.dispose();
+      authority.engine.reporterDetached("window-three");
+    } finally {
+      firstRelay.session.close();
+      secondRelay.session.close();
+      second.bridge.dispose();
+      second.kernel.dispose();
+      second.client.dispose();
+      authority.engine.reporterDetached("window-two");
       authority.dispose();
     }
   });
