@@ -25,6 +25,7 @@ import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
   readHostStagedRecord,
   readHostStagedRecordAt,
+  stageCountersignatureEligibility,
   writeHostStagedRecordAt,
   writeStageCountersignatureEvidence,
   type HostStagedRecord,
@@ -756,11 +757,22 @@ export async function downloadAndStageHostInSegment(
         // applies to the latest/automatic path, where a slower "latest"
         // download must not regress a faster one that already promoted.
         // The stage on disk, not the decision view: reconcile just deleted
-        // any stage whose ML-DSA evidence is known bad, and one whose
-        // evidence cannot be read right now still holds its slot.
-        const freshStaged = explicitVersionRequested
+        // any stage whose ML-DSA evidence is known bad, and a newer one whose
+        // evidence cannot be read right now still holds its slot. One of
+        // this same version gives way to the copy just verified, or every
+        // retry would transfer it again only to discard it here.
+        const canonicalStagedDir = hostStagedDir(opts.environment);
+        const onDiskStaged = explicitVersionRequested
           ? null
-          : await readHostStagedRecordAt(hostStagedDir(opts.environment));
+          : await readHostStagedRecordAt(canonicalStagedDir);
+        const sameVersionUnreadable =
+          onDiskStaged !== null &&
+          onDiskStaged.version === stagedRecord.version &&
+          (await stageCountersignatureEligibility(
+            canonicalStagedDir,
+            onDiskStaged,
+          )) === "unreadable";
+        const freshStaged = sameVersionUnreadable ? null : onDiskStaged;
         const promotionDecision = decideHostDownloadPromotion({
           candidateVersion: stagedRecord.version,
           installedVersion: freshInstalled.version,

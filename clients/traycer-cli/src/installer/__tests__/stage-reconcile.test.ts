@@ -768,6 +768,37 @@ describe("reconcileHostStage countersignature evidence", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores a newer unreadable aside over an eligible one that is already installed",
+    async () => {
+      await writeInstall("1.5.0", {});
+      await writeCountersignedAside(1000, "1.5.0", "stale");
+      const newer = await writeCountersignedAside(0, "1.6.0", "newer");
+      chmodSync(join(newer, "staged.mldsa.json"), 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).toBe("restored");
+      expect(result.stageDeletedReason).toBeNull();
+      chmodSync(join(stagedDirFor(ENV), "staged.mldsa.json"), 0o600);
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("newer");
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "does not restore an unreadable aside that is older than the install",
+    async () => {
+      await writeInstall("1.5.0", {});
+      const aside = await writeCountersignedAside(0, "1.4.0", "old");
+      chmodSync(join(aside, "staged.mldsa.json"), 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).not.toBe("restored");
+      expect(existsSync(stagedDirFor(ENV))).toBe(false);
+    },
+  );
+
   it("deletes a stage whose evidence file reads 'unreadable'", async () => {
     await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
     writeFileSync(join(stagedDirFor(ENV), "staged.mldsa.json"), "unreadable");

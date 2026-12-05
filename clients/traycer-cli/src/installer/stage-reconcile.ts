@@ -9,6 +9,7 @@ import { readHostInstallRecord } from "../manifest/host-install";
 import {
   readHostStagedRecordAt,
   stageCountersignatureEligibility,
+  type HostStagedRecord,
 } from "../manifest/host-staged";
 import { hostInstallDir, hostStagedDir } from "../store/paths";
 import { sweepOwnedTempDirsWithVerifier } from "../store/owned-temp";
@@ -199,8 +200,7 @@ async function evaluateStageForDeletion(
   // install record to compare against - orphan is checked before it,
   // not after, despite the Tech Plan's prose listing it last.
   if (installRecord === null) return "orphan-no-install-record";
-  const cmp = compareHostVersions(record.version, installRecord.version);
-  if (cmp.comparable && cmp.ordering !== "greater") {
+  if (!newerThanInstalled(record, installRecord)) {
     return "stale-or-equal-version";
   }
   // Unreadable evidence proves nothing either way: the stage stays on disk,
@@ -213,6 +213,14 @@ async function evaluateStageForDeletion(
   return null;
 }
 
+function newerThanInstalled(
+  record: HostStagedRecord,
+  installRecord: HostInstallRecord,
+): boolean {
+  const cmp = compareHostVersions(record.version, installRecord.version);
+  return !cmp.comparable || cmp.ordering === "greater";
+}
+
 // Step 4. Mirrors step 1's aside-recovery shape but for `staged/`: when
 // `staged/` already exists the asides are pure litter (redundant, always
 // deleted); when it's missing, restore the newest valid one so a crash
@@ -221,6 +229,7 @@ async function evaluateStageForDeletion(
 // aside is valid, they're swept rather than left to linger forever.
 async function reconcileStagedAside(
   environment: Environment,
+  installRecord: HostInstallRecord | null,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
 ): Promise<StagedAsideOutcome> {
@@ -229,11 +238,14 @@ async function reconcileStagedAside(
   if (candidates.length === 0) return "none";
   const stagedExists = await pathExists(stagedDir);
   if (!stagedExists) {
-    // The newest aside with valid ML-DSA evidence wins: the re-evaluation
-    // after a restore would delete an ineligible one. Failing that, the
-    // newest whose evidence cannot be read right now is the one stage left,
-    // kept (and not applied) until its evidence can be read.
+    // The newest aside with valid ML-DSA evidence is restored, as always.
+    // A newer one whose evidence cannot be read right now is restored instead
+    // when step 3 would keep it but would delete the eligible one (stale or
+    // orphaned), or when no aside is eligible: it is then the one usable
+    // stage left, kept (and not applied) until its evidence can be read.
+    // Without a baked key every aside is eligible, so this is the old scan.
     let eligibleCandidate: string | null = null;
+    let eligibleKept = false;
     let unreadableCandidate: string | null = null;
     for (const candidate of candidates) {
       const record = await readHostStagedRecordAt(candidate);
@@ -247,19 +259,26 @@ async function reconcileStagedAside(
       if (!(await stagedExecutableIsFile(candidate, record.executablePath))) {
         continue;
       }
+      const keptByStep3 =
+        installRecord !== null && newerThanInstalled(record, installRecord);
       const countersignature = await stageCountersignatureEligibility(
         candidate,
         record,
       );
       if (countersignature === "eligible") {
         eligibleCandidate = candidate;
+        eligibleKept = keptByStep3;
         break;
       }
-      if (countersignature === "unreadable") {
+      if (countersignature === "unreadable" && keptByStep3) {
         unreadableCandidate ??= candidate;
       }
     }
-    const restore = eligibleCandidate ?? unreadableCandidate;
+    const restore =
+      eligibleCandidate !== null &&
+      (eligibleKept || unreadableCandidate === null)
+        ? eligibleCandidate
+        : unreadableCandidate;
     if (restore !== null) {
       await renameWithRetry(restore, stagedDir, verifyMutationCapability);
       logger.info("Stage reconcile restored staged/ from an aside copy", {
@@ -380,6 +399,7 @@ async function reconcileHostStageWithVerifier(
   }
   const stagedAsideOutcome = await reconcileStagedAside(
     environment,
+    installRecord,
     logger,
     verifyMutationCapability,
   );

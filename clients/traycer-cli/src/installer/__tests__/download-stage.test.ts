@@ -369,6 +369,29 @@ function throwingRegistryClient(base: RegistryClient): RegistryClient {
   };
 }
 
+// One download-and-stage run against a registry offering only `latest`.
+function stageFrom(
+  versionRequest: string | null,
+  latest: string,
+  onDownloadStart: () => void,
+) {
+  return downloadAndStageHost({
+    environment: ENV,
+    versionRequest,
+    automatic: false,
+    onProgress: noopProgress,
+    registryClient: fakeRegistryClient({
+      latest,
+      versions: [{ version: latest, yanked: false }],
+      downloadGate: null,
+      onDownloadStart,
+    }),
+    onWillDownload: null,
+    beforeExtract: async () => {},
+    ownAttempt: null,
+  });
+}
+
 async function writeInstall(
   version: string,
   overrides: Partial<HostInstallRecord>,
@@ -1042,22 +1065,8 @@ describe("downloadAndStageHost", () => {
       await writeInstall("1.0.0", {});
       let downloads = 0;
       const stage = (versionRequest: string | null, latest: string) =>
-        downloadAndStageHost({
-          environment: ENV,
-          versionRequest,
-          automatic: false,
-          onProgress: noopProgress,
-          registryClient: fakeRegistryClient({
-            latest,
-            versions: [{ version: latest, yanked: false }],
-            downloadGate: null,
-            onDownloadStart: () => {
-              downloads += 1;
-            },
-          }),
-          onWillDownload: null,
-          beforeExtract: async () => {},
-          ownAttempt: null,
+        stageFrom(versionRequest, latest, () => {
+          downloads += 1;
         });
       const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
       const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
@@ -1073,6 +1082,44 @@ describe("downloadAndStageHost", () => {
         expect(existsSync(evidencePath)).toBe(true);
         chmodSync(evidencePath, 0o600);
         expect((await readHostStagedRecord(ENV))?.version).toBe("1.6.0");
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "replaces a same-version stage whose evidence is unreadable, once",
+    async () => {
+      await writeInstall("1.0.0", {});
+      let downloads = 0;
+      const stage = () =>
+        stageFrom(null, "1.5.0", () => {
+          downloads += 1;
+        });
+      const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      try {
+        await stage();
+        const first = await readHostStagedRecord(ENV);
+        chmodSync(evidencePath, 0o000);
+        downloads = 0;
+
+        const outcome = await stage();
+
+        expect(outcome).toMatchObject({ outcome: "promoted" });
+        const second = await readHostStagedRecord(ENV);
+        expect(second?.stageId).not.toBe(first?.stageId);
+        expect(JSON.parse(readFileSync(evidencePath, "utf8"))).toEqual({
+          stageId: second?.stageId,
+          archiveSha256: second?.archiveSha256,
+        });
+        expect(await stage()).toMatchObject({
+          outcome: "short-circuit",
+          reason: "already-staged",
+        });
+        expect(downloads).toBe(1);
       } finally {
         config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
       }
