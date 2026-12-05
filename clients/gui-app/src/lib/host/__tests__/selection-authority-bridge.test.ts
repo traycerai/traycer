@@ -19,7 +19,10 @@ import {
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { HOST_STANDING_BOUND_MS } from "@traycer/protocol/host-transport/remote/config";
-import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import {
+  defineVersionedRpcRegistry,
+  HOST_STOPPING_FATAL_CODE,
+} from "@traycer/protocol/framework/index";
 import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
 import {
   FakeRelayHost,
@@ -1000,76 +1003,19 @@ describe("mountSelectionAuthorityBridge", () => {
     expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to target");
   });
 
-  it("retains a cached relay through a long outage and returns after stability", async () => {
-    vi.useFakeTimers({
-      toFake: [
-        "Date",
-        "setTimeout",
-        "clearTimeout",
-        "setInterval",
-        "clearInterval",
-      ],
-    });
-    const authority = buildAuthority({
-      localHostId: null,
-      hosts: [
-        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
-      ],
-      identityKey: "long-outage",
-      poolConfigured: true,
-    });
-    const kernel = await startKernel(authority.client);
-    const bridge = mountBridge({ client: authority.client, kernel });
-    const toastSpy = vi.spyOn(toast, "info");
-    const { relay, session } = makeReturnRelay(kernel);
-    const identity = {
-      hostId: "host-1",
-      userId: "long-outage",
-      hostPublicKey: "key",
-      relayAttachUrl: "wss://relay.test/attach",
-      authRecovery: "revalidate" as const,
-      authEpoch: "lease",
-      openAuth: "session-grant-or-sign-in" as const,
-    };
-    const updateParks = () => {
-      const snapshot = kernel.snapshot();
-      refreshReturnParks((entry) => {
-        if (entry !== identity) return null;
-        if (snapshot.departedHostIds?.includes(entry.hostId)) return "departed";
-        if (
-          snapshot.servingPeer?.kind === "computer" &&
-          snapshot.servingPeer.hostId === entry.hostId
-        )
-          return "serving";
-        return null;
+  it.each(["unannounced", "managed-stop"])(
+    "retains a cached relay through a %s long outage and returns after stability",
+    async (mode) => {
+      vi.useFakeTimers({
+        toFake: [
+          "Date",
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+        ],
       });
-    };
-    const parks = kernel.onChange(updateParks);
-    const readiness = subscribeRemoteSessionReadiness(updateParks);
-    const view = acquireRemoteSession(
-      identity,
-      { proactiveWakeEligible: true },
-      () => session,
-    );
-    let closeOther: (() => void) | null = null;
-    try {
-      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
-      await new Promise<void>((resolve) => {
-        const off = session.subscribeAvailabilityRecovered(() => {
-          off();
-          resolve();
-        });
-        session.start();
-      });
-      expect(authority.engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
-        hostId: "host-1",
-      });
-      relay.sendHostAttachment("host_detached");
-      authority.clock.advance(90_000);
-      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-      expect(kernel.snapshot().departedHostIds).toContain("host-1");
-      const other = buildAuthority({
+      const authority = buildAuthority({
         localHostId: null,
         hosts: [
           {
@@ -1079,79 +1025,181 @@ describe("mountSelectionAuthorityBridge", () => {
             route: "relay",
           },
         ],
-        identityKey: "opened-during-outage",
+        identityKey: "long-outage",
         poolConfigured: true,
       });
-      const otherKernel = await startKernel(other.client);
-      vi.resetModules();
-      const { mountSelectionAuthorityBridge: mountOtherBridge } =
-        await import("@/lib/host/selection-authority-bridge");
-      const { useSelectionAuthorityStore: otherStore } =
-        // The second renderer is an isolated module graph; this store is read only.
-        // eslint-disable-next-line selection-test/no-store-write
-        await import("@/stores/host/selection-authority-store");
-      const { toast: otherToast } = await import("sonner");
-      const otherNotice = vi.spyOn(otherToast, "info");
-      const otherBridge = mountOtherBridge({
-        client: other.client,
-        kernel: otherKernel,
-        hostLabels: HOST_LABELS,
-      });
-      closeOther = () => {
-        otherBridge.dispose();
-        otherKernel.dispose();
-        other.dispose();
-      };
-      otherKernel.sessionEstablished(
-        POOL_HOST_ID,
-        "other-pool",
-        "pool-direct",
-        undefined,
-      );
-      expect(otherStore.getState().servingPeer).toEqual({ kind: "pool" });
-      expect(otherKernel.snapshot().departedHostIds ?? []).toEqual([]);
-      otherNotice.mockClear();
-      view.close();
-      toastSpy.mockClear();
-      await vi.advanceTimersByTimeAsync(HOST_STANDING_BOUND_MS + 60_000);
-      authority.clock.advance(HOST_STANDING_BOUND_MS + 60_000);
-      expect(session.isClosed()).toBe(false);
-      expect(relay.attachGrants).toHaveLength(1);
-      const returned = new Promise<void>((resolve) => {
-        const off = session.subscribeAvailabilityRecovered(() => {
-          off();
-          resolve();
-        });
-        relay.sendHostAttachment("host_attached");
-      });
-      await returned;
-      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-      expect(toastSpy).not.toHaveBeenCalled();
-      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
-      expect(authority.engine.snapshot().servingPeer).toEqual({
-        kind: "computer",
+      const kernel = await startKernel(authority.client);
+      const bridge = mountBridge({ client: authority.client, kernel });
+      const toastSpy = vi.spyOn(toast, "info");
+      const { relay, session } = makeReturnRelay(kernel);
+      relay.openAckHostInstanceId = "old-instance";
+      const identity = {
         hostId: "host-1",
-      });
-      expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to host-1");
-      other.clock.advance(
-        HOST_STANDING_BOUND_MS + 60_000 + RETURN_TO_TARGET_STABILITY_MS,
+        userId: "long-outage",
+        hostPublicKey: "key",
+        relayAttachUrl: "wss://relay.test/attach",
+        authRecovery: "revalidate" as const,
+        authEpoch: "lease",
+        openAuth: "session-grant-or-sign-in" as const,
+      };
+      const updateParks = () => {
+        const snapshot = kernel.snapshot();
+        refreshReturnParks((entry) => {
+          if (entry !== identity) return null;
+          if (snapshot.departedHostIds?.includes(entry.hostId))
+            return "departed";
+          if (
+            snapshot.servingPeer?.kind === "computer" &&
+            snapshot.servingPeer.hostId === entry.hostId
+          )
+            return "serving";
+          return null;
+        });
+      };
+      const parks = kernel.onChange(updateParks);
+      const readiness = subscribeRemoteSessionReadiness(updateParks);
+      const view = acquireRemoteSession(
+        identity,
+        { proactiveWakeEligible: true },
+        () => session,
       );
-      expect(otherStore.getState().servingPeer).toEqual({ kind: "pool" });
-      expect(otherKernel.snapshot().departedHostIds ?? []).toEqual([]);
-      expect(otherNotice).not.toHaveBeenCalled();
-    } finally {
-      closeOther?.();
-      parks.dispose();
-      readiness();
-      refreshReturnParks(() => null);
-      retireAllRemoteSessions();
-      session.close();
-      bridge.dispose();
-      kernel.dispose();
-      authority.dispose();
-      vi.useRealTimers();
-    }
-  });
+      let closeOther: (() => void) | null = null;
+      try {
+        kernel.sessionEstablished(
+          POOL_HOST_ID,
+          "pool",
+          "pool-direct",
+          undefined,
+        );
+        await new Promise<void>((resolve) => {
+          const off = session.subscribeAvailabilityRecovered(() => {
+            off();
+            resolve();
+          });
+          session.start();
+        });
+        expect(authority.engine.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: "host-1",
+        });
+        if (mode === "managed-stop") {
+          relay.hostAvailable = false;
+          const stopped = new Promise<void>((resolve) => {
+            const off = session.subscribeReadinessLost(() => {
+              off();
+              resolve();
+            });
+          });
+          await relay.sendSessionFatal({
+            code: HOST_STOPPING_FATAL_CODE,
+            reason: "The host is shutting down",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: true,
+            finalStop: { hostInstanceId: "old-instance" },
+          });
+          await stopped;
+          await vi.waitFor(() => expect(relay.attachGrants).toHaveLength(2), {
+            timeout: 5_000,
+          });
+          relay.openAckHostInstanceId = "new-instance";
+        } else {
+          relay.sendHostAttachment("host_detached");
+        }
+        authority.clock.advance(90_000);
+        expect(authority.engine.snapshot().servingPeer).toEqual({
+          kind: "pool",
+        });
+        expect(kernel.snapshot().departedHostIds).toContain("host-1");
+        const other = buildAuthority({
+          localHostId: null,
+          hosts: [
+            {
+              hostId: "host-1",
+              kind: "remote",
+              teamOwned: false,
+              route: "relay",
+            },
+          ],
+          identityKey: "opened-during-outage",
+          poolConfigured: true,
+        });
+        const otherKernel = await startKernel(other.client);
+        vi.resetModules();
+        const { mountSelectionAuthorityBridge: mountOtherBridge } =
+          await import("@/lib/host/selection-authority-bridge");
+        const { useSelectionAuthorityStore: otherStore } =
+          // The second renderer is an isolated module graph; this store is read only.
+          // eslint-disable-next-line selection-test/no-store-write
+          await import("@/stores/host/selection-authority-store");
+        const { toast: otherToast } = await import("sonner");
+        const otherNotice = vi.spyOn(otherToast, "info");
+        const otherBridge = mountOtherBridge({
+          client: other.client,
+          kernel: otherKernel,
+          hostLabels: HOST_LABELS,
+        });
+        closeOther = () => {
+          otherBridge.dispose();
+          otherKernel.dispose();
+          other.dispose();
+        };
+        otherKernel.sessionEstablished(
+          POOL_HOST_ID,
+          "other-pool",
+          "pool-direct",
+          undefined,
+        );
+        expect(otherStore.getState().servingPeer).toEqual({ kind: "pool" });
+        expect(otherKernel.snapshot().departedHostIds ?? []).toEqual([]);
+        otherNotice.mockClear();
+        view.close();
+        toastSpy.mockClear();
+        await vi.advanceTimersByTimeAsync(HOST_STANDING_BOUND_MS + 60_000);
+        authority.clock.advance(HOST_STANDING_BOUND_MS + 60_000);
+        expect(session.isClosed()).toBe(false);
+        expect(relay.attachGrants).toHaveLength(
+          mode === "managed-stop" ? 2 : 1,
+        );
+        relay.hostAvailable = true;
+        const returned = new Promise<void>((resolve) => {
+          const off = session.subscribeAvailabilityRecovered(() => {
+            off();
+            resolve();
+          });
+          relay.sendHostAttachment("host_attached");
+        });
+        await returned;
+        expect(authority.engine.snapshot().servingPeer).toEqual({
+          kind: "pool",
+        });
+        expect(toastSpy).not.toHaveBeenCalled();
+        authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+        expect(authority.engine.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: "host-1",
+        });
+        expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to host-1");
+        other.clock.advance(
+          HOST_STANDING_BOUND_MS + 60_000 + RETURN_TO_TARGET_STABILITY_MS,
+        );
+        expect(otherStore.getState().servingPeer).toEqual({ kind: "pool" });
+        expect(otherKernel.snapshot().departedHostIds ?? []).toEqual([]);
+        expect(otherNotice).not.toHaveBeenCalled();
+      } finally {
+        closeOther?.();
+        parks.dispose();
+        readiness();
+        refreshReturnParks(() => null);
+        retireAllRemoteSessions();
+        session.close();
+        bridge.dispose();
+        kernel.dispose();
+        authority.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps a ready Activate choice during a pending relay return", async () => {
     const authority = buildAuthority({
