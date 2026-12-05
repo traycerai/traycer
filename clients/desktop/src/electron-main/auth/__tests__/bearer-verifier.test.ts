@@ -371,6 +371,26 @@ describe("desktop bearer verifier", () => {
     },
   );
 
+  it("refuses a validly signed token whose header segment is not canonical base64url", async () => {
+    const key = createSigningKey("kid-1", "bearer");
+    const harness = buildHarness([key.publicJwk], nowMs);
+    const headerSegment = encodeSegment({ alg: "ML-DSA-65", kid: "kid-1" });
+    const spelledHeader = `${headerSegment.slice(0, 10)} ${headerSegment.slice(10)}`;
+    const payloadSegment = encodeSegment(
+      userBearerClaims(USER_ID, nowMs + 60_000),
+    );
+    expect(Buffer.from(spelledHeader, "base64url")).toEqual(
+      Buffer.from(headerSegment, "base64url"),
+    );
+
+    const token = key.signSegments(spelledHeader, payloadSegment);
+
+    expect(await harness.verifier.verify(token, USER_ID)).toBe(
+      "malformed-token",
+    );
+    expect(harness.urls).toEqual([]);
+  });
+
   it("refuses a signature of the wrong length before looking up a key", async () => {
     const key = createSigningKey("kid-1", "bearer");
     const harness = buildHarness([key.publicJwk], nowMs);

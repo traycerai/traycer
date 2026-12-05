@@ -10,6 +10,8 @@ export interface BearerSigningKey {
   /** The published public JWK, tagged with its signing class. */
   readonly publicJwk: Record<string, unknown>;
   sign(payload: Record<string, unknown>): string;
+  /** Signs the given encoded segments as they are spelled and joins them. */
+  signSegments(headerSegment: string, payloadSegment: string): string;
 }
 
 const ML_DSA_65_PUBLIC_KEY_BYTES = 1_952;
@@ -23,6 +25,18 @@ export function createSigningKey(
   // fixed SPKI prefix is checked against what the runtime itself encodes.
   const spki = publicKey.export({ format: "der", type: "spki" });
   const pub = spki.subarray(spki.length - ML_DSA_65_PUBLIC_KEY_BYTES);
+  const signSegments = (
+    headerSegment: string,
+    payloadSegment: string,
+  ): string => {
+    const signingInput = `${headerSegment}.${payloadSegment}`;
+    const signature = sign(
+      null,
+      Buffer.from(signingInput, "utf8"),
+      privateKey,
+    ).toString("base64url");
+    return `${signingInput}.${signature}`;
+  };
   return {
     kid,
     publicJwk: {
@@ -33,15 +47,12 @@ export function createSigningKey(
       use: "sig",
       traycer_class: signingClass,
     },
-    sign(payload) {
-      const signingInput = `${encodeSegment({ alg: "ML-DSA-65", kid })}.${encodeSegment(payload)}`;
-      const signature = sign(
-        null,
-        Buffer.from(signingInput, "utf8"),
-        privateKey,
-      ).toString("base64url");
-      return `${signingInput}.${signature}`;
-    },
+    sign: (payload) =>
+      signSegments(
+        encodeSegment({ alg: "ML-DSA-65", kid }),
+        encodeSegment(payload),
+      ),
+    signSegments,
   };
 }
 

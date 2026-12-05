@@ -270,19 +270,23 @@ export function createDesktopBearerVerifier(
         return "malformed-token";
       }
       const [headerPart, payloadPart, signaturePart] = parts;
-      const header = decodeSegment(headerPart, headerSchema);
+      const header = parseSegment(
+        decodeCanonicalBase64url(headerPart),
+        headerSchema,
+      );
       if (header === null) {
         return "malformed-token";
       }
       if (header.alg !== BEARER_ALGORITHM) {
         return "unsupported-algorithm";
       }
-      const claims = decodeSegment(payloadPart, claimsSchema);
+      const claims = parseSegment(
+        decodeCanonicalBase64url(payloadPart),
+        claimsSchema,
+      );
       if (claims === null) {
         return "malformed-token";
       }
-      // The header and payload need no such check: the signature covers their
-      // literal bytes, so any other spelling of them fails it.
       const signature = decodeCanonicalBase64url(signaturePart);
       if (
         signature === null ||
@@ -342,7 +346,10 @@ const expiryClaimSchema = z.object({ exp: z.number() });
 export function readBearerExpiryMs(token: string): number | null {
   const parts = token.split(".");
   if (parts.length !== 3) return null;
-  const claims = decodeSegment(parts[1], expiryClaimSchema);
+  const claims = parseSegment(
+    Buffer.from(parts[1], "base64url"),
+    expiryClaimSchema,
+  );
   return claims === null ? null : claims.exp * 1_000;
 }
 
@@ -351,7 +358,8 @@ export function readBearerExpiryMs(token: string): number | null {
  * (RFC 7515 §2), else `null`. `Buffer.from(…, "base64url")` also takes
  * padding, whitespace, the standard alphabet and stray characters, and ignores
  * the tail bits of a partial group, so one byte string has many spellings.
- * Revocation is remembered by the literal token string, so a second spelling
+ * RFC 7515 §5.2 refuses all but one for every segment of a compact JWS, and
+ * revocation is remembered by the literal token string, so a second spelling
  * of a revoked bearer must not verify.
  */
 function decodeCanonicalBase64url(encoded: string): Buffer | null {
@@ -359,11 +367,12 @@ function decodeCanonicalBase64url(encoded: string): Buffer | null {
   return bytes.toString("base64url") === encoded ? bytes : null;
 }
 
-function decodeSegment<T>(segment: string, schema: z.ZodType<T>): T | null {
+function parseSegment<T>(bytes: Buffer | null, schema: z.ZodType<T>): T | null {
+  if (bytes === null) {
+    return null;
+  }
   try {
-    const decoded: unknown = JSON.parse(
-      Buffer.from(segment, "base64url").toString("utf8"),
-    );
+    const decoded: unknown = JSON.parse(bytes.toString("utf8"));
     const parsed = schema.safeParse(decoded);
     return parsed.success ? parsed.data : null;
   } catch {
