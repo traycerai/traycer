@@ -175,49 +175,6 @@ describe("credentials WAL", () => {
     );
   });
 
-  it("recovers a prepared sign-out and keeps only the newest bounded account receipts", async () => {
-    const oldReceipts = Array.from({ length: 64 }, (_, index) => ({
-      accountHash: index.toString(16).padStart(16, "0"),
-      id: `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
-      epoch: index + 1,
-    }));
-    const receipt = {
-      accountHash: credentialAccountHash(CREDS.user.id),
-      emailHash: credentialAccountHash(CREDS.user.email),
-      id: "00000000-0000-4000-8000-000000000080",
-      epoch: 65,
-    };
-    await writeCredentialsFile(paths.credentialsPath, CREDS, 0);
-    await writeSidecarState(paths.metaPath, {
-      epoch: 64,
-      lastMutation: "signIn",
-      mtimeFloorMs: 0,
-      accountRetirements: oldReceipts,
-      pending: {
-        op: "signOut",
-        nextEpoch: receipt.epoch,
-        targetDigest: null,
-        floorCandidate: 0,
-        accountRetirement: receipt,
-      },
-    });
-    expect(
-      await runInitGate({ paths, lockPath, waitMs: 1_000, pollIntervalMs: 10 }),
-    ).toBe("ready");
-    expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
-    const read = await readSidecar(paths.metaPath);
-    expect(read).toMatchObject({
-      kind: "present",
-      state: {
-        pending: null,
-      },
-    });
-    expect((await history()).receipts).toEqual([
-      ...oldReceipts.slice(1),
-      { ...receipt, epoch: SIGN_OUT_RANGE, legacyCoreEpoch: receipt.epoch },
-    ]);
-  });
-
   it("records the newest receipt epoch its cap drops, and nothing for a superseded one", async () => {
     const receipts = Array.from({ length: 64 }, (_, index) => ({
       accountHash: credentialAccountHash(`user-${index}`),
@@ -286,58 +243,6 @@ describe("credentials WAL", () => {
       lastMutation: "signIn",
     });
     expect((await history()).evictedThrough).toBe(first?.epoch);
-  });
-
-  it("bounds what an older writer may have dropped from its full receipt list", async () => {
-    const receipts = Array.from({ length: 64 }, (_, index) => ({
-      accountHash: index.toString(16).padStart(16, "0"),
-      id: `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
-      epoch: 2 * index + 10,
-    }));
-    // What a writer that predates the watermark leaves: the list, capped.
-    writeFileSync(
-      paths.metaPath,
-      JSON.stringify({
-        epoch: 200,
-        lastMutation: "signIn",
-        mtimeFloorMs: 0,
-        pending: null,
-        accountRetirements: receipts,
-      }),
-    );
-    const read = await readSidecar(paths.metaPath);
-    expect(read).toMatchObject({
-      kind: "present",
-      state: { retirementsEvictedThrough: 9 },
-    });
-    if (read.kind !== "present") throw new Error("sidecar did not read");
-
-    // Seed before rewriting the core.
-    expect((await history()).evictedThrough).toBe(9);
-    committed(
-      await commitMutation({
-        paths,
-        op: "signIn",
-        target: { kind: "write", credentials: CREDS },
-        currentState: read.state,
-      }),
-    );
-    expect((await history()).evictedThrough).toBe(9);
-
-    // A list that is not full has dropped nothing.
-    writeFileSync(
-      paths.metaPath,
-      JSON.stringify({
-        epoch: 200,
-        lastMutation: "signIn",
-        mtimeFloorMs: 0,
-        pending: null,
-        accountRetirements: receipts.slice(1),
-      }),
-    );
-    const partial = await readSidecar(paths.metaPath);
-    if (partial.kind !== "present") throw new Error("sidecar did not read");
-    expect(partial.state.retirementsEvictedThrough).toBeUndefined();
   });
 
   describe("digestCredentials", () => {
@@ -680,29 +585,18 @@ describe("credentials WAL", () => {
     });
 
     // A current writer prepares its sign-out at the next range; a released
-    // writer prepared it one epoch on, and recovery carries its receipt into
-    // the range so the sign-out still names its account.
+    // writer prepared it one epoch on.
     it.each([
       ["a current writer's", SIGN_OUT_RANGE],
       ["a released writer's", 3],
     ])(
-      "completes %s prepared sign-out with one marker advance and one receipt",
+      "completes %s prepared sign-out with one marker advance",
       async (_writer, preparedEpoch) => {
         await recordCredentialsSignOut(paths.credentialsPath);
         const markerPath = credentialsSignOutGenerationPath(
           paths.credentialsPath,
         );
         const previousMarker = readFileSync(markerPath, "utf8");
-        const earlier = {
-          accountHash: credentialAccountHash("u0"),
-          id: "00000000-0000-4000-8000-000000000001",
-          epoch: 1,
-        };
-        const receipt = {
-          accountHash: credentialAccountHash(CREDS.user.id),
-          id: "00000000-0000-4000-8000-000000000002",
-          epoch: preparedEpoch,
-        };
         await writeCredentialsFile(paths.credentialsPath, CREDS, 0);
         const recovered = await recoverPending({
           paths,
@@ -710,14 +604,11 @@ describe("credentials WAL", () => {
             epoch: 2,
             lastMutation: "signIn",
             mtimeFloorMs: 0,
-            accountRetirements: [earlier],
-            retirementsEvictedThrough: 0,
             pending: {
               op: "signOut",
               nextEpoch: preparedEpoch,
               targetDigest: null,
               floorCandidate: 0,
-              accountRetirement: receipt,
             },
           },
         });
@@ -728,16 +619,6 @@ describe("credentials WAL", () => {
           mtimeFloorMs: 0,
           pending: null,
         });
-        expect((await history()).receipts).toEqual([
-          earlier,
-          preparedEpoch === SIGN_OUT_RANGE
-            ? receipt
-            : {
-                ...receipt,
-                epoch: SIGN_OUT_RANGE,
-                legacyCoreEpoch: preparedEpoch,
-              },
-        ]);
         expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
         expect(await readSidecar(paths.metaPath)).toEqual({
           kind: "present",
@@ -746,24 +627,14 @@ describe("credentials WAL", () => {
       },
     );
 
-    // One sign-out is one receipt and one range advance: a current writer's
+    // One sign-out is one range advance: a current writer's
     // sign-out already began its range, and a released writer's did not.
     it.each([
       ["a current writer's", SIGN_OUT_RANGE, SIGN_OUT_RANGE],
       ["a released writer's", 5, SIGN_OUT_RANGE],
     ])(
-      "keeps %s committed sign-out's receipts, watermark and undo digest, with one range advance, when it rolls back a write that never landed",
+      "keeps %s committed sign-out's undo digest, with one range advance, when it rolls back a write that never landed",
       async (_writer, signedOutEpoch, recoveredEpoch) => {
-        const earlier = {
-          accountHash: credentialAccountHash("u0"),
-          id: "00000000-0000-4000-8000-000000000005",
-          epoch: 2,
-        };
-        const signedOut = {
-          accountHash: credentialAccountHash(CREDS.user.id),
-          id: "00000000-0000-4000-8000-000000000003",
-          epoch: signedOutEpoch,
-        };
         await writeCredentialsFile(
           paths.credentialsPath,
           { ...CREDS, token: "stray" },
@@ -776,8 +647,6 @@ describe("credentials WAL", () => {
             lastMutation: "signOut",
             mtimeFloorMs: 0,
             undoTokenDigest: "a".repeat(64),
-            accountRetirements: [earlier, signedOut],
-            retirementsEvictedThrough: 1,
             pending: {
               op: "signIn",
               nextEpoch: signedOutEpoch + 1,
@@ -793,25 +662,12 @@ describe("credentials WAL", () => {
           pending: null,
           undoTokenDigest: "a".repeat(64),
         });
-        expect(await history()).toEqual({
-          receipts: [
-            earlier,
-            signedOutEpoch === recoveredEpoch
-              ? signedOut
-              : {
-                  ...signedOut,
-                  epoch: recoveredEpoch,
-                  legacyCoreEpoch: signedOutEpoch,
-                },
-          ],
-          evictedThrough: 1,
-        });
         expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();
       },
     );
 
     it.each(["a sign-out", "a prepared sign-out's recovery"] as const)(
-      "commits its account's receipt in %s whose marker cannot be replaced",
+      "completes %s whose marker cannot be replaced",
       async (transition) => {
         const markerPath = credentialsSignOutGenerationPath(
           paths.credentialsPath,
@@ -852,11 +708,6 @@ describe("credentials WAL", () => {
                     nextEpoch: SIGN_OUT_RANGE,
                     targetDigest: null,
                     floorCandidate: 0,
-                    accountRetirement: {
-                      accountHash,
-                      id: "00000000-0000-4000-8000-000000000004",
-                      epoch: SIGN_OUT_RANGE,
-                    },
                   },
                 },
               });
@@ -866,9 +717,11 @@ describe("credentials WAL", () => {
           lastMutation: "signOut",
           pending: null,
         });
-        expect((await history()).receipts).toEqual([
-          expect.objectContaining({ accountHash, epoch: SIGN_OUT_RANGE }),
-        ]);
+        expect((await history()).receipts).toEqual(
+          transition === "a sign-out"
+            ? [expect.objectContaining({ accountHash, epoch: SIGN_OUT_RANGE })]
+            : [],
+        );
         expect(await readSidecar(paths.metaPath)).toEqual({
           kind: "present",
           state,

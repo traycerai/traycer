@@ -32,12 +32,20 @@ vi.hoisted(() => {
 });
 
 const retirementFault = vi.hoisted(() => ({
-  phase: "" as "" | "journal" | "prepare" | "unlink" | "finalize" | "promotion",
+  phase: "" as
+    | ""
+    | "journal"
+    | "prepare"
+    | "prepare-io"
+    | "unlink"
+    | "finalize"
+    | "promotion",
   credentialsPath: "",
   metaPath: "",
   journalPath: "",
   journalRenames: 0,
   failPromotionSync: false,
+  journalReadFails: false,
   reportMalformedAfterUnlink: false,
   rejectStageUntilReserveReleased: false,
   stageSpaceFailures: 0,
@@ -49,6 +57,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     readFile: vi.fn((...args: Parameters<typeof actual.readFile>) => {
       const path = String(args[0]);
+      if (
+        retirementFault.journalReadFails &&
+        path === retirementFault.journalPath
+      )
+        return Promise.reject(
+          Object.assign(new Error("journal read denied"), { code: "EACCES" }),
+        );
       return retirementFault.reportMalformedAfterUnlink &&
         path === retirementFault.credentialsPath &&
         !existsSync(path)
@@ -98,9 +113,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         (retirementFault.phase === "journal" &&
           dst === retirementFault.journalPath) ||
         (retirementFault.phase === "prepare" &&
-          ((dst === retirementFault.metaPath && src.includes(".retirement-")) ||
-            (dst === retirementFault.journalPath &&
-              retirementFault.journalRenames > 1))) ||
+          dst === retirementFault.metaPath) ||
+        (retirementFault.phase === "prepare-io" &&
+          dst === retirementFault.metaPath &&
+          src.includes(".retirement-")) ||
         (retirementFault.phase === "finalize" &&
           dst === retirementFault.metaPath &&
           !src.includes(".retirement-")) ||
@@ -175,6 +191,7 @@ describe("credentials mutation store", () => {
     ["journal", false],
     ["prepare-replacement", false],
     ["prepare-rotation", false],
+    ["prepare-io", false],
     ["unlink", true],
     ["finalize", true],
     ["promotion", true],
@@ -203,9 +220,12 @@ describe("credentials mutation store", () => {
       retirementFault.phase = prepareFailed ? "prepare" : phase;
       try {
         const result = await store.signOut(null, undefined);
-        const expected = { "": "deleted", unlink: "commit-failed" };
         expect(result.outcome).toBe(
-          phase === "" || phase === "unlink" ? expected[phase] : "disk-full",
+          prepareFailed || phase === "finalize"
+            ? "disk-full"
+            : phase === "unlink"
+              ? "commit-failed"
+              : "deleted",
         );
       } finally {
         retirementFault.phase = "";
@@ -213,7 +233,9 @@ describe("credentials mutation store", () => {
       const hasStage = readdirSync(fixture.workDir).some((name) =>
         name.includes(".retirement-"),
       );
-      expect(hasStage).toBe(phase === "journal" || prepareFailed);
+      expect(hasStage).toBe(
+        phase === "journal" || phase === "prepare-io" || prepareFailed,
+      );
       if (phase === "unlink") {
         await expect(store.readAccountRetirements(500)).rejects.toThrow(
           "unresolved",
@@ -223,10 +245,7 @@ describe("credentials mutation store", () => {
       const successor = { ...CREDS, token: "released-successor" };
       // A failed prepare must stay unproved even when the released replacement
       // advances the core past the intended sign-out epoch.
-      await releasedWrite(
-        successor,
-        phase !== "journal" && phase !== "prepare-rotation",
-      );
+      await releasedWrite(successor, phase !== "prepare-rotation");
       if (phase === "prepare-replacement") await releasedWrite(successor, true);
       const restarted = makeStore();
       expect(await restarted.readAccountRetirements(500)).toEqual({
@@ -434,6 +453,40 @@ describe("credentials mutation store", () => {
     },
   );
 
+  it("keeps an intact journal and its watermark when another account signs out during a read fault", async () => {
+    const store = makeStore();
+    await seedSignedIn(store);
+    const journalPath = credentialsRetirementsPath(fixture.credentialsPath);
+    writeFileSync(
+      journalPath,
+      JSON.stringify({ receipts: [], evictedThrough: 1, pending: null }),
+    );
+    expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
+    const prior = await store.readAccountRetirements(500);
+    expect(prior.evictedThrough).toBe(1);
+    expect(prior.receipts).toHaveLength(1);
+    const other = {
+      ...CREDS,
+      token: "other-token",
+      user: { ...CREDS.user, id: "other-user" },
+    };
+    expect((await store.signIn(other, false, null)).outcome).toBe("applied");
+    const bytes = readFileSync(journalPath, "utf8");
+    retirementFault.journalPath = journalPath;
+    retirementFault.journalReadFails = true;
+    try {
+      await expect(store.readAccountRetirements(500)).rejects.toThrow(
+        "unreadable",
+      );
+      expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
+      expect(await store.read()).toBeNull();
+      expect(readFileSync(journalPath, "utf8")).toBe(bytes);
+    } finally {
+      retirementFault.journalReadFails = false;
+    }
+    expect(await makeStore().readAccountRetirements(500)).toEqual(prior);
+  });
+
   it("recovers a published core sign-out on startup with an unreadable journal", async () => {
     const store = makeStore();
     await seedSignedIn(store);
@@ -481,8 +534,11 @@ describe("credentials mutation store", () => {
           onRemoved,
           onDiscarded: () => undefined,
         }),
-      ).toEqual({ kind: "failed" });
-      expect(onRemoved).not.toHaveBeenCalled();
+      ).toMatchObject({ kind: "deleted", accountId: CREDS.user.id });
+      expect(onRemoved).toHaveBeenCalledOnce();
+      expect(onRemoved.mock.calls[0][0]).not.toHaveProperty(
+        "accountRetirement",
+      );
       expect(existsSync(fixture.credentialsPath)).toBe(false);
       await expect(store.readAccountRetirements(500)).rejects.toThrow(
         "unresolved",
@@ -508,9 +564,16 @@ describe("credentials mutation store", () => {
       retirementFault.failPromotionSync = true;
       const successor = { ...CREDS, token: "after-proved-unlink" };
       try {
-        expect((await store.signOut(null, undefined)).outcome).toBe(
-          "commit-failed",
-        );
+        const signOut = await store.signOutIfAccount({
+          accountId: CREDS.user.id,
+          expectedToken: CREDS.token,
+          cancellation: null,
+          signal: null,
+          onRemoved: () => undefined,
+          onDiscarded: () => undefined,
+        });
+        expect(signOut.kind).toBe("deleted");
+        expect(signOut).not.toHaveProperty("accountRetirement");
         expect(retirementFault.journalRenames).toBe(2);
         expect(await store.read()).toBeNull();
         const restarted = makeStore();
@@ -543,61 +606,6 @@ describe("credentials mutation store", () => {
       ).toEqual(history);
     },
   );
-
-  it("publishes the normalized legacy receipt after a crash following the core finalize", async () => {
-    const store = makeStore();
-    await seedSignedIn(store);
-    const receipt = {
-      accountHash: credentialAccountHash(CREDS.user.id),
-      id: "00000000-0000-4000-8000-000000000080",
-      epoch: 2,
-    };
-    await writeSidecarState(fixture.metaPath, {
-      epoch: 1,
-      lastMutation: "signIn",
-      mtimeFloorMs: 0,
-      pending: {
-        op: "signOut",
-        nextEpoch: receipt.epoch,
-        targetDigest: null,
-        floorCandidate: 0,
-        accountRetirement: receipt,
-      },
-    });
-    retirementFault.journalPath = credentialsRetirementsPath(
-      fixture.credentialsPath,
-    );
-    retirementFault.journalRenames = 0;
-    retirementFault.phase = "promotion";
-    try {
-      expect(
-        await runInitGate({
-          paths: {
-            credentialsPath: fixture.credentialsPath,
-            metaPath: fixture.metaPath,
-          },
-          lockPath: fixture.lockPath,
-          waitMs: 500,
-          pollIntervalMs: 15,
-        }),
-      ).toBe("ready");
-      expect(await store.read()).toBeNull();
-      expect(await readSidecar(fixture.metaPath)).toMatchObject({
-        kind: "present",
-        state: { epoch: 2 ** 24, lastMutation: "signOut", pending: null },
-      });
-      await expect(store.readAccountRetirements(500)).rejects.toThrow();
-    } finally {
-      retirementFault.phase = "";
-    }
-    const observation = await makeStore().observe(CREDS.token);
-    const normalized = {
-      ...receipt,
-      epoch: 2 ** 24,
-    };
-    expect(observation.accountRetirement).toEqual(normalized);
-    expect(observation.retirementHistory?.receipts).toEqual([normalized]);
-  });
 
   it("uses the credential reserve when creating its publication stage hits ENOSPC", async () => {
     const store = makeStore();

@@ -16,18 +16,11 @@ import {
   type StoredCredentials,
 } from "./credentials";
 import { withCredentialsLock } from "./credentials-lock";
-import {
-  EPOCHS_PER_SIGN_OUT_GENERATION,
-  nextSignOutEpoch,
-  recordCredentialsSignOut,
-} from "./credentials-sign-out";
+import { recordCredentialsSignOut } from "./credentials-sign-out";
 import {
   ACCOUNT_HASH_PATTERN,
   coreLostRetirementProof,
   isEpoch,
-  MAX_ACCOUNT_RETIREMENTS,
-  normalizeCompletedRetirement,
-  parseAccountRetirement,
   preserveUnprovedRetirement,
   publishRetirementPrepare,
   reconcileRetirements,
@@ -66,8 +59,6 @@ export interface PendingRecord {
   // sign-out (a delete has no target content).
   readonly targetDigest: string | null;
   readonly undoTokenDigest?: string;
-  /** Read only for migration from the pre-journal WAL. */
-  readonly accountRetirement?: CredentialAccountRetirement;
   // `max(prior floor, F mtime)` captured before any F mutation, carried so a
   // delete->recreate keeps the host owner cache strictly advancing.
   readonly floorCandidate: number;
@@ -81,10 +72,6 @@ export interface SidecarState {
   readonly pending: PendingRecord | null;
   // Identifies a conditional undo without retaining the bearer.
   readonly undoTokenDigest?: string;
-  /** Read only for migration from the pre-journal WAL. */
-  readonly accountRetirements?: readonly CredentialAccountRetirement[];
-  /** The greatest receipt epoch evicted by the pre-journal WAL. */
-  readonly retirementsEvictedThrough?: number;
 }
 
 export type SidecarReadResult =
@@ -139,6 +126,8 @@ export function digestCredentials(credentials: StoredCredentials): string {
 
 // A released writer treats the epoch as a single integer. Its plus-one
 // interactive mutation stays in the same range unless it exhausts that range.
+const EPOCHS_PER_SIGN_OUT_GENERATION = 2 ** 24;
+
 export function credentialsSignOutGeneration(epoch: number): number {
   return Math.floor(epoch / EPOCHS_PER_SIGN_OUT_GENERATION);
 }
@@ -150,7 +139,9 @@ export function credentialsSignOutGeneration(epoch: number): number {
 function nextEpochFor(op: MutationKind, currentEpoch: number): number {
   let nextEpoch = currentEpoch;
   if (op === "signOut") {
-    nextEpoch = nextSignOutEpoch(currentEpoch);
+    nextEpoch =
+      (credentialsSignOutGeneration(currentEpoch) + 1) *
+      EPOCHS_PER_SIGN_OUT_GENERATION;
   } else if (op === "signIn") {
     nextEpoch += 1;
   }
@@ -221,11 +212,6 @@ export async function writeSidecarState(
   await writeJsonFileAtomic(metaPath, state, SIDECAR_MODE);
 }
 
-function coreState(state: SidecarState): SidecarState {
-  const { accountRetirements, retirementsEvictedThrough, ...core } = state;
-  return core;
-}
-
 /**
  * Runs prepare -> apply -> finalize for one mutation, all under a lock the
  * caller already holds. Returns `committed` with the new sidecar state, or
@@ -282,7 +268,7 @@ export async function commitMutation(args: {
     target.kind === "delete" ? target.undoTokenDigest : undefined;
   const undo = undoTokenDigest === undefined ? {} : { undoTokenDigest };
   let accountRetirement =
-    namedRemoval !== undefined && target.kind === "delete"
+    history !== null && namedRemoval !== undefined && target.kind === "delete"
       ? {
           accountHash: namedRemoval,
           ...(typeof target.retirementEmailHash === "string" &&
@@ -301,8 +287,8 @@ export async function commitMutation(args: {
     ...undo,
   };
 
-  const prepare = { ...coreState(currentState), pending };
-  if (accountRetirement !== undefined) {
+  const prepare = { ...currentState, pending };
+  if (accountRetirement !== undefined && history !== null) {
     try {
       if (
         !(await publishRetirementPrepare(
@@ -335,20 +321,21 @@ export async function commitMutation(args: {
           pending: null,
           ...undo,
         });
-        if (accountRetirement !== undefined) {
-          const published = await reconcileRetirements(paths, {
-            kind: "present",
-            state,
-          });
-          const receiptId = accountRetirement.id;
-          if (!published.receipts.some(({ id }) => id === receiptId))
-            throw new Error("Credential retirement evidence is unresolved");
-        }
+        const receiptId = accountRetirement?.id;
+        const published =
+          receiptId === undefined
+            ? undefined
+            : (
+                await reconcileRetirements(paths, {
+                  kind: "present",
+                  state,
+                }).catch(() => undefined)
+              )?.receipts.find(({ id }) => id === receiptId);
         return {
           kind: "committed",
           state,
           mtimeMs: null,
-          ...(accountRetirement === undefined ? {} : { accountRetirement }),
+          ...(published === undefined ? {} : { accountRetirement: published }),
         };
       }
       const { mtimeMs } = await writeCredentialsFile(
@@ -394,7 +381,6 @@ export async function commitMutation(args: {
 async function recoverPendingCore(args: {
   readonly paths: CommitPaths;
   readonly state: SidecarState;
-  readonly journal: RetirementJournal | null;
 }): Promise<SidecarState> {
   const { paths, state } = args;
   const pending = state.pending;
@@ -447,20 +433,14 @@ async function recoverPendingCore(args: {
     // advances it. A current writer's already did, and one sign-out is one
     // advance. The write that never landed added no receipt.
     const epoch = signedOutRangeEpoch(state.epoch);
-    await normalizeCompletedRetirement(
-      paths,
-      args.journal,
-      state.epoch,
-      epoch,
-    ).catch(() => undefined);
     return finalizeSignOut(paths, {
-      ...coreState(state),
+      ...state,
       epoch,
       mtimeFloorMs: Math.max(state.mtimeFloorMs, pending.floorCandidate),
       pending: null,
     });
   }
-  return finalize(paths.metaPath, { ...coreState(state), pending: null });
+  return finalize(paths.metaPath, { ...state, pending: null });
 }
 
 /**
@@ -514,7 +494,7 @@ export async function runInitGate(args: {
   }
 }
 
-/** Seed or reconcile the journal before core recovery can erase legacy evidence. */
+/** Reconcile retirement evidence without making journal I/O a prerequisite for auth. */
 export async function recoverCredentialsCore(
   paths: CommitPaths,
   core: SidecarReadResult,
@@ -530,7 +510,7 @@ export async function recoverCredentialsCore(
   if (state !== null && pending !== null) {
     const recovered = {
       kind: "present" as const,
-      state: await recoverPendingCore({ paths, state, journal }),
+      state: await recoverPendingCore({ paths, state }),
     };
     await reconcileRetirementsForCore(paths, recovered);
     return recovered;
@@ -550,39 +530,6 @@ export async function recoverPending(args: {
   if (recovered.kind !== "present")
     throw new Error("Missing recovered credentials core");
   return recovered.state;
-}
-
-/** The watermark after the cap drops the oldest of `receipts`. */
-function evictionWatermark(
-  previous: number | undefined,
-  receipts: readonly CredentialAccountRetirement[],
-): Pick<SidecarState, "retirementsEvictedThrough"> {
-  const dropped = receipts.slice(
-    0,
-    Math.max(0, receipts.length - MAX_ACCOUNT_RETIREMENTS),
-  );
-  const through = Math.max(
-    previous ?? 0,
-    ...dropped.map((receipt) => receipt.epoch),
-  );
-  return through === 0 && receipts.length < MAX_ACCOUNT_RETIREMENTS
-    ? {}
-    : { retirementsEvictedThrough: through };
-}
-
-/**
- * An older writer keeps the receipts, oldest first and capped, but not the
- * watermark. The list never shrinks, so a full one may have dropped any
- * receipt older than its oldest: the newest epoch that can have been dropped
- * is the one before it.
- */
-function watermarkFromList(
-  receipts: readonly CredentialAccountRetirement[],
-): number | undefined {
-  const oldestKept = receipts.at(-MAX_ACCOUNT_RETIREMENTS);
-  return receipts.length < MAX_ACCOUNT_RETIREMENTS || oldestKept === undefined
-    ? undefined
-    : oldestKept.epoch - 1;
 }
 
 async function finalize(
@@ -624,28 +571,11 @@ function parseSidecar(raw: string): SidecarState | null {
   }
   const pending = parsePending(obj.pending);
   if (pending === "invalid") return null;
-  const parsedReceipts: CredentialAccountRetirement[] = [];
-  for (const entry of Array.isArray(obj.accountRetirements)
-    ? obj.accountRetirements
-    : []) {
-    const receipt = parseAccountRetirement(entry);
-    if (receipt !== undefined && receipt.epoch <= obj.epoch) {
-      parsedReceipts.push(receipt);
-    }
-  }
-  const accountRetirements = parsedReceipts.slice(-MAX_ACCOUNT_RETIREMENTS);
-  const recordedWatermark =
-    isEpoch(obj.retirementsEvictedThrough) &&
-    obj.retirementsEvictedThrough <= obj.epoch
-      ? obj.retirementsEvictedThrough
-      : watermarkFromList(parsedReceipts);
   return {
     epoch: obj.epoch,
     lastMutation: obj.lastMutation,
     mtimeFloorMs: obj.mtimeFloorMs,
     pending,
-    ...(accountRetirements.length === 0 ? {} : { accountRetirements }),
-    ...evictionWatermark(recordedWatermark, parsedReceipts),
     ...(typeof obj.undoTokenDigest === "string" &&
     obj.lastMutation === "signOut"
       ? { undoTokenDigest: obj.undoTokenDigest }
@@ -676,18 +606,11 @@ function parsePending(value: unknown): PendingRecord | null | "invalid" {
     }
     targetDigest = obj.targetDigest;
   }
-  const retirement =
-    obj.op === "signOut" && obj.undoTokenDigest === undefined
-      ? parseAccountRetirement(obj.accountRetirement)
-      : undefined;
   return {
     op: obj.op,
     nextEpoch: obj.nextEpoch,
     targetDigest,
     floorCandidate: obj.floorCandidate,
-    ...(retirement?.epoch === obj.nextEpoch
-      ? { accountRetirement: retirement }
-      : {}),
     ...(typeof obj.undoTokenDigest === "string" && obj.op === "signOut"
       ? { undoTokenDigest: obj.undoTokenDigest }
       : {}),

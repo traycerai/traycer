@@ -34,12 +34,8 @@ import {
 import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import {
   credentialAccountHash,
-  digestCredentials,
   readSidecar,
-  recoverPending,
-  writeSidecarState,
   type CredentialRetirementHistory,
-  type SidecarState,
 } from "@traycer/protocol/config/credentials-wal";
 import { credentialsSignOutGenerationPath } from "@traycer/protocol/config/credentials-sign-out";
 import { credentialsRetirementsPath } from "@traycer/protocol/config/credentials-retirements";
@@ -3660,121 +3656,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     });
     expect(await relaunched.get()).toBeNull();
   });
-
-  // A writer from before sign-out ranges leaves A's sign-out at an epoch inside
-  // the range. Recovery moves the epoch into the range and the receipt with it,
-  // so a watcher still on B reads A's sign-out by name and B keeps its records.
-  it.each([
-    "prepared sign-out",
-    "sign-in over its committed sign-out",
-  ] as const)(
-    "retires only the account a pre-range writer's %s names, never the watched one",
-    async (left) => {
-      const watchListeners: Array<
-        (event: string, filename: string | Buffer | null) => void
-      > = [];
-      const app = new FileTokenStore({
-        environment: ENVIRONMENT,
-        authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (dir, listener) => {
-          watchListeners.push(listener);
-          return watch(dir, () => undefined);
-        },
-      });
-      stores.push(app);
-      await app.signIn(
-        { token: "watched-b", refreshToken: "watched-b-rt" },
-        IDENTITY,
-      );
-      const fixture = await registerAccountRetirement(
-        app,
-        "watched-b",
-        undefined,
-      );
-      const path = credentialsPath();
-      const paths = { credentialsPath: path, metaPath: `${path}.meta.json` };
-      const signedIn = await readSidecar(paths.metaPath);
-      if (signedIn.kind !== "present") throw new Error("missing sidecar");
-      const accountA: StoredCredentials = {
-        token: "pre-range-a",
-        refreshToken: "pre-range-a-rt",
-        savedAt: new Date().toISOString(),
-        user: { id: "pre-range-a", email: "a@traycer.ai", name: "A" },
-      };
-      const named = {
-        accountHash: credentialAccountHash(accountA.user.id),
-        id: "00000000-0000-4000-8000-0000000000a1",
-        epoch: signedIn.state.epoch + 2,
-      };
-      const floorCandidate = signedIn.state.mtimeFloorMs;
-      let state: SidecarState;
-      if (left === "prepared sign-out") {
-        await writeCredentialsFile(path, accountA, floorCandidate);
-        state = {
-          ...signedIn.state,
-          epoch: signedIn.state.epoch + 1,
-          pending: {
-            op: "signOut",
-            nextEpoch: named.epoch,
-            targetDigest: null,
-            floorCandidate,
-            accountRetirement: named,
-          },
-        };
-      } else {
-        await deleteCredentialsFile(path);
-        state = {
-          ...signedIn.state,
-          epoch: named.epoch,
-          lastMutation: "signOut",
-          accountRetirements: [named],
-          pending: {
-            op: "signIn",
-            nextEpoch: named.epoch + 1,
-            targetDigest: digestCredentials(accountA),
-            floorCandidate,
-          },
-        };
-      }
-      await writeSidecarState(paths.metaPath, state);
-      const removals: string[] = [];
-      const absences: string[] = [];
-      const histories: Array<CredentialRetirementHistory | null> = [];
-      const stops = [
-        app.onCredentialRemoved(({ accountId }) => removals.push(accountId)),
-        app.onCredentialAbsent(({ accountId }) => absences.push(accountId)),
-        app.onAccountRetirements((history) => histories.push(history)),
-      ];
-
-      try {
-        // The current writer recovers before the watcher's first read.
-        await recoverPending({ paths, state });
-        const [deliverWatchEvent] = watchListeners;
-        deliverWatchEvent("rename", basename(path));
-        await vi.waitFor(
-          () => {
-            expect(histories.at(-1)?.receipts.map(({ id }) => id)).toEqual([
-              named.id,
-            ]);
-          },
-          { timeout: WATCHER_DELIVERY_TIMEOUT_MS },
-        );
-        expect(removals).toEqual([]);
-        expect(absences).toEqual([IDENTITY.id]);
-        expect(histories.at(-1)?.receipts).toEqual([
-          { ...named, epoch: 2 ** 24 },
-        ]);
-        await fixture.state.flush();
-        expect(
-          (await fixture.readAccount())?.records[fixture.key]?.value,
-        ).toEqual(fixture.picks);
-      } finally {
-        for (const stop of stops) stop();
-        await fixture.dispose();
-      }
-    },
-    WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
-  );
 
   // A sign-out marker that cannot be written no longer blocks sign-out, and
   // the account's records are still retired: the receipt is in the WAL.

@@ -14,7 +14,6 @@ import {
   renameWithWindowsRetry,
   writeJsonFileAtomic,
 } from "./credentials-fs";
-import { nextSignOutEpoch } from "./credentials-sign-out";
 import type {
   CommitPaths,
   SidecarReadResult,
@@ -33,11 +32,6 @@ export interface CredentialAccountRetirement {
   readonly epoch: number;
 }
 
-interface JournalReceipt extends CredentialAccountRetirement {
-  /** The original WAL epoch of an imported prepare. */
-  readonly legacyCoreEpoch?: number;
-}
-
 export interface CredentialRetirementHistory {
   readonly receipts: readonly CredentialAccountRetirement[];
   readonly evictedThrough: number;
@@ -48,12 +42,11 @@ export const EMPTY_RETIREMENT_HISTORY: CredentialRetirementHistory = {
   evictedThrough: 0,
 };
 
-interface RetirementIntent extends JournalReceipt {
+interface RetirementIntent extends CredentialAccountRetirement {
   readonly unavailable?: true;
 }
 
 export interface RetirementJournal extends CredentialRetirementHistory {
-  readonly receipts: readonly JournalReceipt[];
   readonly pending: RetirementIntent | null;
 }
 
@@ -69,9 +62,9 @@ export function isEpoch(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-export function parseAccountRetirement(
+function parseAccountRetirement(
   value: unknown,
-): JournalReceipt | undefined {
+): CredentialAccountRetirement | undefined {
   if (value === null || typeof value !== "object") return undefined;
   if (
     "accountHash" in value &&
@@ -92,29 +85,16 @@ export function parseAccountRetirement(
       ACCOUNT_HASH_PATTERN.test(value.emailHash)
         ? { emailHash: value.emailHash }
         : {}),
-      ...("legacyCoreEpoch" in value &&
-      isEpoch(value.legacyCoreEpoch) &&
-      value.legacyCoreEpoch < value.epoch
-        ? { legacyCoreEpoch: value.legacyCoreEpoch }
-        : {}),
     };
   }
   return undefined;
 }
 
-export function retirementHistoryOf(
-  journal: RetirementJournal,
-): CredentialRetirementHistory {
-  return {
-    receipts: journal.receipts.map(
-      ({ legacyCoreEpoch, ...receipt }) => receipt,
-    ),
-    evictedThrough: journal.evictedThrough,
-  };
-}
-
 export class RetirementJournalReadError extends Error {
-  constructor(cause: unknown) {
+  constructor(
+    cause: unknown,
+    readonly invalidBytes: boolean,
+  ) {
     super("Credential retirement journal is unreadable", { cause });
     this.name = "RetirementJournalReadError";
   }
@@ -126,12 +106,12 @@ async function readJournal(path: string): Promise<RetirementJournal | null> {
     raw = await readFile(path, "utf8");
   } catch (error) {
     if (errorCode(error) === "ENOENT") return null;
-    throw new RetirementJournalReadError(error);
+    throw new RetirementJournalReadError(error, false);
   }
   try {
     return parseJournal(raw);
   } catch (error) {
-    throw new RetirementJournalReadError(error);
+    throw new RetirementJournalReadError(error, true);
   }
 }
 
@@ -250,7 +230,7 @@ export async function preserveUnprovedRetirement(
   if (intent === null) return;
   try {
     // An intact stage already prevents a later core advance from proving this intent.
-    if (await hasStage(stagePath(paths, intent.id))) return;
+    if (await hasStage(stagePath(paths, intent.id)).catch(() => false)) return;
     if (intent.unavailable) {
       // A previous invalidation may have renamed the journal but failed to sync it.
       await syncDirectory(paths.metaPath);
@@ -265,7 +245,7 @@ export async function preserveUnprovedRetirement(
   }
 }
 
-/** Called under credentials.lock, before an old-format core can be rewritten. */
+/** Called with credentials.lock held. */
 export async function reconcileRetirements(
   paths: CommitPaths,
   core: SidecarReadResult,
@@ -303,11 +283,10 @@ export function coreLostRetirementProof(
 ): boolean {
   if (core.kind !== "present") return true;
   const { state } = core;
-  const preparedEpoch = intent.legacyCoreEpoch ?? intent.epoch;
   return (
-    !committedRemoval(state, preparedEpoch) &&
+    !committedRemoval(state, intent.epoch) &&
     (state.pending?.op !== "signOut" ||
-      state.pending.nextEpoch !== preparedEpoch ||
+      state.pending.nextEpoch !== intent.epoch ||
       state.pending.undoTokenDigest !== undefined)
   );
 }
@@ -321,36 +300,12 @@ async function reconcileLoadedJournal(
   // its previous version could still reference.
   if (journal !== null) await syncDirectory(paths.metaPath);
   await removeOrphanStages(paths, journal?.pending ?? null);
-  if (journal === null) {
-    const legacy = core.kind === "present" ? core.state : null;
-    const imported = legacy?.pending?.accountRetirement;
-    const epoch =
-      legacy !== null && imported !== undefined
-        ? Math.max(imported.epoch, nextSignOutEpoch(legacy.epoch))
-        : undefined;
-    const seed = {
-      receipts: legacy?.accountRetirements ?? [],
-      evictedThrough: legacy?.retirementsEvictedThrough ?? 0,
-      // The old pending sign-out was already published in the core.
-      pending:
-        imported === undefined
-          ? null
-          : epoch !== undefined && epoch !== imported.epoch && isEpoch(epoch)
-            ? { ...imported, epoch, legacyCoreEpoch: imported.epoch }
-            : imported,
-    };
-    if (
-      seed.receipts.length > 0 ||
-      seed.evictedThrough > 0 ||
-      seed.pending !== null
-    )
-      await writeJournal(paths, seed);
-    return reconcilePending(paths, core, seed);
-  }
-  return reconcilePending(paths, core, journal);
+  return journal === null
+    ? { ...EMPTY_RETIREMENT_HISTORY, pending: null }
+    : reconcilePending(paths, core, journal);
 }
 
-/** An authorized new removal can replace a journal whose contents cannot be read. */
+/** A new removal may replace invalid bytes after a successful read. */
 export async function retirementsForPrepare(
   paths: CommitPaths,
   core: SidecarReadResult,
@@ -358,8 +313,12 @@ export async function retirementsForPrepare(
   try {
     return await reconcileRetirements(paths, core);
   } catch (error) {
-    if (!(error instanceof RetirementJournalReadError)) throw error;
-    return null;
+    if (error instanceof RetirementJournalReadError)
+      return error.invalidBytes
+        ? { ...EMPTY_RETIREMENT_HISTORY, pending: null }
+        : null;
+    if (errorCode(error) !== undefined) return null;
+    throw error;
   }
 }
 
@@ -376,11 +335,10 @@ async function reconcilePending(
   const state = core.state;
   const contents = await inspectCredentialsFile(paths.credentialsPath);
   if (contents.kind === "malformed") return journal;
-  const preparedEpoch = intent.legacyCoreEpoch ?? intent.epoch;
-  if (!committedRemoval(state, preparedEpoch)) {
+  if (!committedRemoval(state, intent.epoch)) {
     if (
       state.pending?.op !== "signOut" ||
-      state.pending.nextEpoch !== preparedEpoch ||
+      state.pending.nextEpoch !== intent.epoch ||
       state.pending.undoTokenDigest !== undefined ||
       contents.kind !== "absent"
     )
@@ -407,67 +365,34 @@ async function reconcilePending(
   return next;
 }
 
-/** Preserve the receipt's association across a legacy core's range advance. */
-export async function normalizeCompletedRetirement(
-  paths: CommitPaths,
-  journal: RetirementJournal | null,
-  previousEpoch: number,
-  epoch: number,
-): Promise<void> {
-  if (journal === null || previousEpoch === epoch) return;
-  const receipt = journal.receipts.find(
-    (entry) => entry.epoch === previousEpoch,
-  );
-  if (receipt === undefined) return;
-  await writeJournal(paths, {
-    ...journal,
-    receipts: journal.receipts.map((entry) =>
-      entry === receipt
-        ? { ...entry, epoch, legacyCoreEpoch: previousEpoch }
-        : entry,
-    ),
-  });
-}
-
 /** The rename is the sole operation permitted to consume a live prepare stage. */
 export async function publishRetirementPrepare(
   paths: CommitPaths,
-  journal: RetirementJournal | null,
+  journal: RetirementJournal,
   receipt: CredentialAccountRetirement,
   prepare: SidecarState,
 ): Promise<boolean> {
-  if (journal?.pending && !journal.pending.unavailable)
-    throw new Error("Unresolved credential retirement");
+  if (journal.pending !== null && !journal.pending.unavailable) return false;
   const stage = stagePath(paths, receipt.id);
-  const handle = await credentialsWrite(() => open(stage, "wx", OWNER_ONLY));
-  await handle.close();
-  // A fresh r+ open restarts at offset zero after a partial write. Only this
-  // lock holder can write the exclusively created stage.
-  await credentialsWrite(() =>
-    writeFile(stage, JSON.stringify(prepare, null, 2) + "\n", {
-      flag: "r+",
-      flush: true,
-    }),
-  );
-  await syncDirectory(stage);
-  const prepared = {
-    ...(journal ?? EMPTY_RETIREMENT_HISTORY),
-    pending: receipt,
-  };
   try {
-    await writeJournal(paths, prepared);
-  } catch (error) {
-    // The core can still sign out when an unreadable journal cannot be replaced.
-    // Keep the stage in case the failed write made the unpublished intent visible.
-    if (journal === null) return false;
-    throw error;
-  }
-  try {
+    const handle = await credentialsWrite(() => open(stage, "wx", OWNER_ONLY));
+    await handle.close();
+    // Reopen at offset zero if the reserve is needed after a partial write.
+    await credentialsWrite(() =>
+      writeFile(stage, JSON.stringify(prepare, null, 2) + "\n", {
+        flag: "r+",
+        flush: true,
+      }),
+    );
+    await syncDirectory(stage);
+    await writeJournal(paths, { ...journal, pending: receipt });
     await renameWithWindowsRetry(stage, paths.metaPath, 0);
+    await syncDirectory(paths.metaPath);
+    return true;
   } catch (error) {
-    if (await hasStage(stage)) await abandon(paths, prepared, stage);
+    // A stage may still be the witness that the core prepare never published.
+    // Leave it for the next locked reconciliation.
+    if (errorCode(error) !== undefined) return false;
     throw error;
   }
-  await syncDirectory(paths.metaPath);
-  return true;
 }
