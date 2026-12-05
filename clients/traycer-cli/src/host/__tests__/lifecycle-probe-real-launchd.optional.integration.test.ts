@@ -215,6 +215,13 @@ describe.skipIf(!ENABLED)(
       const originalHome = process.env.HOME;
       process.env.HOME = registeringHome;
       let plistText = "";
+      const phases: string[] = [];
+      let mark = performance.now();
+      const lap = (name: string): void => {
+        const now = performance.now();
+        phases.push(`${name}=${(now - mark).toFixed(0)}ms`);
+        mark = now;
+      };
 
       try {
         await withScopedJob(
@@ -222,12 +229,15 @@ describe.skipIf(!ENABLED)(
             sleepSeconds: "5",
             labelArgument: "matching",
             plistContents: async (label) => {
+              lap("setup");
               const { buildLaunchAgentPlist } =
                 await import("../../service/platforms/macos");
+              lap("import-macos");
               const { buildHostStartLauncherScript } =
                 await import("../../service/platforms/host-start-script");
               const { serviceLauncherScriptPath } =
                 await import("../../service/label");
+              lap("import-script-label");
               const scopedLabel: ServiceLabel = {
                 id: label,
                 displayName: "Traycer Host (test)",
@@ -253,24 +263,31 @@ describe.skipIf(!ENABLED)(
                 label: scopedLabel,
                 cli: { command: cliPath, args: [] },
               });
+              lap("write-files");
               return plistText;
             },
           },
           async () => {
+            lap("bootstrap-and-print");
             expect(
               plistText.includes(
                 `<key>HOME</key>\n    <string>${registeringHome}</string>`,
               ),
             ).toBe(true);
             expect(await waitForFile(marker, 5_000)).toBe(true);
+            lap("marker");
           },
         );
+        lap("teardown");
       } finally {
+        process.stderr.write(
+          `\n[registering-home phases] ${phases.join(" ")}\n`,
+        );
         if (originalHome === undefined) delete process.env.HOME;
         else process.env.HOME = originalHome;
         await rm(registeringHome, { recursive: true, force: true });
       }
-    });
+    }, 30_000);
 
     it.skipIf(LAYER0_MISSING)(
       "M9 (needs the internal checkout): a real label-bound supervisor consumes a real fd-3 Layer0 producer frame and leaves an attested marker for a later reconciler",
