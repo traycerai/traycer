@@ -92,7 +92,7 @@ export function useSandboxOperationFailure(
           {ADD_CREDITS_LINK}
         </Button>
       )}
-      {onRetry === null || operation.superseded ? null : (
+      {onRetry === null ? null : (
         <Button
           type="button"
           variant="link"

@@ -6,12 +6,7 @@ import {
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  resumeActionBlocked,
-  sandboxRetryHandler,
-  usePendingSandboxResume,
-  useSandboxControlOperation,
-} from "@/hooks/sandboxes/use-sandbox-operation";
+import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import type {
   ChatSandboxLine,
@@ -66,9 +61,10 @@ function FrozenSandboxFooter(props: {
 }): ReactNode {
   const { sandbox, configuration } = props.state;
   const verb = useSandboxVerb(sandbox.id);
-  const operation = useSandboxControlOperation(sandbox.id);
-  const pendingResume = usePendingSandboxResume(sandbox.id);
+  const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
+  const showPending =
+    pending && (operation.verb !== "resume" || sandbox.state !== "awake");
   const retryVerb =
     configuration.kind === "team" &&
     operation?.kind === "failed" &&
@@ -98,18 +94,12 @@ function FrozenSandboxFooter(props: {
           type="button"
           size="sm"
           variant="ghost"
-          disabled={
-            pending ||
-            resumeActionBlocked(
-              sandbox.state === "stopped" ? "start" : "resume",
-              pendingResume,
-            )
-          }
+          disabled={pending}
           onClick={() =>
             verb.mutate(sandbox.state === "stopped" ? "start" : "resume")
           }
         >
-          {pending ? (
+          {showPending ? (
             <AgentSpinningDots
               className={undefined}
               testId={undefined}
@@ -133,16 +123,8 @@ function FrozenSandboxFooter(props: {
         name={sandbox.displayName}
         configuration={configuration}
         operation={retryVerb === null ? null : operation}
-        busy={pending || (retryVerb === "resume" && pendingResume)}
-        onRetry={sandboxRetryHandler(
-          operation,
-          (action) =>
-            action === retryVerb &&
-            action === (sandbox.state === "stopped" ? "start" : "resume"),
-          (action) => {
-            if (action !== "destroy") verb.mutate(action);
-          },
-        )}
+        busy={pending}
+        onRetry={retryVerb === null ? null : () => verb.mutate(retryVerb)}
       />
     </div>
   );
@@ -158,7 +140,7 @@ function UnreachableSandboxFooter(props: {
       ? null
       : Math.max(0, Math.floor((now - lastSeenAt) / 60_000));
   const stop = useSandboxVerb(sandbox.id);
-  const operation = useSandboxControlOperation(sandbox.id);
+  const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
   const retryVerb =
     operation?.kind === "failed" && operation.verb === "stop"

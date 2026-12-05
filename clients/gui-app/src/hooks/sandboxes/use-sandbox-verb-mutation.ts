@@ -1,9 +1,4 @@
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
-import { toast } from "sonner";
-import {
-  recordOverlappedResumeFailure,
-  resumeObservedAwake,
-} from "@/lib/sandboxes/observed-resume";
 import {
   useMutation,
   useQueryClient,
@@ -103,32 +98,6 @@ export function useSandboxVerb(
         return { kind: "gone" };
       }
       throw new SandboxOperationError(result);
-    },
-    onError: (error, verb, context) => {
-      if (verb !== "resume" || !settledForStartingAccount(context)) return;
-      const mutations = queryClient.getMutationCache().getAll();
-      const current = mutations.find(
-        (entry) => entry.state.context === context,
-      );
-      if (current === undefined || !resumeObservedAwake(current)) return;
-      const later = mutations.filter(
-        (entry) =>
-          entry.mutationId > current.mutationId &&
-          entry.state.context !== null &&
-          typeof entry.state.context === "object" &&
-          "userId" in entry.state.context &&
-          entry.state.context.userId === context.userId &&
-          entry.options.mutationKey?.[3] === sandboxId &&
-          (entry.options.mutationKey[2] === "verb" ||
-            entry.options.mutationKey[2] === "destroy"),
-      );
-      if (later.length > 0) {
-        recordOverlappedResumeFailure(
-          current,
-          Math.max(...later.map((entry) => entry.mutationId)),
-        );
-        toast.error(`Couldn't resume sandbox. ${error.message}`);
-      }
     },
     onSettled: (_data, _error, _verb, context) => {
       // Settled, not success: a `sandbox_busy` refusal puts the row back to

@@ -38,6 +38,7 @@ import {
   sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   fatalDoorRefusal,
@@ -675,7 +676,7 @@ describe("<SandboxTileStateFrame />", () => {
     });
   });
 
-  it("does not offer a second Resume when the list reports awake before the directory catches up", async () => {
+  it("shows Resume pending from the already-read state and restores it if that state becomes asleep", async () => {
     setSandboxEntry("suspended", false);
     mocks.useRealList = true;
     const binding = mocks.binding;
@@ -688,10 +689,7 @@ describe("<SandboxTileStateFrame />", () => {
             sandboxSummaryFixture({
               id: "sbx_1",
               hostId: HOST_ID,
-              state:
-                binding.auth.listSandboxes.mock.calls.length === 1
-                  ? "suspended"
-                  : "awake",
+              state: "awake",
             }),
           ],
         },
@@ -705,7 +703,7 @@ describe("<SandboxTileStateFrame />", () => {
           finishResume = resolve;
         }),
     );
-    const { rerenderFrame } = renderFrame(false);
+    const { queryClient, rerenderFrame } = renderFrame(false);
     await waitFor(() =>
       expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1),
     );
@@ -717,18 +715,45 @@ describe("<SandboxTileStateFrame />", () => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
     );
 
-    await waitFor(() =>
-      expect(
-        mocks.binding?.auth.listSandboxes.mock.calls.length,
-      ).toBeGreaterThan(1),
-    );
     rerenderFrame();
     const wake = screen.getByTestId("sandbox-tile-overlay-wake");
     expect((wake as HTMLButtonElement).disabled).toBe(true);
-    expect(wake.querySelector('[role="status"]')).toBeNull();
+    expect(wake.querySelector('[aria-hidden="true"]')).toBeNull();
     fireEvent.click(wake);
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-    finishResume({ kind: "ok", settled: true, state: "awake" });
+    act(() => {
+      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
+        sandboxes: [
+          sandboxSummaryFixture({
+            id: "sbx_1",
+            hostId: HOST_ID,
+            state: "suspended",
+          }),
+        ],
+      });
+    });
+    rerenderFrame();
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId("sandbox-tile-overlay-wake")
+          .querySelector('[aria-hidden="true"]'),
+      ).not.toBeNull(),
+    );
+    mocks.binding?.auth.runSandboxVerb.mockResolvedValueOnce({
+      kind: "ok",
+      settled: true,
+      state: "awake",
+    });
+    act(() => {
+      finishResume({ kind: "network-error", detail: "resume reply failed" });
+    });
+    const failure = await screen.findByRole("alert");
+    expect(failure.textContent).toContain("resume");
+    fireEvent.click(within(failure).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(2),
+    );
   });
 
   it("offers no button while the control plane's row for this host has not answered", () => {

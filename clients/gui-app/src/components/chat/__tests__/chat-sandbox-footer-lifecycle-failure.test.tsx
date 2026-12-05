@@ -1,6 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
-  act,
   cleanup,
   render,
   screen,
@@ -32,7 +31,6 @@ import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { sandboxQueryKeys } from "@/lib/query-keys";
 
 const mocks = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
@@ -377,59 +375,6 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
       ).toEqual([verb, verb]);
     },
   );
-
-  it("keeps a frozen team's Resume pending when a fresh list reports it awake", async () => {
-    const binding = mocks.binding;
-    if (binding === null) throw new Error("the sandbox binding is missing");
-    const frozen = frozenTeam("suspended");
-    if (frozen.kind !== "resting") throw new Error("expected frozen sandbox");
-    binding.auth.listSandboxes
-      .mockResolvedValueOnce({
-        kind: "ok",
-        response: { sandboxes: [frozen.sandbox] },
-      })
-      .mockResolvedValueOnce({
-        kind: "ok",
-        response: {
-          sandboxes: [{ ...frozen.sandbox, state: "awake", frozen: true }],
-        },
-      });
-    const resume = Promise.withResolvers<{
-      kind: "ok";
-      settled: boolean;
-      state: "awake";
-    }>();
-    binding.auth.runSandboxVerb.mockImplementation(() => resume.promise);
-
-    const queryClient = renderFooter(frozen);
-    await waitFor(() =>
-      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(1),
-    );
-    const action = await screen.findByRole("button", { name: "Resume" });
-    await userEvent.click(action);
-    await waitFor(() =>
-      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
-    );
-
-    await act(async () => {
-      await queryClient.invalidateQueries({
-        queryKey: sandboxQueryKeys.listAll(),
-      });
-    });
-    await waitFor(() =>
-      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2),
-    );
-    expect(action.isConnected).toBe(true);
-    expect(action.hasAttribute("disabled")).toBe(true);
-    expect(action.querySelector('[role="status"]')).toBeNull();
-    await userEvent.click(action);
-    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      resume.resolve({ kind: "ok", settled: true, state: "awake" });
-      await resume.promise;
-    });
-  });
 
   it("keeps Add credits off an Editor's frozen team refusal", async () => {
     const binding = mocks.binding;

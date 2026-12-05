@@ -12,9 +12,6 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 import { recordListedDestroys } from "@/stores/sandboxes/ended-sandbox-hosts-store";
-import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
-import { observeAwakeResumes } from "@/lib/sandboxes/observed-resume";
-import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const listReadStarts = new WeakMap<SandboxListResponse, number>();
 
@@ -42,26 +39,11 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: signInReadMeta(userId, null),
-    queryFn: async ({ client, signal }) => {
-      if (signedInUserId() !== userId)
-        throw new Error("Sandbox account changed");
+    queryFn: async () => {
       const sentAt = Date.now();
-      const account = { changed: false };
-      const unsubscribe = useAuthStore.subscribe(() => {
-        if (signedInUserId() !== userId) account.changed = true;
-      });
-      let result: SandboxListFetchResult;
-      try {
-        result = await auth.listSandboxes();
-      } finally {
-        unsubscribe();
-      }
-      if (account.changed || signedInUserId() !== userId)
-        throw new Error("Sandbox account changed");
-      if (signal.aborted) throw new Error("Sandbox list cancelled");
+      const result = await auth.listSandboxes();
       if (result.kind === "ok") {
         listReadStarts.set(result.response, sentAt);
-        observeAwakeResumes(client, result.response.sandboxes, sentAt, userId);
         recordListedDestroys(result.response.sandboxes);
         return result.response;
       }

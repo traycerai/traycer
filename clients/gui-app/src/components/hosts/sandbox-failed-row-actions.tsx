@@ -12,7 +12,7 @@ import {
 import { useSandboxCreate } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
-import { useSandboxControlOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
 import {
   sandboxRowActions,
   type SandboxPageConfiguration,
@@ -94,7 +94,7 @@ export function SandboxFailedRowActions(props: {
   const buysTeamCredits = useOffersAddCredits(credits);
   const create = useSandboxCreate("toast", buysTeamCredits);
   const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxControlOperation(summary.id);
+  const operation = useSandboxOperation(summary.id);
   const [destroyOpen, setDestroyOpen] = useState(false);
   const actions = sandboxRowActions({
     summary,

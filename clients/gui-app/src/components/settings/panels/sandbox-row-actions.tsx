@@ -38,11 +38,8 @@ import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-hos
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
-  sandboxRetryHandler,
-  sandboxFailureBusy,
-  useSandboxControlOperation,
-  usePendingSandboxResume,
-  controlActionBusy,
+  visibleSandboxPendingVerb,
+  useSandboxOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
@@ -159,9 +156,12 @@ function SandboxLifecycleRowActions(
   const chooseAnother = useChooseAnotherHost();
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
-  const operation = useSandboxControlOperation(summary.id);
-  const pendingResume = usePendingSandboxResume(summary.id);
+  const operation = useSandboxOperation(summary.id);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
+  const visiblePendingVerb = visibleSandboxPendingVerb(
+    pendingVerb,
+    summary.state,
+  );
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
   const repairGuestSetup = useSandboxRepairGuestSetupOnHost(summary.hostId);
@@ -203,7 +203,7 @@ function SandboxLifecycleRowActions(
   const [dialog, setDialog] = useRowDialog(offered);
   const shownOperation = sandboxOperationShown(operation, offered);
   const busy =
-    controlActionBusy(pendingVerb, actions.primary, pendingResume) ||
+    pendingVerb !== null ||
     patch.isPending ||
     repair.isPending ||
     repairGuestSetup.isPending ||
@@ -294,8 +294,9 @@ function SandboxLifecycleRowActions(
       )}
       <SandboxRowPrimaryAction
         primary={primary}
-        pendingVerb={pendingVerb}
+        pendingVerb={visiblePendingVerb}
         busy={busy}
+        hideResumePending={pendingVerb !== visiblePendingVerb}
         dialogOpen={dialog !== null}
         run={run}
       />
@@ -340,8 +341,8 @@ function SandboxLifecycleRowActions(
         name={summary.displayName}
         configuration={props.credits ?? undefined}
         operation={shownOperation}
-        busy={sandboxFailureBusy(busy, shownOperation, pendingResume)}
-        onRetry={sandboxRetryHandler(shownOperation, offered, (pressed) => {
+        busy={busy}
+        onRetry={(pressed) => {
           if (pressed === "destroy")
             destroy.mutate(
               operation?.kind === "failed"
@@ -349,7 +350,7 @@ function SandboxLifecycleRowActions(
                 : undefined,
             );
           else wake(pressed);
-        })}
+        }}
       />
       <SandboxSuspendDialog
         sandbox={summary}
@@ -486,6 +487,7 @@ function SandboxRowPrimaryAction(props: {
   readonly pendingVerb: SandboxRowVerb | null;
   readonly busy: boolean;
   readonly dialogOpen: boolean;
+  readonly hideResumePending: boolean;
   readonly run: (action: SandboxRowAction) => void;
 }): ReactNode {
   const { primary, pendingVerb } = props;
@@ -511,7 +513,7 @@ function SandboxRowPrimaryAction(props: {
       data-testid={`sandbox-row-${primary}`}
       onClick={() => props.run(primary)}
     >
-      {props.busy && !props.dialogOpen ? (
+      {props.busy && !props.dialogOpen && !props.hideResumePending ? (
         <AgentSpinningDots
           className={undefined}
           testId={undefined}

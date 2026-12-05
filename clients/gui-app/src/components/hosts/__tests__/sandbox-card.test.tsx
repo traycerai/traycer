@@ -28,7 +28,6 @@ import type {
   SandboxCost,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
-import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   frozenDestroyAt,
   type SandboxRunwayWarning,
@@ -47,7 +46,6 @@ import {
   GROWING_RESTING_CARD_OVERRIDES,
 } from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { sandboxQueryKeys } from "@/lib/query-keys";
 import { SANDBOX_VERB_FETCH_TIMEOUT_MS } from "@traycer-clients/shared/host-client/sandbox-control";
 
 const WINDOWS_SANDBOX_LIMITATION =
@@ -743,67 +741,6 @@ describe("per state", () => {
     expect(screen.getByTestId("sandbox-card-idle").textContent).toContain(
       "disk only",
     );
-  });
-});
-
-describe("the header Resume action", () => {
-  it("does not offer another Resume when the fresh list is awake before the host row updates", async () => {
-    act(() => {
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: { userId: "u-me", username: "me" },
-      });
-    });
-    const summary = sandboxSummaryFixture({
-      id: "sbx_header_resume",
-      hostId: "host-header-resume",
-      state: "suspended",
-    });
-    const answer = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
-    mocks.binding?.auth.runSandboxVerb.mockImplementation(() => answer.promise);
-    mocks.binding?.auth.listSandboxes
-      .mockResolvedValueOnce({
-        kind: "ok",
-        response: { sandboxes: [summary] },
-      })
-      .mockResolvedValueOnce({
-        kind: "ok",
-        response: { sandboxes: [{ ...summary, state: "awake" }] },
-      });
-    const sandbox = sandboxOf("suspended", false, {
-      id: summary.id,
-      hostId: summary.hostId,
-      state: "suspended",
-    });
-    const queryClient = renderCard(sandbox);
-    await waitFor(() =>
-      expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1),
-    );
-
-    fireEvent.click(screen.getByTestId("sandbox-card-resume"));
-    await waitFor(() =>
-      expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
-    );
-    const binding = mocks.binding;
-    if (binding === null) throw new Error("sandbox binding is missing");
-    await act(async () => {
-      await queryClient.invalidateQueries({
-        queryKey: sandboxQueryKeys.list(binding.auth, "u-me"),
-      });
-    });
-    await waitFor(() =>
-      expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(2),
-    );
-
-    const resume = screen.queryByTestId("sandbox-card-resume");
-    expect(resume).not.toBeNull();
-    expect(resume?.querySelector('[role="status"]')).toBeNull();
-    if (resume !== null) fireEvent.click(resume);
-    expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      answer.resolve({ kind: "ok", settled: true, state: "awake" });
-      await answer.promise;
-    });
   });
 });
 
