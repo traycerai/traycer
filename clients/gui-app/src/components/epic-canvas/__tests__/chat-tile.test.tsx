@@ -1,3 +1,4 @@
+import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
@@ -1315,6 +1316,18 @@ import { openMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  __resetChatOpenExpectationsForTests,
+  installChatOpenExpectation,
+  markChatOpenExpectationChecked,
+  reissueCheckedChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
+
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
@@ -1778,7 +1791,7 @@ function emitChatSnapshotWithMessages(input: {
         id: CHAT_ARTIFACT.id,
         parentId: null,
         userId: "owner-1",
-        hostId: "test-host",
+        hostId: HOST_ID,
         title: CHAT_ARTIFACT.name,
         createdAt: 0,
         updatedAt: 0,
@@ -2011,6 +2024,7 @@ function poolWindowedSnapshot(
   input:
     | {
         readonly ownerUserId?: string;
+        readonly hostId?: string;
         readonly epoch?: number;
         readonly indexRevision?: number | null;
         readonly messageText?: string;
@@ -2019,6 +2033,7 @@ function poolWindowedSnapshot(
     | undefined,
 ): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] {
   const ownerUserId = input?.ownerUserId ?? "owner-1";
+  const additionalMessages = input?.additionalMessages ?? [];
   const message: OpenMessage = {
     role: "user",
     messageId: input?.messageText ?? "pool-window-message",
@@ -2054,7 +2069,7 @@ function poolWindowedSnapshot(
         id: CHAT_ARTIFACT.id,
         parentId: null,
         userId: ownerUserId,
-        hostId: HOST_ID,
+        hostId: input?.hostId ?? HOST_ID,
         title: "Chat 1",
         createdAt: 1,
         updatedAt: 1,
@@ -2080,12 +2095,12 @@ function poolWindowedSnapshot(
       heldUpdates: [],
       portForwards: [],
       transcriptEpoch: input?.epoch ?? 1,
-      rowCount: 1 + (input?.additionalMessages?.length ?? 0),
+      rowCount: 1 + additionalMessages.length,
       indexRevision:
         input?.indexRevision === undefined ? 1 : input.indexRevision,
       tail: {
         fromOrdinal: 0,
-        messages: [message, ...(input?.additionalMessages ?? [])],
+        messages: [message, ...additionalMessages],
         events: [],
       },
       derived: {
@@ -5097,6 +5112,109 @@ describe("<ChatTile />", () => {
     },
   );
 
+  it("notifies when an ordinary tagged pool read is denied before its first snapshot", async () => {
+    poolChatRoutingTestState.enabled = true;
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.installDeferred();
+    mountColdNamedChatOwner(HOST_ID, true);
+    __resetAppLocalNotificationsStoreForTests();
+    onTestFinished(__resetAppLocalNotificationsStoreForTests);
+    useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
+
+    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+    await advanceLegendListTime(0);
+    const pool = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === POOL_HOST_ID);
+    expect(pool?.store.getState().snapshotLoaded).toBe(false);
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "CHAT_NOT_VISIBLE",
+            reason: "Chat is not visible",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        },
+        null,
+        null,
+      );
+    });
+
+    expect(pool?.store.getState().fatalClose?.code).toBe("CHAT_NOT_VISIBLE");
+    expect(
+      Object.values(useAppLocalNotificationsStore.getState().byId),
+    ).toEqual([
+      expect.objectContaining({
+        kind: "stream.transport.error",
+        sourceRef: CHAT_ARTIFACT.id,
+        detail: "Chat is not visible",
+      }),
+    ]);
+  });
+
+  it("withholds a pool content notice on the attempt that answers for a different owner", async () => {
+    poolChatRoutingTestState.enabled = true;
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.installDeferred();
+    mountColdNamedChatOwner(HOST_ID, true);
+    __resetAppLocalNotificationsStoreForTests();
+    onTestFinished(__resetAppLocalNotificationsStoreForTests);
+    useAppLocalNotificationsStore.getState().activateIdentity("owner-1");
+
+    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+    await advanceLegendListTime(0);
+    const pool = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === POOL_HOST_ID);
+    act(() => {
+      const callbacks = chatHarness.callbacks();
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onErrorNotice({
+        kind: "errorNotice",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        notice: {
+          code: "WRONG_CHAT_NOTICE",
+          message: "Private notice from the other chat",
+          severity: "warning",
+          clientActionId: null,
+        },
+      });
+    });
+    expect(pool?.store.getState().errorNotices).toEqual([]);
+    act(() => {
+      const callbacks = chatHarness.callbacks();
+      callbacks.onWindowedSnapshot(
+        poolWindowedSnapshot({
+          ownerUserId: "other-owner",
+          messageText: "Private transcript from the other chat",
+        }),
+      );
+      callbacks.onConnectionStatus(
+        "closed",
+        incompatibleChatSubscribeClose(),
+        null,
+        null,
+      );
+    });
+    expect(screen.getByText("This chat could not be identified")).toBeTruthy();
+    expect(
+      screen.queryByText("Private transcript from the other chat"),
+    ).toBeNull();
+    expect(screen.queryByText("Private notice from the other chat")).toBeNull();
+    expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+  });
+
   it("shows the generic fatal and baseline notification for an incompatible pool stream with no published copy", async () => {
     resetNegotiatedStreamVersions();
     __resetAppLocalNotificationsStoreForTests();
@@ -5342,6 +5460,226 @@ describe("<ChatTile />", () => {
       );
     },
   );
+
+  it.each([
+    ["another access owner", "other-owner", "owner-1", CHAT_ARTIFACT.id],
+    ["another head owner", "owner-1", "other-owner", CHAT_ARTIFACT.id],
+    ["another head chat", "owner-1", "owner-1", "other-chat"],
+  ] as const)(
+    "keeps an admitted untagged sibling in place when an older pool answers for %s",
+    async (_case, accessOwner, headOwner, headId) => {
+      poolChatRoutingTestState.enabled = true;
+      harness.teardown();
+      chatHarness.teardown();
+      harness.install(null, "editor");
+      chatHarness.installDeferred();
+      mountColdNamedChatOwner(HOST_ID, true);
+      const ownerUserId = "owner-1";
+      const address = { ...CHAT_ADDRESS, hostId: HOST_ID };
+      const tabId = "confirmed-chat-siblings";
+      const sibling = {
+        ...CHAT_ARTIFACT,
+        instanceId: "tagged-confirmed-sibling",
+        ownerUserId,
+      };
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openEpicTabWithId(tabId, EPIC_ID, "Chat task");
+      canvas.ensureEmptyPaneInTab(tabId);
+      const paneId =
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
+      if (paneId === undefined || paneId === null)
+        throw new Error("missing pane");
+      const place = (node: typeof CHAT_ARTIFACT) =>
+        useEpicCanvasStore
+          .getState()
+          .placeTileInPaneFromSource(tabId, paneId, node, {
+            mode: "permanent",
+            index: null,
+            source: "direct_ui",
+            authority: undefined,
+          }).placement;
+      const ordinaryPlacement = place(CHAT_ARTIFACT);
+      if (ordinaryPlacement.kind !== "created")
+        throw new Error("missing ordinary tile");
+      const ordinary = {
+        ...CHAT_ARTIFACT,
+        instanceId: ordinaryPlacement.instanceId,
+      };
+      const siblingTabId = "confirmed-chat-tagged-sibling";
+      canvas.openEpicTabWithId(siblingTabId, EPIC_ID, "Other header");
+      canvas.ensureEmptyPaneInTab(siblingTabId);
+      const siblingPane =
+        useEpicCanvasStore.getState().canvasByTabId[siblingTabId]?.activePaneId;
+      if (siblingPane === undefined || siblingPane === null)
+        throw new Error("missing sibling pane");
+      const siblingPlacement = useEpicCanvasStore
+        .getState()
+        .placeTileInPaneFromSource(siblingTabId, siblingPane, sibling, {
+          mode: "background",
+          index: null,
+          source: "direct_ui",
+          authority: undefined,
+        }).placement;
+      if (siblingPlacement.kind !== "created")
+        throw new Error("missing tagged tile");
+      const tagged = { ...sibling, instanceId: siblingPlacement.instanceId };
+      function AdmittedCopy({
+        node,
+        ownerTag,
+      }: {
+        readonly node: typeof CHAT_ARTIFACT;
+        readonly ownerTag: string | undefined;
+      }) {
+        useChatTileCopySurface({
+          ...address,
+          instanceId: node.instanceId,
+          ownerTag,
+          enabled: true,
+          hidden: false,
+          ref: makePublishedChatTileRef({
+            taskId: EPIC_ID,
+            chatId: node.id,
+            ownerUserId,
+            ownerHostId: HOST_ID,
+            hostId: HOST_ID,
+            name: node.name,
+          }),
+        });
+        return null;
+      }
+      onTestFinished(() => {
+        __resetChatOpenExpectationsForTests();
+        useEpicCanvasStore.getState().discardTabState(tabId);
+        useEpicCanvasStore.getState().discardTabState(siblingTabId);
+      });
+      const proof = render(
+        <>
+          <AdmittedCopy node={ordinary} ownerTag={undefined} />
+          <AdmittedCopy node={tagged} ownerTag={ownerUserId} />
+        </>,
+      );
+      const filed = installChatOpenExpectation(
+        address,
+        { ownerUserId, publicId: null },
+        "Agent",
+      );
+      if (filed.kind !== "filed")
+        throw new Error("the members were not admitted");
+      markChatOpenExpectationChecked(address, filed.token);
+      reissueCheckedChatOpenExpectation(address, filed.token);
+      proof.unmount();
+
+      const atRest = {
+        ownerHostId: HOST_ID,
+        state: "at-rest",
+        catchingUp: null,
+      } as const;
+      const oldPoolWitness: RetainingChatServingWitness = {
+        verdictFor: () => "at-rest",
+        servingFor: () => atRest,
+        subscribe: () => () => undefined,
+        retain: () => () => undefined,
+        reopen: () => undefined,
+        endedUnservedFor: () => false,
+      };
+      const queryClient = createAppQueryClient();
+      onTestFinished(() => queryClient.clear());
+      const prewarm = render(
+        <ChatServingWitnessContext.Provider value={oldPoolWitness}>
+          {chatTileProviders(
+            queryClient,
+            <PaneVisibilityContext.Provider value>
+              <ChatStreamPrewarm
+                epicId={EPIC_ID}
+                tabId={tabId}
+                snapshotLoaded={false}
+              />
+            </PaneVisibilityContext.Provider>,
+            HOST_ID,
+          )}
+        </ChatServingWitnessContext.Provider>,
+      );
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(0);
+      prewarm.unmount();
+      render(
+        <ChatServingWitnessContext.Provider value={oldPoolWitness}>
+          {chatTileTestTree(queryClient, true, ordinary)}
+        </ChatServingWitnessContext.Provider>,
+      );
+      await advanceLegendListTime(0);
+      expect(
+        __getChatSessionRegistryForTests()
+          .listHandles()
+          .map((handle) => handle.servingHostId),
+      ).toEqual([POOL_HOST_ID]);
+      act(() => {
+        const callbacks = chatHarness.callbacks();
+        callbacks.onPoolStreamHandshake?.(
+          new Map([["chat.subscribe", { major: 1, minor: 48 }]]),
+        );
+        callbacks.onConnectionStatus("open", null, null, null);
+        const frame = poolWindowedSnapshot({
+          ownerUserId: headOwner,
+          messageText: "Other owner's checked-member message",
+        });
+        callbacks.onWindowedSnapshot({
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            chat: { ...frame.snapshot.chat, id: headId },
+            access: { ...frame.snapshot.access, ownerUserId: accessOwner },
+          },
+        });
+      });
+
+      expect(
+        screen.queryByText("Other owner's checked-member message"),
+      ).toBeNull();
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      expect(screen.queryByTestId("queued-message-list")).toBeNull();
+      expect(
+        screen.getByText("This chat could not be identified"),
+      ).toBeTruthy();
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          ordinary.instanceId
+        ],
+      ).toEqual(ordinary);
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[siblingTabId]
+          ?.tilesByInstanceId[tagged.instanceId],
+      ).toEqual(tagged);
+    },
+  );
+
+  it("reads the same pool head after the current owner host transfers", async () => {
+    poolChatRoutingTestState.enabled = true;
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.installDeferred();
+    mountColdNamedChatOwner(HOST_ID, true);
+
+    // The transfer moves the chat to HOST_ID without rewriting its captured
+    // head. The pool builds chat.hostId from that old head, even on this bind.
+    const headBeforeTransfer = poolWindowedSnapshot({
+      hostId: "captured-on-source-host",
+      messageText: "Transcript from before transfer",
+    });
+    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+    await advanceLegendListTime(0);
+    const pool = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === POOL_HOST_ID);
+    expect(pool?.poolOwnerUserId).toBe("owner-1");
+    act(() => {
+      const callbacks = chatHarness.callbacks();
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onWindowedSnapshot(headBeforeTransfer);
+    });
+    expect(screen.getByText("Transcript from before transfer")).toBeTruthy();
+  });
 
   it("starts a new wait when the tile is handed another chat (G2)", async () => {
     // `ChatTile` is keyed by the chat, so the wait - like everything else it

@@ -252,6 +252,12 @@ import {
   useExistingChatSessionFatalClose,
   useTileSessionAddress,
 } from "@/lib/registries/chat-session-registry";
+import {
+  createChatSessionStore,
+  type ChatStreamClientFactory,
+} from "@/stores/chats/chat-session-store";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -1824,7 +1830,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
           ADDRESS.epicId,
           CHAT_ID,
           OWNER_HOST_ID,
-          expectation,
+          { expectation },
         );
         useCloseRefusedAddressOpen({
           address: ADDRESS,
@@ -2180,7 +2186,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
         ADDRESS.epicId,
         CHAT_ID,
         OWNER_HOST_ID,
-        addressEntry,
+        { expectation: addressEntry },
       );
       useCloseRefusedAddressOpen({
         address: ADDRESS,
@@ -2293,7 +2299,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
             ADDRESS.epicId,
             CHAT_ID,
             OWNER_HOST_ID,
-            addressEntry,
+            { expectation: addressEntry },
           );
           useCloseRefusedAddressOpen({
             address: ADDRESS,
@@ -2369,7 +2375,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
           ADDRESS.epicId,
           CHAT_ID,
           OWNER_HOST_ID,
-          addressEntry,
+          { expectation: addressEntry },
         );
         useCloseRefusedAddressOpen({
           address: ADDRESS,
@@ -2554,7 +2560,14 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
           EPIC_ID,
           address ?? CHAT_ID,
           address === null ? null : OWNER_HOST_ID,
-          addressEntry,
+          {
+            expectation: addressEntry,
+            ...(ownerUserId === undefined
+              ? {}
+              : {
+                  qualification: { ownerUserId, instanceId },
+                }),
+          },
         ),
         addressEntry,
         otherInstance: useTileSessionAddress("inst-another-tile"),
@@ -2660,7 +2673,13 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
               EPIC_ID,
               address ?? CHAT_ID,
               address === null ? null : OWNER_HOST_ID,
-              entry,
+              {
+                expectation: entry,
+                qualification: {
+                  ownerUserId: OWNER_USER_ID,
+                  instanceId: INSTANCE,
+                },
+              },
             ),
             retire,
           });
@@ -2685,6 +2704,111 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
       expect(addressRead(INSTANCE)).toBeNull();
       toastError.mockRestore();
     });
+  });
+
+  it("ignores a warm probe that replaces the selected pool slot under the same expectation", async () => {
+    const opened = servePoolAndOwner();
+    openFiledChatTile({
+      address: ADDRESS,
+      expected: EXPECTED,
+      tabId: TAB_ID,
+      instanceId: INSTANCE,
+      hostId: OWNER_HOST_ID,
+    });
+    const view = mountTile(INSTANCE, OWNER_USER_ID, "offline");
+    await waitFor(() => expect(view.result.current.address).toEqual(OWN));
+    expect(on(opened, POOL_HOST_ID)).toBeDefined();
+    const registry = getChatSessionRegistry();
+    const selected = registry.peek(EPIC_ID, OWN, OWNER_HOST_ID);
+    const entry = view.result.current.addressEntry;
+    expect(selected).not.toBeNull();
+    if (entry === null) throw new Error("missing selected expectation");
+    view.unmount();
+
+    const probeEvents: { closed: (() => void) | null } = { closed: null };
+    const factory: ChatStreamClientFactory = (_epicId, _chatId, callbacks) => {
+      probeEvents.closed = () =>
+        callbacks.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "CHAT_INDEX_UNAVAILABLE",
+              reason: "probe could not read the index",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => false,
+        draftBlobBridgeSupported: () => false,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        close: () => undefined,
+      };
+    };
+    const read = renderHook(
+      () => {
+        const address = useTileSessionAddress(INSTANCE);
+        return useExistingChatSessionFatalClose(
+          EPIC_ID,
+          address ?? CHAT_ID,
+          address === null ? null : OWNER_HOST_ID,
+          {
+            expectation: useChatOpenExpectation(ADDRESS),
+            qualification: { ownerUserId: OWNER_USER_ID, instanceId: INSTANCE },
+          },
+        );
+      },
+      { wrapper },
+    );
+
+    act(() => {
+      const probe = registry.acquire(
+        {
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          tileInstanceId: INSTANCE,
+          hostId: OWNER_HOST_ID,
+          scopeKey: `probe\u0000${entry.token}`,
+        },
+        () =>
+          createChatSessionStore({
+            epicId: EPIC_ID,
+            chatId: CHAT_ID,
+            hostId: OWNER_HOST_ID,
+            servingHostId: POOL_HOST_ID,
+            userId: CHAT_PROFILE_USER_ID,
+            backgroundRecovery: true,
+            poolRead: { expectedOwnerUserId: OWNER_USER_ID },
+            environment: CHAT_STORE_TEST_ENVIRONMENT,
+            streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+            streamClientFactory: factory,
+            onAuthError: null,
+            onProviderAuthError: null,
+            wakeTransport: null,
+          }),
+      );
+      expect(probe.sessionGeneration).not.toBe(selected?.sessionGeneration);
+      if (probeEvents.closed === null) throw new Error("probe never acquired");
+      probeEvents.closed();
+      expect(probe.store.getState().fatalClose?.code).toBe(
+        "CHAT_INDEX_UNAVAILABLE",
+      );
+      registry.releaseHandle(EPIC_ID, OWN, OWNER_HOST_ID, probe);
+    });
+
+    expect(
+      registry.peek(EPIC_ID, OWN, OWNER_HOST_ID)?.store.getState().fatalClose
+        ?.code,
+    ).toBe("CHAT_INDEX_UNAVAILABLE");
+    expect(read.result.current).toBeNull();
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(entry.token);
   });
 
   describe("the record is bounded", () => {

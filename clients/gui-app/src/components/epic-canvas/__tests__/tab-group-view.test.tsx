@@ -3960,6 +3960,61 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     );
   });
 
+  it("stops substituting a retained published copy when the qualified pool stream answers for another owner", () => {
+    const selected: EpicCanvasTileRef = { ...CHAT, ownerUserId: "env_team" };
+    const copyId = "published-chat:epic-1:env_team:chat-1";
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "clicked-owner",
+        userName: "Creator",
+        email: "creator@example.test",
+      },
+      contextMetadata: { userId: "clicked-owner", username: "Creator" },
+    });
+    testState.useActualChatSessionRegistry = true;
+    testState.projectedOwnerUserId = "env_team";
+    witness.set({
+      ownerHostId: CHAT.hostId,
+      state: "at-rest",
+      catchingUp: null,
+    });
+    const session = createIndexUnavailableChatHandle(
+      selected.instanceId,
+      "env_team",
+    );
+    session.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: closedWith("CHAT_INDEX_UNAVAILABLE", null),
+      },
+      null,
+      null,
+    );
+    seedCanvas([selected], selected.instanceId);
+    const { container } = render(witnessedGroupView());
+    const copy = () =>
+      container.querySelector(`[data-testid="tile-${copyId}"]`);
+    expect(copy()).not.toBeNull();
+
+    act(() => {
+      session.callbacks.onConnectionStatus("open", null, null, null);
+      session.callbacks.onWindowedSnapshot(clickedOwnerPoolSnapshot());
+    });
+
+    expect(session.handle.store.getState().poolChatIdentityMismatch).toBe(true);
+    expect(copy()).toBeNull();
+    expect(
+      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+    ).not.toBeNull();
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+        ?.tilesByInstanceId[selected.instanceId],
+    ).toEqual(selected);
+  });
+
   it("keeps the clicked-owner pool copy through eviction only for its open instance", async () => {
     const clickedChat: EpicCanvasTileRef = {
       ...CHAT,
@@ -4231,7 +4286,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
 
     const BELOW_LINE = closedWith("INCOMPATIBLE", { major: 1, minor: 48 });
 
-    it("reads the close of the session the tile's binding reported as its own pool session: a checked expectation whose peer's line is verified below 1.49 is reissued", async () => {
+    it("leaves a checked expectation pinned when a warm pool slot was never selected by the tile", async () => {
       const token = holdExpectation(TAG_OWNER, true);
       testState.tileSessionAddresses.set(taggedChat.instanceId, {
         chatId: CHAT.id,
@@ -4242,7 +4297,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       mountTagged();
 
       await waitFor(() => {
-        expect(readChatOpenExpectation(ADDRESS)?.token).not.toBe(token);
+        expect(readChatOpenExpectation(ADDRESS)?.token).toBe(token);
       });
       expect(readChatOpenExpectation(ADDRESS)).toMatchObject({
         expected: { ownerUserId: TAG_OWNER },

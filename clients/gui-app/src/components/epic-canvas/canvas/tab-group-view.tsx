@@ -58,6 +58,7 @@ import {
   useChatServingHostId,
 } from "@/lib/chats/chat-serving-witness";
 import {
+  chatTileSessionStillServes,
   useExistingChatSessionFatalClose,
   useExistingChatSessionHandle,
   useTileSessionAddress,
@@ -66,6 +67,8 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import {
   useChatOpenExpectation,
+  useConfirmedChatOpenMember,
+  QualifiedPublishedCopyContext,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
 import { useReconfirmedAddressOwner } from "@/hooks/agent/use-agent-reference-query";
@@ -894,6 +897,7 @@ interface ScopedPoolChatFallback {
   readonly ownerUserId: string | null;
   readonly ownerState: ChatOwnerPoolState;
   readonly ownerRefusesStore: boolean;
+  readonly confirmedToken: string | null;
 }
 
 function useReadyPoolChatHandshake(
@@ -1028,6 +1032,7 @@ function useObservedPoolChat(args: {
   readonly poolHandle: ChatSessionStoreHandle | null;
   readonly refusal: PoolChatCopyRefusal | null;
   readonly opened: PoolChatStreamHandshake | null;
+  readonly identityMismatch: boolean;
 } {
   const { epicId, activeTab, hostId, scoped, viewer } = args;
   const address =
@@ -1037,7 +1042,20 @@ function useObservedPoolChat(args: {
   // Keep watching a legacy handle when the witness moves back to the owner.
   // The witness alone cannot dismiss a copy we've already selected.
   const handle = useExistingChatSessionHandle(epicId, address, hostId);
-  const poolHandle = boundPoolHandle(handle, viewer, scoped.ownerUserId);
+  const candidate = boundPoolHandle(handle, viewer, scoped.ownerUserId);
+  const poolHandle =
+    candidate !== null &&
+    hostId !== null &&
+    (scoped.confirmedToken === null ||
+      chatTileSessionStillServes({
+        epicId,
+        address,
+        hostId,
+        handle: candidate,
+        expectationToken: scoped.confirmedToken,
+      }))
+      ? candidate
+      : null;
   const subscribeToPool = useCallback(
     (listener: () => void) =>
       poolHandle?.store.subscribe(listener) ?? (() => undefined),
@@ -1058,7 +1076,12 @@ function useObservedPoolChat(args: {
     },
     () => null,
   );
-  return { poolHandle, refusal, opened };
+  const identityMismatch = useSyncExternalStore(
+    subscribeToPool,
+    () => poolHandle?.store.getState().poolChatIdentityMismatch === true,
+    () => false,
+  );
+  return { poolHandle, refusal, opened, identityMismatch };
 }
 
 function hasPoolCopyEpisode(state: PoolFallbackState | null): boolean {
@@ -1208,6 +1231,7 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     activeTab.id,
     args.copyOwnerUserId,
     scoped.ownerUserId,
+    scoped.confirmedToken,
     viewer,
   ]);
   const [saved, setSaved] = useState<PoolFallbackState | null>(null);
@@ -1221,13 +1245,15 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     viewer,
     copyOwnerUserId: args.copyOwnerUserId,
   });
-  const { poolHandle, refusal, opened } = useObservedPoolChat({
-    epicId,
-    activeTab,
-    hostId,
-    scoped,
-    viewer,
-  });
+  const { poolHandle, refusal, opened, identityMismatch } = useObservedPoolChat(
+    {
+      epicId,
+      activeTab,
+      hostId,
+      scoped,
+      viewer,
+    },
+  );
   const { ownerWon, readsPool } = selectPoolCopyRoute({
     scoped,
     witnessedPool,
@@ -1238,7 +1264,7 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
   });
   const { handshake, context } = useReadyPoolChatHandshake(readsPool, viewer);
   const { episode, replacementOpened } = selectPoolCopyEpisode({
-    readsPool,
+    readsPool: readsPool && !identityMismatch,
     prior: prior?.episode ?? null,
     nextId: (saved?.lastEpisodeId ?? 0) + 1,
     context,
@@ -1262,7 +1288,7 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
   );
   if (next !== saved) setSaved(next);
 
-  return usePoolCopyPresentation({
+  const presentation = usePoolCopyPresentation({
     next,
     scope,
     handshake,
@@ -1271,6 +1297,7 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     setSaved,
     mayProbeOwner,
   });
+  return { ...presentation, identityMismatch };
 }
 
 interface PoolCopyPresentation {
@@ -1331,14 +1358,31 @@ function openedChatOwnerUserId(activeTab: EpicCanvasTileRef): string | null {
 
 function useScopedPoolChatFallback(
   activeTab: EpicCanvasTileRef,
-  epicId: string,
-  fatalCode: string | null,
-): ScopedPoolChatFallback {
+  member: ChatOpenExpectationEntry | null,
+): Omit<ScopedPoolChatFallback, "ownerRefusesStore"> {
   const openedOwnerUserId = openedChatOwnerUserId(activeTab);
   const ownerPoolState = useChatOwnerPoolState(
     openedOwnerUserId === null ? null : activeTab.hostId,
   );
   const managedPoolRead = ownerPoolState !== "legacy";
+  return {
+    managed: managedPoolRead,
+    ownerUserId:
+      managedPoolRead || openedOwnerUserId?.startsWith("env_") === true
+        ? openedOwnerUserId
+        : (member?.expected.ownerUserId ?? null),
+    ownerState: ownerPoolState,
+    confirmedToken: member?.token ?? null,
+  };
+}
+
+function useOwnerStoreRefusal(
+  activeTab: EpicCanvasTileRef,
+  epicId: string,
+  ownerState: ChatOwnerPoolState,
+  fatalCode: string | null,
+): boolean {
+  const managedPoolRead = ownerState !== "legacy";
   const managedHostId = managedPoolRead ? activeTab.hostId : null;
   const ownerHostEntry = useHostDirectoryEntry(managedHostId);
   const refusedOwnerStore = fatalCode === "HOST_OLDER_THAN_DATA";
@@ -1360,16 +1404,7 @@ function useScopedPoolChatFallback(
     isLiveSession: managedPoolRead && refusedOwnerStore,
     retry: retryOwner,
   });
-  return {
-    managed: managedPoolRead,
-    ownerUserId:
-      managedPoolRead || openedOwnerUserId?.startsWith("env_") === true
-        ? openedOwnerUserId
-        : null,
-    ownerState: ownerPoolState,
-    ownerRefusesStore:
-      ownerPoolState === "ready" && (recordedRefusal || refusedOwnerStore),
-  };
+  return ownerState === "ready" && (recordedRefusal || refusedOwnerStore);
 }
 
 function useCurrentOwnerProof(args: {
@@ -1455,7 +1490,7 @@ function useFallbackCloudChat(
   activeTab: EpicCanvasTileRef,
   epicId: string,
   wantsCloudChatFallback: boolean,
-  addressEntry: ChatOpenExpectationEntry | null,
+  expectedOwner: string | null,
 ) {
   // The Epic SESSION's client - the same one the sidebar's tree fetches this
   // list on, so the TanStack cache is shared rather than split by host, and
@@ -1473,7 +1508,7 @@ function useFallbackCloudChat(
   const cloudChatsCloudAuthorized = useCloudChatHasCloudAuthorization();
   const cloudChatRecord = wantsCloudChatFallback
     ? (cloudChats.data?.chats.find((chat) =>
-        cloudRowStandsForTab(chat, activeTab, addressEntry),
+        cloudRowStandsForTab(chat, activeTab, expectedOwner),
       ) ?? null)
     : null;
   const isCloudKnown =
@@ -1481,6 +1516,8 @@ function useFallbackCloudChat(
     (cloudChats.data?.chats.some(
       (chat) =>
         chat.identity.chatId === activeTab.id &&
+        (expectedOwner === null ||
+          cloudRowStandsForTab(chat, activeTab, expectedOwner)) &&
         cloudRowKeepsChatTileLive(chat, activeTab.hostId),
     ) ??
       false);
@@ -1552,7 +1589,7 @@ function poolCopyFallbackEnabled(args: {
   return args.addressEntry === null || args.addressEntry.checked;
 }
 
-function usePublishedChatFallbackRef(args: {
+type PublishedChatFallbackOptions = {
   readonly activeTab: EpicCanvasTileRef;
   readonly epicId: string;
   readonly liveArtifact: EpicArtifactProjection | EpicChatProjection | null;
@@ -1566,7 +1603,9 @@ function usePublishedChatFallbackRef(args: {
     | "isCloudKnown"
     | "cloudListAuthorizesChatAbsence"
   >;
-}): {
+};
+
+function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   /**
    * Narrowed to the published-chat shape (the only ref this hook ever
    * builds) so the substitution mount can thread `ownerUserId` - the owner
@@ -1575,6 +1614,7 @@ function usePublishedChatFallbackRef(args: {
    * fail independently.
    */
   readonly fallbackRef: PublishedChatTileRef | null;
+  readonly qualifiedCopy: boolean;
   readonly ownerHostLabel: string | null;
   readonly bannerReason: ChatDeadTileBannerReason | null;
   readonly isRemoteDeleted: boolean;
@@ -1599,27 +1639,20 @@ function usePublishedChatFallbackRef(args: {
   );
   const ownerHostLabel = useChatTileHostLabel(reachability, activeTab.hostId);
   const tabServing = useChatTabServing(activeTab, epicId);
-  const addressEntry = useTabAddressOpen(activeTab, epicId);
-  const fatalClose = useTabFatalClose(epicId, activeTab, addressEntry);
-  const fatalCode = fatalClose?.code ?? null;
-  const confirmedAbsent = fatalCode === CHAT_SESSION_NOT_VISIBLE_CODE;
   const {
-    sessionHostClient,
+    addressEntry,
+    expectedOwner,
+    fatalClose,
+    confirmedAbsent,
     cloudChatRecord,
     cloudChats,
     cloudChatsCloudAuthorized,
     isCloudKnown,
-  } = useFallbackCloudChat(
-    activeTab,
-    epicId,
-    isChat && isSameHost && liveArtifact === null,
-    addressEntry,
-  );
-  const liveArtifactOwnerUserId = liveOwnerForTab(
-    liveArtifact,
-    activeTab,
-    addressEntry,
-  );
+    liveArtifactOwnerUserId,
+    scoped,
+    hostUnreachable,
+    addressOpen,
+  } = useFallbackIdentity(args, tabServing.servingUnreachable);
   const copyOwnerUserId = tabCopyOwnerUserId({
     addressEntry,
     activeTab,
@@ -1627,19 +1660,6 @@ function usePublishedChatFallbackRef(args: {
     // copy no owner.
     liveArtifact: liveArtifactOwnerUserId === null ? null : liveArtifact,
     cloudChatRecord,
-  });
-  const scoped = useScopedPoolChatFallback(activeTab, epicId, fatalCode);
-  const hostUnreachable = !scoped.managed && tabServing.servingUnreachable;
-  const addressOpen = useAddressOpenEvidence({
-    activeTab,
-    epicId,
-    entry: addressEntry,
-    client: sessionHostClient,
-    hostId: activeHostId,
-    hostUnreachable,
-    confirmedAbsent,
-    liveOwnerKnown: liveArtifactOwnerUserId !== null,
-    cloudRowKnown: cloudChatRecord !== null,
   });
   const isRemoteDeleted =
     isTileRefRecordBacked(activeTab) &&
@@ -1678,7 +1698,10 @@ function usePublishedChatFallbackRef(args: {
     cloudChatOwnerUserId:
       cloudChatRecord?.identity.ownerUserId ?? addressOpen.ownerUserId,
     liveArtifactOwnerUserId,
-    openedOwnerUserId: scoped.ownerUserId,
+    openedOwnerUserId:
+      addressEntry === null
+        ? scoped.ownerUserId
+        : openedChatOwnerUserId(activeTab),
     ownerRefusesStore: scoped.ownerRefusesStore,
   });
   const fallbackRef = usePublishedFallbackTileRef({
@@ -1687,17 +1710,99 @@ function usePublishedChatFallbackRef(args: {
     activeHostId,
     epicId,
     addressEntry,
+    expectedOwner,
   });
   const poolCopySurface = poolCopySurfaceProps(poolCopy, scoped.ownerUserId);
   return {
-    fallbackRef,
+    fallbackRef: poolCopy.identityMismatch ? null : fallbackRef,
+    qualifiedCopy: scoped.ownerUserId !== null,
     ownerHostLabel,
     bannerReason: decision.bannerReason,
     isRemoteDeleted,
     catchingUp: tabServing.catchingUp,
     ...poolCopySurface,
+    ...(poolCopy.identityMismatch
+      ? { poolProbeHandshake: null, probePoolCopyOwner: false }
+      : {}),
     fatalClose: isChat ? fatalClose : null,
     addressOpen: addressOpen.entry,
+  };
+}
+
+function useFallbackIdentity(
+  args: PublishedChatFallbackOptions,
+  tabServingUnreachable: boolean,
+) {
+  const { activeTab, epicId, liveArtifact, activeHostId } = args;
+  const isChat = activeTab.type === "chat";
+  const isSameHost = activeHostId === activeTab.hostId;
+  const addressEntry = useTabAddressOpen(activeTab, epicId);
+  const member = useConfirmedChatOpenMember(
+    { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
+    isChat ? activeTab.instanceId : undefined,
+  );
+  // Saved qualification still decides the managed owner's route. A confirmed
+  // untagged member gains the identity check without changing that route.
+  const ownerScope = useScopedPoolChatFallback(activeTab, member);
+  const expectedOwner =
+    addressEntry?.expected.ownerUserId ?? ownerScope.ownerUserId;
+  const fatalClose = useTabFatalClose(
+    epicId,
+    activeTab,
+    addressEntry,
+    ownerScope.ownerUserId,
+  );
+  const fatalCode = fatalClose?.code ?? null;
+  const confirmedAbsent = fatalCode === CHAT_SESSION_NOT_VISIBLE_CODE;
+  const {
+    sessionHostClient,
+    cloudChatRecord,
+    cloudChats,
+    cloudChatsCloudAuthorized,
+    isCloudKnown,
+  } = useFallbackCloudChat(
+    activeTab,
+    epicId,
+    isChat && isSameHost && liveArtifact === null,
+    expectedOwner,
+  );
+  const liveArtifactOwnerUserId = liveOwnerForTab(
+    liveArtifact,
+    activeTab,
+    expectedOwner,
+  );
+  const ownerRefusesStore = useOwnerStoreRefusal(
+    activeTab,
+    epicId,
+    ownerScope.ownerState,
+    fatalCode,
+  );
+  const scoped = { ...ownerScope, ownerRefusesStore };
+  const hostUnreachable = !scoped.managed && tabServingUnreachable;
+  const addressOpen = useAddressOpenEvidence({
+    activeTab,
+    epicId,
+    entry: addressEntry,
+    client: sessionHostClient,
+    hostId: activeHostId,
+    hostUnreachable,
+    confirmedAbsent,
+    liveOwnerKnown: liveArtifactOwnerUserId !== null,
+    cloudRowKnown: cloudChatRecord !== null,
+  });
+  return {
+    addressEntry,
+    expectedOwner,
+    fatalClose,
+    confirmedAbsent,
+    cloudChatRecord,
+    cloudChats,
+    cloudChatsCloudAuthorized,
+    isCloudKnown,
+    liveArtifactOwnerUserId,
+    scoped,
+    hostUnreachable,
+    addressOpen,
   };
 }
 
@@ -1714,14 +1819,24 @@ function useTabFatalClose(
   epicId: string,
   activeTab: EpicCanvasTileRef,
   addressEntry: ChatOpenExpectationEntry | null,
+  qualifiedOwner: string | null,
 ): FatalErrorDetails | null {
   const selected = useTileSessionAddress(activeTab.instanceId);
-  const address = addressEntry === null ? activeTab.id : selected;
+  const address =
+    addressEntry === null && qualifiedOwner === null ? activeTab.id : selected;
   return useExistingChatSessionFatalClose(
     epicId,
     address ?? activeTab.id,
     address === null ? null : activeTab.hostId,
-    addressEntry,
+    qualifiedOwner === null
+      ? { expectation: addressEntry }
+      : {
+          expectation: addressEntry,
+          qualification: {
+            ownerUserId: qualifiedOwner,
+            instanceId: activeTab.instanceId,
+          },
+        },
   );
 }
 
@@ -1748,11 +1863,11 @@ function useTabAddressOpen(
 function liveOwnerForTab(
   liveArtifact: EpicArtifactProjection | EpicChatProjection | null,
   activeTab: EpicCanvasTileRef,
-  addressEntry: ChatOpenExpectationEntry | null,
+  expectedOwner: string | null,
 ): string | null {
   if (liveArtifact === null || !("userId" in liveArtifact)) return null;
-  if (addressEntry === null) return liveArtifact.userId;
-  return liveArtifact.userId === addressEntry.expected.ownerUserId &&
+  if (expectedOwner === null) return liveArtifact.userId;
+  return liveArtifact.userId === expectedOwner &&
     liveArtifact.hostId === activeTab.hostId
     ? liveArtifact.userId
     : null;
@@ -1771,12 +1886,12 @@ function liveOwnerForTab(
 function cloudRowStandsForTab(
   chat: CloudChatSummary,
   activeTab: EpicCanvasTileRef,
-  addressEntry: ChatOpenExpectationEntry | null,
+  expectedOwner: string | null,
 ): boolean {
   if (chat.identity.chatId !== activeTab.id) return false;
-  if (addressEntry === null) return cloudRowIsViewersOwn(chat);
+  if (expectedOwner === null) return cloudRowIsViewersOwn(chat);
   return (
-    chat.identity.ownerUserId === addressEntry.expected.ownerUserId &&
+    chat.identity.ownerUserId === expectedOwner &&
     chat.ownerHostId === activeTab.hostId
   );
 }
@@ -1840,8 +1955,11 @@ function substitutionOwner(
   decided: string | null,
   activeTab: EpicCanvasTileRef,
   addressEntry: ChatOpenExpectationEntry | null,
+  expectedOwner: string | null,
 ): string | null {
-  if (addressEntry === null) return decided;
+  if (addressEntry === null) {
+    return expectedOwner === null || decided === expectedOwner ? decided : null;
+  }
   if (!addressEntry.checked) return null;
   const verified = addressEntry.expected.ownerUserId;
   const tag = openedChatOwnerUserId(activeTab);
@@ -1855,6 +1973,7 @@ function usePublishedFallbackTileRef(args: {
   readonly activeHostId: string | null;
   readonly epicId: string;
   readonly addressEntry: ChatOpenExpectationEntry | null;
+  readonly expectedOwner: string | null;
 }): PublishedChatTileRef | null {
   const { decision, activeTab, activeHostId, epicId, addressEntry } = args;
   const { substitute, readsFromPool } = decision;
@@ -1862,6 +1981,7 @@ function usePublishedFallbackTileRef(args: {
     decision.ownerUserId,
     activeTab,
     addressEntry,
+    args.expectedOwner,
   );
   // The SERVING host is chosen once, when this fallback first opens, and then
   // held. `activeHostId` has to stay reactive for the decision above it (the
@@ -1991,6 +2111,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // each surface owns its own lifecycle instead.
   const {
     fallbackRef: publishedFallbackRef,
+    qualifiedCopy,
     ownerHostLabel,
     bannerReason: substitutionBanner,
     isRemoteDeleted,
@@ -2203,14 +2324,16 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
               testId={`chat-catching-up-${activeTab.id}`}
             />
           ) : null}
-          <EpicNodeTile
-            key={poolCopyEpisodeId}
-            node={publishedFallbackRef}
-            viewTabId={tabId}
-            tileId={groupId}
-            epicId={epicId}
-            isActive={isActive}
-          />
+          <QualifiedPublishedCopyContext value={qualifiedCopy}>
+            <EpicNodeTile
+              key={poolCopyEpisodeId}
+              node={publishedFallbackRef}
+              viewTabId={tabId}
+              tileId={groupId}
+              epicId={epicId}
+              isActive={isActive}
+            />
+          </QualifiedPublishedCopyContext>
           {probePoolCopyOwner ? (
             <PoolCopyOwnerProbe node={publishedFallbackRef} />
           ) : null}

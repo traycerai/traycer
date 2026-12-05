@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { createContext, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -621,6 +621,19 @@ function closedHeadersForRuling(
   return needsClosedHeaders ? closedChatTiles(candidate) : new Map();
 }
 
+function confirmedMembershipChanged(
+  plan: ArrivalPlan,
+  members: ReadonlySet<string>,
+): boolean {
+  if (!plan.entry.checked) return false;
+  const prior = instancesUnder.get(plan.key);
+  return (
+    prior === undefined ||
+    prior.size !== members.size ||
+    [...members].some((id) => !prior.has(id))
+  );
+}
+
 /** Seals affected bindings before the ordinary arrivals can mount. */
 function forfeitOnForeignArrival(
   previous: CanvasTiles,
@@ -638,6 +651,7 @@ function forfeitOnForeignArrival(
   const closed = closedHeadersForRuling(previous, candidate);
   const retire: Array<{ epicId: string; members: ReadonlySet<string> }> = [];
   const forfeited: string[] = [];
+  let membersChanged = false;
   let dropped = false;
   for (const plan of plans) {
     const present = new Set(
@@ -657,6 +671,7 @@ function forfeitOnForeignArrival(
     const members = new Set(eligible.filter((id) => !protectedIds.has(id)));
     if (!forfeit && (present.size > 0 || !plan.wasOccupied)) {
       rememberHiddenAdmissions(plan, closed.get(plan.key));
+      membersChanged ||= confirmedMembershipChanged(plan, members);
       instancesUnder.set(plan.key, members);
       continue;
     }
@@ -667,7 +682,7 @@ function forfeitOnForeignArrival(
     for (const id of members) retiredInstances.add(id);
     if (members.size > 0) retire.push({ epicId: plan.epicId, members });
   }
-  return dropped
+  return dropped || membersChanged
     ? { retire, afterPublish: () => announceForfeits(forfeited) }
     : null;
 }
@@ -785,6 +800,22 @@ export function useChatOpenExpectation(
   );
 }
 
+/** Confirmation belongs to the instances admitted under the held address. */
+export function useConfirmedChatOpenMember(
+  address: ChatOpenAddress,
+  instanceId: string | undefined,
+): ChatOpenExpectationEntry | null {
+  const key = keyOf(address);
+  return useSyncExternalStore(subscribeChatOpenExpectations, () => {
+    const entry = entries.get(key);
+    return entry?.checked === true &&
+      instanceId !== undefined &&
+      instancesUnder.get(key)?.has(instanceId) === true
+      ? entry
+      : null;
+  });
+}
+
 /** {@link useChatOpenExpectation} for an address that may be absent. */
 export function useHeldChatOpenExpectation(
   address: ChatOpenAddress | null,
@@ -803,3 +834,6 @@ export function __resetChatOpenExpectationsForTests(): void {
   nextToken = 0;
   notify();
 }
+
+/** A live tile’s substituted copy must keep the original owner’s identity. */
+export const QualifiedPublishedCopyContext = createContext(false);

@@ -80,6 +80,7 @@ import {
   type ChatOpenExpectationEntry,
   markChatOpenExpectationChecked,
   useChatOpenExpectation,
+  useConfirmedChatOpenMember,
 } from "@/lib/chats/chat-open-expectations";
 import {
   useChatServingHostId,
@@ -340,6 +341,13 @@ export function useChatTileSessionBinding(
 ): AcquiredChatSessionBinding | null {
   const epicId = useOpenEpicId();
   const tile = typeof acquisition === "boolean" ? null : acquisition;
+  const member = useConfirmedChatOpenMember(
+    { epicId, chatId, hostId },
+    tile?.instanceId,
+  );
+  const ownerUserId = tile?.ownerUserId ?? member?.expected.ownerUserId;
+  const backgroundRecovery =
+    tile?.ownerProbe === true || tile?.poolRecoveryHandshake !== undefined;
   const binding = useChatSessionHandleInContainer({
     epicId,
     chatId,
@@ -348,17 +356,17 @@ export function useChatTileSessionBinding(
       typeof acquisition === "boolean" ? acquisition : acquisition.enabled,
     fatalCloseNotification: "raise",
     instanceId: tile?.instanceId,
-    ownerUserId: tile?.ownerUserId,
+    ownerUserId,
     ownerPoolState: tile?.ownerPoolState,
     servingHostOverride: tileServingHostOverride(hostId, tile),
     poolRecoveryHandshake: tile?.poolRecoveryHandshake,
-    backgroundRecovery:
-      tile?.ownerProbe === true || tile?.poolRecoveryHandshake !== undefined,
+    backgroundRecovery,
   });
-  const selected = binding?.address ?? null;
-  const instanceId = tile?.instanceId ?? null;
+  const selected =
+    backgroundRecovery && ownerUserId !== undefined ? null : binding;
+  const instanceId = tile?.instanceId;
   useLayoutEffect(() => {
-    if (instanceId !== null && selected !== null) {
+    if (instanceId !== undefined && selected !== null) {
       recordTileSessionAddress(epicId, instanceId, selected);
     }
   }, [epicId, instanceId, selected]);
@@ -376,6 +384,7 @@ export function useChatTileSessionBinding(
 interface TileSessionEntry {
   readonly epicId: string;
   readonly address: ChatSessionAddress;
+  readonly sessionGeneration: number;
 }
 const tileSessionAddresses = new Map<string, TileSessionEntry>();
 const tileSessionListeners = new Set<() => void>();
@@ -396,12 +405,18 @@ function sameSessionAddress(
 function recordTileSessionAddress(
   epicId: string,
   instanceId: string,
-  address: ChatSessionAddress,
+  binding: AcquiredChatSessionBinding,
 ): void {
   watchCanvasForTileSessions();
-  const held = tileSessionAddresses.get(instanceId)?.address;
-  if (held !== undefined && sameSessionAddress(held, address)) return;
-  tileSessionAddresses.set(instanceId, { epicId, address });
+  const { address } = binding;
+  const { sessionGeneration } = binding.handle;
+  const held = tileSessionAddresses.get(instanceId);
+  if (
+    held?.sessionGeneration === sessionGeneration &&
+    sameSessionAddress(held.address, address)
+  )
+    return;
+  tileSessionAddresses.set(instanceId, { epicId, address, sessionGeneration });
   notifyTileSessionAddresses();
 }
 
@@ -628,6 +643,7 @@ export function useChatSessionHandleForContainer(
 interface AcquiredChatSessionBinding {
   readonly handle: ChatSessionStoreHandle;
   readonly servingHostId: string;
+  readonly scopeKey: string;
   /** The registry key the handle was acquired under. */
   readonly address: ChatSessionAddress;
 }
@@ -796,7 +812,9 @@ function useChatSessionBinding(
     streamClientFactoryOverride !== null
       ? "test-stream-client-factory"
       : remoteAwareOwnerIdentityKey(hostEntry, requestContextUserId);
-  const hostKind = hostEntry?.kind ?? null;
+  // The canonical pool peer is already known to be the pool even while its
+  // directory entry is resolving. The arrival of that row is not a new peer.
+  const hostKind = fromPool ? "pool" : (hostEntry?.kind ?? null);
   // Whether this chat may hold its session. A dialable host may. So may a host
   // that is coming back, which is what keeps the store and its transcript
   // through a restart while the owned transport re-dials underneath (it reads
@@ -815,6 +833,21 @@ function useChatSessionBinding(
       expectedRestart,
     });
 
+  // The endpoint and version can change while the same session reconnects.
+  const scopeKey =
+    ownerIdentityKey === null
+      ? null
+      : chatSessionScopeKey({
+          epicId,
+          chatId,
+          userId,
+          hostId: servingHostId,
+          hostKind,
+          ownerIdentityKey,
+          poolOwnerUserId: expectedOwnerUserId,
+          expectationToken: expectation?.token ?? null,
+        });
+
   const [binding, setBinding] = useReducer(
     (
       _state: AcquiredChatSessionBinding | null,
@@ -832,28 +865,10 @@ function useChatSessionBinding(
       setBinding(null);
       return;
     }
-    // See `sessionAllowed`, which also narrows `ownerIdentityKey` to non-null
-    // for the scope below.
-    if (!sessionAllowed) {
+    if (!sessionAllowed || scopeKey === null) {
       setBinding(null);
       return;
     }
-    // Identity only. The websocket URL and the host version stay out: both
-    // change when a host restarts, and a scope that moved with them disposed
-    // the store and its transcript on every restart (the "Still opening this
-    // agent" incident). A version change is safe to keep a store across: the
-    // transport renegotiates on every subscribe, and a legacy snapshot resets
-    // windowed state atomically.
-    const scopeKey = chatSessionScopeKey({
-      epicId,
-      chatId,
-      userId,
-      hostId: servingHostId,
-      hostKind,
-      ownerIdentityKey,
-      poolOwnerUserId: expectedOwnerUserId,
-      expectationToken: expectation?.token ?? null,
-    });
 
     // The session OWNS its transport: the factory builds it (socket + auth +
     // wake), and the returned handle's `close()` tears all of it down. Because
@@ -1000,6 +1015,7 @@ function useChatSessionBinding(
               redialHostForRetry(servingHostId);
             },
             fatalCloseNotification,
+            openedByAddress: expectation !== null,
             backgroundRecovery,
             ...(fromPool
               ? {
@@ -1032,6 +1048,7 @@ function useChatSessionBinding(
       setBinding({
         handle: next,
         servingHostId,
+        scopeKey,
         address:
           tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
       });
@@ -1072,10 +1089,9 @@ function useChatSessionBinding(
     chatId,
     hostId,
     servingHostId,
-    hostKind,
     epicId,
     sessionAllowed,
-    ownerIdentityKey,
+    scopeKey,
     userId,
     enabled,
     openTransport,
@@ -1092,7 +1108,32 @@ function useChatSessionBinding(
 
   // The desired peer moves before the acquisition effect replaces the handle.
   // Never render that prior peer's access as the new peer's verdict.
-  return binding?.servingHostId === servingHostId ? binding : null;
+  if (binding?.servingHostId !== servingHostId) return null;
+  return expectedOwnerUserId === undefined
+    ? binding
+    : currentQualifiedBinding(binding, {
+        epicId,
+        hostId,
+        scopeKey,
+        enabled: enabled && sessionAllowed,
+      });
+}
+
+function currentQualifiedBinding(
+  binding: AcquiredChatSessionBinding,
+  scope: {
+    readonly epicId: string;
+    readonly hostId: string;
+    readonly scopeKey: string | null;
+    readonly enabled: boolean;
+  },
+): AcquiredChatSessionBinding | null {
+  return scope.enabled &&
+    binding.scopeKey === scope.scopeKey &&
+    registry.peek(scope.epicId, binding.address, scope.hostId) ===
+      binding.handle
+    ? binding
+    : null;
 }
 
 export function usePoolChatLeaseTakenOver(
@@ -1158,10 +1199,27 @@ export function useExistingChatSessionFatalClose(
   epicId: string,
   chat: ChatSessionAddress,
   hostId: string | null,
-  expectation: ChatOpenExpectationEntry | null,
+  scope: {
+    readonly expectation: ChatOpenExpectationEntry | null;
+    readonly qualification?: {
+      readonly ownerUserId: string;
+      readonly instanceId: string;
+    };
+  },
 ): FatalErrorDetails | null {
+  const { expectation, qualification } = scope;
   const expectationToken = expectation === null ? null : expectation.token;
   const handle = useExistingChatSessionHandle(epicId, chat, hostId);
+  const viewer = useAuthStore((state) => state.profile?.userId ?? null);
+  const selectedGeneration = useSyncExternalStore(
+    subscribeTileSessionAddresses,
+    () =>
+      qualification === undefined
+        ? null
+        : (tileSessionAddresses.get(qualification.instanceId)
+            ?.sessionGeneration ?? null),
+  );
+  const qualifiedOwner = qualification?.ownerUserId ?? null;
   const subscribe = useCallback(
     (listener: () => void) =>
       handle === null ? () => undefined : handle.store.subscribe(listener),
@@ -1173,13 +1231,27 @@ export function useExistingChatSessionFatalClose(
     () =>
       handle !== null &&
       hostId !== null &&
+      (qualifiedOwner === null ||
+        handle.servingHostId !== POOL_HOST_ID ||
+        (handle.sessionGeneration === selectedGeneration &&
+          handle.userId === viewer &&
+          handle.poolOwnerUserId === qualifiedOwner)) &&
       scopeStatesExpectation(
         registry.peekScopeKey(epicId, chat, hostId),
         expectationToken,
       )
         ? handle.store.getState().fatalClose
         : null,
-    [handle, epicId, chat, hostId, expectationToken],
+    [
+      handle,
+      epicId,
+      chat,
+      hostId,
+      expectationToken,
+      qualifiedOwner,
+      selectedGeneration,
+      viewer,
+    ],
   );
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }

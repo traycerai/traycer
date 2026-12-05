@@ -6,6 +6,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -107,7 +108,25 @@ describe("useChatReplicaRead degrade path", () => {
   });
 
   it("reads an E_HOST_UNSUPPORTED rejection as no replica, surfacing the error without retrying", async () => {
-    const fixture = createFixture();
+    const fixture = createFixture(() =>
+      Promise.reject(
+        new HostRpcError({
+          code: "E_HOST_UNSUPPORTED",
+          message: "This host does not support 'epic.chatReplicaRead'.",
+          requestId: "req-replica-unsupported",
+          method: "epic.chatReplicaRead",
+          fatalDetails: {
+            code: "E_HOST_UNSUPPORTED",
+            reason: "This host does not support 'epic.chatReplicaRead'.",
+            incompatibleMethods: null,
+            upgradeGuidance: {
+              clientShouldUpgrade: false,
+              hostShouldUpgrade: true,
+            },
+          },
+        }),
+      ),
+    );
     fixture.client.setRequestContext(
       createRequestContextFixture({
         origin: "renderer",
@@ -146,9 +165,62 @@ describe("useChatReplicaRead degrade path", () => {
     // this method" is not asked again on this mount.
     expect(fixture.requestCount.value).toBe(1);
   });
+
+  it("keeps a namesake out of the replica cache and reads again when enabled", async () => {
+    let replyOwner = "namesake";
+    const fixture = createFixture(() =>
+      Promise.resolve({
+        outcome: {
+          status: "ok",
+          chat: {
+            chatId: "chat-1",
+            title: "Replica chat",
+            userId: replyOwner,
+            hostId: mockLocalHostEntry.hostId,
+            createdAt: 0,
+            updatedAt: 0,
+          },
+          messages: [],
+          events: [],
+        },
+      }),
+    );
+    fixture.client.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+    );
+    const client = fixture.client.createRequester(mockLocalHostEntry);
+    const view = renderHook(
+      ({ enabled }) =>
+        useChatReplicaRead({
+          client,
+          epicId: "epic-1",
+          chatId: "chat-1",
+          enabled,
+          expectedOwner: { userId: "owner", hostId: mockLocalHostEntry.hostId },
+        }),
+      { initialProps: { enabled: true }, wrapper: fixture.Wrapper },
+    );
+    await waitFor(() => {
+      expect(view.result.current.data).toEqual({
+        outcome: { status: "identity-mismatch" },
+      });
+    });
+    expect(fixture.requestCount.value).toBe(1);
+
+    view.rerender({ enabled: false });
+    replyOwner = "owner";
+    view.rerender({ enabled: true });
+    await waitFor(() => {
+      expect(view.result.current.data?.outcome).toMatchObject({
+        status: "ok",
+        chat: { userId: "owner" },
+      });
+    });
+    expect(fixture.requestCount.value).toBe(2);
+  });
 });
 
-function createFixture(): {
+function createFixture(readReplica: () => Promise<ChatReplicaReadResponse>): {
   readonly client: HostClient<HostRpcRegistry>;
   readonly requestCount: { value: number };
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
@@ -174,23 +246,7 @@ function createFixture(): {
       handlers: {
         "epic.chatReplicaRead": () => {
           requestCount.value += 1;
-          return Promise.reject(
-            new HostRpcError({
-              code: "E_HOST_UNSUPPORTED",
-              message: "This host does not support 'epic.chatReplicaRead'.",
-              requestId: "req-replica-unsupported",
-              method: "epic.chatReplicaRead",
-              fatalDetails: {
-                code: "E_HOST_UNSUPPORTED",
-                reason: "This host does not support 'epic.chatReplicaRead'.",
-                incompatibleMethods: null,
-                upgradeGuidance: {
-                  clientShouldUpgrade: false,
-                  hostShouldUpgrade: true,
-                },
-              },
-            }),
-          );
+          return readReplica();
         },
       },
     }),
