@@ -40,6 +40,7 @@ import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
 import { holdEditorPresence } from "@/editor-core/awareness/editor-presence";
 import { readEditorSelection } from "@/editor-core/read-editor-selection";
+import { readArtifactDocument } from "@/editor-core/read-artifact-document";
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
 import {
   artifactCaretAwarenessKey,
@@ -435,38 +436,18 @@ export function useCollabTileEditor(
         return null;
       let mutations = 0;
       let installBaseline = 0;
+      let structuralChange = false;
       let outgoingMutations = 0;
-      let authorizedWrites = 0;
-      let writingSuccessor = false;
+      let appendedChange = false;
       const onMutation = (transaction: Y.Transaction) => {
-        if (
-          transaction.changed.size === 0 &&
-          transaction.deleteSet.clients.size === 0 &&
-          transaction.beforeState.size === transaction.afterState.size &&
-          Array.from(transaction.afterState).every(
-            ([client, clock]) => transaction.beforeState.get(client) === clock,
-          )
-        )
-          return;
-        if (writingSuccessor) {
-          const confined = Array.from(transaction.changed.keys()).every(
-            (type) => {
-              for (
-                let parent: typeof type | null = type;
-                parent !== null;
-                parent = parent.parent
-              ) {
-                if (Object.is(parent, binding.fragment)) return true;
-              }
-              return false;
-            },
-          );
-          if (confined) {
-            authorizedWrites += 1;
-            return;
-          }
-        }
         mutations += 1;
+        for (const type of transaction.changed.keys()) {
+          let parent: typeof type | null = type;
+          while (parent !== null && !Object.is(parent, binding.fragment)) {
+            parent = parent.parent;
+          }
+          if (parent === null) structuralChange = true;
+        }
       };
       binding.doc.on("afterTransaction", onMutation);
       let observing = true;
@@ -476,25 +457,35 @@ export function useCollabTileEditor(
         binding.doc.off("afterTransaction", onMutation);
       };
       const assertFresh = () => {
-        if (mutations !== installBaseline || outgoingMutations !== 0)
+        if (
+          structuralChange ||
+          outgoingMutations !== 0 ||
+          (!appendedChange && mutations !== installBaseline)
+        )
           throw new Error("Binding changed during handoff");
       };
       const prepare = (): PreparedCollaborationTransaction | null =>
         prepareGuardedCollaborationTransaction(editor, binding, user, {
           assertFresh,
           withWriteback: (write) => {
-            assertFresh();
-            const beforeWriteback = authorizedWrites;
-            writingSuccessor = true;
-            withCleanup(write, () => {
-              writingSuccessor = false;
-            });
-            assertFresh();
-            if (
-              authorizedWrites === beforeWriteback &&
-              !editor.state.doc.eq(prepared.transaction.doc)
-            )
-              throw new Error("Successor normalization did not write back");
+            appendedChange = true;
+            write();
+            const projection = readArtifactDocument(
+              binding.fragment,
+              editor.schema,
+              {
+                omitElements: new Set(),
+                trackNode: undefined,
+              },
+            );
+            const successor =
+              projection.childCount === 0
+                ? (projection.type.createAndFill() ?? projection)
+                : projection;
+            if (!editor.state.doc.eq(successor))
+              throw new Error(
+                "Successor projection differs after normalization",
+              );
           },
         });
       let initial: PreparedCollaborationTransaction | null;
@@ -528,6 +519,7 @@ export function useCollabTileEditor(
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
           installBaseline = mutations;
+          structuralChange = false;
           if (observeOutgoingDoc) outgoingDoc.on("update", onOutgoingMutation);
           else if (observeOutgoing)
             outgoingFragment.observeDeep(onOutgoingMutation);

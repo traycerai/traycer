@@ -238,24 +238,29 @@ it("withdraws successor presence when the retained editor faults and its tile cl
   const { hook, handoff } = await open(first);
   const prepared = handoff.prepareInstall(next);
   if (prepared === null) throw new Error("Missing proposal");
-  try {
+  const onPresence = () => {
+    next.awareness.off("update", onPresence);
     next.fragment.insert(0, [paragraph("Peer")]);
-    let faulted = false;
+  };
+  next.awareness.on("update", onPresence);
+  try {
     act(() => {
-      try {
-        prepared.install();
-      } catch (error) {
-        faulted = true;
-        prepared.fallback(error);
-      }
+      expect(() => {
+        try {
+          prepared.install();
+        } catch (error) {
+          prepared.fallback(error);
+          throw error;
+        }
+      }).toThrow("Binding changed during handoff");
       hook.unmount();
     });
-    expect(faulted).toBe(true);
     expect(next.fragment.toJSON()).toBe(
       "<paragraph>Peer</paragraph><paragraph>Secured</paragraph>",
     );
     expect(next.awareness.getLocalState()?.user ?? null).toBeNull();
   } finally {
+    next.awareness.off("update", onPresence);
     hook.unmount();
     first.doc.destroy();
     next.doc.destroy();

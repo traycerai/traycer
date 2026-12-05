@@ -179,7 +179,13 @@ export function MermaidNodeView(props: NodeViewProps) {
         if (current === null || current.type.name !== "mermaidBlock")
           return false;
         const timer = attrTimerRef.current;
-        if (timer === null) return !pendingDraftRef.current;
+        if (timer === null) {
+          if (current.attrs.code !== draftRef.current) return false;
+          pendingDraftRef.current = false;
+          setPendingDraft(false);
+          notifyEditorInputSettled(editor);
+          return true;
+        }
         window.clearTimeout(timer.id);
         timer.run();
         const installed = editor.state.doc.nodeAt(pos);

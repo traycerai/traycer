@@ -226,7 +226,7 @@ it("keeps visible resolved-thread and draft decorations in the installed state",
   }
 });
 
-it("reports the outcome of the tracked late-awareness fault independently of the notification assertion", async () => {
+it("rebuilds on a successor changed during install before notifying the retained editor", async () => {
   const first = body("Old");
   const next = body("Next");
   const { hook, editor, handoff } = await open(first);
@@ -239,32 +239,27 @@ it("reports the outcome of the tracked late-awareness fault independently of the
     next.fragment.insert(0, [paragraph("Peer")]);
   };
   first.awareness.on("update", onAwareness);
-  const outcomes: string[] = [];
-  const onTransaction = () => {
-    outcomes.push("transaction");
-    editor.commands.setTextSelection(2);
-  };
+  const onTransaction = vi.fn();
   editor.on("transaction", onTransaction);
   try {
     act(() => {
-      try {
-        proposal.install();
-      } catch (error) {
-        proposal.fallback(error);
-      }
+      expect(() => {
+        try {
+          proposal.install();
+        } catch (error) {
+          proposal.fallback(error);
+          throw error;
+        }
+      }).toThrow("Binding changed during handoff");
     });
-    expect({
-      edited,
-      body: editor.isDestroyed
-        ? hook.result.current?.getText()
-        : editor.getText(),
-      written: next.fragment.toJSON(),
-    }).toEqual({
-      edited: true,
-      body: "Peer\n\nNext",
-      written: "<paragraph>Peer</paragraph><paragraph>Next</paragraph>",
+    await waitFor(() => {
+      expect(hook.result.current).not.toBe(editor);
+      expect(hook.result.current?.getText()).toBe("Peer\n\nNext");
     });
-    expect(outcomes).toEqual([]);
+    expect(next.fragment.toJSON()).toBe(
+      "<paragraph>Peer</paragraph><paragraph>Next</paragraph>",
+    );
+    expect(onTransaction).not.toHaveBeenCalled();
   } finally {
     editor.off("transaction", onTransaction);
     first.awareness.off("update", onAwareness);
@@ -274,33 +269,24 @@ it("reports the outcome of the tracked late-awareness fault independently of the
   }
 });
 
-it("leaves a known successor update intact before transaction notification", async () => {
+it("projects a successor updated before install in one retained editor transaction", async () => {
   const first = body("Old");
   const next = body("Next");
   const { hook, editor, handoff } = await open(first);
   const proposal = handoff.prepareInstall(next);
   if (proposal === null) throw new Error("Missing proposal");
-  const outcomes: string[] = [];
-  const onTransaction = () => {
-    outcomes.push("transaction");
-    editor.commands.setTextSelection(2);
-  };
+  const onTransaction = vi.fn(() => editor.getText());
   editor.on("transaction", onTransaction);
   try {
     next.fragment.insert(0, [paragraph("Peer")]);
-    act(() => {
-      try {
-        proposal.install();
-      } catch (error) {
-        proposal.fallback(error);
-      }
-    });
-    expect(outcomes).toEqual([]);
-    expect(next.fragment.toJSON()).toEqual(
+    act(() => proposal.install());
+    expect(hook.result.current).toBe(editor);
+    expect(handoff.ownsBinding(next)).toBe(true);
+    expect(onTransaction.mock.results).toEqual([
+      { type: "return", value: "Peer\n\nNext" },
+    ]);
+    expect(next.fragment.toJSON()).toBe(
       "<paragraph>Peer</paragraph><paragraph>Next</paragraph>",
-    );
-    await waitFor(() =>
-      expect(hook.result.current?.getText()).toBe("Peer\n\nNext"),
     );
   } finally {
     editor.off("transaction", onTransaction);

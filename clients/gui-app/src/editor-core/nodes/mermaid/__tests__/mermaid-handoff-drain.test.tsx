@@ -534,6 +534,107 @@ describe("Mermaid handoff drain", () => {
     }
   });
 
+  it("settles without a write when a peer saves the local draft before its timer", async () => {
+    const user = { name: "Synthetic", color: "#112233" };
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment("default");
+    const awareness = new Awareness(doc);
+    const block = new Y.XmlElement("mermaidBlock");
+    block.setAttribute("code", "graph TD");
+    fragment.insert(0, [block]);
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        doc,
+        fragment,
+        awareness,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor handoff");
+    const rendered = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EditorContext.Provider value={{ editor }}>
+          <EditorContent editor={editor} />
+        </EditorContext.Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      await rendered.findByRole("button", { name: "Edit source" }),
+    );
+    const sourceRef: { current: EditorView | null } = { current: null };
+    await waitFor(() => {
+      const content =
+        rendered.container.querySelector<HTMLElement>(".cm-content");
+      sourceRef.current =
+        content === null ? null : EditorView.findFromDOM(content);
+      expect(sourceRef.current).not.toBeNull();
+    });
+    if (sourceRef.current === null) throw new Error("Expected source view");
+    const source = sourceRef.current;
+    vi.useFakeTimers();
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+    const peerBlock = peer.getXmlFragment("default").get(0);
+    if (!(peerBlock instanceof Y.XmlElement))
+      throw new Error("Expected peer diagram");
+    const basedOn = Y.encodeStateVector(doc);
+    let settled = 0;
+    const stopListening = handoff.current.onInputSettled(() => {
+      settled += 1;
+    });
+    let writes = 0;
+    doc.on("update", () => {
+      writes += 1;
+    });
+    try {
+      act(() => {
+        source.dispatch({
+          changes: { from: source.state.doc.length, insert: "!" },
+        });
+      });
+      peerBlock.setAttribute("code", "graph TD!");
+      await act(async () => {
+        Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, basedOn));
+        await Promise.resolve();
+      });
+      expect(String(block.getAttribute("code"))).toBe("graph TD!");
+      expect(editor.state.doc.firstChild?.attrs.code).toBe("graph TD!");
+      expect(source.state.doc.toString()).toBe("graph TD!");
+
+      const writesAfterPeer = writes;
+      expect(handoff.current.drain()).toBe(true);
+      expect(settled).toBeGreaterThan(0);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(String(block.getAttribute("code"))).toBe("graph TD!");
+      expect(writes).toBe(writesAfterPeer);
+    } finally {
+      stopListening();
+      vi.useRealTimers();
+      rendered.unmount();
+      hook.unmount();
+      peer.destroy();
+      awareness.destroy();
+      doc.destroy();
+    }
+  });
+
   const unreadInputOutcomes: string[] = [];
   it.each(["ordinary", "handoff"] as const)(
     "matches ordinary remote refresh when source DOM has unread input: %s",

@@ -24,7 +24,7 @@ function body(text: string) {
 
 async function openEditor(
   binding: CollaborationBinding,
-  normalization: "append" | "clear",
+  normalization: "append" | "clear" | "none",
 ) {
   const registration: { handoff: EditorHandoff | null } = { handoff: null };
   const hook = renderHook(() =>
@@ -54,6 +54,7 @@ async function openEditor(
       new Plugin({
         appendTransaction(transactions, _oldState, state) {
           if (
+            normalization === "none" ||
             !transactions.some(
               (transaction) =>
                 readCollaborationRebind(transaction) !== undefined,
@@ -131,7 +132,7 @@ describe("transactional editor handoff", () => {
           fault = error;
         }
         expect(fault).toEqual(
-          new Error("Successor normalization did not write back"),
+          new Error("Successor projection differs after normalization"),
         );
         proposal.fallback(fault);
       });
@@ -152,13 +153,15 @@ describe("transactional editor handoff", () => {
     "root dispatch sibling",
     "root dispatch target",
     "normalization observer",
-    "Yjs before normalization",
   ])("falls back after a foreign successor write during %s", async (phase) => {
     const outgoing = body("old");
     const successor = body("secured");
-    const { editor, handoff, hook } = await openEditor(outgoing, "append");
-    const sibling = successor.doc.getText("sibling");
     const writeToTarget = phase === "root dispatch target";
+    const { editor, handoff, hook } = await openEditor(
+      outgoing,
+      writeToTarget ? "none" : "append",
+    );
+    const sibling = successor.doc.getText("sibling");
     const beforePublication =
       phase === "root dispatch sibling" || writeToTarget;
     const foreignWrite = () => {
@@ -188,9 +191,7 @@ describe("transactional editor handoff", () => {
           if (readCollaborationRebind(transaction) !== undefined)
             foreignWrite();
         });
-      } else if (phase === "normalization observer")
-        successor.doc.on("update", foreignWrite);
-      else successor.doc.on("beforeTransaction", foreignWrite);
+      } else successor.doc.on("update", foreignWrite);
       act(() => {
         let fault: unknown;
         try {
@@ -213,12 +214,74 @@ describe("transactional editor handoff", () => {
       expect(outgoing.fragment.toJSON()).toBe("<paragraph>old</paragraph>");
     } finally {
       successor.doc.off("update", foreignWrite);
-      successor.doc.off("beforeTransaction", foreignWrite);
       hook.unmount();
       outgoing.doc.destroy();
       successor.doc.destroy();
     }
   });
+
+  it("falls back with the peer text when an update listener advances the normalized successor", async () => {
+    const outgoing = body("old");
+    const successor = body("secured");
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(successor.doc));
+    const basis = Y.encodeStateVector(successor.doc);
+    const paragraph = peer.getXmlFragment("default").get(0);
+    const text =
+      paragraph instanceof Y.XmlElement ? paragraph.get(0) : undefined;
+    if (!(text instanceof Y.XmlText)) throw new Error("Expected peer text");
+    text.insert(0, "Peer ");
+    const peerFrame = Y.encodeStateAsUpdate(peer, basis);
+    const { editor, handoff, hook } = await openEditor(outgoing, "append");
+    const writes: [boolean, string][] = [];
+    const onUpdate = (
+      _update: Uint8Array,
+      _origin: unknown,
+      doc: Y.Doc,
+      transaction: Y.Transaction,
+    ) => {
+      writes.push([transaction.local, successor.fragment.toJSON()]);
+      if (writes.length === 1) Y.applyUpdate(doc, peerFrame, "synthetic peer");
+    };
+    try {
+      const proposal = handoff.prepareInstall(successor);
+      if (proposal === null) throw new Error("Expected preparation");
+      successor.doc.on("update", onUpdate);
+      act(() => {
+        let fault: unknown;
+        try {
+          proposal.install();
+        } catch (error) {
+          fault = error;
+        }
+        expect(fault).toEqual(
+          new Error("Successor projection differs after normalization"),
+        );
+        proposal.fallback(fault);
+      });
+      expect(editor.isDestroyed).toBe(true);
+      await waitFor(() =>
+        expect(hook.result.current?.state.doc.textContent).toBe(
+          "Peer secured!",
+        ),
+      );
+      expect(successor.fragment.toJSON()).toBe(
+        "<paragraph>Peer secured!</paragraph>",
+      );
+      expect(writes).toEqual([
+        [true, "<paragraph>secured!</paragraph>"],
+        [false, "<paragraph>Peer secured!</paragraph>"],
+      ]);
+      expect(outgoing.fragment.toJSON()).toBe("<paragraph>old</paragraph>");
+    } finally {
+      successor.doc.off("update", onUpdate);
+      hook.unmount();
+      peer.destroy();
+      outgoing.doc.destroy();
+      successor.doc.destroy();
+    }
+  });
+
   it("installs a nonidentical projection through the retained view and ordinary transaction path", async () => {
     const outgoing = body("old body");
     const successor = body("new body");
