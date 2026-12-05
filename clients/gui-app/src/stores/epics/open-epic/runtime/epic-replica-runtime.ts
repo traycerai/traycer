@@ -1430,6 +1430,15 @@ export function createEpicReplicaRuntime(
                       callbacks.onSnapshot(frame, durability);
                       poolStatusAuthority = frame.authorityEpoch;
                       notePoolTaskReady();
+                      if (
+                        !poolTaskReady &&
+                        !poolTaskFenced &&
+                        control.facts.isWritableRole()
+                      ) {
+                        delivery.publish({
+                          poolTaskStatus: "awaiting-records",
+                        });
+                      }
                       if (hasCarriedWritesToSend())
                         drainWritePathsAfterReconnect();
                     });
@@ -1438,7 +1447,11 @@ export function createEpicReplicaRuntime(
                     poolPermissionTransition =
                       frame.kind === "permissionChanged";
                     try {
-                      callbacks.onTransition(frame, durability);
+                      // An epoch reset and the verdict carried by this same
+                      // frame must reach the pending candidate together.
+                      delivery.batch(() =>
+                        callbacks.onTransition(frame, durability),
+                      );
                     } finally {
                       poolPermissionTransition = false;
                     }
@@ -1493,6 +1506,15 @@ export function createEpicReplicaRuntime(
                 event.continuity !== "continued"
               ) {
                 poolRecordsAuthority = null;
+              }
+              if (
+                onPool &&
+                !poolTaskReady &&
+                event.kind === "transport-status" &&
+                event.ownsControlCycle &&
+                event.continuity === null
+              ) {
+                clearPoolStatusAuthority();
               }
               applyControlEvent(event);
               if (onPool && event.kind === "transport-status")
@@ -1644,6 +1666,14 @@ export function createEpicReplicaRuntime(
       fencePoolTask("failed");
   }
 
+  function clearPoolStatusAuthority(): void {
+    if (poolStatusAuthority === null) return;
+    poolStatusAuthority = null;
+    if (!poolTaskReady && !poolTaskFenced) {
+      delivery.publish({ poolTaskStatus: null });
+    }
+  }
+
   function notePoolTaskReady(): void {
     if (
       poolTaskFenced ||
@@ -1793,7 +1823,7 @@ export function createEpicReplicaRuntime(
   function resetAllPlanes(cause: ReplicaResetCause): void {
     records.overlay.invalidateDeleteAssociations();
     poolRecordsAuthority = null;
-    poolStatusAuthority = null;
+    clearPoolStatusAuthority();
     records.clearUnsyncedQueue();
     if (replacesTransportUnderReset(cause)) {
       control.beginFreshCycle();

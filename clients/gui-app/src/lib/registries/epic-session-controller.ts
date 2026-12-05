@@ -433,8 +433,8 @@ interface ActiveRun {
   cancelled: boolean;
   cleanup: () => void;
   /**
-   * A candidate of this run lost its runtime. True when the run goes on
-   * without it and nothing is to be presented as failed.
+   * True when this run owns handling its candidate’s runtime loss, including
+   * cleanup and the resulting presentation.
    */
   outlivesCandidate: (candidate: OpenEpicStoreHandle | null) => boolean;
   hasPendingSuccessor: () => boolean;
@@ -2189,13 +2189,29 @@ function createEpicSessionController(): EpicSessionController {
     // stays presented as ready - typeable - until the swap, whoever asked for
     // the move. `establishing` (read-only) is for a re-point with no pool that
     // serves.
-    if (!presentOnPool()) {
+    function movingToPool(): boolean {
+      return (
+        targetHostId === POOL_HOST_ID &&
+        current !== null &&
+        (poolRecovery || current.hostId !== POOL_HOST_ID)
+      );
+    }
+    function presentWhileEstablishing(): void {
+      if (presentOnPool()) return;
+      if (
+        movingToPool() &&
+        entry.presentation.kind === "failed" &&
+        entry.presentation.targetHostId === POOL_HOST_ID &&
+        entry.presentation.successorPending
+      )
+        return;
       present(entry, {
         kind: "establishing",
         targetHostId,
         originalHostId: entry.originalHostId,
       });
     }
+    presentWhileEstablishing();
     let settled = false;
     let installing = false;
     run.hasPendingSuccessor = () =>
@@ -2225,6 +2241,32 @@ function createEpicSessionController(): EpicSessionController {
     }
     /** The deadline has passed, and the return goes on behind the pool. */
     let returnHeld = false;
+    let poolDeadlinePassed = false;
+    let poolRetryDue = false;
+
+    function awaitingPoolRecords(): boolean {
+      const state = nextHandle.store.getState();
+      return (
+        state.hostTransportStatus === "open" &&
+        state.poolTaskStatus === "awaiting-records" &&
+        !state.snapshotLoaded
+      );
+    }
+
+    function retryStalledPool(): void {
+      if (awaitingPoolRecords()) return;
+      if (poolRetryDue) {
+        bumpRetry(entry);
+        return;
+      }
+      entry.backoff.request(nextHandle, () => {
+        poolRetryDue = true;
+        // Admission, a terminal verdict or a ready candidate waiting on a
+        // body handoff may have arrived while the ladder was waiting.
+        commitReplacement();
+      });
+    }
+
     /** The computer's session ended, and the next try is still to come. */
     let lostReturn = false;
     let lostReturnTimer: number | null = null;
@@ -2297,7 +2339,12 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     run.outlivesCandidate = (candidate) => {
-      if (candidate !== nextHandle || !lostComputer()) return false;
+      if (
+        candidate !== nextHandle ||
+        entry.session !== current ||
+        (!movingToPool() && !lostComputer())
+      )
+        return false;
       // The fatal event is still being handled inside the candidate.
       queueMicrotask(commitReplacement);
       return true;
@@ -2524,12 +2571,16 @@ function createEpicSessionController(): EpicSessionController {
       }
       if (
         state.poolTaskStatus === "failed" ||
+        (poolDeadlinePassed && state.snapshotFetchError !== null) ||
         isEpicSessionHandleDead(nextHandle)
       ) {
         failPending(state.poolTaskStatus === "failed");
         return false;
       }
-      return state.snapshotLoaded && state.poolTaskStatus === "status-ready";
+      if (state.snapshotLoaded && state.poolTaskStatus === "status-ready")
+        return true;
+      if (poolDeadlinePassed) retryStalledPool();
+      return false;
     }
 
     function shouldTransferRoot(outgoing: MountedSessionState): boolean {
@@ -2819,6 +2870,20 @@ function createEpicSessionController(): EpicSessionController {
     const deadline = window.setTimeout(
       () => {
         if ((automaticPoolReturn || staysOnPool()) && holdPoolReturn()) return;
+        if (movingToPool() && !settled && run.hasPendingSuccessor()) {
+          // Keep the outgoing writer and the listeners alive until the normal
+          // run replacement takes ownership. A slow admitted records stream
+          // can still complete this same candidate.
+          poolDeadlinePassed = true;
+          entry.poolRetry = null;
+          present(entry, {
+            kind: "failed",
+            targetHostId,
+            originalHostId: entry.originalHostId,
+          });
+          commitReplacement();
+          return;
+        }
         failPending(false);
       },
       deadlineAt === null

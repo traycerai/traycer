@@ -31,6 +31,7 @@ import {
   EpicSessionPresentationContext,
 } from "@/lib/registries/epic-session-registry";
 import {
+  documentParagraphs,
   useWaitRigHooks,
   type WaitRig,
   WAIT_RIG_BASE_TEXT,
@@ -96,10 +97,10 @@ function SessionSurface({ rig }: { readonly rig: WaitRig }) {
 describe("canvas structure during a server move", () => {
   useWaitRigHooks();
 
-  it.each(["viewer", "deletion", "pool-fenced-deadline"])(
+  it.each(["viewer", "deletion", "pool-fenced-deadline", "slow-pool-fallback"])(
     "keeps the real document mounted during a move with the expected gate for %s",
     async (loss) => {
-      if (loss === "pool-fenced-deadline") {
+      if (loss === "pool-fenced-deadline" || loss === "slow-pool-fallback") {
         vi.useFakeTimers({ shouldAdvanceTime: true });
       }
       const name = `structural-move-${loss}`;
@@ -319,6 +320,38 @@ describe("canvas structure during a server move", () => {
       act(() => rig.computerGoesAway());
       await waitFor(() => expect(rig.presentation().kind).toBe("establishing"));
       expectFence(true);
+      if (loss === "slow-pool-fallback") {
+        const held = editor();
+        const instance = (held as HTMLElement & { editor: Editor }).editor;
+        act(() => {
+          instance.commands.focus("end");
+          instance.commands.insertContent(" first key");
+        });
+        expect(rig.spy.sessions).toHaveLength(4);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+        });
+        expect(rig.spy.sessions).toHaveLength(5);
+        expect(result.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(result.getByRole("button", { name: "Retry" })).toBeTruthy();
+        expectFence(true);
+        expect(editor()).toBe(held);
+        expect(held.contains(document.activeElement)).toBe(true);
+        expect(held.getAttribute("contenteditable")).toBe("true");
+        act(() => {
+          instance.commands.insertContent(" deadline key");
+        });
+        expect(held.textContent).toBe(
+          WAIT_RIG_BASE_TEXT + " first key deadline key",
+        );
+        await rig.poolServesAgain(4);
+        await rig.poolSettles(docId);
+        expect(documentParagraphs(docId, rig.doc(docId).poolDoc)).toEqual([
+          WAIT_RIG_BASE_TEXT + " first key deadline key",
+        ]);
+        expect(rig.presentation().kind).toBe("ready");
+        return;
+      }
       expectOriginalDraft();
       selectAndComment();
       expectOriginalDraft();

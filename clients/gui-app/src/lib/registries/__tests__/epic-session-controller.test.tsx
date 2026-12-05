@@ -7288,9 +7288,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ?.toJSON(),
     ).toBe("original body + local draft");
 
+    // The first automatic retry is already in flight. The user's Retry
+    // supersedes it without releasing the mounted body.
+    expect(spy.sessions).toHaveLength(3);
     controller.retry(EPIC_ID);
-    await waitFor(() => expect(spy.sessions).toHaveLength(3));
-    const retrySession = spy.sessions.at(2);
+    await waitFor(() => expect(spy.sessions).toHaveLength(4));
+    const retrySession = spy.sessions.at(3);
     assertPoolTaskLanes(retrySession, "expected the same-epoch retry lanes");
     act(() => {
       retrySession.status.onConnectionStatus("open", null, null, null);
