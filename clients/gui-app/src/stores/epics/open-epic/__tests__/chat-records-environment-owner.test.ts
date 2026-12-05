@@ -374,6 +374,65 @@ describe("an environment-owned `own` row, through the record table", () => {
     }
   });
 
+  it("lets a same-revision 1.9 snapshot reveal a creator row", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      const store = handle.store;
+      store.getState().applyChatRecords(
+        [
+          record({
+            chatId: "saved-task",
+            ownerUserId: "env_team",
+            origin: "foreign",
+            visibility: "task",
+            revision: 7,
+            title: "held title",
+          }),
+        ],
+        null,
+      );
+      expect(store.getState().chats.allIds).toEqual([]);
+
+      // The 1.9 list carries creator ownership for this viewer. Its row may
+      // have the same revision as a held 1.8 row, so the origin upgrade must
+      // be applied while the held summary remains authoritative.
+      store.getState().applyChatRecords(
+        [
+          record({
+            chatId: "saved-task",
+            ownerUserId: "env_team",
+            origin: "own",
+            visibility: "task",
+            revision: 7,
+            title: "stale list title",
+          }),
+        ],
+        null,
+      );
+
+      expect(store.getState().chats.allIds).toEqual(["saved-task"]);
+      expect(store.getState().chats.byId["saved-task"]).toMatchObject({
+        userId: "env_team",
+        ownedByViewer: true,
+        title: "held title",
+      });
+      const poolRow = record({
+        chatId: "saved-task",
+        ownerUserId: "env_team",
+        origin: "own",
+        visibility: "task",
+        revision: 7,
+      });
+      store.getState().applyChatRecords([poolRow], null);
+      expect(store.getState().chats.byId["saved-task"].ownedByViewer).toBe(
+        true,
+      );
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it("keeps the personal-owner row when its chat id collides with a creator's environment row", () => {
     signedInAs("user-b");
     const handle = newSession();
@@ -558,8 +617,10 @@ describe("an account switch on a table that has only seen deltas", () => {
     const store = handle.store;
     store.getState().applyChatRecords(
       [
-        envRecord({
+        record({
           chatId: "shared-environment-chat",
+          // A personal chat can also retain its old viewer-scoped origin.
+          ownerUserId: "user-a",
           origin: "own",
           revision: 4,
         }),
@@ -572,8 +633,9 @@ describe("an account switch on a table that has only seen deltas", () => {
     expect(store.getState().chats.allIds).toEqual([]);
     store.getState().applyChatRecords(
       [
-        envRecord({
+        record({
           chatId: "shared-environment-chat",
+          ownerUserId: "user-a",
           origin: "foreign",
           revision: 4,
         }),
@@ -581,6 +643,9 @@ describe("an account switch on a table that has only seen deltas", () => {
       null,
     );
     expect(store.getState().chats.allIds).toEqual([]);
+    expect(
+      store.getState().chats.byId["shared-environment-chat"],
+    ).toBeUndefined();
     handle.dispose();
   });
 

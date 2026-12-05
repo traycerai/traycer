@@ -646,7 +646,7 @@ export function createChatRecordTable(
       applyingViewerChange = answeredForViewer !== nextViewer;
       if (applyingViewerChange) {
         table.mapRetainedRows((row) =>
-          row.origin === "own" && row.ownerUserId.startsWith("env_")
+          row.origin === "own" && row.ownerUserId !== nextViewer
             ? { ...row, origin: "foreign" }
             : row,
         );
