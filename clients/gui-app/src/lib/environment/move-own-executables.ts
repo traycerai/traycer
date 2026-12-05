@@ -1,11 +1,15 @@
 import type { EnvironmentMoveRow } from "@traycer/protocol/host/environment/move-contracts";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import type { EnvironmentCloudSend } from "./environment-cloud-calls";
+import type {
+  EnvironmentCloudSend,
+  EnvironmentHandOver,
+} from "./environment-cloud-calls";
 
 /**
- * A setup script or an agent definition the Move sheet lists as moving. The Move's own upload never carries
- * one; the app saves it into Personal at Accept, on the person's sign-in, before the Move starts.
+ * A setup script or an agent definition the Move sheet lists as moving. The Move's own
+ * upload never carries one; the app saves it into Personal once the computer has staged
+ * the plan the person accepted, before the acceptance is posted.
  */
 export interface OwnExecutableRow {
   readonly kind: "setup_script" | "agent_definition";
@@ -13,7 +17,7 @@ export interface OwnExecutableRow {
   readonly os: EnvironmentMoveRow["os"];
 }
 
-/** The plan's moving setup scripts and agent definitions, by address only: their text is read at Accept. */
+/** The plan's moving setup scripts and agent definitions, by address; their text is read later. */
 export function ownExecutablesToSave(
   moves: readonly EnvironmentMoveRow[],
 ): readonly OwnExecutableRow[] {
@@ -25,13 +29,17 @@ export function ownExecutablesToSave(
 }
 
 /**
- * Reads each row's text from the computer and saves it into Personal as a new item. Where Personal already
- * holds the item, authn answers a conflict and Personal's stands; this computer's own is set aside once it
- * joins. Throws when a row cannot be read or a save does not land, so the Move is not started.
+ * Reads each row's text from the computer and saves it into Personal as a new item, then
+ * hands the environment over once. Where Personal already holds the item, authn answers a
+ * conflict and Personal's stands; this computer's own is set aside once it joins. Throws
+ * when a row cannot be read or a save does not land, so no acceptance is posted.
  */
 export async function saveOwnExecutables(
   client: HostClient<HostRpcRegistry>,
-  send: EnvironmentCloudSend,
+  cloud: {
+    readonly send: EnvironmentCloudSend;
+    readonly handOver: EnvironmentHandOver;
+  },
   environmentId: string,
   rows: readonly OwnExecutableRow[],
 ): Promise<void> {
@@ -53,7 +61,7 @@ export async function saveOwnExecutables(
           )?.text;
     if (text === undefined)
       throw new Error("A moving setting is no longer on this computer");
-    const answer = await send("environment.configuration.items.put", {
+    const answer = await cloud.send("environment.configuration.items.put", {
       environmentId,
       kind: row.kind,
       key: row.key,
@@ -65,4 +73,5 @@ export async function saveOwnExecutables(
     if (answer.outcome === "conflict" && answer.current !== null) continue;
     throw new Error("A moving setting was not saved");
   }
+  await cloud.handOver(environmentId);
 }

@@ -29,14 +29,18 @@ import { environmentMutationKeys } from "@/lib/query-keys";
 
 const METHOD = "environment.move.start";
 
+/** Each save is handed over once, after the last (`saveOwnExecutables`). */
+const NO_HAND_OVER = (): Promise<void> => Promise.resolve();
+
 interface PressedMove {
   readonly operation: EnvironmentCloud | null;
   readonly client: HostClient<HostRpcRegistry> | null;
 }
 
 /**
- * What Accept sends: the acceptance, and the setup scripts and agent definitions the app saves into the target
- * first (`saveOwnExecutables`). A save that does not land fails the start before anything is staged.
+ * What Accept sends: the acceptance, and the setup scripts and agent definitions the app
+ * saves into the target once the staged plan matches (`saveOwnExecutables`). A save that
+ * does not land posts no acceptance.
  */
 export interface MoveStartRequest extends EnvironmentMoveAcceptance {
   readonly ownExecutables: readonly OwnExecutableRow[];
@@ -66,12 +70,6 @@ export function useEnvironmentMoveStartMutation(
         if (!operation.onOriginSignIn())
           return { kind: "sign_in_changed" } as const;
         try {
-          await saveOwnExecutables(
-            pressedClient,
-            beginEnvironmentCloudOperation(() => operation, handOver),
-            accepted.target.environmentId,
-            ownExecutables,
-          );
           return await runEnvironmentMove(
             {
               stage: (request) =>
@@ -81,6 +79,19 @@ export function useEnvironmentMoveStartMutation(
             },
             operation,
             accepted,
+            () =>
+              saveOwnExecutables(
+                pressedClient,
+                {
+                  send: beginEnvironmentCloudOperation(
+                    () => operation,
+                    NO_HAND_OVER,
+                  ),
+                  handOver,
+                },
+                accepted.target.environmentId,
+                ownExecutables,
+              ),
           );
         } catch (error) {
           throw environmentCloudHostError(METHOD, error);

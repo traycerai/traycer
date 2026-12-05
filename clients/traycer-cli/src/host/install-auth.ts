@@ -1013,13 +1013,19 @@ async function giveInstalledHostToTeam(
   };
   let attemptId: string;
   try {
-    const result = await runEnvironmentMove(host, cloud, {
-      hostId: endpoint.hostId,
-      target: moveTarget,
-      planHash,
-      keyChoices: [],
-      personal: null,
-    });
+    // A give saves nothing of this computer's into the team before it is accepted.
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      {
+        hostId: endpoint.hostId,
+        target: moveTarget,
+        planHash,
+        keyChoices: [],
+        personal: null,
+      },
+      async () => undefined,
+    );
     if (result.kind !== "started") throw teamTransferNotConfirmed();
     const { outcome } = result;
     if (outcome.state === "needs_person" || outcome.state === "not_found")

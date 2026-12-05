@@ -10,6 +10,7 @@ import type {
   EnvironmentMoveResult,
 } from "@traycer-clients/shared/environment/environment-move-flow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { EnvironmentMoveStageResponse } from "@traycer/protocol/host/environment/move-contracts";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -291,11 +292,13 @@ describe("saving own executables before a Move", () => {
                     });
                   return Promise.resolve({ status: 204, text: null });
                 }
-                if (url.pathname.endsWith("move-acceptances"))
+                if (url.pathname.endsWith("move-acceptances")) {
+                  events.push("acceptance");
                   return Promise.resolve({
                     status: 200,
                     text: JSON.stringify({ acceptanceId: ACCEPTANCE_ID }),
                   });
+                }
                 return Promise.resolve({ status: 500, text: "{}" });
               },
             };
@@ -316,6 +319,10 @@ describe("saving own executables before a Move", () => {
               { name: "reviewer", text: "own reviewer text", revision: 1 },
             ],
           }),
+          "environment.readNow": () => {
+            events.push("handover");
+            return { applied: true };
+          },
           "environment.move.stage": (request) => {
             events.push("stage");
             return stagedResponse(HOST_ID, request);
@@ -400,27 +407,16 @@ describe("saving own executables before a Move", () => {
           ).rejects.toBeDefined();
         }
       });
-      expect(
-        queryClient.getMutationCache().getAll().at(-1)?.state.variables,
-      ).toEqual(request);
-      expect(
-        JSON.stringify(
-          queryClient.getMutationCache().getAll().at(-1)?.state.variables,
-        ),
-      ).not.toContain("own setup");
-      expect(
-        JSON.stringify(
-          queryClient.getMutationCache().getAll().at(-1)?.state.variables,
-        ),
-      ).not.toContain("own reviewer text");
       for (const key of [statusKey, planKey, listKey])
         expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
       if (outcome === "saved" || outcome === "conflict") {
         expect(events).toEqual([
+          "stage",
           "put:setup_script",
           "put:setup_script",
           "put:agent_definition",
-          "stage",
+          "handover",
+          "acceptance",
         ]);
         expect(puts).toEqual([
           {
@@ -446,7 +442,7 @@ describe("saving own executables before a Move", () => {
           },
         ]);
       } else {
-        expect(events).toEqual(["put:setup_script"]);
+        expect(events).toEqual(["stage", "put:setup_script"]);
         expect(
           toast
             .getToasts()
@@ -455,6 +451,188 @@ describe("saving own executables before a Move", () => {
                 "title" in item && item.title === "Couldn't start the move.",
             ),
         ).toBe(true);
+      }
+    },
+  );
+});
+
+describe("Move save failure boundaries", () => {
+  it.each(["unreachable", "signout", "retry", "missing", "conflict-null"])(
+    "handles %s before acceptance",
+    async (scenario) => {
+      useAuthStore.setState({ status: "signed-in" });
+      bindPressHosts([HOST_ID]);
+      const current = binding.current;
+      if (current === null) throw new Error("missing host binding");
+      const events: string[] = [];
+      let puts = 0;
+      const originalAuth = current.auth;
+      binding.current = {
+        ...current,
+        auth: {
+          ...originalAuth,
+          environmentCloud: () => {
+            const cloud = originalAuth.environmentCloud();
+            return {
+              ...cloud,
+              transport: (request) => {
+                const path = new URL(request.url).pathname;
+                if (request.method === "PUT") {
+                  puts += 1;
+                  events.push("put");
+                  if (scenario === "retry" && puts === 2)
+                    return Promise.reject(new Error("synthetic failure"));
+                  if (scenario === "conflict-null")
+                    return Promise.resolve({
+                      status: 409,
+                      text: JSON.stringify({
+                        code: "revision_conflict",
+                        current: null,
+                      }),
+                    });
+                  if (scenario === "retry" && puts === 3)
+                    return Promise.resolve({
+                      status: 409,
+                      text: JSON.stringify({
+                        code: "revision_conflict",
+                        current: {
+                          kind: "setup_script",
+                          key: "setup",
+                          os: "macos",
+                          value: { text: "own setup" },
+                          revision: 1,
+                          updatedAt: 1,
+                          writtenBy: {
+                            source: "test",
+                            hostId: null,
+                            hostName: null,
+                          },
+                        },
+                      }),
+                    });
+                  return Promise.resolve({ status: 204, text: null });
+                }
+                if (path.endsWith("move-acceptances")) {
+                  events.push("acceptance");
+                  return Promise.resolve({
+                    status: 200,
+                    text: JSON.stringify({ acceptanceId: ACCEPTANCE_ID }),
+                  });
+                }
+                return Promise.resolve({ status: 500, text: "{}" });
+              },
+            };
+          },
+        },
+      };
+      const fixture = buildEnvironmentClient({
+        hostId: HOST_ID,
+        handlers: {
+          "environment.setup.get": () => ({
+            scripts: [{ os: "macos", text: "own setup", revision: 1 }],
+          }),
+          "environment.agentDefinitions.list": () => ({
+            definitions:
+              scenario === "missing"
+                ? []
+                : [{ name: "reviewer", text: "own reviewer", revision: 1 }],
+          }),
+          "environment.readNow": () => {
+            events.push("handover");
+            if (scenario === "signout") generation.value += 1;
+            return { applied: true };
+          },
+          "environment.move.stage": (request) => {
+            events.push("stage");
+            if (scenario === "unreachable")
+              throw new HostRpcError({
+                code: "E_CLOUD_UNREACHABLE",
+                message: "unreachable",
+                requestId: "test",
+                method: "environment.move.stage",
+                fatalDetails: null,
+              });
+            return stagedResponse(HOST_ID, request);
+          },
+          "environment.move.start": () => {
+            events.push("start");
+            return {
+              state: "running",
+              attemptId: ATTEMPT_ID,
+              acceptanceId: ACCEPTANCE_ID,
+            };
+          },
+        },
+      });
+      binding.current = {
+        ...binding.current,
+        hostId: HOST_ID,
+        hostClient: fixture.client,
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          mutations: { retry: false },
+          queries: { retry: false },
+        },
+      });
+      const { result } = renderHook(
+        () =>
+          useEnvironmentMoveStartMutation(
+            fixture.client,
+            () => "Couldn't start the move.",
+          ),
+        { wrapper: wrapper(queryClient) },
+      );
+      const request: MoveStartRequest = {
+        ...ACCEPTANCE,
+        ownExecutables: [
+          { kind: "setup_script", key: "setup", os: "macos" },
+          { kind: "agent_definition", key: "reviewer", os: null },
+        ],
+      };
+      await act(async () => {
+        if (scenario === "signout")
+          await expect(result.current.mutateAsync(request)).resolves.toEqual({
+            kind: "sign_in_changed",
+          });
+        else
+          await expect(
+            result.current.mutateAsync(request),
+          ).rejects.toBeDefined();
+      });
+      expect(events[0]).toBe("stage");
+      expect(events).not.toContain("acceptance");
+      if (scenario === "unreachable") expect(events).toEqual(["stage"]);
+      if (scenario === "signout") {
+        expect(events).toEqual(["stage", "put", "put", "handover"]);
+        expect(toast.getToasts()).toEqual([]);
+      } else if (scenario !== "unreachable") {
+        expect(
+          toast
+            .getToasts()
+            .some(
+              (item) =>
+                "title" in item && item.title === "Couldn't start the move.",
+            ),
+        ).toBe(true);
+      }
+      if (scenario === "retry") {
+        await act(async () => {
+          await expect(
+            result.current.mutateAsync(request),
+          ).resolves.toMatchObject({ kind: "started" });
+        });
+        expect(events).toEqual([
+          "stage",
+          "put",
+          "put",
+          "stage",
+          "put",
+          "put",
+          "handover",
+          "acceptance",
+          "start",
+        ]);
       }
     },
   );

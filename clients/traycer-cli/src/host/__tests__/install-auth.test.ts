@@ -1209,6 +1209,16 @@ describe("install auth helpers", () => {
       "environment.status",
       "environment.host.read",
     ]);
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([url, init]) => [String(url), init?.method]),
+    ).toEqual([
+      [
+        `https://authn.test/api/v3/hosts/${TEST_HOST_ID}/move-acceptances`,
+        "POST",
+      ],
+    ]);
     expect(mocks.probeHostHealthMock).toHaveBeenCalledTimes(1);
   });
 

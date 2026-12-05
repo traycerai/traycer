@@ -115,6 +115,9 @@ function fakeCloud(
   return { cloud, sent, origin };
 }
 
+/** A give, or a Move with nothing of the computer's to save first. */
+const NO_SAVES = async (): Promise<void> => undefined;
+
 describe("runEnvironmentMove", () => {
   it("stages, records the acceptance at authn, then starts the computer with it", async () => {
     const { host, calls } = fakeHost(() => Promise.resolve(teamStage({})));
@@ -123,7 +126,12 @@ describe("runEnvironmentMove", () => {
       body: { acceptanceId: ACCEPTANCE_ID },
     });
 
-    const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      teamAcceptance,
+      NO_SAVES,
+    );
 
     expect(calls.stage).toEqual([
       {
@@ -161,6 +169,91 @@ describe("runEnvironmentMove", () => {
     });
   });
 
+  it("runs the pre-acceptance step after staging and before posting consent", async () => {
+    const events: string[] = [];
+    const { host: base } = fakeHost(() => {
+      events.push("stage");
+      return Promise.resolve(teamStage({}));
+    });
+    const { cloud } = fakeCloud(() => {
+      events.push("acceptance");
+      return { status: 201, body: { acceptanceId: ACCEPTANCE_ID } };
+    });
+    const host: EnvironmentMoveHost = {
+      ...base,
+      start: (request) => {
+        events.push("start");
+        return base.start(request);
+      },
+    };
+    await expect(
+      runEnvironmentMove(host, cloud, teamAcceptance, () => {
+        events.push("before");
+        return Promise.resolve();
+      }),
+    ).resolves.toMatchObject({ kind: "started" });
+    expect(events).toEqual(["stage", "before", "acceptance", "start"]);
+  });
+
+  it.each(["throw", "changed", "unreachable"])(
+    "does not run the pre-acceptance step when stage answers %s",
+    async (outcome) => {
+      const failure =
+        outcome === "unreachable"
+          ? new HostRpcError({
+              code: "E_CLOUD_UNREACHABLE",
+              message: "unreachable",
+              requestId: "test",
+              method: "environment.move.stage",
+              fatalDetails: null,
+            })
+          : new Error("stage failed");
+      const { host } = fakeHost(() =>
+        outcome === "changed"
+          ? Promise.resolve(teamStage({ planHash: "c".repeat(64) }))
+          : Promise.reject(failure),
+      );
+      const { cloud, sent } = fakeCloud({
+        status: 201,
+        body: { acceptanceId: ACCEPTANCE_ID },
+      });
+      let called = false;
+      const move = runEnvironmentMove(host, cloud, teamAcceptance, () => {
+        called = true;
+        return Promise.resolve();
+      });
+      if (outcome === "changed")
+        await expect(move).resolves.toEqual({ kind: "plan_changed" });
+      else await expect(move).rejects.toBe(failure);
+      expect(called).toBe(false);
+      expect(sent).toEqual([]);
+    },
+  );
+
+  it.each(["throws", "sign-in ends", "throws after sign-in ends"])(
+    "handles pre-acceptance step when it %s",
+    async (outcome) => {
+      const { host, calls } = fakeHost(() => Promise.resolve(teamStage({})));
+      const { cloud, sent, origin } = fakeCloud({
+        status: 201,
+        body: { acceptanceId: ACCEPTANCE_ID },
+      });
+      const failure = new Error("save failed");
+      const move = runEnvironmentMove(host, cloud, teamAcceptance, () => {
+        expect(calls.stage).toHaveLength(1);
+        if (outcome !== "throws") origin.current = false;
+        return outcome === "sign-in ends"
+          ? Promise.resolve()
+          : Promise.reject(failure);
+      });
+      if (outcome === "throws") await expect(move).rejects.toBe(failure);
+      else await expect(move).resolves.toEqual({ kind: "sign_in_changed" });
+      expect(calls.stage).toHaveLength(1);
+      expect(sent).toEqual([]);
+      expect(calls.start).toEqual([]);
+    },
+  );
+
   it("stages a move into Personal against the read of Personal the sheet was drawn from", async () => {
     const personal = {
       items: [
@@ -196,13 +289,18 @@ describe("runEnvironmentMove", () => {
       body: { acceptanceId: ACCEPTANCE_ID },
     });
 
-    await runEnvironmentMove(host, cloud, {
-      hostId: HOST_ID,
-      target: { kind: "personal", environmentId: "env-me" },
-      planHash: PLAN_HASH,
-      keyChoices: [],
-      personal,
-    });
+    await runEnvironmentMove(
+      host,
+      cloud,
+      {
+        hostId: HOST_ID,
+        target: { kind: "personal", environmentId: "env-me" },
+        planHash: PLAN_HASH,
+        keyChoices: [],
+        personal,
+      },
+      NO_SAVES,
+    );
 
     expect(calls.stage).toEqual([
       {
@@ -222,7 +320,12 @@ describe("runEnvironmentMove", () => {
       const { host, calls } = fakeHost(() => Promise.resolve(staged));
       const { cloud, sent } = fakeCloud({ status: 201, body: {} });
 
-      const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+      const result = await runEnvironmentMove(
+        host,
+        cloud,
+        teamAcceptance,
+        NO_SAVES,
+      );
 
       expect(result).toEqual({ kind: "plan_changed" });
       expect(sent).toEqual([]);
@@ -236,7 +339,12 @@ describe("runEnvironmentMove", () => {
       const { host, calls } = fakeHost(() => Promise.resolve(teamStage({})));
       const { cloud } = fakeCloud({ status: 409, body: { code } });
 
-      const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+      const result = await runEnvironmentMove(
+        host,
+        cloud,
+        teamAcceptance,
+        NO_SAVES,
+      );
 
       expect(result).toEqual({ kind: "refused" });
       expect(calls.start).toEqual([]);
@@ -247,7 +355,7 @@ describe("runEnvironmentMove", () => {
     const { host, calls } = fakeHost(() => Promise.resolve(teamStage({})));
     const { cloud } = fakeCloud({ status: 403, body: {} });
 
-    const run = runEnvironmentMove(host, cloud, teamAcceptance);
+    const run = runEnvironmentMove(host, cloud, teamAcceptance, NO_SAVES);
 
     await expect(run).rejects.toBeInstanceOf(EnvironmentCloudError);
     await expect(run).rejects.toMatchObject({ kind: "forbidden" });
@@ -269,7 +377,7 @@ describe("runEnvironmentMove", () => {
       return acceptance.promise;
     });
 
-    const move = runEnvironmentMove(host, cloud, teamAcceptance);
+    const move = runEnvironmentMove(host, cloud, teamAcceptance, NO_SAVES);
     await requested.promise;
     origin.current = false;
     acceptance.resolve({
@@ -300,7 +408,12 @@ describe("runEnvironmentMove", () => {
       },
     };
 
-    const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      teamAcceptance,
+      NO_SAVES,
+    );
 
     expect(calls.start).toEqual([
       {
@@ -326,7 +439,12 @@ describe("runEnvironmentMove", () => {
     );
     const { cloud, sent } = fakeCloud({ status: 201, body: {} });
 
-    const result = await runEnvironmentMove(host, cloud, teamAcceptance);
+    const result = await runEnvironmentMove(
+      host,
+      cloud,
+      teamAcceptance,
+      NO_SAVES,
+    );
 
     expect(result).toEqual({ kind: "not_awaiting" });
     expect(sent).toEqual([]);
