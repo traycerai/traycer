@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { CLIENT_REAUTH_INTERVAL_MS, CLIENT_REAUTH_JITTER_MS } from "../config";
+import {
+  CLIENT_REAUTH_INTERVAL_MS,
+  CLIENT_REAUTH_JITTER_MS,
+  RECONNECT_MAX_BACKOFF_MS,
+} from "../config";
 import {
   createResponderHandshake,
   createResponderHandshakeV2,
-  NoiseHandshakeError,
   generateStaticKeyPair,
   NOISE_SUITE_V1,
   NOISE_SUITE_V2,
@@ -12,6 +15,7 @@ import {
 } from "../../../crypto/noise";
 import {
   generateXWingKeyPair,
+  PqKeyError,
   xwingDecapsulate,
   type XWingKeyPair,
 } from "../../../crypto/pq";
@@ -36,7 +40,11 @@ import {
   NoiseChannel,
 } from "../noise-channel";
 import { RemoteSession } from "../session";
-import { lowOrderX25519Cases } from "../../../crypto/pq/__tests__/negative-vectors";
+import {
+  lowOrderX25519Cases,
+  outOfRangeCoefficientKeys,
+  xwingKeyWithMlKemHalf,
+} from "../../../crypto/pq/__tests__/negative-vectors";
 import { countWebCrypto, settleNoise } from "./web-crypto-completion-fixture";
 
 /** The app side of the hybrid handshake and of a host that announces its key. */
@@ -190,16 +198,22 @@ interface Started {
   }[];
   /** The first socket, once the session dialed it. */
   readonly socket: Promise<FakeSocket>;
+  /** The socket of dial `index` (from 0), once the session made it. */
+  readonly socketAt: (index: number) => Promise<FakeSocket>;
 }
 
-function startSession(
+/** A session not yet started. Throws as the constructor does. */
+function newSession(
   hostStaticPublicKey: Uint8Array,
   hostStaticPqPublicKey: Uint8Array | null,
   beforeSocket: () => void,
   onDigest: () => void,
+  onGrant: () => void,
 ): Started {
   const sockets: FakeSocket[] = [];
-  const dialed = Promise.withResolvers<FakeSocket>();
+  const dials: PromiseWithResolvers<FakeSocket>[] = [];
+  const dial = (index: number): PromiseWithResolvers<FakeSocket> =>
+    (dials[index] ??= Promise.withResolvers<FakeSocket>());
   const digests: Started["digests"] = [];
   const session: Started["session"] = new RemoteSession({
     hostId: "host-pq",
@@ -214,11 +228,13 @@ function startSession(
       });
       onDigest();
     },
-    grantProvider: () =>
-      Promise.resolve({
+    grantProvider: () => {
+      onGrant();
+      return Promise.resolve({
         kind: "ok",
         grant: { grant: "grant-jws", expiresInSeconds: 300 },
-      }),
+      });
+    },
     auth: {
       missingOpenAuthCause: "missing-host-credential",
       readOpenAuth: () => ({
@@ -238,7 +254,7 @@ function startSession(
         beforeSocket();
         const socket = new FakeSocket();
         sockets.push(socket);
-        dialed.resolve(socket);
+        dial(sockets.length - 1).resolve(socket);
         queueMicrotask(() => {
           socket.onopen?.({ type: "open" });
           socket.onmessage?.({
@@ -267,8 +283,30 @@ function startSession(
     livenessProbe: null,
   });
   sessions.push(session);
-  session.start();
-  return { session, sockets, digests, socket: dialed.promise };
+  return {
+    session,
+    sockets,
+    digests,
+    socket: dial(0).promise,
+    socketAt: (index) => dial(index).promise,
+  };
+}
+
+function startSession(
+  hostStaticPublicKey: Uint8Array,
+  hostStaticPqPublicKey: Uint8Array | null,
+  beforeSocket: () => void,
+  onDigest: () => void,
+): Started {
+  const started = newSession(
+    hostStaticPublicKey,
+    hostStaticPqPublicKey,
+    beforeSocket,
+    onDigest,
+    () => undefined,
+  );
+  started.session.start();
+  return started;
 }
 
 describe("RemoteSession and the hybrid handshake", () => {
@@ -361,26 +399,61 @@ describe("RemoteSession and the hybrid handshake", () => {
     expect(started.session.noiseSuite()).toBe(NOISE_SUITE_V1);
   });
 
-  it("opens no socket for a K that does not decode", async () => {
-    const begin = NoiseChannel.begin.bind(NoiseChannel);
-    const begun: Promise<NoiseChannel>[] = [];
-    vi.spyOn(NoiseChannel, "begin").mockImplementationOnce((s, k) => {
-      const attempt = begin(s, k);
-      begun.push(attempt);
-      return attempt;
-    });
+  it.each<{ readonly name: string; readonly publicKey: Uint8Array }>([
+    ...lowOrderX25519Cases.map(({ name, publicKey }) => ({
+      name: `a low-order X25519 half (${name})`,
+      publicKey,
+    })),
+    ...outOfRangeCoefficientKeys.map(({ name, publicKey }) => ({
+      name,
+      publicKey: xwingKeyWithMlKemHalf(publicKey),
+    })),
+    { name: "1,215 bytes", publicKey: new Uint8Array(1215) },
+  ])(
+    "refuses a K with $name at construction, with no grant, socket or retry",
+    async ({ publicKey }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const grant = vi.fn();
+      const dial = vi.fn();
 
+      expect(() =>
+        newSession(
+          generateStaticKeyPair().publicKey,
+          publicKey,
+          dial,
+          () => undefined,
+          grant,
+        ),
+      ).toThrow(PqKeyError);
+      await vi.advanceTimersByTimeAsync(2 * RECONNECT_MAX_BACKOFF_MS);
+
+      expect(grant).not.toHaveBeenCalled();
+      expect(dial).not.toHaveBeenCalled();
+    },
+  );
+
+  it("dials the K it checked, whatever the caller's buffer holds later", async () => {
+    const keys = generateStaticKeyPair();
+    const pq = generateXWingKeyPair();
+    const callers = pq.publicKey.slice();
     const started = startSession(
-      generateStaticKeyPair().publicKey,
-      lowOrderX25519Cases[0].publicKey,
+      keys.publicKey,
+      callers,
       () => undefined,
       () => undefined,
     );
-    await vi.waitFor(() => expect(begun).toHaveLength(1));
-    await expect(begun[0]).rejects.toBeInstanceOf(NoiseHandshakeError);
-    await settleNoise();
 
-    expect(started.sockets).toHaveLength(0);
+    callers.fill(0);
+    const socket = await started.socket;
+    const msg0 = await socket.binary(0);
+    socket.deliver(await answerHybrid(keys, pq, msg0));
+    // OPEN: the responder holding the real K completed the handshake.
+    await socket.binary(1);
+
+    expect(msg0).toHaveLength(2384);
   });
 
   it("ends the attempt when message 0 cannot be written", async () => {
@@ -802,12 +875,8 @@ describe("a host leg that parks before the session is ready", () => {
         expect(socket.texts.some((text) => text.includes("reauth"))).toBe(true);
 
         socket.control("host_attached");
-        await vi.advanceTimersByTimeAsync(0);
-        while (started.sockets.length < 2) {
-          await vi.advanceTimersByTimeAsync(1_000);
-          await settleNoise();
-        }
-        const next = started.sockets[1];
+        // The rebuild dials at once: no clock advance, no backoff rung.
+        const next = await started.socketAt(1);
         next.deliver(await reply(keys, pq, await next.binary(0)));
         // OPEN over the new channel.
         await next.binary(1);

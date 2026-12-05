@@ -174,6 +174,7 @@ import {
 } from "@traycer/protocol/host-transport/chunking";
 import { InboundCreditTracker, PriorityScheduler } from "./scheduler";
 import type { NoiseSuite } from "@traycer/protocol/crypto/noise";
+import { assertXWingPublicKey } from "@traycer/protocol/crypto/pq";
 import {
   HOST_HAS_PQ_KEY_FATAL_CODE,
   HostHasPqKeyError,
@@ -615,7 +616,8 @@ export interface RemoteSessionOptions<
   readonly hostStaticPublicKey: Uint8Array;
   /**
    * Host X-Wing public key `K` (registry-published). Not null: every attach
-   * runs the hybrid handshake, with no fallback to NK.
+   * runs the hybrid handshake, with no fallback to NK. A `K` that fails the
+   * key check is unusable, and the constructor throws `PqKeyError` for it.
    */
   readonly hostStaticPqPublicKey: Uint8Array | null;
   /**
@@ -1656,6 +1658,16 @@ export class RemoteSession<
       | RemoteSessionOptions<RpcRegistry, StreamRegistry>
       | PoolSessionOptions<RpcRegistry, StreamRegistry>,
   ) {
+    // An unusable `K` means the host is not dialled: refused here, with the
+    // decoder's own check, before any grant is minted and with nothing to
+    // retry. The session keeps the copy it checked.
+    const hostStaticPqPublicKey =
+      "poolUrl" in options || options.hostStaticPqPublicKey === null
+        ? null
+        : Uint8Array.from(options.hostStaticPqPublicKey);
+    if (hostStaticPqPublicKey !== null) {
+      assertXWingPublicKey(hostStaticPqPublicKey);
+    }
     this.options = options;
     this.dial =
       "poolUrl" in options
@@ -1664,7 +1676,7 @@ export class RemoteSession<
             kind: "relay",
             attachBaseUrl: options.attachBaseUrl,
             hostStaticPublicKey: options.hostStaticPublicKey,
-            hostStaticPqPublicKey: options.hostStaticPqPublicKey,
+            hostStaticPqPublicKey,
             onHostPqKeyDigest: options.onHostPqKeyDigest,
             grantProvider: options.grantProvider,
             auth: options.auth,
