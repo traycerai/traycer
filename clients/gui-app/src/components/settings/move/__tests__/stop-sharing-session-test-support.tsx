@@ -1,6 +1,11 @@
 /* oxlint-disable react/only-export-components -- Test harness exports helpers alongside its JSX fixtures. */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  type RenderResult,
+} from "@testing-library/react";
 import {
   Profiler,
   useState,
@@ -618,7 +623,7 @@ export function mountSession(
     readonly showToaster: boolean;
   },
   onRender: ProfilerOnRenderCallback | null,
-): void {
+): RenderResult {
   const sessionView = (
     <SessionView
       client={client}
@@ -626,7 +631,7 @@ export function mountSession(
       showToaster={options.showToaster}
     />
   );
-  render(
+  return render(
     <QueryClientProvider client={queryClient}>
       {onRender === null ? (
         sessionView
