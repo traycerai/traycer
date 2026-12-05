@@ -366,6 +366,15 @@ describe("hostDoctorCommand asks the running host", () => {
     ]);
   });
 
+  it("does not read previous account settings when a failed doctor probe finds no hold", async () => {
+    mocks.callHostRpcMock.mockRejectedValue(new Error("host unavailable"));
+    mocks.holdProbeMock.mockResolvedValue(false);
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.data).toMatchObject({ localOnly: true });
+    expect(mocks.holdProbeMock).toHaveBeenCalledOnce();
+    expect(mocks.readPreviousAccountMock).not.toHaveBeenCalled();
+  });
+
   it("does not read previous account settings when the host doctor succeeds", async () => {
     mocks.callHostRpcMock.mockResolvedValue({
       status: "ok",

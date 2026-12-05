@@ -22,13 +22,20 @@ afterEach(() => {
 });
 
 it.each([
-  [HOST_RESTARTING_FATAL_CODE, undefined, true],
-  ["UNAUTHORIZED", "owner_sign_in", false],
-  ["UNAUTHORIZED", "registering", false],
-  ["UNAUTHORIZED", "not_provisioned", false],
+  [HOST_RESTARTING_FATAL_CODE, undefined, undefined, true],
+  [HOST_RESTARTING_FATAL_CODE, "local_record_stalled", undefined, false],
+  [
+    HOST_RESTARTING_FATAL_CODE,
+    undefined,
+    { tombstoneId: "restart", expiresAt: null },
+    false,
+  ],
+  ["UNAUTHORIZED", "owner_sign_in", undefined, false],
+  ["UNAUTHORIZED", "registering", undefined, false],
+  ["UNAUTHORIZED", "not_provisioned", undefined, false],
 ] as const)(
   "reads a tokenless status-only answer %s %s",
-  async (code, doorReason, expected) => {
+  async (code, doorReason, restartIntent, expected) => {
     const { factory, nextSocket } = createLocalGrantRpcSocketFactory();
     mocks.factory.mockReturnValue(factory);
     const pending = previousAccountHoldMayBePresent("test");
@@ -50,6 +57,7 @@ it.each([
         incompatibleMethods: null,
         upgradeGuidance: null,
         ...(doorReason === undefined ? {} : { doorReason }),
+        ...(restartIntent === undefined ? {} : { restartIntent }),
       },
     });
     await expect(pending).resolves.toBe(expected);
