@@ -21912,7 +21912,15 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       doc: Y.Doc,
       artifactId: string,
       text: string,
-    ): { readonly client: number; readonly clock: number } {
+    ): {
+      readonly paragraph: { readonly client: number; readonly clock: number };
+      readonly textType: { readonly client: number; readonly clock: number };
+      readonly textItems: readonly {
+        readonly client: number;
+        readonly clock: number;
+        readonly content: string;
+      }[];
+    } {
       const paragraph = doc
         .getXmlFragment(artifactBodyFragmentName(artifactId))
         .toArray()
@@ -21925,9 +21933,34 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       if (!(paragraph instanceof Y.XmlElement) || paragraph._item === null) {
         throw new Error(`expected an identified paragraph containing ${text}`);
       }
+      const textType = paragraph.get(0);
+      if (!(textType instanceof Y.XmlText) || textType._item === null) {
+        throw new Error(`expected identified text in paragraph ${text}`);
+      }
+      const textItems: {
+        client: number;
+        clock: number;
+        content: string;
+      }[] = [];
+      for (let item = textType._start; item !== null; item = item.right) {
+        if ("str" in item.content && typeof item.content.str === "string") {
+          textItems.push({
+            client: item.id.client,
+            clock: item.id.clock,
+            content: item.content.str,
+          });
+        }
+      }
       return {
-        client: paragraph._item.id.client,
-        clock: paragraph._item.id.clock,
+        paragraph: {
+          client: paragraph._item.id.client,
+          clock: paragraph._item.id.clock,
+        },
+        textType: {
+          client: textType._item.id.client,
+          clock: textType._item.id.clock,
+        },
+        textItems,
       };
     }
 
@@ -21941,12 +21974,11 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       expectedBody: readonly string[],
     ): void {
       const { pool, guid, seed } = served;
-      const writes = pool.firstLane.updates.filter(
-        (update) => update.docGuid === guid,
-      );
+      const writes = pool.firstLane.updates;
       expect(writes).toHaveLength(1);
       const replay = writes.at(0);
       assertTestFixture(replay, "expected one translated body frame");
+      expect(replay.docGuid).toBe(guid);
       const peerIdentity = paragraphIdentity(
         seed,
         rig.artifactId,
