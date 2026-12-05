@@ -39,6 +39,8 @@ const harness = vi.hoisted(() => ({
   activeHostId: null as string | null,
   ambientClient: null as HostClient<HostRpcRegistry> | null,
   overrideClient: null as HostClient<HostRpcRegistry> | null,
+  realSelection: false,
+  clients: {} as Record<string, HostClient<HostRpcRegistry>>,
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -53,11 +55,15 @@ vi.mock("@/providers/use-runner-host", () => ({
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } = await import("../host-scope-fixture");
   return {
-    useHostOptions: () =>
-      hostOptionsFixture({
+    useHostOptions: () => {
+      const effective = useSelectionAuthorityStore(
+        (state) => state.effectiveHostId,
+      );
+      return hostOptionsFixture({
         hosts: harness.hosts,
-        activeHostId: harness.activeHostId,
-      }),
+        activeHostId: harness.realSelection ? effective : harness.activeHostId,
+      });
+    },
   };
 });
 
@@ -66,6 +72,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return {
     ...actual,
     useHostClient: () => {
+      if (harness.realSelection) {
+        const id = useSelectionAuthorityStore.getState().effectiveHostId;
+        if (id) return harness.clients[id];
+      }
       if (harness.ambientClient === null) {
         throw new Error("ambient client not installed");
       }
@@ -75,7 +85,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
 });
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
-  useHostClientFor: () => harness.overrideClient,
+  useHostClientFor: (entry: HostDirectoryEntry | null) => {
+    if (!harness.realSelection) return harness.overrideClient;
+    return entry ? (harness.clients[entry.hostId] ?? null) : null;
+  },
 }));
 
 vi.mock("@/lib/analytics", () => ({
@@ -89,7 +102,34 @@ import {
   useHostScopeFor,
   usePersonalHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
-import { SettingsDefaultHost } from "@/components/settings/settings-default-host";
+import {
+  SettingsDefaultHost,
+  useOpenSettingsHost,
+} from "@/components/settings/settings-default-host";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountSelectionAuthorityBridge } from "@/lib/host/selection-authority-bridge";
+import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
+import {
+  SelectionAuthorityEngineImpl,
+  createIncrementingIncarnationIds,
+  silentAuthorityLog,
+  RETURN_TO_TARGET_STABILITY_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  InMemoryAuthorityIdentitySource,
+  InMemoryHostFleetSource,
+  InMemoryPreferredHostStore,
+  createInProcessSelectionAuthorityClient,
+  inertLocalHostOutageSignal,
+} from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import {
+  FakeRelayHost,
+  emptyStreamRegistry,
+} from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -180,6 +220,8 @@ afterEach(() => {
     defaultPick: PERSONAL_PICK,
   });
   harness.pageDefault = null;
+  harness.realSelection = false;
+  harness.clients = {};
   harness.hosts = [];
   harness.activeHostId = null;
   harness.ambientClient = null;
@@ -374,5 +416,161 @@ describe("usePersonalHostScope under the Environment dropdown's pick", () => {
     });
 
     expect(result.current.personal.hostId).toBe(PICKED_HOST_ID);
+  });
+});
+
+describe("Settings page across a real relay return", () => {
+  it("keeps the displayed default and requester after return and a later selection", async () => {
+    const a = "host-a";
+    const b = "host-b";
+    const c = "host-c";
+    const clock = createFakeAuthorityClock(0);
+    const hosts = [a, b, c].map((hostId) => ({
+      hostId,
+      kind: "remote" as const,
+      teamOwned: false,
+      route: "relay" as const,
+    }));
+    const preferredStore = new InMemoryPreferredHostStore();
+    const fleet = new InMemoryHostFleetSource({
+      revision: 0,
+      identityGeneration: 0,
+      localHostId: null,
+      hosts,
+    });
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity: new InMemoryAuthorityIdentitySource("settings-test"),
+      preferredStore,
+      localHostEnsure: { ensureReady: () => Promise.resolve({ ok: true }) },
+      localOutage: inertLocalHostOutageSignal,
+      clock,
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentAuthorityLog,
+      poolConfigured: false,
+    });
+    const client = createInProcessSelectionAuthorityClient(
+      engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    const bridge = mountSelectionAuthorityBridge({
+      client,
+      kernel,
+      hostLabels: { labelFor: (id) => id },
+    });
+    const relay = new FakeRelayHost();
+    let nextId = 0;
+    const session = new RemoteSession({
+      hostId: a,
+      attachBaseUrl: "wss://relay.test/attach",
+      hostStaticPublicKey: relay.hostStaticPublicKey,
+      grantProvider: () =>
+        Promise.resolve({
+          kind: "ok",
+          grant: { grant: "fake-grant", expiresInSeconds: 300 },
+        }),
+      releasedSignOn: null,
+      hostToken: () => "fake-host-token",
+      auth: null,
+      door: null,
+      showsNobodySignedIn: false,
+      clock: null,
+      rpcRegistry: defineVersionedRpcRegistry({}),
+      streamRegistry: emptyStreamRegistry,
+      webSocketFactory: relay.factory,
+      requestId: () => `request-${++nextId}`,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      livenessProbe: null,
+      evidence: kernel,
+    });
+    try {
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        session.start();
+      });
+      kernel.sessionEstablished(b, "b-ready", "remote-relay", undefined);
+      await client.activate(a);
+      relay.sendHostAttachment("host_detached");
+      clock.advance(90_000);
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(b);
+      harness.realSelection = true;
+      harness.hosts = [a, b, c].map((hostId) =>
+        hostScopeOptionFixture({
+          hostId,
+          isLocalMachine: false,
+          isActive: hostId === b,
+          connectable: true,
+          entry: remoteEntry(hostId, null),
+        }),
+      );
+      harness.clients = {
+        [a]: makeClient(a),
+        [b]: makeClient(b),
+        [c]: makeClient(c),
+      };
+      harness.ambientClient = harness.clients[b];
+      harness.overrideClient = harness.clients[b];
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      function PageWrapper({ children }: { readonly children: ReactNode }) {
+        const held = useOpenSettingsHost();
+        return (
+          <QueryClientProvider client={queryClient}>
+            <SettingsDefaultHost value={held}>{children}</SettingsDefaultHost>
+          </QueryClientProvider>
+        );
+      }
+      const rendered = renderHook(() => useAccountHostScope(), {
+        wrapper: PageWrapper,
+      });
+      expect([
+        rendered.result.current.hostId,
+        rendered.result.current.hostLabel,
+        rendered.result.current.client?.getActiveHostId(),
+      ]).toEqual([b, b, b]);
+      await act(async () => {
+        await new Promise<void>((resolve) => {
+          const off = session.subscribeAvailabilityRecovered(() => {
+            off();
+            resolve();
+          });
+          relay.sendHostAttachment("host_attached");
+        });
+        clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      });
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(a);
+      expect([
+        rendered.result.current.hostId,
+        rendered.result.current.hostLabel,
+        rendered.result.current.client?.getActiveHostId(),
+      ]).toEqual([b, b, b]);
+      kernel.sessionEstablished(c, "c-ready", "remote-relay", undefined);
+      await act(async () => {
+        await client.activate(c);
+      });
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(c);
+      expect([
+        rendered.result.current.hostId,
+        rendered.result.current.hostLabel,
+        rendered.result.current.client?.getActiveHostId(),
+      ]).toEqual([b, b, b]);
+      rendered.unmount();
+    } finally {
+      session.close();
+      bridge.dispose();
+      kernel.dispose();
+      engine.dispose();
+      client.dispose();
+    }
   });
 });
