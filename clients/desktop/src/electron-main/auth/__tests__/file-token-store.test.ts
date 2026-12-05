@@ -4628,6 +4628,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             const path = credentialsRetirementsPath(credentialsPath());
             let journalReads = 0;
             let journalRenames = 0;
+            let faultInjected = false;
             const ioError = Object.assign(
               new Error("transient journal error"),
               {
@@ -4639,23 +4640,45 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             ) {
               diskWriteFault.beforeRead = (file) => {
                 // Skip the recovery preamble and fault the named prepare's first read.
-                if (file === path && ++journalReads === 2) throw ioError;
+                if (file === path && ++journalReads === 2) {
+                  faultInjected = true;
+                  throw ioError;
+                }
               };
             } else {
               diskWriteFault.beforeRename = (file) => {
-                if (file === path && ++journalRenames === 1) throw ioError;
+                if (file === path && ++journalRenames === 1) {
+                  faultInjected = true;
+                  throw ioError;
+                }
               };
             }
+            const retryScheduled = Promise.withResolvers<void>();
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            const setTimer = globalThis.setTimeout;
+            const timer = vi
+              .spyOn(globalThis, "setTimeout")
+              .mockImplementation((callback, delay, ...args) => {
+                if (faultInjected && delay === 20) retryScheduled.resolve();
+                return setTimer(callback, delay, ...args);
+              });
             try {
-              expect(
-                await writer.deleteIfAccount("other-user", "successor"),
-              ).toMatchObject({
+              const deletion = writer.deleteIfAccount(
+                "other-user",
+                "successor",
+              );
+              // A mutation without the retry may finish without setting a timer.
+              await Promise.race([retryScheduled.promise, deletion]);
+              await vi.advanceTimersByTimeAsync(20);
+              expect(await deletion).toMatchObject({
                 kind: "deleted",
                 accountId: "other-user",
               });
             } finally {
               diskWriteFault.beforeRead = null;
               diskWriteFault.beforeRename = null;
+              timer.mockRestore();
+              vi.useRealTimers();
             }
             if (removal === "signed out during a transient journal read error")
               expect(journalReads).toBeGreaterThan(2);
@@ -4664,21 +4687,28 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
               pending: null,
             });
           }
-          const changed = Promise.withResolvers<TokenStoreChange>();
-          watcher.subscribe(changed.resolve);
-          (await notify.promise)();
-          expect((await changed.promise).present).toBe(false);
-          expect(
-            (await state.readAccount())?.records[state.key]?.value,
-          ).toEqual(state.picks);
-          expect((await watcher.readAccountRetirements()).receipts).toEqual(
+          const receipts =
             removal === "undone"
               ? []
               : [
                   expect.objectContaining({
                     accountHash: credentialAccountHash("other-user"),
                   }),
-                ],
+                ];
+          const changed = Promise.withResolvers<TokenStoreChange>();
+          const published = vi.fn();
+          watcher.onAccountRetirements(published);
+          watcher.subscribe(changed.resolve);
+          (await notify.promise)();
+          expect((await changed.promise).present).toBe(false);
+          expect(published).toHaveBeenCalledWith(
+            expect.objectContaining({ receipts }),
+          );
+          expect(
+            (await state.readAccount())?.records[state.key]?.value,
+          ).toEqual(state.picks);
+          expect((await watcher.readAccountRetirements()).receipts).toEqual(
+            receipts,
           );
         } finally {
           await state.dispose();
