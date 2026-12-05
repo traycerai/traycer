@@ -149,7 +149,7 @@ function OpenStopSharingSession(props: StopSharingSessionProps): ReactNode {
             return;
           }
           announceUnkeptSignIns(data, personalProfiles ?? [], accounts.states);
-          accounts.settle(data.profileResults ?? []);
+          accounts.committed();
           onOpenChange(false);
         },
         onError: () => {

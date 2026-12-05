@@ -191,11 +191,7 @@ function leaveOutcomeState(
     outcome.profileId === profileId &&
     result.admissionId !== null
   )
-    return {
-      kind: "signed-in",
-      admissionId: result.admissionId,
-      holderId: result.holderId,
-    };
+    return { kind: "signed-in", admissionId: result.admissionId };
   if (
     outcome?.kind === "account-mismatch" ||
     outcome?.kind === "account-unproven"

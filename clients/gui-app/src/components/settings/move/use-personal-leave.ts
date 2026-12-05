@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -7,7 +7,6 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   EnvironmentMovePersonalProfile,
-  EnvironmentMoveProfileResult,
   EnvironmentMoveProfileSignInChoice,
 } from "@traycer/protocol/host/environment/move-contracts";
 import {
@@ -116,11 +115,6 @@ export function usePersonalLeaveProviders(
   return { list, query };
 }
 
-interface HeldSignIn {
-  readonly providerId: EnvironmentMovePersonalProfile["providerId"];
-  readonly holderId: string;
-}
-
 export function usePersonalLeaveAccounts(
   client: HostClient<HostRpcRegistry> | null,
 ) {
@@ -128,37 +122,38 @@ export function usePersonalLeaveAccounts(
     () => new Map(),
   );
   const cancel = useProvidersCancelLoginForClient(client);
-  // This sheet's own claims on its staged admissions, by folder. Another
-  // window can hold the same admission, so a claim is released by its holder
-  // alone: the host ends the admission only once no holder is left.
-  const held = useRef(new Map<string, HeldSignIn>());
-  const cancelHeld = cancel.mutateAsync;
-  const release = useCallback(
-    (signIn: HeldSignIn): void => {
-      void cancelHeld({
-        providerId: signIn.providerId,
-        profileId: null,
-        holderId: signIn.holderId,
-      }).catch(() => {});
-    },
-    [cancelHeld],
+  const held = useRef(
+    new Map<
+      string,
+      {
+        readonly providerId: EnvironmentMovePersonalProfile["providerId"];
+        readonly admissionId: string;
+      }
+    >(),
   );
+  const cancelHeld = cancel.mutateAsync;
   useEffect(() => {
     const signIns = held.current;
     return () => {
-      for (const signIn of signIns.values()) release(signIn);
+      for (const signIn of signIns.values()) {
+        void cancelHeld({
+          providerId: signIn.providerId,
+          profileId: signIn.admissionId,
+          holderId: null,
+        }).catch(() => {});
+      }
       signIns.clear();
     };
-  }, [release]);
+  }, [cancelHeld]);
   const change = (
     row: EnvironmentMovePersonalProfile,
     state: PersonalLeaveAccountState | null,
   ): void => {
     const address = personalLeaveAddress(row);
-    if (state?.kind === "signed-in" && state.holderId !== null)
+    if (state?.kind === "signed-in")
       held.current.set(address, {
         providerId: row.providerId,
-        holderId: state.holderId,
+        admissionId: state.admissionId,
       });
     setStates((current) => {
       const next = new Map(current);
@@ -170,19 +165,7 @@ export function usePersonalLeaveAccounts(
   return {
     states,
     change,
-    /**
-     * Hands each staged sign-in to the Stop's result for its folder. One the
-     * Stop used is the host's now; one it did not use (`skipped`, or no
-     * result) is released.
-     */
-    settle: (results: readonly EnvironmentMoveProfileResult[]): void => {
-      for (const [address, signIn] of held.current) {
-        const result = results.find(
-          (entry) => personalLeaveAddress(entry) === address,
-        );
-        if (result === undefined || result.signIn === "skipped")
-          release(signIn);
-      }
+    committed: (): void => {
       held.current.clear();
     },
   };
