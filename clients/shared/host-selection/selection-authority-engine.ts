@@ -2041,6 +2041,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const evidence = this.hostEvidence(hostId);
     if (evidence.stoppedHostInstanceIds.has(hostInstanceId)) return;
     evidence.stoppedHostInstanceIds.add(hostInstanceId);
+    if (this.departures.has(hostId)) this.departures.set(hostId, null);
     // Only a currently authenticated replacement can outweigh the notice.
     // The order in which earlier dials and tear-down reports arrived is inert.
     if (!this.hasMatchingLiveSession(hostId, true)) {

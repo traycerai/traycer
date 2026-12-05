@@ -5553,6 +5553,60 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
+  it("does not give a replacement the stopped instance's return time", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("remote-1", "remote")],
+      },
+      initialIdentityKey: "replacement-credit",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const first = attachReporter(engine, "first");
+    const second = attachReporter(engine, "second");
+    const report = (
+      reporter: string,
+      incarnation: string,
+      hostId: string,
+      sessionId: string,
+      transition: "established" | "lost",
+      hostInstanceId: string | null,
+    ) =>
+      engine.ingestEvidence(reporter, incarnation, {
+        ...sessionEvidence(hostId, sessionId, transition, clock.now()),
+        hostInstanceId,
+      });
+    try {
+      report("second", second, "pool", "pool", "established", null);
+      report("first", first, "remote-1", "initial", "established", "old");
+      report("first", first, "remote-1", "initial", "lost", "old");
+      killHostWithRefusals(engine, "first", first, "remote-1");
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      report("first", first, "remote-1", "old-return", "established", "old");
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1_000);
+      report("second", second, "remote-1", "replacement", "established", "new");
+      engine.ingestEvidence("first", first, {
+        kind: "final-stop",
+        hostId: "remote-1",
+        hostInstanceId: "old",
+        at: clock.now(),
+      });
+      clock.advance(1_000);
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1_000);
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "remote-1",
+      });
+    } finally {
+      authority.dispose();
+    }
+  });
+
   it("keeps the pool until a returning computer has 20 uninterrupted authenticated seconds", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
