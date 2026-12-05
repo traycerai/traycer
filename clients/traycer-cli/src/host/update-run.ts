@@ -52,6 +52,7 @@ import {
   type HostInstallRecord,
 } from "../manifest/host-install";
 import {
+  observeHostStagedRecord,
   readHostStagedRecord,
   type HostStagedRecord,
 } from "../manifest/host-staged";
@@ -1512,7 +1513,8 @@ async function parkNeedsTransfer(
   if (expectAttempt !== null && record.attemptId !== expectAttempt)
     return false;
   if (record.continuation !== "resume-apply") return false;
-  const staged = await readHostStagedRecord(environment);
+  // Advisory: the resume arm decides on the stage under its own lock.
+  const staged = await observeHostStagedRecord(environment);
   // "Usable" is all three: present, fingerprinted, and AT this park's target.
   return (
     staged === null ||
@@ -4256,7 +4258,9 @@ async function readClaimRefresh(environment: Environment): Promise<{
   readonly stagedVersion: string | null;
 }> {
   const installed = await readHostInstallRecord(environment);
-  const staged = await readHostStagedRecord(environment);
+  // Bookkeeping, also run after a committed swap: it records the stage's
+  // identity and must not fail on a stage it takes no decision on.
+  const staged = await observeHostStagedRecord(environment);
   if (installed === null) {
     // Nothing readable to refresh with. `null` carries the record's prior
     // baseline unchanged, which beats minting one from a read that saw no

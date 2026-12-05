@@ -1,6 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -632,6 +639,7 @@ import {
 } from "../../manifest/host-install";
 import {
   writeHostStagedRecordAt,
+  readHostStagedRecord,
   readHostStagedRecordAt,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
@@ -1412,6 +1420,29 @@ function armWorld(): void {
   });
 }
 
+// A stage of `version` whose countersignature evidence cannot be opened, in a
+// build that requires it. chmod cannot do that to root, nor on Windows.
+async function withUnreadableStage(
+  version: string,
+  run: (expectUntouched: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  await seedStaged(version);
+  const stageId = world.stageId;
+  const evidencePath = join(hostStagedDir(ENVIRONMENT), "staged.mldsa.json");
+  await writeFile(evidencePath, "{}", { mode: 0o000 });
+  const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+  config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+  try {
+    await run(async () => {
+      const onDisk = await readHostStagedRecordAt(hostStagedDir(ENVIRONMENT));
+      expect(onDisk?.stageId).toBe(stageId);
+      expect((await stat(evidencePath)).mode & 0o777).toBe(0);
+    });
+  } finally {
+    config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+  }
+}
+
 /** The comparator the mocked module hands production, reused by the fixture. */
 function sameProgressLocal(
   a: HostUpdateProgress,
@@ -1574,6 +1605,150 @@ describe("runHostUpdate - the install intent's arms", () => {
 });
 
 describe("runHostUpdate - the activation-debt arm, decided under the lock", () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "activates an installed host that owes it beside an unreadable stage",
+    async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "1.0.0";
+      await withUnreadableStage("3.0.0", async (expectUntouched) => {
+        const outcome = await runUpdate({});
+
+        expect(outcome.releasedReason).toBeNull();
+        expect(world.runningVersion).toBe("2.0.0");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+    .each(["activate", "continue"])(
+    "completes a waiting-to-activate park by %s beside an unreadable stage",
+    async (intent) => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "1.0.0";
+      mocks.assertHostNotBusy.mockRejectedValueOnce(busyError());
+      await expect(runUpdate({})).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
+      const parked = await requireRecord();
+
+      await withUnreadableStage("3.0.0", async (expectUntouched) => {
+        await runUpdate({
+          intent,
+          expectAttempt: parked.attemptId,
+          versionRequest: "2.0.0",
+          registryClient: unreachableRegistry(),
+        });
+
+        expect((await requireRecord()).phase).toBe("complete");
+        expect(world.runningVersion).toBe("2.0.0");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "records and verifies a committed downgrade beside an unreadable newer stage",
+    async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "2.0.0";
+      await withUnreadableStage("3.0.0", async (expectUntouched) => {
+        const outcome = await runUpdate({
+          versionRequest: "1.0.0",
+          allowDowngrade: true,
+        });
+
+        expect(outcome.legacy.version).toBe("1.0.0");
+        expect(phaseTrace()).toContain("restarting");
+        expect((await requireRecord()).phase).toBe("complete");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses at the apply when the unreadable stage is the target",
+    async () => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      await withUnreadableStage("2.0.0", async (expectUntouched) => {
+        // The installer is mocked here; like `installer/apply.ts`, it reads
+        // the real decision view before it commits anything.
+        mocks.applyHostWithAttempt.mockImplementationOnce(async () => {
+          await readHostStagedRecord(ENVIRONMENT);
+          return { outcome: "no-op" as const };
+        });
+
+        await expect(runUpdate({})).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+
+        expect(world.installedVersion).toBe("1.0.0");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "purges a withdrawn unreadable stage and updates to the replacement",
+    async () => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      world.latest = "1.5.0";
+      const actual = await vi.importActual<
+        typeof import("../../installer/download-stage")
+      >("../../installer/download-stage");
+      // The real transfer: the withdrawal check lives in it.
+      mocks.downloadAndStageHostInSegment.mockImplementation(
+        async (
+          ...args: Parameters<typeof actual.downloadAndStageHostInSegment>
+        ) => {
+          const outcome = await actual.downloadAndStageHostInSegment(...args);
+          const staged = await readHostStagedRecordAt(
+            hostStagedDir(ENVIRONMENT),
+          );
+          world.stagedVersion = staged?.version ?? null;
+          world.stageId = staged?.stageId ?? null;
+          return outcome;
+        },
+      );
+      const base = fakeRegistry();
+      const registryClient: RegistryClient = {
+        ...base,
+        fetchManifest: async () => {
+          const manifest = await base.fetchManifest();
+          const withdrawn = (await base.resolveAsset("1.6.0", "darwin-arm64"))
+            .entry;
+          return {
+            ...manifest,
+            versions: [...manifest.versions, { ...withdrawn, yanked: true }],
+          };
+        },
+        downloadAndVerify: async (_entry, asset) => {
+          const archivePath = join(
+            await mkdtemp(join(currentHome.value, "archive-")),
+            process.platform === "win32" ? "traycer-host.exe" : "traycer-host",
+          );
+          await writeFile(archivePath, "host binary");
+          return {
+            archivePath,
+            archiveSha256: asset.sha256,
+            signatureKeyId: "test-key",
+            signatureVerifiedAt: new Date().toISOString(),
+          };
+        },
+      };
+
+      await withUnreadableStage("1.6.0", async () => {
+        const outcome = await runUpdate({ registryClient });
+
+        expect(outcome.legacy.version).toBe("1.5.0");
+        expect(world.installedVersion).toBe("1.5.0");
+      });
+    },
+  );
+
   // The other pins that used to live here have a legacy ancestor in
   // `commands/__tests__/host-update.test.ts`'s `— activation debt
   // (installed-up-to-date short-circuit)` block and have moved to

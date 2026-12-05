@@ -81,6 +81,23 @@ export async function readHostStagedRecord(
   return countersignature === "eligible" ? record : null;
 }
 
+// The stage as it stands on disk, for plans and bookkeeping that take no
+// decision on its bytes: one known to have failed the ML-DSA check reads as
+// none, and one whose evidence cannot be read keeps its identity. Every
+// decision to apply, keep or replace a stage reads `readHostStagedRecord`.
+export async function observeHostStagedRecord(
+  environment: Environment,
+): Promise<HostStagedRecord | null> {
+  const stagedDir = hostStagedDir(environment);
+  const record = await readHostStagedRecordAt(stagedDir);
+  if (record === null) return null;
+  const countersignature = await stageCountersignatureEligibility(
+    stagedDir,
+    record,
+  );
+  return countersignature === "ineligible" ? null : record;
+}
+
 // A build that requires the ML-DSA countersignature stages a registry host
 // only after its registry client verified both signatures, and says so with
 // this file beside `staged.json`. A CLI that checked minisign alone never

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -1150,6 +1151,91 @@ describe("downloadAndStageHost", () => {
           code: "E_HOST_INSTALL_RECORD_INVALID",
         });
         await expectUntouchedStage();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps the old stage and the verified archive when an explicit download meets evidence gone unreadable",
+    async () => {
+      await writeInstall("1.0.0", {});
+      await withBakedKey(async () => {
+        await stageFrom("1.5.0", "1.5.0", () => undefined, null);
+        const old = await readHostStagedRecord(ENV);
+        let started = (): void => undefined;
+        let release = (): void => undefined;
+        const downloading = new Promise<void>((resolve) => {
+          started = resolve;
+        });
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const run = downloadAndStageHost({
+          environment: ENV,
+          versionRequest: "1.6.0",
+          automatic: false,
+          onProgress: noopProgress,
+          // The feed still offers 1.5.0, so its stage is not withdrawn.
+          registryClient: fakeRegistryClient({
+            latest: "1.6.0",
+            versions: [
+              { version: "1.5.0", yanked: false },
+              { version: "1.6.0", yanked: false },
+            ],
+            downloadGate: gate,
+            onDownloadStart: () => started(),
+          }),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        });
+        await downloading;
+        const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+        chmodSync(evidencePath, 0o000);
+        release();
+
+        await expect(run).rejects.toMatchObject({
+          code: "E_HOST_INSTALL_RECORD_INVALID",
+        });
+        expect((await readHostStagedRecordAt(stagedDirFor(ENV)))?.stageId).toBe(
+          old?.stageId,
+        );
+        expect(statSync(evidencePath).mode & 0o777).toBe(0);
+        expect(existsSync(lastFakeArchivePath)).toBe(true);
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "plans around an unreadable stage by its identity without throwing",
+    async () => {
+      await writeInstall("1.0.0", {});
+      await withBakedKey(async () => {
+        await writeUnreadableStage("1.5.0");
+
+        const plan = await resolveUpdatePlan({
+          environment: ENV,
+          request: {
+            intent: "install",
+            versionRequest: null,
+            allowDowngrade: false,
+          },
+          onProgress: noopProgress,
+          registryClient: fakeRegistryClient({
+            latest: "1.5.0",
+            versions: [{ version: "1.5.0", yanked: false }],
+            downloadGate: null,
+            onDownloadStart: null,
+          }),
+        });
+
+        expect(plan).toMatchObject({
+          kind: "already-staged",
+          identity: {
+            stagedVersion: "1.5.0",
+            stageFingerprint: "unreadable-stage",
+          },
+        });
       });
     },
   );

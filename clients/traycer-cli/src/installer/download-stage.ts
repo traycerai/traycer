@@ -23,6 +23,7 @@ import {
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  observeHostStagedRecord,
   readHostStagedRecord,
   readHostStagedRecordAt,
   writeHostStagedRecordAt,
@@ -757,9 +758,10 @@ export async function downloadAndStageHostInSegment(
         // ignore-installed) - the staged-monotonicity check below only
         // applies to the latest/automatic path, where a slower "latest"
         // download must not regress a faster one that already promoted.
-        const freshStaged = explicitVersionRequested
-          ? null
-          : await readHostStagedRecord(opts.environment);
+        // Read in both modes, so a stage whose evidence became unreadable
+        // during the transfer stops the promotion either way.
+        const lockedStaged = await readHostStagedRecord(opts.environment);
+        const freshStaged = explicitVersionRequested ? null : lockedStaged;
         const promotionDecision = decideHostDownloadPromotion({
           candidateVersion: stagedRecord.version,
           installedVersion: freshInstalled.version,
@@ -1015,7 +1017,12 @@ export async function resolveUpdatePlan(
 ): Promise<HostUpdatePlan> {
   const installed = await readHostInstallRecord(opts.environment);
   if (installed === null) return { kind: "not-installed" };
-  const staged = await readHostStagedRecord(opts.environment);
+  // A plan decides nothing about the stage's bytes: the arms that apply,
+  // keep or replace it read the decision view under their own locks. So a
+  // stage whose ML-DSA evidence cannot be read neither blocks an activation
+  // of the installed host nor keeps a stage-changing run from the verified
+  // feed's withdrawal check.
+  const staged = await observeHostStagedRecord(opts.environment);
   const identity: HostUpdatePlanIdentity = {
     installedVersion: installed.version,
     // The record itself; see `apply.ts` for why a literal is not equivalent.
