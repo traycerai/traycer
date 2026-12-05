@@ -3373,7 +3373,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(desktopStore.getSignInStorageLow()).toBe(true);
 
       const desktopChanges: TokenStoreChange[] = [];
-      desktopStore.subscribe((change) => desktopChanges.push(change));
+      const desktopChange = Promise.withResolvers<void>();
+      desktopStore.subscribe((change) => {
+        desktopChanges.push(change);
+        desktopChange.resolve();
+      });
       armMetadataWriteFault(credentialsPath());
       expect(
         await hostLikeStore.signIn(
@@ -3386,15 +3390,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       if (deliverWatchEvent === undefined) {
         throw new Error("desktop watcher was not installed");
       }
-      // Faked only now: a sign-in waits for the credentials lock on a real
-      // timer, and one that found the lock busy under a faked clock would
-      // never wake.
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       deliverWatchEvent("change", basename(credentialsPath()));
-      await vi.advanceTimersByTimeAsync(100);
-      await vi.waitFor(() => {
-        expect(desktopChanges).toHaveLength(1);
-      });
+      await desktopChange.promise;
+      expect(desktopChanges).toHaveLength(1);
       expect(hasFullReserve(credentialsPath())).toBe(false);
       expect(desktopStore.getSignInStorageLow()).toBe(true);
     },

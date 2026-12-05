@@ -19,12 +19,16 @@ import { withCredentialsLock } from "./credentials-lock";
 import { recordCredentialsSignOut } from "./credentials-sign-out";
 import {
   ACCOUNT_HASH_PATTERN,
+  coreLostRetirementProof,
   isEpoch,
   MAX_ACCOUNT_RETIREMENTS,
   parseAccountRetirement,
+  preserveUnprovedRetirement,
   publishRetirementPrepare,
   reconcileRetirements,
   rebaseRecoveredRetirement,
+  reconcileRetirementsForCore,
+  retirementsForPrepare,
   type CredentialAccountRetirement,
   type RetirementJournal,
 } from "./credentials-retirements";
@@ -246,7 +250,7 @@ export async function commitMutation(args: {
       ? target.retirementAccountHash
       : undefined;
   const core = { kind: "present" as const, state: currentState };
-  let history: RetirementJournal | undefined;
+  let history: RetirementJournal | null = null;
   let floorCandidate: number;
   let targetDigest: string | null;
   let nextEpoch: number;
@@ -258,13 +262,11 @@ export async function commitMutation(args: {
     );
     targetDigest =
       target.kind === "write" ? digestCredentials(target.credentials) : null;
-    history =
-      namedRemoval === undefined
-        ? undefined
-        : await reconcileRetirements(paths, core);
+    if (namedRemoval !== undefined)
+      history = await retirementsForPrepare(paths, core);
     // A repaired core may start below an already published journal receipt.
     const epoch =
-      history === undefined
+      history === null
         ? currentState.epoch
         : Math.max(
             currentState.epoch,
@@ -279,7 +281,7 @@ export async function commitMutation(args: {
   const undoTokenDigest =
     target.kind === "delete" ? target.undoTokenDigest : undefined;
   const undo = undoTokenDigest === undefined ? {} : { undoTokenDigest };
-  const accountRetirement =
+  let accountRetirement =
     namedRemoval !== undefined && target.kind === "delete"
       ? {
           accountHash: namedRemoval,
@@ -300,14 +302,17 @@ export async function commitMutation(args: {
   };
 
   const prepare = { ...coreState(currentState), pending };
-  if (accountRetirement !== undefined && history !== undefined) {
+  if (accountRetirement !== undefined) {
     try {
-      await publishRetirementPrepare(
-        paths,
-        history,
-        accountRetirement,
-        prepare,
-      );
+      if (
+        !(await publishRetirementPrepare(
+          paths,
+          history,
+          accountRetirement,
+          prepare,
+        ))
+      )
+        accountRetirement = undefined;
     } catch (error) {
       recordCredentialsCommitFailure(error);
       return { kind: "commit-failed", error };
@@ -486,7 +491,7 @@ export async function runInitGate(args: {
         // A missing sidecar is fresh/pre-refactor; a malformed one is left for
         // fail-closed handling at mutation time. Only a readable pending record
         // is recovered here.
-        await recoverCredentialsCore(args.paths, read);
+        await recoverCredentialsCore(args.paths, read, "startup");
       },
     );
     return result.acquired ? "ready" : "recovery-deferred";
@@ -499,24 +504,22 @@ export async function runInitGate(args: {
 export async function recoverCredentialsCore(
   paths: CommitPaths,
   core: SidecarReadResult,
+  operation: "startup" | "mutation",
 ): Promise<SidecarReadResult> {
-  const journal = await reconcileRetirements(paths, core);
+  const journal = await reconcileRetirementsForCore(paths, core);
   const state = core.kind === "present" ? core.state : null;
   const pending = state?.pending ?? null;
-  if (
-    journal.pending !== null &&
-    (pending?.op !== "signOut" ||
-      pending.nextEpoch !== journal.pending.epoch ||
-      pending.undoTokenDigest !== undefined)
-  )
-    throw new Error("Unresolved credential retirement");
+  if (journal?.pending && coreLostRetirementProof(core, journal.pending)) {
+    if (operation === "startup") return core;
+    await preserveUnprovedRetirement(paths, journal);
+  }
   if (state !== null && pending !== null) {
     const recovered = {
       kind: "present" as const,
       state: await recoverPendingCore({ paths, state }),
     };
-    const history = await reconcileRetirements(paths, recovered);
-    if (recovered.state.lastMutation === "signOut") {
+    const history = await reconcileRetirementsForCore(paths, recovered);
+    if (history !== null && recovered.state.lastMutation === "signOut") {
       const priorEpoch =
         pending.op === "signOut" ? pending.nextEpoch : state.epoch;
       await rebaseRecoveredRetirement(
@@ -524,7 +527,7 @@ export async function recoverCredentialsCore(
         history,
         priorEpoch,
         recovered.state.epoch,
-      );
+      ).catch(() => undefined);
     }
     return recovered;
   }
@@ -535,10 +538,11 @@ export async function recoverPending(args: {
   readonly paths: CommitPaths;
   readonly state: SidecarState;
 }): Promise<SidecarState> {
-  const recovered = await recoverCredentialsCore(args.paths, {
-    kind: "present",
-    state: args.state,
-  });
+  const recovered = await recoverCredentialsCore(
+    args.paths,
+    { kind: "present", state: args.state },
+    "mutation",
+  );
   if (recovered.kind !== "present")
     throw new Error("Missing recovered credentials core");
   return recovered.state;

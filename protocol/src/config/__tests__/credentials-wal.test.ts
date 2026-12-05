@@ -219,7 +219,22 @@ describe("credentials WAL", () => {
   });
 
   it("records the newest receipt epoch its cap drops, and nothing for a superseded one", async () => {
-    let state = defaultSidecarState(0);
+    const receipts = Array.from({ length: 64 }, (_, index) => ({
+      accountHash: credentialAccountHash(`user-${index}`),
+      id: `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
+      epoch: index + 1,
+    }));
+    writeFileSync(
+      `${paths.credentialsPath}.retirements.json`,
+      JSON.stringify({ receipts, evictedThrough: 0, pending: null }),
+    );
+    let state: SidecarState = {
+      epoch: receipts.length,
+      lastMutation: "signOut",
+      mtimeFloorMs: 0,
+      pending: null,
+    };
+    await writeSidecarState(paths.metaPath, state);
     const signOut = async (accountId: string): Promise<SidecarState> => {
       state = committed(
         await commitMutation({
@@ -245,8 +260,7 @@ describe("credentials WAL", () => {
       ).state;
       return state;
     };
-    for (let index = 0; index < 64; index += 1) await signOut(`user-${index}`);
-    const first = (await history()).receipts[0];
+    const [first] = receipts;
     // A second sign-out of a retained account replaces its receipt: no
     // sign-out is lost, so nothing is recorded as dropped.
     await signOut("user-1");

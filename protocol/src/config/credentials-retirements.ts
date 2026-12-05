@@ -1,5 +1,12 @@
-import { lstat, open, readFile, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import {
+  lstat,
+  open,
+  readdir,
+  readFile,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { inspectCredentialsFile } from "./credentials";
 import {
   credentialsWrite,
@@ -35,8 +42,12 @@ export const EMPTY_RETIREMENT_HISTORY: CredentialRetirementHistory = {
   evictedThrough: 0,
 };
 
+interface RetirementIntent extends CredentialAccountRetirement {
+  readonly unavailable?: true;
+}
+
 export interface RetirementJournal extends CredentialRetirementHistory {
-  readonly pending: CredentialAccountRetirement | null;
+  readonly pending: RetirementIntent | null;
 }
 
 export function credentialsRetirementsPath(credentialsPath: string): string {
@@ -79,14 +90,29 @@ export function parseAccountRetirement(
   return undefined;
 }
 
+class RetirementJournalReadError extends Error {
+  constructor(cause: unknown) {
+    super("Credential retirement journal is unreadable", { cause });
+    this.name = "RetirementJournalReadError";
+  }
+}
+
 async function readJournal(path: string): Promise<RetirementJournal | null> {
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch (error) {
     if (errorCode(error) === "ENOENT") return null;
-    throw error;
+    throw new RetirementJournalReadError(error);
   }
+  try {
+    return parseJournal(raw);
+  } catch (error) {
+    throw new RetirementJournalReadError(error);
+  }
+}
+
+function parseJournal(raw: string): RetirementJournal {
   const value: unknown = JSON.parse(raw);
   if (
     typeof value !== "object" ||
@@ -107,7 +133,19 @@ async function readJournal(path: string): Promise<RetirementJournal | null> {
     if (receipt === undefined) throw new Error("Invalid retirement receipt");
     return receipt;
   });
-  return { receipts, evictedThrough: value.evictedThrough, pending };
+  const unavailable =
+    typeof value.pending === "object" &&
+    value.pending !== null &&
+    "unavailable" in value.pending &&
+    value.pending.unavailable === true;
+  return {
+    receipts,
+    evictedThrough: value.evictedThrough,
+    pending:
+      pending !== null && unavailable
+        ? { ...pending, unavailable: true }
+        : pending,
+  };
 }
 
 async function writeJournal(
@@ -157,6 +195,53 @@ async function abandon(
   return next;
 }
 
+async function removeOrphanStages(
+  paths: CommitPaths,
+  pending: RetirementIntent | null,
+): Promise<void> {
+  const directory = dirname(paths.metaPath);
+  const prefix = basename(paths.metaPath) + ".retirement-";
+  const entries = await readdir(directory, { withFileTypes: true }).catch(
+    (error: unknown) => {
+      if (errorCode(error) === "ENOENT") return [];
+      throw error;
+    },
+  );
+  const orphans = entries.filter(
+    (entry) =>
+      entry.isFile() &&
+      entry.name.startsWith(prefix) &&
+      RETIREMENT_ID_PATTERN.test(entry.name.slice(prefix.length)) &&
+      entry.name !== prefix + pending?.id,
+  );
+  for (const { name } of orphans) await unlink(join(directory, name));
+  if (orphans.length > 0) await syncDirectory(paths.metaPath);
+}
+
+/** Remember that this intent had already lost its proof before unrelated core progress. */
+export async function preserveUnprovedRetirement(
+  paths: CommitPaths,
+  journal: RetirementJournal,
+): Promise<void> {
+  const intent = journal.pending;
+  if (intent === null) return;
+  try {
+    // An intact stage already prevents a later core advance from proving this intent.
+    if (await hasStage(stagePath(paths, intent.id))) return;
+    if (intent.unavailable) {
+      // A previous invalidation may have renamed the journal but failed to sync it.
+      await syncDirectory(paths.metaPath);
+    } else {
+      await writeJournal(paths, {
+        ...journal,
+        pending: { ...intent, unavailable: true },
+      });
+    }
+  } catch (cause) {
+    throw new Error("credentials sidecar is unavailable", { cause });
+  }
+}
+
 /** Called under credentials.lock, before an old-format core can be rewritten. */
 export async function reconcileRetirements(
   paths: CommitPaths,
@@ -165,6 +250,53 @@ export async function reconcileRetirements(
   const journal = await readJournal(
     credentialsRetirementsPath(paths.credentialsPath),
   );
+  return reconcileLoadedJournal(paths, core, journal);
+}
+
+/** Core auth can use its own evidence while the journal cannot be published. */
+export async function reconcileRetirementsForCore(
+  paths: CommitPaths,
+  core: SidecarReadResult,
+): Promise<RetirementJournal | null> {
+  const journal = await readJournal(
+    credentialsRetirementsPath(paths.credentialsPath),
+  ).catch(() => undefined);
+  if (journal === undefined) return null;
+  return reconcileLoadedJournal(paths, core, journal).catch(() => journal);
+}
+
+function committedRemoval(state: SidecarState, epoch: number): boolean {
+  return (
+    state.epoch > epoch ||
+    (state.epoch === epoch &&
+      state.lastMutation === "signOut" &&
+      state.undoTokenDigest === undefined)
+  );
+}
+
+export function coreLostRetirementProof(
+  core: SidecarReadResult,
+  intent: RetirementIntent,
+): boolean {
+  if (core.kind !== "present") return true;
+  const { state } = core;
+  return (
+    !committedRemoval(state, intent.epoch) &&
+    (state.pending?.op !== "signOut" ||
+      state.pending.nextEpoch !== intent.epoch ||
+      state.pending.undoTokenDigest !== undefined)
+  );
+}
+
+async function reconcileLoadedJournal(
+  paths: CommitPaths,
+  core: SidecarReadResult,
+  journal: RetirementJournal | null,
+): Promise<RetirementJournal> {
+  // Establish the visible journal's durability before removing any witness
+  // its previous version could still reference.
+  if (journal !== null) await syncDirectory(paths.metaPath);
+  await removeOrphanStages(paths, journal?.pending ?? null);
   if (journal === null) {
     const legacy = core.kind === "present" ? core.state : null;
     const seed = {
@@ -181,10 +313,20 @@ export async function reconcileRetirements(
       await writeJournal(paths, seed);
     return reconcilePending(paths, core, seed);
   }
-  // The previous writer may have renamed the journal and failed its directory
-  // sync. A visible replacement alone cannot publish account retirement.
-  await syncDirectory(paths.metaPath);
   return reconcilePending(paths, core, journal);
+}
+
+/** An authorized new removal can replace a journal whose contents cannot be read. */
+export async function retirementsForPrepare(
+  paths: CommitPaths,
+  core: SidecarReadResult,
+): Promise<RetirementJournal | null> {
+  try {
+    return await reconcileRetirements(paths, core);
+  } catch (error) {
+    if (!(error instanceof RetirementJournalReadError)) throw error;
+    return null;
+  }
 }
 
 async function reconcilePending(
@@ -193,17 +335,14 @@ async function reconcilePending(
   journal: RetirementJournal,
 ): Promise<RetirementJournal> {
   const intent = journal.pending;
-  if (intent === null) return journal;
+  if (intent === null || intent.unavailable) return journal;
   const stage = stagePath(paths, intent.id);
   if (await hasStage(stage)) return abandon(paths, journal, stage);
   if (core.kind !== "present") return journal;
   const state = core.state;
   const contents = await inspectCredentialsFile(paths.credentialsPath);
   if (contents.kind === "malformed") return journal;
-  const committed =
-    state.epoch > intent.epoch ||
-    (state.epoch === intent.epoch && state.lastMutation === "signOut");
-  if (!committed) {
+  if (!committedRemoval(state, intent.epoch)) {
     if (
       state.pending?.op !== "signOut" ||
       state.pending.nextEpoch !== intent.epoch ||
@@ -256,11 +395,11 @@ export async function rebaseRecoveredRetirement(
 /** The rename is the sole operation permitted to consume a live prepare stage. */
 export async function publishRetirementPrepare(
   paths: CommitPaths,
-  journal: RetirementJournal,
+  journal: RetirementJournal | null,
   receipt: CredentialAccountRetirement,
   prepare: SidecarState,
-): Promise<void> {
-  if (journal.pending !== null)
+): Promise<boolean> {
+  if (journal?.pending && !journal.pending.unavailable)
     throw new Error("Unresolved credential retirement");
   const stage = stagePath(paths, receipt.id);
   const handle = await credentialsWrite(() => open(stage, "wx", OWNER_ONLY));
@@ -274,8 +413,18 @@ export async function publishRetirementPrepare(
     }),
   );
   await syncDirectory(stage);
-  const prepared = { ...journal, pending: receipt };
-  await writeJournal(paths, prepared);
+  const prepared = {
+    ...(journal ?? EMPTY_RETIREMENT_HISTORY),
+    pending: receipt,
+  };
+  try {
+    await writeJournal(paths, prepared);
+  } catch (error) {
+    // The core can still sign out when an unreadable journal cannot be replaced.
+    // Keep the stage in case the failed write made the unpublished intent visible.
+    if (journal === null) return false;
+    throw error;
+  }
   try {
     await renameWithWindowsRetry(stage, paths.metaPath, 0);
   } catch (error) {
@@ -283,4 +432,5 @@ export async function publishRetirementPrepare(
     throw error;
   }
   await syncDirectory(paths.metaPath);
+  return true;
 }

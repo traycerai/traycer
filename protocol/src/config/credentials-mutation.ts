@@ -794,6 +794,7 @@ export function createCredentialsMutationStore(
     const read = await recoverCredentialsCore(
       commitPaths,
       await readSidecar(paths.metaPath),
+      "mutation",
     );
     if (read.kind === "missing") {
       return defaultSidecarState(
