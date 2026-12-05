@@ -2216,27 +2216,6 @@ function twoWindowDocument(artifactId: string, name: string) {
  * keeps that word, so the window writes nothing to the seed and waits for a
  * proof, keeping the computer's handle for a seed that holds it.
  */
-async function expectAcknowledgedWordHeld(
-  rig: DirtyComputerBodyRig,
-  successor: PoolCarrySuccessorRig,
-  guid: string,
-): Promise<void> {
-  const waitingForProof = () =>
-    expect(
-      rig.registry.bodyProgressForTests(rig.epicId, rig.artifactId),
-    ).toMatchObject({ hasDemand: true, placing: false, awaiting: "proof" });
-  for (let pass = 0; pass < 5; pass += 1) {
-    await act(async () => {
-      await successor.worker.flush();
-    });
-  }
-  await waitFor(waitingForProof);
-  expect(
-    successor.firstLane.updates.filter((update) => update.docGuid === guid),
-  ).toHaveLength(0);
-  expect(rig.registry.bodyCarrySources(rig.epicId)).toContain(rig.sourceHandle);
-}
-
 async function expectAcknowledgedWordReadOnly(
   rig: DirtyComputerBodyRig,
   successor: PoolCarrySuccessorRig,
@@ -21742,26 +21721,10 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
     successor: PoolCarrySuccessorRig,
     guid: string,
   ): Promise<void> {
-    await waitFor(() => {
-      expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([]);
-      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
-      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
-    });
+    await expectCarrySettled(rig);
     expect(
       successor.firstLane.updates.filter((update) => update.docGuid === guid),
     ).toHaveLength(0);
-  }
-
-  /** The acknowledged word is not settled: the archive is kept, unsent. */
-  async function expectKept(
-    rig: DirtyComputerBodyRig,
-    successor: PoolCarrySuccessorRig,
-    guid: string,
-    positions: readonly (number | null)[],
-  ): Promise<void> {
-    await expectAcknowledgedWordHeld(rig, successor, guid);
-    expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(1);
-    expect(archivedPositions(rig)).toEqual(positions);
   }
 
   describe("coalescing", () => {
@@ -22019,6 +21982,56 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
     });
   });
 
+  function applySuccessorWrites(
+    pool: PoolCarrySuccessorRig,
+    guid: string,
+    authority: Y.Doc,
+  ) {
+    const writes = pool.firstLane.updates.filter(
+      (update) => update.docGuid === guid,
+    );
+    for (const write of writes) Y.applyUpdate(authority, write.update);
+    return writes;
+  }
+
+  function expectSuccessorBody(
+    rig: DirtyComputerBodyRig,
+    pool: PoolCarrySuccessorRig,
+    words: readonly string[],
+  ) {
+    const body = pool.handle.store
+      .getState()
+      .getArtifactFragment(rig.artifactId);
+    assertTestFixture(body, "expected the successor's shown body");
+    expect(artifactParagraphTexts(body)).toEqual(words);
+  }
+
+  async function acknowledgeSuccessor(
+    pool: PoolCarrySuccessorRig,
+    guid: string,
+    authority: Y.Doc,
+    publishedSeq: number | undefined,
+  ) {
+    await act(async () => {
+      deliverPositionedDocAck(pool.firstLane, pool.firstLane.authorityEpoch, {
+        docGuid: guid,
+        coverageStateVectorBase64: encodeDocStateVectorBase64(authority),
+        publishedSeq,
+      });
+      await pool.worker.flush();
+    });
+  }
+
+  async function expectCarrySettled(rig: DirtyComputerBodyRig) {
+    await waitFor(() => {
+      expect(rig.registry.bodyCarrySources(rig.epicId)).not.toContain(
+        rig.sourceHandle,
+      );
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(false);
+      expect(rig.registry.retainedCountForTests(rig.epicId)).toBe(0);
+    });
+  }
+
   describe("settlement", () => {
     it.each([
       { label: "at", seedSeq: 5 },
@@ -22050,61 +22063,205 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       },
     );
 
-    it("keeps a word acknowledged at 5 on a seed at 4", async () => {
+    it("places the word missing from the seed at 4 and settles it on the covering ACK", async () => {
       const name = "positioned-behind";
       const rig = await openRig(name, 1141);
       await acknowledgeWords(rig, name, 1141, [
         { word: null, publishedSeq: 5 },
       ]);
-      const { pool, guid } = await takeOver(rig, name, {
+      expect(archivedPositions(rig)).toEqual([5]);
+      const {
+        pool,
+        guid,
+        seed: poolSeed,
+      } = await takeOver(rig, name, {
         clientId: 1142,
         words: ["other window"],
         publishedSeq: 4,
       });
-      await expectKept(rig, pool, guid, [5]);
+      const writes = applySuccessorWrites(pool, guid, poolSeed);
+      expect(writes).toHaveLength(1);
+      expect(
+        artifactParagraphTexts(
+          poolSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "other window", "tk1"]);
+      expectSuccessorBody(rig, pool, [PUBLISHED, "other window", "tk1"]);
+      expect(archivedPositions(rig)).toEqual([5]);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+
+      // A write at the successor is safe, but the seed at 4 cannot retire
+      // the source ACK at 5. Only the successor's current ACK can do that.
+      await acknowledgeSuccessor(pool, guid, poolSeed, 5);
+      await expectCarrySettled(rig);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
+      expect(
+        artifactParagraphTexts(
+          poolSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "other window", "tk1"]);
     });
 
-    it("keeps two words acknowledged at 5 and 8 on a seed that reaches only 5", async () => {
+    it("retains the word at 8 until its placement on the seed at 5 is acknowledged", async () => {
       const name = "positioned-lower-of-two";
       const rig = await openRig(name, 1151);
       await acknowledgeWords(rig, name, 1151, [
         { word: null, publishedSeq: 5 },
         { word: "tk2", publishedSeq: 8 },
       ]);
-      const { pool, guid } = await takeOver(rig, name, {
+      expect(archivedPositions(rig)).toEqual([8]);
+      const {
+        pool,
+        guid,
+        seed: poolSeed,
+      } = await takeOver(rig, name, {
         clientId: 1152,
         words: ["tk1", "other window"],
         publishedSeq: 5,
       });
-      await expectKept(rig, pool, guid, [8]);
+      // An ACK at 6 whose state vector is still the seed cannot prove the
+      // archived second word, even though its position advanced.
+      await acknowledgeSuccessor(pool, guid, poolSeed, 6);
+      expect(archivedPositions(rig)).toEqual([8]);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+
+      const writes = applySuccessorWrites(pool, guid, poolSeed);
+      expect(writes).toHaveLength(1);
+      expect(
+        artifactParagraphTexts(
+          poolSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "tk1", "other window", "tk2"]);
+      expectSuccessorBody(rig, pool, [PUBLISHED, "tk1", "other window", "tk2"]);
+      expect(archivedPositions(rig)).toEqual([8]);
+
+      // The current ACK at 8 includes the placement bytes and retires the
+      // remaining word without replaying a duplicate update.
+      await acknowledgeSuccessor(pool, guid, poolSeed, 8);
+      await expectCarrySettled(rig);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
     });
 
-    it("keeps today's behaviour when no side states a position", async () => {
+    it("coalesces equal content on an independent writable seed without positions", async () => {
       const name = "positioned-none";
       const rig = await openRig(name, 1161);
       await acknowledgeWords(rig, name, 1161, [
         { word: null, publishedSeq: undefined },
       ]);
-      const { pool, guid } = await takeOver(rig, name, {
+      expect(archivedPositions(rig)).toEqual([null]);
+      const {
+        pool,
+        guid,
+        seed: poolSeed,
+      } = await takeOver(rig, name, {
         clientId: 1162,
         words: ["tk1", "other window"],
         publishedSeq: undefined,
       });
-      await expectKept(rig, pool, guid, [null]);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(0);
+      expect(
+        artifactParagraphTexts(
+          poolSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "tk1", "other window"]);
+      expectSuccessorBody(rig, pool, [PUBLISHED, "tk1", "other window"]);
+      // This seed was constructed independently by the host fixture; equal
+      // content is proof even though neither side supplied a sequence.
+      await expectCarrySettled(rig);
     });
 
-    it("does not settle an unpositioned acknowledgement on a positioned seed", async () => {
+    it("places an unpositioned ACK exactly once when an independent seed lacks its content", async () => {
+      const name = "positioned-none-missing";
+      const rig = await openRig(name, 1163);
+      await acknowledgeWords(rig, name, 1163, [
+        { word: null, publishedSeq: undefined },
+      ]);
+      const { pool, guid, seed } = await takeOver(rig, name, {
+        clientId: 1164,
+        words: ["other window"],
+        publishedSeq: undefined,
+      });
+      const writes = applySuccessorWrites(pool, guid, seed);
+      expect(writes).toHaveLength(1);
+      expect(
+        artifactParagraphTexts(
+          seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "other window", "tk1"]);
+      expectSuccessorBody(rig, pool, [PUBLISHED, "other window", "tk1"]);
+      expect(archivedPositions(rig)).toEqual([null]);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+      await acknowledgeSuccessor(pool, guid, seed, undefined);
+      await expectCarrySettled(rig);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
+    });
+
+    it("coalesces equal content for an unpositioned acknowledgement on a positioned seed", async () => {
       const name = "positioned-seed-only";
       const rig = await openRig(name, 1171);
       await acknowledgeWords(rig, name, 1171, [
         { word: null, publishedSeq: undefined },
       ]);
-      const { pool, guid } = await takeOver(rig, name, {
+      expect(archivedPositions(rig)).toEqual([null]);
+      const {
+        pool,
+        guid,
+        seed: poolSeed,
+      } = await takeOver(rig, name, {
         clientId: 1172,
         words: ["tk1", "other window"],
         publishedSeq: 99,
       });
-      await expectKept(rig, pool, guid, [null]);
+      // Independent but text-equal seed is an equality control, not receipt of
+      // the source's Yjs update; it requires no host write.
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(0);
+      expect(
+        artifactParagraphTexts(
+          poolSeed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "tk1", "other window"]);
+      expectSuccessorBody(rig, pool, [PUBLISHED, "tk1", "other window"]);
+      await expectCarrySettled(rig);
+    });
+
+    it("uses a positioned seed only after it receives an unpositioned ACK's bytes", async () => {
+      const name = "positioned-seed-only-missing";
+      const rig = await openRig(name, 1173);
+      await acknowledgeWords(rig, name, 1173, [
+        { word: null, publishedSeq: undefined },
+      ]);
+      const { pool, guid, seed } = await takeOver(rig, name, {
+        clientId: 1174,
+        words: ["other window"],
+        publishedSeq: 99,
+      });
+      const writes = applySuccessorWrites(pool, guid, seed);
+      expect(writes).toHaveLength(1);
+      expect(
+        artifactParagraphTexts(
+          seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "other window", "tk1"]);
+      expectSuccessorBody(rig, pool, [PUBLISHED, "other window", "tk1"]);
+      expect(archivedPositions(rig)).toEqual([null]);
+      expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
+      // Position 99 without the source bytes is insufficient; a current ACK
+      // covering the placed Yjs state is sufficient.
+      await acknowledgeSuccessor(pool, guid, seed, 100);
+      await expectCarrySettled(rig);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
     });
   });
 
@@ -22119,7 +22276,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         words: ["other window"],
         publishedSeq: 4,
       });
-      await expectKept(rig, served.pool, served.guid, [5]);
       return { rig, ...served };
     }
 
@@ -22131,30 +22287,57 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         .bodyPublishedSeqByArtifactId?.[rig.artifactId];
     }
 
-    it("settles the word when an empty refresh raises the seed's position past it", async () => {
-      const { rig, pool, epoch, guid } = await behindTakeover(
+    it("keeps the placement owed through an empty refresh until its covering ACK", async () => {
+      const { rig, pool, epoch, guid, seed } = await behindTakeover(
         "positioned-empty-refresh",
         1181,
       );
+      const writes = applySuccessorWrites(pool, guid, seed);
+      expect(writes).toHaveLength(1);
+      expect(
+        artifactParagraphTexts(
+          seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "other window", "tk1"]);
+      expectSuccessorBody(rig, pool, [PUBLISHED, "other window", "tk1"]);
+      expect(archivedPositions(rig)).toEqual([5]);
       expect(refreshedPosition(rig, pool)).toBe(4);
+      const emptyRefresh = new Y.Doc();
+      onTestFinished(() => emptyRefresh.destroy());
       await act(async () => {
         deliverPositionedDocUpdate(pool.firstLane, epoch, {
           docGuid: guid,
-          update: Y.encodeStateAsUpdate(new Y.Doc()),
+          update: Y.encodeStateAsUpdate(emptyRefresh),
           publishedSeq: 6,
         });
         await pool.worker.flush();
       });
       await flushSuccessor(pool);
       expect(refreshedPosition(rig, pool)).toBe(6);
-      await expectSettled(rig, pool, guid);
+      expect(archivedPositions(rig)).toEqual([5]);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
+      await acknowledgeSuccessor(pool, guid, seed, 6);
+      await expectCarrySettled(rig);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
     });
 
-    it("settles the word when a refresh with bytes raises the position to it", async () => {
+    it("keeps the placement owed through a peer refresh until its covering ACK", async () => {
       const { rig, pool, epoch, guid, seed } = await behindTakeover(
         "positioned-bytes-refresh",
         1191,
       );
+      const writes = applySuccessorWrites(pool, guid, seed);
+      expect(writes).toHaveLength(1);
+      expect(
+        artifactParagraphTexts(
+          seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "other window", "tk1"]);
+      expect(archivedPositions(rig)).toEqual([5]);
       const before = Y.encodeStateVector(seed);
       appendArtifactParagraph(
         seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
@@ -22169,14 +22352,37 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         await pool.worker.flush();
       });
       await flushSuccessor(pool);
-      await expectSettled(rig, pool, guid);
+      expect(refreshedPosition(rig, pool)).toBe(5);
+      expectSuccessorBody(rig, pool, [
+        PUBLISHED,
+        "other window",
+        "tk1",
+        "third window",
+      ]);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
+      expect(archivedPositions(rig)).toEqual([5]);
+      await acknowledgeSuccessor(pool, guid, seed, 5);
+      await expectCarrySettled(rig);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
     });
 
     it("keeps the word when a refresh names another document, or states a lower position", async () => {
-      const { rig, pool, epoch, guid } = await behindTakeover(
+      const { rig, pool, epoch, guid, seed } = await behindTakeover(
         "positioned-foreign-refresh",
         1201,
       );
+      const writes = applySuccessorWrites(pool, guid, seed);
+      expect(writes).toHaveLength(1);
+      expect(
+        artifactParagraphTexts(
+          seed.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      ).toEqual([PUBLISHED, "other window", "tk1"]);
+      expect(archivedPositions(rig)).toEqual([5]);
       await act(async () => {
         deliverPositionedDocUpdate(pool.firstLane, epoch, {
           docGuid: `${guid}-superseded`,
@@ -22192,7 +22398,12 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       });
       await flushSuccessor(pool);
       expect(refreshedPosition(rig, pool)).toBe(4);
-      await expectKept(rig, pool, guid, [5]);
+      expect(archivedPositions(rig)).toEqual([5]);
+      expect(
+        pool.firstLane.updates.filter((write) => write.docGuid === guid),
+      ).toHaveLength(1);
+      await acknowledgeSuccessor(pool, guid, seed, 5);
+      await expectCarrySettled(rig);
     });
   });
 
@@ -22729,7 +22940,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ]);
         const { pool, guid } = await takeOver(rig, name, {
           clientId: 1412,
-          words: ["tk1"],
+          words: { appendToSource: [] },
           publishedSeq: undefined,
           readOnly: true,
         });
@@ -22762,7 +22973,7 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ]);
         const served = await takeOver(rig, name, {
           clientId: 1422,
-          words: ["tk1"],
+          words: { appendToSource: [] },
           publishedSeq: undefined,
           readOnly: true,
         });
