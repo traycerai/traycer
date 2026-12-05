@@ -1,3 +1,9 @@
+// At each parent and textblock, keep equal ends, then anchor units that occur
+// once on each side of the remaining run and cross no other anchor. Descend
+// into one-to-one gaps of the same kind and replace every other gap in one
+// step. Text units are runs of whitespace or non-whitespace and individual
+// inline nodes. Within a run, keep the common character prefix and suffix
+// and replace the middle. Apply marks after matching the underlying units.
 import {
   Fragment,
   Mark,
@@ -14,130 +20,126 @@ import {
 } from "@tiptap/pm/transform";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
-interface BlockPair {
+interface UnitPair {
   readonly before: number;
   readonly after: number;
 }
 
-interface KeyedBlock {
-  readonly node: ProseMirrorNode;
-  readonly key: string;
-}
-
-function keyedBlock(node: ProseMirrorNode): KeyedBlock {
-  return {
-    node,
-    key: JSON.stringify(node.toJSON(), (_key, value: unknown) =>
-      isRecord(value)
-        ? Object.fromEntries(
-            Object.keys(value)
-              .sort()
-              .map((name) => [name, value[name]]),
-          )
-        : value,
-    ),
-  };
-}
-
-function blockIndexes(blocks: readonly KeyedBlock[]): Map<string, number[]> {
-  const indexes = new Map<string, number[]>();
-  for (const [index, { key }] of blocks.entries()) {
-    const matching = indexes.get(key);
-    if (matching === undefined) indexes.set(key, [index]);
-    else matching.push(index);
+function commonEnds(before: readonly string[], after: readonly string[]) {
+  const limit = Math.min(before.length, after.length);
+  let prefix = 0;
+  let suffix = 0;
+  while (prefix < limit && before[prefix] === after[prefix]) prefix += 1;
+  while (
+    suffix < limit - prefix &&
+    before[before.length - suffix - 1] === after[after.length - suffix - 1]
+  ) {
+    suffix += 1;
   }
-  return indexes;
+  return { prefix, suffix };
 }
 
-function orderedPairs(
-  before: readonly KeyedBlock[],
-  after: readonly KeyedBlock[],
-  uniqueOnly: boolean,
-): BlockPair[] {
-  const afterIndexes = blockIndexes(after);
-  const candidates: BlockPair[] = [];
-  for (const [key, oldIndexes] of blockIndexes(before)) {
-    const newIndexes = afterIndexes.get(key);
-    if (
-      newIndexes === undefined ||
-      oldIndexes.length !== newIndexes.length ||
-      (uniqueOnly && oldIndexes.length !== 1)
-    ) {
-      continue;
-    }
-    for (const [ordinal, beforeIndex] of oldIndexes.entries()) {
-      const afterIndex = newIndexes[ordinal];
-      if (before[beforeIndex].node.eq(after[afterIndex].node)) {
-        candidates.push({ before: beforeIndex, after: afterIndex });
-      }
-    }
+function uniqueIndexes(
+  units: readonly string[],
+  start: number,
+  end: number,
+): Map<string, number | null> {
+  const indices = new Map<string, number | null>();
+  for (let index = start; index < end; index += 1) {
+    const key = units[index];
+    indices.set(key, indices.has(key) ? null : index);
   }
-  candidates.sort((a, b) => a.before - b.before);
+  return indices;
+}
 
-  // A moved pair can cross several other pairs. None of those pairs proves
-  // the boundary of an unchanged run.
-  const increasing = new Set<BlockPair>();
+function alignedUnits(
+  before: readonly string[],
+  after: readonly string[],
+): UnitPair[] {
+  const { prefix, suffix } = commonEnds(before, after);
+  const beforeEnd = before.length - suffix;
+  const afterEnd = after.length - suffix;
+  const newIndices = uniqueIndexes(after, prefix, afterEnd);
+  const candidates: UnitPair[] = [];
   let largest = -1;
-  for (const pair of candidates) {
-    if (pair.after > largest) increasing.add(pair);
-    largest = Math.max(largest, pair.after);
+  const increasing = new Set<UnitPair>();
+  for (const [key, oldIndex] of uniqueIndexes(before, prefix, beforeEnd)) {
+    const newIndex = newIndices.get(key);
+    if (oldIndex === null || newIndex === null || newIndex === undefined)
+      continue;
+    const pair = { before: oldIndex, after: newIndex };
+    candidates.push(pair);
+    if (newIndex > largest) increasing.add(pair);
+    largest = Math.max(largest, newIndex);
   }
-  const anchors: BlockPair[] = [];
-  const crossedKeys = new Set<string>();
-  let smallest = after.length;
+
+  const anchors: UnitPair[] = [];
+  for (let i = suffix - 1; i >= 0; i -= 1) {
+    anchors.push({ before: beforeEnd + i, after: afterEnd + i });
+  }
+  let smallest = afterEnd;
   for (const pair of candidates.reverse()) {
     if (pair.after < smallest && increasing.has(pair)) anchors.push(pair);
-    else crossedKeys.add(before[pair.before].key);
     smallest = Math.min(smallest, pair.after);
   }
-  // A crossing among repeated blocks defeats their rank-based pairing.
-  return anchors.filter((pair) => !crossedKeys.has(before[pair.before].key));
-}
-
-function alignedBlocks(
-  previous: ProseMirrorNode,
-  candidate: ProseMirrorNode,
-): BlockPair[] {
-  const before = previous.children.map(keyedBlock);
-  const after = candidate.children.map(keyedBlock);
-  const unique = orderedPairs(before, after, true);
-  const anchors: BlockPair[] = [];
-  let right = { before: before.length, after: after.length };
-  for (const left of [...unique, { before: -1, after: -1 }]) {
-    const beforeStart = left.before + 1;
-    const afterStart = left.after + 1;
-    if (beforeStart < right.before && afterStart < right.after) {
-      // Balance occurrences within the proved gap. If its multiplicity
-      // changes, the projection can't tell which copy survived.
-      const gap = orderedPairs(
-        before.slice(beforeStart, right.before),
-        after.slice(afterStart, right.after),
-        false,
-      );
-      for (const pair of gap) {
-        anchors.push({
-          before: beforeStart + pair.before,
-          after: afterStart + pair.after,
-        });
-      }
-    }
-    if (left.before >= 0) anchors.push(left);
-    right = left;
+  for (let i = prefix - 1; i >= 0; i -= 1) {
+    anchors.push({ before: i, after: i });
   }
   return anchors;
 }
 
-function inlineEnd(block: ProseMirrorNode, position: number): number {
-  const { node, offset } = block.childAfter(position);
-  return node !== null && !node.isText && offset < position
-    ? offset + node.nodeSize
-    : position;
+function canonicalKey(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    isRecord(entry)
+      ? Object.fromEntries(
+          Object.keys(entry)
+            .sort()
+            .map((name) => [name, entry[name]]),
+        )
+      : entry,
+  );
 }
 
-function withoutInlineMarks(block: ProseMirrorNode): Fragment {
-  return Fragment.fromArray(
-    block.children.map((child) => child.mark(Mark.none)),
+function withoutMarks(node: ProseMirrorNode): ProseMirrorNode {
+  const unmarked = node.mark(Mark.none);
+  return node.isLeaf
+    ? unmarked
+    : unmarked.copy(Fragment.fromArray(node.children.map(withoutMarks)));
+}
+
+function blockKey(node: ProseMirrorNode): string {
+  return canonicalKey(withoutMarks(node).toJSON());
+}
+
+function updateMarks(
+  transaction: Transaction,
+  { from, to }: { readonly from: number; readonly to: number },
+  before: ProseMirrorNode,
+  after: readonly Mark[],
+): void {
+  if (Mark.sameSet(before.marks, after)) return;
+  const removed = before.marks.filter((mark) => !mark.isInSet(after));
+  const added = after.filter((mark) => !mark.isInSet(before.marks));
+  const retained = before.marks.filter((mark) => mark.isInSet(after));
+  const rebuilt = added.reduce<readonly Mark[]>(
+    (marks, mark) => mark.addToSet(marks),
+    retained,
   );
+  const sameOrder = Mark.sameSet(rebuilt, after);
+  for (const mark of sameOrder ? removed : before.marks) {
+    transaction.step(
+      before.isText
+        ? new RemoveMarkStep(from, to, mark)
+        : new RemoveNodeMarkStep(from, mark),
+    );
+  }
+  for (const mark of sameOrder ? added : after) {
+    transaction.step(
+      before.isText
+        ? new AddMarkStep(from, to, mark)
+        : new AddNodeMarkStep(from, mark),
+    );
+  }
 }
 
 function updateInlineMarks(
@@ -156,34 +158,12 @@ function updateInlineMarks(
   let newEnd = next.nodeSize;
   for (let offset = 0; offset < before.size;) {
     const end = Math.min(oldEnd, newEnd);
-    if (!Mark.sameSet(old.marks, next.marks)) {
-      const removed = old.marks.filter((mark) => !mark.isInSet(next.marks));
-      const added = next.marks.filter((mark) => !mark.isInSet(old.marks));
-      const retained = old.marks.filter((mark) => mark.isInSet(next.marks));
-      const rebuilt = added.reduce<readonly Mark[]>(
-        (marks, mark) => mark.addToSet(marks),
-        retained,
-      );
-      // Multiple marks of the same type can also change order.
-      const sameOrder = Mark.sameSet(rebuilt, next.marks);
-      const from = position + offset;
-      const to = position + end;
-      for (const mark of sameOrder ? removed : old.marks) {
-        transaction.step(
-          old.isText
-            ? new RemoveMarkStep(from, to, mark)
-            : new RemoveNodeMarkStep(from, mark),
-        );
-      }
-      for (const mark of sameOrder ? added : next.marks) {
-        transaction.step(
-          old.isText
-            ? new AddMarkStep(from, to, mark)
-            : new AddNodeMarkStep(from, mark),
-        );
-      }
-    }
-
+    updateMarks(
+      transaction,
+      { from: position + offset, to: position + end },
+      old,
+      next.marks,
+    );
     offset = end;
     if (offset === before.size) break;
     if (offset === oldEnd) {
@@ -197,68 +177,162 @@ function updateInlineMarks(
   }
 }
 
+type InlineUnit =
+  | {
+      readonly kind: "word" | "space";
+      readonly text: string;
+      readonly offset: number;
+      readonly key: string;
+    }
+  | {
+      readonly kind: "node";
+      readonly node: ProseMirrorNode;
+      readonly offset: number;
+      readonly key: string;
+    };
+
+function inlineUnits(block: ProseMirrorNode): InlineUnit[] {
+  const units: InlineUnit[] = [];
+  // Unmarking and merging text lets a word span several differently marked text nodes.
+  const content = Fragment.fromArray(
+    block.children.map((child) => child.mark(Mark.none)),
+  );
+  content.forEach((node, offset) => {
+    if (node.text !== undefined) {
+      let start = offset;
+      for (const run of node.text.matchAll(/\s+|\S+/gu)) {
+        const value = run[0];
+        units.push({
+          kind: /^\s/u.test(value) ? "space" : "word",
+          text: value,
+          offset: start,
+          key: `text:${value}`,
+        });
+        start += value.length;
+      }
+    } else {
+      units.push({
+        kind: "node",
+        node,
+        offset,
+        key: node.isAtom
+          ? `atom:${canonicalKey([node.type.name, node.attrs])}`
+          : `inline:${blockKey(node)}`,
+      });
+    }
+  });
+  return units;
+}
+
+function replaceRange(
+  transaction: Transaction,
+  from: number,
+  to: number,
+  after: Fragment,
+): void {
+  transaction.step(new ReplaceStep(from, to, new Slice(after, 0, 0)));
+}
+
+interface InlineContent {
+  readonly units: readonly InlineUnit[];
+  readonly content: Fragment;
+}
+
+function inlineGap(
+  before: InlineContent,
+  after: InlineContent,
+  start: UnitPair,
+  end: UnitPair,
+) {
+  const old = before.units.at(start.before);
+  const next = after.units.at(start.after);
+  const from = old?.offset ?? before.content.size;
+  const to = before.units.at(end.before)?.offset ?? before.content.size;
+  const insertFrom = next?.offset ?? after.content.size;
+  const insertTo = after.units.at(end.after)?.offset ?? after.content.size;
+  if (
+    end.before !== start.before + 1 ||
+    end.after !== start.after + 1 ||
+    old === undefined ||
+    next === undefined ||
+    old.kind === "node" ||
+    next.kind !== old.kind
+  ) {
+    return { from, to, insert: after.content.cut(insertFrom, insertTo) };
+  }
+
+  const oldChars = [...old.text];
+  const nextChars = [...next.text];
+  const { prefix, suffix } = commonEnds(oldChars, nextChars);
+  const leadingSize = oldChars.slice(0, prefix).join("").length;
+  const trailingSize = oldChars.slice(oldChars.length - suffix).join("").length;
+  return {
+    from: from + leadingSize,
+    to: to - trailingSize,
+    insert: after.content.cut(
+      insertFrom + leadingSize,
+      insertTo - trailingSize,
+    ),
+  };
+}
+
 function replaceTextblockContent(
   transaction: Transaction,
   contentStart: number,
   before: ProseMirrorNode,
   after: ProseMirrorNode,
 ): void {
-  const beforeShape = withoutInlineMarks(before);
-  const afterShape = withoutInlineMarks(after);
-  const diffStart = beforeShape.findDiffStart(afterShape);
-  if (diffStart === null) {
-    updateInlineMarks(transaction, contentStart, before.content, after.content);
-    return;
+  const oldUnits = inlineUnits(before);
+  const nextUnits = inlineUnits(after);
+  const oldInline = { units: oldUnits, content: before.content };
+  const nextInline = { units: nextUnits, content: after.content };
+  const anchors = alignedUnits(
+    oldUnits.map((unit) => unit.key),
+    nextUnits.map((unit) => unit.key),
+  );
+  let right = { before: oldUnits.length, after: nextUnits.length };
+  for (const left of [...anchors, { before: -1, after: -1 }]) {
+    const start = { before: left.before + 1, after: left.after + 1 };
+    if (start.before < right.before || start.after < right.after) {
+      const { from, to, insert } = inlineGap(
+        oldInline,
+        nextInline,
+        start,
+        right,
+      );
+      replaceRange(transaction, contentStart + from, contentStart + to, insert);
+    }
+
+    if (left.before >= 0) {
+      const old = oldUnits[left.before];
+      const next = nextUnits[left.after];
+      if (
+        old.kind === "node" &&
+        next.kind === "node" &&
+        !old.node.content.eq(next.node.content)
+      ) {
+        replaceContent(
+          transaction,
+          old.node,
+          next.node,
+          contentStart + old.offset + 1,
+        );
+      }
+    }
+    right = left;
   }
-  const diffEnd = beforeShape.findDiffEnd(afterShape);
-  if (diffEnd === null) throw new Error("Missing textblock diff end");
-
-  // Treat inline nodes as units even when their schema allows children.
-  const { node, offset } = before.childAfter(diffStart);
-  const start = node !== null && !node.isText ? offset : diffStart;
-  const oldSuffix = inlineEnd(before, diffEnd.a);
-  const newSuffix = inlineEnd(after, diffEnd.b);
-
-  // The independently matched suffix can overlap the prefix on repeated
-  // text. Shorten the suffix so the prefix stays and the middle is disjoint.
-  const overlap = Math.max(0, start - Math.min(oldSuffix, newSuffix));
-  const oldEnd = oldSuffix + overlap;
-  const newEnd = newSuffix + overlap;
-  transaction.step(
-    new ReplaceStep(
-      contentStart + start,
-      contentStart + oldEnd,
-      new Slice(after.content.cut(start, newEnd), 0, 0),
-    ),
-  );
-  updateInlineMarks(
-    transaction,
-    contentStart,
-    before.content.cut(0, start),
-    after.content.cut(0, start),
-  );
-  updateInlineMarks(
-    transaction,
-    contentStart + newEnd,
-    before.content.cut(oldEnd),
-    after.content.cut(newEnd),
-  );
+  const current = transaction.doc.nodeAt(contentStart - 1);
+  if (current === null) throw new Error("Missing mapped textblock");
+  updateInlineMarks(transaction, contentStart, current.content, after.content);
 }
 
-function updateNodeAttributes(
+function updateBlock(
   transaction: Transaction,
   position: number,
   before: ProseMirrorNode,
   after: ProseMirrorNode,
-): boolean {
-  if (before.isText) return false;
-  if (before.sameMarkup(after)) return true;
-  if (
-    before.type !== after.type ||
-    !before.type.create(after.attrs, null, before.marks).sameMarkup(after)
-  ) {
-    return false;
-  }
+): void {
+  if (before.eq(after)) return;
   for (const key of Object.keys(after.attrs)) {
     const value: unknown = after.attrs[key];
     if (
@@ -271,7 +345,13 @@ function updateNodeAttributes(
       transaction.setNodeAttribute(position, key, value);
     }
   }
-  return true;
+  if (!before.isLeaf) replaceContent(transaction, before, after, position + 1);
+  updateMarks(
+    transaction,
+    { from: position, to: position + after.nodeSize },
+    before,
+    after.marks,
+  );
 }
 
 function replaceContent(
@@ -280,7 +360,8 @@ function replaceContent(
   candidate: ProseMirrorNode,
   contentStart: number,
 ): void {
-  if (previous.isTextblock) {
+  if (previous.content.eq(candidate.content)) return;
+  if (previous.inlineContent) {
     replaceTextblockContent(transaction, contentStart, previous, candidate);
     return;
   }
@@ -288,33 +369,41 @@ function replaceContent(
   const offsets: number[] = [];
   previous.forEach((_block, offset) => offsets.push(contentStart + offset));
   offsets.push(contentStart + previous.content.size);
-
-  // Apply from right to left so each step can use the drained document's
-  // offsets. The parent edges bound the first and last gaps.
+  const anchors = alignedUnits(
+    previous.children.map(blockKey),
+    candidate.children.map(blockKey),
+  );
   let right = { before: previous.childCount, after: candidate.childCount };
-  const anchors = alignedBlocks(previous, candidate);
   for (const left of [...anchors, { before: -1, after: -1 }]) {
-    const before = previous.children.slice(left.before + 1, right.before);
-    const after = candidate.children.slice(left.after + 1, right.after);
-    if (
-      before.length !== after.length ||
-      !before.every((block, index) => block.eq(after[index]))
-    ) {
-      const from = offsets[left.before + 1];
-      const to = offsets[right.before];
+    const oldStart = left.before + 1;
+    const newStart = left.after + 1;
+    if (oldStart < right.before || newStart < right.after) {
+      const old = previous.children.at(oldStart);
+      const next = candidate.children.at(newStart);
       if (
-        before.length === 1 &&
-        after.length === 1 &&
-        updateNodeAttributes(transaction, from, before[0], after[0])
+        right.before === oldStart + 1 &&
+        right.after === newStart + 1 &&
+        old !== undefined &&
+        next !== undefined &&
+        old.type === next.type
       ) {
-        if (!before[0].isLeaf) {
-          replaceContent(transaction, before[0], after[0], from + 1);
-        }
+        updateBlock(transaction, offsets[oldStart], old, next);
       } else {
-        transaction.step(
-          new ReplaceStep(from, to, new Slice(Fragment.fromArray(after), 0, 0)),
+        replaceRange(
+          transaction,
+          offsets[oldStart],
+          offsets[right.before],
+          Fragment.fromArray(candidate.children.slice(newStart, right.after)),
         );
       }
+    }
+    if (left.before >= 0) {
+      updateBlock(
+        transaction,
+        offsets[left.before],
+        previous.child(left.before),
+        candidate.child(left.after),
+      );
     }
     right = left;
   }

@@ -10,6 +10,7 @@ import {
 } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import type { CollabUser } from "./awareness/derive-collab-user";
 import {
   artifactCollaborationRebindKey,
@@ -29,6 +30,40 @@ export interface CollaborationBinding {
 export interface PreparedCollaborationTransaction {
   readonly transaction: Transaction;
   readonly dispose: () => void;
+}
+
+function readUndoManager(value: unknown): Y.UndoManager {
+  if (!isRecord(value) || !(value.undoManager instanceof Y.UndoManager)) {
+    throw new Error("Invalid collaboration undo state");
+  }
+  return value.undoManager;
+}
+
+function trackUnattachedUndoManagers(undo: Plugin<unknown>): () => void {
+  const field = undo.spec.state;
+  const mount = undo.spec.view;
+  if (field === undefined || mount === undefined) {
+    throw new Error("Collaboration undo plugin has no state or view");
+  }
+  const initialize = field.init;
+  const unattached = new Set<Y.UndoManager>();
+  field.init = (config, state) => {
+    const value = initialize.call(undo, config, state);
+    unattached.add(readUndoManager(value));
+    return value;
+  };
+  undo.spec.view = (view) => {
+    const manager = readUndoManager(undo.getState(view.state));
+    const mounted = mount(view);
+    unattached.delete(manager);
+    return mounted;
+  };
+  // State initialization attaches Yjs listeners before Tiptap publishes the
+  // state. The proposal owns those listeners until the undo view mounts.
+  return () => {
+    for (const manager of unattached) manager.destroy();
+    unattached.clear();
+  };
 }
 
 /** Read and validate a successor without changing either Y.Doc. */
@@ -94,6 +129,7 @@ export function prepareGuardedCollaborationTransaction(
     !(undo instanceof Plugin)
   )
     return null;
+  const dispose = trackUnattachedUndoManagers(undo);
   const delegates: CollaborationRebind = {
     sync,
     undo,
@@ -112,5 +148,5 @@ export function prepareGuardedCollaborationTransaction(
   transaction.setMeta(artifactCollaborationRebindKey, delegates);
   transaction.setMeta(ySyncPluginKey, { isChangeOrigin: true });
   transaction.setMeta("addToHistory", false);
-  return { transaction, dispose: () => {} };
+  return { transaction, dispose };
 }

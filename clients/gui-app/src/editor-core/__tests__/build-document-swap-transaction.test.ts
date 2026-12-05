@@ -1,4 +1,8 @@
-import { Schema, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import {
+  Schema,
+  type Mark,
+  type Node as ProseMirrorNode,
+} from "@tiptap/pm/model";
 import {
   EditorState,
   Plugin,
@@ -102,29 +106,39 @@ describe("buildDocumentSwapTransaction", () => {
     );
   });
 
-  it("preserves equal text ends and replaces the entire middle between them", () => {
-    const prefix = "🌿left ";
-    const oldMiddle = "OLD island XXX";
-    const newMiddle = "A island Z";
-    const suffix = " right🚀";
-    const before = doc("lead", prefix + oldMiddle + suffix, "tail");
-    const after = doc("lead", prefix + newMiddle + suffix, "tail");
+  it("preserves a unique middle word, its endpoints and its caret between two edits", () => {
+    const before = doc("left Alpha right");
+    const after = doc("north Alpha south");
+    const from = textStart(before, 0) + "left ".length;
+    const mapped = textStart(after, 0) + "north ".length;
+    const state = EditorState.create({
+      doc: before,
+      selection: TextSelection.create(before, from + 2),
+    });
+    const transaction = buildDocumentSwapTransaction(state, after);
+    const installed = state.apply(transaction);
+
+    expect(transaction.steps).toHaveLength(2);
+    expect(installed.doc.eq(after)).toBe(true);
+    expect(installed.selection.head).toBe(mapped + 2);
+    expect(transaction.mapping.mapResult(from, 1)).toMatchObject({
+      pos: mapped,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(from + 5, -1)).toMatchObject({
+      pos: mapped + 5,
+      deleted: false,
+    });
+  });
+
+  it("replaces a gap containing repeated interior words as one step", () => {
+    const before = doc("left  Alpha  Alpha  right");
+    const after = doc("north  Alpha  Alpha  south");
     const transaction = swap(before, after);
-    const from = textStart(before, 1) + prefix.length;
-    const to = from + oldMiddle.length;
 
     expect(transaction.steps).toHaveLength(1);
-    expect(transaction.mapping.mapResult(from, -1)).toMatchObject({
-      pos: from,
-      deleted: false,
-    });
-    expect(transaction.mapping.mapResult(from, 1).deleted).toBe(true);
-    expect(transaction.mapping.mapResult(from + 5).deletedAcross).toBe(true);
-    expect(transaction.mapping.mapResult(to, -1).deleted).toBe(true);
-    expect(transaction.mapping.mapResult(to, 1)).toMatchObject({
-      pos: from + newMiddle.length,
-      deleted: false,
-    });
+    expect(transaction.mapping.mapResult(9).deletedAcross).toBe(true);
+    expect(transaction.mapping.mapResult(16).deletedAcross).toBe(true);
   });
 
   it("uses matching repeated neighbours and keeps the prefix when text ends overlap", () => {
@@ -177,6 +191,29 @@ describe("buildDocumentSwapTransaction", () => {
     expect(transaction.mapping.mapResult(chip, 1).deleted).toBe(true);
     expect(transaction.mapping.mapResult(chip, -1).deleted).toBe(false);
     expect(transaction.mapping.mapResult(chip + 2).deleted).toBe(false);
+  });
+
+  it("anchors an inline atom by its type and attrs when its mark changes", () => {
+    const line = (first: string, last: string, marks: readonly Mark[]) =>
+      doc(
+        schema.node("paragraph", null, [
+          schema.text(first),
+          schema.node("chip", { value: "kept" }, undefined, marks),
+          schema.text(last),
+        ]),
+      );
+    const before = line("left", "right", []);
+    const after = line("north", "south", [schema.mark("strong")]);
+    const transaction = swap(before, after);
+
+    expect(transaction.mapping.mapResult(5, 1)).toMatchObject({
+      pos: 6,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(6, -1)).toMatchObject({
+      pos: 7,
+      deleted: false,
+    });
   });
 
   it("keeps the selection when adding Bold over part of a text node", () => {
@@ -270,16 +307,6 @@ describe("buildDocumentSwapTransaction", () => {
       ["left changes", "right changes"],
     ],
     ["crossed equal blocks", ["first", "second"], ["second", "first"]],
-    [
-      "crossed repeated blocks",
-      ["first", "first", "second", "second", "first"],
-      ["second", "second", "first", "first", "first"],
-    ],
-    [
-      "indistinguishable deleted duplicates",
-      ["repeat", "repeat", "repeat"],
-      ["repeat", "repeat"],
-    ],
   ])("replaces the entire run of %s", (_case, oldRun, newRun) => {
     const before = doc("lead", ...oldRun, "tail");
     const after = doc("lead", ...newRun, "tail");
@@ -292,6 +319,19 @@ describe("buildDocumentSwapTransaction", () => {
           .deletedAcross,
       ).toBe(true);
     }
+  });
+
+  it("keeps equal duplicate blocks at the ends before looking for unique anchors", () => {
+    const before = doc("repeat", "old", "old", "repeat");
+    const after = doc("repeat", "new", "repeat");
+    const transaction = swap(before, after);
+
+    expect(transaction.steps).toHaveLength(1);
+    expect(transaction.doc.firstChild).toBe(before.firstChild);
+    expect(transaction.doc.lastChild).toBe(before.lastChild);
+    expect(
+      transaction.mapping.mapResult(textStart(before, 2)).deletedAcross,
+    ).toBe(true);
   });
 
   it.each([

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import CodeMirror, {
   type ReactCodeMirrorRef,
   basicSetup,
-  Compartment,
   EditorView,
   keymap,
 } from "@uiw/react-codemirror";
@@ -10,7 +9,6 @@ import { Prec } from "@codemirror/state";
 import { useCodeMirrorTheme } from "@/editor-core/use-code-mirror-theme";
 import { mermaidStreamLanguage } from "./mermaid-simple-mode";
 
-const sourceSetup = new Compartment();
 const sourceSetupExtensions = basicSetup({
   lineNumbers: false,
   foldGutter: false,
@@ -34,10 +32,7 @@ export interface MermaidCodeEditorProps {
    */
   readonly focusOnMount: boolean;
   readonly placeholder: string;
-  readonly onSourceView: (
-    view: EditorView | null,
-    resetHistory: (() => void) | null,
-  ) => void;
+  readonly onSourceView: (view: EditorView | null) => void;
   readonly onSourceUpdate: () => void;
 }
 
@@ -68,16 +63,11 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
   const { onSourceView } = props;
   const onCreateEditor = useCallback(
     (view: EditorView) => {
-      onSourceView(view, () => {
-        view.dispatch({ effects: sourceSetup.reconfigure([]) });
-        view.dispatch({
-          effects: sourceSetup.reconfigure(sourceSetupExtensions),
-        });
-      });
+      onSourceView(view);
     },
     [onSourceView],
   );
-  useEffect(() => () => onSourceView(null, null), [onSourceView]);
+  useEffect(() => () => onSourceView(null), [onSourceView]);
   const latestValueRef = useRef(value);
   useEffect(() => {
     latestValueRef.current = value;
@@ -106,7 +96,7 @@ export function MermaidCodeEditor(props: MermaidCodeEditorProps) {
   // Precedence-high keymap so our bindings win over CodeMirror defaults.
   const extensions = useMemo(
     () => [
-      sourceSetup.of(sourceSetupExtensions),
+      sourceSetupExtensions,
       mermaidStreamLanguage,
       EditorView.lineWrapping,
       Prec.high(

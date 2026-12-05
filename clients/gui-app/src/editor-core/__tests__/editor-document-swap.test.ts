@@ -1,8 +1,10 @@
 import { Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
+import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { buildArtifactExtensions } from "../extensions/build-artifact-extensions";
 import { prepareCollaborationTransaction } from "../prepare-collaboration-transaction";
 
@@ -104,6 +106,7 @@ describe("switching independent editor documents", () => {
     expect(successor.awareness.getLocalState()).toMatchObject({
       user: { name: "Synthetic" },
     });
+    prepared.dispose();
     view.dispatch(view.state.tr.insertText("!"));
     expect(JSON.stringify(successor.fragment.toJSON())).toContain("!Alpha two");
     expect(successorWrites).toBeGreaterThan(0);
@@ -114,11 +117,60 @@ describe("switching independent editor documents", () => {
     expect(JSON.stringify(outgoing.fragment.toJSON())).toBe(original);
     observer.disconnect();
     editor.destroy();
-    prepared.dispose();
     outgoing.awareness.destroy();
     successor.awareness.destroy();
     outgoing.doc.destroy();
     successor.doc.destroy();
+  });
+
+  it("releases undo initialized before a failed install can mount its view", () => {
+    const outgoing = body("old");
+    const successor = body("secured");
+    const editor = new Editor({ extensions: extensions(outgoing) });
+    let recovered: Editor | undefined;
+    try {
+      const prepared = prepareCollaborationTransaction(editor, successor, {
+        name: "Synthetic",
+        color: "#112233",
+      });
+      if (prepared === null) throw new Error("Expected prepared successor");
+      const orphan: { manager: Y.UndoManager | undefined } = {
+        manager: undefined,
+      };
+      editor.on("beforeTransaction", ({ nextState }) => {
+        const state: unknown = yUndoPluginKey.getState(nextState);
+        if (!isRecord(state) || !(state.undoManager instanceof Y.UndoManager))
+          throw new Error("Expected successor undo");
+        orphan.manager = state.undoManager;
+        throw new Error("Synthetic fault before publishing editor state");
+      });
+      try {
+        expect(() => editor.view.dispatch(prepared.transaction)).toThrow(
+          "Synthetic fault before publishing editor state",
+        );
+      } finally {
+        editor.destroy();
+        prepared.dispose();
+      }
+
+      recovered = new Editor({ extensions: extensions(successor) });
+      recovered.view.dispatch(recovered.state.tr.insertText("!", 8));
+      expect(successor.fragment.toJSON()).toBe(
+        "<paragraph>secured!</paragraph>",
+      );
+      expect(orphan.manager?.undoStack).toHaveLength(0);
+      recovered.commands.undo();
+      expect(successor.fragment.toJSON()).toBe(
+        "<paragraph>secured</paragraph>",
+      );
+    } finally {
+      if (!editor.isDestroyed) editor.destroy();
+      recovered?.destroy();
+      outgoing.awareness.destroy();
+      successor.awareness.destroy();
+      outgoing.doc.destroy();
+      successor.doc.destroy();
+    }
   });
 
   it("carries a node selection when installing the successor under the retained view", () => {

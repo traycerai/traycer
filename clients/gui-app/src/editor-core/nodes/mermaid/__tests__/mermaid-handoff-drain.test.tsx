@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   waitFor,
@@ -32,6 +33,21 @@ vi.mock("../mermaid-service", () => ({
 afterEach(cleanup);
 
 describe("Mermaid handoff drain", () => {
+  const editSourceDom = (source: EditorView) => {
+    const line = source.contentDOM.querySelector(".cm-line");
+    if (line === null) throw new Error("Missing source line");
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    let lastText = walker.nextNode();
+    for (let next = walker.nextNode(); next !== null; next = walker.nextNode())
+      lastText = next;
+    if (!(lastText instanceof Text)) throw new Error("Missing source text");
+    source.focus();
+    lastText.data += "!";
+    window
+      .getSelection()
+      ?.setBaseAndExtent(lastText, lastText.length, lastText, lastText.length);
+  };
+
   it("keeps both drained diagram drafts when the blocks exchange order", async () => {
     const user = { name: "Synthetic", color: "#112233" };
     const makeEditor = (codes: string[]) => {
@@ -222,98 +238,257 @@ describe("Mermaid handoff drain", () => {
     next.doc.destroy();
   });
 
-  it("does not carry outgoing CodeMirror undo history across an identical-source install", async () => {
-    const user = { name: "Synthetic", color: "#112233" };
-    const makeBody = (code: string) => {
-      const doc = new Y.Doc();
-      const fragment = doc.getXmlFragment("default");
-      const awareness = new Awareness(doc);
-      const seed = new Editor({
-        extensions: buildArtifactExtensions({
-          doc,
-          fragment,
-          awareness,
+  const unreadInputOutcomes: string[] = [];
+  it.each(["ordinary", "handoff"] as const)(
+    "matches ordinary remote refresh when source DOM has unread input: %s",
+    async (mode) => {
+      const user = { name: "Synthetic", color: "#112233" };
+      const makeBody = (code: string) => {
+        const doc = new Y.Doc();
+        const fragment = doc.getXmlFragment("default");
+        const awareness = new Awareness(doc);
+        const block = new Y.XmlElement("mermaidBlock");
+        block.setAttribute("code", code);
+        fragment.insert(0, [block]);
+        return { doc, fragment, awareness };
+      };
+      const first = makeBody("graph TD");
+      const handoff: { current: EditorHandoff | null } = { current: null };
+      const hook = renderHook(() =>
+        useCollabTileEditor({
+          ...first,
+          editable: true,
           user,
           onCommentShortcut: null,
+          anchorScope: null,
           placeholderText: "Start",
           titlePlaceholderText: "Title",
+          registerHandoff: (value) => {
+            handoff.current = value;
+            return () => {
+              handoff.current = null;
+            };
+          },
         }),
+      );
+      await waitFor(() => expect(hook.result.current).not.toBeNull());
+      const editor = hook.result.current;
+      if (editor === null || handoff.current === null)
+        throw new Error("Expected editor handoff");
+      const rendered = render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EditorContext.Provider value={{ editor }}>
+            <EditorContent editor={editor} />
+          </EditorContext.Provider>
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        await rendered.findByRole("button", { name: "Edit source" }),
+      );
+      const sourceRef: { current: EditorView | null } = { current: null };
+      await waitFor(() => {
+        const content =
+          rendered.container.querySelector<HTMLElement>(".cm-content");
+        sourceRef.current =
+          content === null ? null : EditorView.findFromDOM(content);
+        expect(sourceRef.current).not.toBeNull();
       });
-      seed.commands.insertContent({ type: "mermaidBlock", attrs: { code } });
-      seed.destroy();
-      return { doc, fragment, awareness };
-    };
-    const first = makeBody("");
-    const handoff: { current: EditorHandoff | null } = { current: null };
-    const hook = renderHook(() =>
-      useCollabTileEditor({
-        ...first,
-        editable: true,
-        user,
-        onCommentShortcut: null,
-        anchorScope: null,
-        placeholderText: "Start",
-        titlePlaceholderText: "Title",
-        registerHandoff: (value) => {
-          handoff.current = value;
-          return () => {
-            handoff.current = null;
+      if (sourceRef.current === null) throw new Error("Expected source editor");
+      const source: EditorView = sourceRef.current;
+      const incoming = "graph TD\nA-->B";
+      const successor = makeBody(incoming);
+      const peer = new Y.Doc();
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(first.doc));
+      const peerBlock = peer.getXmlFragment("default").get(0);
+      if (!(peerBlock instanceof Y.XmlElement))
+        throw new Error("Expected peer Mermaid block");
+      peerBlock.setAttribute("code", incoming);
+      try {
+        vi.useFakeTimers();
+        act(() => {
+          expect(handoff.current?.drain()).toBe(true);
+          editSourceDom(source);
+          if (mode === "ordinary") {
+            Y.applyUpdate(
+              first.doc,
+              Y.encodeStateAsUpdate(peer, Y.encodeStateVector(first.doc)),
+            );
+          } else {
+            const install = handoff.current?.prepareInstall(successor);
+            if (install === null || install === undefined)
+              throw new Error("Missing preparation");
+            install.install();
+          }
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(350);
+        });
+        const target =
+          mode === "ordinary" ? first.fragment : successor.fragment;
+        const targetNode = target.get(0);
+        if (!(targetNode instanceof Y.XmlElement))
+          throw new Error("Expected resulting block");
+        unreadInputOutcomes.push(String(targetNode.getAttribute("code")));
+        if (mode === "handoff") {
+          expect(unreadInputOutcomes).toEqual(["graph TD!", "graph TD!"]);
+        }
+      } finally {
+        vi.useRealTimers();
+        hook.unmount();
+        first.awareness.destroy();
+        successor.awareness.destroy();
+        first.doc.destroy();
+        successor.doc.destroy();
+        peer.destroy();
+      }
+    },
+  );
+
+  it.each(["changed", "equal"] as const)(
+    "matches ordinary remote CodeMirror undo for %s source and accepts an immediate key",
+    async (sourceMode) => {
+      const run = async (mode: "ordinary" | "handoff") => {
+        const user = { name: "Synthetic", color: "#112233" };
+        const makeBody = (code: string) => {
+          const doc = new Y.Doc();
+          const fragment = doc.getXmlFragment("default");
+          const awareness = new Awareness(doc);
+          const block = new Y.XmlElement("mermaidBlock");
+          block.setAttribute("code", code);
+          fragment.insert(0, [block]);
+          return { doc, fragment, awareness };
+        };
+        const first = makeBody("graph TD\nA-->B");
+        const handoff: { current: EditorHandoff | null } = { current: null };
+        const hook = renderHook(() =>
+          useCollabTileEditor({
+            ...first,
+            editable: true,
+            user,
+            onCommentShortcut: null,
+            anchorScope: null,
+            placeholderText: "Start",
+            titlePlaceholderText: "Title",
+            registerHandoff: (value) => {
+              handoff.current = value;
+              return () => {
+                handoff.current = null;
+              };
+            },
+          }),
+        );
+        await waitFor(() => expect(hook.result.current).not.toBeNull());
+        const editor = hook.result.current;
+        if (editor === null || handoff.current === null)
+          throw new Error("Expected editor handoff");
+        const rendered = render(
+          <QueryClientProvider client={new QueryClient()}>
+            <EditorContext.Provider value={{ editor }}>
+              <EditorContent editor={editor} />
+            </EditorContext.Provider>
+          </QueryClientProvider>,
+        );
+        fireEvent.click(
+          await rendered.findByRole("button", { name: "Edit source" }),
+        );
+        const sourceRef: { current: EditorView | null } = { current: null };
+        await waitFor(() => {
+          const content =
+            rendered.container.querySelector<HTMLElement>(".cm-content");
+          sourceRef.current =
+            content === null ? null : EditorView.findFromDOM(content);
+          expect(sourceRef.current).not.toBeNull();
+        });
+        if (sourceRef.current === null) throw new Error("Expected source view");
+        const source: EditorView = sourceRef.current;
+        act(() => {
+          source.dispatch({
+            changes: { from: source.state.doc.length, insert: "!" },
+          });
+          expect(drainEditorInput(editor)).toBe(true);
+        });
+        const localCode = source.state.doc.toString();
+        const incoming =
+          sourceMode === "equal" ? localCode : `${localCode}\nB-->C`;
+        const successor = makeBody(incoming);
+        const peer = new Y.Doc();
+        Y.applyUpdate(peer, Y.encodeStateAsUpdate(first.doc));
+        const peerBlock = peer.getXmlFragment("default").get(0);
+        if (!(peerBlock instanceof Y.XmlElement))
+          throw new Error("Expected peer block");
+        peerBlock.setAttribute("code", incoming);
+        let targetWrites = 0;
+        let outgoingWrites = 0;
+        try {
+          act(() => {
+            if (mode === "ordinary") {
+              Y.applyUpdate(
+                first.doc,
+                Y.encodeStateAsUpdate(peer, Y.encodeStateVector(first.doc)),
+              );
+            } else {
+              const install = handoff.current?.prepareInstall(successor);
+              if (install === null || install === undefined)
+                throw new Error("Missing install");
+              install.install();
+            }
+          });
+          const currentTarget =
+            mode === "ordinary" ? first.fragment : successor.fragment;
+          const targetDoc = mode === "ordinary" ? first.doc : successor.doc;
+          targetDoc.on("update", () => {
+            targetWrites += 1;
+          });
+          if (mode === "handoff")
+            first.doc.on("update", () => {
+              outgoingWrites += 1;
+            });
+          act(() => {
+            source.dispatch({
+              changes: { from: source.state.doc.length, insert: "?" },
+            });
+            expect(drainEditorInput(editor)).toBe(true);
+          });
+          const getCode = (fragment: Y.XmlFragment) => {
+            const block = fragment.get(0);
+            if (!(block instanceof Y.XmlElement))
+              throw new Error("Missing Mermaid block");
+            return String(block.getAttribute("code"));
           };
-        },
-      }),
-    );
-    await waitFor(() => expect(hook.result.current).not.toBeNull());
-    const editor = hook.result.current;
-    if (editor === null || handoff.current === null)
-      throw new Error("Expected editor handoff");
-    const rendered = render(
-      <QueryClientProvider client={new QueryClient()}>
-        <EditorContext.Provider value={{ editor }}>
-          <EditorContent editor={editor} />
-        </EditorContext.Provider>
-      </QueryClientProvider>,
-    );
-    const source: { current: EditorView | null } = { current: null };
-    await waitFor(() => {
-      const content =
-        rendered.container.querySelector<HTMLElement>(".cm-content");
-      source.current =
-        content === null ? null : EditorView.findFromDOM(content);
-      expect(source.current).not.toBeNull();
-    });
-    if (source.current === null) throw new Error("Expected source editor");
-    const sourceView: EditorView = source.current;
-    act(() => {
-      sourceView.focus();
-      sourceView.dispatch({ changes: { from: 0, insert: "graph TD!" } });
-      expect(drainEditorInput(editor)).toBe(true);
-    });
-    const installedCode = sourceView.state.doc.toString();
-    const successor = makeBody("");
-    const successorBlock = new Y.XmlElement("mermaidBlock");
-    successorBlock.setAttribute("code", installedCode);
-    successor.fragment.insert(0, [successorBlock]);
-    expect(successor.fragment.toJSON()).toContain("graph TD!");
-    const outgoingBefore = JSON.stringify(first.fragment.toJSON());
-    const install = handoff.current.prepareInstall(successor);
-    if (install === null) throw new Error("Expected prepared handoff");
-    act(() => install.install());
-    sourceView.contentDOM.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key: "z",
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    act(() => expect(drainEditorInput(editor)).toBe(true));
-    expect(editor.state.doc.firstChild?.attrs.code).toBe(installedCode);
-    expect(JSON.stringify(successor.fragment.toJSON())).toContain("graph TD!");
-    expect(JSON.stringify(first.fragment.toJSON())).toBe(outgoingBefore);
-    hook.unmount();
-    first.awareness.destroy();
-    successor.awareness.destroy();
-    first.doc.destroy();
-    successor.doc.destroy();
-  });
+          expect(getCode(currentTarget)).toBe(`${localCode}?`);
+          if (mode === "handoff") {
+            expect(targetWrites).toBe(1);
+            expect(outgoingWrites).toBe(0);
+          }
+          const pressUndo = () =>
+            fireEvent.keyDown(source.contentDOM, {
+              key: "z",
+              ctrlKey: !navigator.platform.includes("Mac"),
+              metaKey: navigator.platform.includes("Mac"),
+              bubbles: true,
+              cancelable: true,
+            });
+          pressUndo();
+          act(() => expect(drainEditorInput(editor)).toBe(true));
+          const afterImmediateUndo = getCode(currentTarget);
+          pressUndo();
+          act(() => expect(drainEditorInput(editor)).toBe(true));
+          return {
+            afterImmediateUndo,
+            afterSecondUndo: getCode(currentTarget),
+          };
+        } finally {
+          hook.unmount();
+          first.awareness.destroy();
+          successor.awareness.destroy();
+          first.doc.destroy();
+          successor.doc.destroy();
+          peer.destroy();
+        }
+      };
+      const ordinary = await run("ordinary");
+      const handoff = await run("handoff");
+      expect(handoff).toEqual(ordinary);
+    },
+  );
 });
