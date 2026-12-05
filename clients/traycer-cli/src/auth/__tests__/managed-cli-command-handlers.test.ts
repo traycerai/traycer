@@ -36,7 +36,7 @@ const logger = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 const exitCalls = vi.hoisted(() => ({ values: [] as number[] }));
-const osHome = vi.hoisted(() => ({ current: "" }));
+const osHome = vi.hoisted(() => ({ base: "", current: "" }));
 const useRecordingWebSocket = vi.hoisted(() => ({ current: false }));
 const rejectWebSocketDial = vi.hoisted(() => ({ current: false }));
 const webSocketFactoryCalls = vi.hoisted(() => ({ count: 0 }));
@@ -71,10 +71,12 @@ vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   const { mkdtempSync } = await import("node:fs");
   const { join: joinPath } = await import("node:path");
-  if (osHome.current === "")
-    osHome.current = mkdtempSync(
+  if (osHome.base === "") {
+    osHome.base = mkdtempSync(
       joinPath(actual.tmpdir(), "managed-cli-command-home-"),
     );
+    osHome.current = osHome.base;
+  }
   return { ...actual, homedir: () => osHome.current };
 });
 vi.mock("../../logger", () => ({
@@ -194,7 +196,7 @@ async function runCli(args: string[]) {
 
 beforeEach(async () => {
   exitCalls.values.length = 0;
-  root = join(osHome.current, randomUUID());
+  root = join(osHome.base, randomUUID());
   await mkdir(root, { recursive: true });
   osHome.current = root;
   await installManagedMarker();

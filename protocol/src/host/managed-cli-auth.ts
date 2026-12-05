@@ -17,6 +17,9 @@ export const MANAGED_CLI_REFUSAL = "Sign-in is managed for this machine.";
 
 export const MANAGED_CLI_UNARY_METHODS = [
   "host.status",
+  "lifecycle.claimShutdown",
+  "lifecycle.commitShutdown",
+  "lifecycle.releaseShutdown",
   "worktree.listBindingsForEpic",
 ] as const satisfies readonly (keyof HostRpcRegistry & string)[];
 
