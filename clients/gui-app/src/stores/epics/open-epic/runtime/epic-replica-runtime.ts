@@ -1558,8 +1558,12 @@ export function createEpicReplicaRuntime(
           onRoomEvent: (event, bodyMoved) => {
             if (taskFenced) return;
             if (bodyMoved) rooms.noteBodyMoved(event.artifactRoomId);
-            // A mounted child editor can own input before it produces a dirty Yjs cut.
-            if (bodyMoved && tier.holdsBody(event.artifactRoomId)) return;
+            if (bodyMoved && tier.holdsBody(event.artifactRoomId)) {
+              // Retire the worker attachment and archive its basis. The renderer
+              // keeps the mounted editor while the replacement lane opens.
+              tier.invalidate(event.artifactRoomId, true);
+              return;
+            }
             if (
               event.kind === "room-snapshot" &&
               (onPool || getCurrentUserId() !== null) &&
@@ -1865,12 +1869,7 @@ export function createEpicReplicaRuntime(
   }
 
   function holdsNamedComputerBody(): boolean {
-    return (
-      getCurrentUserId() !== null &&
-      tier
-        .materializedIds()
-        .some((key) => tier.holdsBody(key) && tier.statedDocGuid(key) !== null)
-    );
+    return getCurrentUserId() !== null && tier.holdsNamedBody();
   }
 
   /**

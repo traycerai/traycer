@@ -3187,6 +3187,16 @@ function artifactParagraphTexts(fragment: Y.XmlFragment): string[] {
   return paragraphs;
 }
 
+function artifactParagraphId(fragment: Y.XmlFragment, index: number): Y.ID {
+  const paragraph = fragment.get(index);
+  if (!(paragraph instanceof Y.XmlElement)) {
+    throw new Error(`expected body paragraph ${String(index)}`);
+  }
+  const id = Y.createRelativePositionFromTypeIndex(paragraph, 0, -1).type;
+  if (id === null) throw new Error("expected paragraph identity");
+  return id;
+}
+
 function firstArtifactParagraphText(fragment: Y.XmlFragment): Y.XmlText {
   const paragraph = fragment.get(0);
   if (!(paragraph instanceof Y.XmlElement)) {
@@ -8183,7 +8193,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceSeedParagraphs: ["red cat"],
       sourceEditedParagraphs: ["red fox"],
       successorSeedParagraphs: ["rouge", "dog"],
-      expectedFinalParagraphs: ["rouge", "dog", "red fox"],
+      expectedFinalParagraphs: ["rouge", "red fox", "dog"],
       sourceDocGuid: "changed-source-guid-4",
       successorDocGuid: "changed-successor-guid-4",
       sourceClientId: 318,
@@ -8405,6 +8415,23 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         return doc;
       }
       const successorSeedDoc = makeSuccessorSeedDoc();
+      const successorSeedBlockIds =
+        caseName === "computer to pool changed seed paragraphs"
+          ? [
+              artifactParagraphId(
+                successorSeedDoc.getXmlFragment(
+                  artifactBodyFragmentName(ARTIFACT_ID),
+                ),
+                0,
+              ),
+              artifactParagraphId(
+                successorSeedDoc.getXmlFragment(
+                  artifactBodyFragmentName(ARTIFACT_ID),
+                ),
+                1,
+              ),
+            ]
+          : [];
       const successorSeedUpdate = Y.encodeStateAsUpdate(successorSeedDoc);
       const successorSeedStateVector =
         encodeDocStateVectorBase64(successorSeedDoc);
@@ -8476,6 +8503,20 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           artifactBodyFragmentName(ARTIFACT_ID),
         );
         const carriedParagraphs = artifactParagraphTexts(carriedBody);
+        if (caseName === "computer to pool changed seed paragraphs") {
+          expect(artifactParagraphId(carriedBody, 0)).toEqual(
+            successorSeedBlockIds[0],
+          );
+          expect(artifactParagraphId(carriedBody, 2)).toEqual(
+            successorSeedBlockIds[1],
+          );
+          expect(artifactParagraphId(successorFragment, 0)).toEqual(
+            successorSeedBlockIds[0],
+          );
+          expect(artifactParagraphId(successorFragment, 2)).toEqual(
+            successorSeedBlockIds[1],
+          );
+        }
         expect(artifactParagraphTexts(successorFragment)).toEqual(
           carriedParagraphs,
         );

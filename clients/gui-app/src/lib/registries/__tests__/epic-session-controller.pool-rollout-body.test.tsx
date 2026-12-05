@@ -146,12 +146,13 @@ describe("an open document during a pool rollout", () => {
     async (delivery) => {
       const scenario = await openProofScenario({
         name: `worker-exit-${delivery}`,
-        hosts: [0, 1].map(() => ({ hostId: COMPUTER_HOST_ID, minor: 5 })),
+        hosts: [0, 1, 2].map(() => ({ hostId: COMPUTER_HOST_ID, minor: 5 })),
         seed: BASE,
         seedPosition: 10,
         openedByApp: new Map([
+          [1, { paragraphs: BASE, seedPosition: 10, answers: false }],
           [
-            1,
+            2,
             {
               savedByPrevious: true,
               retainDocumentIdentity: true,
@@ -176,7 +177,10 @@ describe("an open document during a pool rollout", () => {
       });
       await scenario.settle();
       expect(server.guid).not.toBe(originalGuid);
-      const replay = server.received().slice(originalWrites);
+      expect(server.received()).toHaveLength(originalWrites);
+      const reopened = scenario.servers().at(1);
+      assertTestFixture(reopened, "expected the fresh computer session");
+      const replay = reopened.received();
       expect(replay).toHaveLength(1);
       const translated = replay.at(0);
       assertTestFixture(translated, "expected the named replay write");
@@ -184,19 +188,19 @@ describe("an open document during a pool rollout", () => {
       expect(scenario.shown()).toEqual(expected);
       expect(scenario.unsynced()).toBe(true);
 
-      if (delivery === "saved") Y.applyUpdate(server.doc, translated.update);
-      expect(textOf(server.doc, scenario.artifactId)).toEqual(
+      if (delivery === "saved") Y.applyUpdate(reopened.doc, translated.update);
+      expect(textOf(reopened.doc, scenario.artifactId)).toEqual(
         delivery === "saved" ? expected : BASE,
       );
-      scenario.retryAfterWorkerFault(server);
+      scenario.retryAfterWorkerFault(reopened);
       await scenario.settle();
 
-      const successor = scenario.servers().at(1);
+      const successor = scenario.servers().at(2);
       assertTestFixture(
         successor,
         "expected the recreated worker to open a server",
       );
-      expect(successor.guid).toBe(server.guid);
+      expect(successor.guid).toBe(reopened.guid);
       expect(textOf(successor.doc, scenario.artifactId)).toEqual(expected);
       expect(scenario.shown()).toEqual(expected);
       expect(scenario.unsynced()).toBe(false);

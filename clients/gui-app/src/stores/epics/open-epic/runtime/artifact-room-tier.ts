@@ -587,6 +587,7 @@ export interface ArtifactRoomTier {
   /** Whether the tier holds any unsent or unacknowledged local body state. */
   hasDivergence(): boolean;
   holdsBody(artifactRoomId: string): boolean;
+  holdsNamedBody(): boolean;
   replacesHeldBody(
     artifactRoomId: string,
     incomingGuid: string | null,
@@ -1743,12 +1744,20 @@ export function createArtifactRoomTier(
 
   function holdsBody(key: string): boolean {
     const entry = replicas.get(key);
-    return (
-      entry !== undefined &&
-      (leaseCountOf(key) > 0 ||
+    if (entry !== undefined)
+      return (
+        leaseCountOf(key) > 0 ||
         entry.carryAdmission !== null ||
-        hasLocalWork(entry))
-    );
+        hasLocalWork(entry)
+      );
+    const archives = replacedBodies.get(key);
+    if (archives === undefined) return false;
+    if (leaseCountOf(key) > 0) return true;
+    for (const archive of archives.values()) {
+      if (hasArchivedWork(archive) || archive.entry.carryAdmission !== null)
+        return true;
+    }
+    return false;
   }
 
   function hasCarryCustody(artifactRoomId: string): boolean {
@@ -3024,6 +3033,13 @@ export function createArtifactRoomTier(
     },
 
     holdsBody,
+
+    holdsNamedBody() {
+      for (const key of docGuidByRoom.keys()) {
+        if (holdsBody(key)) return true;
+      }
+      return false;
+    },
 
     replacesHeldBody(artifactRoomId, incomingGuid) {
       return (
