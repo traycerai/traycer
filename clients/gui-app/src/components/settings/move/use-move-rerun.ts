@@ -1,3 +1,4 @@
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useState } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -11,7 +12,6 @@ import {
   useHostScopedMutationForClient,
   type HostScopedMutationContext,
 } from "@/hooks/host/use-host-scoped-mutation";
-import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
@@ -130,11 +130,8 @@ export function useMoveRerun(
   hostId: string,
 ): MoveRerun {
   const statusServed = useHostMethodSupport(hostId, "environment.status");
-  const statusRead = useHostQuery<HostRpcRegistry, "environment.status">({
-    cacheKeyIdentity: undefined,
+  const statusRead = useEnvironmentStatusQuery(hostId, {
     client,
-    method: "environment.status",
-    params: {},
     // Read again on every opening, so Retry need not wait for the next poll.
     options: { enabled: statusServed === true, poll: true, staleTime: 0 },
   });

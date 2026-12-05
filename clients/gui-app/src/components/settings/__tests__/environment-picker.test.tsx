@@ -1,10 +1,12 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement, ReactNode } from "react";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as testingRender,
   type RenderResult,
   screen,
   waitFor,
@@ -27,6 +29,18 @@ import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+
+function render(ui: ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  function Wrapper({ children }: { readonly children: ReactNode }) {
+    return (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+  }
+  return testingRender(ui, { wrapper: Wrapper });
+}
 
 // The two per-host reads the picker draws from are queries and a manifest
 // registry; they are the boundary, so the suite answers them directly.

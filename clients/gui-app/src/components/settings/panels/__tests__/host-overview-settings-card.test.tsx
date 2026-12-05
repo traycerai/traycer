@@ -816,6 +816,8 @@ describe("<HostOverviewSettingsCard />", () => {
     ];
     expect(reads.map(({ url }) => new URL(url).pathname).sort()).toEqual([
       `/api/v3/environments/${GIVE_ENVIRONMENT_ID}/hosts`,
+      `/api/v3/environments/${GIVE_ENVIRONMENT_ID}/hosts`,
+      `/api/v3/environments/${GIVE_ENVIRONMENT_ID}/members`,
       `/api/v3/environments/${GIVE_ENVIRONMENT_ID}/members`,
     ]);
     expect(writes.map(({ method, url, body }) => [method, url, body])).toEqual([

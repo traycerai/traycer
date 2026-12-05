@@ -1,3 +1,8 @@
+import { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
+import {
+  environmentCloudQuery,
+  ENVIRONMENT_CLOUD_QUERY_SCOPE,
+} from "@/hooks/environment/use-environment-cloud";
 import { useHandedGivesStore } from "@/stores/settings/handed-gives-store";
 /** The Overview's settings source row, including the legacy team state. */
 import {
@@ -115,6 +120,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   state: {
+    realStatus: false,
     binding: null as EnvironmentHostBinding | null,
     status: null as EnvironmentStatusResponseV11 | null,
     teamRole: "editor",
@@ -171,7 +177,12 @@ vi.mock("@/lib/host", async (importOriginal) => {
     ...actual,
     useHostBinding: () => ({
       auth: mocks.auth,
-      directory: { refresh: mocks.refreshDirectory },
+      directory: {
+        refresh: mocks.refreshDirectory,
+        findById: () => null,
+        getLocalHostId: () => null,
+        onChange: () => ({ dispose: () => undefined }),
+      },
     }),
   };
 });
@@ -209,9 +220,23 @@ vi.mock("@/hooks/bots/use-environment-list-query", async () => {
       }),
   };
 });
-vi.mock("@/hooks/environment/use-environment-reads", () => ({
-  useEnvironmentStatusRead: () => ({ data: mocks.state.status }),
-}));
+vi.mock("@/hooks/environment/use-environment-reads", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/hooks/environment/use-environment-reads")
+    >();
+  return {
+    ...original,
+    useEnvironmentStatusRead: (
+      client: HostClient<HostRpcRegistry> | null,
+      hostId: string | null,
+      enabled: boolean,
+    ) =>
+      mocks.state.realStatus
+        ? original.useEnvironmentStatusRead(client, hostId, enabled)
+        : { data: mocks.state.status },
+  };
+});
 import { HandedGiveEndings } from "@/components/settings/move/handed-give-endings";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -438,6 +463,7 @@ beforeEach(() => {
   toasts.info.mockReset();
   toasts.warning.mockReset();
   toasts.message.mockReset();
+  mocks.state.realStatus = false;
   mocks.state.teamRole = "editor";
   mocks.state.environmentListFails = false;
   mocks.state.client = null;
@@ -510,6 +536,91 @@ afterEach(() => {
 });
 
 describe("HostEnvironmentSection", () => {
+  it("keeps the Give dialog mounted while a placement change rereads status", async () => {
+    mocks.state.realStatus = true;
+    const calls = giveCalls();
+    const events: string[] = [];
+    const pending = Promise.withResolvers<EnvironmentStatusResponseV13>();
+    const started = Promise.withResolvers<void>();
+    let hold = false;
+    const initial = environmentStatusFixture({});
+    const updated = environmentStatusFixture({ desiredRevision: 42 });
+    const section = await openGive({
+      ...giveHostHandlers(calls, events),
+      "environment.status": () => {
+        if (!hold) return initial;
+        started.resolve();
+        return pending.promise;
+      },
+    });
+    const { queryClient } = section;
+    const catalogKey = [
+      ...hostQueryKeys.method<HostRpcRegistry, "environment.list">(
+        ENVIRONMENT_CLOUD_QUERY_SCOPE,
+        "environment.list",
+        {},
+      ),
+      "user-me",
+      [],
+    ];
+    const listKey = environmentCloudQuery(
+      "environment.host.list",
+      { environmentId: PERSONAL.environmentId },
+      "user-me",
+      [],
+    ).queryKey;
+    vi.useFakeTimers();
+    await act(async () => {
+      queryClient.setQueryData(catalogKey, {
+        environments: [listedEnvironment(PERSONAL)],
+      });
+      queryClient.setQueryData(listKey, new ConfigurationHostAnswer([]));
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    const dialog = screen.getByRole("dialog");
+    hold = true;
+    await act(async () => {
+      queryClient.setQueryData(
+        listKey,
+        new ConfigurationHostAnswer([
+          {
+            hostId: "host-a",
+            hostLabel: "Fixture computer",
+            hostPlatform: null,
+            enrolledByUserId: null,
+            kind: "personal",
+            boundAt: null,
+            reachable: true,
+            lastReportedAt: null,
+            applied: [],
+            hasLocalRow: null,
+            remoteAccess: null,
+          },
+        ]),
+      );
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    const statusKey = hostQueryKeys.method<
+      HostRpcRegistry,
+      "environment.status"
+    >("host-a", "environment.status", {});
+    expect(queryClient.getQueryState(statusKey)?.fetchStatus).toBe("fetching");
+    await started.promise;
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(queryClient.getQueryData(statusKey)).toEqual(initial);
+    await act(async () => {
+      pending.resolve(updated);
+      await pending.promise;
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(queryClient.getQueryData(statusKey)).toEqual(updated);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(
+      within(dialog).getByRole("button", { name: "Confirm at this computer" }),
+    ).toBeTruthy();
+    vi.useRealTimers();
+  });
+
   it("the overview card offers Use this computer for a team on the computer the app runs on", async () => {
     const calls = giveCalls();
     const events: string[] = [];

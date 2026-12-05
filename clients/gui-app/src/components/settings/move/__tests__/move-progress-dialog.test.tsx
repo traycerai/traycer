@@ -71,7 +71,12 @@ const fixtureMock = vi.hoisted(
     client: HostClient<HostRpcRegistry> | null;
     binding: {
       auth: unknown;
-      directory: { refresh: () => Promise<void> };
+      directory: {
+        refresh: () => Promise<void>;
+        findById: () => null;
+        getLocalHostId: () => null;
+        onChange: () => { dispose: () => void };
+      };
     } | null;
   } => ({
     client: null,
@@ -392,7 +397,12 @@ function mountOn(
       environmentCloud: () => authn.cloud,
       listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
     },
-    directory: { refresh: () => Promise.resolve() },
+    directory: {
+      refresh: () => Promise.resolve(),
+      findById: () => null,
+      getLocalHostId: () => null,
+      onChange: () => ({ dispose: () => undefined }),
+    },
   };
   useAuthStore.setState({
     status: "signed-in",

@@ -1,3 +1,4 @@
+import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import { useQueryClient } from "@tanstack/react-query";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -43,9 +44,10 @@ export function useEnvironmentMoveStopMutation(
         : { method: "environment.move.stop", version: { major: 1, minor: 2 } },
     mutationKey: environmentMutationKeys.moveStop(),
     errorMessage: stopFailureLine,
-    invalidateMethods: ["environment.status", ...STOP_CLEANUP_READS],
+    invalidateMethods: STOP_CLEANUP_READS,
     captureContext: (request) => request.profileMode !== null,
     onSettled: (hostId, refreshProviders) => {
+      refreshComputerPlacementReads(queryClient, hostId);
       if (!refreshProviders || hostId === null) return;
       void queryClient.invalidateQueries({
         queryKey: hostQueryKeys.methodScope(
