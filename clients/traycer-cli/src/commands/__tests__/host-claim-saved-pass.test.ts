@@ -15,8 +15,8 @@ import type {
   WebSocketOpenEvent,
 } from "@traycer/protocol/host-transport/websocket";
 import { config } from "../../config";
-import { buildConfigEnvSetCommand } from "../config-env-set";
 import { buildHostClaimCommand } from "../host-claim";
+import { writeConfigViaRunningHost } from "../../internal/config-host-write";
 import { forgetCliTeamHostToken } from "../../internal/cli-host-tokens";
 import type { CommandContext } from "../../runner/runner";
 import { hostPidMetadataPath } from "../../store/paths";
@@ -642,14 +642,20 @@ describe("buildHostClaimCommand saved host pass", () => {
     ).toBe(NO_HOST_TOKEN_PROBE);
 
     harness.state.offline = true;
-    const savedTokenCall = buildConfigEnvSetCommand({
-      key: "CLAIM_REGRESSION",
-      value: "works",
-    })(commandContext());
+    const savedTokenCall = writeConfigViaRunningHost(
+      "config.env.set",
+      {
+        key: "CLAIM_REGRESSION",
+        value: "works",
+        executableWriteGrant: null,
+      },
+      null,
+    );
     const secondCommandSocket = await waitForSocket(4);
     await secondCommandSocket.waitForFrame((frame) => frame.kind === "request");
-    await expect(savedTokenCall).resolves.toMatchObject({
-      human: "CLAIM_REGRESSION=works",
+    await expect(savedTokenCall).resolves.toEqual({
+      key: "CLAIM_REGRESSION",
+      value: "works",
     });
     expect(
       harness.state.opened.findLast(({ kind }) => kind === "unary")?.token,
@@ -688,10 +694,15 @@ describe("buildHostClaimCommand saved host pass", () => {
     });
 
     harness.state.offline = true;
-    const secondCall = buildConfigEnvSetCommand({
-      key: "CLAIM_REGRESSION",
-      value: "works",
-    })(commandContext());
+    const secondCall = writeConfigViaRunningHost(
+      "config.env.set",
+      {
+        key: "CLAIM_REGRESSION",
+        value: "works",
+        executableWriteGrant: null,
+      },
+      null,
+    );
     const secondResult = secondCall.then(
       (result) => ({ kind: "resolved" as const, result }),
       (error: unknown) => ({ kind: "rejected" as const, error }),
