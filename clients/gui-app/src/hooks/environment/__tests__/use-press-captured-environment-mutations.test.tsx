@@ -607,8 +607,7 @@ describe("Move save failure boundaries", () => {
           run.press(ONE_SCRIPT_AND_DEFINITION),
         ).rejects.toBeDefined();
       });
-      expect(run.events[0]).toBe("stage");
-      expect(run.events).not.toContain("acceptance");
+      expect(run.events).toEqual(["stage", "put:setup_script"]);
       expect(startFailedToastShown()).toBe(true);
     },
   );
