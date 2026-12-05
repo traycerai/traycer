@@ -1389,9 +1389,12 @@ export class OpenEpicSessionRegistry {
       // coverage with the retained source so the same cut is not rediscovered.
       if (!this.isBodyProgressFenced(epicId)) {
         for (const buffer of this.retained.get(epicId) ?? []) {
+          const binding = buffer.handle.getBodyWriteBinding?.();
           if (
             buffer.keepsBodyCarrySource &&
-            buffer.handle.userId === room.userId
+            buffer.handle.userId === room.userId &&
+            binding !== undefined &&
+            room.work.hasBinding(binding)
           )
             buffer.coveredBodyWork.set(artifactId, room.work);
         }
@@ -1478,14 +1481,9 @@ export class OpenEpicSessionRegistry {
     binding: WriteBinding,
   ): void {
     const { epicId } = handle;
-    for (const buffer of this.retained.get(epicId) ?? []) {
-      for (const work of buffer.coveredBodyWork.values()) {
-        work.discard(binding);
-      }
-    }
+    this.discardBodyCoverage(epicId, binding);
     for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
       const { driver } = room;
-      room.work.discard(binding);
       driver.retire(
         driver
           .cuts()
@@ -1496,6 +1494,20 @@ export class OpenEpicSessionRegistry {
           ),
       );
       this.endRefusedInstall(epicId, artifactId, room, handle);
+    }
+  }
+
+  private discardBodyCoverage(epicId: string, binding: WriteBinding): void {
+    for (const room of this.bodyProgress.get(epicId)?.values() ?? []) {
+      room.work.discard(binding);
+    }
+    for (const buffer of this.retained.get(epicId) ?? []) {
+      const retainedBinding = buffer.handle.getBodyWriteBinding?.();
+      for (const [artifactId, work] of buffer.coveredBodyWork) {
+        work.discard(binding);
+        if (retainedBinding === undefined || !work.hasBinding(retainedBinding))
+          buffer.coveredBodyWork.delete(artifactId);
+      }
     }
   }
 
@@ -2694,6 +2706,8 @@ export class OpenEpicSessionRegistry {
         this.retained.delete(epicId);
         setRetainedUnsyncedEdits(successor, this.bodyProgress.has(epicId));
       }
+      const binding = source.getBodyWriteBinding?.();
+      if (binding !== undefined) this.discardBodyCoverage(epicId, binding);
       this.disposeHandle(source);
       this.sessions.notify();
       return true;
