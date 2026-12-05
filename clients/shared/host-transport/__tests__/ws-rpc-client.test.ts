@@ -6796,9 +6796,13 @@ describe("WsRpcClient negotiated-manifest publication", () => {
   });
 });
 
-it.each([false, true])(
-  "returns to a departed local computer after its RPC socket stays open; second identified channel: %s",
-  async (withStream) => {
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "returns to a departed local computer; second identified channel: %s, managed stop: %s",
+  async (withStream, managedStop) => {
     const hostId = mockLocalHostEntry.hostId;
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
@@ -6808,7 +6812,12 @@ it.each([false, true])(
         hosts: [{ hostId, kind: "local", teamOwned: false, route: "relay" }],
       },
       initialIdentityKey: "local-rpc-return",
-      localHostEnsure: { ensureReady: () => Promise.resolve({ ok: true }) },
+      localHostEnsure: {
+        ensureReady: () =>
+          managedStop
+            ? new Promise<{ ok: true }>(() => undefined)
+            : Promise.resolve({ ok: true }),
+      },
       poolConfigured: true,
       clock,
     });
@@ -6835,6 +6844,7 @@ it.each([false, true])(
       evidence: kernel,
     });
     const firstAbort = new AbortController();
+    const secondAbort = new AbortController();
     const first = rpc
       .request(
         "host.echo",
@@ -6865,8 +6875,8 @@ it.each([false, true])(
       clock.advance(90_000);
       for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
         kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+      if (managedStop) kernel.reportFinalStop(hostId, "old-instance");
       expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-      const secondAbort = new AbortController();
       const second = rpc
         .request(
           "host.echo",
@@ -6887,6 +6897,9 @@ it.each([false, true])(
       sockets[1].socket.fireOpen();
       await flush();
       clock.advance(10_000);
+      if (managedStop) {
+        expect(authority.engine.snapshot().leases[0]?.status).toBe("dead");
+      }
       if (withStream)
         kernel.sessionEstablished(
           hostId,
@@ -6894,7 +6907,7 @@ it.each([false, true])(
           "local-ws",
           "instance-new",
         );
-      clock.advance(RETURN_TO_TARGET_STABILITY_MS - 10_001);
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - (managedStop ? 1 : 10_001));
       expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
       clock.advance(1);
       expect(authority.engine.snapshot().servingPeer).toEqual({
@@ -6905,6 +6918,7 @@ it.each([false, true])(
       await second;
     } finally {
       firstAbort.abort();
+      secondAbort.abort();
       kernel.dispose();
       authority.dispose();
       authorityClient.dispose();
