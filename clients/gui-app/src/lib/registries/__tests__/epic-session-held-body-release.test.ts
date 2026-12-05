@@ -572,7 +572,7 @@ describe("another person changed the paragraph the typing is in", () => {
     );
     await rig.reaches({
       text: ["one", "word new", "word mine", "two vda"],
-      order: "any",
+      order: "exact",
     });
   }, 20_000);
 });

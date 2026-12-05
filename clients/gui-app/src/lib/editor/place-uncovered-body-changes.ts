@@ -58,17 +58,26 @@ interface Block {
   readonly child: BodyChild;
   readonly key: string;
   readonly id: string;
+  readonly body: ReplayBody;
+  readonly placement?: ChildPlacement;
 }
 
-function blocks(body: ReplayBody): Block[] {
-  return children(body.fragment).map((child) => {
+function blocks(body: ReplayBody, parent: Y.XmlFragment): Block[] {
+  return children(parent).map((child) => {
     const json: unknown = body.values.get(child)?.toJSON();
     if (!isJsonValue(json)) throw new Error("Unreadable body value");
-    return { child, key: canonicalJsonStringify(json), id: identity(child) };
+    return {
+      child,
+      key: canonicalJsonStringify(json),
+      id: identity(child),
+      body,
+    };
   });
 }
 
 type Match = readonly [number, number];
+type Matches = (base: Block, side: Block) => boolean;
+const equalContent: Matches = (a, b) => a.key === b.key;
 
 /** Hirschberg's LCS uses one row per pass. The primary score counts exact
  * content matches. Ties favor positional replacements
@@ -77,6 +86,7 @@ function scores(
   base: readonly Block[],
   side: readonly Block[],
   weight: number,
+  matches: Matches,
 ) {
   const row = new Float64Array(side.length + 1);
   for (const block of base) {
@@ -84,7 +94,7 @@ function scores(
     for (let index = 0; index < side.length; index++) {
       const other = side[index];
       const above = row[index + 1];
-      const exact = block.key === other.key;
+      const exact = matches(block, other);
       const match = diagonal + 1 + (exact ? weight : 0);
       row[index + 1] = Math.max(above, row[index], match);
       diagonal = above;
@@ -93,7 +103,11 @@ function scores(
   return row;
 }
 
-function align(base: readonly Block[], side: readonly Block[]): Match[] {
+function align(
+  base: readonly Block[],
+  side: readonly Block[],
+  isMatch: Matches,
+): Match[] {
   const weight = Math.min(base.length, side.length) + 1;
   const matches: Match[] = [];
   function visit(
@@ -104,15 +118,20 @@ function align(base: readonly Block[], side: readonly Block[]): Match[] {
   ): void {
     if (!left.length || !right.length) return;
     if (left.length === 1) {
-      const index = right.findIndex((block) => block.key === left[0].key);
+      const index = right.findIndex((block) => isMatch(left[0], block));
       if (index >= 0) matches.push([i, j + index]);
       return;
     }
     const middle = Math.floor(left.length / 2);
     const first = left.slice(0, middle);
     const last = left.slice(middle);
-    const prefix = scores(first, right, weight);
-    const suffix = scores(last.toReversed(), right.toReversed(), weight);
+    const prefix = scores(first, right, weight, isMatch);
+    const suffix = scores(
+      last.toReversed(),
+      right.toReversed(),
+      weight,
+      isMatch,
+    );
     let split = 0;
     let best = -1;
     for (let k = 0; k <= right.length; k++) {
@@ -150,6 +169,7 @@ function authoredMatches(
       for (const [i, j] of align(
         base.slice(start, end),
         side.slice(otherStart, otherEnd),
+        equalContent,
       ))
         matches.push([start + i, otherStart + j]);
     }
@@ -310,13 +330,17 @@ function partitionedChildren(
   return parts;
 }
 
+function asBlocks(block: Block | undefined): Block[] {
+  return block === undefined ? [] : [block];
+}
+
 function mergeSlot(
   base: Block | undefined,
   authored: Block | undefined,
   seed: Block | undefined,
 ): Block[] {
-  const theirs = seed ? [seed] : [];
-  const ours = authored ? [authored] : [];
+  const theirs = asBlocks(seed);
+  const ours = asBlocks(authored);
   const theirKey = seed?.key;
   const ourKey = authored?.key;
   const baseKey = base?.key;
@@ -325,7 +349,82 @@ function mergeSlot(
     return theirs;
   if (sameBasis) return ours;
   if (ourKey === baseKey) return theirs;
+  const merged =
+    base && authored && seed && mergeContainer(base, authored, seed);
+  if (merged) return [merged];
   return [...theirs, ...ours];
+}
+
+function container(block: Block) {
+  if (!(block.child instanceof Y.XmlElement)) return null;
+  const value = block.body.values.get(block.child);
+  if (
+    !value ||
+    !("isBlock" in value) ||
+    !value.isBlock ||
+    value.isLeaf ||
+    value.isTextblock
+  )
+    return null;
+  return { value, element: block.child };
+}
+
+function validContainerChildren(
+  value: ProseMirrorNode,
+  parts: ChildPlacement[],
+  authored: ReplayBody,
+  seed: ReplayBody,
+) {
+  let match = value.type.contentMatch;
+  for (const part of parts) {
+    const child =
+      part.kind === "insert"
+        ? authored.values.get(part.local)
+        : seed.values.get(part.seed);
+    if (!child || !("type" in child)) return false;
+    const next = match.matchType(child.type);
+    if (!next) return false;
+    match = next;
+  }
+  return match.validEnd;
+}
+
+function mergeContainer(
+  base: Block,
+  authored: Block,
+  seed: Block,
+): Block | null {
+  const original = container(base);
+  const edited = container(authored);
+  const peer = container(seed);
+  if (
+    !original ||
+    !edited ||
+    !peer ||
+    !original.value.sameMarkup(edited.value) ||
+    !original.value.sameMarkup(peer.value)
+  )
+    return null;
+  const before = original.element;
+  const local = edited.element;
+  const fresh = peer.element;
+  const parts = mergeBlocks(
+    blocks(base.body, before),
+    blocks(authored.body, local),
+    blocks(seed.body, fresh),
+  );
+  if (!validContainerChildren(peer.value, parts, authored.body, seed.body))
+    return null;
+  return {
+    ...seed,
+    placement: {
+      kind: "element",
+      base: before,
+      local,
+      seed: fresh,
+      children: parts,
+    },
+  };
 }
 
 export function placeAuthoredBodyChanges(
@@ -333,11 +432,41 @@ export function placeAuthoredBodyChanges(
   local: ReplayBody,
   fresh: ReplayBody,
 ): readonly ChildPlacement[] {
-  const base = blocks(original);
-  const seed = blocks(fresh);
-  const edited = blocks(local);
+  return mergeBlocks(
+    blocks(original, original.fragment),
+    blocks(local, local.fragment),
+    blocks(fresh, fresh.fragment),
+  );
+}
+
+function mergeBlocks(
+  base: Block[],
+  edited: Block[],
+  seed: Block[],
+): ChildPlacement[] {
   const authored = project(base, edited, authoredMatches(base, edited));
-  const peer = project(base, seed, align(base, seed));
+  // A pairwise content match is a region boundary only when the author
+  // also retained that content. A changed block can have an exact lookalike
+  // elsewhere in the successor, which must remain at its own position.
+  const eligible = new Set(
+    base.filter((block, i) => authored.slots.get(i)?.key === block.key),
+  );
+  const exact = align(base, seed, equalContent);
+  const occurrences = new Map(exact.map(([i, j]) => [seed[j], base[i]]));
+  // A paired occurrence cannot become a different twin just because that
+  // twin was unchanged locally. Other exact matches can still establish a
+  // common boundary where the pairwise alignment crossed an authored edit.
+  const common = exact.every(([i]) => eligible.has(base[i]))
+    ? exact
+    : align(
+        base,
+        seed,
+        (block, other) =>
+          eligible.has(block) &&
+          equalContent(block, other) &&
+          (occurrences.get(other) ?? block) === block,
+      );
+  const peer = project(base, seed, common);
   const merged: Block[] = [];
   for (let index = 0; index <= base.length; index++) {
     const localInsert = authored.inserts.get(index) ?? [];
@@ -361,27 +490,30 @@ function writePlan(
   slots: Map<number, Block>,
   merged: Block[],
 ): ChildPlacement[] {
-  const indices = new Map(seed.map((block, index) => [block, index]));
-  const explicit = merged.filter((block) => indices.has(block));
+  const indices = new Map(seed.map((block, index) => [block.child, index]));
+  const explicit = merged.flatMap((block) => {
+    const i = indices.get(block.child);
+    return i === undefined ? [] : [i];
+  });
   const sources = new Map(base.map((block, index) => [block.id, index]));
   let previous = -1;
   let next = 0;
   return merged.flatMap((block): ChildPlacement[] => {
-    const kept = indices.get(block);
+    const kept = indices.get(block.child);
     if (kept !== undefined) {
       previous = kept;
       next++;
-      return [{ kind: "keep", seed: block.child }];
+      return [block.placement ?? { kind: "keep", seed: block.child }];
     }
     const index = sources.get(block.id);
     if (index !== undefined) {
       const target = slots.get(index);
-      const position = target && indices.get(target);
+      const position = target && indices.get(target.child);
       if (
         target?.key === base[index].key &&
         position !== undefined &&
         position > previous &&
-        position < (indices.get(explicit[next]) ?? seed.length)
+        position < (explicit.at(next) ?? seed.length)
       ) {
         previous = position;
         try {

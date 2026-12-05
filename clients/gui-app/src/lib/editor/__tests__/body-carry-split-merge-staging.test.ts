@@ -197,3 +197,94 @@ it("keeps the split successor and peer key before the authored hard-break paragr
     expect(authored.get(2).toJSON()).toBe("bc");
   }
 });
+
+it("keeps disjoint quote deletions in separate nonempty quote blocks", () => {
+  const quoted = (doc: Y.Doc, values: readonly string[]) => {
+    const quote = new Y.XmlElement("blockquote");
+    quote.insert(
+      0,
+      values.map((value) => {
+        const text = new Y.XmlText();
+        text.insert(0, value);
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [text]);
+        return paragraph;
+      }),
+    );
+    doc.getXmlFragment(BODY).push([quote]);
+    return quote;
+  };
+  const source = createDoc(940);
+  const sourceQuote = quoted(source, ["A", "B"]);
+  addParagraph(source, "Tail");
+  const baseUpdate = Y.encodeStateAsUpdate(source);
+  sourceQuote.delete(0, 1);
+  const localUpdate = Y.encodeStateAsUpdate(source);
+
+  const seed = createDoc(941);
+  quoted(seed, ["A", "B"]);
+  addParagraph(seed, "Tail");
+  const tailBlock = paragraph(seed, 1).block;
+  const tailId = blockId(tailBlock);
+  const baseSeed = Y.encodeStateAsUpdate(seed);
+  const peer = createDoc(942);
+  Y.applyUpdate(peer, baseSeed);
+  const peerQuote = peer.getXmlFragment(BODY).get(0);
+  if (!(peerQuote instanceof Y.XmlElement))
+    throw new Error("expected peer quote");
+  const peerQuoteId = blockId(peerQuote);
+  const peerA = peerQuote.toArray()[0];
+  if (!(peerA instanceof Y.XmlElement))
+    throw new Error("expected peer A paragraph");
+  const peerAId = blockId(peerA);
+  peerQuote.delete(1, 1);
+  const peerUpdate = Y.encodeStateAsUpdate(peer, Y.encodeStateVector(seed));
+  Y.applyUpdate(seed, peerUpdate);
+  const staged = stageArtifactBodyReplay(
+    ARTIFACT_ID,
+    seed,
+    {
+      sourceDocGuid: "quote-delete-source",
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence: 1,
+    },
+    [],
+  );
+  if (staged.kind !== "placed" || staged.update === null)
+    throw new Error("expected disjoint quote deletion placement");
+
+  for (const [index, updates] of [
+    [staged.update, peerUpdate],
+    [peerUpdate, staged.update],
+  ].entries()) {
+    const recipient = createDoc(943 + index);
+    Y.applyUpdate(recipient, baseSeed);
+    for (const update of updates) Y.applyUpdate(recipient, update);
+    const body = recipient.getXmlFragment(BODY);
+    expect(body.toJSON()).toBe(
+      "<blockquote><paragraph>A</paragraph></blockquote><blockquote><paragraph>B</paragraph></blockquote><paragraph>Tail</paragraph>",
+    );
+    const peerBlock = body.get(0);
+    const authoredBlock = body.get(1);
+    if (
+      !(peerBlock instanceof Y.XmlElement) ||
+      !(authoredBlock instanceof Y.XmlElement)
+    )
+      throw new Error("expected quote blocks");
+    expect(blockId(peerBlock)).toEqual(peerQuoteId);
+    const peerChildren = peerBlock.toArray();
+    const authoredChildren = authoredBlock.toArray();
+    expect(peerChildren).toHaveLength(1);
+    expect(authoredChildren).toHaveLength(1);
+    if (
+      !(peerChildren[0] instanceof Y.XmlElement) ||
+      !(authoredChildren[0] instanceof Y.XmlElement)
+    )
+      throw new Error("expected quote child paragraphs");
+    expect(blockId(peerChildren[0])).toEqual(peerAId);
+    const tailBlock = body.get(2);
+    if (!(tailBlock instanceof Y.XmlElement)) throw new Error("expected Tail");
+    expect(blockId(tailBlock)).toEqual(tailId);
+  }
+});

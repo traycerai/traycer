@@ -33,7 +33,7 @@ function stage(base: Uint8Array, local: Y.Doc, seed: Y.Doc) {
   );
 }
 
-it("keeps both peer heading identities in peer order and preserves the unmatched authored variant", () => {
+it("keeps both peer heading identities in peer order and pairs each authored heading with its peer by position", () => {
   const local = documentWithHeadings("a", "b");
   const base = Y.encodeStateAsUpdate(local.doc);
   local.headings[0].setAttribute("level", "2");
@@ -42,9 +42,9 @@ it("keeps both peer heading identities in peer order and preserves the unmatched
   expect(stage(base, local.doc, seed.doc).kind).toBe("placed");
   const fragment = seed.doc.getXmlFragment(body);
   expect(fragment.toJSON()).toBe(
-    '<heading level="2">a</heading><heading level="3">b</heading><heading level="1">a</heading>',
+    '<heading level="1">b</heading><heading level="2">a</heading><heading level="1">a</heading><heading level="3">b</heading>',
   );
-  expect(fragment.get(1)).toBe(seed.headings[0]);
+  expect(fragment.get(0)).toBe(seed.headings[0]);
   expect(fragment.get(2)).toBe(seed.headings[1]);
 });
 

@@ -269,3 +269,53 @@ it("preserves a peer insertion in a split leaf while deleting from another leaf"
     expect(textId(secondLeaf)).toEqual(peerLeafId);
   }
 });
+
+it("does not silently credit an exact B match when the person edits A to B", () => {
+  const source = makeDoc(933, ["A", "B"]);
+  const baseUpdate = Y.encodeStateAsUpdate(source);
+  const first = paragraph(source, 0).text;
+  first.delete(0, first.length);
+  first.insert(0, "B");
+  const localUpdate = Y.encodeStateAsUpdate(source);
+
+  const seed = makeDoc(934, ["B", "A", "X"]);
+  const baseSeed = Y.encodeStateAsUpdate(seed);
+  const seedIds = [0, 1, 2].map((index) =>
+    blockId(paragraph(seed, index).block),
+  );
+  const peer = makeDoc(936, []);
+  Y.applyUpdate(peer, baseSeed);
+  const peerVector = Y.encodeStateVector(peer);
+  paragraph(peer, 2).text.insert(1, " peer");
+  const peerUpdate = Y.encodeStateAsUpdate(peer, peerVector);
+  const staged = stageArtifactBodyReplay(
+    ARTIFACT_ID,
+    seed,
+    {
+      sourceDocGuid: "edited-a-to-b-at-reversed-boundary",
+      baseUpdate,
+      localUpdate,
+      includedLocalSequence: 1,
+    },
+    [],
+  );
+  if (staged.kind !== "placed" || staged.update === null)
+    throw new Error("expected edited block placement");
+
+  for (const [index, updates] of [
+    [staged.update, peerUpdate],
+    [peerUpdate, staged.update],
+  ].entries()) {
+    const recipient = makeDoc(935 + index, []);
+    Y.applyUpdate(recipient, baseSeed);
+    for (const update of updates) Y.applyUpdate(recipient, update);
+    expect(recipient.getXmlFragment(BODY).toJSON()).toBe(
+      "<paragraph>B</paragraph><paragraph>B</paragraph><paragraph>A</paragraph><paragraph>X peer</paragraph>",
+    );
+    expect(
+      [1, 2, 3].map((blockIndex) =>
+        blockId(paragraph(recipient, blockIndex).block),
+      ),
+    ).toEqual(seedIds);
+  }
+});
