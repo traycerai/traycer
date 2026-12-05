@@ -2366,7 +2366,7 @@ function createEpicSessionController(): EpicSessionController {
       if (settled) {
         if (
           installPhase === "reading" &&
-          restartingComputer &&
+          targetHostId !== POOL_HOST_ID &&
           candidateRevoked()
         ) {
           installPhase = null;
@@ -2386,7 +2386,7 @@ function createEpicSessionController(): EpicSessionController {
       if (!canInstallCandidate()) return;
       if (deferUntilHandoffEnds(commitReplacement, false)) return;
       settled = true;
-      if (restartingComputer && candidateRevoked())
+      if (targetHostId !== POOL_HOST_ID && candidateRevoked())
         completeReplacement(current, false, null);
       else transferOutgoingBeforeReplacement();
     };
@@ -2483,13 +2483,13 @@ function createEpicSessionController(): EpicSessionController {
 
     function candidateReady(): boolean {
       const state = nextHandle.store.getState();
-      if (targetHostId !== POOL_HOST_ID && !restartingComputer)
-        return state.snapshotLoaded;
       // A session that proves the task gone is installed, first open or
       // replacement, so the mounted session carries the verdict and the access
       // coordinator closes the tab. Presenting it "failed" offered a Retry
       // that meets the same verdict.
       if (candidateRevoked()) return true;
+      if (targetHostId !== POOL_HOST_ID && !restartingComputer)
+        return state.snapshotLoaded;
       if (restartingComputer && state.installedArm === "legacy") {
         return state.snapshotLoaded && canLeaveForLegacy();
       }
