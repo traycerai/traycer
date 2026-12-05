@@ -126,6 +126,7 @@ import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  EpicSessionPresentationContext,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicSyncPillState } from "@/lib/epic-selectors";
 import "@/lib/registries/epic-session-controller";
@@ -146,12 +147,16 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { CollabTileBody } from "../collab-tile-body";
+import type { EditorHandoff } from "../use-collab-tile-editor";
 
 const TEST_ID = "collab-tile";
 const EPOCH = "epoch-1";
 const EPIC_ID = "epic-collab-tile-reconnect";
 const fixture = vi.hoisted(() => ({
   mountDraftPopover: false,
+  mountToolbar: false,
+  moving: false,
+  commentsUnavailable: false,
   queryHash: "reconnect-query",
 }));
 const renderedEditors = new Set<Editor>();
@@ -228,7 +233,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     // `useEpicArtifactBodySubscribeAnswered`) are LEFT REAL - see the header.
     // Comment-room durability is unrelated; this suite never seeds or asserts
     // on it. Snapshot readiness comes from the real records lane below.
-    useEpicCommentsHaveNoUsableRoom: () => false,
+    useEpicCommentsHaveNoUsableRoom: () => fixture.commentsUnavailable,
   };
 });
 
@@ -251,7 +256,9 @@ vi.mock("@/editor-core", async (importOriginal) => {
     ...actual,
     applyCommentDecorationSnapshot: () => undefined,
     ArtifactLinkPopover: () => null,
-    ArtifactToolbar: () => null,
+    ArtifactToolbar: (
+      props: React.ComponentProps<typeof actual.ArtifactToolbar>,
+    ) => (fixture.mountToolbar ? <actual.ArtifactToolbar {...props} /> : null),
     deriveCollabUser: () => ({ name: "Guest", color: "#000" }),
     updateArtifactToolbarPosition: () => undefined,
   };
@@ -370,7 +377,21 @@ function stateSnapshot(): EpicStateSnapshotFrame {
     position: 0,
     reconciledWithCloud: false,
     epicMeta: { revision: 0, meta: { title: "Task", updatedAt: 1000 } },
-    artifactRecords: [],
+    artifactRecords: fixture.mountDraftPopover
+      ? [
+          {
+            kind: "spec",
+            id: "artifact-a",
+            folderName: "Synthetic",
+            title: "Synthetic",
+            createdAt: 1,
+            updatedAt: 1,
+            createdManually: false,
+            parentId: null,
+            revision: 0,
+          },
+        ]
+      : [],
     deletedArtifacts: [],
     roleClaims: { revision: 0, claims: [] },
     commentThreads: [],
@@ -998,13 +1019,27 @@ function tileElement(
   return (
     <EpicSessionHostClientContext.Provider value={client ?? null}>
       <EpicSessionContext.Provider value={handle}>
-        <CollabTileBody
-          node={node}
-          viewTabId="view-1"
-          tileId="tile-1"
-          isActive
-          testId={TEST_ID}
-        />
+        <EpicSessionPresentationContext.Provider
+          value={
+            fixture.moving
+              ? {
+                  kind: "establishing",
+                  targetHostId: null,
+                  originalHostId: null,
+                  retry: () => {},
+                  openOnOriginalHost: () => {},
+                }
+              : null
+          }
+        >
+          <CollabTileBody
+            node={node}
+            viewTabId="view-1"
+            tileId="tile-1"
+            isActive
+            testId={TEST_ID}
+          />
+        </EpicSessionPresentationContext.Provider>
       </EpicSessionContext.Provider>
     </EpicSessionHostClientContext.Provider>
   );
@@ -1212,6 +1247,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
   afterEach(() => {
     fixture.mountDraftPopover = false;
+    fixture.mountToolbar = false;
+    fixture.moving = false;
+    fixture.commentsUnavailable = false;
     cleanup();
     renderedEditors.clear();
     for (const handle of opened.splice(0)) handle.dispose();
@@ -1363,10 +1401,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     return { rig, view };
   }
 
-  async function prepareBoundDraft() {
-    const originalText = "The quoted words remain visible here!";
+  async function prepareBoundDraft(originalText: string) {
     const quote = "quoted words";
-    const rangeStart = originalText.indexOf(quote) + 1;
+    const rangeStart = originalText.lastIndexOf(quote) + 1;
     const rangeEnd = rangeStart + quote.length;
     const seed = makeBodySeed("bound-draft-seed", originalText);
     const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
@@ -1380,6 +1417,18 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       undefined,
     );
     fixture.mountDraftPopover = true;
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    Object.assign(rig.handle, {
+      registerBodyEditorInstall: (
+        _artifactId: string,
+        value: EditorHandoff,
+      ) => {
+        handoff.current = value;
+        return () => {
+          handoff.current = null;
+        };
+      },
+    });
     await rig.announceEpoch("editor");
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -1423,6 +1472,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(editor.state.selection.from).toBe(1);
     expect(editor.state.selection.to).toBe(3);
     return {
+      handoff,
       bodyDoc,
       draft,
       editor,
@@ -1431,8 +1481,214 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       rangeStart,
       submitted,
       view,
+      rig,
+      queryClient,
+      client,
     };
   }
+
+  it("retains the composer when the successor updates before prop adoption", async () => {
+    const args = await prepareBoundDraft("quoted words");
+    const seed = makeBodySeed("synthetic-before-props", "quoted words");
+    const receiving = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
+    await receiving.announceEpoch("editor");
+    const release = receiving.handle.store
+      .getState()
+      .acquireArtifactBodyLease(NODE_A.id);
+    try {
+      await settleLeaseAttach(receiving.handle);
+      await receiving.seedDoc(NODE_A.id, seed.docGuid, false);
+      const fragment = receiving.handle.store
+        .getState()
+        .getArtifactFragment(NODE_A.id);
+      const awareness = receiving.handle.store
+        .getState()
+        .getArtifactBodyAwareness(NODE_A.id);
+      const doc = fragment?.doc ?? null;
+      const handoff = args.handoff.current;
+      if (
+        doc === null ||
+        fragment === null ||
+        awareness === null ||
+        handoff === null
+      )
+        throw new Error("Missing successor");
+      const composer = composerEditorAt(0);
+      const prepared = handoff.prepareInstall({ doc, fragment, awareness });
+      if (prepared === null) throw new Error("Successor refused");
+      act(() => {
+        prepared.install();
+        expect(
+          useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+        ).not.toBeNull();
+        const peer = new Y.XmlElement("paragraph");
+        peer.insert(0, [new Y.XmlText("Synthetic peer addition")]);
+        fragment.push([peer]);
+        expect(
+          useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+        ).not.toBeNull();
+      });
+      expect(composerEditorAt(0)).toBe(composer);
+      act(() => {
+        args.view.rerender(
+          <QueryClientProvider client={args.queryClient}>
+            {tileElement(receiving.handle, COMMENT_NODE_A, args.client)}
+          </QueryClientProvider>,
+        );
+      });
+      expect(composerEditorAt(0)).toBe(composer);
+      expect(composer.getText()).toBe("Unsent words stay attached");
+    } finally {
+      release();
+    }
+  });
+
+  it("retained handoff never reanchors a deleted duplicate quote onto the other occurrence", async () => {
+    const args = await prepareBoundDraft("quoted words, then quoted words");
+    const seed = makeBodySeed(
+      "synthetic-successor",
+      "quoted words, then changed words",
+    );
+    const receiving = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
+    await receiving.announceEpoch("editor");
+    const release = receiving.handle.store
+      .getState()
+      .acquireArtifactBodyLease(NODE_A.id);
+    try {
+      await settleLeaseAttach(receiving.handle);
+      await receiving.seedDoc(NODE_A.id, seed.docGuid, false);
+      const { getArtifactFragment, getArtifactBodyAwareness } =
+        receiving.handle.store.getState();
+      const fragment = getArtifactFragment(NODE_A.id);
+      const awareness = getArtifactBodyAwareness(NODE_A.id);
+      const doc = fragment?.doc ?? null;
+      if (doc === null || fragment === null || awareness === null)
+        throw new Error("Successor fixture has no body");
+      if (args.handoff.current === null)
+        throw new Error("Handoff unregistered");
+      const prepared = args.handoff.current.prepareInstall({
+        doc,
+        fragment,
+        awareness,
+      });
+      if (prepared === null) throw new Error("Successor was refused");
+
+      act(() => {
+        prepared.install();
+        const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+        expect(draft?.bodyDoc === args.bodyDoc).toBe(true);
+        expect(draft?.from).toBe(args.rangeStart);
+        args.view.rerender(
+          <QueryClientProvider client={args.queryClient}>
+            {tileElement(receiving.handle, COMMENT_NODE_A, args.client)}
+          </QueryClientProvider>,
+        );
+      });
+      expect(latestBodyEditor()).toBe(args.editor);
+      const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+      expect(draft?.draftId).toBe(args.draft.draftId);
+      expect(JSON.stringify(draft?.composer?.content)).toContain(
+        "Unsent words stay attached",
+      );
+      expect({
+        boundToSuccessor: draft?.bodyDoc === doc,
+        from: draft?.from,
+      }).toEqual({ boundToSuccessor: false, from: args.rangeStart });
+    } finally {
+      release();
+    }
+  });
+
+  it("review fallback never reanchors a deleted duplicate quote onto the other occurrence", async () => {
+    const args = await prepareBoundDraft("quoted words, then quoted words");
+    const seed = makeBodySeed(
+      "synthetic-successor",
+      "quoted words, then changed words",
+    );
+    const receiving = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
+    await receiving.announceEpoch("editor");
+    const release = receiving.handle.store
+      .getState()
+      .acquireArtifactBodyLease(NODE_A.id);
+    try {
+      await settleLeaseAttach(receiving.handle);
+      await receiving.seedDoc(NODE_A.id, seed.docGuid, false);
+      const { getArtifactFragment, getArtifactBodyAwareness } =
+        receiving.handle.store.getState();
+      const fragment = getArtifactFragment(NODE_A.id);
+      const awareness = getArtifactBodyAwareness(NODE_A.id);
+      const doc = fragment?.doc ?? null;
+      if (doc === null || fragment === null || awareness === null)
+        throw new Error("Successor fixture has no body");
+      if (args.handoff.current === null)
+        throw new Error("Handoff unregistered");
+      const prepared = args.handoff.current.prepareInstall({
+        doc,
+        fragment,
+        awareness,
+      });
+      if (prepared === null) throw new Error("Successor was refused");
+
+      const rejectInstall = vi
+        .spyOn(args.editor.view, "updateState")
+        .mockImplementationOnce(() => {
+          throw new Error("Synthetic view installation fault");
+        });
+      act(() => {
+        try {
+          prepared.install();
+        } catch (error) {
+          prepared.fallback(error);
+        }
+        rejectInstall.mockRestore();
+        const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+        expect(draft?.bodyDoc === args.bodyDoc).toBe(true);
+        expect(draft?.from).toBe(args.rangeStart);
+        args.view.rerender(
+          <QueryClientProvider client={args.queryClient}>
+            {tileElement(receiving.handle, COMMENT_NODE_A, args.client)}
+          </QueryClientProvider>,
+        );
+      });
+      await waitFor(() => {
+        expect(latestBodyEditor()).not.toBe(args.editor);
+        expect(latestBodyEditor()?.getText()).toBe(
+          "quoted words, then changed words",
+        );
+      });
+      const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+      expect(draft?.draftId).toBe(args.draft.draftId);
+      expect(JSON.stringify(draft?.composer?.content)).toContain(
+        "Unsent words stay attached",
+      );
+      expect({
+        boundToSuccessor: draft?.bodyDoc === doc,
+        from: draft?.from,
+      }).toEqual({ boundToSuccessor: false, from: args.rangeStart });
+    } finally {
+      release();
+    }
+  });
+
+  it("retains an open composer during a move and clears it on positive loss", async () => {
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
+    const composer = composerEditorAt(0);
+    fixture.moving = true;
+    fixture.commentsUnavailable = true;
+    args.view.rerender(
+      <QueryClientProvider client={args.queryClient}>
+        {tileElement(args.rig.handle, COMMENT_NODE_A, args.client)}
+      </QueryClientProvider>,
+    );
+    expect(latestBodyEditor()).toBe(args.editor);
+    expect(composerEditorAt(0)).toBe(composer);
+    expect(composer.getText()).toBe("Unsent words stay attached");
+    await args.rig.seedDoc(NODE_A.id, "bound-draft-seed", true);
+    expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
+    expect(composerEditors()).toHaveLength(0);
+  });
 
   it("a cold first open reported retrying keeps the skeleton, never a reconnect sentence", async () => {
     const rig = rigUnderTest();
@@ -1640,6 +1896,89 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     view.unmount();
   });
 
+  it("restores a hidden comment draft during install without rebuilding or writing either body", async () => {
+    const args = await prepareLiveDraft("computer", "pool", undefined);
+    const staleText = args.originalText.replace("quoted ", "");
+    const staleSeed = makeBodySeed("stale-draft", staleText);
+    const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, staleSeed]]));
+    const registration: { current: EditorHandoff | null } = { current: null };
+    Object.assign(rig.handle, {
+      registerBodyEditorInstall: (
+        _artifactId: string,
+        handoff: EditorHandoff,
+      ) => {
+        registration.current = handoff;
+        return () => {
+          registration.current = null;
+        };
+      },
+    });
+    await rig.announceEpoch("editor");
+    const view = render(
+      <QueryClientProvider client={args.queryClient}>
+        {tileElement(rig.handle, COMMENT_NODE_A, args.receivingClient)}
+      </QueryClientProvider>,
+    );
+    await settleLeaseAttach(rig.handle);
+    await rig.seedDoc(NODE_A.id, staleSeed.docGuid, false);
+    const editor = latestBodyEditor();
+    const outgoing =
+      rig.handle.store.getState().getArtifactFragment(NODE_A.id)?.doc ?? null;
+    const handoff = registration.current;
+    if (editor === undefined || outgoing === null || handoff === null)
+      throw new Error("Expected a mounted editor with a registered handoff");
+    expect(editor.getText()).toBe(staleText);
+    expect(composerEditors()).toHaveLength(0);
+
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment(artifactBodyFragmentName(NODE_A.id));
+    Y.applyUpdate(
+      doc,
+      makeBodySeed("restored-draft", args.originalText).update,
+    );
+    const awareness = new Awareness(doc);
+    const outgoingWrite = vi.fn();
+    const successorWrite = vi.fn();
+    outgoing.on("update", outgoingWrite);
+    doc.on("update", successorWrite);
+    try {
+      expect(handoff.drain()).toBe(true);
+      const prepared = handoff.prepareInstall({ doc, fragment, awareness });
+      if (prepared === null) throw new Error("Successor was refused");
+      const successorTransaction = vi.fn();
+      doc.on("afterTransaction", successorTransaction);
+      try {
+        act(() => {
+          try {
+            prepared.install();
+          } catch (error) {
+            prepared.fallback(error);
+            throw error;
+          }
+        });
+      } finally {
+        doc.off("afterTransaction", successorTransaction);
+      }
+      expect(successorTransaction).toHaveBeenCalled();
+      expect(successorWrite).not.toHaveBeenCalled();
+      expect(outgoingWrite).not.toHaveBeenCalled();
+      expect(latestBodyEditor()).toBe(editor);
+      expect(handoff.ownsBinding({ doc, fragment, awareness })).toBe(true);
+      expect([editor.state.selection.from, editor.state.selection.to]).toEqual([
+        args.rangeStart,
+        args.rangeEnd,
+      ]);
+      expect(composerEditorAt(0).getText()).toBe(
+        "Unsent words survive handover",
+      );
+    } finally {
+      view.unmount();
+      outgoing.off("update", outgoingWrite);
+      awareness.destroy();
+      doc.destroy();
+    }
+  });
+
   it("keeps an unmatched replacement hidden until an own body edit retires the draft", async () => {
     const args = await prepareLiveDraft("pool", "computer", undefined);
     const staleText = args.originalText.replace("quoted ", "");
@@ -1727,7 +2066,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
 
   it("tracks a remote insert before the quote independently of the editor selection and submits the shifted range", async () => {
-    const args = await prepareBoundDraft();
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
     const insertText = "A remote prefix ";
     await applyRemoteBodyMutation(
       args.editor,
@@ -1802,7 +2143,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   ])(
     "a remote insert $label the quote $remains draft state",
     async ({ mutate, remains }) => {
-      const args = await prepareBoundDraft();
+      const args = await prepareBoundDraft(
+        "The quoted words remain visible here!",
+      );
       await applyRemoteBodyMutation(
         args.editor,
         args.bodyDoc,
@@ -1832,7 +2175,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   );
 
   it("retires a bound draft when a local edit changes the frozen quote", async () => {
-    const args = await prepareBoundDraft();
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
 
     act(() => {
       args.editor.commands.insertContentAt(args.rangeStart + 6, "-changed");
@@ -1851,7 +2196,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   });
 
   it("retires the bound draft when a remote Yjs update deletes its paragraph", async () => {
-    const args = await prepareBoundDraft();
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
     await applyRemoteBodyMutation(
       args.editor,
       args.bodyDoc,
@@ -2134,7 +2481,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(screen.getByTestId("editor-content").dataset.editorReady).toBe(
       "true",
     );
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("false");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
     expect(rig.outboundWrites).toHaveLength(writesBeforeMarkedSeed);
 
     const queuedParagraph = new Y.XmlElement("paragraph");
@@ -2145,7 +2492,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     const writesBeforeWritableSeed = rig.outboundWrites.length;
     await rig.seedDoc(NODE_A.id, "guid-1", false);
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("true");
+    expect(latestBodyEditor()?.isEditable).toBe(true);
     expect(rig.outboundWrites).toHaveLength(writesBeforeWritableSeed + 1);
     const visibleEditor = screen.getByTestId("editor-content");
     expect(visibleEditor.textContent).toContain("local edit");
@@ -2216,7 +2563,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(screen.getByTestId("editor-content").dataset.editorReady).toBe(
       "true",
     );
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("false");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
     expect(rig.outboundWrites).toHaveLength(writesBeforeReattach);
   });
 
@@ -2231,9 +2578,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(editorContent.dataset.editable).toBe("true");
 
     await rig.seedDoc(NODE_A.id, "guid-viewer", true);
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("false");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
     await rig.seedDoc(NODE_A.id, "guid-viewer", false);
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("true");
+    expect(latestBodyEditor()?.isEditable).toBe(true);
     expect(rig.outboundWrites).toHaveLength(0);
   });
 
@@ -2243,9 +2590,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await mountTile(rig.handle, NODE_A);
     await rig.seedDoc(NODE_A.id, "guid-owner", false);
 
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("true");
+    expect(latestBodyEditor()?.isEditable).toBe(true);
     await rig.seedDoc(NODE_A.id, "guid-owner", true);
-    expect(screen.getByTestId("editor-content").dataset.editable).toBe("false");
+    expect(latestBodyEditor()?.isEditable).toBe(false);
     expect(rig.outboundWrites).toHaveLength(0);
   });
 
@@ -2312,5 +2659,36 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(JSON.stringify(retainedBody?.toJSON())).toContain(
       "outgoing local edit",
     );
+  });
+  it("retained toolbar cannot write after the real lane marks its tile read-only", async () => {
+    fixture.mountToolbar = true;
+    const seed = makeBodySeed("synthetic-read-only-seed", "Alpha target");
+    const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
+    const queryClient = createAppQueryClient();
+    fixture.mountDraftPopover = true;
+    await rig.announceEpoch("owner");
+    render(
+      <QueryClientProvider client={queryClient}>
+        {tileElement(rig.handle, COMMENT_NODE_A, null)}
+      </QueryClientProvider>,
+    );
+    await settleLeaseAttach(rig.handle);
+    await rig.seedDoc(NODE_A.id, seed.docGuid, false);
+    const editor = latestBodyEditor();
+    const fragment = rig.handle.store.getState().getArtifactFragment(NODE_A.id);
+    if (editor === undefined || fragment === null)
+      throw new Error("Missing live editor");
+    act(() => {
+      editor.view.focus();
+      editor.commands.setTextSelection({ from: 1, to: 6 });
+    });
+    const bold = await screen.findByRole("button", { name: "Bold" });
+    expect(bold.isConnected).toBe(true);
+    const before = fragment.toJSON();
+    await rig.seedDoc(NODE_A.id, seed.docGuid, true);
+    expect(latestBodyEditor()).toBe(editor);
+    expect(editor.view.dom.getAttribute("contenteditable")).toBe("false");
+    if (bold.isConnected) fireEvent.click(bold);
+    expect(fragment.toJSON()).toBe(before);
   });
 });

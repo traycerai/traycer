@@ -264,27 +264,27 @@ describe("focus in a collaborative document tile", () => {
   });
 
   it.each(["comment anchors", "the placeholder"])(
-    "keeps the caret when %s rebuild the editor on the same document",
+    "keeps the caret when %s change on the same document",
     async (change) => {
       const { update } = await mountTile("focus-rebuild");
       const oldEditor = placeCaret();
       if (change === "comment anchors") projection.commentsUnavailable = true;
       else projection.children = ["child"];
       update(false);
-      expect(editorRoot()).not.toBe(oldEditor);
+      expect(editorRoot()).toBe(oldEditor);
       expectCaret();
     },
   );
 
-  it("gives the caret back after a read-only editor is replaced on the same document", async () => {
+  it("keeps the editor and caret through a read-only flip", async () => {
     const { update } = await mountTile("focus-permission");
     const oldEditor = placeCaret();
     projection.viewer = true;
     update(false);
     const readOnlyEditor = editorRoot();
-    expect(readOnlyEditor).not.toBe(oldEditor);
+    expect(readOnlyEditor).toBe(oldEditor);
     expect(readOnlyEditor.getAttribute("contenteditable")).toBe("false");
-    expect(document.activeElement).not.toBe(readOnlyEditor);
+    expect(document.activeElement).toBe(readOnlyEditor);
 
     projection.viewer = false;
     update(false);
@@ -320,7 +320,7 @@ describe("focus in a collaborative document tile", () => {
     },
   );
 
-  it("keeps the caret through a rebuild before a sealed view has blurred", async () => {
+  it("keeps the caret when a sealed view remains mounted", async () => {
     const { rig, update } = await mountTile("focus-sealed-rebuild");
     const oldEditor = placeCaret();
     const seal = rig.poolHandle.sealBodyWriter;
@@ -330,7 +330,7 @@ describe("focus in a collaborative document tile", () => {
     expect(document.activeElement).toBe(oldEditor);
     projection.commentsUnavailable = true;
     update(false);
-    expect(editorRoot()).not.toBe(oldEditor);
+    expect(editorRoot()).toBe(oldEditor);
     act(release);
     expectCaret();
   });
