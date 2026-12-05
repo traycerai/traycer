@@ -5,6 +5,17 @@
  * own entry, and none of these touches the pool's session.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  clearHostKeyPinStore,
+  holdHostPqKeyDigest,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import { hostPqKeyDigest } from "@traycer/protocol/host-transport/remote/noise-channel";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -121,6 +132,7 @@ function remoteEntry(
       lastSeenAt: null,
     },
     publicKey,
+    pqPublicKey: "pq-k",
     relayFuseGrace: false,
     owner: null,
     sandbox: {
@@ -187,11 +199,18 @@ function harness() {
     },
   );
   const otherHost = remoteEntry("host-b", "key-b");
+  const digestHost: RemoteHostDirectoryEntry = {
+    ...remoteEntry("host-digest", staticKeyHex("host-digest")),
+    sandbox: null,
+    owner: { kind: "user", id: bearer.identity.userId },
+    pqPublicKey: pqKeyWire("host-digest"),
+  };
   const entries = (): readonly HostDirectoryEntry[] => [
     localEntry,
     sandbox,
     physicalHost,
     otherHost,
+    digestHost,
     poolEntry,
   ];
   const hostTokens = inertHostTokenSource();
@@ -232,8 +251,46 @@ function harness() {
   return {
     sessions,
     request,
+    requestFailure: async (
+      entry: HostDirectoryEntry,
+      withTimeout: boolean,
+    ): Promise<unknown> => {
+      const options = {
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+        idempotencyKey: null,
+        authority: {
+          endpoint: {
+            hostId: entry.hostId,
+            websocketUrl: entry.websocketUrl ?? "",
+          },
+          bearer,
+          abortSignal: new AbortController().signal,
+        },
+      };
+      const call = withTimeout
+        ? binding.messenger.requestWithResponseTimeout(
+            "host.status",
+            {},
+            1_000,
+            options,
+          )
+        : binding.messenger.request("host.status", {}, options);
+      return call.then(
+        () => null,
+        (error: unknown) => error,
+      );
+    },
     rotateSandboxKey: () => {
       sandbox = remoteEntry("sandbox-a", "key-2");
+      return sandbox;
+    },
+    setSandbox: (entry: RemoteHostDirectoryEntry) => {
+      sandbox = entry;
+      return sandbox;
+    },
+    rekeySandboxPq: (pqPublicKey: string | null) => {
+      sandbox = { ...sandbox, pqPublicKey };
       return sandbox;
     },
     physicalHost: () => physicalHost,
@@ -324,6 +381,94 @@ describe("RuntimeHostMessenger binding map", () => {
     expect(sessionFor(h.sessions, "sandbox-a/key-1").closeCalls).toBe(1);
     expect(sessionFor(h.sessions, "sandbox-a/key-2").closeCalls).toBe(0);
     expect(sessionFor(h.sessions, "pool").closeCalls).toBe(0);
+    h.dispose();
+  });
+
+  describe("a K that does not hash to the digest held for its host and S", () => {
+    const digestHostId = "host-digest";
+    const digestS = staticKeyHex("host-digest");
+    const ownKey = pqKeyWire("host-digest");
+
+    function digestRow(): RemoteHostDirectoryEntry {
+      return {
+        ...remoteEntry(digestHostId, digestS),
+        sandbox: null,
+        owner: { kind: "user", id: bearer.identity.userId },
+        pqPublicKey: ownKey,
+      };
+    }
+
+    async function hold(forKey: string): Promise<void> {
+      const bytes = Uint8Array.from(Buffer.from(forKey, "base64"));
+      holdHostPqKeyDigest(digestHostId, digestS, await hostPqKeyDigest(bytes));
+    }
+
+    afterEach(() => {
+      clearHostKeyPinStore();
+    });
+
+    it.each([
+      { label: "request", withTimeout: false },
+      { label: "requestWithResponseTimeout", withTimeout: true },
+    ])(
+      "$label: is the ordinary connection failure, marked not sent, with no transport built",
+      async ({ withTimeout }) => {
+        const h = harness();
+        await hold(pqKeyWire("another-valid-key"));
+
+        const error = await h.requestFailure(digestRow(), withTimeout);
+
+        expect(error).toBeInstanceOf(HostTransportFailureError);
+        expect(
+          error instanceof HostTransportFailureError &&
+            wasRequestNotSent(error),
+        ).toBe(true);
+        expect(
+          String(error instanceof Error ? error.message : ""),
+        ).not.toContain("malformed");
+        expect(mocks.createRemoteHostTransport).not.toHaveBeenCalled();
+        h.dispose();
+      },
+    );
+
+    it.each([
+      { label: "request", withTimeout: false },
+      { label: "requestWithResponseTimeout", withTimeout: true },
+    ])(
+      "$label: a K that matches the held digest builds its transport as usual",
+      async ({ withTimeout }) => {
+        const h = harness();
+        await hold(ownKey);
+
+        const error = await h.requestFailure(digestRow(), withTimeout);
+
+        expect(error).toBeNull();
+        expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(1);
+        h.dispose();
+      },
+    );
+  });
+
+  it("rebuilds the sandbox's binding when only its K changes, and the new K reaches transport construction with the same S", async () => {
+    const h = harness();
+    const sandboxS = staticKeyHex("sandbox-k-only");
+    const firstK = pqKeyWire("sandbox-k-only-1");
+    const secondK = pqKeyWire("sandbox-k-only-2");
+    const first = h.setSandbox({
+      ...remoteEntry("sandbox-a", sandboxS),
+      pqPublicKey: firstK,
+    });
+    await h.request(first);
+    expect(h.opened.at(0)?.hostPqPublicKey).toBe(firstK);
+
+    const rekeyed = h.rekeySandboxPq(secondK);
+    await h.request(rekeyed);
+
+    expect(h.opened).toHaveLength(2);
+    expect(h.opened.at(1)?.hostPublicKey).toBe(sandboxS);
+    expect(h.opened.at(1)?.hostPqPublicKey).toBe(secondK);
+    expect(h.sessions[0]?.closeCalls).toBe(1);
+    expect(h.sessions[1]?.closeCalls).toBe(0);
     h.dispose();
   });
 

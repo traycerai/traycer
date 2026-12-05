@@ -1,3 +1,5 @@
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { NOISE_SUITE_V1 } from "@traycer/protocol/crypto/noise";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostStatusUpdateOperationV2 } from "@traycer/protocol/host/status/index";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
@@ -226,7 +228,7 @@ function readySession(): FakeSession {
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,
-    noiseSuite: () => null,
+    noiseSuite: () => NOISE_SUITE_V1,
     terminalFatal: () => null,
     close: () => undefined,
   };
@@ -243,7 +245,8 @@ function remoteIdentity(hostId: string): RemoteSessionIdentity {
   return {
     hostId,
     userId: "user-1",
-    hostPublicKey: `pubkey-${hostId}`,
+    hostPublicKey: staticKeyHex(hostId),
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${hostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",

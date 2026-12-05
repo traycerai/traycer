@@ -1,10 +1,13 @@
 import { useEffect, type ReactNode } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { appLogger } from "@/lib/logger";
-import { useAuthService } from "@/lib/host";
+import { useAuthService, useHostDirectory } from "@/lib/host";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
-import type { AuthSessionSnapshot } from "@/lib/auth/auth-service";
+import { authQueryKeys } from "@/lib/query-keys";
+import type { AuthService, AuthSessionSnapshot } from "@/lib/auth/auth-service";
+import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type {
   DesktopAuthSessionRefusalReason,
   DesktopAuthSessionSnapshot,
@@ -43,6 +46,46 @@ import type {
  */
 const LOCAL_HOLD_RESEND_MS = 60_000;
 
+/** Reask an active registry query once after its current attempt settles. */
+function recoverRegisteredHostsQuery(
+  queryClient: QueryClient,
+  auth: AuthService,
+  era: AuthEra,
+  isCurrent: () => boolean,
+): (() => void) | null {
+  const key = authQueryKeys.registeredHosts(auth, era.identity);
+  const cache = queryClient.getQueryCache();
+  const query = cache.find({ queryKey: key, exact: true });
+  if (query === undefined || !query.isActive()) return null;
+  const reask = (): void => {
+    if (isCurrent() && query.isActive() && query.state.status === "error") {
+      void queryClient.refetchQueries(
+        { queryKey: key, exact: true, type: "active" },
+        { cancelRefetch: false },
+      );
+    }
+  };
+  if (query.state.fetchStatus === "idle") {
+    reask();
+    return null;
+  }
+  const stop = cache.subscribe((event) => {
+    if (event.query !== query) return;
+    if (event.type === "removed" || !query.isActive() || !isCurrent()) {
+      stop();
+    } else if (
+      event.type === "updated" &&
+      (event.action.type === "error" ||
+        (event.action.type === "success" && event.action.manual !== true) ||
+        query.state.fetchStatus === "idle")
+    ) {
+      stop();
+      if (event.action.type === "error") reask();
+    }
+  });
+  return stop;
+}
+
 export interface WindowsBridgeAuthSessionBridgeProps {
   readonly children: ReactNode;
 }
@@ -52,6 +95,8 @@ export function WindowsBridgeAuthSessionBridge(
 ): ReactNode {
   const bridge = useWindowsBridge();
   const auth = useAuthService();
+  const directory = useHostDirectory();
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     if (bridge === null) {
@@ -59,6 +104,8 @@ export function WindowsBridgeAuthSessionBridge(
     }
 
     let projectingInbound = false;
+    let active = true;
+    let stopQueryRecovery: (() => void) | null = null;
     let lastWrittenSerialized: string | null = null;
     let lastLocalRestoreSerialized: string | null = null;
     // The session main refused for want of its signing keys (no network) and
@@ -137,12 +184,18 @@ export function WindowsBridgeAuthSessionBridge(
     };
 
     const writeOutbound = (snapshot: AuthSessionSnapshot): void => {
-      if (projectingInbound) return;
+      if (projectingInbound) {
+        stopQueryRecovery?.();
+        stopQueryRecovery = null;
+        return;
+      }
       // Only a signed-in session is held: a sign-out, a sign-in starting or a
       // session demoted to unverified (which restores locally on its own)
       // ends the hold and its timer.
       if (snapshot.status !== "signed-in") releaseLocalHold();
       if (snapshot.status === "unverified") {
+        stopQueryRecovery?.();
+        stopQueryRecovery = null;
         // Main needs a local identity to select the already-running host.
         // It reads that identity from disk rather than trusting this profile;
         // siblings still derive their own offline session independently.
@@ -157,15 +210,59 @@ export function WindowsBridgeAuthSessionBridge(
       if (serialized === lastWrittenSerialized) {
         return;
       }
+      stopQueryRecovery?.();
+      stopQueryRecovery = null;
       // A different session (a rotated token, another sign-in) is not the one
       // held: it is handed over afresh and takes its own fallback if it must.
       if (heldLocally !== null && heldLocally !== serialized)
         releaseLocalHold();
       lastWrittenSerialized = serialized;
+      const era = auth.currentAuthEra();
+      const isCurrent = (): boolean => {
+        const live = auth.currentAuthEra();
+        return (
+          active &&
+          lastWrittenSerialized === serialized &&
+          live.identity === era.identity &&
+          live.credentialGeneration === era.credentialGeneration &&
+          serializeDesktopSnapshot(
+            toDesktopSnapshot(auth.getCurrentSessionSnapshot()),
+          ) === serialized
+        );
+      };
       void bridge.authSession.set(desktopSnapshot).then(
         (result) => {
           if (result.outcome !== "refused") {
             releaseLocalHold();
+            if (
+              result.outcome === "accepted" &&
+              desktopSnapshot.status === "signed-in" &&
+              isCurrent()
+            ) {
+              stopQueryRecovery = recoverRegisteredHostsQuery(
+                queryClient,
+                auth,
+                era,
+                isCurrent,
+              );
+              // A list can reach main before main has verified this projection.
+              // Join that read, then reask once if it failed for this session.
+              void (async () => {
+                if (!isCurrent()) return;
+                if (directory.isRefreshing())
+                  await directory.refreshForEra(era);
+                if (!isCurrent() || !directory.hasFailedDiscovery()) return;
+                await directory.refreshForEra(era);
+              })().catch((cause: unknown) => {
+                appLogger.warn(
+                  "[auth] could not refresh hosts after verification",
+                  {
+                    cause:
+                      cause instanceof Error ? cause.message : String(cause),
+                  },
+                );
+              });
+            }
             return;
           }
           // The latch is an echo suppressor, not a record of what the bridge
@@ -254,6 +351,8 @@ export function WindowsBridgeAuthSessionBridge(
       if (serialized === lastWrittenSerialized) {
         return;
       }
+      stopQueryRecovery?.();
+      stopQueryRecovery = null;
       lastWrittenSerialized = serialized;
       projectingInbound = true;
       const projection = fromDesktopSnapshot(snapshot);
@@ -316,6 +415,8 @@ export function WindowsBridgeAuthSessionBridge(
     const disposeWake = onWakeReconnect(resendWhileHeldLocally);
 
     return () => {
+      active = false;
+      stopQueryRecovery?.();
       disposeWake();
       releaseLocalHold();
       sessionSubscription.dispose();
@@ -323,7 +424,7 @@ export function WindowsBridgeAuthSessionBridge(
       revokeSubscription.dispose();
       verdictLossSubscription?.dispose();
     };
-  }, [auth, bridge]);
+  }, [auth, bridge, directory, queryClient]);
 
   return <>{props.children}</>;
 }

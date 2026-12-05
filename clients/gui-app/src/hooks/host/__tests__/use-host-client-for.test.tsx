@@ -120,6 +120,7 @@ const OFFLINE_REMOTE_TARGET: RemoteHostDirectoryEntry = {
   transportDialability: "not-dialable",
   publicKey: "public-key",
   owner: null,
+  pqPublicKey: "pq-k",
   relayFuseGrace: false,
   sandbox: null,
   remoteStatus: {

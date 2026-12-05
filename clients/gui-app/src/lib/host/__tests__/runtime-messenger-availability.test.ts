@@ -261,6 +261,7 @@ const remoteEntry: RemoteHostDirectoryEntry = {
   },
   publicKey: "pubkey-b",
   owner: null,
+  pqPublicKey: "pq-k",
   relayFuseGrace: false,
   sandbox: null,
 };

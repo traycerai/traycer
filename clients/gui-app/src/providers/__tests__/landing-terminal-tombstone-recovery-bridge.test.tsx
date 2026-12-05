@@ -1,3 +1,7 @@
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -1152,7 +1156,8 @@ describe("<LandingTerminalTombstoneRecoveryBridge />", () => {
       displayName: "Host B",
       platform: "Ubuntu",
       kind: "personal",
-      publicKey: "pubkey-b",
+      publicKey: staticKeyHex("pubkey-b"),
+      pqPublicKey: pqKeyWire("pubkey-b"),
       createdAt: "2026-08-01T00:00:00.000Z",
       updatePolicy: "manual",
       status: {
@@ -1231,7 +1236,8 @@ describe("<LandingTerminalTombstoneRecoveryBridge />", () => {
         displayName: "Host B",
         platform: "Ubuntu",
         kind: "personal",
-        publicKey: "pubkey-b",
+        publicKey: staticKeyHex("pubkey-b"),
+        pqPublicKey: pqKeyWire("pubkey-b"),
         createdAt: "2026-08-01T00:00:00.000Z",
         updatePolicy: "manual",
         status: {

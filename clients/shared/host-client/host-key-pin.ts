@@ -1,3 +1,10 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+import {
+  decodeHostPublicKey,
+  decodeHostPqPublicKey,
+  PQ_KEY_DIGEST_LABEL,
+} from "@traycer/protocol/host-transport/remote/noise-channel";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 
 /**
@@ -17,11 +24,9 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
  * into a one-shot that has to win the enrolment race and is visible forever
  * after.
  *
- * Placement: this runs where the key ENTERS the client, in the registry read,
- * rather than at the handshake. Every consumer - the renderer's directory, the
- * desktop's own browser-sessions transport - takes its key from that one read,
- * so one gate here covers all of them, and a refused host never reaches a
- * surface that could offer to dial it.
+ * Registry consumers admit rows before publishing them, and the dial gate
+ * checks them again before starting a handshake. A post-quantum key is held
+ * against the host and its static key, and an absent key cannot erase it.
  */
 
 /** The store a shell backs the pins with; see `installHostKeyPinStore`. */
@@ -42,6 +47,13 @@ export interface HostKeyPinStore {
    * caller refuses the host.
    */
   pin(hostId: string, publicKey: string): Promise<string>;
+  /** PQ pin access follows the same atomic first-write rule as the static pin. */
+  readPq(hostId: string, publicKey: string): Promise<string | null>;
+  pinPq(
+    hostId: string,
+    publicKey: string,
+    pqPublicKey: string,
+  ): Promise<string>;
   /**
    * Where the pins live, for the recovery instruction. There is no UI for
    * un-pinning a host and this deliberately does not invent one: a key change
@@ -52,7 +64,7 @@ export interface HostKeyPinStore {
 }
 
 /**
- * A host answered with a different static key than the one this client pinned.
+ * A host answered with a different key or key digest than the one pinned.
  *
  * Carries the host it names and both keys - a public key is public, and the
  * pair is exactly what a person needs to decide whether they rebuilt that
@@ -70,7 +82,7 @@ export class HostKeyPinMismatchError extends Error {
     readonly pinLocation: string;
   }) {
     super(
-      `Host ${input.hostId} presented Noise static key ${input.offeredKey} where ${input.pinnedKey} was pinned. ` +
+      `Host ${input.hostId} presented key ${input.offeredKey} where ${input.pinnedKey} was pinned. ` +
         `The host is being refused rather than dialed. If you rebuilt or re-enrolled that machine, remove its entry from ${input.pinLocation} and reconnect; ` +
         `if you did not, the key change is not the host's.`,
     );
@@ -93,12 +105,176 @@ interface InstalledPinning {
 }
 
 let installed: InstalledPinning | null = null;
+const heldPqKeys = new Map<string, string>();
+const heldPqDigests = new Map<string, Uint8Array>();
+const keyObservers = new Set<(hostId: string, publicKey: string) => void>();
 
+function identityKey(hostId: string, publicKey: string): string {
+  try {
+    return JSON.stringify([
+      hostId,
+      "decoded",
+      bytesToHex(decodeHostPublicKey(publicKey)),
+    ]);
+  } catch {
+    return JSON.stringify([hostId, "invalid", publicKey]);
+  }
+}
+
+export function canonicalHostStaticKey(publicKey: string): string {
+  try {
+    return bytesToHex(decodeHostPublicKey(publicKey));
+  } catch {
+    return publicKey;
+  }
+}
+
+export function sameHostStaticKey(
+  hostId: string,
+  first: string,
+  second: string,
+): boolean {
+  return identityKey(hostId, first) === identityKey(hostId, second);
+}
+
+export function observeHostPqKey(
+  listener: (hostId: string, publicKey: string) => void,
+): () => void {
+  keyObservers.add(listener);
+  return () => {
+    keyObservers.delete(listener);
+  };
+}
+
+function holdPqKey(hostId: string, publicKey: string, key: string): void {
+  const identity = identityKey(hostId, publicKey);
+  const first = !heldPqKeys.has(identity);
+  heldPqKeys.set(identity, key);
+  if (first)
+    for (const observer of keyObservers) {
+      try {
+        observer(hostId, publicKey);
+      } catch (error) {
+        console.error("[host-key-pin] key observer failed", error);
+      }
+    }
+}
+
+export function resolveHeldHostPqKey(
+  hostId: string,
+  publicKey: string,
+  offered: string | null,
+): string | null {
+  return offered ?? heldPqKeys.get(identityKey(hostId, publicKey)) ?? null;
+}
+
+/** A stable, process-admitted identity; unusable offers stay distinct from keyless ones. */
+export function admittedHostKeyIdentity(
+  hostId: string,
+  publicKey: string,
+  offered: string | null,
+): string {
+  return admittedHostKeyState(hostId, publicKey, offered).identity;
+}
+
+export function admittedHostKeySuite(
+  hostId: string,
+  publicKey: string,
+  offered: string | null,
+): 1 | 2 | null {
+  return admittedHostKeyState(hostId, publicKey, offered).suite;
+}
+
+function admittedHostKeyState(
+  hostId: string,
+  publicKey: string,
+  offered: string | null,
+): { readonly identity: string; readonly suite: 1 | 2 | null } {
+  const unusable = {
+    identity: JSON.stringify(["unusable", hostId, publicKey, offered]),
+    suite: null,
+  };
+  try {
+    const staticKey = bytesToHex(decodeHostPublicKey(publicKey));
+    const key = offered;
+    if (key !== null) decodeHostPqPublicKey(key);
+    const suite = key === null ? 1 : 2;
+    return {
+      identity: JSON.stringify(["admitted", hostId, staticKey, key, suite]),
+      suite,
+    };
+  } catch {
+    return unusable;
+  }
+}
+
+export function holdHostPqKeyDigest(
+  hostId: string,
+  publicKey: string,
+  digest: Uint8Array,
+): void {
+  heldPqDigests.set(identityKey(hostId, publicKey), digest.slice());
+}
+
+function pqDigest(key: string): Uint8Array {
+  return sha256(
+    concatBytes(utf8ToBytes(PQ_KEY_DIGEST_LABEL), decodeHostPqPublicKey(key)),
+  );
+}
+
+function matchesDigest(key: string, expected: Uint8Array): boolean {
+  const actual = pqDigest(key);
+  return (
+    actual.length === expected.length &&
+    actual.every((byte, index) => byte === expected[index])
+  );
+}
+
+/** Whether a valid offered key conflicts with a digest learned by this process. */
+export function hostPqKeyConflictsWithDigest(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+): boolean {
+  if (pqPublicKey === null) return false;
+  const digest = heldPqDigests.get(identityKey(hostId, publicKey));
+  if (digest === undefined) return false;
+  try {
+    return !matchesDigest(pqPublicKey, digest);
+  } catch {
+    return false;
+  }
+}
+
+/** The caller validates K before passing it here. */
+export function acceptHostPqKeyForDial(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+): boolean {
+  const identity = identityKey(hostId, publicKey);
+  const held = heldPqKeys.get(identity);
+  if (pqPublicKey === null)
+    return held === undefined && !heldPqDigests.has(identity);
+  try {
+    decodeHostPqPublicKey(pqPublicKey);
+  } catch {
+    return false;
+  }
+  const digest = heldPqDigests.get(identity);
+  if (digest !== undefined && !matchesDigest(pqPublicKey, digest)) return false;
+  if (held !== undefined && held !== pqPublicKey) return false;
+  holdPqKey(hostId, publicKey, pqPublicKey);
+  const after = heldPqDigests.get(identity);
+  return (
+    heldPqKeys.get(identity) === pqPublicKey &&
+    (after === undefined || matchesDigest(pqPublicKey, after))
+  );
+}
 /**
  * Backs pinning with a shell's durable store. Until a shell installs one,
- * {@link applyHostKeyPins} is a pass-through: a shell with nowhere durable to
- * write (a browser dev shell) cannot pin, and pretending otherwise in memory
- * would give a security answer that resets on every reload.
+ * {@link applyHostKeyPins} keeps validated keys in memory. A shell that installs
+ * a store also retains its first sight across restarts.
  */
 export function installHostKeyPinStore(pinning: InstalledPinning): void {
   installed = pinning;
@@ -107,6 +283,8 @@ export function installHostKeyPinStore(pinning: InstalledPinning): void {
 /** Drops the installed store. Test seam. */
 export function clearHostKeyPinStore(): void {
   installed = null;
+  heldPqKeys.clear();
+  heldPqDigests.clear();
 }
 
 /**
@@ -120,70 +298,154 @@ export function clearHostKeyPinStore(): void {
 export async function applyHostKeyPins(
   hosts: readonly HostListItem[],
 ): Promise<HostListItem[]> {
+  const result = await applyHostKeyPinsDeferred(hosts);
+  result.notify();
+  return result.hosts;
+}
+
+export async function applyHostKeyPinsDeferred(
+  hosts: readonly HostListItem[],
+): Promise<{ readonly hosts: HostListItem[]; readonly notify: () => void }> {
+  return applyHostKeyPinsGuarded(hosts, () => true);
+}
+
+export async function applyHostKeyPinsGuarded(
+  hosts: readonly HostListItem[],
+  isCurrent: () => boolean,
+): Promise<{ readonly hosts: HostListItem[]; readonly notify: () => void }> {
+  const notices: Array<() => void> = [];
   const pinning = installed;
-  if (pinning === null) {
-    return [...hosts];
-  }
   const admitted: HostListItem[] = [];
   for (const host of hosts) {
-    // A READ that fails is not the same as a write that fails, and it is the
-    // one direction that must not admit: something may be pinned and this
-    // process cannot see it, so admitting would accept a changed key on the
-    // strength of not having looked. Refused per host rather than thrown,
-    // because the caller's contract is a `{ kind }` union and a rejection here
-    // failed the whole registry read.
-    let pinned: string | null;
-    try {
-      pinned = await pinning.store.read(host.hostId);
-    } catch (cause) {
-      pinning.onPinWriteFailed(host.hostId, cause);
-      continue;
-    }
-    if (pinned === null) {
-      // A first-sight pin that cannot be WRITTEN still admits the host. The
-      // caller is a registry read whose contract is a `{ kind }` union, so a
-      // rejection here - a read-only userData, ENOSPC - escaped it as a throw
-      // and failed the whole host list rather than one pin. Admitting is also
-      // the right answer on its own terms: nothing is pinned, so nothing
-      // disagrees, and the pin is retried on the next read.
-      let effective: string;
+    if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+    const offered = host.pqPublicKey ?? null;
+    const identity = identityKey(host.hostId, host.publicKey);
+    let staticPinEstablished = false;
+    const report = (pinnedKey: string, offeredKey: string): void => {
+      if (pinning === null) {
+        console.warn(
+          `[host-key-pin] refusing changed key for host ${host.hostId}: pinned digest ${pinnedKey}, offered digest ${offeredKey}`,
+        );
+        return;
+      }
+      const mismatch = new HostKeyPinMismatchError({
+        hostId: host.hostId,
+        pinnedKey,
+        offeredKey,
+        pinLocation: pinning.store.describeLocation(),
+      });
+      notices.push(() => pinning.onMismatch(mismatch));
+    };
+    if (pinning !== null) {
+      let classical: string | null;
+      // An unreadable pin cannot prove this host is safe to admit.
       try {
-        effective = await pinning.store.pin(host.hostId, host.publicKey);
+        classical = await pinning.store.read(host.hostId);
       } catch (cause) {
-        pinning.onPinWriteFailed(host.hostId, cause);
+        notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        continue;
+      }
+      if (classical === null) {
+        if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+        // A failed first write is reported and retried; nothing was pinned.
+        try {
+          classical = await pinning.store.pin(host.hostId, host.publicKey);
+        } catch (cause) {
+          notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        }
+      }
+      if (classical !== null && classical !== host.publicKey) {
+        report(classical, host.publicKey);
+        continue;
+      }
+      staticPinEstablished = classical === host.publicKey;
+    }
+    if (offered !== null) {
+      try {
+        decodeHostPqPublicKey(offered);
+      } catch {
         admitted.push(host);
         continue;
       }
-      if (effective !== host.publicKey) {
-        // Another first-sight pin for this same host won the race and pinned a
-        // DIFFERENT key. That is a mismatch, not a write failure: a write
-        // failure admits (nothing is pinned, so nothing disagrees) and this
-        // host does disagree with what is now pinned.
-        pinning.onMismatch(
-          new HostKeyPinMismatchError({
-            hostId: host.hostId,
-            pinnedKey: effective,
-            offeredKey: host.publicKey,
-            pinLocation: pinning.store.describeLocation(),
-          }),
-        );
+    }
+    let durable: string | null = null;
+    if (pinning !== null) {
+      try {
+        durable = await pinning.store.readPq(host.hostId, host.publicKey);
+      } catch (cause) {
+        notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
         continue;
       }
+      if (durable !== null) {
+        try {
+          decodeHostPqPublicKey(durable);
+        } catch {
+          report(
+            "invalid",
+            offered === null ? "" : bytesToHex(pqDigest(offered)),
+          );
+          continue;
+        }
+      }
+    }
+    // Re-read after the store awaits, then claim synchronously: a concurrent
+    // first sight cannot replace a key held by this process.
+    if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+    let held = heldPqKeys.get(identity) ?? durable;
+    if (held !== null && offered !== null && held !== offered) {
+      report(bytesToHex(pqDigest(held)), bytesToHex(pqDigest(offered)));
+      continue;
+    }
+    const expected = heldPqDigests.get(identity);
+    const candidate = offered ?? held;
+    if (
+      candidate !== null &&
+      expected !== undefined &&
+      !matchesDigest(candidate, expected)
+    ) {
+      // Keep the row visible; the dialing process refuses this key.
       admitted.push(host);
       continue;
     }
-    if (pinned === host.publicKey) {
+    held ??= offered;
+    if (held === null) {
       admitted.push(host);
       continue;
     }
-    pinning.onMismatch(
-      new HostKeyPinMismatchError({
-        hostId: host.hostId,
-        pinnedKey: pinned,
-        offeredKey: host.publicKey,
-        pinLocation: pinning.store.describeLocation(),
-      }),
-    );
+    holdPqKey(host.hostId, host.publicKey, held);
+    if (pinning !== null && staticPinEstablished && durable === null) {
+      if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+      let effective: string;
+      try {
+        effective = await pinning.store.pinPq(
+          host.hostId,
+          host.publicKey,
+          held,
+        );
+      } catch (cause) {
+        // The validated key stays held even when the durable write failed.
+        notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        admitted.push({ ...host, pqPublicKey: held });
+        continue;
+      }
+      if (effective !== held) {
+        try {
+          decodeHostPqPublicKey(effective);
+        } catch {
+          report("invalid", bytesToHex(pqDigest(held)));
+          continue;
+        }
+        report(bytesToHex(pqDigest(effective)), bytesToHex(pqDigest(held)));
+        continue;
+      }
+    }
+    admitted.push({ ...host, pqPublicKey: held });
   }
-  return admitted;
+  return {
+    hosts: admitted,
+    notify: () => {
+      if (!isCurrent()) return;
+      for (const notice of notices) notice();
+    },
+  };
 }

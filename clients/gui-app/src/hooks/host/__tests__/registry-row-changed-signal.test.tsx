@@ -120,6 +120,7 @@ const rotatingHost = (publicKey: string): RemoteHostDirectoryEntry => ({
   version: "0.0.0-mock",
   transportDialability: "dialable",
   publicKey,
+  pqPublicKey: null,
   relayFuseGrace: false,
   sandbox: null,
   owner: null,

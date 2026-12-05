@@ -1,10 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   confirmRowWithin,
   ROW_CONFIRM_CEILING_MS,
 } from "@traycer-clients/shared/host-transport/row-confirmation";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+  resolveHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
 
@@ -23,6 +32,8 @@ vi.mock("../../app/logger", () => ({
   describeLogError: (error: unknown) => String(error),
 }));
 
+const ROW_S = staticKeyHex("browser-directory-row");
+
 function remoteResponse(hostId: string): HostListFetchResult {
   return {
     kind: "ok",
@@ -33,7 +44,7 @@ function remoteResponse(hostId: string): HostListFetchResult {
           displayName: "Remote",
           platform: "linux",
           kind: "personal",
-          publicKey: "cHVibGljS2V5",
+          publicKey: ROW_S,
           createdAt: "2026-01-01T00:00:00.000Z",
           updatePolicy: "auto",
           status: {
@@ -51,6 +62,10 @@ function remoteResponse(hostId: string): HostListFetchResult {
 }
 
 let now = 0;
+
+afterEach(() => {
+  clearHostKeyPinStore();
+});
 
 describe("main resolves the browser.sessions host itself", () => {
   beforeEach(() => {
@@ -229,6 +244,101 @@ describe("main resolves the browser.sessions host itself", () => {
     );
   });
 
+  it("serves a cached keyless row with the K another main read has since validated for that host and S, with no further registry read", async () => {
+    const listRegisteredHosts = vi.fn(() =>
+      Promise.resolve(remoteResponse("host-held-k")),
+    );
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => "https://authn.test",
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      bearerToken: () => "bearer",
+      listRegisteredHosts,
+      now: () => now,
+    });
+    const keyless = await directory.resolve("host-held-k");
+    expect(keyless).toMatchObject({ kind: "remote", pqPublicKey: null });
+
+    const learned = pqKeyWire("held-by-another-read");
+    expect(acceptHostPqKeyForDial("host-held-k", ROW_S, learned)).toBe(true);
+
+    expect(directory.peek("host-held-k")).toMatchObject({
+      pqPublicKey: learned,
+    });
+    expect(await directory.resolve("host-held-k")).toMatchObject({
+      pqPublicKey: learned,
+    });
+    expect(listRegisteredHosts).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a registry read that is answered after the account changed", () => {
+    function keyedResponse(
+      hostId: string,
+      publicKey: string,
+      pqPublicKey: string,
+    ): HostListFetchResult {
+      const base = remoteResponse(hostId);
+      if (base.kind !== "ok") throw new Error("expected a listing");
+      const [item] = base.response.hosts;
+      if (item === undefined) throw new Error("expected a row");
+      return {
+        kind: "ok",
+        response: { hosts: [{ ...item, publicKey, pqPublicKey }] },
+      };
+    }
+
+    it("caches no row and holds no K for the account it was begun for", async () => {
+      const hostS = staticKeyHex("browser-directory-switch");
+      const key = pqKeyWire("browser-directory-switch");
+      let bearer = "bearer-a";
+      let answer = (_result: HostListFetchResult): void => undefined;
+      const listRegisteredHosts = vi.fn(
+        () =>
+          new Promise<HostListFetchResult>((resolve) => {
+            answer = resolve;
+          }),
+      );
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => bearer,
+        listRegisteredHosts,
+        now: () => now,
+      });
+
+      const pending = directory.resolve("host-switch");
+      await vi.waitFor(() => {
+        expect(listRegisteredHosts).toHaveBeenCalledTimes(1);
+      });
+      bearer = "bearer-b";
+      answer(keyedResponse("host-switch", hostS, key));
+      await pending;
+
+      expect(directory.peek("host-switch")).toBeNull();
+      expect(acceptHostPqKeyForDial("host-switch", hostS, null)).toBe(true);
+    });
+
+    it("caches the row and holds its K for the account still current", async () => {
+      const hostS = staticKeyHex("browser-directory-current");
+      const key = pqKeyWire("browser-directory-current");
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => "bearer-a",
+        listRegisteredHosts: () =>
+          Promise.resolve(keyedResponse("host-current", hostS, key)),
+        now: () => now,
+      });
+
+      const entry = await directory.resolve("host-current");
+
+      expect(entry).toMatchObject({ pqPublicKey: key });
+      expect(resolveHeldHostPqKey("host-current", hostS, null)).toBe(key);
+    });
+  });
+
   it("publishes a refreshed owner through the trusted directory snapshot", async () => {
     const hostId = "host-2";
     let owner: HostOwnerPrincipal = { kind: "user", id: "user-1" };
@@ -320,6 +430,47 @@ describe("main resolves the browser.sessions host itself", () => {
     await directory.resolve("host-2");
 
     expect(listRegisteredHosts).toHaveBeenCalledTimes(2);
+  });
+
+  it("a re-read in which a host gains its first K, with S and every other field unchanged, replaces the cached keyless row and notifies subscribers", async () => {
+    const before: string | null = null;
+    const after = pqKeyWire("directory-gains-k");
+    let pq: string | null = before;
+    const listRegisteredHosts = vi.fn(() => {
+      const base = remoteResponse("host-2");
+      if (base.kind !== "ok") throw new Error("fixture");
+      return Promise.resolve({
+        kind: "ok",
+        response: {
+          hosts: base.response.hosts.map((host) => ({
+            ...host,
+            pqPublicKey: pq,
+          })),
+        },
+      } satisfies HostListFetchResult);
+    });
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => "https://authn.test",
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      bearerToken: () => "bearer",
+      listRegisteredHosts,
+      now: () => now,
+    });
+    const first = await directory.resolve("host-2");
+    expect(first).toMatchObject({ pqPublicKey: before });
+
+    let notified = 0;
+    directory.subscribe(() => {
+      notified += 1;
+    });
+    pq = after;
+    directory.invalidate("host-2");
+    const second = await directory.resolve("host-2");
+
+    expect(second).toMatchObject({ pqPublicKey: after });
+    expect(second).not.toBe(first);
+    expect(notified).toBeGreaterThan(0);
   });
 
   it("drops the whole cache AND the cooldown when the identity changes", async () => {

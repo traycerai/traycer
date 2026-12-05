@@ -135,13 +135,18 @@ const HOST_TOKEN = "main-host-token";
 const LOCAL_HOST_AT_FLOOR = { ...mockLocalHostEntry, version: "2.0.0" };
 const REMOTE_HOST_ID = "remote-personal-host";
 
-function remoteHostItem(appVersion: string, publicKey: string): HostListItem {
+function remoteHostItem(
+  appVersion: string,
+  publicKey: string,
+  pqPublicKey: string,
+): HostListItem {
   return {
     hostId: REMOTE_HOST_ID,
     displayName: "Remote personal host",
     platform: "linux",
     kind: "personal",
     publicKey,
+    pqPublicKey,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatePolicy: "auto",
     status: {
@@ -158,9 +163,10 @@ function remoteHostItem(appVersion: string, publicKey: string): HostListItem {
 function remoteHostEntry(
   appVersion: string,
   publicKey: string,
+  pqPublicKey: string,
 ): RemoteHostDirectoryEntry {
   return hostListItemToDirectoryEntry(
-    remoteHostItem(appVersion, publicKey),
+    remoteHostItem(appVersion, publicKey, pqPublicKey),
     "wss://relay.test/attach",
   );
 }
@@ -475,8 +481,16 @@ describe("desktop main local streams open with host tokens", () => {
   it("rejects a below-floor personal remote before transport construction and opens the exact floor", async () => {
     const peer = new RemoteMuxTestPeer();
     const { fetchMock, depsFor } = await remotePeerAttach(peer);
-    const belowFloor = remoteHostEntry("1.5.4", peer.hostPublicKey);
-    const atFloor = remoteHostEntry(MINIMUM_HOST_VERSION, peer.hostPublicKey);
+    const belowFloor = remoteHostEntry(
+      "1.5.4",
+      peer.hostPublicKey,
+      peer.hostPqPublicKeyWire,
+    );
+    const atFloor = remoteHostEntry(
+      MINIMUM_HOST_VERSION,
+      peer.hostPublicKey,
+      peer.hostPqPublicKeyWire,
+    );
 
     expect(belowFloor.kind).toBe("remote");
     expect(belowFloor.owner).toBeNull();
@@ -509,7 +523,11 @@ describe("desktop main local streams open with host tokens", () => {
   it("lists no nobody-signed-in capability on the open the main process's remote attach sends", async () => {
     const peer = new RemoteMuxTestPeer();
     const { depsFor } = await remotePeerAttach(peer);
-    const row = remoteHostEntry(MINIMUM_HOST_VERSION, peer.hostPublicKey);
+    const row = remoteHostEntry(
+      MINIMUM_HOST_VERSION,
+      peer.hostPublicKey,
+      peer.hostPqPublicKeyWire,
+    );
 
     const transport = openBrowserSessionsTransport(row, USER_A, depsFor(row));
     if (transport === null)
@@ -734,7 +752,11 @@ describe("desktop main's browser-sessions sign-in waits for the row only on a re
       response: {
         hosts: [
           {
-            ...remoteHostItem(MINIMUM_HOST_VERSION, peer.hostPublicKey),
+            ...remoteHostItem(
+              MINIMUM_HOST_VERSION,
+              peer.hostPublicKey,
+              peer.hostPqPublicKeyWire,
+            ),
             owner,
           },
         ],

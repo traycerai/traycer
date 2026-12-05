@@ -237,6 +237,7 @@ function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
     version: "1.0.0",
     transportDialability: "dialable",
     publicKey,
+    pqPublicKey: "pq-k",
     relayFuseGrace: false,
     sandbox: null,
     owner: null,
@@ -618,6 +619,7 @@ describe("a live chat session survives a degraded liveness read", () => {
       platform: "Ubuntu",
       kind: "personal",
       publicKey: "pubkey-a",
+      pqPublicKey: "pq-k",
       createdAt: "2026-08-01T00:00:00.000Z",
       updatePolicy: "manual",
       status: {

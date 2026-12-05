@@ -19,6 +19,15 @@ import {
   relayFleetRoute,
   type HostListFetchResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  applyHostKeyPinsDeferred,
+  resolveHeldHostPqKey,
+  sameHostStaticKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  decodeHostPqPublicKey,
+  decodeHostPublicKey,
+} from "@traycer/protocol/host-transport/remote/noise-channel";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
 import type {
   HostListItem,
@@ -158,7 +167,7 @@ export interface DesktopHostFleetSourceOptions {
   readonly identity: AuthorityIdentitySource;
   readonly authSession: IpcDesktopAuthSession;
   readonly host: IpcHostLifecycle;
-  /** `fetchRegisteredHostsViaHttp` in production; a double in tests. */
+  /** `fetchRegisteredHostsUnpinned` in production; a double in tests. */
   readonly listRegisteredHosts: (
     authnBaseUrl: string,
     bearerToken: string,
@@ -567,14 +576,14 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // rows it could not refresh marks them stale, which the subscription
       // forwards anyway: they are still the freshest personal rows anyone has.
       // It speaks for the personal scope alone (see `RegistryScope`).
-      this.publishAndAdopt(
+      const response = pushed.response;
+      await this.publishAndAdopt(
         identity,
         generation,
         seq,
         identitySeq,
         localHostId,
-        pushed.response,
-        scopeRows(pushed.response, PUSH_SCOPES),
+        scopeRows(response, PUSH_SCOPES),
         readAtMs,
         false,
       );
@@ -606,13 +615,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.adoptLocalIdentityRead(generation, identitySeq, localHostId);
       return { kind: "unavailable" };
     }
-    this.publishAndAdopt(
+    await this.publishAndAdopt(
       identity,
       generation,
       seq,
       identitySeq,
       localHostId,
-      result.response,
       scopeRows(result.response, REGISTRY_SCOPES),
       readAtMs,
       true,
@@ -621,32 +629,32 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   /**
-   * Published BEFORE the id projection is adopted, and published even when
-   * `applyFetched` declines to adopt (a late completion for a retired
-   * identity). Both are deliberate: the push carries the identity it was
-   * FETCHED under, so a renderer on another account drops it by the same
-   * rule the engine rejects the snapshot by - one stamp, two readers, no
-   * second staleness policy.
+   * Published before the id projection is adopted. A completed read for a
+   * retired identity is dropped before key admission or publication.
    *
    * Both fences run per scope, and a read is published when ANY scope it
    * speaks for is admitted. What a current-identity publish carries is the
    * merged fleet the adoption is about to serve - the admitted scopes from
    * this read, every other scope as held - so windows and the authority see
-   * one fleet. A retired identity's read is published verbatim, as before.
+   * one fleet.
    */
-  private publishAndAdopt(
+  private async publishAndAdopt(
     identity: { readonly identityKey: string | null },
     generation: number,
     seq: number,
     identitySeq: number,
     localHostId: string | null,
-    response: HostListResponse,
     scoped: ScopedRows,
     readAtMs: number,
     bearer: boolean,
-  ): void {
+  ): Promise<void> {
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
     const current = generation === this.options.identity.current().generation;
-    const admitted: ScopedRows = {
+    let admitted: ScopedRows = {
       personal: this.admitScope("personal", scoped, current, seq, readAtMs, {
         generation,
         bearer,
@@ -656,18 +664,152 @@ export class DesktopHostFleetSource implements HostFleetSource {
         bearer,
       }),
     };
-    if (admitted.personal === null && admitted.team === null) return;
+    if (current) {
+      for (const scope of REGISTRY_SCOPES) {
+        if (admitted[scope] !== null) continue;
+        const incoming = scoped[scope];
+        if (incoming === null) continue;
+        const otherScope = scope === "personal" ? "team" : "personal";
+        // The winner may have moved a host between scopes. Prefer its row in
+        // this scope when both scopes name it, and otherwise consult the other.
+        const currentRows = new Map(
+          [...this.rows[otherScope], ...this.rows[scope]].map((row) => [
+            row.hostId,
+            row,
+          ]),
+        );
+        const candidates = incoming.flatMap((row) => {
+          if (row.pqPublicKey == null) return [];
+          try {
+            decodeHostPublicKey(row.publicKey);
+            decodeHostPqPublicKey(row.pqPublicKey);
+          } catch {
+            return [];
+          }
+          const currentRow = currentRows.get(row.hostId);
+          if (currentRow === undefined) return [row];
+          return sameHostStaticKey(
+            row.hostId,
+            row.publicKey,
+            currentRow.publicKey,
+          )
+            ? [{ ...row, publicKey: currentRow.publicKey }]
+            : [];
+        });
+        if (candidates.length === 0) continue;
+        const observed = await applyHostKeyPinsDeferred(candidates);
+        if (
+          this.disposed ||
+          generation !== this.options.identity.current().generation
+        )
+          return;
+        observed.notify();
+        if (
+          this.disposed ||
+          generation !== this.options.identity.current().generation
+        )
+          return;
+      }
+    }
+    if (admitted.personal === null && admitted.team === null) {
+      if (current) this.publishHeldKeys(identity.identityKey, generation);
+      return;
+    }
+    const personal =
+      admitted.personal === null
+        ? null
+        : await applyHostKeyPinsDeferred(admitted.personal);
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
+    const team =
+      admitted.team === null
+        ? null
+        : await applyHostKeyPinsDeferred(admitted.team);
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
+    // Trust observations belong to the accepted read, even if its membership
+    // loses the later ordering check while the pin operations are in flight.
+    personal?.notify();
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
+    team?.notify();
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
+    const stillCurrent =
+      generation === this.options.identity.current().generation;
+    admitted = {
+      personal: this.admitScope(
+        "personal",
+        { personal: personal?.hosts ?? null, team: team?.hosts ?? null },
+        stillCurrent,
+        seq,
+        readAtMs,
+        { generation, bearer },
+      ),
+      team: this.admitScope(
+        "team",
+        { personal: personal?.hosts ?? null, team: team?.hosts ?? null },
+        stillCurrent,
+        seq,
+        readAtMs,
+        { generation, bearer },
+      ),
+    };
+    if (admitted.personal === null && admitted.team === null) {
+      if (stillCurrent) this.publishHeldKeys(identity.identityKey, generation);
+      return;
+    }
+    if (stillCurrent) {
+      admitted = {
+        personal: this.admitScope("personal", admitted, true, seq, readAtMs, {
+          generation,
+          bearer,
+        }),
+        team: this.admitScope("team", admitted, true, seq, readAtMs, {
+          generation,
+          bearer,
+        }),
+      };
+      if (admitted.personal === null && admitted.team === null) {
+        this.publishHeldKeys(identity.identityKey, generation);
+        return;
+      }
+      admitted = {
+        personal:
+          admitted.personal === null ? null : joinHeldKeys(admitted.personal),
+        team: admitted.team === null ? null : joinHeldKeys(admitted.team),
+      };
+      this.rows.personal = joinHeldKeys(this.rows.personal);
+      this.rows.team = joinHeldKeys(this.rows.team);
+    }
     this.options.publishRegistryResponse({
       identityKey: identity.identityKey,
-      response: current
+      response: stillCurrent
         ? {
             hosts: [
               ...(admitted.personal ?? this.rows.personal),
               ...(admitted.team ?? this.rows.team),
             ],
           }
-        : response,
+        : { hosts: [...(personal?.hosts ?? []), ...(team?.hosts ?? [])] },
     });
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
     this.applyFetched(
       generation,
       seq,
@@ -676,6 +818,30 @@ export class DesktopHostFleetSource implements HostFleetSource {
       admitted,
       readAtMs,
     );
+  }
+
+  private publishHeldKeys(
+    identityKey: string | null,
+    generation: number,
+  ): void {
+    if (
+      this.disposed ||
+      generation !== this.options.identity.current().generation
+    )
+      return;
+    const personal = joinHeldKeys(this.rows.personal);
+    const team = joinHeldKeys(this.rows.team);
+    if (
+      personal.every((row, index) => row === this.rows.personal[index]) &&
+      team.every((row, index) => row === this.rows.team[index])
+    )
+      return;
+    this.rows.personal = personal;
+    this.rows.team = team;
+    this.options.publishRegistryResponse({
+      identityKey,
+      response: { hosts: [...personal, ...team] },
+    });
   }
 
   /**
@@ -977,6 +1143,19 @@ export class DesktopHostFleetSource implements HostFleetSource {
       listener(this.currentSnapshot);
     }
   }
+}
+
+function joinHeldKeys(rows: readonly HostListItem[]): HostListItem[] {
+  return rows.map((row) => {
+    const key = resolveHeldHostPqKey(
+      row.hostId,
+      row.publicKey,
+      row.pqPublicKey ?? null,
+    );
+    return key === null || row.pqPublicKey != null
+      ? row
+      : { ...row, pqPublicKey: key };
+  });
 }
 
 /**

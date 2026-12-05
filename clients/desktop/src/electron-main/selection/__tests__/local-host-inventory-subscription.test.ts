@@ -37,15 +37,16 @@ import {
 /**
  * A drivable double for one `host.hostInventory.subscribe` session.
  *
- * `getNegotiatedSchemaVersion()` answers `negotiated`, `{ major: 1, minor: 1 }`
+ * `getNegotiatedSchemaVersion()` answers `negotiated`, `{ major: 1, minor: 3 }`
  * by default: the line whose rows are the whole registry, sandbox rows
- * included, and the only one this module adopts. A test that needs the
+ * and each host's post-quantum key included, and the only one this module
+ * adopts. A test that needs the
  * `@1.0` line (a host that predates sandboxes, whose rows are the personal
  * hosts alone) sets it on the session.
  */
 class FakeInventorySession implements IStreamSession {
   closed = false;
-  negotiated: SchemaVersion | null = { major: 1, minor: 1 };
+  negotiated: SchemaVersion | null = { major: 1, minor: 3 };
   private serverHandler: ServerFrameHandler | null = null;
   private statusHandler: StatusChangeHandler | null = null;
 
@@ -443,6 +444,25 @@ describe("startLocalHostInventorySubscription", () => {
 
     subscription.dispose();
   });
+
+  it.each([1, 2])(
+    "A3d: a @1.%i snapshot (rows cannot carry a host's post-quantum key) is never adopted and never arms push coverage, so the poll's HTTP read carries the keys",
+    (minor) => {
+      const harness = buildHarness();
+      harness.setLocalHost(HOST_1);
+      const subscription = startLocalHostInventorySubscription(harness.deps);
+      const session = harness.clients[0]?.sessions[0];
+      if (session === undefined) throw new Error("no session opened");
+      session.negotiated = { major: 1, minor };
+
+      session.emitSnapshot([buildRow("host-1")], false, 1_000);
+
+      expect(harness.rowsCalls).toEqual([]);
+      expect(harness.pushActiveCalls).not.toContain(true);
+
+      subscription.dispose();
+    },
+  );
 
   it("A3c: a @1.0 snapshot after push was armed on @1.1 withdraws coverage, and adopts nothing", () => {
     const harness = buildHarness();
