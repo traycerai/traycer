@@ -25,7 +25,6 @@ function deviceKey(leaf: string): string {
 const SETTINGS_KEY = deviceKey("settings");
 const HISTORY_KEY = deviceKey("history-search");
 const LAYOUT_KEY = deviceKey("layout");
-const LEFT_PANEL_KEY = deviceKey("left-panel");
 const SEEN_KEY = deviceKey("team-host-disclosure-seen");
 const PALETTE_KEY = deviceKey("command-palette");
 
@@ -121,13 +120,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
       value: null,
       revision: this.opened.revision + 1,
     };
-    const returned = Promise.resolve({
+    return Promise.resolve({
       requestId: request.requestId,
       record: answered,
-      removeLocalStorage: true as const,
+      removeLocalStorage: true,
     });
-    this.lastRemoval = returned;
-    return returned;
   };
 
   saveConfirmed: DesktopPreferenceBridge["saveConfirmed"] = (request) => {
@@ -204,37 +201,11 @@ class ScriptedBridge implements DesktopPreferenceBridge {
     // preferenceStorage settles on this promise, the one setItem returned.
     return result.then(() => undefined);
   }
-
-  lastRemoval: Promise<unknown> | null = null;
 }
 
 function parsed(raw: string | null): unknown {
   if (raw === null) return null;
   return JSON.parse(raw);
-}
-
-function recordVersion(value: unknown): number | null {
-  const recordValue = typeof value === "string" ? parsed(value) : value;
-  if (
-    typeof recordValue !== "object" ||
-    recordValue === null ||
-    !("version" in recordValue)
-  ) {
-    return null;
-  }
-  return typeof recordValue.version === "number" ? recordValue.version : null;
-}
-
-function envelope(state: PreferenceRecordValue): PreferenceRecordValue {
-  return { state, version: 1 };
-}
-
-async function untilHydrated(hasHydrated: () => boolean): Promise<void> {
-  for (let step = 0; step < 20; step += 1) {
-    if (hasHydrated()) return;
-    await Promise.resolve();
-  }
-  throw new Error("the store did not hydrate");
 }
 
 describe("preference storage ordering", () => {
@@ -433,43 +404,6 @@ describe("preference storage ordering", () => {
     expect(preferenceStorage.getItem(SEEN_KEY)).toBe(marked);
     expect(bridge.setItems).toEqual([]);
     expect(bridge.marks).toEqual([SEEN_KEY]);
-  });
-
-  it("hydrates a missing layout record as version 0, then reads null once that record is removed", async () => {
-    const bridge = new ScriptedBridge(
-      snapshotFor(
-        {
-          [SETTINGS_KEY]: record(envelope({ homeTabEnabled: false }), 4),
-          [LEFT_PANEL_KEY]: record(envelope({}), 4),
-          [LAYOUT_KEY]: record(null, 4),
-        },
-        4,
-      ),
-    );
-    await openDesktopPreferences(bridge);
-    const layout = await import("@/stores/layout/layout-store");
-    await untilHydrated(() => layout.useLayoutStore.persist.hasHydrated());
-    const hydrated = layout.useLayoutStore.getState();
-    // Version 0 with the legacy records is the earlier arrangement. A missing
-    // read that skipped migrate would still be the shipped defaults.
-    expect(hydrated.overrides).toEqual({
-      railFileTree: { shown: "shown" },
-    });
-    expect(hydrated.arrangement.tabStripPlacement).toBe("top");
-    expect(hydrated.arrangement.sidebarSide).toBe("left");
-    const writes = bridge.setItems.length;
-    preferenceStorage.removeItem(LAYOUT_KEY);
-    const removal = bridge.lastRemoval;
-    if (removal === null) throw new Error("the remove was not sent");
-    await removal.then(() => undefined);
-    const storage = layout.useLayoutStore.persist.getOptions().storage;
-    if (storage === undefined) throw new Error("layout store has no storage");
-    const read = storage.getItem(LAYOUT_KEY);
-    expect(read).toBeNull();
-    expect(recordVersion(read)).toBeNull();
-    const afterAnswer = storage.getItem(LAYOUT_KEY);
-    expect(afterAnswer).toBeNull();
-    expect(bridge.setItems.length).toBe(writes);
   });
 
   it.each(["snapshot", "early notice"] as const)(

@@ -42,7 +42,7 @@ export type PreferenceFieldEdit =
 export interface PreferenceEdit {
   readonly version: number;
   readonly fields: readonly PreferenceFieldEdit[];
-  /** The fallback state to edit when the record does not exist. */
+  /** State to install with an empty edit when the record does not exist. */
   readonly initialize?: PreferenceFieldRecord;
   readonly operation?: PreferenceOperation;
 }
@@ -142,8 +142,7 @@ export function applyPreferenceEdit(
       ? null
       : { version: edit.version, state: edit.initialize };
   }
-  const baseline = record === null ? edit.initialize : record.state;
-  const state = isFieldRecord(baseline) ? baseline : {};
+  const state = isFieldRecord(record?.state) ? record.state : {};
   const current =
     typeof record?.version === "number" ? record.version : edit.version;
   if (current > edit.version) return null;

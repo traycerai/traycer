@@ -21,7 +21,7 @@ import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
 // before any store module is evaluated.
-import { persistKey, scopeBucket, STORE_KEYS } from "@/lib/persist/keys";
+import { scopeBucket } from "@/lib/persist/keys";
 import {
   ACCOUNT_PREFERENCE_KEYS,
   DEVICE_PREFERENCE_KEYS,
@@ -29,8 +29,6 @@ import {
 } from "@/lib/persist/routed-preference-keys";
 
 import { worktreeStagingGeneration } from "@/lib/worktree/worktree-staging-lifetime";
-import { DEFAULT_LAYOUT_SNAPSHOT } from "@/stores/layout/layout-persisted";
-import { jsonValuesEqual } from "@/stores/worktree/worktree-intent-staging-persisted";
 import {
   isFieldRecord,
   preferenceFieldEdits,
@@ -857,6 +855,24 @@ export function preferenceLedgerHeld(): boolean {
 export function isPreferenceServed(key: string): boolean {
   requireRouted(key);
   return backend.knows(key);
+}
+
+/** Install a hydration seed only when main has served an absent record. */
+export function initializeDesktopPreference(
+  key: string,
+  version: number,
+  initialState: () => unknown,
+): void {
+  requireRouted(key);
+  const desktop = desktopPreferences;
+  if (desktop === null || !desktop.missing(key)) return;
+  const initialize = parseRecordValue(JSON.stringify(initialState()));
+  if (initialize === null) return;
+  void desktop.sendEdit(
+    key,
+    { version, fields: [], initialize },
+    desktop.editClearRevision(),
+  );
 }
 
 export function onPreferenceLedgerReady(listener: () => void): () => void {
@@ -1719,6 +1735,15 @@ class DesktopPreferences implements PreferenceBackend {
     (this.localKeys.has(key) ||
       (!this.heldLedger && !this.reconcilingRecords.has(key)));
 
+  missing(key: string): boolean {
+    return (
+      !this.resetting &&
+      this.knows(key) &&
+      !this.localKeys.has(key) &&
+      this.copyOf(key).served === null
+    );
+  }
+
   whenServed(key: string): Promise<void> {
     if (this.knows(key)) return Promise.resolve();
     return new Promise((resolve) => {
@@ -1751,28 +1776,14 @@ class DesktopPreferences implements PreferenceBackend {
     }
     const listener = currentOutcome;
     let edit = projectedEdit(key, parsed);
-    if (edit !== undefined && edit.operation === undefined) {
-      if (edit.fields.length === 0) {
-        if (
-          this.heldLedger ||
-          this.copyOf(key).value !== null ||
-          !isFieldRecord(parsed.state)
-        )
-          return;
-        edit = { ...edit, initialize: parsed.state };
-      } else if (
-        key === persistKey(STORE_KEYS.layout) &&
-        this.copyOf(key).value === null
-      ) {
-        // Only layout can hydrate inherited choices without an existing record.
-        // Carry that baseline with the edit so main can save both atomically.
-        const before = preferenceBaseline(key);
-        if (
-          before !== null &&
-          !jsonValuesEqual(before, DEFAULT_LAYOUT_SNAPSHOT)
-        )
-          edit = { ...edit, initialize: before };
-      }
+    if (edit?.fields.length === 0 && edit.operation === undefined) {
+      if (
+        this.heldLedger ||
+        this.copyOf(key).value !== null ||
+        !isFieldRecord(parsed.state)
+      )
+        return;
+      edit = { ...edit, initialize: parsed.state };
     }
     this.writeDevice(
       key,

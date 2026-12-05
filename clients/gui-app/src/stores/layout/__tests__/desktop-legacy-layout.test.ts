@@ -1,9 +1,12 @@
 import { expect, it, vi } from "vitest";
 import {
+  DesktopStateTestAuthSession,
   DesktopStateTestBridge,
   DesktopStateTestMain,
 } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
 
 const layoutKey = persistKey(STORE_KEYS.layout);
 
@@ -21,77 +24,82 @@ function saveLegacyLayoutChoices(): void {
   );
 }
 
-it("preserves shipped layout picks across desktop launches and unrelated preference edits", async () => {
+async function openLayout(bridge: DesktopStateTestBridge) {
+  vi.resetModules();
+  const preferences = await import("@/lib/persist/preference-storage");
+  await preferences.openDesktopPreferences(bridge);
+  const layout = await import("@/stores/layout/layout-store");
+  return { preferences, layout };
+}
+
+async function reopenLayout(main: DesktopStateTestMain) {
+  const service = await main.reopen();
+  const snapshot = await service.open({
+    requestId: "read-layout-from-disk",
+    importReport: { kind: "complete", values: {} },
+  });
+  const window = await openLayout(
+    new DesktopStateTestBridge(service, main.admissions, "reopened", false),
+  );
+  return { ...window, saved: snapshot.records[layoutKey]?.value };
+}
+
+it.each(["without edits", "with one edit"])(
+  "keeps inherited choices after restart %s",
+  async (scenario) => {
+    const main = await DesktopStateTestMain.create();
+    try {
+      saveLegacyLayoutChoices();
+      const { layout } = await openLayout(main.bridge);
+      const inherited = layout.getLayoutSnapshot();
+      expect(inherited.arrangement.tabStripPlacement).toBe("top");
+      expect(inherited.overrides.railComments).toEqual({ shown: "hidden" });
+      expect(layout.isHomeTabEnabled()).toBe(true);
+      const arrangement =
+        scenario === "with one edit"
+          ? ({ ...inherited.arrangement, sidebarSide: "right" } as const)
+          : inherited.arrangement;
+      if (scenario === "with one edit")
+        layout.useLayoutStore.getState().setArrangement(arrangement);
+      await main.flush();
+
+      const fresh = await reopenLayout(main);
+      expect(fresh.saved).toEqual({
+        version: 9,
+        state: { ...inherited, arrangement },
+      });
+      expect(fresh.layout.getLayoutSnapshot()).toEqual({
+        ...inherited,
+        arrangement,
+      });
+    } finally {
+      localStorage.clear();
+      await main.close();
+    }
+  },
+);
+
+it("keeps modern defaults after a fresh install changes only the theme", async () => {
   const main = await DesktopStateTestMain.create();
   try {
-    saveLegacyLayoutChoices();
-
-    vi.resetModules();
-    const first = await import("@/lib/persist/preference-storage");
-    await first.openDesktopPreferences(main.openWindow("first"));
-    const layout = await import("@/stores/layout/layout-store");
+    await openLayout(main.bridge);
     const settings = await import("@/stores/settings/settings-store");
-    const sidebar = await import("@/stores/epics/left-panel-store");
-
-    expect(layout.isHomeTabEnabled()).toBe(true);
-    expect(layout.getLayoutSnapshot().overrides.railComments).toEqual({
-      shown: "hidden",
-    });
-    expect(first.preferenceStorage.getItem(layoutKey)).toBeNull();
-
     settings.useSettingsStore.getState().setTheme("dark");
-    sidebar.useLeftPanelStore.getState().setSidebarWidthPx(360);
     await main.flush();
 
-    vi.resetModules();
-    const second = await import("@/lib/persist/preference-storage");
-    await second.openDesktopPreferences(main.openWindow("second"));
-    const reopened = await import("@/stores/layout/layout-store");
-    expect(reopened.isHomeTabEnabled()).toBe(true);
-    expect(reopened.getLayoutSnapshot().overrides.railComments).toEqual({
-      shown: "hidden",
-    });
-    expect(second.preferenceStorage.getItem(layoutKey)).toBeNull();
-  } finally {
-    localStorage.clear();
-    await main.close();
-  }
-});
-
-it("keeps every inherited layout choice after the first edit and restart", async () => {
-  const main = await DesktopStateTestMain.create();
-  try {
-    saveLegacyLayoutChoices();
-
-    vi.resetModules();
-    const first = await import("@/lib/persist/preference-storage");
-    await first.openDesktopPreferences(main.bridge);
-    const layout = await import("@/stores/layout/layout-store");
-    const inherited = layout.getLayoutSnapshot();
-    expect(inherited.arrangement.tabStripPlacement).toBe("top");
-    expect(inherited.arrangement.sidebarSide).toBe("left");
-    expect(first.preferenceStorage.getItem(layoutKey)).toBeNull();
-
+    const { layout } = await openLayout(main.openWindow("after-theme"));
+    const defaults = layout.DEFAULT_LAYOUT_SNAPSHOT;
+    expect(layout.getLayoutSnapshot()).toEqual(defaults);
     const arrangement = {
-      ...inherited.arrangement,
-      sidebarSide: "right",
-    } as const;
+      ...defaults.arrangement,
+      sidebarStartCollapsed: !defaults.arrangement.sidebarStartCollapsed,
+    };
     layout.useLayoutStore.getState().setArrangement(arrangement);
     await main.flush();
 
-    const reopened = await main.reopen();
-    const bridge = new DesktopStateTestBridge(
-      reopened,
-      main.admissions,
-      "restarted",
-      false,
-    );
-    vi.resetModules();
-    const second = await import("@/lib/persist/preference-storage");
-    await second.openDesktopPreferences(bridge);
-    const restarted = await import("@/stores/layout/layout-store");
-    expect(restarted.getLayoutSnapshot()).toEqual({
-      ...inherited,
+    const fresh = await reopenLayout(main);
+    expect(fresh.layout.getLayoutSnapshot()).toEqual({
+      ...defaults,
       arrangement,
     });
   } finally {
@@ -100,27 +108,104 @@ it("keeps every inherited layout choice after the first edit and restart", async
   }
 });
 
-it.each(["fresh", "saved"])(
-  "sends a field diff for a %s layout",
-  async (profile) => {
+it("accepts only the first initializer while keeping both windows' edits", async () => {
+  const main = await DesktopStateTestMain.create();
+  const release = Promise.withResolvers<void>();
+  const outcome = Promise.withResolvers<string | undefined>();
+  try {
+    saveLegacyLayoutChoices();
+    const firstBridge = main.bridge;
+    const secondBridge = main.openWindow("second");
+    const write = firstBridge.setItem;
+    const sendFirst = vi
+      .spyOn(firstBridge, "setItem")
+      .mockImplementationOnce((request) =>
+        release.promise
+          .then(() => write(request))
+          .then((result) => {
+            outcome.resolve(result.outcome);
+            return result;
+          }),
+      );
+    const sendSecond = vi.spyOn(secondBridge, "setItem");
+    const first = await openLayout(firstBridge);
+    const second = await openLayout(secondBridge);
+    const inherited = first.layout.getLayoutSnapshot();
+    expect(sendFirst.mock.calls[0]?.[0].edit?.initialize).toEqual(inherited);
+    expect(sendSecond.mock.calls[0]?.[0].edit?.initialize).toEqual(inherited);
+
+    second.layout.useLayoutStore
+      .getState()
+      .setArrangement({ ...inherited.arrangement, sidebarSide: "right" });
+    await main.flush();
+
+    release.resolve();
+    await expect(outcome.promise).resolves.toBe("unchanged");
+    const before = first.layout.getLayoutSnapshot().arrangement;
+    const arrangement = {
+      ...before,
+      sidebarStartCollapsed: !before.sidebarStartCollapsed,
+    };
+    first.layout.useLayoutStore.getState().setArrangement(arrangement);
+    await main.flush();
+
+    const fresh = await reopenLayout(main);
+    expect(fresh.layout.getLayoutSnapshot()).toEqual({
+      ...inherited,
+      arrangement: { ...arrangement, sidebarSide: "right" },
+    });
+  } finally {
+    release.resolve();
+    localStorage.clear();
+    await main.close();
+  }
+});
+
+it("initializes modern defaults after Clear before a theme change", async () => {
+  const main = await DesktopStateTestMain.create();
+  try {
+    saveLegacyLayoutChoices();
+    const { layout } = await openLayout(main.bridge);
+    expect(layout.getLayoutSnapshot().arrangement.tabStripPlacement).toBe(
+      "top",
+    );
+    const settings = await import("@/stores/settings/settings-store");
+    await main.service.clear({ requestId: "clear-layout" });
+    expect(layout.getLayoutSnapshot()).toEqual(layout.DEFAULT_LAYOUT_SNAPSHOT);
+    settings.useSettingsStore.getState().setTheme("dark");
+    await main.flush();
+
+    const fresh = await reopenLayout(main);
+    expect(fresh.saved).toEqual({
+      version: 9,
+      state: fresh.layout.DEFAULT_LAYOUT_SNAPSHOT,
+    });
+    expect(fresh.layout.getLayoutSnapshot()).toEqual(
+      fresh.layout.DEFAULT_LAYOUT_SNAPSHOT,
+    );
+  } finally {
+    localStorage.clear();
+    await main.close();
+  }
+});
+
+it.each([1, 7, 8, 9])(
+  "sends only the field diff for a saved v%s layout",
+  async (version) => {
     const main = await DesktopStateTestMain.create();
     try {
-      vi.resetModules();
-      const preferences = await import("@/lib/persist/preference-storage");
-      await preferences.openDesktopPreferences(main.bridge);
-      const layout = await import("@/stores/layout/layout-store");
-      if (profile === "saved") {
-        const current = layout.getLayoutSnapshot().arrangement;
-        layout.useLayoutStore
-          .getState()
-          .setArrangement({ ...current, tabStripPlacement: "top" });
-        await main.flush();
-      }
+      saveLegacyLayoutChoices();
+      localStorage.setItem(layoutKey, JSON.stringify({ version, state: {} }));
       const send = vi.spyOn(main.bridge, "setItem");
-      const before = layout.getLayoutSnapshot().arrangement;
-      layout.useLayoutStore
-        .getState()
-        .setArrangement({ ...before, sidebarSide: "left" });
+      const { layout } = await openLayout(main.bridge);
+      const before = layout.getLayoutSnapshot();
+      const sidebarSide =
+        before.arrangement.sidebarSide === "left" ? "right" : "left";
+      const arrangement: LayoutArrangement = {
+        ...before.arrangement,
+        sidebarSide,
+      };
+      layout.useLayoutStore.getState().setArrangement(arrangement);
       await main.flush();
 
       expect(send.mock.calls.map(([request]) => request.edit)).toEqual([
@@ -130,14 +215,96 @@ it.each(["fresh", "saved"])(
             {
               kind: "set",
               path: ["arrangement", "sidebarSide"],
-              value: "left",
+              value: sidebarSide,
             },
           ],
         },
       ]);
+      const fresh = await reopenLayout(main);
+      expect(fresh.layout.getLayoutSnapshot()).toEqual({
+        ...before,
+        arrangement,
+      });
     } finally {
       localStorage.clear();
       await main.close();
     }
   },
 );
+
+it("waits for the index before initializing an inherited layout", async () => {
+  const main = await DesktopStateTestMain.create();
+  let recovered: DesktopStateTestMain | undefined;
+  let blocked = true;
+  try {
+    saveLegacyLayoutChoices();
+    await main.bridge.open({
+      requestId: "import-legacy-sources",
+      importReport: {
+        kind: "complete",
+        values: {
+          [persistKey(STORE_KEYS.settings)]:
+            localStorage.getItem(persistKey(STORE_KEYS.settings)) ?? "",
+          [persistKey(STORE_KEYS.leftPanel)]:
+            localStorage.getItem(persistKey(STORE_KEYS.leftPanel)) ?? "",
+        },
+      },
+    });
+    await main.quit();
+    localStorage.clear();
+    recovered = await DesktopStateTestMain.createIn(
+      main.directory,
+      new DesktopStateTestAuthSession(),
+      {
+        ...nodeDesktopStateFs,
+        async readFile(path) {
+          if (blocked && path.endsWith("/import.json"))
+            throw Object.assign(new Error("index unreadable"), { code: "EIO" });
+          return nodeDesktopStateFs.readFile(path);
+        },
+      },
+    );
+    const send = vi.spyOn(recovered.bridge, "setItem");
+    const { layout } = await openLayout(recovered.bridge);
+    expect(layout.getLayoutSnapshot()).toEqual(layout.DEFAULT_LAYOUT_SNAPSHOT);
+    expect(send).not.toHaveBeenCalled();
+
+    blocked = false;
+    await recovered.flush();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await recovered.flush();
+
+    const fresh = await reopenLayout(recovered);
+    expect(fresh.layout.getLayoutSnapshot().arrangement.tabStripPlacement).toBe(
+      "top",
+    );
+    expect(fresh.layout.getLayoutSnapshot().overrides.railComments).toEqual({
+      shown: "hidden",
+    });
+    expect(fresh.saved?.state).toEqual(fresh.layout.getLayoutSnapshot());
+  } finally {
+    blocked = false;
+    localStorage.clear();
+    if (recovered === undefined) await main.close();
+    else await recovered.close();
+  }
+});
+
+it("does not reinitialize a layout removed in the same window", async () => {
+  const main = await DesktopStateTestMain.create();
+  try {
+    saveLegacyLayoutChoices();
+    const { layout, preferences } = await openLayout(main.bridge);
+    await main.flush();
+
+    const send = vi.spyOn(main.bridge, "setItem");
+    preferences.preferenceStorage.removeItem(layoutKey);
+    await main.flush();
+    await layout.useLayoutStore.persist.rehydrate();
+    expect(layout.getLayoutSnapshot()).toEqual(layout.DEFAULT_LAYOUT_SNAPSHOT);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    localStorage.clear();
+    await main.close();
+  }
+});

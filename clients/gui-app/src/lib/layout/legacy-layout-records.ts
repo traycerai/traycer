@@ -33,27 +33,20 @@ const LEGACY_FIELDS = {
 
 // Capture before the store modules hydrate, since a web or mobile migration
 // can rewrite their records during hydration.
-const SETTINGS_RECORD = readPersistedState(persistKey(STORE_KEYS.settings));
-const LEFT_PANEL_RECORD = readPersistedState(persistKey(STORE_KEYS.leftPanel));
-
-/** The settings record as it was on this launch, or `{}`. */
-export function legacySettingsRecord(): Record<string, unknown> {
-  return SETTINGS_RECORD ?? {};
-}
-
-/** The sidebar record as it was on this launch, or `{}`. */
-export function legacyLeftPanelRecord(): Record<string, unknown> {
-  return LEFT_PANEL_RECORD ?? {};
-}
+export const launchLegacyLayoutRecords = readLegacyLayoutRecords();
 
 /**
- * Whether this launch found either record at all. Every build before the
- * layout store wrote both on its first launch, so with no layout record
- * (version 0) this is what tells an install that ran one of those builds from
- * a fresh install, which has nothing anywhere.
+ * Older builds wrote these records before a layout record existed. On
+ * desktop the first authoritative read can be later than module evaluation.
  */
-export function legacyRecordsPresent(): boolean {
-  return SETTINGS_RECORD !== null || LEFT_PANEL_RECORD !== null;
+export function readLegacyLayoutRecords() {
+  const settings = readPersistedState(persistKey(STORE_KEYS.settings));
+  const leftPanel = readPersistedState(persistKey(STORE_KEYS.leftPanel));
+  return {
+    present: settings !== null || leftPanel !== null,
+    settings: settings ?? {},
+    leftPanel: leftPanel ?? {},
+  };
 }
 
 /** Keep the desktop migration inputs on ordinary edits until layout owns them. */
