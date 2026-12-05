@@ -21,6 +21,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { QueryClient } from "@tanstack/react-query";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import {
@@ -155,6 +156,7 @@ class FakeHost {
   readonly upsertAttempts = new Set<string>();
   beforeUpsert: Promise<void> | null = null;
   readonly deleteAttempts: string[] = [];
+  onDeleteAttempt: ((draftId: string) => void) | null = null;
   listCalls = 0;
   deleteBlocked = false;
   beforeDelete: Promise<void> | null = null;
@@ -190,6 +192,7 @@ class FakeHost {
       { major: 1, minor: 0 },
       async ({ draftId }) => {
         this.deleteAttempts.push(draftId);
+        this.onDeleteAttempt?.(draftId);
         await this.beforeDelete;
         if (this.deleteBlocked) throw new Error("delete blocked");
         const message = this.deleteErrors.get(draftId);
@@ -211,14 +214,23 @@ class FakeHost {
       findHostById: (id) => (id === entry.hostId ? entry : null),
       messenger,
     });
-    root.setRequestContext(
-      createRequestContextFixture({
-        identity: { userId, username: userId, providerHandle: null },
-        origin: "renderer",
-      }),
-    );
+    const setOwner = (owner: string | null) =>
+      root.setRequestContext(
+        owner === null
+          ? null
+          : createRequestContextFixture({
+              identity: {
+                userId: owner,
+                username: owner,
+                providerHandle: null,
+              },
+              origin: "renderer",
+            }),
+      );
+    setOwner(userId);
     return {
       requester: root.createRequester(entry),
+      setOwner,
       dispose: () => root.dispose(),
     };
   }
@@ -2518,24 +2530,111 @@ describe("a landing Send on the desktop", () => {
   it("rejects the re-offered draft after signing back in and confirms its outstanding host delete", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
+    const entry = { ...mockLocalHostEntry, hostId: HOST };
+    let requester: HostRequester<HostRpcRegistry> | null = null;
+    let binding: HostStreamClientBinding | null = null;
+    const mocks = [
+      "@/hooks/host/use-composer-placement",
+      "@/hooks/host/use-host-client-for-host-id",
+      "@/hooks/host/use-host-stream-client-for",
+      "@/hooks/host/use-host-supports-method",
+      "@/hooks/host/use-reactive-host-readiness",
+      "@/lib/host/stream-auth-revalidator",
+    ];
+    vi.doMock("@/hooks/host/use-composer-placement", () => ({
+      useComposerPlacement: () => ({
+        target: {
+          resolvedHostId: requester === null ? null : HOST,
+          client: requester,
+          namedHostDead: false,
+        },
+      }),
+    }));
+    vi.doMock("@/hooks/host/use-host-client-for-host-id", () => ({
+      useHostClientForHostId: () => requester,
+      useHostDirectoryEntryForHostId: () => entry,
+    }));
+    vi.doMock("@/hooks/host/use-host-stream-client-for", () => ({
+      useHostStreamClientBindingFor: () => binding,
+    }));
+    vi.doMock("@/hooks/host/use-host-supports-method", () => ({
+      useHostMethodSupport: () => true,
+    }));
+    vi.doMock("@/hooks/host/use-reactive-host-readiness", () => ({
+      useReactiveHostReadiness: () => ({ isReady: requester !== null }),
+    }));
+    vi.doMock("@/lib/host/stream-auth-revalidator", () => ({
+      useStreamAuthRevalidator: () => null,
+    }));
+    stops.push(() => {
+      for (const name of mocks) vi.doUnmock(name);
+    });
+
     const renderer = await openWindow(main, { id: "w1", userId: ALICE, host });
+    const client = host.mirrorClient(ALICE, {
+      messenger:
+        await import("@traycer-clients/shared/host-transport/host-messenger"),
+      client: await import("@traycer-clients/shared/host-client/host-client"),
+      mock: await import("@traycer-clients/shared/host-client/mock/mock-host-messenger"),
+    });
+    stops.push(client.dispose);
+    const { FakeStreamClient } =
+      await import("@traycer-clients/shared/host-transport/__testing__/fake-stream-client");
+    const { remoteAwareOwnerIdentity } =
+      await import("@/lib/host/transport-key");
+    const ownerKey = remoteAwareOwnerIdentity(entry, ALICE);
+    function bindStream(stream: InstanceType<typeof FakeStreamClient>): void {
+      binding = {
+        client: stream,
+        transportKey: ownerKey,
+        pin: () => undefined,
+        unpin: () => undefined,
+      };
+    }
+
+    const { act, render } = await import("@testing-library/react/pure");
+    const { createElement } = await import("react");
+    const { QueryClientProvider } = await import("@tanstack/react-query");
+    const { LandingDraftMirrorMount } =
+      await import("@/hooks/drafts/use-landing-draft-mirror");
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const tree = () =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(LandingDraftMirrorMount),
+      );
     const offer = adoptedOffer(DRAFT, HOST);
     host.rows.set(DRAFT, offer);
-    host.deleteBlocked = true;
-    await applyIncoming(renderer, adoptedOffer(DRAFT, HOST));
+    requester = client.requester;
+    const firstStream = new FakeStreamClient(true);
+    bindStream(firstStream);
+    const rendered = render(tree());
+    stops.push(() => {
+      rendered.unmount();
+      queryClient.clear();
+    });
+
+    await act(() => elapse(renderer.mirror.LANDING_APPLY_WINDOW_MS));
+    expect(firstStream.sessions).toHaveLength(1);
+    expect(shownDrafts(renderer)).toEqual([DRAFT]);
     await writeDraft(renderer, DRAFT, "ship it");
-    renderer.bindMirror();
+    host.deleteBlocked = true;
+    const initialDelete = Promise.withResolvers<string>();
+    host.onDeleteAttempt = initialDelete.resolve;
     renderer.drive();
     const sent = await pressSend(renderer, "epic-a", ALICE, DRAFT);
     if (sent.kind !== "send") throw new Error(sent.reason);
     expect(await sent.send.settle("landed")).toBe("settled");
-    await vi.waitFor(() => expect(host.deleteAttempts).toContain(DRAFT));
+    await elapse(SETTLE_RETRY_MS);
+    expect(await landed(initialDelete.promise)).toBe(DRAFT);
 
     const stop = main.service.onAccountRetirementCleanup((hash, fence) =>
       main.store.retireAccount(hash, fence),
     );
     stops.push(stop);
-    signIn(renderer.auth, null);
     await landed(
       main.service.retireAccount({
         requestId: "sign-out-a",
@@ -2543,20 +2642,91 @@ describe("a landing Send on the desktop", () => {
         accepted: () => undefined,
       }),
     );
-    const attemptsBeforeSignIn = host.deleteAttempts.length;
+    act(() => {
+      client.setOwner(null);
+      binding = null;
+      requester = null;
+      renderer.auth.useAuthStore.getState().setCommittedSignOutDisplay();
+      rendered.rerender(tree());
+    });
+    expect(firstStream.sessions[0]?.closed).toBe(true);
+    const rejectReoffer = vi.spyOn(
+      renderer.port,
+      "resolveDeliveredLandingDraftDelete",
+    );
+    stops.push(() => rejectReoffer.mockRestore());
+    const displayedAfterSignOut: string[][] = [];
+    stops.push(
+      renderer.drafts.useLandingDraftStore.subscribe(({ drafts }) =>
+        displayedAfterSignOut.push(drafts.map(({ id }) => id)),
+      ),
+    );
+    const signedOutDeletes = host.deleteAttempts.length;
+    const signedOutLists = host.listCalls;
     await elapse(SETTLE_RETRY_MS);
-    expect(host.deleteAttempts).toHaveLength(attemptsBeforeSignIn);
+    expect(host.deleteAttempts).toHaveLength(signedOutDeletes);
+    expect(host.listCalls).toBe(signedOutLists);
+    expect(host.rows.get(DRAFT)).toEqual(offer);
 
-    signIn(renderer.auth, ALICE);
-    expect(host.rows.has(DRAFT)).toBe(true);
-    await applyIncoming(renderer, offer);
+    act(() => {
+      renderer.auth.useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: ALICE, userName: ALICE, email: ALICE + "@x.test" },
+          { userId: ALICE, username: ALICE },
+          [],
+        );
+      requester = client.requester;
+      rendered.rerender(tree());
+    });
+    expect(host.listCalls).toBe(signedOutLists);
+    const secondStream = new FakeStreamClient(true);
+    act(() => {
+      client.setOwner(ALICE);
+      bindStream(secondStream);
+      rendered.rerender(tree());
+    });
+    await act(() => elapse(renderer.mirror.LANDING_APPLY_WINDOW_MS));
+    expect(secondStream.sessions).toHaveLength(1);
+    expect(host.listCalls).toBeGreaterThan(signedOutLists);
+    expect(rejectReoffer).toHaveBeenCalledWith(DRAFT, {
+      accountId: ALICE,
+      hostId: HOST,
+    });
     expect(shownDrafts(renderer)).toEqual([]);
+    expect(displayedAfterSignOut.flat()).not.toContain(DRAFT);
+    expect(host.rows.get(DRAFT)).toEqual(offer);
+    const snapshotWhileBlocked = main.view();
+    expect(snapshotWhileBlocked.deliveries).toMatchObject([
+      { draftId: DRAFT, deleteTarget: { accountId: ALICE, hostId: HOST } },
+    ]);
+
+    const drained = Promise.withResolvers<void>();
+    stops.push(
+      renderer.port.useLandingSendStamps.subscribe(({ view }) => {
+        if (view?.deliveries.length === 0) drained.resolve();
+      }),
+    );
     host.deleteBlocked = false;
     await elapse(30_000);
-    await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
-    expect(host.deleteAttempts.length).toBeGreaterThan(attemptsBeforeSignIn);
+    await landed(drained.promise);
+    expect(main.view().deliveries).toEqual([]);
+    expect(host.deleteAttempts.length).toBeGreaterThan(signedOutDeletes);
     expect(host.rows.has(DRAFT)).toBe(false);
     expect(main.store.retiredState(DRAFT)).toBe("retired");
+    expect(shownDrafts(renderer)).toEqual([]);
+    const durable: unknown = JSON.parse(
+      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+    );
+    const confirmedAt: unknown = expect.any(Number);
+    expect(durable).toMatchObject({
+      body: {
+        deliveries: [],
+        retirements: {
+          entries: { [DRAFT]: { hostDeleteConfirmedAt: confirmedAt } },
+        },
+      },
+    });
   });
 
   it("commits an ordinary discard before removal and retries its owning host after Clear", async () => {
