@@ -89,7 +89,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     };
 
     const current = v11.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(1);
+    expect(line.latestMinor).toBe(2);
     expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -158,7 +158,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
       outcome: { status: "unpublished" },
     });
 
-    expect(line.latestMinor).toBe(1);
+    expect(line.latestMinor).toBe(2);
     expect(resolved.chat).not.toHaveProperty("creatorUserId");
     expect(resolved.chat).toMatchObject({
       identity: { ownerUserId: "owner-2" },
@@ -178,7 +178,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
         }),
     );
 
-    expect(line.latestMinor).toBe(1);
+    expect(line.latestMinor).toBe(2);
     expect(responses.map((response) => response.chat?.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -215,7 +215,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
       chat: creatorSummary,
     });
 
-    expect(line.latestMinor).toBe(0);
+    expect(line.latestMinor).toBe(1);
     expect(response.chat).not.toHaveProperty("creatorUserId");
     expect(response.chat).toMatchObject({
       identity: { ownerUserId: "owner-2" },
