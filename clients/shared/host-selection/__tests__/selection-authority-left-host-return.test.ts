@@ -150,6 +150,115 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["fresh", "duplicate"] as const)(
+    "attributes %s restart at ensure expiry using deadline-time facts",
+    (kind) => {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        clock,
+        initialIdentityKey: "acct",
+        poolConfigured: false,
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: "a",
+          hosts: [fleetHost("a", "local")],
+        },
+        localHostEnsure: { ensureReady: () => new Promise(() => {}) },
+      });
+      const { engine } = authority;
+      const attached = engine.attach(WINDOW, {
+        attachSeq: engine.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      if (!attached.ok) throw new Error("attach refused");
+      const report = (evidence: SelectionEvidenceReport) =>
+        engine.ingestEvidence(WINDOW, attached.incarnationId, evidence);
+      report({
+        kind: "session",
+        hostId: "a",
+        sessionId: "a1",
+        hostInstanceId: "a-process",
+        transition: "established",
+        transportKind: "local-ws",
+        at: clock.now(),
+      });
+      const restart = () =>
+        report({
+          kind: "restart-intent",
+          hostId: "a",
+          tombstoneId: "restart",
+          expiresAt: null,
+          at: clock.now(),
+        });
+      if (kind === "duplicate") {
+        clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS - 1_000);
+        expect(restart()?.revokedAtLeaseRevision).toBeNull();
+        clock.elapseWithoutFiring(1_000);
+      } else clock.elapseWithoutFiring(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
+      const receipt = restart();
+      if (kind === "fresh")
+        expect(receipt?.revokedAtLeaseRevision).toEqual(expect.any(Number));
+      else expect(receipt?.revokedAtLeaseRevision).toBeNull();
+      expect(
+        engine.snapshot().leases.find((lease) => lease.hostId === "a")?.status,
+      ).toBe("restarting-expected");
+      authority.dispose();
+    },
+  );
+  it("attributes a lease revision to the matching stop, not a duplicate old stop", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: "a",
+      poolConfigured: false,
+    });
+    const report = (evidence: SelectionEvidenceReport) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, evidence);
+    const session = (id: string, transition: "established" | "lost") =>
+      report({
+        kind: "session",
+        hostId: "a",
+        sessionId: id,
+        hostInstanceId: id,
+        transition,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+    session("a1", "established");
+    s.answer("b");
+    session("a1", "lost");
+    s.refuse("a");
+    session("a2", "established");
+    const stop = (id: string) =>
+      report({
+        kind: "final-stop",
+        hostId: "a",
+        hostInstanceId: id,
+        at: s.clock.now(),
+      });
+    expect(stop("a1")).toMatchObject({
+      kind: "lifecycle-result",
+      revokedAtLeaseRevision: null,
+    });
+    s.clock.advance(RETURN_MS);
+    session("a2", "lost");
+    expect(stop("a1")).toMatchObject({
+      kind: "lifecycle-result",
+      revokedAtLeaseRevision: null,
+    });
+    const receipt = stop("a2");
+    expect(receipt?.kind).toBe("lifecycle-result");
+    expect(receipt?.revokedAtLeaseRevision).toEqual(expect.any(Number));
+    expect(receipt?.events).toContainEqual(
+      expect.objectContaining({
+        kind: "leases",
+        event: expect.objectContaining({
+          revision: receipt?.revokedAtLeaseRevision,
+        }),
+      }),
+    );
+    s.authority.dispose();
+  });
   it("records the offline incumbent when a due decision starts its local ensure", () => {
     const s = scene({
       hostIds: ["a", "b", "c"],

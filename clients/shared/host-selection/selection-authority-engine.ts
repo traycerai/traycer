@@ -66,6 +66,7 @@ import {
   type SelectionChangeCause,
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
+  type SelectionLifecycleReceipt,
   type SelectionReattachRequired,
   type SelectionRevisioned,
   type SelectionSubscription,
@@ -1608,7 +1609,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // from a lease callback, say) mints its `reattachRequired` at a revision
     // ABOVE this snapshot - which is what lets the client keep the trigger
     // instead of discarding it as already covered.
-    const staged = this.stage("failover", servingBefore);
+    const staged = this.stage("failover", servingBefore, undefined);
     const result: SelectionAttachResult = {
       ok: true,
       incarnationId,
@@ -1658,7 +1659,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     reporterId: string,
     incarnationId: string,
     report: SelectionEvidenceReport,
-  ): void {
+  ): SelectionLifecycleReceipt | void {
     const attachment = this.reporters.get(reporterId)?.attachment ?? null;
     if (attachment === null || attachment.incarnationId !== incarnationId) {
       // A stale renderer generation (reload, HMR) or a report that raced a
@@ -1671,6 +1672,31 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     const servingBefore = this.captureServingContext();
+    const lifecycle =
+      report.kind === "final-stop" || report.kind === "restart-intent";
+    const now = lifecycle ? this.options.clock.now() : 0;
+    const entry = lifecycle
+      ? this.fleet.hosts.find((host) => host.hostId === report.hostId)
+      : undefined;
+    const leaseAtIngress = (): HostLeaseSnapshot | null => {
+      if (entry === undefined) return null;
+      const facts = this.captureLeaseFacts(
+        entry.hostId,
+        entry.kind === "local",
+        now,
+        "failover",
+      );
+      const expired =
+        facts.ensureInFlight &&
+        this.localEnsureExpiresAt !== null &&
+        now >= this.localEnsureExpiresAt;
+      return decideLease(
+        expired
+          ? { ...facts, ensureInFlight: false, ensureFailed: true }
+          : facts,
+      ).lease;
+    };
+    const before = lifecycle ? leaseAtIngress() : null;
     switch (report.kind) {
       case "dial":
         this.ingestDial(attachment, report);
@@ -1691,7 +1717,49 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         this.endAbsence(attachment, report.hostId, report.parkId);
         break;
     }
-    this.commit("failover", servingBefore);
+    if (!lifecycle) {
+      this.commit("failover", servingBefore);
+      return;
+    }
+    const after = leaseAtIngress();
+    const queueStart = this.eventQueue.length;
+    const staged = this.stage("failover", servingBefore, now);
+    const events = this.eventQueue
+      .slice(queueStart)
+      .filter(
+        (
+          event,
+        ): event is Extract<
+          QueuedAuthorityEvent,
+          { kind: "selection" | "leases" }
+        > => event.kind !== "reattach",
+      );
+    const leaseEvent = events.find((event) => event.kind === "leases");
+    const published =
+      leaseEvent?.kind === "leases"
+        ? leaseEvent.event.change.find(
+            (lease) => lease.hostId === report.hostId,
+          )
+        : undefined;
+    const revoked =
+      before !== null &&
+      after !== null &&
+      published !== undefined &&
+      (before.status === "ready" || before.status === "connecting") &&
+      after.status !== "ready" &&
+      !leaseEquals(before, after) &&
+      leaseEquals(after, published);
+    const receipt: SelectionLifecycleReceipt = {
+      kind: "lifecycle-result",
+      revokedAtLeaseRevision:
+        revoked && leaseEvent?.kind === "leases"
+          ? leaseEvent.event.revision
+          : null,
+      events,
+    };
+    this.drain();
+    staged.startEnsure?.();
+    return receipt;
   }
 
   activate(
@@ -1780,7 +1848,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   private commitActivate(hostId: string): void {
-    const staged = this.stage("activate", undefined);
+    const staged = this.stage("activate", undefined, undefined);
     if (staged.emittedCause !== "activate") this.stageAcceptedActivate(hostId);
     this.drain();
     staged.startEnsure?.();
@@ -2947,6 +3015,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const staged = this.stage(
       cleared ? "deregister-clear" : "fleet-shift",
       undefined,
+      undefined,
     );
     this.stageReattachRequired();
     this.drain();
@@ -2968,7 +3037,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (!lifetimeChanged && preferred === this.preferredHostId) return;
     this.preferredHostId = preferred;
     this.clearPreferredOutsideFleet();
-    const staged = this.stage("deregister-clear", undefined);
+    const staged = this.stage("deregister-clear", undefined, undefined);
     if (lifetimeChanged) this.stageReattachRequired();
     this.drain();
     staged.startEnsure?.();
@@ -4223,7 +4292,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     cause: SelectionChangeCause,
     servingBefore: PriorServingContext | undefined,
   ): SelectionChangeCause | null {
-    const staged = this.stage(cause, servingBefore);
+    const staged = this.stage(cause, servingBefore, undefined);
     this.drain();
     staged.startEnsure?.();
     return staged.emittedCause;
@@ -4237,8 +4306,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private stage(
     cause: SelectionChangeCause,
     servingBefore: PriorServingContext | undefined,
+    sampledNow: number | undefined,
   ): StagedCommit {
-    const now = this.options.clock.now();
+    const now = sampledNow ?? this.options.clock.now();
     this.expireLocalEnsureIfLapsed(now);
     const initialLeases = this.deriveLeases(now, cause);
     // Decide a due window against the accepted observation before reserving a

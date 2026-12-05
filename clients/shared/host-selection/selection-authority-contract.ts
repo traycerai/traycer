@@ -1088,6 +1088,19 @@ export interface SelectionRevisioned<T> {
   change: T;
 }
 
+/** Authority-authored outcome of one lifecycle ingress, internal to the transport. */
+export interface SelectionLifecycleReceipt {
+  kind: "lifecycle-result";
+  revokedAtLeaseRevision: number | null;
+  events: readonly (
+    | { kind: "selection"; event: SelectionRevisioned<SelectionChange> }
+    | {
+        kind: "leases";
+        event: SelectionRevisioned<readonly HostLeaseSnapshot[]>;
+      }
+  )[];
+}
+
 /**
  * The post-identity-transition re-attach trigger (module header). Emitted
  * at its OWN fresh unique revision - the global one-revision-per-event
@@ -1638,7 +1651,7 @@ export interface SelectionAuthorityEngine {
     reporterId: string,
     incarnationId: string,
     report: SelectionEvidenceReport,
-  ): void;
+  ): SelectionLifecycleReceipt | void;
   reporterDetached(reporterId: string): void;
   activate(
     reporterId: string,
