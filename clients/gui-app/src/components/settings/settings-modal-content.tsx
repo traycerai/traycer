@@ -1,3 +1,7 @@
+import {
+  SettingsDefaultHost,
+  useOpenSettingsHost,
+} from "@/components/settings/settings-default-host";
 import type { ReactNode } from "react";
 import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
 import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
@@ -71,7 +75,8 @@ export function SettingsModalContent(
   const section: SettingsSectionId = isSettingsSectionVisible(requested)
     ? requested
     : (RETIRED_SECTION_REPLACEMENTS[requested] ?? "general");
-  return (
+  const held = useOpenSettingsHost();
+  const content = (
     <SettingsDensityContext.Provider value="compact">
       <div className="flex min-h-0 min-w-0 flex-1">
         <SettingsSidebar
@@ -94,6 +99,7 @@ export function SettingsModalContent(
       </div>
     </SettingsDensityContext.Provider>
   );
+  return <SettingsDefaultHost value={held}>{content}</SettingsDefaultHost>;
 }
 
 /**

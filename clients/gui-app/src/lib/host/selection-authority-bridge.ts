@@ -1,3 +1,4 @@
+import { settingsSelectionMoved } from "@/components/settings/settings-default-host";
 import type {
   SelectionAuthorityClient,
   SelectionChange,
@@ -195,6 +196,7 @@ function narrate(
   });
   // G4: a `null`-selection surface re-points and resets its host-dependent
   // state. Pinned instances ignore this by construction.
+  settingsSelectionMoved(change);
   notifyEffectiveHostChanged(
     change.previousEffectiveHostId,
     change.effectiveHostId,

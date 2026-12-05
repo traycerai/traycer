@@ -119,6 +119,8 @@ export interface RemoteSessionIdentity {
 }
 
 interface CacheEntry {
+  endParkObservation: (() => void) | null;
+  closeAfterPark: (() => void) | null;
   readonly session: IRemoteSession<
     VersionedRpcRegistry,
     VersionedStreamRpcRegistry
@@ -279,6 +281,41 @@ const KEY_SEPARATOR = "\u0000";
 
 const entriesByKey = new Map<string, CacheEntry>();
 
+/** Only extends the ordinary linger of a matching, already parked socket. */
+export function refreshReturnParks(
+  classify: (identity: RemoteSessionIdentity) => "departed" | "serving" | null,
+): void {
+  for (const entry of entriesByKey.values()) {
+    const use =
+      entry.superseded || entry.identity.authRecovery !== "revalidate"
+        ? null
+        : classify(entry.identity);
+    const release = (): void => {
+      entry.endParkObservation?.();
+      entry.endParkObservation = null;
+      const close = entry.closeAfterPark;
+      entry.closeAfterPark = null;
+      close?.();
+    };
+    if (use === "departed") {
+      entry.endParkObservation ??=
+        entry.session.observeRelayPark?.(release) ?? null;
+    } else if (entry.endParkObservation !== null) {
+      // The return event precedes React acquiring the newly serving stream.
+      // Keep retry guarded during that handoff, even after ordinary linger.
+      if (
+        use === "serving" &&
+        entry.closeAfterPark !== null &&
+        entry.session.isReady()
+      ) {
+        entry.lingerTimer ??= setTimeout(release, REMOTE_SESSION_LINGER_MS);
+      } else {
+        release();
+      }
+    }
+  }
+}
+
 /**
  * The map key, and nothing else: every consumer that needs an identity FIELD
  * back reads `CacheEntry.identity` instead of parsing this string, so fields
@@ -365,6 +402,8 @@ export function acquireRemoteSession<
   if (entry === undefined) {
     const session = createSession();
     const created: CacheEntry = {
+      endParkObservation: null,
+      closeAfterPark: null,
       session,
       identity,
       proactiveWakeEligible: policy.proactiveWakeEligible,
@@ -422,6 +461,7 @@ export function acquireRemoteSession<
     clearTimeout(entry.lingerTimer);
     entry.lingerTimer = null;
   }
+  entry.closeAfterPark = null;
   entry.refCount += 1;
   if (entry.refCount === 1) {
     // BORROWABILITY changed (0 -> 1 consumers, and any linger just cancelled):
@@ -503,8 +543,7 @@ export function acquireRemoteSession<
     // outstanding status-poll borrow (`borrowCount`) is deliberately not
     // consulted. The teardown clock therefore starts when the last real
     // consumer let go, never when a poller did.
-    entry.lingerTimer = setTimeout(() => {
-      entry.lingerTimer = null;
+    const closeIdle = (): void => {
       // Superseded (evicted after a fatal, then re-created) or re-acquired
       // entries are not this timer's to tear down.
       if (entriesByKey.get(key) !== entry || entry.refCount > 0) {
@@ -514,6 +553,11 @@ export function acquireRemoteSession<
       entry.disposeReadinessWiring();
       entry.session.close();
       notifyReadinessChanged();
+    };
+    entry.lingerTimer = setTimeout(() => {
+      entry.lingerTimer = null;
+      if (entry.endParkObservation === null) closeIdle();
+      else entry.closeAfterPark = closeIdle;
     }, REMOTE_SESSION_LINGER_MS);
     // BORROWABILITY changed (1 -> 0 consumers, linger now armed): this entry
     // has just become a zero-consumer lingering session, which
