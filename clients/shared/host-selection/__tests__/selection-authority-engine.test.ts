@@ -5127,6 +5127,83 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
+  it("holds a returned remote while the implicit local target is connecting", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const hosts = [fleetHost("a", "remote"), fleetHost("b", "remote")];
+    const authority = createTestAuthority({
+      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
+      initialIdentityKey: "account",
+      clock,
+      poolConfigured: true,
+      localHostEnsure: readyLocalHostEnsurePort(),
+    });
+    try {
+      const { engine, fleet } = authority;
+      const window = attachReporter(engine, "window");
+      const ready = (id: string, session: string) =>
+        engine.ingestEvidence("window", window, {
+          ...sessionEvidence(id, session, "established", clock.now()),
+          hostInstanceId: session,
+        });
+      ready("pool", "pool");
+      ready("a", "a-before");
+      ready("b", "b");
+      engine.ingestEvidence(
+        "window",
+        window,
+        sessionEvidence("a", "a-before", "lost", clock.now()),
+      );
+      killHostWithRefusals(engine, "window", window, "a");
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "b",
+      });
+      ready("a", "a-after");
+      clock.advance(1_000);
+      fleet.publish(0, "local", [...hosts, fleetHost("local", "local")]);
+      await Promise.resolve();
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS - 1_000);
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "a",
+      });
+      clock.advance(1_000);
+      expect(engine.snapshot()).toMatchObject({
+        targetHostId: "local",
+        servingPeer: { kind: "computer", hostId: "a" },
+      });
+      expect(findLease(engine.snapshot().leases, "a")?.status).toBe("ready");
+      expect(findLease(engine.snapshot().leases, "b")?.status).toBe("ready");
+      expect(findLease(engine.snapshot().leases, "local")?.status).toBe(
+        "connecting",
+      );
+      ready("local", "local-session");
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "local",
+      });
+      expect(
+        authority.events
+          .filter((event) => event.kind === "selection")
+          .map((event) => event.change.servingPeer)
+          .filter(
+            (peer, index, peers) =>
+              index === 0 ||
+              JSON.stringify(peer) !== JSON.stringify(peers[index - 1]),
+          ),
+      ).toEqual([
+        { kind: "pool" },
+        { kind: "computer", hostId: "a" },
+        { kind: "computer", hostId: "b" },
+        { kind: "computer", hostId: "a" },
+        { kind: "computer", hostId: "local" },
+      ]);
+    } finally {
+      authority.dispose();
+    }
+  });
+
   it("keeps a ready implicit local computer when a departed remote has become stable", () => {
     const clock = createFakeAuthorityClock(0);
     const remote = fleetHost("remote", "remote");

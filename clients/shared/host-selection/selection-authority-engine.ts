@@ -2596,12 +2596,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
     }
 
-    if (returning) {
-      this.poolAfterLoss = false;
-      this.failoverRemoteOrder = null;
-    }
+    if (returning) this.poolAfterLoss = false;
     const readyHostId =
-      this.failoverRemoteOrder === null
+      returning || this.failoverRemoteOrder === null
         ? effective?.status === "ready"
           ? effective.hostId
           : null
