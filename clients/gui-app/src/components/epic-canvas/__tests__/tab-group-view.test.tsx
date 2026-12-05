@@ -2365,6 +2365,9 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
         { userId: "user-1", username: "U" },
         [],
       );
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(VIEW_TAB_ID, ADDRESS.epicId, "Epic 1");
     holdAddress(true);
     seedCanvas([CHAT], CHAT.instanceId);
   });
@@ -4123,6 +4126,9 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       );
       testState.projectedOwnerUserId = TAG_OWNER;
       testState.useActualChatSessionRegistry = true;
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId(VIEW_TAB_ID, ADDRESS.epicId, "Epic 1");
       seedCanvas([taggedChat], taggedChat.instanceId);
     });
 
