@@ -279,10 +279,29 @@ describe("remote placement attach-grant recovery", () => {
       userId: USER_ID,
       authnBaseUrl: "https://authn.test",
     });
+    let senderSettled: () => void = () => undefined;
+    const senderSettlement = new Promise<void>((resolve) => {
+      senderSettled = resolve;
+    });
+    let senderAnswer: unknown;
+    const observedCloud: TaskCloud = {
+      ...cloud,
+      sendTask: <T>(request: TaskBearerRequest<T>) => {
+        const pending = cloud.sendTask(request);
+        void pending.then(
+          (answer) => {
+            senderAnswer = answer;
+            senderSettled();
+          },
+          () => senderSettled(),
+        );
+        return pending;
+      },
+    };
     const row = hostRow("remote-host", "Synthetic host", {
       publicKey: Buffer.from(relay.hostStaticPublicKey).toString("base64url"),
     });
-    const placement = await openTaskPlacement(cloud, row);
+    const placement = await openTaskPlacement(observedCloud, row);
     const storeReads = vi.spyOn(credentialsStore, "createCliCredentialsStore");
     try {
       const request = placement
@@ -294,11 +313,12 @@ describe("remote placement attach-grant recovery", () => {
       await entered;
       retireAllRemoteSessions();
       releaseAttach(Response.json({ error: "expired" }, { status: 401 }));
-      const result = await request;
+      const [result] = await Promise.all([request, senderSettlement]);
       expect(result.kind).toBe("rejected");
       if (result.kind === "fulfilled")
         throw new Error("retired grant unexpectedly completed");
       expect(result.error).toBeInstanceOf(Error);
+      expect(senderAnswer).toMatchObject({ kind: "sign-in-rejected" });
       expect(attachBearers).toEqual([`Bearer ${opaqueA}`]);
       expect(storeReads).toHaveBeenCalledTimes(2);
       expect(otherRequests).toEqual([]);
