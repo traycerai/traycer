@@ -63,7 +63,12 @@ vi.mock("@/lib/host", async (importOriginal) => {
     ...actual,
     useHostBinding: () => ({
       auth: mocks.auth,
-      directory: { refresh: mocks.refreshDirectory },
+      directory: {
+        refresh: mocks.refreshDirectory,
+        findById: () => null,
+        getLocalHostId: () => null,
+        onChange: () => ({ dispose: () => undefined }),
+      },
     }),
   };
 });

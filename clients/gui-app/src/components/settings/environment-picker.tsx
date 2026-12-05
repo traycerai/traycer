@@ -1,3 +1,5 @@
+import { useEnvironmentStatusPlacementLists } from "@/hooks/environment/use-environment-status-lifecycle";
+import { refreshEnvironmentHostLists } from "@/hooks/environment/environment-host-list-key";
 import { useEffect, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ConfigurationHostAnswer } from "@traycer-clients/shared/environment/configuration-hosts";
@@ -446,6 +448,8 @@ function LeftConfigurationUpkeep(props: {
 export function EnvironmentPicker(props: {
   readonly scope: HostScope;
 }): ReactNode {
+  const queryClient = useQueryClient();
+  useEnvironmentStatusPlacementLists();
   const status = useEnvironmentPickerModel(props.scope);
   const running = useHostsRunningPersonal(true);
   const model: EnvironmentPickerModel = {
@@ -480,7 +484,11 @@ export function EnvironmentPicker(props: {
   );
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) refreshEnvironmentHostLists(queryClient);
+        }}
+      >
         <EnvironmentPickerTrigger
           pick={pick}
           row={model.localRows.find(
