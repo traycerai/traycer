@@ -807,6 +807,108 @@ describe("StopSharingSession over the real remote session", () => {
     });
   });
 
+  it("refuses a holder release after reconnect when cancel 1.2 is no longer available", async () => {
+    const harness = makeHarness(({ method }) => {
+      if (method === "environment.move.stopPreview")
+        return successful(preview([FOLDER("folder-one", "Work", "offered")]));
+      if (method === "providers.list") return successful(providerList([]));
+      if (method === "providers.startLogin")
+        return successful(started("held-admission", null));
+      if (method === "providers.awaitLogin")
+        return successful(staged("folder-one"));
+      if (method === "providers.cancelLogin")
+        return successful({ cancelled: true });
+      return failed("E_UNEXPECTED", `unexpected method: ${method}`);
+    });
+    await renderSession(
+      harness.client,
+      { showListAfterStop: false, showToaster: false },
+      null,
+    );
+    fireEvent.click(
+      within(await screen.findByTestId("personal-leave-codex-folder-one")).getByRole(
+        "button",
+        { name: "Sign in" },
+      ),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    await screen.findByText("Signed in");
+    setAdvertisedMethodVersion(harness.relay, "providers.cancelLogin", {
+      major: 1,
+      minor: 1,
+    });
+    harness.relay.dropCurrentConnection();
+    await vi.waitFor(() => expect(harness.relay.openBearers).toHaveLength(2));
+    await vi.waitFor(() => expect(harness.session.isReady()).toBe(true));
+    fireEvent.click(screen.getByTestId("stop-sharing-keep"));
+    await vi.waitFor(() => expect(harness.capturedFloorErrors).toHaveLength(1));
+    expect(harness.capturedFloorRequirements).toEqual([
+      {
+        method: "providers.cancelLogin",
+        version: { major: 1, minor: 2 },
+      },
+    ]);
+    expect(
+      harness.relay.unaryRequests.some(
+        (request, index) =>
+          harness.relay.unaryRequestConnectionIds[index] === 1 &&
+          request.method === "providers.cancelLogin",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not send a holder release after reconnect when Cancel 1.2 is unavailable", async () => {
+    const harness = makeHarness(({ method }) => {
+      if (method === "environment.move.stopPreview")
+        return successful(preview([FOLDER("folder-one", "Work", "offered")]));
+      if (method === "providers.list") return successful(providerList([]));
+      if (method === "providers.startLogin")
+        return successful(started("held-admission", null));
+      if (method === "providers.awaitLogin")
+        return successful(staged("folder-one"));
+      if (method === "providers.cancelLogin")
+        return successful({ cancelled: true });
+      return failed("E_UNEXPECTED", `unexpected method: ${method}`);
+    });
+    await renderSession(
+      harness.client,
+      { showListAfterStop: false, showToaster: false },
+      null,
+    );
+    fireEvent.click(
+      within(await screen.findByTestId("personal-leave-codex-folder-one")).getByRole(
+        "button",
+        { name: "Sign in" },
+      ),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    await screen.findByText("Signed in");
+
+    setAdvertisedMethodVersion(harness.relay, "providers.cancelLogin", {
+      major: 1,
+      minor: 1,
+    });
+    harness.relay.dropCurrentConnection();
+    await vi.waitFor(() => expect(harness.relay.openBearers).toHaveLength(2));
+    await vi.waitFor(() => expect(harness.session.isReady()).toBe(true));
+
+    fireEvent.click(screen.getByTestId("stop-sharing-keep"));
+    await vi.waitFor(() => expect(harness.capturedFloorErrors).toHaveLength(1));
+    expect(harness.capturedFloorRequirements).toEqual([
+      {
+        method: "providers.cancelLogin",
+        version: { major: 1, minor: 2 },
+      },
+    ]);
+    expect(
+      harness.relay.unaryRequests.some(
+        (request, index) =>
+          harness.relay.unaryRequestConnectionIds[index] === 1 &&
+          request.method === "providers.cancelLogin",
+      ),
+    ).toBe(false);
+  });
+
   it.each([
     {
       name: "an own sign-in row, in both sentences",
