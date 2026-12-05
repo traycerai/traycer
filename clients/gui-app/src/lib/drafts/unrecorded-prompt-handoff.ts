@@ -560,7 +560,9 @@ function installHandoffDraft(args: {
             authority: {
               scope: displacedRecovery.scope,
               actionId: displacedRecovery.actionId,
-              complete: args.complete,
+              // A saved hand-back ends with the omissions named in its document.
+              // A teardown preview keeps the source so a later read can upgrade it.
+              complete: args.durability === "saved" || args.complete,
             },
             clearRevision: displacedRecovery.clearRevision,
           },

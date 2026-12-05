@@ -1,6 +1,6 @@
 import {
   queueEditDraftFingerprint,
-  type QueueEditDraftProof,
+  type QueueEditDraftEvidence,
 } from "@traycer-clients/shared/landing-send-operations";
 import type {
   OpenChatQueuedItem,
@@ -628,16 +628,16 @@ function comparableQueueEditContent(content: JsonContent): string | null {
     : null;
 }
 
-/** Only comparable changed content can prove a text edit without its action ACK. */
-export function queueEditDraftProof(
+/** Only comparable changed content can prove a live edit without its action ACK. */
+export function queueEditDraftEvidence(
   messageId: string,
   sent: JsonContent,
   original: JsonContent,
-): QueueEditDraftProof | undefined {
+): QueueEditDraftEvidence {
   const before = comparableQueueEditContent(original);
   const after = comparableQueueEditContent(sent);
   return before === null || after === null || before === after
-    ? undefined
+    ? { messageId }
     : { messageId, fingerprint: queueEditDraftFingerprint(after) };
 }
 

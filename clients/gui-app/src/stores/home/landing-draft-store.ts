@@ -768,7 +768,8 @@ function applyRestoredLandingDrafts(
           continue;
         drafts.set(draft.id, draft);
         changed = true;
-        if (edits.has(draft.id)) acceptedEdits.add(draft.id);
+        if (draft.generation > draft.syncedGeneration)
+          acceptedEdits.add(draft.id);
       }
       return changed ? { drafts: [...drafts.values()] } : state;
     });
@@ -2248,7 +2249,10 @@ function projectDisplacedRecovery(
     landingDraftEdits: [
       {
         kind: "create",
-        draft: projectLandingDraftForDesktop(draft),
+        draft: {
+          ...projectLandingDraftForDesktop(draft),
+          localContentEdit: true,
+        },
         clearRevision: recovery.clearRevision,
         recovery: recovery.authority,
       },

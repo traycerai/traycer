@@ -3,6 +3,7 @@ import {
   authoredDraftEditId,
   type AuthoredDraftEdit,
   type DraftTake,
+  type DraftTakeAddress,
   type DraftTakeSource,
 } from "@traycer-clients/shared/draft-take-operations";
 import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
@@ -19,13 +20,14 @@ export interface DraftTakeSlot {
 export function moveDraftPayload(
   row: Readonly<Record<string, unknown>>,
   draftId: string,
+  kind: DraftTakeAddress["kind"],
 ): string {
   const { composerMode: _legacyMode, ...payload } = row;
   return JSON.stringify({
     ...payload,
     draftId,
     selection: null,
-    ownerHostId: null,
+    ownerHostId: kind === "new-chat" ? (row.ownerHostId ?? null) : null,
     hostRevision: 0,
     syncedGeneration: 0,
     generation: Math.max(1, Number(row.generation) || 0),
@@ -61,7 +63,11 @@ export function prepareDraftTake(
     kept:
       unseen === null
         ? null
-        : moveDraftPayload({ ...unseen, draftEditId: editId }, freshId),
+        : moveDraftPayload(
+            { ...unseen, draftEditId: editId },
+            freshId,
+            source.address.kind,
+          ),
   };
 }
 
@@ -81,6 +87,6 @@ export function admitAuthoredDraftEdit(
     row:
       draftId === edit.draftId
         ? JSON.stringify({ ...row, draftId })
-        : moveDraftPayload(row, draftId),
+        : moveDraftPayload(row, draftId, edit.address.kind),
   };
 }

@@ -5321,7 +5321,7 @@ export class DesktopStateService {
     if (submitted === null) return false;
     this.installDraftTakeSlot(take.address, {
       draftId: take.freshId,
-      row: moveDraftPayload(submitted, take.freshId),
+      row: moveDraftPayload(submitted, take.freshId, take.address.kind),
       editId: null,
       leased: true,
       used: true,
@@ -5443,10 +5443,7 @@ export class DesktopStateService {
     });
   }
 
-  keptChatDraftIsSafe(
-    take: DraftTake,
-    owningHost: string | undefined,
-  ): boolean {
+  keptChatDraftIsSafe(take: DraftTake): boolean {
     if (take.clearGeneration !== this.ledger.cutoffs.clearGeneration)
       return true;
     if (this.pendingDraftSlots.has(draftTakeSlotKey(take.address)))
@@ -5463,13 +5460,7 @@ export class DesktopStateService {
       rows?.[take.address.key],
       mirroredComposerChatId(unit, take.address.key),
     );
-    if (row?.draftId === take.freshId)
-      return (
-        owningHost === undefined ||
-        (row.ownerHostId === owningHost &&
-          typeof row.hostRevision === "number" &&
-          row.hostRevision > 0)
-      );
+    if (row?.draftId === take.freshId) return true;
     if (unit.durableSeq < unit.editSeq) return false;
     if (row !== null) return row.draftId !== take.draftId;
     const leases = asRecordValue(state?.draftSlotsByAddress ?? null);

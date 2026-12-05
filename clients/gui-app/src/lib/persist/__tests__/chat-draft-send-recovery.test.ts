@@ -2642,6 +2642,7 @@ it.each(["before dispatch", "after dispatch"] as const)(
       await vi.waitFor(() => expect(frames()).toHaveLength(2));
     }
     const { restarted, reopened } = await restartImageLedger(main, ledger);
+    harness.alignRendererLaunchTime(reopened.clock);
     const replacement = await openRenderer(restarted, reopened, "w2");
     expect(
       replacement.composer.readComposerDraftSnapshot(address).content,

@@ -1,7 +1,10 @@
 import type { ListChatRecordsResponseV17 } from "@traycer/protocol/host/epic/chat-records";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
+import {
+  chatRecoveryDraftId,
+  HELD_LANDING_SEND_DEADLINE_MS,
+} from "@traycer-clients/shared/landing-send-operations";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -15,7 +18,10 @@ import {
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { QueryClient } from "@tanstack/react-query";
 import { hostRpcRegistry } from "@traycer/protocol/host";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  HostClient,
+  type VersionedHostRequester,
+} from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -42,6 +48,7 @@ import {
   PICKED_SETTINGS,
   pendingSend,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
 
 import {
   address,
@@ -55,7 +62,13 @@ import {
 } from "./mirrored-draft-delivery-test-support";
 
 const harness = createMirroredDraftDeliveryHarness();
-const { openRenderer, openRendererBeforeSnapshot, start, cleanup } = harness;
+const {
+  alignRendererLaunchTime,
+  openRenderer,
+  openRendererBeforeSnapshot,
+  start,
+  cleanup,
+} = harness;
 
 it("holds a confirmed mirrored delivery through a failed ledger write and Clear", async () => {
   const { main, ledger, renderer } = await start();
@@ -346,6 +359,7 @@ it.each(["readable", "unread"])(
       clock,
     );
     harness.retirements = restarted;
+    alignRendererLaunchTime(clock);
     const after = await openRenderer(main, restarted, "w2");
     after.session.callbacks().onMessageDeliveryChanged({
       ...base,
@@ -1052,6 +1066,119 @@ function installFifoTakeLocks(): {
   };
 }
 
+function mirroredDraft(input: {
+  readonly draftId: string;
+  readonly kind: "chat-composer" | "new-chat";
+  readonly chatId: string | null;
+  readonly content: JsonContent;
+}): DraftDocument {
+  return {
+    draftId: input.draftId,
+    kind: input.kind,
+    target: { epicId: address.epicId, chatId: input.chatId, blockId: null },
+    revision: 1,
+    lastTouchedAt: 1,
+    workspace: null,
+    supersedes: null,
+    ownerHostId: target.hostId,
+    origin: "own",
+    adoption: { state: "adopted", hostId: target.hostId },
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content: input.content,
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
+async function seedMirroredModalDraft(renderer: Renderer, draftId: string) {
+  await renderer.mirror.applyIncomingDraftDocument(
+    mirroredDraft({
+      draftId,
+      kind: "new-chat",
+      chatId: null,
+      content: MESSAGE_CONTENT,
+    }),
+  );
+  const modal = await import("@/stores/epics/new-conversation-modal-store");
+  const patch =
+    modal.useNewConversationModalStore.getState().draftPatchesByEpicId[
+      address.epicId
+    ];
+  if (patch?.draftId !== draftId)
+    throw new Error("expected the mirrored modal draft");
+  const source = modal.newChatDraftTakeSource(address.epicId, patch);
+  if (source === undefined) throw new Error("expected the taken modal row");
+  return { draftId, target, source };
+}
+
+async function openRecoveryDrafts(
+  ledger: LandingSendsTestMain,
+  windowId: string,
+) {
+  const window = ledger.openWindow(windowId);
+  const landing = await import("@/stores/home/landing-draft-store");
+  const { createDesktopPerWindowProjectionBridge } =
+    await import("@/lib/windows/per-window-projection-debounce");
+  const projection = createDesktopPerWindowProjectionBridge({
+    update: window.updateWindowState,
+  });
+  landing.setLandingDraftDesktopProjectionBridge(projection);
+  landing.applyLandingDraftDesktopProjection(window.firstSnapshot());
+  window.onSnapshot(landing.applyLandingDraftDesktopProjection);
+  cleanup.push(() => projection.dispose());
+  return { window, landing };
+}
+
+async function confirmModalDraftDelete(
+  ledger: LandingSendsTestMain,
+  host: {
+    readonly messenger: MockHostMessenger<typeof hostRpcRegistry>;
+    readonly client: VersionedHostRequester<typeof hostRpcRegistry>;
+  },
+  draftId: string,
+  status: "signed-in" | "unverified",
+): Promise<void> {
+  const deleted = vi.fn((request: { readonly draftId: string }) => ({
+    deleted: request.draftId === draftId,
+  }));
+  host.messenger.setHandlerAtVersion(
+    "drafts.delete",
+    { major: 1, minor: 0 },
+    deleted,
+  );
+  if (status === "unverified") {
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore.setState({ status: "signed-in" });
+  }
+  const { startHeldLandingSends } =
+    await import("@/lib/epics/held-landing-sends");
+  cleanup.push(
+    startHeldLandingSends({
+      clientFor: () => null,
+      deleteClientFor: (hostId) =>
+        hostId === target.hostId ? host.client : null,
+    }),
+  );
+  await vi.waitFor(() => {
+    expect(deleted).toHaveBeenCalledExactlyOnceWith({
+      draftId: draftId,
+    });
+    expect(ledger.view().deliveries).toMatchObject([
+      { draftId: draftId, deleteTarget: null },
+    ]);
+  });
+}
+
 it.each([
   ["modal", "signed-in", "on time"],
   ["side chat", "signed-in", "on time"],
@@ -1062,6 +1189,7 @@ it.each([
   ["modal", "signed-in", "after an unavailable return"],
   ["modal", "signed-in", "without a dialable host"],
   ["modal", "signed-in", "with a dialable sibling"],
+  ["modal", "signed-in", "with a newer sibling edit"],
 ] as const)(
   "resolves a resumed %s opening at its saved deadline while %s (%s)",
   async (surface, status, timing) => {
@@ -1100,23 +1228,10 @@ it.each([
     const { registerFirstMessageHandoff } =
       await import("@/stores/epics/initial-chat-handoff-store");
     expect(registerFirstMessageHandoff(handoff)).toBe(true);
-    const modal = await import("@/stores/epics/new-conversation-modal-store");
+    const hostDraftId = "mirrored-modal-opening";
     const deliveries =
       surface === "modal"
-        ? (() => {
-            modal.useNewConversationModalStore
-              .getState()
-              .setContent(address.epicId, MESSAGE_CONTENT);
-            const patch =
-              modal.useNewConversationModalStore.getState()
-                .draftPatchesByEpicId[address.epicId];
-            if (patch === undefined || patch.draftId === null)
-              throw new Error("expected the modal draft");
-            const source = modal.newChatDraftTakeSource(address.epicId, patch);
-            if (source === undefined)
-              throw new Error("expected the taken modal row");
-            return [{ draftId: patch.draftId, target, source }];
-          })()
+        ? [await seedMirroredModalDraft(renderer, hostDraftId)]
         : (() => {
             renderer.composer.useComposerDraftStore
               .getState()
@@ -1127,6 +1242,17 @@ it.each([
             ).draftDeliveries;
           })();
     expect(deliveries).toHaveLength(1);
+    const hasSiblingEdit = timing === "with a newer sibling edit";
+    if (hasSiblingEdit) {
+      await openRenderer(main, ledger, "modal-editing-sibling");
+      const sibling =
+        await import("@/stores/epics/new-conversation-modal-store");
+      sibling.useNewConversationModalStore
+        .getState()
+        .setContent(address.epicId, editedContent);
+      sibling.recordNewChatAuthoredEdit(address.epicId);
+      await main.flush();
+    }
     await main.flush();
     expect(
       renderer.port.trackDesktopChatDraftSend(
@@ -1137,6 +1263,17 @@ it.each([
       ),
     ).toBe(true);
     await main.flush();
+    if (surface === "modal") {
+      expect(
+        JSON.parse(
+          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+        ),
+      ).toMatchObject({
+        body: {
+          chatSends: [{ drafts: [{ draftId: hostDraftId, target }] }],
+        },
+      });
+    }
     await sends.close();
     await ledger.close();
     await main.quit();
@@ -1158,8 +1295,13 @@ it.each([
       reopened,
       "after-opening-restart",
     );
+    const { window: recoveryWindow, landing } = await openRecoveryDrafts(
+      reopened,
+      "after-opening-restart",
+    );
+    reader.port.installDesktopLandingSends(recoveryWindow.landingSends);
     if (timing === "after an unavailable return") {
-      const { landingSends } = reopened.openWindow("after-opening-restart");
+      const { landingSends } = recoveryWindow;
       let unavailable = true;
       reader.port.installDesktopLandingSends({
         ...landingSends,
@@ -1359,52 +1501,206 @@ it.each([
     expect(readReplica).toHaveBeenCalledTimes(Number(listed));
     await restarted.flush();
     reopened.clock.advance(1_000);
-    const restored =
-      surface === "modal"
-        ? afterModal.useNewConversationModalStore.getState()
-            .draftPatchesByEpicId[address.epicId]?.content
-        : reader.composer.readComposerDraftSnapshot(address).content;
-    expect(restored).toEqual(readySibling ? undefined : MESSAGE_CONTENT);
-    expect(reader.port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
-    expect(reader.session.sent).toEqual([]);
-    if (!readySibling)
-      expect(
-        afterHandoff.selectInitialChatHandoff(
-          afterHandoff.useInitialChatHandoffStore.getState(),
-          handoff,
-        ),
-      ).toBeNull();
-    await afterSends.close();
+    const verifyRecovery = async (): Promise<void> => {
+      if (surface === "modal") {
+        const modalDraft =
+          afterModal.useNewConversationModalStore.getState()
+            .draftPatchesByEpicId[address.epicId];
+        if (hasSiblingEdit) {
+          expect(modalDraft).toMatchObject({
+            content: editedContent,
+            ownerHostId: target.hostId,
+            hostRevision: 0,
+          });
+          expect(typeof modalDraft?.draftId).toBe("string");
+          expect(modalDraft?.draftId).not.toBe(hostDraftId);
+        } else expect(modalDraft?.content).toBeUndefined();
+        const recoveryId = chatRecoveryDraftId(actionId);
+        const { listDraftInventory } =
+          await import("@/lib/drafts/draft-inventory");
+        await vi.waitFor(async () => {
+          await reopened.disk.flush();
+          await restarted.flush();
+          const drafts = recoveryWindow.firstSnapshot().landingDrafts;
+          expect(drafts).toMatchObject(
+            readySibling
+              ? []
+              : [
+                  {
+                    id: recoveryId,
+                    closed: true,
+                    content: {
+                      content: [
+                        MESSAGE_CONTENT.content?.[0],
+                        expect.anything(),
+                      ],
+                    },
+                  },
+                ],
+          );
+          const inventory = listDraftInventory({
+            scope: { surface: "landing", activeDraftId: null },
+            filter: "all",
+            landing: landing.useLandingDraftStore.getState().drafts,
+            composer: {},
+            newChat:
+              afterModal.useNewConversationModalStore.getState()
+                .draftPatchesByEpicId,
+            openChatDraftKeys: new Set(),
+            liveSessionHostIds: new Set([target.hostId]),
+          }).map(({ id, kind }) => ({ id, kind }));
+          expect(inventory).toHaveLength(
+            Number(!readySibling) + Number(hasSiblingEdit),
+          );
+          if (!readySibling)
+            expect(inventory).toContainEqual({
+              id: recoveryId,
+              kind: "landing",
+            });
+          if (hasSiblingEdit)
+            expect(inventory).toContainEqual({
+              id: modalDraft?.draftId,
+              kind: "new-chat",
+            });
+          expect(reopened.view().deliveries).toMatchObject([
+            { draftId: hostDraftId, deleteTarget: target },
+          ]);
+          expect(
+            JSON.parse(
+              await readFile(
+                join(restarted.directory, "landing-sends.json"),
+                "utf8",
+              ),
+            ),
+          ).toMatchObject({ body: { chatSends: [] } });
+        });
+        await confirmModalDraftDelete(
+          reopened,
+          { messenger, client },
+          hostDraftId,
+          status,
+        );
+        if (hasSiblingEdit) {
+          stop();
+          await afterSends.close();
+          await reopened.close();
+          await restarted.quit();
+          const nextMain = await DesktopStateTestMain.createIn(
+            restarted.directory,
+            new DesktopStateTestAuthSession(),
+            nodeDesktopStateFs,
+          );
+          harness.preferences = nextMain;
+          const nextLedger = await LandingSendsTestMain.attach(
+            nextMain.service,
+            nextMain.directory,
+            new ManualSendsClock(),
+          );
+          harness.retirements = nextLedger;
+          const next = await openRenderer(
+            nextMain,
+            nextLedger,
+            "after-opening-restart",
+          );
+          const { landing: nextLanding } = await openRecoveryDrafts(
+            nextLedger,
+            "after-opening-restart",
+          );
+          const recovered = nextLanding.useLandingDraftStore
+            .getState()
+            .drafts.find(({ id }) => id === recoveryId);
+          if (recovered === undefined)
+            throw new Error("expected the saved recovery draft");
+          const upsert = vi.fn(
+            ({
+              draft,
+            }: {
+              readonly draft: DraftWrite;
+            }): DraftsUpsertResponse => ({
+              draft: {
+                ...draft,
+                revision: 1,
+                ownerHostId: target.hostId,
+                origin: "own",
+                supersedes: null,
+                adoption: { state: "adopted", hostId: target.hostId },
+                publication: {
+                  status: "unpublished",
+                  lastPublishedAt: null,
+                  publishedRevision: null,
+                  halted: null,
+                },
+              },
+            }),
+          );
+          const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
+          messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
+            drafts: [],
+            tombstones: [],
+            snapshotSeq: 0,
+          }));
+          messenger.setHandlerAtVersion("drafts.upsert", callerVersion, upsert);
+          next.mirror.bindLandingAdoptionHost(target.hostId);
+          next.mirror.acquireDraftMirrorSession({
+            hostId: target.hostId,
+            streamClient: fakeDraftStreamClient(),
+            timing: undefined,
+            client,
+          });
+          cleanup.push(() =>
+            next.mirror.releaseDraftMirrorSession(target.hostId),
+          );
+          await vi.waitFor(() => {
+            expect(upsert).toHaveBeenCalledTimes(1);
+            expect(upsert.mock.calls[0]?.[0].draft).toMatchObject({
+              draftId: recoveryId,
+              kind: "landing",
+              portable: { content: recovered.content },
+            });
+          });
+          return;
+        }
+      } else {
+        expect(
+          reader.composer.readComposerDraftSnapshot(address).content,
+        ).toEqual(MESSAGE_CONTENT);
+      }
+      expect(reader.port.readDesktopChatDraftTakes(target.accountId)).toEqual(
+        [],
+      );
+      expect(reader.session.sent).toEqual([]);
+      if (!readySibling)
+        expect(
+          afterHandoff.selectInitialChatHandoff(
+            afterHandoff.useInitialChatHandoffStore.getState(),
+            handoff,
+          ),
+        ).toBeNull();
+      await afterSends.close();
+    };
+    await verifyRecovery();
   },
 );
 
-it.each(["task chat", "queue edit", "task chat after lock release"] as const)(
-  "settles a resumed %s take after it can obtain exact host evidence",
-  async (path) => {
+it.each(["present", "absent"] as const)(
+  "settles a resumed task-chat send after the launch deadline with its message %s from the complete index",
+  async (evidence) => {
     const { main, ledger, renderer } = await start();
-    const submitted = path === "queue edit" ? editedContent : MESSAGE_CONTENT;
-    renderer.composer.useComposerDraftStore
-      .getState()
-      .replaceDraft(address, submitted, null);
-    renderer.composer.recordComposerAuthoredEdit(address);
-    const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
-    if (draftId === null) throw new Error("expected the draft");
+    const draftId = "mirrored-interrupted-send";
+    await renderer.mirror.applyIncomingDraftDocument(
+      mirroredDraft({
+        draftId,
+        kind: "chat-composer",
+        chatId: address.chatId,
+        content: MESSAGE_CONTENT,
+      }),
+    );
     await main.flush();
-    if (path === "queue edit")
-      submitTrackedQueueEdit(
-        renderer,
-        queueWithPrompt(MESSAGE_CONTENT),
-        "save",
-      );
-    else dispatchCaptured(renderer);
-    const take = renderer.port
-      .readDesktopChatDraftTakes(target.accountId)
-      ?.at(0);
-    if (take === undefined) throw new Error("expected the tracked take");
-    const messageId = take.queueEditProof?.messageId ?? take.messageId;
+    const messageId = dispatchCaptured(renderer);
     await main.flush();
     await ledger.close();
     await main.quit();
+
     const restarted = await DesktopStateTestMain.createIn(
       main.directory,
       new DesktopStateTestAuthSession(),
@@ -1420,118 +1716,85 @@ it.each(["task chat", "queue edit", "task chat after lock release"] as const)(
     const reader = await openRendererBeforeSnapshot(
       restarted,
       reopened,
-      "cold-settlement",
+      "resumed-send",
       null,
     );
-    let messages: readonly Record<string, unknown>[] = [];
-    const lookup = vi.fn(() => ({
-      outcome: {
-        status: "ok" as const,
-        chat: {
-          chatId: address.chatId,
-          title: "",
-          userId: target.accountId,
-          hostId: target.hostId,
-          createdAt: 1,
-          updatedAt: 1,
-        },
-        messages: [...messages],
-        events: [],
-      },
-    }));
-    const messenger = new MockHostMessenger({
-      registry: hostRpcRegistry,
-      requestId: () => crypto.randomUUID(),
-      handlers: { "epic.chatReplicaRead": lookup },
-    });
-    const entry = { ...mockLocalHostEntry, hostId: target.hostId };
-    const host = new HostClient({
-      registry: hostRpcRegistry,
-      invalidator: createHostQueryInvalidator(new QueryClient()),
-      findHostById: () => entry,
-      messenger,
-    });
-    host.setRequestContext(
-      createRequestContextFixture({
-        identity: {
-          userId: target.accountId,
-          username: target.accountId,
-          providerHandle: null,
-        },
-        origin: "renderer",
+    const deadline = reopened.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    cleanup.push(() => vi.useRealTimers());
+    vi.setSystemTime(deadline - 1);
+    const callbacks = reader.session.callbacks();
+    const { store } = reader.session.handle;
+    callbacks.onConnectionStatus("open", null, null, null);
+    callbacks.onWindowedSnapshot(
+      windowedProofSnapshot({
+        rowCount: 2,
+        tailFromOrdinal: 1,
+        tailMessages: [unrelatedTailMessage],
+        queue: { status: "idle", items: [] },
       }),
     );
-    cleanup.push(() => host.dispose());
-    const requester = host.createRequester(entry);
-    let reachabilityChanged = (): void => undefined;
-    const { startHeldChatDraftTakes } =
-      await import("@/lib/epics/held-chat-draft-takes");
-    const released = Promise.withResolvers<void>();
-    const requested = Promise.withResolvers<void>();
-    if (path === "task chat after lock release") {
-      const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
-      Object.defineProperty(navigator, "locks", {
-        configurable: true,
-        value: {
-          async request(
-            name: string,
-            options: LockOptions,
-            callback: (lock: Lock | null) => Promise<void>,
-          ): Promise<void> {
-            requested.resolve();
-            if (options.ifAvailable) return callback(null);
-            await released.promise;
-            return callback({ name, mode: "exclusive" });
-          },
-        },
-      });
-      cleanup.push(() => {
-        released.resolve();
-        if (previous === undefined) Reflect.deleteProperty(navigator, "locks");
-        else Object.defineProperty(navigator, "locks", previous);
-      });
-    }
-    const stop = startHeldChatDraftTakes({
-      clientFor: () => requester,
-      subscribeClientChanges: (listener) => {
-        reachabilityChanged = listener;
-        return () => {
-          reachabilityChanged = () => undefined;
-        };
-      },
-    });
-    cleanup.push(stop);
-    const waitsForLock = path === "task chat after lock release";
-    if (waitsForLock) {
-      await requested.promise;
-      expect(lookup).not.toHaveBeenCalled();
-    } else {
-      await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
-    }
+
+    expect(store.getState().pendingUserMessages).toMatchObject([
+      { messageId, content: MESSAGE_CONTENT },
+    ]);
     expect(
       reader.port.readDesktopChatDraftTakes(target.accountId),
-    ).toMatchObject([
-      { actionId: take.actionId, returned: false, resumed: true },
-    ]);
-    messages = [
-      {
-        role: "user",
-        messageId,
-        message: { content: submitted },
+    ).toMatchObject([{ messageId, resumed: true, returned: false }]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reopened.view().deliveries).toEqual([]);
+    expect(store.getState().pendingUserMessages).toHaveLength(1);
+
+    callbacks.onSkeletonChunk({
+      ...base,
+      kind: "skeletonChunk",
+      chunk: {
+        epoch: 1,
+        fromOrdinal: 0,
+        isFinal: true,
+        entries: [
+          {
+            rowId:
+              evidence === "present" ? messageId : "unrelated-earlier-message",
+            createdAt: 1,
+            role: "user",
+            byteLength: 64,
+            bodyDigest: "1",
+          },
+          {
+            rowId: unrelatedTailMessage.messageId,
+            createdAt: unrelatedTailMessage.timestamp,
+            role: "user",
+            byteLength: 64,
+            bodyDigest: "1",
+          },
+        ],
       },
-    ];
-    if (waitsForLock) released.resolve();
-    else reachabilityChanged();
-    await vi.waitFor(() => {
-      expect(reopened.view().deliveries).toMatchObject([
-        { draftId, deleteTarget: target },
-      ]);
-      expect(reader.port.readDesktopChatDraftTakes(target.accountId)).toEqual(
-        [],
-      );
     });
-    expect(lookup).toHaveBeenCalledTimes(waitsForLock ? 1 : 2);
+    await restarted.flush();
+    reopened.clock.advance(1_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().pendingUserMessages).toEqual([]);
     expect(reader.session.sent).toEqual([]);
+    expect(reopened.view().deliveries).toMatchObject([
+      { draftId, deleteTarget: target },
+    ]);
+    expect(
+      JSON.parse(
+        await readFile(join(restarted.directory, "landing-sends.json"), "utf8"),
+      ),
+    ).toMatchObject({ body: { chatSends: [] } });
+    const replacement = reader.composer.readComposerDraftSnapshot(address);
+    if (evidence === "present") {
+      expect(replacement.draftId).toBeNull();
+      expect(store.getState().errorNotices).toEqual([]);
+    } else {
+      expect(replacement.content).toEqual(MESSAGE_CONTENT);
+      expect(replacement.draftId).not.toBe(draftId);
+      expect(store.getState().errorNotices).toMatchObject([
+        { code: "SEND_RESTORED" },
+      ]);
+    }
   },
 );
 
@@ -1600,6 +1863,9 @@ it.each([
   ["save", "previous prompt"],
   ["save", "previous prompt before the deadline"],
   ["save", "a differing transcript message"],
+  ["save", "removed item that originally had an inline image"],
+  ["save", "same text after a settings-only edit"],
+  ["save", "same text in a different queue item"],
   ["save", "removed item"],
   ["save", "edited prompt"],
   ["steer", "previous prompt"],
@@ -1611,19 +1877,71 @@ it.each([
   "settles a queue %s saved before restart when the live queue shows the %s",
   async (intent, outcome) => {
     const { main, ledger, renderer } = await start();
-    renderer.composer.useComposerDraftStore
-      .getState()
-      .replaceDraft(address, editedContent, null);
-    renderer.composer.recordComposerAuthoredEdit(address);
+    await renderer.mirror.applyIncomingDraftDocument(
+      mirroredDraft({
+        draftId: "mirrored-queue-edit",
+        kind: "chat-composer",
+        chatId: address.chatId,
+        content: editedContent,
+      }),
+    );
     const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected the edited draft");
     await main.flush();
+    const removedInline =
+      outcome === "removed item that originally had an inline image";
+    const unchangedText =
+      outcome === "same text after a settings-only edit" ||
+      outcome === "same text in a different queue item";
+    const queueBeforeEdit = (): ChatQueueState => {
+      let original: JsonContent = unchangedText
+        ? editedContent
+        : MESSAGE_CONTENT;
+      if (removedInline) {
+        original = {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Original queued text" },
+                {
+                  type: "imageAttachment",
+                  attrs: { mimeType: "image/png", b64content: "AA==" },
+                },
+              ],
+            },
+          ],
+        };
+      }
+      const originalQueue = queueWithPrompt(original);
+      return outcome === "same text after a settings-only edit"
+        ? {
+            ...originalQueue,
+            items: originalQueue.items.map((item) =>
+              item.kind === "prompt"
+                ? {
+                    ...item,
+                    settings: { ...item.settings, reasoningEffort: "medium" },
+                  }
+                : item,
+            ),
+          }
+        : originalQueue;
+    };
     const actionId = submitTrackedQueueEdit(
       renderer,
-      queueWithPrompt(MESSAGE_CONTENT),
+      queueBeforeEdit(),
       intent,
     );
     await main.flush();
+    expect(
+      JSON.parse(
+        await readFile(join(main.directory, "landing-sends.json"), "utf8"),
+      ),
+    ).toMatchObject({
+      body: { chatSends: [{ drafts: [{ draftId, target }] }] },
+    });
     await ledger.close();
     await main.quit();
 
@@ -1645,11 +1963,21 @@ it.each([
       "edit-after-restart",
       null,
     );
-    expect(
-      reader.port.readDesktopChatDraftTakes(target.accountId),
-    ).toMatchObject([
-      { actionId, queueEdit: true, returned: false, resumed: true },
+    const resumedTakes = reader.port.readDesktopChatDraftTakes(
+      target.accountId,
+    );
+    expect(resumedTakes).toMatchObject([
+      {
+        actionId,
+        queueEdit: true,
+        returned: false,
+        resumed: true,
+      },
     ]);
+    if (removedInline || unchangedText)
+      expect(resumedTakes?.[0]?.queueEditProof).toEqual({
+        messageId: "queued-message",
+      });
     const beforeDeadline = outcome === "previous prompt before the deadline";
     const deadline = reopened.clock.now() + HELD_LANDING_SEND_DEADLINE_MS;
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -1665,10 +1993,7 @@ it.each([
       reader.port.readDesktopChatDraftTakes(target.accountId),
     ).toHaveLength(1);
 
-    if (
-      outcome === "removed item in a windowed transcript" ||
-      outcome === "previous prompt in a windowed transcript"
-    ) {
+    const showWindowedEvidence = (): void => {
       callbacks.onConnectionStatus("open", null, null, null);
       callbacks.onWindowedSnapshot(
         windowedProofSnapshot({
@@ -1723,13 +2048,16 @@ it.each([
           ],
         },
       });
-    } else {
+    };
+    const showLegacyEvidence = (): void => {
       const recorded = outcome === "a differing transcript message";
       const queue: ChatQueueState =
-        outcome === "removed item" || recorded
+        outcome === "removed item" || removedInline || recorded
           ? { status: "idle", items: [] }
           : queueWithPrompt(
-              outcome === "edited prompt" ? editedContent : MESSAGE_CONTENT,
+              outcome === "edited prompt" || unchangedText
+                ? editedContent
+                : MESSAGE_CONTENT,
             );
       reader.chat.emitLegacySnapshot(
         recorded
@@ -1755,8 +2083,30 @@ it.each([
             }
           : callbacks,
         identity,
-        { pendingFallback: undefined, pendingReturn: undefined, queue },
+        {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+          queue:
+            outcome === "same text in a different queue item"
+              ? {
+                  ...queue,
+                  items: queue.items.map((item) => ({
+                    ...item,
+                    queueItemId: "unrelated-item",
+                    messageId: "unrelated-message",
+                  })),
+                }
+              : queue,
+        },
       );
+    };
+    if (
+      outcome === "removed item in a windowed transcript" ||
+      outcome === "previous prompt in a windowed transcript"
+    ) {
+      showWindowedEvidence();
+    } else {
+      showLegacyEvidence();
     }
     if (beforeDeadline) {
       expect(
@@ -1775,12 +2125,38 @@ it.each([
       { draftId, deleteTarget: target },
     ]);
     const replacement = reader.composer.readComposerDraftSnapshot(address);
-    if (outcome === "edited prompt") expect(replacement.draftId).toBeNull();
+    if (
+      outcome === "edited prompt" ||
+      outcome === "same text after a settings-only edit"
+    )
+      expect(replacement.draftId).toBeNull();
     else {
       expect(replacement.content).toEqual(editedContent);
       expect(replacement.draftId).not.toBe(draftId);
     }
     expect(reader.session.sent).toEqual([]);
+    if (outcome === "previous prompt") {
+      expect(
+        JSON.parse(
+          await readFile(
+            join(restarted.directory, "landing-sends.json"),
+            "utf8",
+          ),
+        ),
+      ).toMatchObject({ body: { chatSends: [] } });
+      const opened = await openRenderer(
+        restarted,
+        reopened,
+        "opened-after-queue-return",
+      );
+      expect(opened.composer.readComposerDraftSnapshot(address)).toMatchObject({
+        draftId: replacement.draftId,
+        content: editedContent,
+      });
+      expect(
+        Object.values(opened.composer.useComposerDraftStore.getState().drafts),
+      ).toHaveLength(1);
+    }
   },
 );
 
@@ -1812,6 +2188,97 @@ it("returns a refused sandbox fallback to its chat composer and owes the origina
   expect(
     await readFile(join(main.directory, "landing-sends.json"), "utf8"),
   ).not.toContain(messageId);
+});
+
+it("saves a sandbox opening as a draft when its source modal is closed", async () => {
+  const { main, ledger } = await start();
+  const sends = await UndeliveredSendsTestMain.attach({
+    service: main.service,
+    folder: main.directory,
+    clock: ledger.clock,
+    fs: new FaultyLandingSendsFs(),
+    staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+  });
+  try {
+    const renderer = await openRendererBeforeSnapshot(
+      main,
+      ledger,
+      "sandbox-opening",
+      sends,
+    );
+    const { markMintedUndeliveredSend } =
+      await import("@/lib/persist/undelivered-sends-port");
+    const draft = await seedMirroredModalDraft(renderer, "sandbox-modal");
+    await main.flush();
+    const sandboxSendId = crypto.randomUUID();
+    const draftDeliveries = [{ ...draft, sandboxSendId }];
+    expect(
+      renderer.port.reserveDesktopSandboxDraft(
+        sandboxSendId,
+        address.epicId,
+        target.accountId,
+        draftDeliveries,
+      ),
+    ).toBe(true);
+    const { persistKey, STORE_KEYS } = await import("@/lib/persist");
+    const { recordMapStorageKey } = await import("@/lib/persist/keys");
+    const mailboxKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      sandboxSendId,
+    );
+    markMintedUndeliveredSend(mailboxKey);
+    const { usePendingSandboxSendStore } =
+      await import("@/stores/sandboxes/pending-sandbox-send-store");
+    usePendingSandboxSendStore.getState().add(
+      pendingSend({
+        id: sandboxSendId,
+        userId: target.accountId,
+        epicId: address.epicId,
+        request: { kind: "chat", parentId: null, placement: null },
+        draftDeliveries,
+      }),
+    );
+    await main.flush();
+    expect(JSON.parse(sends.read(mailboxKey) ?? "null")).toMatchObject({
+      id: sandboxSendId,
+      content: MESSAGE_CONTENT,
+    });
+
+    const { window } = await openRecoveryDrafts(ledger, "sandbox-opening");
+    renderer.port.installDesktopLandingSends(window.landingSends);
+    const { returnPendingSandboxSend, pendingSandboxRecoveryDraftId } =
+      await import("@/lib/sandboxes/pending-sandbox-send");
+    const { holdPendingSandboxSendOwnership } =
+      await import("@/lib/sandboxes/pending-sandbox-send-ownership");
+    cleanup.push(installFifoTakeLocks().restore);
+    const owner = holdPendingSandboxSendOwnership(sandboxSendId);
+    cleanup.push(owner.release);
+    expect(await owner.ready).toBe(true);
+    const recoveryId = pendingSandboxRecoveryDraftId(sandboxSendId);
+    expect(returnPendingSandboxSend(sandboxSendId)).toEqual({
+      kind: "landing-draft",
+      draftId: recoveryId,
+    });
+    const modal = await import("@/stores/epics/new-conversation-modal-store");
+    await vi.waitFor(async () => {
+      await ledger.disk.flush();
+      await main.flush();
+      expect(window.firstSnapshot().landingDrafts).toMatchObject([
+        { id: recoveryId, closed: true, content: MESSAGE_CONTENT },
+      ]);
+      expect(ledger.view().deliveries).toMatchObject([
+        { draftId: draft.draftId, deleteTarget: target },
+      ]);
+      expect(sends.read(mailboxKey)).toBe("null");
+      expect(
+        modal.useNewConversationModalStore.getState().draftPatchesByEpicId[
+          address.epicId
+        ]?.content,
+      ).toBeUndefined();
+    });
+  } finally {
+    await sends.close();
+  }
 });
 
 it("keeps a bound sandbox take and mailbox until the composer batch is durable", async () => {
@@ -1939,6 +2406,7 @@ it("shows a pending task-chat take once after restart and durably hands it back 
     new ManualSendsClock(),
   );
   harness.retirements = reopened;
+  alignRendererLaunchTime(reopened.clock);
   const reader = await openRenderer(restarted, reopened, "after-restart");
   const { store } = reader.session.handle;
   expect(
@@ -1976,33 +2444,92 @@ it("shows a pending task-chat take once after restart and durably hands it back 
 async function dispatchTaskChatForReturn(
   main: DesktopStateTestMain,
   renderer: Renderer,
+  attachment: "browser annotation" | "image" | null,
 ): Promise<{ draftId: string; messageId: string; clientActionId: string }> {
   const { composer, session } = renderer;
+  const content: JsonContent =
+    attachment === "image"
+      ? {
+          ...MESSAGE_CONTENT,
+          content: [
+            ...(MESSAGE_CONTENT.content ?? []),
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "recovery-image",
+                hash: "a".repeat(64),
+                fileName: "recovery.png",
+                mimeType: "image/png",
+                size: 68,
+              },
+            },
+          ],
+        }
+      : MESSAGE_CONTENT;
   composer.useComposerDraftStore
     .getState()
-    .replaceDraft(address, MESSAGE_CONTENT, null);
-  const { draftId } = composer.readComposerDraftSnapshot(address);
+    .replaceDraft(address, content, null);
+  if (attachment === "browser annotation") {
+    const { payload } = createStubBrowserAnnotationPayloadFor({
+      annotationId: "recovered-browser-annotation",
+      tabId: "browser-tab",
+      sessionId: "browser-session",
+      comment: "Check the marked region",
+    });
+    composer.useComposerDraftStore.getState().addBrowserAnnotation(address, {
+      ...payload,
+      kind: "browser-annotation",
+      source: {
+        kind: "browser",
+        tabId: payload.tabId,
+        sessionId: payload.sessionId,
+        origin: payload.origin,
+        pageUrl: payload.pageUrl,
+        pageTitle: payload.pageTitle,
+      },
+      imageHash: "a".repeat(64),
+      imageFileName: "annotation.png",
+    });
+  }
+  const { draftId, browserAnnotations } =
+    composer.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected the originating chat draft");
   await main.flush();
-  const messageId = dispatchCaptured(renderer);
-  const frame = session.sent.find((action) => action.kind === "send");
-  if (frame === undefined) throw new Error("expected the original Send");
-  return { draftId, messageId, clientActionId: frame.clientActionId };
+  const sent = session.handle.store.getState().sendMessage({
+    content,
+    sender: { type: "user", userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: {
+      content,
+      browserAnnotations,
+      ...renderer.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+  });
+  if (sent === null) throw new Error("expected the original Send");
+  return {
+    draftId,
+    messageId: sent.messageId,
+    clientActionId: sent.clientActionId,
+  };
 }
 
 it.each([
-  ["task chat", "before refusal"],
-  ["task chat", "while the return write is held"],
-  ["sandbox fallback", "while the return write is held"],
+  ["task chat", "before refusal", null],
+  ["annotated task chat", "before refusal", "browser annotation"],
+  ["task chat with a refused image import", "before refusal", "image"],
+  ["task chat", "while the return write is held", null],
+  ["sandbox fallback", "while the return write is held", null],
 ] as const)(
   "saves a displaced %s return across restart when the slot is occupied %s",
-  async (source, order) => {
+  async (source, order, attachment) => {
     const { main, ledger, renderer } = await start();
     const { session, composer, port } = renderer;
     const { draftId, messageId, clientActionId } =
       source === "sandbox fallback"
         ? await dispatchSandboxFallback(main, renderer)
-        : await dispatchTaskChatForReturn(main, renderer);
+        : await dispatchTaskChatForReturn(main, renderer, attachment);
     const refuse = (): void => {
       port.returnDesktopDraftTake({ ...target, ...address }, messageId, {
         clientActionId,
@@ -2031,6 +2558,15 @@ it.each([
     window.onSnapshot(landing.applyLandingDraftDesktopProjection);
     cleanup.push(() => projection.dispose());
 
+    if (attachment === "image") {
+      const imageImport = await import("@/lib/composer/landing-image-import");
+      const refusedImport = vi
+        .spyOn(imageImport, "importImagesIntoLanding")
+        .mockResolvedValue(null);
+      cleanup.push(() => {
+        refusedImport.mockRestore();
+      });
+    }
     const { startHeldChatDraftTakes } =
       await import("@/lib/epics/held-chat-draft-takes");
     const stop = startHeldChatDraftTakes({ clientFor: () => null });
@@ -2053,20 +2589,31 @@ it.each([
       refuse();
     }
 
-    const { chatRecoveryDraftId } =
-      await import("@traycer-clients/shared/landing-send-operations");
     const recoveryId = chatRecoveryDraftId(clientActionId);
+    const expectRecoveryNotice = (drafts: unknown): void => {
+      const serialized = JSON.stringify(drafts);
+      expect(serialized).toContain("fix the login bug");
+      if (attachment === "browser annotation")
+        expect(serialized).toContain(
+          "A browser annotation was not saved with it.",
+        );
+      if (attachment === "image") {
+        expect(serialized).not.toContain("imageAttachment");
+        expect(serialized).toContain("An image was not saved with it");
+      }
+    };
     await vi.waitFor(async () => {
       await ledger.disk.flush();
       await main.flush();
       expect(window.firstSnapshot().landingDrafts).toMatchObject([
         { id: recoveryId, closed: true },
       ]);
+      expectRecoveryNotice(window.firstSnapshot().landingDrafts);
       expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+      expect(ledger.view().deliveries).toMatchObject([
+        { draftId, deleteTarget: target },
+      ]);
     });
-    expect(ledger.view().deliveries).toMatchObject([
-      { draftId, deleteTarget: target },
-    ]);
     expect(composer.readComposerDraftSnapshot(address).content).toEqual(
       editedContent,
     );
@@ -2089,7 +2636,7 @@ it.each([
     harness.retirements = reopened;
     const saved = reopened.openWindow("recovery").firstSnapshot().landingDrafts;
     expect(saved).toMatchObject([{ id: recoveryId, closed: true }]);
-    expect(JSON.stringify(saved)).toContain("fix the login bug");
+    expectRecoveryNotice(saved);
   },
 );
 
@@ -2170,6 +2717,7 @@ async function reopenSuccessorObserver(
     active.store.load();
     await activeMain.service.clear({ requestId: "clear-after-recovery" });
   }
+  alignRendererLaunchTime(active.clock);
   return {
     activeMain,
     active,
@@ -2221,6 +2769,7 @@ async function reopenWithUnreadOwner(
   });
   readable = true;
   expect(cleared.revision).toBeGreaterThan(before);
+  alignRendererLaunchTime(active.clock);
   return {
     activeMain,
     active,

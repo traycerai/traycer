@@ -70,6 +70,12 @@ const queueEditDraftProofSchema = z.strictObject({
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
 });
 export type QueueEditDraftProof = z.infer<typeof queueEditDraftProofSchema>;
+const queueEditDraftEvidenceSchema = queueEditDraftProofSchema.partial({
+  fingerprint: true,
+});
+export type QueueEditDraftEvidence = z.infer<
+  typeof queueEditDraftEvidenceSchema
+>;
 
 export function queueEditDraftFingerprint(canonicalContent: string): string {
   return bytesToHex(sha256(utf8ToBytes(canonicalContent)));
@@ -122,7 +128,7 @@ export const chatDraftSendSchema = z.strictObject({
   retriesActionId: idSchema.optional(),
   submissionFingerprint: queueEditDraftProofSchema.shape.fingerprint.optional(),
   queueEdit: z.literal(true).optional(),
-  queueEditProof: queueEditDraftProofSchema.optional(),
+  queueEditProof: queueEditDraftEvidenceSchema.optional(),
   sandboxReservation: idSchema.optional(),
   drafts: z.array(desktopDraftDeliverySchema),
 });
@@ -144,8 +150,8 @@ export interface ChatDraftTakeProjection {
   readonly resumed: boolean;
   readonly initialCreate: boolean;
   readonly queueEdit: boolean;
-  readonly queueEditProof: QueueEditDraftProof | undefined;
-  readonly queueRecoveryReadyAt: number;
+  readonly queueEditProof: QueueEditDraftEvidence | undefined;
+  readonly resumedRecoveryReadyAt: number;
   readonly clearRevision: number;
 }
 
