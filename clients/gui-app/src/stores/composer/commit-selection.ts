@@ -83,6 +83,7 @@ export function commitProfileSelection(
   profileId: string | null,
 ): void {
   const state = store.getState();
+  state.markSeedProfileChosen();
   applyProfileSelection(store, profileId);
   if (state.catalog.hostId !== null) {
     useComposerHarnessMemoryStore

@@ -112,11 +112,11 @@ export function resolveActiveProfileForHarness(input: {
     if (sole !== null) return sole;
   }
   if (browsedProfileId === null) return null;
+  if (selectedProfileId !== undefined) return selectedProfileId;
   const matchBrowsed = profiles.find(
     (profile) => profileCommitId(profile) === browsedProfileId,
   );
   if (matchBrowsed !== undefined) return profileCommitId(matchBrowsed);
-  if (selectedProfileId !== undefined) return selectedProfileId;
   const first = profiles.at(0);
   return first === undefined ? null : profileCommitId(first);
 }

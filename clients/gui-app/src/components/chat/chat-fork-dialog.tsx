@@ -586,6 +586,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     {
       hostClient: selectedHostClient,
       hostId: selectedHostId,
+      seedAccountId: selectedHostId,
       // A fork CREATES a chat; nothing has negotiated a `chat.subscribe` line
       // for it yet, so the harness-catalog line decides `auto` alone.
       chatLineCarriesAutoMode: null,

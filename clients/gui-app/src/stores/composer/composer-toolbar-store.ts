@@ -262,6 +262,7 @@ export interface ComposerToolbarActions {
    * is still on the seed's account: an account or provider the person chose
    * stays, and so does every other edit. Never emits.
    */
+  readonly markSeedProfileChosen: () => void;
   readonly followSeedProfile: (
     seedKey: string,
     profileId: string | null,
@@ -382,6 +383,7 @@ export function createComposerToolbarStore(
     // The account the current seed carries, as last corrected by
     // `followSeedProfile`. A selection still on it is following the seed.
     let seedAccount: SeedAccount = seedAccountOf(input.values);
+    let seedProfileChosen = false;
     const settleKeptPick = (
       state: ComposerToolbarStoreState,
       input: {
@@ -602,6 +604,7 @@ export function createComposerToolbarStore(
         pendingSettingsLifetime = null;
         keptPickLifetime = null;
         seedAccount = seedAccountOf(values);
+        seedProfileChosen = false;
         set({
           seedKey,
           values,
@@ -612,12 +615,17 @@ export function createComposerToolbarStore(
         });
       },
 
+      markSeedProfileChosen: () => {
+        seedProfileChosen = true;
+      },
+
       followSeedProfile: (seedKey, profileId) => {
         const state = get();
         if (state.seedKey !== seedKey || seedAccount.profileId === profileId)
           return;
         const current = state.values.selection;
         const following =
+          !seedProfileChosen &&
           current.harnessId === seedAccount.harnessId &&
           current.profileId === seedAccount.profileId;
         seedAccount = { harnessId: seedAccount.harnessId, profileId };

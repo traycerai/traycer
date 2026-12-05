@@ -455,7 +455,7 @@ export function ProviderProfileScopedSection(
             </div>
           </div>
           <ProfileDropdown
-            unresolvedTriggerProfile={selection.pin.kind === "row" ? null : selection.profile}
+            unresolvedTriggerProfile={selection.pin.kind === "row" ? null : (labelledProfiles.at(0) ?? null)}
             providerLabel={providerLabel}
             profiles={labelledProfiles}
             pin={labelledPin(selection.pin, ownLogin)}

@@ -110,8 +110,8 @@ export function profileDropdownShown(
   removedProfiles: readonly RemovedProviderProfile[],
   pinnedId: string | null,
 ): boolean {
-  if (resolveProfilePin(profiles, removedProfiles, pinnedId).kind === "removed")
-    return true;
+  const pin = resolveProfilePin(profiles, removedProfiles, pinnedId);
+  if (pin.kind === "removed" || pin.kind === "unknown") return true;
   return profiles.length >= profileDropdownMinimumRows(providerId);
 }
 
