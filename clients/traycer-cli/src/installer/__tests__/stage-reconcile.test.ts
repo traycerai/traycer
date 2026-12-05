@@ -799,6 +799,47 @@ describe("reconcileHostStage countersignature evidence", () => {
     },
   );
 
+  // The stale aside is the newer by timestamp, so the scan meets it first.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "looks past a newer stale aside to an older unreadable one",
+    async () => {
+      await writeInstall("1.5.0", {});
+      const older = await writeCountersignedAside(1000, "1.6.0", "viable");
+      await writeCountersignedAside(0, "1.5.0", "stale");
+      chmodSync(join(older, "staged.mldsa.json"), 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).toBe("restored");
+      expect(result.stageDeletedReason).toBeNull();
+      chmodSync(join(stagedDirFor(ENV), "staged.mldsa.json"), 0o600);
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("viable");
+    },
+  );
+
+  it("looks past a newer stale aside to an older eligible one", async () => {
+    await writeInstall("1.5.0", {});
+    await writeCountersignedAside(1000, "1.6.0", "viable");
+    await writeCountersignedAside(0, "1.5.0", "stale");
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBeNull();
+    expect((await readHostStagedRecord(ENV))?.stageId).toBe("viable");
+  });
+
+  it("restores the newest aside, stale or not, when no key is baked", async () => {
+    config.hostTrustedMldsaPubkeys = [];
+    await writeInstall("1.5.0", {});
+    await writeCountersignedAside(1000, "1.6.0", "viable");
+    await writeCountersignedAside(0, "1.5.0", "stale");
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stagedAsideOutcome).toBe("restored");
+    expect(result.stageDeletedReason).toBe("stale-or-equal-version");
+  });
+
   it("deletes a stage whose evidence file reads 'unreadable'", async () => {
     await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
     writeFileSync(join(stagedDirFor(ENV), "staged.mldsa.json"), "unreadable");

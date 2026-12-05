@@ -11,6 +11,7 @@ import {
   stageCountersignatureEligibility,
   type HostStagedRecord,
 } from "../manifest/host-staged";
+import { mldsaCountersignatureRequired } from "../registry/trusted-keys";
 import { hostInstallDir, hostStagedDir } from "../store/paths";
 import { sweepOwnedTempDirsWithVerifier } from "../store/owned-temp";
 import {
@@ -238,15 +239,17 @@ async function reconcileStagedAside(
   if (candidates.length === 0) return "none";
   const stagedExists = await pathExists(stagedDir);
   if (!stagedExists) {
-    // The newest aside with valid ML-DSA evidence is restored, as always.
-    // A newer one whose evidence cannot be read right now is restored instead
-    // when step 3 would keep it but would delete the eligible one (stale or
-    // orphaned), or when no aside is eligible: it is then the one usable
-    // stage left, kept (and not applied) until its evidence can be read.
-    // Without a baked key every aside is eligible, so this is the old scan.
-    let eligibleCandidate: string | null = null;
-    let eligibleKept = false;
-    let unreadableCandidate: string | null = null;
+    // Without a baked key this is the old scan: the newest aside that passes
+    // the checks below. A build that requires the ML-DSA countersignature
+    // ranks the asides step 3 would keep (newer than the install) first: the
+    // newest with valid evidence, else the newest whose evidence cannot be
+    // read right now (kept, not applied, until it can be). Only when neither
+    // exists does it fall back to the newest with valid evidence, which
+    // step 3 then deletes as before.
+    const rankByStep3 = mldsaCountersignatureRequired();
+    let firstEligible: string | null = null;
+    let keptEligible: string | null = null;
+    let keptUnreadable: string | null = null;
     for (const candidate of candidates) {
       const record = await readHostStagedRecordAt(candidate);
       if (record === null) continue;
@@ -259,26 +262,28 @@ async function reconcileStagedAside(
       if (!(await stagedExecutableIsFile(candidate, record.executablePath))) {
         continue;
       }
-      const keptByStep3 =
-        installRecord !== null && newerThanInstalled(record, installRecord);
+      if (!rankByStep3) {
+        firstEligible = candidate;
+        break;
+      }
       const countersignature = await stageCountersignatureEligibility(
         candidate,
         record,
       );
+      if (countersignature === "ineligible") continue;
+      const keptByStep3 =
+        installRecord !== null && newerThanInstalled(record, installRecord);
       if (countersignature === "eligible") {
-        eligibleCandidate = candidate;
-        eligibleKept = keptByStep3;
-        break;
-      }
-      if (countersignature === "unreadable" && keptByStep3) {
-        unreadableCandidate ??= candidate;
+        firstEligible ??= candidate;
+        if (keptByStep3) {
+          keptEligible = candidate;
+          break;
+        }
+      } else if (keptByStep3) {
+        keptUnreadable ??= candidate;
       }
     }
-    const restore =
-      eligibleCandidate !== null &&
-      (eligibleKept || unreadableCandidate === null)
-        ? eligibleCandidate
-        : unreadableCandidate;
+    const restore = keptEligible ?? keptUnreadable ?? firstEligible;
     if (restore !== null) {
       await renameWithRetry(restore, stagedDir, verifyMutationCapability);
       logger.info("Stage reconcile restored staged/ from an aside copy", {

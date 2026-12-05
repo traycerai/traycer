@@ -201,6 +201,23 @@ export function decideHostDownloadPromotion(input: {
   };
 }
 
+// A canonical stage of `version` whose ML-DSA evidence cannot be read right
+// now: it is not applied, and only a fresh copy of the same archive replaces
+// it on the latest/automatic path.
+async function isUnreadableStageOfVersion(
+  environment: Environment,
+  record: HostStagedRecord,
+  version: string,
+): Promise<boolean> {
+  return (
+    record.version === version &&
+    (await stageCountersignatureEligibility(
+      hostStagedDir(environment),
+      record,
+    )) === "unreadable"
+  );
+}
+
 function progressStage(
   onProgress: (info: ProgressInfo) => void,
   stage: string,
@@ -561,6 +578,33 @@ export async function downloadAndStageHostInSegment(
     targetVersion,
     platformKey,
   );
+  // The promote gate keeps a same-version stage whose ML-DSA evidence cannot
+  // be read unless this is the archive it holds. Another archive of that
+  // version would be transferred only to be discarded there, on every retry.
+  if (requestedLatest) {
+    const onDiskStaged = await readHostStagedRecordAt(
+      hostStagedDir(opts.environment),
+    );
+    if (
+      onDiskStaged !== null &&
+      onDiskStaged.archiveSha256 !== asset.sha256.toLowerCase() &&
+      (await isUnreadableStageOfVersion(
+        opts.environment,
+        onDiskStaged,
+        targetVersion,
+      ))
+    ) {
+      logger.info(
+        "Host download discarded before transfer: an unreadable stage of this version holds another archive",
+        { environment: opts.environment, version: targetVersion },
+      );
+      return {
+        outcome: "discarded",
+        reason: "not-strictly-newer",
+        targetVersion,
+      } satisfies HostDownloadOutcome;
+    }
+  }
   progressStage(
     opts.onProgress,
     "download",
@@ -757,22 +801,23 @@ export async function downloadAndStageHostInSegment(
         // applies to the latest/automatic path, where a slower "latest"
         // download must not regress a faster one that already promoted.
         // The stage on disk, not the decision view: reconcile just deleted
-        // any stage whose ML-DSA evidence is known bad, and a newer one whose
-        // evidence cannot be read right now still holds its slot. One of
-        // this same version gives way to the copy just verified, or every
-        // retry would transfer it again only to discard it here.
-        const canonicalStagedDir = hostStagedDir(opts.environment);
+        // any stage whose ML-DSA evidence is known bad, and one whose
+        // evidence cannot be read right now still holds its slot, unless
+        // this download is the very archive it holds: then the copy just
+        // verified repairs it, or every retry would transfer it again only
+        // to discard it here.
         const onDiskStaged = explicitVersionRequested
           ? null
-          : await readHostStagedRecordAt(canonicalStagedDir);
-        const sameVersionUnreadable =
+          : await readHostStagedRecordAt(hostStagedDir(opts.environment));
+        const repairsStage =
           onDiskStaged !== null &&
-          onDiskStaged.version === stagedRecord.version &&
-          (await stageCountersignatureEligibility(
-            canonicalStagedDir,
+          onDiskStaged.archiveSha256 === stagedRecord.archiveSha256 &&
+          (await isUnreadableStageOfVersion(
+            opts.environment,
             onDiskStaged,
-          )) === "unreadable";
-        const freshStaged = sameVersionUnreadable ? null : onDiskStaged;
+            stagedRecord.version,
+          ));
+        const freshStaged = repairsStage ? null : onDiskStaged;
         const promotionDecision = decideHostDownloadPromotion({
           candidateVersion: stagedRecord.version,
           installedVersion: freshInstalled.version,
