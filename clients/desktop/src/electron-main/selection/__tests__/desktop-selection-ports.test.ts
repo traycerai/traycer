@@ -17,6 +17,7 @@ import type { AuthorityLog } from "@traycer-clients/shared/host-selection/select
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   clearHostKeyPinStore,
+  resolveHeldHostPqKey,
   installHostKeyPinStore,
   type HostKeyPinMismatchError,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -861,7 +862,7 @@ describe("DesktopHostFleetSource", () => {
     fleet.dispose();
   });
 
-  it("stamps the identity generation at fetch START, so a late completion carries the OLD generation", async () => {
+  it("drops a late completion whose identity generation moved on during its fetch, publishing nothing under the old generation", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -900,11 +901,9 @@ describe("DesktopHostFleetSource", () => {
     registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
     await Promise.resolve();
 
-    // The publish produced by the FIRST (stale) fetch must still carry
-    // generation 0, whatever revision it lands at.
-    expect(publishedGenerations).toContain(0);
-    const staleIndex = publishedGenerations.lastIndexOf(0);
-    expect(staleIndex).toBeGreaterThanOrEqual(0);
+    // The FIRST (stale) fetch was dropped whole at acceptance: nothing was
+    // published under generation 0.
+    expect(publishedGenerations).not.toContain(0);
     fleet.dispose();
   });
 
@@ -956,7 +955,11 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("host-a")] },
     });
     await inFlightA;
-    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 0 });
+    // Dropped whole at acceptance: the snapshot stays B's, with no A host.
+    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 1 });
+    expect(snapshots.at(-1)?.hosts.map((entry) => entry.hostId)).not.toContain(
+      "host-a",
+    );
 
     // THEN complete B's own refresh with B's rows.
     registry.calls[1]?.resolve({
@@ -1048,9 +1051,12 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("host-a")] },
     });
     await inFlightA;
-    // Published verbatim, stamped with the generation it was FETCHED under -
-    // this is what lets the engine itself reject it.
-    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 0 });
+    // Dropped whole at acceptance: nothing is published for the retired
+    // generation, and A's row is not adopted.
+    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 1 });
+    expect(snapshots.at(-1)?.hosts.map((entry) => entry.hostId)).not.toContain(
+      "host-a",
+    );
 
     // Force a republish under the CURRENT generation with no new fetch: a
     // local-host change, no listRegisteredHosts call involved at all.
@@ -2087,7 +2093,7 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     fleet.dispose();
   });
 
-  it("stamps the push with the identityKey captured at fetch START - a late completion still publishes, under the OLD identity", async () => {
+  it("publishes nothing for a completion whose account changed during its fetch", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -2123,15 +2129,14 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
     await Promise.resolve();
 
-    // The FIRST (stale) fetch's completion is still published - a late
-    // completion is published so the renderer can drop it by its own stamp -
-    // but stamped with the identity it was FETCHED under, "user-a", never
-    // the "user-b" that was current when it happened to resolve.
-    const stalePush = published.find((push) => push.identityKey === "user-a");
-    expect(stalePush).toBeDefined();
-    expect(stalePush?.response.hosts.map((row) => row.hostId)).toEqual([
-      "local-host",
-    ]);
+    // The FIRST (stale) fetch is dropped whole at acceptance: no push is
+    // published for "user-a", and none is mislabelled with "user-b".
+    expect(published.find((push) => push.identityKey === "user-a")).toBeUndefined();
+    expect(
+      published.some((push) =>
+        push.response.hosts.some((row) => row.hostId === "local-host"),
+      ),
+    ).toBe(false);
     fleet.dispose();
   });
 
@@ -2448,6 +2453,213 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     }
   });
 
+  it("C1o: a keyless push that wins the ordering does not discard the K an older list read for the same host and S still carries", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const registry = recordingRegistryFetch();
+    const key = pqKeyWire("pq-older-read");
+    const { fleet, published, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    try {
+      setNow(100);
+      const listRead = fleet.refresh();
+      await registry.started(0);
+
+      setNow(300);
+      await fleet.acceptPushedRows({
+        response: {
+          hosts: [{ ...buildHostListItem("remote-host"), publicKey: "pk-remote" }],
+        },
+        readAtMs: 300,
+        openedAtGeneration: 0,
+      });
+
+      registry.calls[0]?.resolve({
+        kind: "ok",
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem("remote-host"),
+              publicKey: "pk-remote",
+              pqPublicKey: key,
+            },
+          ],
+        },
+      });
+      await listRead;
+
+      expect(resolveHeldHostPqKey("remote-host", "pk-remote", null)).toBe(key);
+      const last = published
+        .at(-1)
+        ?.response.hosts.find((row) => row.hostId === "remote-host");
+      expect(last?.pqPublicKey).toBe(key);
+    } finally {
+      fleet.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
+  it("C1o2: the key-only republish after a stale keyed list read carries the winner's metadata and is published at most once", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const registry = recordingRegistryFetch();
+    const key = pqKeyWire("pq-older-read");
+    const { fleet, published, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    try {
+      setNow(100);
+      const listRead = fleet.refresh();
+      await registry.started(0);
+
+      setNow(300);
+      await fleet.acceptPushedRows({
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem("remote-host"),
+              publicKey: "pk-remote",
+              displayName: "Winner",
+            },
+          ],
+        },
+        readAtMs: 300,
+        openedAtGeneration: 0,
+      });
+
+      const publicationsBefore = published.length;
+      registry.calls[0]?.resolve({
+        kind: "ok",
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem("remote-host"),
+              publicKey: "pk-remote",
+              displayName: "Stale",
+              pqPublicKey: key,
+            },
+          ],
+        },
+      });
+      await listRead;
+
+      const last = published
+        .at(-1)
+        ?.response.hosts.find((row) => row.hostId === "remote-host");
+      expect(last).toMatchObject({ displayName: "Winner", pqPublicKey: key });
+      expect(published.length - publicationsBefore).toBeLessThanOrEqual(1);
+    } finally {
+      fleet.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
+  it("C1p2: a winning keyless push held in pinning is published with the K a stale keyed observation held while it waited", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const pins = new Map<string, string>();
+    const pqPins = new Map<string, string>();
+    const mismatches: HostKeyPinMismatchError[] = [];
+    let holdFirstRead: Promise<void> | null = null;
+    let releaseFirstRead = (): void => undefined;
+    let firstReadStarted = (): void => undefined;
+    const started = new Promise<void>((resolve) => {
+      firstReadStarted = resolve;
+    });
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => {
+          const gate = holdFirstRead;
+          if (gate !== null) {
+            holdFirstRead = null;
+            firstReadStarted();
+            await gate;
+          }
+          return pins.get(hostId) ?? null;
+        },
+        pin: async (hostId, key) => {
+          if (!pins.has(hostId)) pins.set(hostId, key);
+          return pins.get(hostId) ?? key;
+        },
+        readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
+        pinPq: async (hostId, _publicKey, key) => {
+          if (!pqPins.has(hostId)) pqPins.set(hostId, key);
+          return pqPins.get(hostId) ?? key;
+        },
+        describeLocation: () => "/tmp/host-key-pins.json",
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    const key = pqKeyWire("pq-while-held");
+    const { fleet, published, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => {
+        throw new Error("must not be called");
+      },
+    });
+    try {
+      holdFirstRead = new Promise<void>((resolve) => {
+        releaseFirstRead = resolve;
+      });
+      setNow(300);
+      const winner = fleet.acceptPushedRows({
+        response: {
+          hosts: [{ ...buildHostListItem("remote-host"), publicKey: "pk-remote" }],
+        },
+        readAtMs: 300,
+        openedAtGeneration: 0,
+      });
+      await started;
+
+      await fleet.acceptPushedRows({
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem("remote-host"),
+              publicKey: "pk-remote",
+              pqPublicKey: key,
+            },
+          ],
+        },
+        readAtMs: 100,
+        openedAtGeneration: 0,
+      });
+      releaseFirstRead();
+      await winner;
+
+      expect(mismatches).toEqual([]);
+      const last = published
+        .at(-1)
+        ?.response.hosts.find((row) => row.hostId === "remote-host");
+      expect(last?.pqPublicKey).toBe(key);
+    } finally {
+      fleet.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+
   describe("C1s: a listing that lost the read-time race neither pins nor refuses", () => {
     const keyed = (publicKey: string, pq: string | null): HostListItem => ({
       ...buildHostListItem("remote-host"),
@@ -2515,7 +2727,6 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
 
     it.each([
       ["a different S", keyed("pk-OLD", pqKeyWire("pq-NEW"))],
-      ["a different K", keyed("pk-NEW", pqKeyWire("pq-OLD"))],
       ["no K", keyed("pk-NEW", null)],
     ])(
       "an older pushed listing with %s is dropped without a mismatch and leaves the pins as the newer read set them",
@@ -2538,6 +2749,26 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         }
       },
     );
+
+    it("an older pushed listing with a different valid K for the same host and S is reported once as a changed key and leaves the pins as the newer read set them", async () => {
+      const { fleet, pins, pqPins, mismatches } = await withPinsAndNewerPush();
+      try {
+        await fleet.acceptPushedRows({
+          response: { hosts: [keyed("pk-NEW", pqKeyWire("pq-OLD"))] },
+          readAtMs: 100,
+          openedAtGeneration: 0,
+        });
+
+        expect(mismatches.map((error) => error.hostId)).toEqual([
+          "remote-host",
+        ]);
+        expect(pins.get("remote-host")).toBe("pk-NEW");
+        expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
+      } finally {
+        fleet.dispose();
+        clearHostKeyPinStore();
+      }
+    });
 
     it("an older polled listing with the previous keys is dropped without a mismatch and changes no pin", async () => {
       const { fleet, pins, pqPins, mismatches, setNow, rawPoll } =
@@ -2620,10 +2851,10 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
             "remote-host",
           );
         }
-        // A's late answer is published stamped with the retired generation, so
-        // the engine can drop it, and without the refused row.
+        // A's late answer is dropped whole at acceptance: the snapshot stays
+        // B's, without the refused row.
         const retired = fleet.snapshot();
-        expect(retired.identityGeneration).toBe(0);
+        expect(retired.identityGeneration).toBe(1);
         expect(retired.hosts.map((entry) => entry.hostId)).not.toContain(
           "remote-host",
         );

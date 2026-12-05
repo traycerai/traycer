@@ -1,5 +1,8 @@
 import { NOISE_SUITE_V2 } from "@traycer/protocol/crypto/noise";
-import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 // The grant minter a write carries is read from the host binding. Mocked at
 // that boundary, as the other Personal suites do; the client itself is a REAL
 // `HostClient` over an in-memory messenger (`buildAccessHost`), so a switch
@@ -260,7 +263,7 @@ function signInWithEnvironmentCloud(
 const REMOTE_SESSION_IDENTITY: RemoteSessionIdentity = {
   hostId: ACCESS_HOST_ID,
   userId: "remote-access-test",
-  hostPublicKey: "remote-host-key",
+  hostPublicKey: staticKeyHex("remote-host-key"),
   hostPqPublicKey: pqKeyWire("remote-host-fixture"),
   relayAttachUrl: "wss://relay.test/attach",
   authRecovery: "revalidate",

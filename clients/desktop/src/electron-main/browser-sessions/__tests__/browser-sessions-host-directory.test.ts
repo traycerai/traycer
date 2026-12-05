@@ -8,8 +8,12 @@ import {
 import {
   acceptHostPqKeyForDial,
   clearHostKeyPinStore,
+  resolveHeldHostPqKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
-import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
 
@@ -265,6 +269,66 @@ describe("main resolves the browser.sessions host itself", () => {
       pqPublicKey: learned,
     });
     expect(listRegisteredHosts).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a registry read that is answered after the account changed", () => {
+    function keyedResponse(hostId: string, publicKey: string, pqPublicKey: string): HostListFetchResult {
+      const base = remoteResponse(hostId);
+      if (base.kind !== "ok") throw new Error("expected a listing");
+      const [item] = base.response.hosts;
+      if (item === undefined) throw new Error("expected a row");
+      return { kind: "ok", response: { hosts: [{ ...item, publicKey, pqPublicKey }] } };
+    }
+
+    it("caches no row and holds no K for the account it was begun for", async () => {
+      const hostS = staticKeyHex("browser-directory-switch");
+      const key = pqKeyWire("browser-directory-switch");
+      let bearer = "bearer-a";
+      let answer = (_result: HostListFetchResult): void => undefined;
+      const listRegisteredHosts = vi.fn(
+        () =>
+          new Promise<HostListFetchResult>((resolve) => {
+            answer = resolve;
+          }),
+      );
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => bearer,
+        listRegisteredHosts,
+        now: () => now,
+      });
+
+      const pending = directory.resolve("host-switch");
+      await vi.waitFor(() => {
+        expect(listRegisteredHosts).toHaveBeenCalledTimes(1);
+      });
+      bearer = "bearer-b";
+      answer(keyedResponse("host-switch", hostS, key));
+      await pending;
+
+      expect(directory.peek("host-switch")).toBeNull();
+      expect(acceptHostPqKeyForDial("host-switch", hostS, null)).toBe(true);
+    });
+
+    it("caches the row and holds its K for the account still current", async () => {
+      const hostS = staticKeyHex("browser-directory-current");
+      const key = pqKeyWire("browser-directory-current");
+      const directory = createBrowserSessionsHostDirectory({
+        authnBaseUrl: () => "https://authn.test",
+        relayBaseUrl: "wss://relay.test/attach",
+        localHost: () => null,
+        bearerToken: () => "bearer-a",
+        listRegisteredHosts: () => Promise.resolve(keyedResponse("host-current", hostS, key)),
+        now: () => now,
+      });
+
+      const entry = await directory.resolve("host-current");
+
+      expect(entry).toMatchObject({ pqPublicKey: key });
+      expect(resolveHeldHostPqKey("host-current", hostS, null)).toBe(key);
+    });
   });
 
   it("publishes a refreshed owner through the trusted directory snapshot", async () => {

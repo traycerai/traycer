@@ -1,3 +1,4 @@
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { NOISE_SUITE_V1 } from "@traycer/protocol/crypto/noise";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -36,7 +37,7 @@ const remoteHost = {
   websocketUrl: "wss://relay.example.test/attach",
   version: "1.0.0",
   transportDialability: "dialable",
-  publicKey: "public-key",
+  publicKey: staticKeyHex("public-key"),
   owner: null,
   pqPublicKey: null,
   relayFuseGrace: false,

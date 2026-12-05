@@ -15,12 +15,10 @@ import type { HostKeyPinMismatch } from "../../ipc-contracts/platform-types";
  * (browser-security-hardening H11); the rule itself lives in
  * `@traycer-clients/shared/host-client/host-key-pin`.
  *
- * A plain `{hostId: publicKey}` file beside the other desktop stores, and
- * deliberately nothing more: a public key is not a secret, so this file is
- * integrity-relevant only - which is exactly why the recovery is "delete the
- * line" rather than a UI. Installing it here also covers the renderer, whose
- * host list is this process's `fetchRegisteredHostsViaHttp` answer relayed
- * over IPC.
+ * The file stores the static pin and, when known, the post-quantum pin beside
+ * the other desktop stores. These public keys are integrity-relevant rather
+ * than secret. Main admits its registry rows before relaying them over IPC;
+ * renderers also hold admitted keys in their own process memory.
  */
 
 const STORE_FILE_NAME = "host-key-pins.json";
@@ -169,7 +167,7 @@ export function installDesktopHostKeyPins(): void {
       // The log is the record; the fan-out is the surfacing. There is no
       // un-pin affordance to point at, so both carry the file path and the two
       // keys - see `HostKeyPinMismatchError`.
-      log.error("[host-key-pin] refusing a host whose static key changed", {
+      log.error("[host-key-pin] refusing a host whose key changed", {
         hostId: error.hostId,
         pinnedKey: error.pinnedKey,
         offeredKey: error.offeredKey,

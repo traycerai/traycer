@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -275,6 +280,33 @@ describe("remoteAwareOwnerIdentityKey", () => {
     expect(hostTransportKey(remoteEntry({ publicKey: "pubkey-a" }))).toBe(
       hostTransportKey(remoteEntry({ publicKey: "pubkey-b" })),
     );
+  });
+
+  it("gives two spellings of one S the same owner identity, and a keyless row whose K this process holds the identity of that K", () => {
+    const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x20 + index);
+    const sHex = Array.from(s32, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const sBase64 = Buffer.from(s32).toString("base64");
+    const key = pqKeyWire("owner-identity-held");
+    const keyed = remoteAwareOwnerIdentityKey(
+      remoteEntry({ hostId: "host-held", publicKey: sHex, pqPublicKey: key }),
+      "user-1",
+    );
+
+    expect(
+      remoteAwareOwnerIdentityKey(
+        remoteEntry({ hostId: "host-held", publicKey: sBase64, pqPublicKey: key }),
+        "user-1",
+      ),
+    ).toBe(keyed);
+    // The K was held when the keyed row above was admitted by the pin gate.
+    expect(acceptHostPqKeyForDial("host-held", sHex, key)).toBe(true);
+    expect(
+      remoteAwareOwnerIdentityKey(
+        remoteEntry({ hostId: "host-held", publicKey: sBase64, pqPublicKey: null }),
+        "user-1",
+      ),
+    ).toBe(keyed);
+    clearHostKeyPinStore();
   });
 
   it("gives (S, null) and (S, K) different owner identities, and the same K the same one", () => {

@@ -6,6 +6,8 @@ import { hostPqKeyDigest } from "@traycer/protocol/host-transport/remote/noise-c
 import {
   acceptHostPqKeyForDial,
   applyHostKeyPins,
+  applyHostKeyPinsGuarded,
+  observeHostPqKey,
   clearHostKeyPinStore,
   holdHostPqKeyDigest,
   HostKeyPinMismatchError,
@@ -219,6 +221,77 @@ describe("a different valid K against a K already held or pinned", () => {
     expect(report?.message).not.toContain(first);
     expect(report?.message).not.toContain(other);
     expect(acceptHostPqKeyForDial(HOST, S, other)).toBe(false);
+  });
+});
+
+describe("a process with no pin store (phone, CLI)", () => {
+  it("logs a changed K with both digests and neither key, and refuses the row", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const first = pqKeyWire("pq-1");
+    const other = pqKeyWire("pq-2");
+    await applyHostKeyPins([row(first, S)]);
+
+    const kept = await applyHostKeyPins([row(other, S)]);
+
+    expect(kept).toEqual([]);
+    const logged = warn.mock.calls.flat().map(String).join("\n");
+    expect(logged).toContain(HOST);
+    expect(logged).toContain(bytesToHex(independentDigest(first)));
+    expect(logged).toContain(bytesToHex(independentDigest(other)));
+    expect(logged).not.toContain(first);
+    expect(logged).not.toContain(other);
+    warn.mockRestore();
+  });
+});
+
+describe("a read whose account or era is superseded before it is accepted", () => {
+  function rowFor(hostId: string, publicKey: string, pqPublicKey: string | null): HostListItem {
+    return { ...row(pqPublicKey, publicKey), hostId };
+  }
+
+  it("is dropped whole: no K is held and nothing is notified", async () => {
+    const hosts = [rowFor("host-a", S, pqKeyWire("pq-a"))];
+
+    const result = await applyHostKeyPinsGuarded(hosts, () => false);
+
+    expect(result.hosts).toEqual(hosts);
+    expect(acceptHostPqKeyForDial("host-a", S, null)).toBe(true);
+  });
+
+  it("holds no K for a later host once an earlier host's store read has seen the supersession; that earlier write is not cancelled", async () => {
+    let current = true;
+    const { store } = memoryStore({ failPinPq: false });
+    install({
+      ...store,
+      read: async (hostId) => {
+        current = false;
+        return store.read(hostId);
+      },
+    });
+    const hosts = [
+      rowFor("host-a", S, pqKeyWire("pq-a")),
+      rowFor("host-b", S, pqKeyWire("pq-b")),
+    ];
+
+    await applyHostKeyPinsGuarded(hosts, () => current);
+
+    expect(acceptHostPqKeyForDial("host-b", S, null)).toBe(true);
+  });
+
+  it("accepts no further host once a key observer's callback has superseded it", async () => {
+    let current = true;
+    const unobserve = observeHostPqKey((hostId) => {
+      if (hostId === "host-a") current = false;
+    });
+    const hosts = [
+      rowFor("host-a", S, pqKeyWire("pq-a")),
+      rowFor("host-b", S, pqKeyWire("pq-b")),
+    ];
+
+    await applyHostKeyPinsGuarded(hosts, () => current);
+    unobserve();
+
+    expect(acceptHostPqKeyForDial("host-b", S, null)).toBe(true);
   });
 });
 

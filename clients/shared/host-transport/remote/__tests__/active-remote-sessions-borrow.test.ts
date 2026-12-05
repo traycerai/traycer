@@ -3,6 +3,7 @@ import {
   NOISE_SUITE_V2,
   type NoiseSuite,
 } from "@traycer/protocol/crypto/noise";
+import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -100,7 +101,7 @@ function freshIdentity(): RemoteSessionIdentity {
   return {
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
-    hostPublicKey: `pubkey-${nextHostId}`,
+    hostPublicKey: staticKeyHex(`host-${nextHostId}`),
     hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${nextHostId}`,
     authRecovery: "revalidate",

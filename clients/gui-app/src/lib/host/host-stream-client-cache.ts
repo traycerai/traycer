@@ -1,4 +1,6 @@
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import { admittedHostKeyIdentity, admittedHostKeySuite } from "@traycer-clients/shared/host-client/host-key-pin";
+import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
 /**
@@ -197,8 +199,7 @@ export function hostStreamClientCacheKey(
     identity.hostId,
     identity.userId,
     identity.websocketUrl,
-    identity.publicKey,
-    identity.pqPublicKey ?? "",
+    identity.kind === "remote" ? admittedHostKeyIdentity(identity.hostId, identity.publicKey, identity.pqPublicKey) : identity.publicKey,
     identity.authnBaseUrl,
     identity.authRecovery,
   ].join(KEY_SEPARATOR);
@@ -220,8 +221,12 @@ export function acquireHostStreamClient(
 ): HostStreamClientLease | null {
   const key = hostStreamClientCacheKey(identity);
   const existing = entriesByKey.get(key);
-  if (existing !== undefined && existing.client.isClosed()) {
+  const suite = existing?.client instanceof RemoteStreamClient ? existing.client.noiseSuite() : null;
+  const wrongSuite = identity.kind === "remote" && suite !== null &&
+    suite !== admittedHostKeySuite(identity.hostId, identity.publicKey, identity.pqPublicKey);
+  if (existing !== undefined && (existing.client.isClosed() || wrongSuite)) {
     entriesByKey.delete(key);
+    if (wrongSuite) existing.client.close("host key suite changed");
   }
   let entry = entriesByKey.get(key);
   if (entry === undefined) {

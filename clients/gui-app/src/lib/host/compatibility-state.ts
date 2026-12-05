@@ -803,7 +803,9 @@ export function isTerminalHostCompatibilityError(error: HostRpcError): boolean {
 }
 
 export function describeHostCompatibilityError(error: HostRpcError): string {
-  const reason = error.fatalDetails?.reason ?? error.message;
+  const reason = error.fatalDetails?.code === "HOST_HAS_PQ_KEY"
+    ? "Remote session is closed"
+    : error.fatalDetails?.reason ?? error.message;
   return reason.trim().length > 0
     ? reason
     : "The host RPC protocol is incompatible with this app.";

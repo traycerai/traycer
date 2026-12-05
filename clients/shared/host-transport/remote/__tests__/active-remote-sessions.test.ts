@@ -4,10 +4,11 @@ import {
   type NoiseSuite,
 } from "@traycer/protocol/crypto/noise";
 import { createInertStreamSession } from "../../ws-stream-client";
-import { pqKeyWire } from "../../../test-fixtures/pq-public-keys";
+import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import {
   acceptHostPqKeyForDial,
   clearHostKeyPinStore,
+  holdHostPqKeyDigest,
 } from "../../../host-client/host-key-pin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
@@ -182,7 +183,7 @@ function freshIdentity(): RemoteSessionIdentity {
   return {
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
-    hostPublicKey: `pubkey-${nextHostId}`,
+    hostPublicKey: staticKeyHex(`host-${nextHostId}`),
     hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${nextHostId}`,
     authRecovery: "revalidate",
@@ -545,12 +546,12 @@ describe("acquireRemoteSession", () => {
     // an identity change (`hostTransportKey`/`remoteTransportKey`).
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-a",
+      hostPublicKey: staticKeyHex("pubkey-a"),
       hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-b",
+      hostPublicKey: staticKeyHex("pubkey-b"),
       hostPqPublicKey: null,
     };
     const sessionForKeyA = fakeSession();
@@ -599,12 +600,12 @@ describe("acquireRemoteSession", () => {
     const base = freshIdentity();
     const classical: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-s",
+      hostPublicKey: staticKeyHex("pubkey-s"),
       hostPqPublicKey: null,
     };
     const hybrid: RemoteSessionIdentity = {
       ...classical,
-      hostPqPublicKey: "pq-k",
+      hostPqPublicKey: pqKeyWire("pq-k"),
     };
     expect(remoteSessionCacheKey(hybrid)).not.toBe(
       remoteSessionCacheKey(classical),
@@ -650,12 +651,12 @@ describe("acquireRemoteSession", () => {
     const base = freshIdentity();
     const classical: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-s",
+      hostPublicKey: staticKeyHex("pubkey-s"),
       hostPqPublicKey: null,
     };
     const hybrid: RemoteSessionIdentity = {
       ...classical,
-      hostPqPublicKey: "pq-k",
+      hostPqPublicKey: pqKeyWire("pq-k"),
     };
     const classicalSession = fakeSession();
     const hybridSession = fakeSession();
@@ -690,12 +691,12 @@ describe("acquireRemoteSession", () => {
     const base = freshIdentity();
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-a",
+      hostPublicKey: staticKeyHex("pubkey-a"),
       hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
-      hostPublicKey: "pubkey-b",
+      hostPublicKey: staticKeyHex("pubkey-b"),
       hostPqPublicKey: null,
     };
     const oldSession = fakeSession();
@@ -835,7 +836,7 @@ describe("hasReadyRemoteSession", () => {
     view.close();
     expect(hasReadyRemoteSession(identity.hostId)).toBe(true);
 
-    const rotated = { ...identity, hostPublicKey: "pubkey-rotated" };
+    const rotated = { ...identity, hostPublicKey: staticKeyHex("pubkey-rotated") };
     const dialing = fakeSession();
     dialing.ready = false;
     acquireRemoteSession(rotated, ELIGIBLE_POLICY, () => dialing);
@@ -861,7 +862,7 @@ describe("hasReadyRemoteSession", () => {
       () => stale,
     );
 
-    const rotated = { ...identity, hostPublicKey: "pubkey-rotated" };
+    const rotated = { ...identity, hostPublicKey: staticKeyHex("pubkey-rotated") };
     const dialing = fakeSession();
     dialing.ready = false;
     acquireRemoteSession(rotated, ELIGIBLE_POLICY, () => dialing);
@@ -1018,7 +1019,7 @@ describe("auth-recovery policy is part of the session identity", () => {
     // a different policy from the lingering entry's.
     const rotatedDurable: RemoteSessionIdentity = {
       ...oneShot,
-      hostPublicKey: "pubkey-rotated",
+      hostPublicKey: staticKeyHex("pubkey-rotated"),
       hostPqPublicKey: null,
       authRecovery: "revalidate",
     };
@@ -1622,7 +1623,7 @@ describe("wakeHeldRemoteSessions", () => {
       () => superseded,
     );
     const successor = acquireRemoteSession(
-      { ...supersededIdentity, hostPublicKey: "rotated" },
+      { ...supersededIdentity, hostPublicKey: staticKeyHex("rotated") },
       ELIGIBLE_POLICY,
       fakeSession,
     );
@@ -1999,7 +2000,7 @@ describe("negotiated suite and key observation (rule 4)", () => {
     expireLinger();
   });
 
-  it("an acquire with no K for a held keyed session retires nothing: the keyed session stays open and keeps delegating", async () => {
+  it("an acquire with no K for a host whose K is held is refused and retires nothing: the keyed session stays open and keeps delegating", async () => {
     const keyed: RemoteSessionIdentity = {
       ...freshIdentity(),
       hostPublicKey: NEGOTIATED_S_HEX,
@@ -2007,49 +2008,38 @@ describe("negotiated suite and key observation (rule 4)", () => {
     };
     const session = fakeSession();
     session.suite = NOISE_SUITE_V2;
-    const keylessSession = fakeSession();
-    const createSession = vi
-      .fn()
-      .mockReturnValueOnce(session)
-      .mockReturnValueOnce(keylessSession);
+    const createSession = vi.fn().mockReturnValue(session);
     const view = acquireRemoteSession(keyed, ELIGIBLE_POLICY, createSession);
 
-    const keyless = acquireRemoteSession(
-      { ...keyed, hostPqPublicKey: null },
-      ELIGIBLE_POLICY,
-      createSession,
-    );
+    expect(() =>
+      acquireRemoteSession(
+        { ...keyed, hostPqPublicKey: null },
+        ELIGIBLE_POLICY,
+        createSession,
+      ),
+    ).toThrow();
 
+    expect(createSession).toHaveBeenCalledTimes(1);
     expect(session.closeCalls).toBe(0);
-    await view.sendUnary(
-      "m" as never,
-      {} as never,
-      null,
-      null,
-      null,
-      undefined,
-      false,
-      null,
-    );
+    await view.sendUnary("m" as never, {} as never, null, null, null, undefined, false, null);
     expect(vi.mocked(session.sendUnary)).toHaveBeenCalledTimes(1);
 
     view.close();
-    keyless.close();
     expireLinger();
   });
 
-  it("a session a close listener acquires for a retiring keyless key is a new entry the retirement leaves open", () => {
+  it("a session a close listener acquires for the retiring key's host, now keyed, is a new entry the retirement leaves open", () => {
     const keyless: RemoteSessionIdentity = {
       ...freshIdentity(),
       hostPublicKey: NEGOTIATED_S_HEX,
       hostPqPublicKey: null,
     };
+    const learned = pqKeyWire("reentrant-new-entry");
+    const keyed: RemoteSessionIdentity = { ...keyless, hostPqPublicKey: learned };
     const old = fakeSession();
     const fresh = fakeSession();
-    const createSession = vi
-      .fn()
-      .mockReturnValueOnce(old)
-      .mockReturnValueOnce(fresh);
+    fresh.suite = NOISE_SUITE_V2;
+    const createSession = vi.fn().mockReturnValueOnce(old).mockReturnValueOnce(fresh);
     const view = acquireRemoteSession(keyless, ELIGIBLE_POLICY, createSession);
     const oldClose = old.close;
     const reacquired: Array<
@@ -2058,24 +2048,106 @@ describe("negotiated suite and key observation (rule 4)", () => {
     old.close = () => {
       oldClose();
       if (old.closeCalls > 1) return;
-      reacquired.push(
-        acquireRemoteSession({ ...keyless }, ELIGIBLE_POLICY, createSession),
-      );
+      reacquired.push(acquireRemoteSession({ ...keyed }, ELIGIBLE_POLICY, createSession));
     };
 
-    acceptHostPqKeyForDial(
-      keyless.hostId,
-      NEGOTIATED_S_HEX,
-      pqKeyWire("reentrant-new-entry"),
-    );
+    acceptHostPqKeyForDial(keyless.hostId, NEGOTIATED_S_HEX, learned);
 
     expect(old.closeCalls).toBe(1);
     expect(fresh.closeCalls).toBe(0);
-    expect(remoteSessionRefCountForTest(keyless)).toBe(1);
+    expect(remoteSessionRefCountForTest(keyed)).toBe(1);
 
     view.close();
     for (const entry of reacquired) entry.close();
     expireLinger();
+  });
+
+  it("compares the admitted S, not its spelling: two spellings of one S share a cache key and one session, and neither supersedes the other", () => {
+    const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x10 + index);
+    const sHex = Array.from(s32, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const base: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: sHex,
+      hostPqPublicKey: null,
+    };
+    const respelled: RemoteSessionIdentity = {
+      ...base,
+      hostPublicKey: Buffer.from(s32).toString("base64"),
+    };
+    const session = fakeSession();
+    const createSession = vi.fn().mockReturnValue(session);
+
+    expect(remoteSessionCacheKey(respelled)).toBe(remoteSessionCacheKey(base));
+    const first = acquireRemoteSession(base, ELIGIBLE_POLICY, createSession);
+    const second = acquireRemoteSession(respelled, ELIGIBLE_POLICY, createSession);
+
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(session.closeCalls).toBe(0);
+    expect(remoteSessionRefCountForTest(base)).toBe(2);
+
+    first.close();
+    second.close();
+    expireLinger();
+  });
+
+  it("keeps an old row's cache identity stable across a digest and a K observation, and a new row that carries the admitted K gets its own v2 session", () => {
+    const keyless: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: staticKeyHex("stable-identity"),
+      hostPqPublicKey: null,
+    };
+    const keyed: RemoteSessionIdentity = {
+      ...keyless,
+      hostPqPublicKey: pqKeyWire("stable-identity"),
+    };
+    const before = remoteSessionCacheKey(keyless);
+
+    holdHostPqKeyDigest(keyless.hostId, keyless.hostPublicKey, new Uint8Array(32).fill(1));
+    expect(remoteSessionCacheKey(keyless)).toBe(before);
+    clearHostKeyPinStore();
+    expect(acceptHostPqKeyForDial(keyless.hostId, keyless.hostPublicKey, keyed.hostPqPublicKey)).toBe(true);
+    expect(remoteSessionCacheKey(keyless)).toBe(before);
+
+    const v2 = fakeSession();
+    v2.suite = NOISE_SUITE_V2;
+    const createSession = vi.fn().mockReturnValue(v2);
+    const view = acquireRemoteSession(keyed, ELIGIBLE_POLICY, createSession);
+
+    expect(remoteSessionCacheKey(keyed)).not.toBe(before);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    v2.ready = true;
+    expect(view.isReady()).toBe(true);
+    expect(hasReadyRemoteSession(keyed.hostId)).toBe(true);
+
+    view.close();
+    expireLinger();
+  });
+
+  it("refuses to cache an identity whose K is unusable or does not hash to the digest held for its host and S", () => {
+    const base: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      hostPublicKey: staticKeyHex("unusable-identity"),
+      hostPqPublicKey: null,
+    };
+    const createSession = vi.fn();
+
+    expect(() =>
+      acquireRemoteSession(
+        { ...base, hostPqPublicKey: pqKeyWire("x").slice(0, 100) },
+        ELIGIBLE_POLICY,
+        createSession,
+      ),
+    ).toThrow();
+
+    holdHostPqKeyDigest(base.hostId, base.hostPublicKey, new Uint8Array(32).fill(9));
+    expect(() =>
+      acquireRemoteSession(
+        { ...base, hostPqPublicKey: pqKeyWire("mismatching-digest") },
+        ELIGIBLE_POLICY,
+        createSession,
+      ),
+    ).toThrow();
+    expect(createSession).not.toHaveBeenCalled();
   });
 
   it("a stream opened before key retirement comes from the session, which the retirement closes; a stream requested after comes back already closed and never reaches the session", async () => {

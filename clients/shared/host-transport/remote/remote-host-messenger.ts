@@ -6,8 +6,26 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "../host-messenger";
-import { HostCapabilityMissingError } from "../host-messenger";
+import {
+  HostCapabilityMissingError,
+  HostRpcError,
+  HostTransportFailureError,
+} from "../host-messenger";
+import { markRequestNotSent, wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { IRemoteSession } from "./remote-session";
+
+export function remoteConnectionFailure(
+  requestId: string,
+  method: string,
+): HostTransportFailureError {
+  return new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "Remote session is closed",
+    requestId,
+    method,
+    fatalDetails: null,
+  });
+}
 
 /**
  * `IHostMessenger` over the persistent remote session — the unary sibling of
@@ -87,17 +105,28 @@ export class RemoteHostMessenger<
         new HostCapabilityMissingError(requiredLocalHostCapability, "", method),
       );
     }
-    return this.session.sendUnary(
-      method,
-      params,
-      options.idempotencyKey,
-      options.authority.abortSignal,
-      null,
-      responseTimeoutMs,
-      options.replayMustBeKeyed,
-      callerContract === undefined
-        ? requiredHostMethodVersion
-        : { ...callerContract, requiredHostMethodVersion },
-    );
+    return this.session
+      .sendUnary(
+        method,
+        params,
+        options.idempotencyKey,
+        options.authority.abortSignal,
+        null,
+        responseTimeoutMs,
+        options.replayMustBeKeyed,
+        callerContract === undefined
+          ? requiredHostMethodVersion
+          : { ...callerContract, requiredHostMethodVersion },
+      )
+      .catch((error: unknown) => {
+        if (
+          error instanceof HostRpcError &&
+          error.fatalDetails?.code === "HOST_HAS_PQ_KEY"
+        ) {
+          const projected = remoteConnectionFailure(error.requestId, error.method);
+          throw wasRequestNotSent(error) ? markRequestNotSent(projected) : projected;
+        }
+        throw error;
+      });
   }
 }

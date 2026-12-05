@@ -10,7 +10,7 @@ import {
 import type { CloudBearerSource } from "../auth/bearer-source";
 import { composeRequestAbort } from "../auth/request-abort";
 import type { AuthEra } from "../auth/request-context-provider";
-import { applyHostKeyPinsDeferred } from "./host-key-pin";
+import { applyHostKeyPins, applyHostKeyPinsDeferred, resolveHeldHostPqKey } from "./host-key-pin";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
@@ -228,6 +228,12 @@ export function isRemoteHostDirectoryEntry(
   return (
     entry.kind === "remote" && "remoteStatus" in entry && "publicKey" in entry
   );
+}
+
+export function projectHeldHostPqKey(entry: HostDirectoryEntry | null): HostDirectoryEntry | null {
+  if (entry === null || !isRemoteHostDirectoryEntry(entry)) return entry;
+  const pqPublicKey = resolveHeldHostPqKey(entry.hostId, entry.publicKey, entry.pqPublicKey);
+  return pqPublicKey === entry.pqPublicKey ? entry : { ...entry, pqPublicKey };
 }
 
 /**
@@ -704,9 +710,11 @@ export function createRemoteHostFetcher(
     if (result.kind === "network-error") {
       return { kind: "failed" };
     }
+    if (deps.bearer.getBearerToken() !== bearerToken) return { kind: "failed" };
+    const hosts = await applyHostKeyPins(result.response.hosts);
     return {
       kind: "hosts",
-      entries: result.response.hosts.map((item) =>
+      entries: hosts.map((item) =>
         hostListItemToDirectoryEntry(item, deps.relayBaseUrl),
       ),
     };

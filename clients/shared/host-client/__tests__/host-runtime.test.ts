@@ -1,3 +1,4 @@
+import { staticKeyHex } from "../../test-fixtures/pq-public-keys";
 import { describe, expect, it, vi } from "vitest";
 import { NO_SERVING_PEER_DECISION } from "../host-rpc-routing";
 import { z } from "zod";
@@ -824,7 +825,7 @@ describe("HostRuntime host-token era lifecycle", () => {
       {
         hostId,
         userId,
-        hostPublicKey: `key-${hostId}`,
+        hostPublicKey: staticKeyHex(hostId),
         hostPqPublicKey: null,
         relayAttachUrl: `wss://relay.test/${hostId}`,
         authRecovery: "revalidate",

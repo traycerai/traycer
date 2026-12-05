@@ -21,6 +21,11 @@ export function pqKeyWire(name: string): string {
   return wire;
 }
 
+/** A valid 32-byte host static key S in hex, derived from `name`. */
+export function staticKeyHex(name: string): string {
+  return createHash("sha256").update(`s-fixture:${name}`).digest("hex");
+}
+
 function validKeyBytes(name: string): Uint8Array {
   return Uint8Array.from(Buffer.from(pqKeyWire(name), "base64"));
 }

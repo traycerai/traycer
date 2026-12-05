@@ -13,12 +13,16 @@ import {
   withEarlierRefusal,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { markReleasedSignInRefusal } from "@traycer-clients/shared/host-transport/released-sign-on";
-import { fetchRegisteredHostsViaHttp } from "../../../../shared/host-client/remote-fetcher";
+import { fetchRegisteredHostsUnpinned } from "../../../../shared/host-client/remote-fetcher";
 import {
   acceptHostPqKeyForDial,
   clearHostKeyPinStore,
+  resolveHeldHostPqKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
-import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import { acquireCliSignIn } from "../cli-host-tokens";
 import {
@@ -55,7 +59,7 @@ vi.mock(
       await importOriginal<
         typeof import("../../../../shared/host-client/remote-fetcher")
       >();
-    return { ...actual, fetchRegisteredHostsViaHttp: vi.fn() };
+    return { ...actual, fetchRegisteredHostsUnpinned: vi.fn() };
   },
 );
 
@@ -75,7 +79,7 @@ vi.mock(
   }),
 );
 
-const hostsMock = vi.mocked(fetchRegisteredHostsViaHttp);
+const hostsMock = vi.mocked(fetchRegisteredHostsUnpinned);
 const endpointMock = vi.mocked(resolveEndpoint);
 const placedRpcMock = vi.mocked(callHostRpcAtResolvedEndpoint);
 const AUTH = {
@@ -186,6 +190,42 @@ describe("readTaskHosts", () => {
     });
     expect(await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL))).toEqual(rows);
     expect(hostsMock).toHaveBeenCalledWith("https://authn.test", "tok");
+  });
+
+  it("holds the K a current answer carries", async () => {
+    const hostS = staticKeyHex("cli-read-hosts");
+    const key = pqKeyWire("cli-read-hosts");
+    hostsMock.mockResolvedValue({
+      kind: "ok",
+      response: {
+        hosts: [hostRow("host-keyed", "keyed", { publicKey: hostS, pqPublicKey: key })],
+      },
+    });
+
+    await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
+
+    expect(resolveHeldHostPqKey("host-keyed", hostS, null)).toBe(key);
+  });
+
+  it("holds no K and yields no rows for an answer that arrives after the sign-in's bearer changed", async () => {
+    const hostS = staticKeyHex("cli-read-hosts-late");
+    const key = pqKeyWire("cli-read-hosts-late");
+    let bearer = "tok";
+    const cloud = { ...taskCloud(TASK_CLOUD_EMAIL), bearer: () => bearer };
+    hostsMock.mockImplementation(async () => {
+      bearer = "tok-b";
+      return {
+        kind: "ok",
+        response: {
+          hosts: [hostRow("host-late", "late", { publicKey: hostS, pqPublicKey: key })],
+        },
+      };
+    });
+
+    const error = await rejection(() => readTaskHosts(cloud));
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(resolveHeldHostPqKey("host-late", hostS, null)).toBeNull();
   });
 
   it("maps an unauthorized directory read to a sign-in error", async () => {

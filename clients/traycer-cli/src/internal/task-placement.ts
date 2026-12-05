@@ -1,4 +1,4 @@
-import { holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
+import { applyHostKeyPins, holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,7 +13,7 @@ import { readLeaseBearer } from "@traycer-clients/shared/auth/bearer-source";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   type RemoteHostDirectoryEntry,
-  fetchRegisteredHostsViaHttp,
+  fetchRegisteredHostsUnpinned,
   hostListItemToDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -83,11 +83,12 @@ function signInChanged() {
 export async function readTaskHosts(
   cloud: TaskCloud,
 ): Promise<readonly HostListItem[]> {
-  const answer = await fetchRegisteredHostsViaHttp(
+  const bearer = cloud.bearer();
+  const answer = await fetchRegisteredHostsUnpinned(
     cloud.authnBaseUrl,
-    cloud.bearer(),
+    bearer,
   );
-  cloud.bearer();
+  if (cloud.bearer() !== bearer) throw signInChanged();
   if (answer.kind === "unauthorized") throw signInChanged();
   if (answer.kind === "network-error") {
     throw cliError({
@@ -97,7 +98,9 @@ export async function readTaskHosts(
       exitCode: 1,
     });
   }
-  return answer.response.hosts;
+  const hosts = await applyHostKeyPins(answer.response.hosts);
+  if (cloud.bearer() !== bearer) throw signInChanged();
+  return hosts;
 }
 
 export function selectTaskHost(

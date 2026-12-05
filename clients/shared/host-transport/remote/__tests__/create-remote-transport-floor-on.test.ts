@@ -4,7 +4,7 @@ import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys"
 import { clearHostKeyPinStore } from "../../../host-client/host-key-pin";
 import { retireAllRemoteSessions } from "../active-remote-sessions";
 import { dialerFor, stubGrants, WAIT } from "./floor-dial-fixture";
-import { FakeRelayHost } from "./fake-relay-host";
+import { emptyStreamRegistry, FakeRelayHost } from "./fake-relay-host";
 
 describe("with APP_BUILD_PQ_FLOOR true", () => {
   afterEach(() => {
@@ -19,7 +19,7 @@ describe("with APP_BUILD_PQ_FLOOR true", () => {
     vi.stubGlobal("fetch", fetchMock);
     const relay = new FakeRelayHost();
 
-    expect(dialerFor(relay, "host-floor-on-keyless").build(null)).toBeNull();
+    expect(dialerFor(relay, "host-floor-on-keyless", emptyStreamRegistry).build(null)).toBeNull();
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(relay.firstMessageLengths).toEqual([]);
@@ -28,7 +28,7 @@ describe("with APP_BUILD_PQ_FLOOR true", () => {
   it("a computer with a key is dialled with the new handshake only; after its K is held, a row with no K starts a fresh dial with the held K, and an unusable K is never dialled", async () => {
     stubGrants();
     const relay = new FakeRelayHost();
-    const dialer = dialerFor(relay, "host-floor-on-keyed");
+    const dialer = dialerFor(relay, "host-floor-on-keyed", emptyStreamRegistry);
     const first = dialer.build(relay.hostPqPublicKeyWire);
     if (first === null)
       throw new Error("expected the keyed host to be dialable");

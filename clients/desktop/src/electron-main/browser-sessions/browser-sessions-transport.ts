@@ -1,5 +1,7 @@
 import {
   acceptHostPqKeyForDial,
+  admittedHostKeyIdentity,
+  applyHostKeyPins,
   holdHostPqKeyDigest,
   observeHostPqKey,
   resolveHeldHostPqKey,
@@ -194,9 +196,11 @@ export function createBrowserSessionsHostDirectory(
       deps.authnBaseUrl(),
       bearerToken,
     );
-    if (startedIn !== generation || result.kind !== "ok") return;
+    if (startedIn !== generation || deps.bearerToken() !== bearerToken || result.kind !== "ok") return;
+    const hosts = await applyHostKeyPins(result.response.hosts);
+    if (startedIn !== generation || deps.bearerToken() !== bearerToken) return;
     const next = new Map<string, HostDirectoryEntry>();
-    for (const item of result.response.hosts) {
+    for (const item of hosts) {
       next.set(
         item.hostId,
         hostListItemToDirectoryEntry(item, deps.relayBaseUrl),
@@ -376,7 +380,7 @@ export function browserSessionsOwnerKey(
 
 export function browserSessionsTransportKey(entry: HostDirectoryEntry): string {
   return isRemoteHostDirectoryEntry(entry)
-    ? JSON.stringify([entry.publicKey, entry.pqPublicKey])
+    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
     : "local";
 }
 

@@ -56,6 +56,7 @@ import {
   acquireRemoteSession,
   readReadyPoolSessionHandshake,
   retireKeylessHostSessions,
+  UnusableRemoteIdentityError,
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
@@ -332,7 +333,9 @@ export function createRemoteHostTransport<
     // next open, never which session serves it.
     openAuth: "session-grant-or-sign-in",
   };
-  const session = acquireRemoteSession(
+  let session: IRemoteSession<RpcRegistry, StreamRegistry>;
+  try {
+    session = acquireRemoteSession(
     identity,
     { proactiveWakeEligible: options.proactiveWakeEligible },
     () => {
@@ -622,7 +625,11 @@ export function createRemoteHostTransport<
       });
       return created;
     },
-  );
+    );
+  } catch (error) {
+    if (error instanceof UnusableRemoteIdentityError) return null;
+    throw error;
+  }
 
   return {
     session,

@@ -1,4 +1,8 @@
 import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -404,9 +408,9 @@ function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
     websocketUrl: RELAY_URL,
     version: "1.0.0",
     transportDialability: "dialable",
-    publicKey,
+    publicKey: staticKeyHex(publicKey),
     owner: null,
-    pqPublicKey: "pq-k",
+    pqPublicKey: pqKeyWire("stream-runtime"),
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {
@@ -502,8 +506,8 @@ function remoteIdentity(publicKey: string): RemoteSessionIdentity {
   return {
     hostId: "remote-host-a",
     userId: FIXTURE_USER_ID,
-    hostPublicKey: publicKey,
-    hostPqPublicKey: null,
+    hostPublicKey: staticKeyHex(publicKey),
+    hostPqPublicKey: pqKeyWire("stream-runtime"),
     relayAttachUrl: RELAY_URL,
     // The stream runtime always supplies the app revalidator.
     authRecovery: "revalidate",
@@ -527,20 +531,26 @@ function installRemoteTransport(sessionsByKey: {
       readonly userId: string;
       readonly relayAttachUrl: string;
       readonly hostPublicKey: string;
+      readonly hostPqPublicKey: string | null;
     }) => {
       const session = acquireRemoteSession(
         {
           hostId: options.hostId,
           userId: options.userId,
           hostPublicKey: options.hostPublicKey,
-          hostPqPublicKey: null,
+          hostPqPublicKey: options.hostPqPublicKey,
           relayAttachUrl: options.relayAttachUrl,
           authRecovery: "revalidate",
           authEpoch: FIXTURE_AUTH_EPOCH,
           openAuth: "session-grant-or-sign-in",
         },
         { proactiveWakeEligible: true },
-        () => sessionsByKey[options.hostPublicKey] ?? fakeRemoteSession(),
+        () => {
+          const name = Object.keys(sessionsByKey).find(
+            (candidate) => staticKeyHex(candidate) === options.hostPublicKey,
+          );
+          return (name === undefined ? undefined : sessionsByKey[name]) ?? fakeRemoteSession();
+        },
       );
       return {
         session,
@@ -921,9 +931,9 @@ describe("HostStreamProvider", () => {
     // that it names the SAME row the client was actually built from.
     const firstBuiltForKey = streamFactorySpy.build.mock.calls[0]?.[1];
     const firstIdentity = backoffSpy.markBuilt.mock.calls[0]?.[0];
-    expect(firstBuiltForKey).toBe("pubkey-b");
-    expect(firstIdentity).toContain("pubkey-b");
-    expect(firstIdentity).not.toContain("pubkey-a");
+    expect(firstBuiltForKey).toBe(staticKeyHex("pubkey-b"));
+    expect(firstIdentity).toContain(staticKeyHex("pubkey-b"));
+    expect(firstIdentity).not.toContain(staticKeyHex("pubkey-a"));
   });
 
   // A live client always names a host; a dead one names nothing, so a consumer

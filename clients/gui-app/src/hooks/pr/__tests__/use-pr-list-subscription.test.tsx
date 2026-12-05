@@ -20,6 +20,7 @@ import {
   WsStreamClient,
   type ParamsOf,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { HOST_HAS_PQ_KEY_FATAL_CODE } from "@traycer/protocol/host-transport/remote/noise-channel";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import {
   usePrListSubscription,
@@ -311,6 +312,47 @@ describe("usePrListSubscription", () => {
     // Unmounting the last (background) subscriber tears its session down too.
     unmountBackground();
     expect(backgroundSession.closed).toBe(true);
+  });
+
+  it("shows a stream that ended because the host has a key this connection was not given as the ordinary stream failure, with neither the internal code nor key wording", async () => {
+    const { result } = renderHook(
+      () =>
+        usePrListSubscription({
+          hostId: "host1",
+          epicId: "epic1",
+          mode: "foreground",
+          enabled: true,
+        }),
+      { wrapper: createWrapper() },
+    );
+    await waitFor(() => {
+      expect(mockWsStreamClient.subscribeCallCount).toBe(1);
+    });
+    const session = mockWsStreamClient.getSession("pr.subscribeListForEpic", {
+      epicId: "epic1",
+      mode: "foreground",
+    });
+    if (session === undefined) throw new Error("expected a session");
+
+    act(() => {
+      session.emitStatus("closed", {
+        kind: "fatalError",
+        details: {
+          code: HOST_HAS_PQ_KEY_FATAL_CODE,
+          reason: "The host has a post-quantum key this connection was not given",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.error).not.toBeNull();
+    });
+    const message = result.current.error?.message ?? "";
+    expect(message).not.toContain(HOST_HAS_PQ_KEY_FATAL_CODE);
+    expect(message.toLowerCase()).not.toContain("post-quantum");
+    expect(message.toLowerCase()).not.toContain("key");
   });
 
   it("flipping enabled from true to false tears down the underlying session (renderer-side proof that a whole-sidebar collapse unsubscribes)", async () => {

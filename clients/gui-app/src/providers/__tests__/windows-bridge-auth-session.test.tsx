@@ -34,7 +34,20 @@ vi.mock("@/lib/host/wake-reconnect", () => ({
 }));
 
 const mockUseAuthService = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/host", () => ({ useAuthService: mockUseAuthService }));
+/** The slice of the host directory the bridge reasks through. */
+const directoryFake = vi.hoisted(() => ({
+  refreshing: false,
+  failedDiscovery: false,
+  refresh: vi.fn<() => Promise<readonly never[]>>(),
+}));
+vi.mock("@/lib/host", () => ({
+  useAuthService: mockUseAuthService,
+  useHostDirectory: () => ({
+    isRefreshing: () => directoryFake.refreshing,
+    hasFailedDiscovery: () => directoryFake.failedDiscovery,
+    refresh: directoryFake.refresh,
+  }),
+}));
 
 const mockUseWindowsBridge = vi.hoisted(() => vi.fn());
 vi.mock("@/providers/windows-bridge-context", () => ({
@@ -323,6 +336,13 @@ async function drainMicrotasks(): Promise<void> {
 }
 
 describe("<WindowsBridgeAuthSessionBridge />", () => {
+  beforeEach(() => {
+    directoryFake.refreshing = false;
+    directoryFake.failedDiscovery = false;
+    directoryFake.refresh.mockReset();
+    directoryFake.refresh.mockResolvedValue([]);
+  });
+
   afterEach(() => {
     cleanup();
     toast.warning.mockClear();
@@ -1206,5 +1226,102 @@ describe("<WindowsBridgeAuthSessionBridge /> when main cannot reach its signing 
 
     expect(harness.ingest).not.toHaveBeenCalled();
     expect(harness.restoreLocal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("<WindowsBridgeAuthSessionBridge /> reasking the host list after main accepts", () => {
+  beforeEach(() => {
+    directoryFake.refreshing = false;
+    directoryFake.failedDiscovery = false;
+    directoryFake.refresh.mockReset();
+    directoryFake.refresh.mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  async function accept(harness: AuthSessionBridgeTestHarness): Promise<void> {
+    await act(async () => {
+      harness.emitOutbound(SIGNED_IN_SNAPSHOT);
+      await drainMicrotasks();
+      await drainMicrotasks();
+    });
+  }
+
+  it("refreshes the host list once when a list read failed before main verified this session", async () => {
+    directoryFake.failedDiscovery = true;
+    const harness = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(harness);
+
+    expect(directoryFake.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for nothing when the earlier list read did not fail", async () => {
+    const harness = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(harness);
+
+    expect(directoryFake.refresh).not.toHaveBeenCalled();
+  });
+
+  it("joins a read already in flight and refreshes again only if discovery still failed", async () => {
+    directoryFake.refreshing = true;
+    directoryFake.failedDiscovery = false;
+    const joined = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(joined);
+
+    expect(directoryFake.refresh).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    directoryFake.refresh.mockClear();
+    directoryFake.failedDiscovery = true;
+    const failed = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(failed);
+
+    expect(directoryFake.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not refresh again when the session was superseded while the joined read was in flight", async () => {
+    directoryFake.refreshing = true;
+    directoryFake.failedDiscovery = true;
+    let finishRead = (): void => undefined;
+    directoryFake.refresh.mockImplementationOnce(
+      () =>
+        new Promise<readonly never[]>((resolve) => {
+          finishRead = () => resolve([]);
+        }),
+    );
+    const harness = renderWithFakes({ outcome: "accepted" }, {});
+
+    await accept(harness);
+    expect(directoryFake.refresh).toHaveBeenCalledTimes(1);
+    harness.setCurrentSession({
+      ...SIGNED_IN_SNAPSHOT,
+      token: "another-bearer",
+      profile: { userId: "u2", userName: "Bo", email: "bo@example.com" },
+    });
+    await act(async () => {
+      finishRead();
+      await drainMicrotasks();
+      await drainMicrotasks();
+    });
+
+    expect(directoryFake.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not refresh after a refusal", async () => {
+    directoryFake.failedDiscovery = true;
+    const harness = renderWithFakes(
+      { outcome: "refused", reason: "unverifiable" } as never,
+      {},
+    );
+
+    await accept(harness);
+
+    expect(directoryFake.refresh).not.toHaveBeenCalled();
   });
 });

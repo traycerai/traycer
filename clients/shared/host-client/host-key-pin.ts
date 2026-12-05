@@ -24,10 +24,9 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
  * into a one-shot that has to win the enrolment race and is visible forever
  * after.
  *
- * Registry consumers apply this before using or publishing rows; the dial
- * gate also checks the key before starting a handshake. Every consumer - the renderer's directory, the
- * desktop's own browser-sessions transport - applies this gate before using
- * a row, and a refused host never reaches a surface that could dial it.
+ * Registry consumers admit rows before publishing them, and the dial gate
+ * checks them again before starting a handshake. A post-quantum key is held
+ * against the host and its static key, and an absent key cannot erase it.
  */
 
 /** The store a shell backs the pins with; see `installHostKeyPinStore`. */
@@ -65,7 +64,7 @@ export interface HostKeyPinStore {
 }
 
 /**
- * A host answered with a different static key than the one this client pinned.
+ * A host answered with a different key or key digest than the one pinned.
  *
  * Carries the host it names and both keys - a public key is public, and the
  * pair is exactly what a person needs to decide whether they rebuilt that
@@ -83,7 +82,7 @@ export class HostKeyPinMismatchError extends Error {
     readonly pinLocation: string;
   }) {
     super(
-      `Host ${input.hostId} presented Noise static key ${input.offeredKey} where ${input.pinnedKey} was pinned. ` +
+      `Host ${input.hostId} presented key ${input.offeredKey} where ${input.pinnedKey} was pinned. ` +
         `The host is being refused rather than dialed. If you rebuilt or re-enrolled that machine, remove its entry from ${input.pinLocation} and reconnect; ` +
         `if you did not, the key change is not the host's.`,
     );
@@ -120,6 +119,11 @@ function identityKey(hostId: string, publicKey: string): string {
   } catch {
     return JSON.stringify([hostId, "invalid", publicKey]);
   }
+}
+
+export function canonicalHostStaticKey(publicKey: string): string {
+  try { return bytesToHex(decodeHostPublicKey(publicKey)); }
+  catch { return publicKey; }
 }
 
 export function sameHostStaticKey(
@@ -159,6 +163,40 @@ export function resolveHeldHostPqKey(
   offered: string | null,
 ): string | null {
   return offered ?? heldPqKeys.get(identityKey(hostId, publicKey)) ?? null;
+}
+
+/** A stable, process-admitted identity; unusable offers stay distinct from keyless ones. */
+export function admittedHostKeyIdentity(
+  hostId: string,
+  publicKey: string,
+  offered: string | null,
+): string {
+  return admittedHostKeyState(hostId, publicKey, offered).identity;
+}
+
+export function admittedHostKeySuite(
+  hostId: string,
+  publicKey: string,
+  offered: string | null,
+): 1 | 2 | null {
+  return admittedHostKeyState(hostId, publicKey, offered).suite;
+}
+
+function admittedHostKeyState(
+  hostId: string,
+  publicKey: string,
+  offered: string | null,
+): { readonly identity: string; readonly suite: 1 | 2 | null } {
+  const unusable = { identity: JSON.stringify(["unusable", hostId, publicKey, offered]), suite: null };
+  try {
+    const staticKey = bytesToHex(decodeHostPublicKey(publicKey));
+    const key = offered;
+    if (key !== null) decodeHostPqPublicKey(key);
+    const suite = key === null ? 1 : 2;
+    return { identity: JSON.stringify(["admitted", hostId, staticKey, key, suite]), suite };
+  } catch {
+    return unusable;
+  }
 }
 
 export function holdHostPqKeyDigest(
@@ -202,7 +240,9 @@ export function acceptHostPqKeyForDial(
   if (digest !== undefined && !matchesDigest(pqPublicKey, digest)) return false;
   if (held !== undefined && held !== pqPublicKey) return false;
   holdPqKey(hostId, publicKey, pqPublicKey);
-  return true;
+  const after = heldPqDigests.get(identity);
+  return heldPqKeys.get(identity) === pqPublicKey &&
+    (after === undefined || matchesDigest(pqPublicKey, after));
 }
 /**
  * Backs pinning with a shell's durable store. Until a shell installs one,
@@ -239,17 +279,25 @@ export async function applyHostKeyPins(
 export async function applyHostKeyPinsDeferred(
   hosts: readonly HostListItem[],
 ): Promise<{ readonly hosts: HostListItem[]; readonly notify: () => void }> {
+  return applyHostKeyPinsGuarded(hosts, () => true);
+}
+
+export async function applyHostKeyPinsGuarded(
+  hosts: readonly HostListItem[],
+  isCurrent: () => boolean,
+): Promise<{ readonly hosts: HostListItem[]; readonly notify: () => void }> {
   const notices: Array<() => void> = [];
   const pinning = installed;
   const admitted: HostListItem[] = [];
   for (const host of hosts) {
+    if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
     const offered = host.pqPublicKey ?? null;
     const identity = identityKey(host.hostId, host.publicKey);
     let staticPinEstablished = false;
     const report = (pinnedKey: string, offeredKey: string): void => {
       if (pinning === null) {
         console.warn(
-          `[host-key-pin] refusing changed key for host ${host.hostId}`,
+          `[host-key-pin] refusing changed key for host ${host.hostId}: pinned digest ${pinnedKey}, offered digest ${offeredKey}`,
         );
         return;
       }
@@ -271,6 +319,7 @@ export async function applyHostKeyPinsDeferred(
         continue;
       }
       if (classical === null) {
+        if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
         // A failed first write is reported and retried; nothing was pinned.
         try {
           classical = await pinning.store.pin(host.hostId, host.publicKey);
@@ -314,6 +363,7 @@ export async function applyHostKeyPinsDeferred(
     }
     // Re-read after the store awaits, then claim synchronously: a concurrent
     // first sight cannot replace a key held by this process.
+    if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
     let held = heldPqKeys.get(identity) ?? durable;
     if (held !== null && offered !== null && held !== offered) {
       report(bytesToHex(pqDigest(held)), bytesToHex(pqDigest(offered)));
@@ -337,6 +387,7 @@ export async function applyHostKeyPinsDeferred(
     }
     holdPqKey(host.hostId, host.publicKey, held);
     if (pinning !== null && staticPinEstablished && durable === null) {
+      if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
       let effective: string;
       try {
         effective = await pinning.store.pinPq(
@@ -366,6 +417,7 @@ export async function applyHostKeyPinsDeferred(
   return {
     hosts: admitted,
     notify: () => {
+      if (!isCurrent()) return;
       for (const notice of notices) notice();
     },
   };

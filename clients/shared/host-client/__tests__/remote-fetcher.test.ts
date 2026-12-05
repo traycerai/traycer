@@ -1,3 +1,4 @@
+import { pqKeyWire } from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   HostListItem,
@@ -109,7 +110,7 @@ describe("fetchRegisteredHostsViaHttp", () => {
         jsonResponse(200, {
           hosts: [
             base,
-            { ...base, hostId: "host-2", pqPublicKey: "pq-2" },
+            { ...base, hostId: "host-2", pqPublicKey: pqKeyWire("remote-fetcher-2") },
             { ...base, hostId: "host-3", pqPublicKey: null },
           ],
         }),
@@ -120,18 +121,18 @@ describe("fetchRegisteredHostsViaHttp", () => {
 
     if (result.kind !== "ok") throw new Error("expected an ok result");
     const keys = result.response.hosts.map((h) => h.pqPublicKey ?? null);
-    expect(keys).toEqual([null, "pq-2", null]);
+    expect(keys).toEqual([null, pqKeyWire("remote-fetcher-2"), null]);
   });
 
   it("hostListItemToDirectoryEntry carries a row's K to the directory entry, and no K as null, changing nothing else", () => {
     const row = onlineItem();
     const keyed = hostListItemToDirectoryEntry(
-      { ...row, pqPublicKey: "pq-k" },
+      { ...row, pqPublicKey: pqKeyWire("remote-fetcher-entry") },
       "wss://relay.test/attach",
     );
     const plain = hostListItemToDirectoryEntry(row, "wss://relay.test/attach");
 
-    expect(keyed.pqPublicKey).toBe("pq-k");
+    expect(keyed.pqPublicKey).toBe(pqKeyWire("remote-fetcher-entry"));
     expect(plain.pqPublicKey).toBeNull();
     expect({ ...keyed, pqPublicKey: null }).toEqual(plain);
   });

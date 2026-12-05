@@ -1,4 +1,5 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 
 /**
@@ -82,7 +83,7 @@ export function buildHostKeyRotationSweep(deps: {
         continue;
       }
       const previous = lastKeyByHost.get(entry.hostId);
-      const key = JSON.stringify([entry.publicKey, entry.pqPublicKey]);
+      const key = admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey);
       lastKeyByHost.set(entry.hostId, key);
       // A host seen for the FIRST time is an arrival, not a rotation: there is
       // no previous key, and nothing cached under an id the window has never

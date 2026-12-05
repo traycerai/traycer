@@ -1,4 +1,4 @@
-import { holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
+import { canonicalHostStaticKey, holdHostPqKeyDigest, resolveHeldHostPqKey } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -20,6 +20,7 @@ import {
 import { sandboxFreezeOf } from "@/lib/host/host-messenger";
 import {
   isRemoteHostDirectoryEntry,
+  projectHeldHostPqKey,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -544,9 +545,10 @@ export function buildHostStreamClient(params: {
  * entry does not tear down an active stream session.
  */
 export function useHostStreamClientBindingFor(
-  target: HostDirectoryEntry | null,
+  observedTarget: HostDirectoryEntry | null,
   auth: StreamAuthRevalidator | null,
 ): HostStreamClientBinding | null {
+  const target = projectHeldHostPqKey(observedTarget);
   const runtimeBinding = useHostBinding();
   if (runtimeBinding === null) {
     throw new Error(
@@ -562,7 +564,8 @@ export function useHostStreamClientBindingFor(
   const endpointWebsocketUrl = target?.websocketUrl ?? null;
   const endpointKind = target?.kind ?? null;
   const endpointVersion = target?.version ?? null;
-  const endpointPublicKey = remotePublicKeyOf(target);
+  const offeredPublicKey = remotePublicKeyOf(target);
+  const endpointPublicKey = offeredPublicKey === null ? null : canonicalHostStaticKey(offeredPublicKey);
   const endpointPqPublicKey = remotePqPublicKeyOf(target);
   // Null while nothing can be dialed; otherwise the user, the host, its address
   // and its owner.
@@ -655,6 +658,9 @@ export function useHostStreamClientBindingFor(
       return;
     }
     releaseHeldLease();
+    const effectivePqPublicKey = endpointKind === "remote" && endpointPublicKey !== null
+      ? resolveHeldHostPqKey(endpointHostId, endpointPublicKey, endpointPqPublicKey)
+      : endpointPqPublicKey;
     const endpoint = {
       hostId: endpointHostId,
       websocketUrl: endpointWebsocketUrl,
@@ -681,7 +687,7 @@ export function useHostStreamClientBindingFor(
             version: null,
             transportDialability: "dialable",
             publicKey: endpointPublicKey,
-            pqPublicKey: endpointPqPublicKey,
+            pqPublicKey: effectivePqPublicKey,
             remoteStatus: PLACEHOLDER_REMOTE_STATUS,
             // Fabricated endpoint, not a directory verdict: never in fuse grace.
             relayFuseGrace: false,
@@ -712,7 +718,7 @@ export function useHostStreamClientBindingFor(
         userId,
         websocketUrl: endpointWebsocketUrl,
         publicKey: endpointPublicKey ?? "",
-        pqPublicKey: endpointPqPublicKey,
+        pqPublicKey: effectivePqPublicKey,
         authnBaseUrl,
         authRecovery: auth === null ? "terminal" : "revalidate",
       },

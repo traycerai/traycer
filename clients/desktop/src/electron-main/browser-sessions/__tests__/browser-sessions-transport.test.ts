@@ -77,7 +77,10 @@ vi.mock("@traycer-clients/shared/host-transport/ws-stream-client", () => ({
   },
 }));
 
-import { openBrowserSessionsTransport } from "../browser-sessions-transport";
+import {
+  browserSessionsOwnerKey,
+  openBrowserSessionsTransport,
+} from "../browser-sessions-transport";
 
 const BEARER: BearerSourceProvider = () => ({
   getBearerToken: () => "bearer-token",
@@ -247,6 +250,17 @@ describe("openBrowserSessionsTransport", () => {
     const digest = new Uint8Array(32).fill(7);
     options?.onHostPqKeyDigest(digest);
     expect(acceptHostPqKeyForDial("host-r", "cHVibGljS2V5", null)).toBe(false);
+  });
+
+  it("gives two spellings of one S the same owner key", () => {
+    const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x60 + index);
+    const hexRow = {
+      ...remoteEntry("personal", "user-1"),
+      publicKey: Array.from(s32, (byte) => byte.toString(16).padStart(2, "0")).join(""),
+    };
+    const base64Row = { ...hexRow, publicKey: Buffer.from(s32).toString("base64") };
+
+    expect(browserSessionsOwnerKey(base64Row)).toBe(browserSessionsOwnerKey(hexRow));
   });
 
   it("reads the target's row afresh for every open, so a row that left the person is sent no sign-in", () => {

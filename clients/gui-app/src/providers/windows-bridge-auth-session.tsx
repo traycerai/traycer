@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { appLogger } from "@/lib/logger";
-import { useAuthService } from "@/lib/host";
+import { useAuthService, useHostDirectory } from "@/lib/host";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import { authSessionRefusedToast } from "@/lib/toast/channels";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
@@ -52,6 +52,7 @@ export function WindowsBridgeAuthSessionBridge(
 ): ReactNode {
   const bridge = useWindowsBridge();
   const auth = useAuthService();
+  const directory = useHostDirectory();
 
   useEffect(() => {
     if (bridge === null) {
@@ -59,6 +60,7 @@ export function WindowsBridgeAuthSessionBridge(
     }
 
     let projectingInbound = false;
+    let active = true;
     let lastWrittenSerialized: string | null = null;
     let lastLocalRestoreSerialized: string | null = null;
     // The session main refused for want of its signing keys (no network) and
@@ -166,6 +168,21 @@ export function WindowsBridgeAuthSessionBridge(
         (result) => {
           if (result.outcome !== "refused") {
             releaseLocalHold();
+            if (result.outcome === "accepted" && desktopSnapshot.status === "signed-in") {
+              // A list can reach main before main has verified this projection.
+              // Join that read, then reask once if it failed for this session.
+              void (async () => {
+                if (directory.isRefreshing()) await directory.refresh();
+                if (!active || lastWrittenSerialized !== serialized ||
+                  serializeDesktopSnapshot(toDesktopSnapshot(auth.getCurrentSessionSnapshot())) !== serialized ||
+                  !directory.hasFailedDiscovery()) return;
+                await directory.refresh();
+              })().catch((cause: unknown) => {
+                appLogger.warn("[auth] could not refresh hosts after verification", {
+                  cause: cause instanceof Error ? cause.message : String(cause),
+                });
+              });
+            }
             return;
           }
           // The latch is an echo suppressor, not a record of what the bridge
@@ -316,6 +333,7 @@ export function WindowsBridgeAuthSessionBridge(
     const disposeWake = onWakeReconnect(resendWhileHeldLocally);
 
     return () => {
+      active = false;
       disposeWake();
       releaseLocalHold();
       sessionSubscription.dispose();
@@ -323,7 +341,7 @@ export function WindowsBridgeAuthSessionBridge(
       revokeSubscription.dispose();
       verdictLossSubscription?.dispose();
     };
-  }, [auth, bridge]);
+  }, [auth, bridge, directory]);
 
   return <>{props.children}</>;
 }

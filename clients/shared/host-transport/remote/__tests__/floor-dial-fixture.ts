@@ -4,10 +4,7 @@ import {
   defineVersionedRpcRegistry,
   type VersionedRpcRegistry,
 } from "@traycer/protocol/framework/index";
-import {
-  defineVersionedStreamRpcRegistry,
-  type VersionedStreamRpcRegistry,
-} from "@traycer/protocol/framework/versioned-stream-rpc";
+import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import {
   createHostTokenSource,
@@ -23,8 +20,6 @@ import type { FakeRelayHost } from "./fake-relay-host";
 
 export const WAIT = { timeout: 10_000, interval: 25 } as const;
 const emptyRpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
-const emptyStreamRegistry: VersionedStreamRpcRegistry =
-  defineVersionedStreamRpcRegistry({});
 
 export function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
@@ -52,7 +47,11 @@ export interface Dialer {
   > | null;
 }
 
-export function dialerFor(relay: FakeRelayHost, hostId: string): Dialer {
+export function dialerFor(
+  relay: FakeRelayHost,
+  hostId: string,
+  streamRegistry: VersionedStreamRpcRegistry,
+): Dialer {
   const digests: Uint8Array[] = [];
   const newBearer = (): OpenFrameBearerSource => ({
     getBearerToken: () => "floor-off-bearer",
@@ -93,7 +92,7 @@ export function dialerFor(relay: FakeRelayHost, hostId: string): Dialer {
         auth: null,
         clock: null,
         rpcRegistry: emptyRpcRegistry,
-        streamRegistry: emptyStreamRegistry,
+        streamRegistry,
         webSocketFactory: relay.factory,
         requestId: () => "req-floor-off",
         proactiveWakeEligible: true,
