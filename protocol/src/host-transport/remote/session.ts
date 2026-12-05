@@ -811,6 +811,18 @@ export interface IRemoteSession<
     method: Method,
     paramsProvider: StreamParamsProvider<StreamRegistry, Method>,
   ): IStreamSession;
+  /**
+   * {@link subscribeWithParamsProvider} pinned as {@link subscribeAtVersion}
+   * pins: a host whose line for `method` is below `schemaVersion` (same major,
+   * lower minor) is refused before any subscribe is sent.
+   */
+  subscribeWithParamsProviderAtVersion<
+    Method extends keyof StreamRegistry & string,
+  >(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    paramsProvider: StreamParamsProvider<StreamRegistry, Method>,
+  ): IStreamSession;
   notifyBearerRotated(): void;
   /**
    * Pushes the session's current cloud verdict in place, if the host advertised
@@ -2404,6 +2416,20 @@ export class RemoteSession<
       method,
       paramsProvider,
       null,
+    );
+  }
+
+  subscribeWithParamsProviderAtVersion<
+    Method extends keyof StreamRegistry & string,
+  >(
+    method: Method,
+    schemaVersion: SchemaVersion,
+    paramsProvider: StreamParamsProvider<StreamRegistry, Method>,
+  ): IStreamSession {
+    return this.subscribeWithParamsProviderInternal(
+      method,
+      paramsProvider,
+      schemaVersion,
     );
   }
 
