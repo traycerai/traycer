@@ -5269,6 +5269,67 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
+  it("B2a: activating registered offline C clears A's old return and prevents B-to-A", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: ["a", "b", "c"].map((id) => fleetHost(id, "remote")),
+      },
+      initialIdentityKey: "b2a-offline-activate",
+      seedPreferred: "a",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const incarnation = attachReporter(engine, "window");
+    const ready = (hostId: string, sessionId: string) =>
+      engine.ingestEvidence("window", incarnation, {
+        ...sessionEvidence(hostId, sessionId, "established", clock.now()),
+        hostInstanceId: sessionId,
+      });
+    const trace: string[] = [];
+    const snapshot = (label: string) => {
+      const value = engine.snapshot();
+      const serving = value.servingPeer;
+      trace.push(
+        `${label}:${value.effectiveHostId ?? "none"}/${serving?.kind === "computer" ? serving.hostId : (serving?.kind ?? "none")}`,
+      );
+    };
+    try {
+      ready("pool", "pool");
+      ready("a", "a-first");
+      snapshot("a-ready");
+      engine.ingestEvidence(
+        "window",
+        incarnation,
+        sessionEvidence("a", "a-first", "lost", clock.now()),
+      );
+      killHostWithRefusals(engine, "window", incarnation, "a");
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      ready("b", "b-fallback");
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      snapshot("b-serving");
+      expect(await engine.activate("window", incarnation, "c")).toEqual({
+        ok: true,
+      });
+      snapshot("c-activated-offline");
+      ready("a", "a-returned");
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      snapshot("a-return-credit");
+      expect(engine.snapshot().preferredHostId).toBe("c");
+      expect(trace).toEqual([
+        "a-ready:a/a",
+        "b-serving:b/b",
+        "c-activated-offline:c/b",
+        "a-return-credit:c/b",
+      ]);
+    } finally {
+      authority.dispose();
+    }
+  });
+
   it("prefers a ready local computer over ready remotes after the incumbent is given up", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
