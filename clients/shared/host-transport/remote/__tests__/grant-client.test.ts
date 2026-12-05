@@ -1070,6 +1070,7 @@ describe("attach grant providers on a frozen sandbox", () => {
       },
       publicKey: "pubkey-host-1",
       owner,
+      pqPublicKey: null,
       relayFuseGrace: false,
       sandbox: {
         state: "awake",

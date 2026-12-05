@@ -8,6 +8,9 @@ import { compareHostVersions } from "./version-order";
  */
 export const MINIMUM_HOST_VERSION = "2.0.0";
 
+/** This release requires a post-quantum key for remote host sessions. */
+export const APP_BUILD_PQ_FLOOR = true;
+
 const LOCAL_BUILD_CORE = "0.0.0";
 
 function coreOf(version: string): string {

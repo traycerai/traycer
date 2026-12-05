@@ -44,11 +44,12 @@ export function setHostKeyPinMismatchEmitter(
 
 const payloadSchema = z.object({
   pins: z.record(z.string(), z.string()).catch({}),
+  pqPins: z.record(z.string(), z.object({ publicKey: z.string(), pqPublicKey: z.string() })).catch({}),
 });
 
 type Payload = z.infer<typeof payloadSchema>;
 
-const FALLBACK: Payload = { pins: {} };
+const FALLBACK: Payload = { pins: {}, pqPins: {} };
 
 function parsePayload(value: unknown): Payload {
   const parsed = payloadSchema.safeParse(value);
@@ -62,64 +63,63 @@ export function installDesktopHostKeyPins(): void {
   // flight at once (the renderer's directory poll and main's own jar-stream
   // resolve), and memoising the settled value let both start a load, both see
   // an empty map, and the second's write clobber the first's first-sight pin.
-  let pins: Promise<Record<string, string>> | null = null;
-
-  const loaded = (): Promise<Record<string, string>> => {
-    pins ??= file.load().then((payload) => ({ ...payload.pins }));
+  let pins: Promise<Payload> | null = null;
+  const loaded = (): Promise<Payload> => {
+    pins ??= file.load().then((payload) => ({ pins: { ...payload.pins }, pqPins: { ...payload.pqPins } }));
     return pins;
   };
 
   const store: HostKeyPinStore = {
-    async read(hostId) {
-      return (await loaded())[hostId] ?? null;
+    async read(hostId) { return (await loaded()).pins[hostId] ?? null; },
+    async readPq(hostId, publicKey) {
+      const entry = (await loaded()).pqPins[hostId];
+      return entry?.publicKey === publicKey ? entry.pqPublicKey : null;
     },
     async pin(hostId, publicKey) {
       const current = await loaded();
-      // The whole read-and-first-write is SYNCHRONOUS from here to the
-      // `saveStrict` below, which is what makes first sight atomic: the map is
-      // the source of truth, every concurrent pin awaits the same memoised
-      // load, and the loser therefore resumes after the winner has already
-      // written its key into the map. Answering with the incumbent rather than
-      // overwriting it is what turns the enrolment race into a refusal.
-      const incumbent = current[hostId];
+      const incumbent = current.pins[hostId];
       if (incumbent !== undefined) return incumbent;
-      // Mutated BEFORE the write and rolled back after a failed one, rather
-      // than snapshotted: the map is shared by every in-flight pin, and a
-      // snapshot taken here would drop a concurrent first-sight pin that
-      // landed in the map after it (R3-9).
-      current[hostId] = publicKey;
-      try {
-        // `saveStrict`, not `save`: `save` swallows a persist failure, so a
-        // read-only userData or an ENOSPC would log a pin nothing wrote and
-        // never reach `onPinWriteFailed`. A first-sight pin is the whole of
-        // this store's TOFU protection - a write that did not land has to be
-        // reported.
-        await file.saveStrict({ pins: current });
-      } catch (cause) {
-        // Undo the memory half too, or the failed pin reads as pinned for the
-        // rest of the process and blocks the retry the next registry read
-        // would perform - while disappearing at the next restart.
-        delete current[hostId];
+      // Claim first sight synchronously before saving, so concurrent readers
+      // share one winner. Strict writes expose failure for rollback and retry.
+      const previousPq = current.pqPins[hostId];
+      delete current.pqPins[hostId];
+      current.pins[hostId] = publicKey;
+      try { await file.saveStrict(current); }
+      catch (cause) {
+        delete current.pins[hostId];
+        if (previousPq !== undefined && current.pqPins[hostId] === undefined) {
+          current.pqPins[hostId] = previousPq;
+        }
         throw cause;
       }
-      log.info("[host-key-pin] pinned a host's static key on first sight", {
-        hostId,
-      });
+      log.info("[host-key-pin] pinned a host key on first sight", { hostId });
       return publicKey;
     },
-    describeLocation() {
-      return filePath;
+    async pinPq(hostId, publicKey, pqPublicKey) {
+      const current = await loaded();
+      // Claim the pair before the strict save; a concurrent first sight sees
+      // the winner, and a failed write restores the prior entry.
+      const incumbent = current.pqPins[hostId];
+      if (incumbent?.publicKey === publicKey) return incumbent.pqPublicKey;
+      current.pqPins[hostId] = { publicKey, pqPublicKey };
+      try { await file.saveStrict(current); }
+      catch (cause) {
+        if (current.pqPins[hostId]?.publicKey === publicKey && current.pqPins[hostId]?.pqPublicKey === pqPublicKey) {
+          if (incumbent === undefined) delete current.pqPins[hostId];
+          else current.pqPins[hostId] = incumbent;
+        }
+        throw cause;
+      }
+      log.info("[host-key-pin] pinned a host key on first sight", { hostId });
+      return pqPublicKey;
     },
+    describeLocation() { return filePath; },
   };
 
   installHostKeyPinStore({
     store,
     onPinWriteFailed: (hostId: string, cause: unknown) => {
-      // The host is admitted anyway - nothing is pinned, so nothing disagrees -
-      // and the next registry read tries the write again. What it costs until
-      // then is TOFU protection for this host, which is why it is a warning
-      // rather than a debug line.
-      log.warn("[host-key-pin] could not write a first-sight pin", {
+      log.warn("[host-key-pin] could not access remembered keys", {
         hostId,
         error: describeLogError(cause),
       });

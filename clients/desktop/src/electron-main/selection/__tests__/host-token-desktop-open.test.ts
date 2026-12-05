@@ -142,6 +142,7 @@ function remoteHostItem(appVersion: string, publicKey: string): HostListItem {
     platform: "linux",
     kind: "personal",
     publicKey,
+    pqPublicKey: "pq-k",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatePolicy: "auto",
     status: {

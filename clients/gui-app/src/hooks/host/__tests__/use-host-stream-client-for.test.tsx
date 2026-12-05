@@ -305,6 +305,7 @@ const FROZEN_SANDBOX_TARGET: RemoteHostDirectoryEntry = {
     lastSeenAt: null,
   },
   publicKey: "pubkey-frozen-sandbox",
+  pqPublicKey: "pq-k",
   relayFuseGrace: false,
   owner: null,
   sandbox: {

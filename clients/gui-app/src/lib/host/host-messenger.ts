@@ -1,3 +1,4 @@
+import { holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
 import { remoteTerminalRpcErrorCode } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   MINIMUM_HOST_VERSION,
@@ -223,6 +224,8 @@ export function buildRawHostMessengerForTarget<
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
+      hostPqPublicKey: params.target.pqPublicKey,
+      onHostPqKeyDigest: holdHostPqKeyDigest.bind(null, params.target.hostId, params.target.publicKey),
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: () => {
@@ -1233,6 +1236,7 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
     entry.websocketUrl,
     entry.version ?? "",
     entry.publicKey,
+    entry.pqPublicKey ?? "",
     entry.owner === null ? "" : `${entry.owner.kind}:${entry.owner.id}`,
   ].join(TRANSPORT_KEY_SEPARATOR);
 }

@@ -106,6 +106,7 @@ function remoteEntry(
     platform: "linux",
     kind: kind === "sandbox" ? "sandbox" : "personal",
     publicKey: "cHVibGljS2V5",
+    pqPublicKey: "pq-k",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatePolicy: "auto",
     status: {

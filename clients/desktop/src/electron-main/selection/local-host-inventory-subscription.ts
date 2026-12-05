@@ -275,7 +275,7 @@ export function startLocalHostInventorySubscription(
           // time one arrived, until the next poll restored them. Such a
           // snapshot covers nothing here: it is not forwarded, and the poll
           // keeps reading the whole registry.
-          if (!snapshot.includesSandboxRows) {
+          if (!snapshot.includesSandboxRows || !snapshot.includesPqKeys) {
             snapshotCoversSubscription = false;
             setPushActive(false);
             return;
