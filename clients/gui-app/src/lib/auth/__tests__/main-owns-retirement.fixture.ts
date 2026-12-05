@@ -854,6 +854,21 @@ export async function seedDistinct(
   }
 }
 
+function mockWindowHost(slot: { service: AuthService | null }): void {
+  const directory = {
+    isRefreshing: () => false,
+    hasFailedDiscovery: () => false,
+    refreshForEra: (): Promise<readonly never[]> => Promise.resolve([]),
+  };
+  vi.doMock("@/lib/host", () => ({
+    useHostDirectory: () => directory,
+    useAuthService: () => {
+      if (slot.service === null) throw new Error("auth service is not ready");
+      return slot.service;
+    },
+  }));
+}
+
 export async function openWindow(
   host: MockRunnerHost,
   preferenceBridge: DesktopStateTestBridge,
@@ -861,12 +876,7 @@ export async function openWindow(
 ): Promise<OpenedWindow> {
   vi.resetModules();
   const slot: { service: AuthService | null } = { service: null };
-  vi.doMock("@/lib/host", () => ({
-    useAuthService: () => {
-      if (slot.service === null) throw new Error("auth service is not ready");
-      return slot.service;
-    },
-  }));
+  mockWindowHost(slot);
   const windowsBridge = { authSession };
   vi.doMock("@/providers/windows-bridge-context", () => ({
     useWindowsBridge: () => windowsBridge,
@@ -879,12 +889,7 @@ export async function openWebWindow(
 ): Promise<OpenedWindow> {
   vi.resetModules();
   const slot: { service: AuthService | null } = { service: null };
-  vi.doMock("@/lib/host", () => ({
-    useAuthService: () => {
-      if (slot.service === null) throw new Error("auth service is not ready");
-      return slot.service;
-    },
-  }));
+  mockWindowHost(slot);
   return mountWindow(host, null, slot, null);
 }
 
@@ -895,6 +900,9 @@ export async function mountWindow(
   mainSession: WindowAuthSession | null,
 ): Promise<OpenedWindow> {
   const desktop = mainSession !== null;
+  const { QueryClient, QueryClientProvider } =
+    await import("@tanstack/react-query");
+  const queryClient = desktop ? new QueryClient() : null;
   const authModule = await import("@/lib/auth/auth-service");
   const auth = await import("@/stores/auth/auth-store");
   const storage = await import("@/lib/persist/preference-storage");
@@ -918,9 +926,12 @@ export async function mountWindow(
   let view: { unmount(): void } | null = null;
   act(() => {
     view = render(
-      desktop
-        ? createElement(windows.WindowsBridgeAuthSessionBridge, {
-            children: child,
+      queryClient !== null
+        ? createElement(QueryClientProvider, {
+            client: queryClient,
+            children: createElement(windows.WindowsBridgeAuthSessionBridge, {
+              children: child,
+            }),
           })
         : child,
     );
@@ -936,6 +947,7 @@ export async function mountWindow(
     unmount: () => {
       stopEdge();
       view?.unmount();
+      queryClient?.clear();
       service.dispose();
     },
   };

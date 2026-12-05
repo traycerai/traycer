@@ -284,7 +284,13 @@ async function openWindow(
 ): Promise<OpenedWindow> {
   vi.resetModules();
   const slot: { service: AuthService | null } = { service: null };
+  const directory = {
+    isRefreshing: () => false,
+    hasFailedDiscovery: () => false,
+    refreshForEra: (): Promise<readonly never[]> => Promise.resolve([]),
+  };
   vi.doMock("@/lib/host", () => ({
+    useHostDirectory: () => directory,
     useAuthService: () => {
       if (slot.service === null) {
         throw new Error("auth service is not ready");
@@ -295,6 +301,9 @@ async function openWindow(
   vi.doMock("@/providers/windows-bridge-context", () => ({
     useWindowsBridge: () => ({ authSession }),
   }));
+  const { QueryClient, QueryClientProvider } =
+    await import("@tanstack/react-query");
+  const queryClient = new QueryClient();
   const authModule = await import("@/lib/auth/auth-service");
   const auth = await import("@/stores/auth/auth-store");
   const storage = await import("@/lib/persist/preference-storage");
@@ -311,8 +320,11 @@ async function openWindow(
   let view: { unmount(): void } | null = null;
   act(() => {
     view = render(
-      createElement(windows.WindowsBridgeAuthSessionBridge, {
-        children: createElement("div"),
+      createElement(QueryClientProvider, {
+        client: queryClient,
+        children: createElement(windows.WindowsBridgeAuthSessionBridge, {
+          children: createElement("div"),
+        }),
       }),
     );
   });
@@ -328,6 +340,7 @@ async function openWindow(
     unmount: () => {
       stopEdge();
       view?.unmount();
+      queryClient.clear();
       service.dispose();
     },
   };

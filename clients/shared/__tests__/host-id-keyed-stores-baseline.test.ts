@@ -201,6 +201,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "Local send-store deletion versions keyed by send record key",
     },
+  "desktop/src/electron-main/host/host-key-pins.ts::pendingStaticPins": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "An in-flight registry first-sight static pin write per host, not a host-process answer. The serialized store chooses the incumbent S, each caller compares its offered S and fences its sign-in, and the entry is removed when the write settles.",
+  },
   "desktop/src/electron-main/host/host-controller.ts::inFlightMutations": {
     class: "NOT-AN-ANSWER",
     reason:
