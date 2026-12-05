@@ -93,6 +93,41 @@ export function sentryInitOptions(
   };
 }
 
+/** One of the contexts the shell approves: plain strings and flags only. */
+type ApprovedContext = Readonly<Record<string, string | boolean>>;
+
+/**
+ * The build and phone details the shell approved, kept apart from Sentry's
+ * scope. The scope gets its own copy of each, so an event processor that edits
+ * an event's contexts cannot reach these; push registration's closed report
+ * builds its event from here and takes nothing off the processed event.
+ */
+const approved: {
+  tags: Record<string, string>;
+  contexts: Record<string, ApprovedContext>;
+} = { tags: {}, contexts: {} };
+
+function approveContext(name: string, context: ApprovedContext): void {
+  approved.contexts[name] = context;
+  setContext(name, { ...context });
+}
+
+/**
+ * The details `attachBuildAndPhoneDetails` has approved so far, as fresh
+ * copies safe to put on an event: only what the shell itself built, never a
+ * value another event processor added or changed.
+ */
+export function approvedBuildAndPhoneDetails(): {
+  tags: Record<string, string>;
+  contexts: Record<string, Record<string, string | boolean>>;
+} {
+  const contexts: Record<string, Record<string, string | boolean>> = {};
+  for (const [name, context] of Object.entries(approved.contexts)) {
+    contexts[name] = { ...context };
+  }
+  return { tags: { ...approved.tags }, contexts };
+}
+
 /**
  * Which build and which phone a report came from, attached right after `init`
  * inside the native shells: the `commit` tag of the checkout the bundle was
@@ -101,8 +136,8 @@ export function sentryInitOptions(
  * SDKs send. The scrub drops request headers, the User-Agent with them, so
  * Sentry has nothing else to derive the phone from.
  *
- * Everything goes on the isolation scope, where push registration's closed
- * report (`push-registration.ts`) still finds it after clearing its own scope.
+ * Each goes on the isolation scope for ordinary reports, and into the shell's
+ * own approved copy for push registration's closed report.
  *
  * The two native reads are not awaited and each is applied as soon as it
  * answers: startup never waits on a native call, and a read the bridge never
@@ -118,29 +153,33 @@ export function sentryInitOptions(
  */
 export function attachBuildAndPhoneDetails(buildCommit: string): void {
   if (buildCommit.length > 0) {
+    approved.tags["commit"] = buildCommit;
     setTag("commit", buildCommit);
   }
   void Device.getInfo().then(
     (info) => {
-      setContext("device", {
+      approveContext("device", {
         model: info.model,
         manufacturer: info.manufacturer,
         simulator: info.isVirtual,
       });
       // Sentry's spelling, which its screens and the native SDKs use.
-      setContext("os", {
+      approveContext("os", {
         name: info.operatingSystem === "ios" ? "iOS" : "Android",
         version: info.osVersion,
       });
       // The app is a web page, so the engine drawing it matters as much as the
       // OS. iOS's WebView ships with the OS, so there it is the OS version.
-      setContext("browser", { name: "WebView", version: info.webViewVersion });
+      approveContext("browser", {
+        name: "WebView",
+        version: info.webViewVersion,
+      });
     },
     () => undefined,
   );
   void App.getInfo().then(
     (info) => {
-      setContext("app", {
+      approveContext("app", {
         app_identifier: info.id,
         app_version: info.version,
         app_build: info.build,

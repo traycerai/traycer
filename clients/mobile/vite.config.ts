@@ -323,25 +323,40 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
   };
 }
 
+/**
+ * The commit a shipped bundle tags its reports with. A miss never fails the
+ * build, but a build that uploads sourcemaps is a release build, and its log
+ * should say that its reports will carry no `commit` tag.
+ */
+function shippedBuildCommit(uploadsSourcemaps: boolean): string {
+  const commit = checkoutCommit(mobileRoot);
+  if (commit.length === 0 && uploadsSourcemaps) {
+    console.warn(
+      "[sentry] could not read the checkout's HEAD commit: reports from this build carry no `commit` tag",
+    );
+  }
+  return commit;
+}
+
 export default defineConfig(async (): Promise<UserConfig> => {
   const environment = resolveMobileEnvironment();
   const bundledDevelopment = resolveBundledDevelopment(
     environment,
     process.env[GUI_MODE_ENV],
   );
-  const config =
-    environment === "dev"
-      ? await guiAppDevConfig()
-      : shippedConfig(environment, {
-          sentryDsn: sentryDsnFromEnv(process.env),
-          buildCommit: checkoutCommit(mobileRoot),
-        });
   const webOutDir = resolve(mobileRoot, "dist", "web");
   // Never under the bundled dev loop: it emits full sourcemaps for local
   // debugging, and an upload pass would delete them from under the developer.
   const sentryUpload = bundledDevelopment
     ? null
     : sentryUploadOptionsFromEnv(process.env, webOutDir);
+  const config =
+    environment === "dev"
+      ? await guiAppDevConfig()
+      : shippedConfig(environment, {
+          sentryDsn: sentryDsnFromEnv(process.env),
+          buildCommit: shippedBuildCommit(sentryUpload !== null),
+        });
 
   // The dev server (and its pid.json endpoint) exist only for the loopback
   // scaffolding; a shipped build neither serves nor needs a port. The

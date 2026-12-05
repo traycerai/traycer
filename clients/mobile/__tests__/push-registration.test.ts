@@ -16,6 +16,7 @@ import {
   close,
   createTransport,
   flush,
+  getClient,
   getCurrentScope,
   getGlobalScope,
   getIsolationScope,
@@ -67,15 +68,10 @@ vi.mock("@capacitor/app", () => ({
   },
 }));
 
-/** `Scope.clear()` drops tags and contexts but leaves event processors in place. */
-function clearSentryProcessors(): void {
-  for (const scope of [
-    getGlobalScope(),
-    getIsolationScope(),
-    getCurrentScope(),
-  ]) {
-    scope.getScopeData().eventProcessors.length = 0;
-  }
+function clearSentryScopes(): void {
+  getGlobalScope().clear();
+  getIsolationScope().clear();
+  getCurrentScope().clear();
 }
 
 const AUTHN_URL = "http://localhost:32350";
@@ -2055,7 +2051,13 @@ describe("MobilePushRegistration failure and refresh", () => {
   });
 
   it("sends a sanitized registration failure and drops raw plugin and network text", async () => {
+    // `approved` is module state. This case wants the empty record, and the
+    // case below fills it, so load a fresh module rather than depend on order.
+    vi.resetModules();
+    const { MobilePushRegistration: FreshRegistration } =
+      await import("../src/push-registration");
     const bodies: Array<string | Uint8Array> = [];
+    clearSentryScopes();
     init({
       dsn: "https://public@o0.ingest.sentry.io/0",
       defaultIntegrations: false,
@@ -2085,11 +2087,19 @@ describe("MobilePushRegistration failure and refresh", () => {
       });
       getCurrentScope().setExtra("plugin", "current-scope-extra-secret");
       getCurrentScope().addBreadcrumb({ message: "breadcrumb-secret" });
-      getGlobalScope().addEventProcessor((event: Event) => {
+      let seededFailure = false;
+      getClient()?.addEventProcessor((event: Event) => {
+        seededFailure = true;
         event.user = { email: "processor-secret@example.com" };
         event.request = { url: "https://secret.example/raw-plugin-token" };
         event.breadcrumbs = [{ message: "processor-breadcrumb-secret" }];
-        event.contexts = { secret: { value: "context-secret" } };
+        event.contexts = {
+          secret: { value: "context-secret" },
+          device: {
+            name: "secret-device-name",
+            device_unique_identifier: "secret-device-id",
+          },
+        };
         event.extra = { raw: "network-body-secret" };
         return event;
       });
@@ -2098,7 +2108,7 @@ describe("MobilePushRegistration failure and refresh", () => {
         permission: "granted",
         afterRequest: "granted",
       });
-      const push = new MobilePushRegistration({
+      const push = new FreshRegistration({
         plugin,
         authnBaseUrl: AUTHN_URL,
         platform: "ios",
@@ -2120,6 +2130,7 @@ describe("MobilePushRegistration failure and refresh", () => {
       await flush(2_000);
 
       const events = failureEvents(bodies);
+      expect(seededFailure).toBe(true);
       expect(
         events.map((event) => readTag(event, "push.failure")).sort(),
       ).toEqual(["provider-error", "upload-error"]);
@@ -2130,8 +2141,9 @@ describe("MobilePushRegistration failure and refresh", () => {
         expect(event).not.toHaveProperty("breadcrumbs");
         expect(event).not.toHaveProperty("extra");
         expect(event).not.toHaveProperty("request");
-        // The SDK attaches its own trace after the allowlist. The seeded
-        // context must not survive that.
+        // The SDK attaches its own trace after the reporter rebuilds the
+        // event from the approved record. The seeded context must not
+        // survive that.
         const contexts = event["contexts"];
         if (isPlainRecord(contexts)) {
           expect(contexts).not.toHaveProperty("secret");
@@ -2141,6 +2153,7 @@ describe("MobilePushRegistration failure and refresh", () => {
         expect(text).not.toContain("SECRET");
       }
     } finally {
+      clearSentryScopes();
       await close();
     }
   });
@@ -2173,10 +2186,7 @@ describe("MobilePushRegistration failure and refresh", () => {
     phoneMocks.appGetInfo.mockReturnValue(appRead);
 
     const bodies: Array<string | Uint8Array> = [];
-    clearSentryProcessors();
-    getGlobalScope().clear();
-    getIsolationScope().clear();
-    getCurrentScope().clear();
+    clearSentryScopes();
     init({
       dsn: "https://public@o0.ingest.sentry.io/0",
       defaultIntegrations: false,
@@ -2208,7 +2218,19 @@ describe("MobilePushRegistration failure and refresh", () => {
       });
       getCurrentScope().setExtra("plugin", "current-scope-extra-secret");
       getCurrentScope().addBreadcrumb({ message: "breadcrumb-secret" });
-      getGlobalScope().addEventProcessor((event: Event) => {
+      // Edits the scope's own objects. A shared reference with the approved
+      // record would carry these strings out on the rebuilt event.
+      let plantedOnScopeCopies = false;
+      getClient()?.addEventProcessor((event: Event) => {
+        const deviceContext = event.contexts?.["device"];
+        const appContext = event.contexts?.["app"];
+        if (isPlainRecord(deviceContext) && isPlainRecord(appContext)) {
+          deviceContext["name"] = "PLANTED-DEVICE-NAME";
+          deviceContext["device_unique_identifier"] = "PLANTED-DEVICE-ID";
+          deviceContext["model"] = "PLANTED-MODEL";
+          appContext["planted_field"] = "PLANTED-APP-FIELD";
+          plantedOnScopeCopies = true;
+        }
         event.request = { url: "https://secret.example/raw-plugin-token" };
         return event;
       });
@@ -2235,6 +2257,7 @@ describe("MobilePushRegistration failure and refresh", () => {
       await flush(2_000);
 
       const events = failureEvents(bodies);
+      expect(plantedOnScopeCopies).toBe(true);
       expect(events).toHaveLength(1);
       const event = events[0];
       if (event === undefined) {
@@ -2248,8 +2271,8 @@ describe("MobilePushRegistration failure and refresh", () => {
       if (!isPlainRecord(contexts)) {
         throw new Error("failure event has no contexts");
       }
-      // The allowlist returns the four phone contexts. The SDK adds `trace`
-      // after that processor, which the privacy case above already allows.
+      // The reporter returns the approved copies. The SDK adds `trace` after
+      // that.
       expect(Object.keys(contexts).sort()).toEqual([
         "app",
         "browser",
@@ -2277,16 +2300,17 @@ describe("MobilePushRegistration failure and refresh", () => {
       expect(event).not.toHaveProperty("extra");
       expect(event).not.toHaveProperty("request");
       const text = JSON.stringify(event);
+      expect(text).not.toContain("PLANTED-DEVICE-NAME");
+      expect(text).not.toContain("PLANTED-DEVICE-ID");
+      expect(text).not.toContain("PLANTED-MODEL");
+      expect(text).not.toContain("PLANTED-APP-FIELD");
       expect(text).not.toContain(deviceName);
       expect(text).not.toContain(appDisplayName);
       expect(text).not.toContain(String(memUsed));
       expect(text).not.toContain("SECRET");
       expect(text).not.toContain("secret");
     } finally {
-      clearSentryProcessors();
-      getGlobalScope().clear();
-      getIsolationScope().clear();
-      getCurrentScope().clear();
+      clearSentryScopes();
       await close();
     }
   });

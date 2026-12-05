@@ -60,6 +60,7 @@ import type {
   PushBindingPluginSlice,
   StampedRegister,
 } from "./push-binding";
+import { approvedBuildAndPhoneDetails } from "./sentry";
 
 /**
  * How long a scheduled re-registration waits for the next reason to send
@@ -1329,51 +1330,29 @@ type PushRegistrationFailure =
   | "rejected"
   | "network-error";
 
-/**
- * Which build and which phone sent a report: the fields the shell itself sets
- * after `init` (`attachBuildAndPhoneDetails` in `src/sentry.ts`), never text
- * from a plugin or the network.
- */
-const BUILD_TAGS = ["commit"] as const;
-const PHONE_CONTEXTS = ["device", "os", "browser", "app"] as const;
-
 function reportPushRegistrationFailure(reason: PushRegistrationFailure): void {
   // Native/HTTP errors can contain credentials or addresses. Only this closed
   // vocabulary leaves the process, without inherited user data or breadcrumbs,
-  // plus the build and phone fields named above.
+  // plus which build and phone sent it - taken from the shell's own approved
+  // copies, never from the processed event's tags or contexts.
   withScope((scope) => {
     scope.clear();
-    scope.addEventProcessor((event) => ({
-      event_id: event.event_id,
-      timestamp: event.timestamp,
-      platform: event.platform,
-      release: event.release,
-      environment: event.environment,
-      level: "error",
-      message: "Mobile push registration failed",
-      contexts: presentEntries(event.contexts, PHONE_CONTEXTS),
-      tags: {
-        ...presentEntries(event.tags, BUILD_TAGS),
-        "push.failure": reason,
-      },
-    }));
+    scope.addEventProcessor((event) => {
+      const details = approvedBuildAndPhoneDetails();
+      return {
+        event_id: event.event_id,
+        timestamp: event.timestamp,
+        platform: event.platform,
+        release: event.release,
+        environment: event.environment,
+        level: "error",
+        message: "Mobile push registration failed",
+        contexts: details.contexts,
+        tags: { ...details.tags, "push.failure": reason },
+      };
+    });
     captureMessage("Mobile push registration failed", "error");
   });
-}
-
-/** Only `keys`' entries of `record`, and only those that are set. */
-function presentEntries<Value>(
-  record: Readonly<Record<string, Value | undefined>> | undefined,
-  keys: readonly string[],
-): Record<string, Value> {
-  const present: Record<string, Value> = {};
-  for (const key of keys) {
-    const value = record?.[key];
-    if (value !== undefined) {
-      present[key] = value;
-    }
-  }
-  return present;
 }
 
 function logPushFailure(context: string): (error: unknown) => void {
