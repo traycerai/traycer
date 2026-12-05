@@ -81,6 +81,7 @@ import {
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
 
 const ARTIFACT = "art-1";
@@ -285,6 +286,12 @@ function residentFragment(rig: RecoveryRig): Y.XmlFragment {
   return fragment;
 }
 
+function residentBodyDoc(rig: RecoveryRig): Y.Doc {
+  const doc = residentFragment(rig).doc;
+  if (doc === null) throw new Error("expected the resident body document");
+  return doc;
+}
+
 async function editBody(rig: RecoveryRig, suffix: string): Promise<void> {
   const fragment = residentFragment(rig);
   const doc = fragment.doc;
@@ -372,7 +379,7 @@ function createRecoveryRig(): RecoveryRig {
 
   const handle = openStoreForTest({
     epicId: "epic-room-leaves-ready-recovery",
-    userId: null,
+    userId: "synthetic-user",
     factories: {
       streamClientFactory: () => {
         throw new Error("the legacy stream must not open on the lane arm");
@@ -381,6 +388,7 @@ function createRecoveryRig(): RecoveryRig {
     },
     writeCommand: null,
   });
+  __getOpenEpicRegistryForTests().acquire(handle.epicId, () => handle);
 
   // Keep the real in-process worker and bridge. Only the selected call's
   // admission/reply boundary is stepped by the test: `runWorker` lets B
@@ -779,7 +787,10 @@ describe("a body whose room leaves ready while a lease is still held", () => {
   const opened: OpenedStoreForTest[] = [];
 
   afterEach(() => {
-    for (const handle of opened.splice(0)) handle.dispose();
+    const registry = __getOpenEpicRegistryForTests();
+    for (const handle of opened.splice(0)) {
+      registry.release(handle.epicId, "discard", null);
+    }
   });
 
   function rigUnderTest(): RecoveryRig {
@@ -1272,11 +1283,12 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     await editBody(rig, " owed-A");
     expect(rig.handle.store.getState().isDirty).toBe(true);
     expect(rig.writes()).toHaveLength(0);
+    const aSnapshot = residentBodyDoc(rig);
 
     await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
     await rig.recoverBodyTransport();
     const bCallReady = rig.holdNextBodyUpdate();
-    await rig.reseed(bodyDocument("base owed-A"), "guid-b", RESTARTED_EPOCH);
+    await rig.reseed(aSnapshot, "guid-b", RESTARTED_EPOCH);
     const bCall = await bCallReady;
     const bCompletion = completionOf(bCall.request);
     expect(bCall.request.update).toHaveLength(0);
@@ -1390,13 +1402,14 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const rig = rigUnderTest();
     await rig.announceEpoch();
     const tile = await rig.mountTile();
-    await rig.seed("base");
+    const aAuthority = await rig.seed("base");
     const aCallReady = rig.holdNextBodyUpdate();
     await editBody(rig, " owed-A");
     const aRequest = rig.bodyUpdateRequests().at(0);
     if (aRequest === undefined) throw new Error("expected A's worker update");
     const aCall = await aCallReady;
     expect(aCall.request.update.byteLength).toBeGreaterThan(0);
+    await rig.dropRoom();
     aCall.rejectBeforeWorker(new Error("hold A bytes in the renderer"));
     await rig.handle.flush();
     await rig.handle.flush();
@@ -1410,13 +1423,12 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const priorFragment = residentFragment(rig);
     const priorDoc = priorFragment.doc;
     if (priorDoc === null) throw new Error("expected A's displayed document");
-    await rig.dropRoom();
     expect(rig.handle.store.getState().getArtifactFragment(ARTIFACT)).toBe(
       priorFragment,
     );
     expect(bodyText(priorDoc)).toContain("owed-A");
     const materializeReady = rig.holdNextBodyMaterialize();
-    const bAuthority = await rig.seed("base");
+    await rig.reseedFresh(aAuthority);
     const materialize = await materializeReady;
     const bGrant = await materialize.runWorker();
     if (
@@ -1433,13 +1445,9 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const bReplica = new Y.Doc();
     Y.applyUpdate(bReplica, bGrant.update);
     expect(bodyText(bReplica)).not.toContain("owed-A");
-    const bFragment = bReplica.getXmlFragment(
-      artifactBodyFragmentName(ARTIFACT),
-    );
-    const beforeBEdit = Y.encodeStateVector(bReplica);
-    bReplica.transact(() => appendText(bFragment, " owed-A"));
+    Y.applyUpdate(bReplica, aRequest.update);
     expect(bodyText(bReplica).split("owed-A")).toHaveLength(2);
-    const bEdit = Y.encodeStateAsUpdate(bReplica, beforeBEdit);
+    const bEdit = aRequest.update;
     const bLocalSequence =
       Math.max(
         ...rig.bodyUpdateRequests().map((request) => request.localSequence),
@@ -1467,24 +1475,26 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     await rig.handle.flush();
     const bCompletionCall = await bCompletionReady;
     const bCompletion = completionOf(bCompletionCall.request);
-    expect(bCompletion.placement.kind).toBe("equal");
+    expect(bCompletion.placement.kind).toBe("write");
     expect(bCompletion.target.docGuid).toBe(bGrant.docGuid);
     expect(bCompletion.rendererSequences).toContain(aRequest.localSequence);
-    expect(bCompletionCall.request.update).toHaveLength(0);
+    expect(bCompletionCall.request.update).toEqual(aRequest.update);
     expectAdmission(await bCompletionCall.deliver(), "worker-owned");
+    expect(rig.writes()).toHaveLength(1);
     expect(rig.handle.store.getState().isDirty).toBe(true);
     expect(rig.handle.isClean()).toBe(false);
 
-    // Only exact host coverage of B's pending batch retires the equality cut.
-    // The zero-byte B completion above is not itself a coverage proof.
+    // The replay has A's exact native proof, so the worker deduplicates it
+    // against B's already-pending batch. Only B's real host ACK retires A.
     const pendingBIndex = writeIndexFor(rig, bGrant.docGuid);
     await rig.applyAndAcknowledgeWrite(
       pendingBIndex,
       bGrant.docGuid,
-      bAuthority,
+      aAuthority,
       EPOCH,
     );
-    expect(bodyText(bAuthority).split("owed-A")).toHaveLength(2);
+    expect(bodyText(aAuthority).split("owed-A")).toHaveLength(2);
+    expect(rig.writes()).toHaveLength(1);
     expect(rig.handle.store.getState().isDirty).toBe(false);
     tile.release();
   });
@@ -1496,11 +1506,12 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     await rig.seed("base");
     await rig.disconnect();
     await editBody(rig, " owed-A");
+    const aSnapshot = residentBodyDoc(rig);
     await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
     await rig.recoverBodyTransport();
 
     const bCallReady = rig.holdNextBodyUpdate();
-    await rig.reseed(bodyDocument("base owed-A"), "guid-b", RESTARTED_EPOCH);
+    await rig.reseed(aSnapshot, "guid-b", RESTARTED_EPOCH);
     const bCall = await bCallReady;
     const bCompletion = completionOf(bCall.request);
     expect(bCall.request.update).toHaveLength(0);
@@ -1517,7 +1528,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     // B's exact covered proof has reached the worker before C, but the
     // renderer-side completion remains parked until after C is materialized.
     const requestsBeforeC = rig.bodyUpdateRequests().length;
-    const cAuthority = bodyDocument("base owed-A");
+    const cAuthority = aSnapshot;
     await rig.reseed(cAuthority, "guid-c", RESTARTED_EPOCH);
     expect(bodyText(cAuthority).split("owed-A")).toHaveLength(2);
     const cRequests = rig.bodyUpdateRequests().slice(requestsBeforeC);
@@ -1551,26 +1562,27 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const tile = await rig.mountTile();
     await rig.seed("base");
 
-    // A's bytes exist only in the renderer. Refuse the first update before
-    // the actual worker sees it, leaving B to prove the text is already in
-    // its authority seed.
+    // Hold A's original renderer cut before the worker sees it. The synthetic
+    // B seed carries that same authored snapshot so coverage is proved by
+    // Yjs identity rather than matching text from a separate document.
     const aCallReady = rig.holdNextBodyUpdate();
     await editBody(rig, " owed-A");
     const aCall = await aCallReady;
     const aSequence = aCall.request.localSequence;
     expect(aCall.request.update.byteLength).toBeGreaterThan(0);
+    await rig.disconnect();
     aCall.rejectBeforeWorker(new Error("A update stayed renderer-only"));
     await rig.handle.flush();
     await rig.handle.flush();
     expect(rig.writes()).toHaveLength(0);
     expect(rig.handle.store.getState().isDirty).toBe(true);
+    const aSnapshot = residentBodyDoc(rig);
 
-    await rig.disconnect();
     await rig.recoverRecords(RESTARTED_EPOCH, "authorityEpochChanged");
     await rig.recoverBodyTransport();
 
     const bCallReady = rig.holdNextBodyUpdate();
-    await rig.reseed(bodyDocument("base owed-A"), "guid-b", RESTARTED_EPOCH);
+    await rig.reseed(aSnapshot, "guid-b", RESTARTED_EPOCH);
     const bCall = await bCallReady;
     const bCompletion = completionOf(bCall.request);
     expect(bCall.request.update).toHaveLength(0);
@@ -1579,7 +1591,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const aCutIds = new Set(bCompletion.sources.map((source) => source.cutId));
 
     // B accepts the exact zero-byte coverage, but the caller loses its reply.
-    // Replace B immediately, before a retry can carry A's renderer-only bytes.
+    // Replace B immediately, before a retry can carry A's held cut.
     expectAdmission(
       await bCall.rejectAfterWorker(
         new Error("B response lost after acceptance"),
@@ -1589,7 +1601,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     const bodyUpdatesAtB = rig.bodyUpdateRequests().length;
     expect(rig.handle.store.getState().isDirty).toBe(true);
 
-    const cAuthority = bodyDocument("base owed-A");
+    const cAuthority = aSnapshot;
     const cMaterializeReady = rig.holdNextBodyMaterialize();
     const cSeed = rig.reseed(cAuthority, "guid-c", RESTARTED_EPOCH);
     const cMaterialize = await cMaterializeReady;
