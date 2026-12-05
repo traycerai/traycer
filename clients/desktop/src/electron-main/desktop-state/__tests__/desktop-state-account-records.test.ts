@@ -1568,9 +1568,16 @@ describe("account records", () => {
       ACCOUNT_A,
       scan({}),
     );
+    let answered = false;
+    void loading.then(() => {
+      answered = true;
+    });
     await readStarted.promise;
     first.clock.advance(OPEN_IMPORT_WAIT_MS);
     first.clock.advance(0);
+    // Past the budget the load is still waiting on the held read.
+    for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+    expect(answered).toBe(false);
     releaseRead.resolve();
 
     const answer = await loading;
