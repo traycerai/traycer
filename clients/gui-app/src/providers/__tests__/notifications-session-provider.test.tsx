@@ -1,3 +1,4 @@
+import { stableTestHostRequesterForEntry } from "@/lib/host/test-support/stable-host-requester";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { StreamParamsProvider } from "@traycer-clients/shared/host-transport/i-stream-client";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -326,7 +327,7 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (target: HostDirectoryEntry | null) =>
     target === null || hostState.client === null
       ? null
-      : hostState.client.createRequester(target),
+      : stableTestHostRequesterForEntry(hostState.client, target),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -6365,28 +6366,6 @@ describe("<NotificationsSessionProvider />", () => {
       hostState.id = mockLocalHostEntry.hostId;
       streamState.client = streamClient;
       streamState.cloudFeedSupport = "supported";
-      // `@/hooks/host/use-host-client-for`'s mock (top of this file) calls
-      // `hostState.client.createRequester(target)` fresh on EVERY render,
-      // unlike the real `useHostClientFor`, which memoizes. That per-render
-      // identity change flows into `onFeedFrame`'s own deps
-      // (`servingHostClient`), so `onFeedFrame` - and, through it,
-      // `openForCurrentUser` - would be rebuilt on every render regardless of
-      // `openActivityLane`, masking exactly the staleness this case exists to
-      // catch. Pin `createRequester` to one stable instance so nothing but
-      // the auth transition below can invalidate `openForCurrentUser`.
-      // Narrowed into a local before use: `hostState.client` is nullable, and
-      // `vi.spyOn` on a possibly-null target is a type error rather than a
-      // runtime one - invisible to the runner, caught by the compile.
-      const spineClient = hostState.client;
-      if (spineClient === null) {
-        throw new Error("expected a bound host client for this case");
-      }
-      const stableServingHostClient =
-        spineClient.createRequester(mockLocalHostEntry);
-      vi.spyOn(spineClient, "createRequester").mockReturnValue(
-        stableServingHostClient,
-      );
-
       act(() => {
         resetAuth("signed-in", "alice@example.com", "alice@example.com");
         useAuthStore.getState().setSigningIn("device");
@@ -6501,20 +6480,6 @@ describe("<NotificationsSessionProvider />", () => {
             ? activityVersion
             : { major: 1, minor: 2 },
       );
-      // Same pin as the retained-principal case above and for the same
-      // reason: this file's `useHostClientFor` mock builds a fresh requester
-      // on every render, and that identity churn rebuilds callbacks for
-      // reasons unrelated to the capability this case is moving.
-      const spineClient = hostState.client;
-      if (spineClient === null) {
-        throw new Error("expected a bound host client for this case");
-      }
-      const stableServingHostClient =
-        spineClient.createRequester(mockLocalHostEntry);
-      vi.spyOn(spineClient, "createRequester").mockReturnValue(
-        stableServingHostClient,
-      );
-
       const view = render(
         <QueryClientProvider client={queryClient}>
           <NotificationsSessionProvider>

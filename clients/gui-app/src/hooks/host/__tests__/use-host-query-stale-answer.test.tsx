@@ -196,6 +196,9 @@ it("refuses a retained pool query callback after its answerer moves to a compute
       servingDecision.publish({
         servingPeer: personalHost,
         servingPeerMethods: new Set(["organization.refresh"]),
+        servingPeerStreamMethods: new Map([
+          ["organization.subscribe", { major: 1, minor: 1 }],
+        ]),
         servingPeerEnvironmentId: null,
       });
     });

@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { Profiler } from "react";
 import {
   act,
   cleanup,
@@ -50,6 +51,10 @@ import {
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { readHostServingDecision } from "@/lib/host/serving-decision";
+import {
+  stableTestHostRequester,
+  stableTestHostRequesterForEntry,
+} from "@/lib/host/test-support/stable-host-requester";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { notificationsMutationKeys } from "@/lib/query-keys/notifications-mutation-keys";
@@ -68,6 +73,7 @@ import {
 
 const harness = vi.hoisted(() => ({
   hostClient: null as HostClient<HostRpcRegistry> | null,
+  requester: null as HostClient<HostRpcRegistry> | null,
   streams: new Map<string, FakeStreamClient>(),
 }));
 const directory = {
@@ -121,8 +127,11 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     ...actual,
     getHostBindingSnapshot: getBinding,
     useHostBinding: getBinding,
-    useHostClient: () =>
-      requireHostClient().createRequesterForHostId(computer.hostId),
+    useHostClient: () => {
+      if (harness.requester === null)
+        throw new Error("Host requester fixture missing");
+      return harness.requester;
+    },
     useAuthService: () => auth,
   };
 });
@@ -159,14 +168,16 @@ vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (entry: HostDirectoryEntry | null) =>
-    entry === null ? null : requireHostClient().createRequester(entry),
+    entry === null
+      ? null
+      : stableTestHostRequesterForEntry(requireHostClient(), entry),
 }));
 
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => computer.hostId,
   useNotificationResolveHost: () => ({
     hostId: computer.hostId,
-    client: requireHostClient().createRequesterForHostId(computer.hostId),
+    client: stableTestHostRequester(requireHostClient(), computer.hostId),
   }),
 }));
 
@@ -223,6 +234,8 @@ class NegotiatedStreamClient extends FakeStreamClient {
 }
 
 function setup(options: { withPool: boolean; computerHasCloudFeed: boolean }) {
+  resetNegotiatedManifests();
+  resetNegotiatedStreamVersions();
   const plan = createHostRpcTierPlan(options.withPool ? poolEntry : null);
   vi.mocked(readProcessHostRpcTierPlan).mockReturnValue(plan);
   const computerStream = new NegotiatedStreamClient(computer.hostId);
@@ -291,6 +304,9 @@ function setup(options: { withPool: boolean; computerHasCloudFeed: boolean }) {
       serving: () => readHostServingDecision(findHostById),
     },
   });
+  harness.requester = harness.hostClient.createRequesterForHostId(
+    computer.hostId,
+  );
   harness.hostClient.setRequestContext(
     createRequestContextFixture({
       origin: "renderer",
@@ -421,6 +437,7 @@ afterEach(() => {
   cleanup();
   harness.hostClient?.dispose();
   harness.hostClient = null;
+  harness.requester = null;
   harness.streams.clear();
   useAuthStore.getState().setSignedOut();
   useCloudNotificationsStore.getState().reset();
@@ -529,11 +546,19 @@ describe("routing with separate unary and stream handshakes", () => {
       vi.spyOn(poolStream, "subscribeAvailabilityRecovered").mockReturnValue(
         releasePoolRecovery,
       );
+      let commits = 0;
       render(
         <QueryClientProvider client={queryClient}>
-          <OrganizationProvider>
-            <OrganizationControls />
-          </OrganizationProvider>
+          <Profiler
+            id="organization"
+            onRender={() => {
+              commits += 1;
+            }}
+          >
+            <OrganizationProvider>
+              <OrganizationControls />
+            </OrganizationProvider>
+          </Profiler>
         </QueryClientProvider>,
       );
 
@@ -634,6 +659,8 @@ describe("routing with separate unary and stream handshakes", () => {
           "Group changed elsewhere",
         );
       });
+      expect(commits).toBeLessThan(40);
+      console.warn("ORGANIZATION_COMMITS", order, commits);
 
       function advertiseStream(): void {
         act(() => {
