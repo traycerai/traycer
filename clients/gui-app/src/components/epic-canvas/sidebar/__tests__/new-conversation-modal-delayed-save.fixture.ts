@@ -1,4 +1,3 @@
-import { awaitTestEvent } from "@/__tests__/await-test-event";
 import { testState } from "./new-conversation-modal-test-mocks";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
@@ -145,10 +144,7 @@ export function testDelayedSaves(
         await main.flush();
       }
       modal.typeAuthor("send this once");
-      await awaitTestEvent(
-        arrived.promise,
-        "the modal save did not reach the held bridge write",
-      );
+      await arrived.promise;
       const { useNewConversationModalStore } =
         await import("@/stores/epics/new-conversation-modal-store");
       const draftId =
@@ -231,10 +227,7 @@ export function testDelayedSaves(
             chatId: "chat-created",
             initialTurnStarted: true,
           });
-          await awaitTestEvent(
-            retired.promise,
-            `main did not publish retirement of modal draft ${draftId}`,
-          );
+          await retired.promise;
         },
         save: async () => {
           save.resolve();

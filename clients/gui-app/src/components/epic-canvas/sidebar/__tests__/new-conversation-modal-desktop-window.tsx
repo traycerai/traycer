@@ -1,7 +1,6 @@
-import { awaitTestEvent } from "@/__tests__/await-test-event";
 import type { ComponentType } from "react";
 import { Selection } from "@tiptap/pm/state";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import type { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
   launchDesktopDraftWindow,
@@ -91,17 +90,14 @@ export async function openModalWindow(
   );
   const ready = Promise.withResolvers<void>();
   testState.editorReady = ready.resolve;
-  let unmount: () => void;
-  try {
-    ({ unmount } = rtl.render(<Modal />));
-    setCleanup(unmount);
-    await awaitTestEvent(
-      ready.promise,
-      `the new-conversation editor in window ${windowId} did not report readiness`,
-    );
-  } finally {
-    testState.editorReady = null;
-  }
+  const clearReady = (): void => {
+    if (testState.editorReady === ready.resolve) testState.editorReady = null;
+  };
+  onTestFinished(clearReady);
+  const { unmount } = rtl.render(<Modal />);
+  setCleanup(unmount);
+  await ready.promise;
+  clearReady();
   expect(testState.editorRef?.current?.isReady()).toBe(true);
   const editorRef = testState.editorRef;
   const input = () => {

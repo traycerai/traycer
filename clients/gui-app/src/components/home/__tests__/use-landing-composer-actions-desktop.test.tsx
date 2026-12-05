@@ -1,4 +1,3 @@
-import { awaitTestEvent } from "@/__tests__/await-test-event";
 import {
   setupLandingComposerActions,
   landingMocks,
@@ -72,6 +71,7 @@ describe("useLandingComposerActions", () => {
 
   describe("a Send stamped in main (desktop)", () => {
     let main: LandingSendsTestMain | null = null;
+    let stopWatchingDelivery: (() => void) | null = null;
 
     /** This window's preload over a fresh main, as the desktop entry wires it. */
     async function openDesktopWindow(): Promise<LandingSendsTestMain> {
@@ -90,6 +90,8 @@ describe("useLandingComposerActions", () => {
     }
 
     afterEach(async () => {
+      stopWatchingDelivery?.();
+      stopWatchingDelivery = null;
       vi.useRealTimers();
       setLandingDraftDesktopProjectionBridge(null);
       await main?.remove();
@@ -680,50 +682,46 @@ describe("useLandingComposerActions", () => {
         )
           finalized.resolve(view.deliveries);
       });
-      try {
-        submitDraft(result, "draft-answered");
-        await waitFor(() => {
-          expect(createCalls()).toHaveLength(1);
-        });
-        desktop.loseNextReply("w1", "settle");
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        await act(async () => {
-          reply.resolve({ roomInfo: null, initialTurnStarted: true });
-          await reply.promise;
-        });
-        await vi.waitFor(() => {
-          expect(desktop.stamps()).toEqual({});
-        });
-        // The removal is on disk and the other window acknowledged.
-        await desktop.disk.flush();
-        sibling.landingSends.call({
-          kind: "ack",
-          revision: desktop.view().deliveryRevision,
-        });
-
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(5_000);
-        });
-        await vi.waitFor(() => {
-          expect(useLandingDraftStore.getState().drafts).toEqual([]);
-        });
-        await act(async () => {
-          const deliveries = await awaitTestEvent(
-            finalized.promise,
-            "the sibling did not receive the final delivery for draft-answered",
-          );
-          expect(deliveries).toMatchObject([
-            { draftId: "draft-answered", final: true },
-          ]);
-        });
-        expect(desktop.draftIds("w2")).toHaveLength(1);
-        expect(desktop.draftIds("w2")).not.toContain("draft-answered");
-        expect(landingDraftIsRetired("draft-answered")).toBe(true);
-      } finally {
+      stopWatchingDelivery = () => {
         watch.dispose();
         stop();
         queryClient.clear();
-      }
+      };
+      submitDraft(result, "draft-answered");
+      await waitFor(() => {
+        expect(createCalls()).toHaveLength(1);
+      });
+      desktop.loseNextReply("w1", "settle");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await act(async () => {
+        reply.resolve({ roomInfo: null, initialTurnStarted: true });
+        await reply.promise;
+      });
+      await vi.waitFor(() => {
+        expect(desktop.stamps()).toEqual({});
+      });
+      // The removal is on disk and the other window acknowledged.
+      await desktop.disk.flush();
+      sibling.landingSends.call({
+        kind: "ack",
+        revision: desktop.view().deliveryRevision,
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      await vi.waitFor(() => {
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      });
+      await act(async () => {
+        const deliveries = await finalized.promise;
+        expect(deliveries).toMatchObject([
+          { draftId: "draft-answered", final: true },
+        ]);
+      });
+      expect(desktop.draftIds("w2")).toHaveLength(1);
+      expect(desktop.draftIds("w2")).not.toContain("draft-answered");
+      expect(landingDraftIsRetired("draft-answered")).toBe(true);
     });
 
     it("settles the stamp from the create's answer: landed, every other window's copy as sent goes", async () => {

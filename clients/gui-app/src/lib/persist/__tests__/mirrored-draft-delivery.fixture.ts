@@ -1,4 +1,3 @@
-import { awaitTestEvent } from "@/__tests__/await-test-event";
 import type { ListChatRecordsResponseV18 } from "@traycer/protocol/host/epic/chat-records";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
@@ -175,7 +174,7 @@ function hostDeleteConfirmed(
   renderer: Renderer,
   draftId: string,
   hostId: string,
-): () => Promise<void> {
+): Promise<void> {
   const confirmed = Promise.withResolvers<void>();
   const bridge = renderer.landingSends;
   const call = bridge.call.bind(bridge);
@@ -187,21 +186,13 @@ function hostDeleteConfirmed(
       request.hostId === hostId &&
       answer.kind === "delete-confirmed"
     ) {
+      observe.mockRestore();
       confirmed.resolve();
     }
     return answer;
   });
   cleanup.push(() => observe.mockRestore());
-  return async () => {
-    try {
-      await awaitTestEvent(
-        confirmed.promise,
-        `main did not confirm the delete of draft ${draftId} on host ${hostId}`,
-      );
-    } finally {
-      observe.mockRestore();
-    }
-  };
+  return confirmed.promise;
 }
 
 async function unverifyOpeningAccount(): Promise<void> {

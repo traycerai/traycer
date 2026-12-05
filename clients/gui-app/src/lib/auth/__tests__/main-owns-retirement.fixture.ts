@@ -1,4 +1,3 @@
-import { awaitTestEvent } from "@/__tests__/await-test-event";
 import { registerLocalAuthSessionRestore } from "../../../../../desktop/src/electron-main/ipc/local-auth-session";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -308,6 +307,7 @@ export let envSeq = 0;
 export const pairs: Pair[] = [];
 export const stores: FileTokenStore[] = [];
 export const directories: string[] = [];
+const retirementCleanups: Array<() => void | Promise<void>> = [];
 let restoreFetch: () => void = () => undefined;
 let restoreRemove: () => void = () => undefined;
 export const mutableHarness = {
@@ -1239,6 +1239,8 @@ export function setupMainRetirementSuite(): void {
   });
 
   afterEach(async () => {
+    for (const dispose of retirementCleanups.splice(0).reverse())
+      await dispose();
     cleanup();
     restoreRemove();
     restoreRemove = () => undefined;
@@ -2473,9 +2475,19 @@ export interface PendingA2RemovalOutcome {
 
 export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> {
   const built = await openHeldLane();
+  retirementCleanups.push(async () => {
+    built.bus.verificationEvents.removeAllListeners();
+    const held = built.hold.release !== null;
+    if (held) releaseHold(built.hold);
+    built.bus.releaseHolds();
+    built.disposeRemovalIpc();
+    if (held) await built.service.flush();
+  });
   built.hold.left = 0;
   const first = await openWindow(built.host, built.bridge, built.bus.api());
+  retirementCleanups.push(first.unmount);
   const second = await openWindow(built.host, built.second, built.bus.api());
+  retirementCleanups.push(second.unmount);
   const previousAdmissionId = built.admissions.current().admissionId;
   built.bus.holdTokens.add("account-a2-token");
   built.hold.left = 1;
@@ -2490,124 +2502,91 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
     if ("accountId" in notice && notice.accountId === "user-1")
       retirement.resolve();
   });
-  try {
-    await awaitTestEvent(
-      built.firstHeldWrite,
-      "the old preference write did not park",
-    );
-    expect(built.hold.held).toBe(1);
+  retirementCleanups.push(() => retirementNotice.dispose());
+  await built.firstHeldWrite;
+  expect(built.hold.held).toBe(1);
 
-    const verificationHeld = once(built.bus.verificationEvents, "held");
-    await built.file.store.deleteIfAccount("user-1", undefined);
-    await beginSignIn(first, built.host, "account-a2-token");
-    await awaitTestEvent(
-      verificationHeld,
-      "replacement verification did not park",
-    );
-    expect(built.bus.heldCount()).toBeGreaterThan(0);
-    expect(first.service.getCurrentSessionSnapshot().token).toBe(
-      "account-a2-token",
-    );
+  const verificationHeld = once(built.bus.verificationEvents, "held");
+  await built.file.store.deleteIfAccount("user-1", undefined);
+  await beginSignIn(first, built.host, "account-a2-token");
+  await verificationHeld;
+  expect(built.bus.heldCount()).toBeGreaterThan(0);
+  expect(first.service.getCurrentSessionSnapshot().token).toBe(
+    "account-a2-token",
+  );
 
-    releaseHold(built.hold);
-    await blocking;
-    await awaitTestEvent(
-      retirement.promise,
-      "main did not publish the displaced account retirement",
-    );
-    await built.service.flush();
-    expect(await readDirectorySurface(built.directory, "user-1")).toBeNull();
+  releaseHold(built.hold);
+  await blocking;
+  await retirement.promise;
+  await built.service.flush();
+  expect(await readDirectorySurface(built.directory, "user-1")).toBeNull();
 
-    const windowsAdopted = Promise.withResolvers<void>();
-    const checkAdoption = (): void => {
-      if (
-        built.session.get().token === "account-a2-token" &&
-        first.service.getCurrentSessionSnapshot().token ===
-          "account-a2-token" &&
-        second.service.getCurrentSessionSnapshot().token ===
-          "account-a2-token" &&
-        windowFace(first).userId === "user-1" &&
-        windowFace(second).userId === "user-1"
-      ) {
-        windowsAdopted.resolve();
+  const windowsAdopted = Promise.withResolvers<void>();
+  const checkAdoption = (): void => {
+    if (
+      built.session.get().token === "account-a2-token" &&
+      first.service.getCurrentSessionSnapshot().token === "account-a2-token" &&
+      second.service.getCurrentSessionSnapshot().token === "account-a2-token" &&
+      windowFace(first).userId === "user-1" &&
+      windowFace(second).userId === "user-1"
+    ) {
+      windowsAdopted.resolve();
+    }
+  };
+  const firstSession = first.service.onSessionSnapshotChange(checkAdoption);
+  const secondSession = second.service.onSessionSnapshotChange(checkAdoption);
+  retirementCleanups.push(() => {
+    firstSession.dispose();
+    secondSession.dispose();
+  });
+  const verificationIdle = once(built.bus.verificationEvents, "idle");
+  built.bus.releaseHolds();
+  await verificationIdle;
+  expect(built.bus.inflight()).toBe(0);
+  checkAdoption();
+  await windowsAdopted.promise;
+  expect(built.session.get().token).toBe("account-a2-token");
+  expect(first.service.getCurrentSessionSnapshot().token).toBe(
+    "account-a2-token",
+  );
+  expect(second.service.getCurrentSessionSnapshot().token).toBe(
+    "account-a2-token",
+  );
+  expect(windowFace(first).userId).toBe("user-1");
+  expect(windowFace(second).userId).toBe("user-1");
+
+  const pickWritten = Promise.withResolvers<void>();
+  const setItem = built.bridge.setItem.bind(built.bridge);
+  const observeWrite = vi
+    .spyOn(built.bridge, "setItem")
+    .mockImplementation((request) => {
+      const answer = setItem(request);
+      if (request.id.key === SURFACE && request.id.accountId === "user-1") {
+        void answer.then(() => pickWritten.resolve(), pickWritten.reject);
       }
-    };
-    const firstSession = first.service.onSessionSnapshotChange(checkAdoption);
-    const secondSession = second.service.onSessionSnapshotChange(checkAdoption);
-    try {
-      const verificationIdle = once(built.bus.verificationEvents, "idle");
-      built.bus.releaseHolds();
-      await awaitTestEvent(
-        verificationIdle,
-        "replacement verification did not finish",
-      );
-      expect(built.bus.inflight()).toBe(0);
-      checkAdoption();
-      await awaitTestEvent(
-        windowsAdopted.promise,
-        "the windows did not adopt the replacement bearer",
-      );
-      expect(built.session.get().token).toBe("account-a2-token");
-      expect(first.service.getCurrentSessionSnapshot().token).toBe(
-        "account-a2-token",
-      );
-      expect(second.service.getCurrentSessionSnapshot().token).toBe(
-        "account-a2-token",
-      );
-      expect(windowFace(first).userId).toBe("user-1");
-      expect(windowFace(second).userId).toBe("user-1");
-    } finally {
-      firstSession.dispose();
-      secondSession.dispose();
-    }
+      return answer;
+    });
+  retirementCleanups.push(() => observeWrite.mockRestore());
+  act(() => {
+    first.surface.useSurfaceHostSelectionStore
+      .getState()
+      .setSelection("surface", "fresh-a2-pick");
+  });
+  await pickWritten.promise;
+  await built.service.flush();
+  expect(await readDirectorySurface(built.directory, "user-1")).toEqual(
+    surfacePick("fresh-a2-pick"),
+  );
 
-    const pickWritten = Promise.withResolvers<void>();
-    const setItem = built.bridge.setItem.bind(built.bridge);
-    const observeWrite = vi
-      .spyOn(built.bridge, "setItem")
-      .mockImplementation((request) => {
-        const answer = setItem(request);
-        if (request.id.key === SURFACE && request.id.accountId === "user-1") {
-          void answer.then(() => pickWritten.resolve(), pickWritten.reject);
-        }
-        return answer;
-      });
-    try {
-      act(() => {
-        first.surface.useSurfaceHostSelectionStore
-          .getState()
-          .setSelection("surface", "fresh-a2-pick");
-      });
-      await awaitTestEvent(
-        pickWritten.promise,
-        "the window did not submit a preference write after adopting the replacement",
-      );
-      await built.service.flush();
-      expect(await readDirectorySurface(built.directory, "user-1")).toEqual(
-        surfacePick("fresh-a2-pick"),
-      );
-    } finally {
-      observeWrite.mockRestore();
-    }
-
-    return {
-      sessionToken: built.session.get().token,
-      firstUserId: windowFace(first).userId,
-      secondUserId: windowFace(second).userId,
-      admissionId: built.admissions.current().admissionId,
-      previousAdmissionId,
-      surfaceA2: await readDirectorySurface(built.directory, "user-1"),
-      surfaceB: await readDirectorySurface(built.directory, "user-2"),
-    };
-  } finally {
-    retirementNotice.dispose();
-    built.bus.verificationEvents.removeAllListeners();
-    if (built.hold.release !== null) releaseHold(built.hold);
-    built.bus.releaseHolds();
-    first.unmount();
-    second.unmount();
-    built.disposeRemovalIpc();
-  }
+  return {
+    sessionToken: built.session.get().token,
+    firstUserId: windowFace(first).userId,
+    secondUserId: windowFace(second).userId,
+    admissionId: built.admissions.current().admissionId,
+    previousAdmissionId,
+    surfaceA2: await readDirectorySurface(built.directory, "user-1"),
+    surfaceB: await readDirectorySurface(built.directory, "user-2"),
+  };
 }
 
 export interface RotationEnd {

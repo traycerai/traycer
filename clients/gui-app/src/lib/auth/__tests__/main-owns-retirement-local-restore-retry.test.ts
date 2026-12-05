@@ -1,4 +1,3 @@
-import { awaitTestEvent } from "@/__tests__/await-test-event";
 import { act } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { DesktopAuthSession } from "../../../../../desktop/src/electron-main/auth/desktop-auth-session";
@@ -142,30 +141,23 @@ describe("main owns retirement: desktop local restore", () => {
         restored.resolve();
       }
     });
-    try {
-      await awaitTestEvent(
-        authn.firstRefusal,
-        "the local restore validation did not receive the simulated refusal",
-      );
-      await act(() => vi.advanceTimersByTimeAsync(1_500));
-      expect(mainReads).toBeGreaterThanOrEqual(3);
-      expect(authn.refused()).toBeGreaterThan(0);
-      expect(shared.windowFace(joiner).userId).toBeNull();
-
-      reachable = true;
-      await act(() => vi.advanceTimersByTimeAsync(2_000));
-      await awaitTestEvent(
-        restored.promise,
-        "the window did not adopt main’s restored account after the retry",
-      );
-      expect(shared.windowFace(joiner)).toEqual({
-        status: "unverified",
-        userId: "user-1",
-      });
-    } finally {
+    onTestFinished(() => {
       stop();
       joiner.unmount();
-    }
+    });
+    await authn.firstRefusal;
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(mainReads).toBeGreaterThanOrEqual(3);
+    expect(authn.refused()).toBeGreaterThan(0);
+    expect(shared.windowFace(joiner).userId).toBeNull();
+
+    reachable = true;
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await restored.promise;
+    expect(shared.windowFace(joiner)).toEqual({
+      status: "unverified",
+      userId: "user-1",
+    });
   });
 
   it("main ending the credential a window holds back never shows it", async () => {
