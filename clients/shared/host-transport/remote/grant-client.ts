@@ -822,11 +822,25 @@ export async function mintRelayPassWithHostTokenViaHttp(
   hostId: string,
   signInToken: string,
 ): Promise<RelayPassMintOutcome> {
+  return mintRelayPassWithHostTokenViaHttpWithSignal(
+    authnBaseUrl,
+    hostId,
+    signInToken,
+    null,
+  );
+}
+
+export async function mintRelayPassWithHostTokenViaHttpWithSignal(
+  authnBaseUrl: string,
+  hostId: string,
+  signInToken: string,
+  signal: AbortSignal | null,
+): Promise<RelayPassMintOutcome> {
   const answer = await postHostRoute(
     hostRouteUrl(authnBaseUrl, hostId, "attach-grant"),
     signInToken,
     JSON.stringify({ role: "client", session_grant_version: 2 }),
-    null,
+    signal,
   );
   if (answer.kind === "unavailable")
     return {

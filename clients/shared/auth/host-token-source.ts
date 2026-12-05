@@ -123,6 +123,7 @@ interface TableWrite {
   readonly mayWrite: () => boolean;
   readonly replaces: string | null;
   readonly keepLive: boolean;
+  readonly signal?: AbortSignal;
 }
 
 // How a write ended: kept (`written`: false when the identical token was
@@ -400,6 +401,16 @@ export interface HostTokenPersistence {
   update(
     change: (table: HostTokenTable) => HostTokenTable,
   ): Promise<HostTokenTable>;
+  readonly updateWithSignal?: (
+    change: (table: HostTokenTable) => HostTokenTable,
+    signal: AbortSignal,
+  ) => Promise<HostTokenTable>;
+  readonly writeSessionWithSignal?: (
+    userId: string,
+    familyId: string,
+    change: (table: HostTokenTable) => HostTokenTable,
+    signal: AbortSignal,
+  ) => Promise<HostTokenSessionWrite>;
   readonly writeSession?: (
     userId: string,
     familyId: string,
@@ -458,6 +469,14 @@ export interface HostTokenSource {
     era: number,
     stillWanted: () => boolean,
   ): Promise<boolean>;
+  readonly adoptWithSignal?: (
+    userId: string,
+    hostId: string,
+    token: HostToken,
+    era: number,
+    stillWanted: () => boolean,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   /** Retires the sign-in this source holds for the account. */
   forgetUser(userId: string): Promise<void>;
   readonly forgetSession?: (
@@ -723,6 +742,7 @@ export function createHostTokenSource(deps: {
     token: HostToken,
     write: TableWrite,
   ): Promise<TableWriteResult> => {
+    const aborted = (): boolean => write.signal?.aborted === true;
     // Set inside the update's step; a holder, so the read after it is not
     // narrowed to the value before it.
     const decided: { result: TableWriteResult; live: HostToken | null } = {
@@ -786,17 +806,34 @@ export function createHostTokenSource(deps: {
       next.set(partition, forUser);
       return next;
     };
+    if (aborted()) return { kind: "not-wanted" };
     let before: ReadonlyMap<string, HostToken>;
     if (writeSession === undefined) {
-      const reloaded = await deps.persistence.update(change);
+      const reloaded =
+        write.signal !== undefined &&
+        deps.persistence.updateWithSignal !== undefined
+          ? await deps.persistence.updateWithSignal(change, write.signal)
+          : await deps.persistence.update(change);
+      if (aborted()) return { kind: "not-wanted" };
       before = heldFor(userId);
       table = reloaded;
     } else {
       let persisted: HostTokenSessionWrite | undefined;
       if (family !== null) {
-        persisted = await writeSession(userId, family, change).catch(
-          () => undefined,
-        );
+        if (write.signal === undefined) {
+          persisted = await writeSession(userId, family, change).catch(
+            () => undefined,
+          );
+        } else if (deps.persistence.writeSessionWithSignal !== undefined) {
+          persisted = await deps.persistence
+            .writeSessionWithSignal(userId, family, change, write.signal)
+            .catch(() => undefined);
+        } else {
+          persisted = await writeSession(userId, family, change).catch(
+            () => undefined,
+          );
+        }
+        if (aborted()) return { kind: "not-wanted" };
       }
       // A returned transaction can only publish into the partition that
       // started it. A cache-save failure leaves this session's live pass.
@@ -970,6 +1007,7 @@ export function createHostTokenSource(deps: {
         mayWrite: mayWriteFor(asker),
         replaces,
         keepLive: true,
+        ...(signal !== null ? { signal } : {}),
       });
       if (written.kind === "kept")
         mintedToken.set(key, { token: outcome.token.token, signIn: mark, era });
@@ -1229,6 +1267,29 @@ export function createHostTokenSource(deps: {
     }
   };
 
+  const adoptToken = async (
+    userId: string,
+    hostId: string,
+    token: HostToken,
+    era: number,
+    stillWanted: () => boolean,
+    signal: AbortSignal | null,
+  ): Promise<boolean> => {
+    const aborted = (): boolean => signal?.aborted === true;
+    if (eraOf(userId) !== era || aborted()) return false;
+    await loaded;
+    if (aborted()) return false;
+    const written = await store(userId, hostId, token, {
+      era,
+      mayWrite: stillWanted,
+      replaces: null,
+      keepLive: false,
+      ...(signal === null ? {} : { signal }),
+    });
+    if (written.kind === "kept") mintedToken.delete(keyOf(userId, hostId));
+    return written.kind === "kept" && eraOf(userId) === era;
+  };
+
   return {
     forgetSession,
     sessionScoped: writeSession !== undefined,
@@ -1300,19 +1361,10 @@ export function createHostTokenSource(deps: {
       };
     },
 
-    adopt: async (userId, hostId, token, era, stillWanted) => {
-      if (eraOf(userId) !== era) return false;
-      await loaded;
-      const written = await store(userId, hostId, token, {
-        era,
-        mayWrite: stillWanted,
-        replaces: null,
-        keepLive: false,
-      });
-      // Minted elsewhere: it stands for no sign-in this source knows.
-      if (written.kind === "kept") mintedToken.delete(keyOf(userId, hostId));
-      return written.kind === "kept" && eraOf(userId) === era;
-    },
+    adopt: (userId, hostId, token, era, stillWanted) =>
+      adoptToken(userId, hostId, token, era, stillWanted, null),
+    adoptWithSignal: (userId, hostId, token, era, stillWanted, signal) =>
+      adoptToken(userId, hostId, token, era, stillWanted, signal),
 
     forgetUser: (userId) => forgetSession(userId, familyOf(userId)),
 

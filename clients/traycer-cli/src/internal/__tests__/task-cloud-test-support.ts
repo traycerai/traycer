@@ -3,13 +3,14 @@
  * credentials, or transport.
  */
 import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { EnvironmentCloud } from "../../../../shared/environment/environment-cloud";
 import {
   AUTHENTICATED_USER_FIXTURE_ID,
   createAuthenticatedUserFixture,
 } from "../../../../shared/test-fixtures/authenticated-user";
-import type { TaskCloud } from "../task-placement";
+import { checkedTaskBearer, type TaskCloud } from "../task-placement";
 
 const FIXTURE_AT = new Date("2024-01-01T00:00:00Z");
 
@@ -20,6 +21,48 @@ export const SANDBOX_SELECTION = {
   harnessId: "codex",
   model: "some-model",
 };
+
+export function sandboxCatalogue(): SandboxCatalogue {
+  return {
+    offeredAgents: [SANDBOX_SELECTION.harnessId],
+    providers: [
+      {
+        provider: "firecracker",
+        os: ["linux"],
+        createBudgetMs: 480_000,
+        shape: {
+          cpuMin: 1,
+          cpuMax: 16,
+          cpuStep: 1,
+          memoryPerCpuMinMb: 1024,
+          memoryPerCpuMaxMb: 8192,
+          memoryMinMb: 1024,
+          memoryMaxMb: 65536,
+          memoryStepMb: 1024,
+          diskMinMb: 10240,
+          diskStepMb: 1024,
+          diskMaxMb: 102400,
+          diskDefaultMb: 20480,
+        },
+        shapes: null,
+        suspendFidelity: "memory",
+        stoppedStorage: "snapshot",
+        wakeClass: "resume",
+        dockerInGuest: true,
+        creatable: true,
+        notCreatableReason: null,
+        regions: [
+          {
+            id: "us-east",
+            label: "US East",
+            pricing: null,
+            fromPriceMcPerHour: { awakeMc: 80, suspendedMc: 4, stoppedMc: 2 },
+          },
+        ],
+      },
+    ],
+  };
+}
 
 export function unusedEnvironmentCloud(): EnvironmentCloud {
   return {
@@ -60,8 +103,24 @@ export function acmeTeamSubscription(): TraycerTeamSubscription {
 }
 
 export function taskCloud(email: string | null): TaskCloud {
+  return taskCloudWithState(
+    email,
+    () => "tok",
+    async () => "valid",
+    () => undefined,
+    undefined,
+  );
+}
+
+export function taskCloudWithState(
+  email: string | null,
+  bearer: TaskCloud["bearer"],
+  synchronize: TaskCloud["synchronize"],
+  bindLease: TaskCloud["bindLease"],
+  sendTask: TaskCloud["sendTask"] | undefined,
+): TaskCloud {
   const user = createAuthenticatedUserFixture({});
-  return {
+  const cloud: TaskCloud = {
     authnBaseUrl: "https://authn.test",
     user: {
       ...user,
@@ -69,8 +128,15 @@ export function taskCloud(email: string | null): TaskCloud {
       teamSubscriptions: [acmeTeamSubscription()],
     },
     environment: unusedEnvironmentCloud(),
-    bearer: () => "tok",
+    sendTask:
+      sendTask ??
+      (async (request) =>
+        request.send(request.bearer ?? (await checkedTaskBearer(cloud)))),
+    bearer,
+    synchronize,
+    bindLease,
   };
+  return cloud;
 }
 
 export function hostRow(
