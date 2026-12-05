@@ -23,6 +23,7 @@ import {
   holdSends,
   slotsOf,
   closeWindows,
+  bootOnAAlone,
 } from "./worktree-staging-across-windows.fixture";
 
 describe("worktree staging across windows on main's record", () => {
@@ -31,7 +32,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "brings no cleared pick back when a window that heard Clear stages its next pick",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const second = await openOnMain(pair, "clear-w2", ready);
       const first = await openOnMain(pair, "clear-w1", ready);
       try {
@@ -64,7 +65,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "applies the proven Clear before a suspended window can load the next account admission",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       await openOnMain(pair, "clear-initiator", ready);
       const resumed = await openOnMain(pair, "clear-suspended", ready);
       const preferences = await import("@/lib/persist/preference-storage");
@@ -113,7 +114,7 @@ describe("worktree staging across windows on main's record", () => {
   it.each(["draft close", "window detach"])(
     "releases live staging when the last sibling placement leaves through %s",
     async (placementChange) => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const window = await openOnMain(pair, "ending-draft", ready);
       pair.main.openWindow("retained-copy");
       const windows = new PerWindowState(null);
@@ -182,7 +183,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "evicts the same slots at the cap in the window and on disk",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const window = await openOnMain(pair, "at-cap", ready);
       try {
         const slots = WORKTREE_INTENT_STAGING_CAP + 1;
@@ -210,7 +211,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "keeps a sibling's branch staged while this window's primary restamp is on its way",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const second = await openOnMain(pair, "restamp-w2", ready);
       const first = await openOnMain(pair, "restamp-w1", ready);
       try {

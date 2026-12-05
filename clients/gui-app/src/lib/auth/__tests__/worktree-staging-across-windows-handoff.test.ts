@@ -18,6 +18,7 @@ import {
   holdNotices,
   openStagingSend,
   closeWindows,
+  bootOnAAlone,
 } from "./worktree-staging-across-windows.fixture";
 
 describe("worktree staging across windows on main's record", () => {
@@ -26,7 +27,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "settles a hand-back main refused, so a later release leaves the sibling's pick",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const second = await openOnMain(pair, "hand-back-w2", ready);
       const first = await openOnMain(pair, "hand-back-w1", ready);
       const chat = await openStagingSend(DISPATCH_SLOT.ownerId, false);

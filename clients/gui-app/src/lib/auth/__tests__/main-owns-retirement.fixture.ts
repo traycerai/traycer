@@ -1,6 +1,6 @@
 import { registerLocalAuthSessionRestore } from "../../../../../desktop/src/electron-main/ipc/local-auth-session";
 import { createHash } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
 import { readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -237,6 +237,7 @@ export interface AuthBus {
   holdTokens: Set<string>;
   heldCount(): number;
   inflight(): number;
+  readonly verificationEvents: EventEmitter;
   releaseHolds(): void;
   emitInbound(snapshot: DesktopAuthSessionSnapshot): void;
   emitAccountRetired(retirement: DesktopAccountRetirement): void;
@@ -280,17 +281,14 @@ export interface OpenedWindow {
   readonly unmount: () => void;
 }
 
-export interface BootedMain {
+export interface Pair {
   readonly host: MockRunnerHost;
   readonly main: DesktopStateTestMain;
   readonly session: DesktopAuthSession;
   readonly bus: AuthBus;
-  readonly file: FileBinding;
-}
-
-export interface Pair extends BootedMain {
   readonly first: OpenedWindow;
   readonly second: OpenedWindow;
+  readonly file: FileBinding;
 }
 
 export interface FileBinding {
@@ -307,7 +305,6 @@ export interface WindowFace {
 export let homeDir = "";
 export let envSeq = 0;
 export const pairs: Pair[] = [];
-const standaloneMains: DesktopStateTestMain[] = [];
 export const stores: FileTokenStore[] = [];
 export const directories: string[] = [];
 let restoreFetch: () => void = () => undefined;
@@ -582,6 +579,7 @@ export function createBus(session: DesktopAuthSession): AuthBus {
   const sets: DesktopAuthSessionSnapshot[] = [];
   const holdTokens = new Set<string>();
   let pendingSets = 0;
+  const verificationEvents = new EventEmitter();
   let listenToMainSession = true;
   let mainGet: (() => Promise<DesktopAuthProjection>) | null = null;
   let mainSet:
@@ -604,8 +602,10 @@ export function createBus(session: DesktopAuthSession): AuthBus {
       const pending =
         mainSet?.(snapshot) ??
         acceptCredentialSet(session, snapshot, holds, holdTokens);
+      if (holds.length > 0) verificationEvents.emit("held");
       return pending.finally(() => {
         pendingSets -= 1;
+        if (pendingSets === 0) verificationEvents.emit("idle");
       });
     },
     onChange: (handler) => {
@@ -626,6 +626,7 @@ export function createBus(session: DesktopAuthSession): AuthBus {
     holdTokens,
     heldCount: () => holds.length,
     inflight: () => pendingSets,
+    verificationEvents,
     releaseHolds: () => {
       const pending = holds.splice(0);
       for (const hold of pending) hold.resolve(null);
@@ -939,7 +940,7 @@ export async function mountWindow(
   };
 }
 
-async function bootMain(
+export async function bootPair(
   token: string | null,
   identity: {
     readonly id: string;
@@ -948,7 +949,7 @@ async function bootMain(
   } | null,
   profile: DesktopAuthSessionSnapshot["profile"],
   options: { realWatcher: boolean; serviceFs?: DesktopStateFs },
-): Promise<BootedMain> {
+): Promise<Pair> {
   if ((token === null) !== (identity === null)) {
     throw new Error("a boot credential needs both its token and identity");
   }
@@ -969,25 +970,6 @@ async function bootMain(
   await seedDistinct(main, "user-1", "saved-a");
   await seedDistinct(main, "user-2", "saved-b");
   const bus = createBus(session);
-  return { host, main, session, bus, file };
-}
-
-export async function bootPair(
-  token: string | null,
-  identity: {
-    readonly id: string;
-    readonly email: string;
-    readonly name: string;
-  } | null,
-  profile: DesktopAuthSessionSnapshot["profile"],
-  options: { realWatcher: boolean; serviceFs?: DesktopStateFs },
-): Promise<Pair> {
-  const { host, main, session, bus, file } = await bootMain(
-    token,
-    identity,
-    profile,
-    options,
-  );
   const authSession = bus.api();
   const secondBridge = main.openWindow("window-2");
   const first = await openWindow(host, main.bridge, authSession);
@@ -1016,14 +998,6 @@ export async function bootOnA(): Promise<Pair> {
   return bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
     realWatcher: false,
   });
-}
-
-export async function bootMainOnA(): Promise<BootedMain> {
-  const booted = await bootMain("account-a-token", ACCOUNT_A, PROFILE_A, {
-    realWatcher: false,
-  });
-  standaloneMains.push(booted.main);
-  return booted;
 }
 
 export async function bootOnB(): Promise<Pair> {
@@ -1274,7 +1248,6 @@ export function setupMainRetirementSuite(): void {
       pair.second.unmount();
       await pair.main.close();
     }
-    for (const main of standaloneMains.splice(0)) await main.close();
     while (stores.length > 0) {
       const store = stores.pop();
       store?.dispose();
@@ -1352,7 +1325,7 @@ export async function signOutOfAWhileFileHoldsB(): Promise<void> {
   }
 }
 
-export function registerDesktopStateRemovalIpc(pair: BootedMain): () => void {
+export function registerDesktopStateRemovalIpc(pair: Pair): () => void {
   return registerDesktopStateRemovalIpcFor({
     session: pair.session,
     fileStore: pair.file.store,
@@ -1829,6 +1802,7 @@ export interface HeldLane {
   readonly second: DesktopStateTestBridge;
   readonly bus: AuthBus;
   readonly hold: WriteHold;
+  readonly firstHeldWrite: Promise<void>;
   readonly revision: number;
   readonly disposeRemovalIpc: () => void;
 }
@@ -1869,10 +1843,19 @@ export async function openHeldLane(): Promise<HeldLane> {
   session.set(signedInSnapshot("account-a-token", PROFILE_A));
   const admissions = new DesktopStateAdmissions(session);
   const hold: WriteHold = { left: 0, held: 0, release: null };
+  const firstHeldWrite = Promise.withResolvers<void>();
+  const fs = holdingFs(hold);
   const service = new DesktopStateService({
     directory,
     routes: DESKTOP_STATE_ROUTES,
-    fs: holdingFs(hold),
+    fs: {
+      ...fs,
+      writeFile(path, data) {
+        const writing = fs.writeFile(path, data);
+        if (hold.held > 0) firstHeldWrite.resolve();
+        return writing;
+      },
+    },
     clock: systemDesktopStateClock,
     logger: quietLogger,
   });
@@ -1933,6 +1916,7 @@ export async function openHeldLane(): Promise<HeldLane> {
     second,
     bus,
     hold,
+    firstHeldWrite: firstHeldWrite.promise,
     revision: seeded.record.revision,
     disposeRemovalIpc,
   };
@@ -2500,38 +2484,82 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
     value: surfacePick("old-a1-write"),
     admissionId: previousAdmissionId,
   });
+  const retirement = Promise.withResolvers<void>();
+  const retirementNotice = built.bus.api().onAccountRetired((notice) => {
+    if ("accountId" in notice && notice.accountId === "user-1")
+      retirement.resolve();
+  });
   try {
-    await vi.waitFor(() => {
-      expect(built.hold.held).toBe(1);
-    });
+    await built.firstHeldWrite;
+    expect(built.hold.held).toBe(1);
+
+    const verificationHeld = once(built.bus.verificationEvents, "held");
     await built.file.store.deleteIfAccount("user-1", undefined);
     await beginSignIn(first, built.host, "account-a2-token");
-    await waitUntilHeld(built.bus, first, "account-a2-token");
+    await verificationHeld;
+    expect(built.bus.heldCount()).toBeGreaterThan(0);
+    expect(first.service.getCurrentSessionSnapshot().token).toBe(
+      "account-a2-token",
+    );
 
     releaseHold(built.hold);
     await blocking;
+    await retirement.promise;
     await built.service.flush();
-    await vi.waitFor(async () => {
-      expect(await readDirectorySurface(built.directory, "user-1")).toBeNull();
-    });
+    expect(await readDirectorySurface(built.directory, "user-1")).toBeNull();
 
-    built.bus.releaseHolds();
-    await waitInflight(built.bus);
-    await vi.waitFor(() => {
+    const windowsAdopted = Promise.withResolvers<void>();
+    const checkAdoption = (): void => {
+      if (
+        built.session.get().token === "account-a2-token" &&
+        windowFace(first).userId === "user-1" &&
+        windowFace(second).userId === "user-1"
+      ) {
+        windowsAdopted.resolve();
+      }
+    };
+    const stopFirst = first.auth.useAuthStore.subscribe(checkAdoption);
+    const stopSecond = second.auth.useAuthStore.subscribe(checkAdoption);
+    try {
+      const verificationIdle = once(built.bus.verificationEvents, "idle");
+      built.bus.releaseHolds();
+      await verificationIdle;
+      expect(built.bus.inflight()).toBe(0);
+      checkAdoption();
+      await windowsAdopted.promise;
       expect(built.session.get().token).toBe("account-a2-token");
       expect(windowFace(first).userId).toBe("user-1");
       expect(windowFace(second).userId).toBe("user-1");
-    });
-    act(() => {
-      first.surface.useSurfaceHostSelectionStore
-        .getState()
-        .setSelection("surface", "fresh-a2-pick");
-    });
-    await vi.waitFor(async () => {
+    } finally {
+      stopFirst();
+      stopSecond();
+    }
+
+    const pickWritten = Promise.withResolvers<void>();
+    const setItem = built.bridge.setItem.bind(built.bridge);
+    const observeWrite = vi
+      .spyOn(built.bridge, "setItem")
+      .mockImplementation((request) => {
+        const answer = setItem(request);
+        if (request.id.key === SURFACE && request.id.accountId === "user-1") {
+          void answer.then(() => pickWritten.resolve(), pickWritten.reject);
+        }
+        return answer;
+      });
+    try {
+      act(() => {
+        first.surface.useSurfaceHostSelectionStore
+          .getState()
+          .setSelection("surface", "fresh-a2-pick");
+      });
+      await pickWritten.promise;
+      await built.service.flush();
       expect(await readDirectorySurface(built.directory, "user-1")).toEqual(
         surfacePick("fresh-a2-pick"),
       );
-    });
+    } finally {
+      observeWrite.mockRestore();
+    }
 
     return {
       sessionToken: built.session.get().token,
@@ -2543,6 +2571,7 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
       surfaceB: await readDirectorySurface(built.directory, "user-2"),
     };
   } finally {
+    retirementNotice.dispose();
     if (built.hold.release !== null) releaseHold(built.hold);
     built.bus.releaseHolds();
     first.unmount();

@@ -20,6 +20,7 @@ import {
   ready,
   releaseHeldLoad,
   closeWindows,
+  bootOnAAlone,
 } from "./worktree-staging-across-windows.fixture";
 
 describe("worktree staging across windows on main's record", () => {
@@ -28,7 +29,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "keeps a pick made before the account's records arrive, and a reopen shows it",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const early = await openOnMain(pair, "before-install", (bridge) => {
         bridge.holdNextLoad = true;
       });
@@ -55,7 +56,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "drops a pick made before the records arrive when the window signs out first",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const dispose = shared.registerDesktopStateRemovalIpc(pair);
       const early = await openOnMain(pair, "held-sign-out", (bridge) => {
         bridge.holdNextLoad = true;
@@ -88,7 +89,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "narrates a release of a pick a signed-out window keeps on this device",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const dispose = shared.registerDesktopStateRemovalIpc(pair);
       const window = await openOnMain(pair, "signed-out-release", ready);
       try {
@@ -119,7 +120,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "saves a pick made while B's records are on their way into B's record only",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const window = await openOnMain(pair, "gap-edit", ready);
       try {
         stage(window, SIBLING, "/a-settled");
@@ -148,7 +149,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "keeps a transient pick through a sibling's write and drops it on a switch to B",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const second = await openOnMain(pair, "transient-w2", ready);
       const first = await openOnMain(pair, "transient-w1", ready);
       try {
@@ -180,7 +181,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "moves a pick out of the record into a transient slot: the record drops it and the window keeps it",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const second = await openOnMain(pair, "move-out-w2", ready);
       const first = await openOnMain(pair, "move-out-w1", ready);
       try {
@@ -212,7 +213,7 @@ describe("worktree staging across windows on main's record", () => {
   it(
     "moves a transient pick into the record: the record gains it and a reopen shows it",
     async () => {
-      const pair = await shared.bootMainOnA();
+      const pair = await bootOnAAlone();
       const window = await openOnMain(pair, "move-in", ready);
       const destination = landingDraft("moved-in");
       try {

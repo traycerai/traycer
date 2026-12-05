@@ -102,7 +102,7 @@ export function shown(window: StagingWindow, key: WorktreeStagingKey): string {
   );
 }
 
-export function onDisk(pair: shared.BootedMain): Promise<string> {
+export function onDisk(pair: shared.Pair): Promise<string> {
   return shared.stagedOnDisk(pair.main, ACCOUNT);
 }
 
@@ -113,7 +113,7 @@ const opened: StagingWindow[] = [];
  * runs on its bridge before the window opens.
  */
 export async function openOnMain(
-  pair: shared.BootedMain,
+  pair: shared.Pair,
   windowId: string,
   prepare: (bridge: DesktopStateTestBridge) => void,
 ): Promise<StagingWindow> {
@@ -130,7 +130,7 @@ export async function openOnMain(
 export const ready = (): void => undefined;
 
 /** Main's surface pins on disk, every account's. */
-export async function pinsOnDisk(pair: shared.BootedMain): Promise<string> {
+export async function pinsOnDisk(pair: shared.Pair): Promise<string> {
   await pair.main.flush();
   const names = await readdir(pair.main.directory);
   const files = names.filter((name) =>
@@ -140,6 +140,13 @@ export async function pinsOnDisk(pair: shared.BootedMain): Promise<string> {
     files.map((name) => readFile(join(pair.main.directory, name), "utf8")),
   );
   return texts.join("\n");
+}
+
+export async function bootOnAAlone(): Promise<shared.Pair> {
+  const pair = await shared.bootOnA();
+  pair.first.unmount();
+  pair.second.unmount();
+  return pair;
 }
 
 /** Hold this window's writes on their way to main until `release`. */

@@ -19,10 +19,11 @@ import {
   pinsOnDisk,
   type StagingWindow,
   closeWindows,
+  bootOnAAlone,
 } from "./worktree-staging-across-windows.fixture";
 
 interface SharedStagedDraft {
-  readonly pair: shared.BootedMain;
+  readonly pair: shared.Pair;
   readonly windows: PerWindowState;
   readonly pinned: StagingWindow;
   readonly following: StagingWindow;
@@ -43,7 +44,7 @@ describe("worktree staging across windows on main's record", () => {
   async function shareStagedDraft(
     namedHostId: string | undefined,
   ): Promise<SharedStagedDraft> {
-    const pair = await shared.bootMainOnA();
+    const pair = await bootOnAAlone();
     const pinned = await openOnMain(pair, "staging-pinned", ready);
     const following = await openOnMain(pair, "staging-following", ready);
     const windows = new PerWindowState(null);
