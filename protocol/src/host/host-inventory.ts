@@ -2,9 +2,9 @@ import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
-  hostListItemSchema,
   hostListItemSchemaV10,
   hostListItemSchemaV11,
+  hostListItemSchemaV12,
 } from "@traycer/protocol/host/host-status";
 
 const textFrameFields = {
@@ -80,7 +80,8 @@ const textFrameFields = {
  * minor: a 1.0 subscriber receives rows rebuilt without those fields and with
  * the sandbox rows removed, so a released client sees the fleet it always saw.
  * @1.2 carries rows of a team's own computer (`kind: machine`), which a 1.1
- * subscriber does not receive.
+ * subscriber does not receive. It is FROZEN on {@link hostListItemSchemaV12},
+ * the row before `pqPublicKey`.
  */
 export const hostInventorySubscribeOpenRequestSchemaV10 = lazySchema(() =>
   z.object({}),
@@ -176,17 +177,17 @@ export const hostInventorySubscribeV11 = defineStreamRpcContract({
 });
 
 /**
- * @1.2 (Tracy Bots T141): the snapshot's rows on the live registry row, so
- * the set may include a team's own computer (`kind: machine`). Everything
- * else is @1.1's, field for field. The serving host drops `machine` rows for
- * a 1.1 subscriber.
+ * @1.2 (Tracy Bots T141): the snapshot's rows on the registry row as it stood
+ * before `pqPublicKey` ({@link hostListItemSchemaV12}), so the set may include
+ * a team's own computer (`kind: machine`). Everything else is @1.1's, field
+ * for field. The serving host drops `machine` rows for a 1.1 subscriber.
  */
 export const hostInventorySubscribeServerFrameSchemaV12 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("snapshot"),
       ...textFrameFields,
-      hosts: z.array(hostListItemSchema),
+      hosts: z.array(hostListItemSchemaV12),
       /** The host's clock at the read these rows came from. */
       fetchedAtMs: z.number().int().nonnegative(),
       /** These are the last good rows; the most recent read did not refresh them. */

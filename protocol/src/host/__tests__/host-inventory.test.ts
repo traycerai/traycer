@@ -48,6 +48,14 @@ function snapshot(hosts: readonly object[]) {
 }
 
 describe("host.hostInventory.subscribe minors", () => {
+  it("an @1.2 snapshot refuses a row carrying pqPublicKey", () => {
+    expect(
+      hostInventorySubscribeServerFrameSchemaV12.safeParse(
+        snapshot([{ ...HOST_LIST_ITEM_GOLDEN_FIXTURE, pqPublicKey: null }]),
+      ).success,
+    ).toBe(false);
+  });
+
   it("registers 1.2 as the latest minor with 1.0 and 1.1 still installed", () => {
     const line = hostStreamRpcRegistry["host.hostInventory.subscribe"][1];
     expect(line.latestMinor).toBe(2);
