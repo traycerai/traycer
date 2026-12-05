@@ -26,6 +26,7 @@ import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capab
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
 
 const host = mockLocalHostEntry;
+const separateHost = { ...host, hostId: "incoming-account-host" };
 const previous = "account-before";
 const incoming = "account-after";
 
@@ -163,13 +164,19 @@ async function openWindow(
     requestId: () => crypto.randomUUID(),
     handlers: {},
   });
+  let selectedHost = host;
+  const rerenderCloud: Array<() => void> = [];
   const spine = new HostClient({
     registry: hostRpcRegistry,
     invalidator: { invalidateHostScope: () => undefined },
-    findHostById: (id) => (id === host.hostId ? host : null),
+    findHostById: (id) =>
+      [host, separateHost].find((entry) => entry.hostId === id) ?? null,
     messenger,
   });
   const client = spine.createRequester(host);
+  const separateClient = spine.createRequester(separateHost);
+  const selectedClient = () =>
+    selectedHost === host ? client : separateClient;
   const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
   messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
     drafts: listing(client.getRequestContextUserId()),
@@ -199,7 +206,7 @@ async function openWindow(
     const transport = new FakeStreamClient(true);
     binding = {
       client: transport,
-      transportKey: remoteAwareOwnerIdentity(host, owner),
+      transportKey: remoteAwareOwnerIdentity(selectedHost, owner),
       pin: () => undefined,
       unpin: () => undefined,
     };
@@ -220,8 +227,8 @@ async function openWindow(
   };
   selectAccount(accountId);
   vi.doMock("@/hooks/host/use-host-client-for-host-id", () => ({
-    useHostClientForHostId: () => client,
-    useHostDirectoryEntryForHostId: () => host,
+    useHostClientForHostId: selectedClient,
+    useHostDirectoryEntryForHostId: () => selectedHost,
   }));
   vi.doMock("@/hooks/host/use-host-stream-client-for", () => ({
     useHostStreamClientBindingFor: () => binding,
@@ -258,9 +265,15 @@ async function openWindow(
   applyLandingDraftDesktopProjection(projection);
   mirror.bindLandingAdoptionHost(host.hostId);
   const view = renderHook(() => {
-    useDraftMirrorForHost(host.hostId);
-    useDraftMirrorForHost(host.hostId);
+    useDraftMirrorForHost(selectedHost.hostId);
+    useDraftMirrorForHost(selectedHost.hostId);
   });
+  const attachTransport = (account: string) => {
+    const next = selectTransport(account);
+    view.rerender();
+    for (const rerender of rerenderCloud) rerender();
+    return next;
+  };
   closeWindows.push(() => {
     oldWrite.resolve();
     view.unmount();
@@ -313,6 +326,7 @@ async function openWindow(
     mountCloudIngest: async (
       summary: CloudChatSummary,
       read: () => Promise<{ kind: "ok"; record: DraftHeadReaderRecord }>,
+      incomingSummary: CloudChatSummary | null,
     ) => {
       const viewerDirectory = {
         visible: true,
@@ -321,7 +335,10 @@ async function openWindow(
         chats: [summary],
         snapshotIngestSeq: () => mirror.cloudDraftIngestSeq(),
       };
-      const otherDirectory = { ...viewerDirectory, chats: [] };
+      const otherDirectory = {
+        ...viewerDirectory,
+        chats: incomingSummary === null ? [] : [incomingSummary],
+      };
       vi.doMock("@/hooks/drafts/use-cloud-drafts-directory", () => ({
         useCloudDraftsDirectory: () =>
           useAuthStore((state) => state.contextMetadata?.userId) === previous
@@ -333,7 +350,10 @@ async function openWindow(
       }));
       const { useCloudDraftsIngest } =
         await import("@/hooks/drafts/use-cloud-drafts-ingest");
-      const cloud = renderHook(() => useCloudDraftsIngest(client, host.hostId));
+      const cloud = renderHook(() =>
+        useCloudDraftsIngest(selectedClient(), selectedHost.hostId),
+      );
+      rerenderCloud.push(() => cloud.rerender());
       closeWindows.unshift(() => cloud.unmount());
     },
     cloudHeadReading: mirror.cloudDraftHeadReading,
@@ -376,11 +396,29 @@ async function openWindow(
         await install;
         expect(mirror.cloudDraftHeadSettled(summary)).toBe(false);
       }),
-    attachTransport: (account: string) => {
-      const next = selectTransport(account);
-      view.rerender();
-      return next;
+    mountInventory: async () => {
+      const { useDraftInventory } =
+        await import("@/hooks/drafts/use-draft-inventory");
+      const inventory = renderHook(() =>
+        useDraftInventory({ surface: "landing", activeDraftId: null }, "all"),
+      );
+      closeWindows.unshift(() => inventory.unmount());
+      return () =>
+        inventory.result.current.flatMap((row) =>
+          row.kind === "landing" ? [row.id] : [],
+        );
     },
+    attachTransport,
+    attachSeparateHost: () => {
+      selectedHost = separateHost;
+      mirror.bindLandingAdoptionHost(separateHost.hostId);
+      return attachTransport(incoming);
+    },
+    destructiveCalls: () =>
+      messenger.calls.filter(
+        ({ method }) =>
+          method === "drafts.delete" || method === "drafts.retract",
+      ),
     listedAccounts: () =>
       messenger.calls
         .filter(({ method }) => method === "drafts.list")
@@ -771,7 +809,7 @@ it("completes a browser cloud head across a batched account round trip", async (
     kind: "ok";
     record: DraftHeadReaderRecord;
   }>();
-  await renderer.mountCloudIngest(probeCloudSummary, () => read.promise);
+  await renderer.mountCloudIngest(probeCloudSummary, () => read.promise, null);
   await waitFor(() =>
     expect(renderer.cloudHeadReading(probeCloudSummary)).toBe(true),
   );
@@ -816,7 +854,7 @@ it("rereads the returned account's cloud head when another account replaced the 
   const warmReads = vi.fn(() =>
     Promise.resolve({ kind: "ok" as const, record: probeCloudHead }),
   );
-  await warm.mountCloudIngest(probeCloudSummary, warmReads);
+  await warm.mountCloudIngest(probeCloudSummary, warmReads, null);
   const body = (
     rows: ReadonlyArray<{ readonly id: string; readonly body: unknown }>,
   ) => rows.find(({ id }) => id === probeCloudDraftId)?.body;
@@ -843,8 +881,10 @@ it("rereads the returned account's cloud head when another account replaced the 
     listing,
     acknowledgedProjection,
   );
-  await cold.mountCloudIngest(probeCloudSummary, () =>
-    Promise.resolve({ kind: "ok", record: probeCloudHead }),
+  await cold.mountCloudIngest(
+    probeCloudSummary,
+    () => Promise.resolve({ kind: "ok", record: probeCloudHead }),
+    null,
   );
   await waitFor(() =>
     expect(body(cold.rows())).toEqual(content("account A cloud text")),
@@ -855,4 +895,104 @@ it("rereads the returned account's cloud head when another account replaced the 
   await waitFor(() => expect(a.sessions).toHaveLength(1));
   await waitFor(() => expect(warm.rows()).toEqual(cold.rows()));
   expect(warmReads).toHaveBeenCalledTimes(2);
+});
+
+it("drops a cloud-only draft that the incoming account's directory omits", async () => {
+  const { windows, readWindows } = await savedWindowFile();
+  const renderer = await openWindow(
+    previous,
+    windows.landingProjection("first"),
+    distinctListing,
+    { update: (patch) => windows.update("first", patch) },
+  );
+  const incomingCloudDraftId = "incoming-cloud";
+  const incomingCloud: CloudChatSummary = {
+    ...probeCloudSummary,
+    identity: {
+      ...probeCloudSummary.identity,
+      chatId: incomingCloudDraftId,
+      ownerUserId: incoming,
+    },
+  };
+  await renderer.mountCloudIngest(
+    probeCloudSummary,
+    () => Promise.resolve({ kind: "ok", record: probeCloudHead }),
+    incomingCloud,
+  );
+  const landingIds = await renderer.mountInventory();
+  await waitFor(() => expect(landingIds()).toContain(probeCloudDraftId));
+  await renderer.flushProjection();
+  const savedCloud = (await readWindows())
+    .landingProjection("first")
+    .landingDrafts.find(({ id }) => id === probeCloudDraftId);
+  expect(savedCloud?.mirrorHostId).toBe(replicaOwner);
+  expect(savedCloud?.localContentEdit).toBeUndefined();
+
+  renderer.switchAccount();
+  const transport = renderer.attachTransport(incoming);
+  await waitFor(() => expect(transport.sessions).toHaveLength(1));
+  await waitFor(() => expect(landingIds()).toContain(incomingCloudDraftId));
+  expect(landingIds()).not.toContain(probeCloudDraftId);
+  expect(landingIds()).toContain("device-draft");
+  expect(landingIds()).toContain("outgoing-dirty");
+  expect(renderer.destructiveCalls()).toEqual([]);
+});
+
+it("drops a published draft from the previous host when the incoming account uses another host", async () => {
+  const { windows, readWindows } = await savedWindowFile();
+  const outgoing = hostDraft("outgoing-clean");
+  const listing = (account: string | null): DraftDocument[] =>
+    account === previous
+      ? [
+          {
+            ...outgoing,
+            publication: {
+              ...outgoing.publication,
+              status: "current",
+              lastPublishedAt: 1,
+              publishedRevision: 1,
+            },
+          },
+        ]
+      : [
+          {
+            ...hostDraft("incoming-clean"),
+            ownerHostId: separateHost.hostId,
+            adoption: { state: "adopted", hostId: separateHost.hostId },
+          },
+        ];
+  const renderer = await openWindow(
+    previous,
+    windows.landingProjection("first"),
+    listing,
+    { update: (patch) => windows.update("first", patch) },
+  );
+  await waitFor(() => expect(renderer.transport.sessions).toHaveLength(1));
+  const outgoingDirectoryRow: CloudChatSummary = {
+    ...probeCloudSummary,
+    identity: { ...probeCloudSummary.identity, chatId: outgoing.draftId },
+    ownerHostId: host.hostId,
+  };
+  await renderer.mountCloudIngest(
+    outgoingDirectoryRow,
+    () => Promise.resolve({ kind: "ok", record: probeCloudHead }),
+    null,
+  );
+  const landingIds = await renderer.mountInventory();
+  await renderer.flushProjection();
+  const savedOwn = (await readWindows())
+    .landingProjection("first")
+    .landingDrafts.find(({ id }) => id === outgoing.draftId);
+  expect(savedOwn?.mirrorHostId).toBe(host.hostId);
+  expect(savedOwn?.localContentEdit).toBeUndefined();
+  expect(landingIds()).toContain(outgoing.draftId);
+
+  renderer.switchAccount();
+  const transport = renderer.attachSeparateHost();
+  await waitFor(() => expect(transport.sessions).toHaveLength(1));
+  expect(landingIds()).toContain("incoming-clean");
+  expect(landingIds()).not.toContain(outgoing.draftId);
+  expect(landingIds()).toContain("device-draft");
+  expect(landingIds()).toContain("outgoing-dirty");
+  expect(renderer.destructiveCalls()).toEqual([]);
 });

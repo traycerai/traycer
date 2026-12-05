@@ -1940,7 +1940,8 @@ useAuthStore.subscribe((state, previous) => {
   if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
   if (!landingDraftsUseDesktopProjection()) return;
-  if (accountId !== null && previousAccountId !== null) {
+  const liveSwitch = accountId !== null && previousAccountId !== null;
+  if (liveSwitch) {
     // Preserve reading claims until their own effect cleans up. Expiring
     // them here would let an old cleanup abandon a fresh reader of that head.
     for (const [key, record] of cloudDraftHeads) {
@@ -1950,7 +1951,7 @@ useAuthStore.subscribe((state, previous) => {
   for (const [hostId, entry] of sessions) {
     if (entry.accountId !== accountId) closeDraftMirrorSession(hostId, entry);
   }
-  restoreLandingMirrorsAfterAccountChange();
+  restoreLandingMirrorsAfterAccountChange(liveSwitch);
   notifySessionListeners();
 });
 
@@ -3049,11 +3050,13 @@ export function sweepAbsentCloudDraftMirrors(
     if (cloudDraftFenceSeq(draft.id, draft.ownerHostId) > fenceSeq) {
       return false;
     }
-    if (draft.origin === "replica") return true;
+    if (draft.origin === "replica" || draft.outgoingCloudMirror === "replica")
+      return true;
     // A row with no recorded publication state is treated as unpublished.
     return (
-      draft.publication !== null &&
-      draft.publication.status !== "unpublished" &&
+      (draft.outgoingCloudMirror === "published" ||
+        (draft.publication !== null &&
+          draft.publication.status !== "unpublished")) &&
       draft.adoption.state === "adopted" &&
       !sessions.has(draft.adoption.hostId)
     );

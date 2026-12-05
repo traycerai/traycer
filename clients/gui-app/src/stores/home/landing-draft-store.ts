@@ -183,6 +183,8 @@ export interface LandingDraftTab {
    */
   readonly supersedes: string | null;
   readonly publication: DraftPublication | null;
+  /** Outgoing mirror classification for local absence checks during a live switch. */
+  readonly outgoingCloudMirror?: "replica" | "published" | undefined;
   /**
    * Image hashes confirmed on the adopting host via `drafts.putBlob` /
    * `drafts.readBlob`. LRU may drop the local mirror once every live
@@ -389,7 +391,7 @@ interface LandingDraftStoreState {
    * Drop the local mirror of an adopted draft without deleting the host
    * row. LRU eviction uses this; user close uses `closeDraft`.
    */
-  dropLocalMirror: (id: string) => void;
+  dropLocalMirror: (id: string) => boolean;
   /** Set the active draft without creating a new one. No-op if id not found or closed. */
   setActiveDraft: (id: string) => void;
   /** Clear the active draft when focus leaves the landing draft surface. */
@@ -1585,17 +1587,26 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       },
 
       dropLocalMirror: (id) => {
-        const { drafts, activeDraftId } = get();
-        const current = drafts.find((d) => d.id === id);
+        let current = get().drafts.find((d) => d.id === id);
+        if (current?.outgoingCloudMirror !== undefined) {
+          draftRuntimeRegistry.flush(id);
+          current = get().drafts.find((d) => d.id === id);
+          if (
+            current !== undefined &&
+            current.generation > current.syncedGeneration
+          )
+            return false;
+        }
         if (current === undefined || current.adoption.state !== "adopted") {
-          return;
+          return false;
         }
         draftRuntimeRegistry.close(id);
-        set({
+        set(({ drafts, activeDraftId }) => ({
           drafts: drafts.filter((d) => d.id !== id),
           activeDraftId: activeDraftId === id ? null : activeDraftId,
-        });
+        }));
         scheduleLandingImageReconcile();
+        return true;
       },
 
       setActiveDraft: (id) => {
@@ -1837,14 +1848,19 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
       // document one node shorter than the one those positions were measured
       // in.
       partialize: (state) => ({
-        drafts: state.drafts.map((draft) => ({
-          ...draft,
-          settings:
-            draft.settings === null
-              ? null
-              : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
-          ...stripBase64ImageNodesWithSelection(draft.content, draft.selection),
-        })),
+        drafts: state.drafts.map(
+          ({ outgoingCloudMirror: _outgoingCloudMirror, ...draft }) => ({
+            ...draft,
+            settings:
+              draft.settings === null
+                ? null
+                : chatRunSettingsSchemaPreUltracode.parse(draft.settings),
+            ...stripBase64ImageNodesWithSelection(
+              draft.content,
+              draft.selection,
+            ),
+          }),
+        ),
         activeDraftId: state.activeDraftId,
         resumeDraftId: state.resumeDraftId,
       }),
@@ -2983,7 +2999,24 @@ export function landingDraftIsDirty(draftId: string): boolean {
   );
 }
 
-export function restoreLandingMirrorsAfterAccountChange(): void {
+function outgoingCloudMirrorOf(
+  draft: LandingDraftTab,
+): LandingDraftTab["outgoingCloudMirror"] {
+  if (
+    draft.adoption.state !== "adopted" ||
+    draft.generation > draft.syncedGeneration ||
+    draft.retainedContentEditId !== undefined
+  )
+    return undefined;
+  if (draft.origin === "replica") return "replica";
+  if (draft.publication !== null && draft.publication.status !== "unpublished")
+    return "published";
+  return draft.outgoingCloudMirror;
+}
+
+export function restoreLandingMirrorsAfterAccountChange(
+  liveSwitch: boolean,
+): void {
   if (!landingDraftsUseDesktopProjection()) return;
   // A window-file snapshot can lag the editor. Drain pending editor changes
   // synchronously, then reconstruct from the same fields the projection saves.
@@ -3002,6 +3035,9 @@ export function restoreLandingMirrorsAfterAccountChange(): void {
             ? {}
             : { retainedEdit: true }),
         }),
+        outgoingCloudMirror: liveSwitch
+          ? outgoingCloudMirrorOf(draft)
+          : undefined,
       })),
     }));
   } finally {
@@ -3061,6 +3097,9 @@ export function landingDraftRememberSynced(
     // The host holds the row (and the retraction debt) from the first
     // ACK on: the one-shot pointer must not ride a later write.
     supersedes: hostRevision > 0 ? null : draft.supersedes,
+    ...(draft.outgoingCloudMirror === undefined || hostRevision <= 0
+      ? {}
+      : { outgoingCloudMirror: undefined }),
     // Cleared once the host holds the local edit. An absent key stays absent,
     // so a row the ACK leaves as it was is not written.
     ...(draft.localContentGeneration === undefined ||
@@ -3535,8 +3574,8 @@ export function dropForeignLandingMirrorsAbsent(
       continue;
     }
     if (!admit(draft) || !landingDraftMayRestore(draft.id)) continue;
-    useLandingDraftStore.getState().dropLocalMirror(draft.id);
-    dropped.push(draft.id);
+    if (useLandingDraftStore.getState().dropLocalMirror(draft.id))
+      dropped.push(draft.id);
   }
   return dropped;
 }
