@@ -295,7 +295,7 @@ export function useCollabTileEditor(
     },
     // `user.name` / `user.color` intentionally not in deps - caret identity
     // is advertised through awareness without a full editor rebuild.
-    // The shortcut and seal callbacks read their current values from refs.
+    // The shortcut callbacks read their current values from refs.
     [generation, anchorScope?.epicId, anchorScope?.artifactId],
   );
 

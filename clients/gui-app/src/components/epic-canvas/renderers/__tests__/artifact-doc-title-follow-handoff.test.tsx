@@ -1,7 +1,3 @@
-/**
- * A rename that lands during the debounce must survive the scheduled write.
- * The hook revalidates the persisted title before dispatching the rename.
- */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";

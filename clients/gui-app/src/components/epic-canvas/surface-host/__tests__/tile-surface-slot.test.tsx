@@ -263,7 +263,7 @@ describe("TileSurfaceSlot environment publish", () => {
     });
   });
 
-  it("publishes topLevelFocused from the RAW PaneSurfaceActivityContext.focused, not visible&&focused (design-review finding 1)", async () => {
+  it("publishes topLevelFocused from pane focus even when the pane is hidden", async () => {
     // Case A: visible=true, focused=false -> collapsed (visible&&focused) is
     // false, raw focused is false - both agree, baseline.
     const { rerender } = renderSlot({

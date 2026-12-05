@@ -16,7 +16,7 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { buildArtifactExtensions } from "@/editor-core";
 import { drainEditorInput } from "@/editor-core/editor-input-drain";
-import { prepareCollaborationTransaction } from "@/editor-core/prepare-collaboration-transaction";
+import { prepareCollaborationTransaction } from "@/editor-core/test-support/prepare-collaboration-transaction";
 import {
   useCollabTileEditor,
   type EditorHandoff,

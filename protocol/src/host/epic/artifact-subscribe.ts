@@ -408,8 +408,8 @@ export type ArtifactBodySyncState = z.infer<typeof artifactBodySyncStateSchema>;
  * The body's sync state, sent after each `doc` frame and again whenever it
  * changes. A pool host may also send `syncing` before the first `doc`. Keep
  * that state across a pool seed until the host restates it, so the seed
- * does not briefly appear current. Discard the state when the body becomes
- * unavailable.
+ * does not briefly appear current. For other hosts, the doc frame clears
+ * the previous sync state. Discard the state when the body becomes unavailable.
  */
 const artifactSubscribeBodySyncFrameSchemaV11 = lazySchema(() =>
   z.object({
