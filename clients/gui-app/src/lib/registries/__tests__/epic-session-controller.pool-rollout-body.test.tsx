@@ -13,6 +13,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
+  COMPUTER_HOST_ID,
   openProofScenario,
   textOf,
   type ProofScenario,
@@ -139,6 +140,68 @@ describe("an open document during a pool rollout", () => {
     expect(textOf(successor.doc, scenario.artifactId)).toEqual(expected);
     expect(scenario.unsynced()).toBe(false);
   });
+
+  it.each(["saved", "unsaved"] as const)(
+    "settles a %s named carry once after the runtime worker exits before its receipt",
+    async (delivery) => {
+      const scenario = await openProofScenario({
+        name: `worker-exit-${delivery}`,
+        hosts: [0, 1].map(() => ({ hostId: COMPUTER_HOST_ID, minor: 5 })),
+        seed: BASE,
+        seedPosition: 10,
+        openedByApp: new Map([
+          [
+            1,
+            {
+              savedByPrevious: true,
+              retainDocumentIdentity: true,
+              seedPosition: 10,
+              answerPosition: 11,
+            },
+          ],
+        ]),
+      });
+      const server = scenario.first;
+      server.answers = false;
+      scenario.type("recovered");
+      await scenario.settle();
+      const originalWrites = server.received().length;
+      expect(originalWrites).toBe(1);
+      const originalGuid = server.guid;
+
+      scenario.restart(server, {
+        minor: 5,
+        seed: server.doc,
+        seedPosition: 10,
+      });
+      await scenario.settle();
+      expect(server.guid).not.toBe(originalGuid);
+      const replay = server.received().slice(originalWrites);
+      expect(replay).toHaveLength(1);
+      const translated = replay.at(0);
+      assertTestFixture(translated, "expected the named replay write");
+      const expected = [`${BASE[0]} recovered`, BASE[1]];
+      expect(scenario.shown()).toEqual(expected);
+      expect(scenario.unsynced()).toBe(true);
+
+      if (delivery === "saved") Y.applyUpdate(server.doc, translated.update);
+      expect(textOf(server.doc, scenario.artifactId)).toEqual(
+        delivery === "saved" ? expected : BASE,
+      );
+      scenario.retryAfterWorkerFault(server);
+      await scenario.settle();
+
+      const successor = scenario.servers().at(1);
+      assertTestFixture(
+        successor,
+        "expected the recreated worker to open a server",
+      );
+      expect(successor.guid).toBe(server.guid);
+      expect(textOf(successor.doc, scenario.artifactId)).toEqual(expected);
+      expect(scenario.shown()).toEqual(expected);
+      expect(scenario.unsynced()).toBe(false);
+    },
+  );
 
   it.each(["answered", "dropped"] as const)(
     "keeps typing once across two pool rollouts with the last batch %s",

@@ -5,7 +5,10 @@ import {
   snapshotContainsBodyUpdate,
 } from "../body-update-coverage";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
-import type { AuthoredBodyCarry } from "./renderer-body-cut";
+import {
+  coveredNamedBodyWrite,
+  type AuthoredBodyCarry,
+} from "./renderer-body-cut";
 import {
   equalReplayBytes,
   readMarkdownBodyProof,
@@ -96,6 +99,8 @@ function stageCut(
   const cut = carry.authored?.cut;
   if (cut === undefined)
     return stageArtifactBodyReplay(artifactId, doc, carry.source, []);
+  const named = coveredNamedBodyWrite(cut, doc.guid, initial);
+  if (named !== undefined) return { kind: "covered" as const, bytes: named };
   const alternatives = translatedWrites.get(cut) ?? [];
   const matching = alternatives.filter(
     (prior) =>

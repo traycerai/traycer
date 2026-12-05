@@ -201,6 +201,7 @@ import {
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   combineBodyCutCaptures,
+  coveredNamedBodyWrite,
   type AuthoredBodyCarry,
   type CapturedBodyCarryManifest,
   type CapturedRendererBodyCut,
@@ -3071,8 +3072,11 @@ export function createOpenEpicStore(
   /** Collapse a captured, contiguous renderer lineage before reserving it. */
   // eslint-disable-next-line complexity -- Every check preserves exact cut attribution.
   function collapseUnprovedCarries(
+    docGuid: string,
+    resident: Y.Doc,
     carries: readonly OpenEpicBodyCarryPlacement[],
   ): OpenEpicBodyCarryPlacement[] {
+    const seed = Y.snapshot(resident);
     const result: OpenEpicBodyCarryPlacement[] = [];
     let group: OpenEpicBodyCarryPlacement[] = [];
     const flush = () => {
@@ -3095,6 +3099,14 @@ export function createOpenEpicStore(
       group = [];
     };
     for (const carry of carries) {
+      if (
+        carry.authored !== undefined &&
+        coveredNamedBodyWrite(carry.authored.cut, docGuid, seed) !== undefined
+      ) {
+        flush();
+        result.push(carry);
+        continue;
+      }
       const previous = group.at(-1);
       const firstCut = group[0]?.rendererCuts?.[0];
       const cut = carry.rendererCuts?.[0];
@@ -3185,17 +3197,19 @@ export function createOpenEpicStore(
     resident: Y.Doc,
     captures: readonly OpenEpicBodyCarryPlacement[],
     {
+      docGuid,
       placedUpdate,
       written,
       keepCandidate = false,
     }: {
+      readonly docGuid: string;
       readonly placedUpdate: Uint8Array | null;
       /** Written before for the same sources, and not in `captures`. */
       readonly written: readonly Uint8Array[];
       readonly keepCandidate?: boolean;
     },
   ): StagedBodyCarries | null {
-    const candidate = new Y.Doc();
+    const candidate = new Y.Doc({ guid: docGuid });
     let retained = false;
     try {
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
@@ -3321,6 +3335,7 @@ export function createOpenEpicStore(
       };
     } else if (managed === undefined) {
       staged = stageHeldCarryCandidate(artifactId, resident, captures, {
+        docGuid: at.docGuid,
         placedUpdate: null,
         written: [],
         keepCandidate: true,
@@ -4549,8 +4564,15 @@ export function createOpenEpicStore(
             const staged = stageHeldCarryCandidate(
               artifactId,
               resident,
-              written.length === 0 ? collapseUnprovedCarries(carries) : carries,
-              { placedUpdate: reuse, written, keepCandidate },
+              written.length === 0
+                ? collapseUnprovedCarries(target.docGuid, resident, carries)
+                : carries,
+              {
+                docGuid: target.docGuid,
+                placedUpdate: reuse,
+                written,
+                keepCandidate,
+              },
             );
             if (
               staged !== null &&

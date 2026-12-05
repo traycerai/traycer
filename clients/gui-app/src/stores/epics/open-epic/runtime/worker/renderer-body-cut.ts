@@ -7,7 +7,12 @@ import type {
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
-import { snapshotContainsBodyUpdate } from "../body-update-coverage";
+import {
+  readBodyBatchProof,
+  snapshotContainsBodyProof,
+  snapshotContainsBodyUpdate,
+  type BodyBatchProof,
+} from "../body-update-coverage";
 
 /** One ordered chain of immutable Yjs frames, shared by successive cuts. */
 export interface RendererBodyBasis {
@@ -37,6 +42,49 @@ export interface RendererBodyCutRef {
   readonly state: () => RendererBodyCutState;
   readonly workerAttachment: () => AttachmentId | null;
   readonly retire: () => void;
+}
+
+interface SubmittedBodyWrite {
+  readonly docGuid: string;
+  readonly bytes: Uint8Array;
+  readonly proof: BodyBatchProof;
+}
+
+/** A renderer cut survives its worker. Submission alone earns no credit:
+ * the next copy must contain the exact write's clocks and delete ranges. */
+const namedWrites = new WeakMap<
+  RendererBodyCutRef,
+  Map<Uint8Array, SubmittedBodyWrite>
+>();
+
+export function rememberNamedBodyWrite(
+  cuts: readonly RendererBodyCutRef[],
+  docGuid: string,
+  bytes: Uint8Array,
+): void {
+  if (cuts.length === 0) return;
+  const write = { docGuid, bytes, proof: readBodyBatchProof(bytes) };
+  for (const cut of cuts) {
+    const writes =
+      namedWrites.get(cut) ?? new Map<Uint8Array, SubmittedBodyWrite>();
+    writes.set(bytes, write);
+    namedWrites.set(cut, writes);
+  }
+}
+
+export function coveredNamedBodyWrite(
+  cut: RendererBodyCutRef,
+  docGuid: string,
+  seed: Y.Snapshot,
+): Uint8Array | undefined {
+  for (const write of namedWrites.get(cut)?.values() ?? []) {
+    if (
+      write.docGuid === docGuid &&
+      snapshotContainsBodyProof(seed, write.proof)
+    )
+      return write.bytes;
+  }
+  return undefined;
 }
 
 export type RendererBodyCutEvent =

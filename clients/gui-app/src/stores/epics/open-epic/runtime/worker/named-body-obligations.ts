@@ -33,6 +33,7 @@ import { findUndeclaredBodyContent } from "./stage-artifact-body-replay";
 import {
   captureRendererBodyCut,
   readArchivedRendererSequences,
+  rememberNamedBodyWrite,
   type CapturedRendererBodyCut,
   type RendererBodyBasis,
   type RendererBodyCutEvent,
@@ -863,6 +864,18 @@ export function createNamedBodyObligations(options: Options) {
     pending.awaitingSubmission = false;
     pending.cursor = room.cursor;
     room.submissions.set(completion.id, pending);
+    if (completion.placement.kind === "write") {
+      const cuts: RendererBodyCutRef[] = [];
+      for (const sequence of pending.cutSequences) {
+        const edit = room.edits.get(sequence);
+        if (
+          edit?.cut !== undefined &&
+          edit.source.docGuid !== completion.target.docGuid
+        )
+          cuts.push(edit.cut);
+      }
+      rememberNamedBodyWrite(cuts, completion.target.docGuid, update);
+    }
     void options
       .send({
         key: room.key,
