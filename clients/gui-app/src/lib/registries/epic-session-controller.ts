@@ -2265,7 +2265,7 @@ function createEpicSessionController(): EpicSessionController {
       const state = nextHandle.store.getState();
       return (
         state.poolTaskStatus === "replace" ||
-        ((restartingComputer || returnWait !== null) &&
+        ((restartingComputer || staysOnPool()) &&
           (isEpicSessionHandleDead(nextHandle) ||
             state.hostTransportStatus === "closed"))
       );

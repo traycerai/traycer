@@ -323,14 +323,8 @@ export function CollabTileBody(props: CollabTileBodyProps) {
    * it and its fragment and awareness were resident here - latched with the
    * same derived-state idiom as `bodyAnsweredOnce` above.
    *
-   * It is what tells a reconnect from a first open, and nothing else can: both
-   * arrive here as `retrying` with no fragment. A room that leaves `ready`
-   * discards its local replica (`applyAvailability` -> `tier.invalidate`), so
-   * the fragment goes `null` and a bound tile falls back to this pre-editor
-   * path - that is a real lost connection, and the reader is owed a sentence.
-   * A tile that has never had a body bound is waiting on its first open
-   * attempt, which the host also reports as `retrying`, and is owed the
-   * skeleton. See `collabTileNotice`.
+   * When the replica is absent, this distinguishes a reconnect from a first
+   * open. A retained replica shows its reconnect status beside the editor.
    *
    * Deliberately the binding and not the editor's first paint. Tiptap builds
    * its editor in an effect (`immediatelyRender: false`), so there is a commit
@@ -1449,7 +1443,12 @@ function CollabTileBodySyncStrip(props: {
   readonly testId: string;
 }) {
   const peerSyncing = useEpicArtifactBodySyncing(props.artifactId);
-  const syncing = props.reconnecting || peerSyncing;
+  const handle = useOpenEpicHandle();
+  const attachmentReconnecting = useStore(handle.store, (state) =>
+    state.isArtifactBodyReconnecting(props.artifactId),
+  );
+  const reconnecting = props.reconnecting || attachmentReconnecting;
+  const syncing = reconnecting || peerSyncing;
   const escalated = useLoadDeadline(
     syncing ? props.artifactId : null,
     LINK_DOWN_ESCALATION_MS,
@@ -1471,7 +1470,7 @@ function CollabTileBodySyncStrip(props: {
         data-testid={`${props.testId}-body-syncing-label`}
         className="sr-only"
       >
-        {props.reconnecting
+        {reconnecting
           ? collabTileNotice("retrying", false, true, true)
           : streamSyncingLabel(escalated)}
       </span>
