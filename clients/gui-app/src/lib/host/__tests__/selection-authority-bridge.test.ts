@@ -1257,6 +1257,7 @@ describe("mountSelectionAuthorityBridge", () => {
         effectiveHostId: "local-1",
         servingPeer: { kind: "computer", hostId: "local-1" },
       });
+      authority.clock.advance(14_000);
       toastSpy.mockClear();
       await new Promise<void>((resolve) => {
         const off = session.subscribeAvailabilityRecovered(() => {
