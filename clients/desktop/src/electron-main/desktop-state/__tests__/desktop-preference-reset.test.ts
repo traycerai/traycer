@@ -404,6 +404,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
     return {
       requestId: snapshot.requestId,
       revision: snapshot.revision,
+      clearRevision: snapshot.clearRevision ?? 0,
       records,
       localStorageKeys: snapshot.localStorageKeys,
       retiredKeys: snapshot.retiredKeys,
@@ -411,7 +412,8 @@ class ServiceBridge implements DesktopPreferenceBridge {
   };
 
   setItem: DesktopPreferenceBridge["setItem"] = async (request) => {
-    this.writtenKeys.push(request.id.key);
+    const { requestId, ...write } = request;
+    this.writes.push(write);
     let settleWrite: () => void = () => undefined;
     const settled = new Promise<void>((resolve) => {
       settleWrite = resolve;
@@ -420,7 +422,7 @@ class ServiceBridge implements DesktopPreferenceBridge {
     try {
       const result = await Promise.resolve(
         this.service.setItem({
-          requestId: request.requestId,
+          requestId,
           id: { key: request.id.key, accountId: request.id.accountId },
           ...(request.value === undefined
             ? {}
@@ -551,7 +553,10 @@ class ServiceBridge implements DesktopPreferenceBridge {
 
   /** When false, this window does not apply another window's layout record. */
   deliverLayoutRecords = true;
-  readonly writtenKeys: string[] = [];
+  readonly writes: Omit<
+    Parameters<DesktopPreferenceBridge["setItem"]>[0],
+    "requestId"
+  >[] = [];
   /** Resolves once each `setItem` has been accepted by the service. */
   readonly writeSettled: Promise<void>[] = [];
 }
@@ -598,8 +603,13 @@ function jsonObject(value: unknown): { readonly [key: string]: JsonValue } {
   return parsed;
 }
 
-function layoutWrites(bridge: ServiceBridge): number {
-  return bridge.writtenKeys.filter((key) => key === LAYOUT_KEY).length;
+function layoutInitializer(state: unknown, clearRevision: number) {
+  return {
+    id: { key: LAYOUT_KEY, accountId: null },
+    admissionId: null,
+    clearRevision,
+    edit: { version: 9, fields: [], initialize: jsonObject(state) },
+  };
 }
 
 async function fileBody(fs: MemoryFs, stem: string): Promise<unknown> {
@@ -686,17 +696,30 @@ describe("desktop preference reset", () => {
     expect(textField(migrated.arrangement, "sidebarSide")).toBe("left");
     expect(textField(migrated.arrangement, "sideStripView")).toBe("layered");
     expect(fileTreeShown(migrated.overrides)).toBe("shown");
-    expect(layoutWrites(bridge)).toBe(0);
-    expect(fs.hasFile("layout.json")).toBe(false);
+    const beforeClear = layout.getLayoutSnapshot();
+    expect(bridge.writes).toEqual([layoutInitializer(beforeClear, 0)]);
+    await service.flush();
+    expect(await fileBody(fs, "layout")).toEqual({
+      version: 9,
+      state: beforeClear,
+    });
 
-    await service.clear({ requestId: "clear" });
+    const clear = await service.clear({ requestId: "clear" });
     const cleared = layout.useLayoutStore.getState();
     expect(textField(cleared.arrangement, "tabStripPlacement")).toBe("left");
     expect(textField(cleared.arrangement, "sidebarSide")).toBe("right");
     expect(textField(cleared.arrangement, "sideStripView")).toBe("activity");
     expect(fileTreeShown(cleared.overrides)).toBeNull();
-    expect(layoutWrites(bridge)).toBe(0);
-    expect(fs.hasFile("layout.json")).toBe(false);
+    const defaults = layout.DEFAULT_LAYOUT_SNAPSHOT;
+    expect(bridge.writes).toEqual([
+      layoutInitializer(beforeClear, 0),
+      layoutInitializer(defaults, clear.revision),
+    ]);
+    await service.flush();
+    expect(await fileBody(fs, "layout")).toEqual({
+      version: 9,
+      state: defaults,
+    });
 
     vi.resetModules();
     const reopened = await openWindow(service, noHold);
@@ -707,15 +730,14 @@ describe("desktop preference reset", () => {
     expect(textField(again.arrangement, "sidebarSide")).toBe("right");
     expect(textField(again.arrangement, "sideStripView")).toBe("activity");
     expect(fileTreeShown(again.overrides)).toBeNull();
-    expect(layoutWrites(reopened)).toBe(0);
-    expect(fs.hasFile("layout.json")).toBe(false);
+    expect(reopened.writes).toEqual([]);
 
     const restarted = createService(fs, clock);
     vi.resetModules();
     const launchedBridge = await openWindow(restarted, noHold);
     const launched = await import("@/stores/layout/layout-store");
     await untilHydrated(() => launched.useLayoutStore.persist.hasHydrated());
-    expect(fs.hasFile("layout.json")).toBe(false);
+    expect(launchedBridge.writes).toEqual([]);
     expect(
       textField(
         launched.useLayoutStore.getState().arrangement,
@@ -933,12 +955,16 @@ describe("desktop preference reset", () => {
 
     const layout = await import("@/stores/layout/layout-store");
     await untilHydrated(() => layout.useLayoutStore.persist.hasHydrated());
-    expect(layoutWrites(bridge)).toBe(0);
+    expect(bridge.writes).toEqual([
+      layoutInitializer(layout.DEFAULT_LAYOUT_SNAPSHOT, 0),
+    ]);
+    await awaitLayoutWrite(bridge);
+    await service.flush();
     expect(persistedTabStrip(await fileBody(fs, "layout"))).toBe("top");
 
     vi.resetModules();
     const restarted = createService(fs, clock);
-    await openWindow(restarted, noHold);
+    const reopened = await openWindow(restarted, noHold);
     const again = await import("@/stores/layout/layout-store");
     await untilHydrated(() => again.useLayoutStore.persist.hasHydrated());
     expect(
@@ -947,5 +973,6 @@ describe("desktop preference reset", () => {
         "tabStripPlacement",
       ),
     ).toBe("top");
+    expect(reopened.writes).toEqual([]);
   });
 });

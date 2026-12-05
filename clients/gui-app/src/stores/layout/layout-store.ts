@@ -10,7 +10,14 @@ export { DEFAULT_LAYOUT_SNAPSHOT } from "./layout-persisted";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
-import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  appliedClearCount,
+  desktopPreferencesBridged,
+  initializeDesktopPreference,
+  isPreferenceServed,
+  preferenceStorage,
+  subscribeAppliedClear,
+} from "@/lib/persist/preference-storage";
 import {
   migrateOnRead,
   type PersistMigration,
@@ -35,10 +42,9 @@ import {
   resolvePersistedRecordOverrides,
 } from "@/lib/layout/layout-values-persist";
 import {
-  legacyLeftPanelRecord,
-  legacyRecordsPresent,
-  legacySettingsRecord,
+  launchLegacyLayoutRecords,
   MISSING_LAYOUT_VERSION,
+  readLegacyLayoutRecords,
 } from "@/lib/layout/legacy-layout-records";
 import type {
   LayoutSnapshot,
@@ -94,21 +100,7 @@ function railOverrides(overrides: LayoutOverrides): LayoutOverrides {
 
 const LAYOUT_PERSIST_KEY = persistKey(STORE_KEYS.layout);
 
-/**
- * A launch that finds no layout record at all reads version 0, so it takes
- * the same translation every stored version takes, which is why no "carry
- * done" flag exists.
- *
- * It is a read, never a write: a record that exists, whatever it holds, is
- * left for `migrate` to read, and nothing written here can stand in for a
- * record another window or an import is still delivering. It answers only
- * the store's first read, at this launch's hydration: a record gone later
- * (a reset, a delete) is gone, and rebuilding it from the legacy records
- * this launch captured would bring back what was cleared.
- *
- * On the desktop the translation is never written back (`migrateOnRead`):
- * the first real edit writes.
- */
+// Local Storage takes the ordinary Zustand migration on its first read.
 const MISSING_LAYOUT_RECORD = JSON.stringify({
   state: {},
   version: MISSING_LAYOUT_VERSION,
@@ -118,6 +110,24 @@ let layoutRecordRead = false;
 
 const layoutStorage = {
   getItem: (key: string): string | null => {
+    if (
+      desktopPreferencesBridged() &&
+      !preferenceStorage.servesFromLocalStorage(key)
+    ) {
+      if (!layoutRecordRead && isPreferenceServed(key)) {
+        layoutRecordRead = true;
+        initializeDesktopPreference(key, LAYOUT_PERSIST_VERSION, () =>
+          appliedClearCount() > 0
+            ? DEFAULT_LAYOUT_SNAPSHOT
+            : migrateLayoutPersistedState(
+                {},
+                MISSING_LAYOUT_VERSION,
+                readLegacyLayoutRecords(),
+              ),
+        );
+      }
+      return preferenceStorage.getItem(key);
+    }
     const record = preferenceStorage.getItem(key);
     const first = !layoutRecordRead;
     layoutRecordRead = true;
@@ -135,11 +145,7 @@ const layoutStorage = {
 const LAYOUT_MIGRATION = {
   version: LAYOUT_PERSIST_VERSION,
   migrate: (state, version) =>
-    migrateLayoutPersistedState(state, version, {
-      present: legacyRecordsPresent(),
-      settings: legacySettingsRecord(),
-      leftPanel: legacyLeftPanelRecord(),
-    }),
+    migrateLayoutPersistedState(state, version, launchLegacyLayoutRecords),
 } satisfies PersistMigration;
 
 export const useLayoutStore = create<LayoutStoreState>()(
@@ -271,6 +277,18 @@ function nextOverrides(
  * the write has to be told.
  */
 installCrossWindowRehydrate(useLayoutStore, LAYOUT_PERSIST_KEY);
+
+if (desktopPreferencesBridged()) {
+  const rehydrate = () => useLayoutStore.persist.rehydrate();
+  if (!isPreferenceServed(LAYOUT_PERSIST_KEY))
+    void preferenceStorage.whenServed(LAYOUT_PERSIST_KEY).then(rehydrate);
+  // The store has reset and can now write under the new Clear revision.
+  subscribeAppliedClear(() => {
+    if (appliedClearCount() === 0) return;
+    layoutRecordRead = false;
+    void rehydrate();
+  });
+}
 
 /** The persisted triple, for the seams that hold a snapshot rather than subscribe. */
 export function getLayoutSnapshot(): LayoutSnapshot {

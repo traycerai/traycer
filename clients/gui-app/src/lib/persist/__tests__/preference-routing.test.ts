@@ -35,6 +35,7 @@ interface ProbeValue {
 
 interface PersistHandle {
   readonly name: string;
+  readonly version: number;
   /** The state the store persists now, as its own writes project it. */
   readonly persisted: () => Record<string, unknown>;
   readonly getItem: (name: string) => unknown;
@@ -221,6 +222,7 @@ function persistHandle(value: unknown): PersistHandle | null {
   const store = value;
   return {
     name: options.name,
+    version: typeof options.version === "number" ? options.version : 0,
     persisted: () => {
       const getState: unknown = Reflect.get(store, "getState");
       const state: unknown =
@@ -270,7 +272,7 @@ async function probeStore(handle: PersistHandle): Promise<ProbeResult> {
     await Promise.resolve(
       handle.setItem(handle.name, {
         state: { ...handle.persisted(), preferenceRouteProbe: handle.name },
-        version: 1,
+        version: handle.version,
       }),
     );
   } catch (caught) {

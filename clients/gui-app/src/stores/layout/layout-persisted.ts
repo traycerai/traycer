@@ -52,7 +52,7 @@ export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
  *   storage reads for a missing record (`layoutStorage`), so a fresh install
  *   and an install from before the layout store take the same translation as
  *   everyone else, rather than an implicit fallback. Which of the two it is, the
- *   legacy records tell (`legacyRecordsPresent`).
+ *   legacy records tell.
  * - 1: desktop-v1.4.0's record, `{ statusBar, composer }`.
  * - 7: desktop-v1.5.0 to v1.5.3: this store's shape without
  *   `sidebarStartCollapsed`.

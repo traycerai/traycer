@@ -42,6 +42,7 @@ export type PreferenceFieldEdit =
 export interface PreferenceEdit {
   readonly version: number;
   readonly fields: readonly PreferenceFieldEdit[];
+  /** State to install with an empty edit when the record does not exist. */
   readonly initialize?: PreferenceFieldRecord;
   readonly operation?: PreferenceOperation;
 }

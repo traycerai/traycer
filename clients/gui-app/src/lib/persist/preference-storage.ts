@@ -857,6 +857,24 @@ export function isPreferenceServed(key: string): boolean {
   return backend.knows(key);
 }
 
+/** Install a hydration seed only when main has served an absent record. */
+export function initializeDesktopPreference(
+  key: string,
+  version: number,
+  initialState: () => unknown,
+): void {
+  requireRouted(key);
+  const desktop = desktopPreferences;
+  if (desktop === null || !desktop.missing(key)) return;
+  const initialize = parseRecordValue(JSON.stringify(initialState()));
+  if (initialize === null) return;
+  void desktop.sendEdit(
+    key,
+    { version, fields: [], initialize },
+    desktop.editClearRevision(),
+  );
+}
+
 export function onPreferenceLedgerReady(listener: () => void): () => void {
   ledgerReadyListeners.add(listener);
   return () => {
@@ -1716,6 +1734,15 @@ class DesktopPreferences implements PreferenceBackend {
     this.attached &&
     (this.localKeys.has(key) ||
       (!this.heldLedger && !this.reconcilingRecords.has(key)));
+
+  missing(key: string): boolean {
+    return (
+      !this.resetting &&
+      this.knows(key) &&
+      !this.localKeys.has(key) &&
+      this.copyOf(key).served === null
+    );
+  }
 
   whenServed(key: string): Promise<void> {
     if (this.knows(key)) return Promise.resolve();
