@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   readCredentialsFile,
@@ -60,6 +60,9 @@ const retirementFault = vi.hoisted(() => ({
   metaPath: "",
   journalPath: "",
   journalRenames: 0,
+  failPromotionSync: false,
+  rejectStageUntilReserveReleased: false,
+  stageSpaceFailures: 0,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -80,6 +83,30 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         throw error;
       }),
     ),
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const path = String(args[0]);
+      if (
+        retirementFault.rejectStageUntilReserveReleased &&
+        path.startsWith(retirementFault.metaPath + ".retirement-") &&
+        existsSync(retirementFault.credentialsPath + ".reserve.0")
+      ) {
+        retirementFault.stageSpaceFailures += 1;
+        throw Object.assign(new Error("staging disk is full"), {
+          code: "ENOSPC",
+        });
+      }
+      const handle = await actual.open(...args);
+      if (
+        retirementFault.failPromotionSync &&
+        retirementFault.journalRenames >= 2 &&
+        path === dirname(retirementFault.metaPath)
+      ) {
+        vi.spyOn(handle, "sync").mockRejectedValue(
+          Object.assign(new Error("directory sync failed"), { code: "EIO" }),
+        );
+      }
+      return handle;
+    },
     unlink: vi.fn((path: Parameters<typeof actual.unlink>[0]) => {
       if (
         retirementFault.phase === "unlink" &&
@@ -92,7 +119,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }),
     rename: vi.fn((...args: Parameters<typeof actual.rename>) => {
       const [src, dst] = args.map(String);
-      if (retirementFault.phase !== "" && dst === retirementFault.journalPath)
+      if (
+        (retirementFault.phase !== "" || retirementFault.failPromotionSync) &&
+        dst === retirementFault.journalPath
+      )
         retirementFault.journalRenames += 1;
       if (
         (retirementFault.phase === "journal" &&
@@ -358,6 +388,51 @@ describe("credentials mutation store", () => {
       }),
     ]);
     expect((await next.read())?.token).toBe("released-rotation");
+  });
+
+  it.skipIf(isWindows)(
+    "holds a visibly promoted receipt until the parent directory sync succeeds",
+    async () => {
+      const store = makeStore(refreshStub(rotateOk).fn);
+      await seedSignedIn(store);
+      retirementFault.metaPath = metaPath;
+      retirementFault.journalPath = credentialsRetirementsPath(credentialsPath);
+      retirementFault.journalRenames = 0;
+      retirementFault.failPromotionSync = true;
+      try {
+        expect((await store.signOut(null, undefined)).outcome).toBe(
+          "commit-failed",
+        );
+        expect(retirementFault.journalRenames).toBe(2);
+        const restarted = makeStore(refreshStub(rotateOk).fn);
+        await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
+          "directory sync failed",
+        );
+      } finally {
+        retirementFault.failPromotionSync = false;
+      }
+      expect((await store.readAccountRetirements(500)).receipts).toHaveLength(
+        1,
+      );
+    },
+  );
+
+  it("uses the credential reserve when creating its publication stage hits ENOSPC", async () => {
+    const store = makeStore(refreshStub(rotateOk).fn);
+    await seedSignedIn(store);
+    writeFileSync(credentialsPath + ".reserve.0", "fixture reserve");
+    retirementFault.metaPath = metaPath;
+    retirementFault.credentialsPath = credentialsPath;
+    retirementFault.stageSpaceFailures = 0;
+    retirementFault.rejectStageUntilReserveReleased = true;
+    try {
+      expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
+      expect(retirementFault.stageSpaceFailures).toBe(1);
+      expect(existsSync(credentialsPath + ".reserve.0")).toBe(false);
+    } finally {
+      retirementFault.rejectStageUntilReserveReleased = false;
+    }
+    expect((await store.readAccountRetirements(500)).receipts).toHaveLength(1);
   });
 
   it("defers retirement evidence during a concurrent credential write", async () => {

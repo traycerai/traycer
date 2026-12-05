@@ -470,7 +470,10 @@ export class FileTokenStore {
     if (this.disposed) return;
     if (
       observation.kind === "unresolved-absence" ||
-      (observation.kind === "unavailable" && this.watchReadPending)
+      (observation.kind === "unavailable" && this.watchReadPending) ||
+      (observation.kind === "present" &&
+        observation.retirementReadDeferred &&
+        observation.file?.token !== this.fileIdentity?.token)
     ) {
       this.scheduleWatchReadRetry();
       return;
@@ -546,16 +549,18 @@ export class FileTokenStore {
       ) {
         throw new Error("credentials file is unavailable");
       }
-      if (
-        observation.kind === "present" &&
-        this.rememberFile(observation.file, revision)
-      ) {
-        if (observation.retirementReadDeferred) this.scheduleWatchReadRetry();
-        else
-          this.publishAccountRetirements(
-            observation.retirementHistory,
-            revision,
-          );
+      if (observation.kind === "present") {
+        // A direct read must not make a changed credential look already
+        // observed to the watcher while its retirement evidence is deferred.
+        if (!observation.retirementReadDeferred) {
+          if (this.rememberFile(observation.file, revision))
+            this.publishAccountRetirements(
+              observation.retirementHistory,
+              revision,
+            );
+        } else if (this.fileIdentity === null) {
+          this.rememberFile(observation.file, revision);
+        }
       }
       return observation.served;
     });

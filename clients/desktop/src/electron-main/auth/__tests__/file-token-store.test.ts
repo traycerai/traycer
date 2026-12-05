@@ -4315,6 +4315,80 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       2 * WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
     );
 
+    it(
+      "publishes the named retirement before announcing a successor delayed by the credential lock",
+      async () => {
+        const notices: Array<(event: string, file: string) => void> = [];
+        const writer = new FileTokenStore({
+          environment: ENVIRONMENT,
+          authnBaseUrl: AUTHN_BASE_URL,
+          watchImpl: (directory) => watch(directory, () => undefined),
+        });
+        const watcher = new FileTokenStore({
+          environment: ENVIRONMENT,
+          authnBaseUrl: AUTHN_BASE_URL,
+          watchImpl: (directory, listener) => {
+            notices.push(listener);
+            return watch(directory, () => undefined);
+          },
+        });
+        stores.push(writer, watcher);
+        await writer.signIn(
+          { token: "before-logout", refreshToken: "fixture-refresh" },
+          IDENTITY,
+        );
+        expect((await watcher.get())?.token).toBe("before-logout");
+        await writer.delete(undefined);
+        await writer.signIn(
+          { token: "after-logout", refreshToken: "fixture-refresh" },
+          IDENTITY,
+        );
+        const lock = await acquireCredentialsLock({
+          lockPath: credentialsPath() + ".lock",
+          reason: "other writer",
+          waitMs: 2_000,
+          pollIntervalMs: 50,
+          signal: null,
+        });
+        if (!lock.acquired) throw new Error("Credential lock was not acquired");
+        const order: string[] = [];
+        const updated = Promise.withResolvers<void>();
+        const backoff = Promise.withResolvers<void>();
+        const originalSetTimeout = globalThis.setTimeout;
+        const timer = vi
+          .spyOn(globalThis, "setTimeout")
+          .mockImplementation((callback, delay, ...args) => {
+            if (delay === 1_000) backoff.resolve();
+            return originalSetTimeout(callback, delay, ...args);
+          });
+        const stopHistory = watcher.onAccountRetirements((history) => {
+          if (history?.receipts.length === 1) order.push("retirement");
+        });
+        const stopChange = watcher.subscribe((change) => {
+          if (change.present) {
+            order.push("successor");
+            updated.resolve();
+          }
+        });
+        try {
+          const [deliver] = notices;
+          deliver("rename", basename(credentialsPath()));
+          await backoff.promise;
+          expect(order).toEqual([]);
+          await lock.handle.release();
+          deliver("rename", basename(credentialsPath()));
+          await updated.promise;
+          expect(order).toEqual(["retirement", "successor"]);
+        } finally {
+          timer.mockRestore();
+          stopChange();
+          stopHistory();
+          await lock.handle.release();
+        }
+      },
+      WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
+    );
+
     it.each(["transient", "persistent"] as const)(
       "handles a single real logout notice through a %s post-ENOENT WAL error",
       async (fault) => {

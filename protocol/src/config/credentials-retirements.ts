@@ -1,7 +1,8 @@
-import { lstat, open, readFile, unlink } from "node:fs/promises";
+import { lstat, open, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { inspectCredentialsFile } from "./credentials";
 import {
+  credentialsWrite,
   errorCode,
   renameWithWindowsRetry,
   writeJsonFileAtomic,
@@ -121,7 +122,7 @@ async function writeJournal(
 async function syncFile(path: string): Promise<void> {
   const handle = await open(path, "r");
   try {
-    await handle.sync();
+    await credentialsWrite(() => handle.sync());
   } finally {
     await handle.close();
   }
@@ -151,7 +152,7 @@ async function abandon(
 ): Promise<RetirementJournal> {
   const next = { ...journal, pending: null };
   await writeJournal(paths, next);
-  await unlink(stage);
+  await credentialsWrite(() => unlink(stage));
   await syncDirectory(stage);
   return next;
 }
@@ -180,6 +181,9 @@ export async function reconcileRetirements(
       await writeJournal(paths, seed);
     return reconcilePending(paths, core, seed);
   }
+  // The previous writer may have renamed the journal and failed its directory
+  // sync. A visible replacement alone cannot publish account retirement.
+  await syncDirectory(paths.metaPath);
   return reconcilePending(paths, core, journal);
 }
 
@@ -259,13 +263,16 @@ export async function publishRetirementPrepare(
   if (journal.pending !== null)
     throw new Error("Unresolved credential retirement");
   const stage = stagePath(paths, receipt.id);
-  const handle = await open(stage, "wx", OWNER_ONLY);
-  try {
-    await handle.writeFile(JSON.stringify(prepare, null, 2) + "\n");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
+  const handle = await credentialsWrite(() => open(stage, "wx", OWNER_ONLY));
+  await handle.close();
+  // A fresh r+ open restarts at offset zero after a partial write. Only this
+  // lock holder can write the exclusively created stage.
+  await credentialsWrite(() =>
+    writeFile(stage, JSON.stringify(prepare, null, 2) + "\n", {
+      flag: "r+",
+      flush: true,
+    }),
+  );
   await syncDirectory(stage);
   const prepared = { ...journal, pending: receipt };
   await writeJournal(paths, prepared);
