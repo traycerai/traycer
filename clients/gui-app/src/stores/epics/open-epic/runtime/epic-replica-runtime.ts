@@ -1787,6 +1787,10 @@ export function createEpicReplicaRuntime(
     records.overlay.invalidateDeleteAssociations();
     poolRecordsAuthority = null;
     poolStatusAuthority = null;
+    if (taskReady) {
+      taskReady = false;
+      delivery.publish({ poolTaskStatus: null });
+    }
     records.clearUnsyncedQueue();
     if (replacesTransportUnderReset(cause)) {
       control.beginFreshCycle();
@@ -1857,14 +1861,6 @@ export function createEpicReplicaRuntime(
     });
   }
 
-  /**
-   * An adapter asking for the replica to be rebuilt.
-   *
-   * COALESCED by construction: every lane routes here, and one transition
-   * reported by several produces one rebuild. That is the design the seam names
-   * - two lanes each asking once for one real epoch change is two true
-   * statements, not two replacements.
-   */
   function holdsNamedComputerBody(): boolean {
     return (
       getCurrentUserId() !== null &&
@@ -1874,6 +1870,14 @@ export function createEpicReplicaRuntime(
     );
   }
 
+  /**
+   * An adapter asking for the replica to be rebuilt.
+   *
+   * COALESCED by construction: every lane routes here, and one transition
+   * reported by several produces one rebuild. That is the design the seam names
+   * - two lanes each asking once for one real epoch change is two true
+   * statements, not two replacements.
+   */
   function replaceForAuthority(
     reason: ReplicaReplacementReason,
     transition: ReplicaTransitionToken,

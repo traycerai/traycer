@@ -11,51 +11,46 @@ import type {
 
 type ActionMode = "write" | "comment" | "navigate";
 
-function hasCurrentArtifact(
-  state: OpenEpicState,
-  artifactId: string,
-  artifactKind: string,
-): boolean {
-  return (
-    !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
-    Object.hasOwn(state.artifacts.byId, artifactId) &&
-    state.artifacts.byId[artifactId].kind === artifactKind
-  );
-}
-
-function hasCurrentDisplay(
+function displayIsSuspended(
   handle: OpenEpicStoreHandle,
   state: OpenEpicState,
   artifactId: string,
 ): boolean {
   const target = handle.getBodyTarget?.(artifactId) ?? null;
   return (
-    target !== null &&
-    target.attachment ===
-      state.artifactRooms.attachmentByArtifactId?.[artifactId] &&
-    target.docGuid === state.artifactRooms.docGuidByArtifactId?.[artifactId] &&
-    !state.isArtifactBodyReconnecting(artifactId)
+    target === null ||
+    target.attachment !==
+      state.artifactRooms.attachmentByArtifactId?.[artifactId] ||
+    target.docGuid !== state.artifactRooms.docGuidByArtifactId?.[artifactId] ||
+    state.isArtifactBodyReconnecting(artifactId)
   );
 }
 
-function serverBodyReady(
+function serverBodyStatus(
   handle: OpenEpicStoreHandle,
   state: OpenEpicState,
   artifactId: string,
   artifactKind: string,
-): boolean {
-  return (
-    hasCurrentArtifact(state, artifactId, artifactKind) &&
-    state.poolTaskStatus !== "replace" &&
+): "ready" | "held" | "unavailable" {
+  if (state.poolTaskStatus === "replace") return "held";
+  const rooms = state.artifactRooms;
+  if (state.installedArm === "lanes") {
+    if (displayIsSuspended(handle, state, artifactId))
+      return state.getArtifactFragment(artifactId) === null
+        ? "unavailable"
+        : "held";
+  }
+  return !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
+    Object.hasOwn(state.artifacts.byId, artifactId) &&
+    state.artifacts.byId[artifactId].kind === artifactKind &&
     state.hostTransportStatus === "open" &&
     !state.writeSessionEnded &&
     !state.accessLost &&
     state.epicDeleted === null &&
     state.getArtifactBodyAvailability(artifactId) === "ready" &&
-    state.artifactRooms.reconnectingByArtifactId?.[artifactId] !== true &&
-    (state.installedArm !== "lanes" ||
-      hasCurrentDisplay(handle, state, artifactId))
-  );
+    rooms.reconnectingByArtifactId?.[artifactId] !== true
+    ? "ready"
+    : "unavailable";
 }
 
 function permitsMode(
@@ -114,23 +109,15 @@ export function useArtifactServerActions(args: {
     hasPositiveLoss,
   } = args;
   const presentation = use(EpicSessionPresentationContext);
-  const bodyReady = useStore(handle.store, (state) =>
-    serverBodyReady(handle, state, artifactId, artifactKind),
-  );
-  const retained = useStore(
-    handle.store,
-    (state) =>
-      state.poolTaskStatus === "replace" ||
-      (state.installedArm === "lanes" &&
-        state.getArtifactFragment(artifactId) !== null &&
-        !hasCurrentDisplay(handle, state, artifactId)),
+  const body = useStore(handle.store, (state) =>
+    serverBodyStatus(handle, state, artifactId, artifactKind),
   );
   const serverReady =
-    bodyReady &&
+    body === "ready" &&
     !held &&
     (presentation === null || presentation.kind === "ready");
   const isMovePending =
-    held || retained || presentation?.kind === "establishing";
+    held || body === "held" || presentation?.kind === "establishing";
   const blockChrome =
     isMovePending || (presentation !== null && presentation.kind !== "ready");
   const canWrite = serverReady && editable;
@@ -144,7 +131,7 @@ export function useArtifactServerActions(args: {
   const check = useCallback(
     (mode: ActionMode): boolean => {
       const state = handle.store.getState();
-      if (!serverBodyReady(handle, state, artifactId, artifactKind))
+      if (serverBodyStatus(handle, state, artifactId, artifactKind) !== "ready")
         return false;
       if (presentation !== null) {
         const snapshot = getEpicSessionController().readTabSnapshot(

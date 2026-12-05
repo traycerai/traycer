@@ -146,6 +146,32 @@ describe("useArtifactServerActions", () => {
     await waitFor(() => expect(hook.result.current.canWriteNow()).toBe(false));
   });
 
+  it("withdraws actions when the mounted display no longer matches projected body proof", async () => {
+    const { handle, artifactId, hook } = await openReadyScenario(
+      "server-actions-display-proof-gap",
+    );
+    const displayed = handle.getDisplayedBodyTarget?.(artifactId) ?? null;
+    expect(displayed).not.toBeNull();
+    expect(hook.result.current.canWriteNow()).toBe(true);
+    expect(hook.result.current.canCommentNow()).toBe(true);
+
+    act(() => {
+      handle.store.setState((state) => ({
+        artifactRooms: {
+          ...state.artifactRooms,
+          attachmentByArtifactId: {
+            ...state.artifactRooms.attachmentByArtifactId,
+            [artifactId]: "synthetic-next-attachment",
+          },
+        },
+      }));
+    });
+
+    expect(hook.result.current.canWriteNow()).toBe(false);
+    expect(hook.result.current.canCommentNow()).toBe(false);
+    expect(handle.getDisplayedBodyTarget?.(artifactId)).toBe(displayed);
+  });
+
   it("rejects a tombstone synchronously while the live row is still present", async () => {
     const { handle, artifactId, hook } = await openReadyScenario(
       "server-actions-tombstone-window",
