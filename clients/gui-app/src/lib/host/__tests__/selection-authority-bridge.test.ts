@@ -1005,12 +1005,12 @@ describe("mountSelectionAuthorityBridge", () => {
       kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
       await start();
       sequence.push(
-        `ready:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}`,
+        `ready:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
       );
       relay.sendHostAttachment("host_detached");
       authority.clock.advance(90_000);
       sequence.push(
-        `lost:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}`,
+        `lost:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
       );
       toastSpy.mockClear();
       await new Promise<void>((resolve) => {
@@ -1032,8 +1032,8 @@ describe("mountSelectionAuthorityBridge", () => {
         `stable:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
       );
       expect(sequence).toEqual([
-        "ready:host-1/computer",
-        "lost:null/pool",
+        "ready:host-1/computer/notice:0",
+        "lost:null/pool/notice:0",
         "returned:host-1/pool/notice:0",
         "credit:host-1/computer/notice:0",
         "stable:host-1/computer/notice:0",
