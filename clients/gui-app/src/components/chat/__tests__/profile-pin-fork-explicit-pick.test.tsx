@@ -30,6 +30,7 @@ const dialogMocks = vi.hoisted(() => ({
   providersByClient: new Map<unknown, ProviderCliState[]>(),
   removedByClient: new Map<unknown, RemovedProviderProfile[]>(),
   clientsByHostId: new Map<string, unknown>(),
+  profiles: [] as ProviderProfile[],
 }));
 
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -130,11 +131,34 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 vi.mock("@/components/home/pickers/harness-model-picker", async () => {
   const { commitSelection } =
     await import("@/stores/composer/commit-selection");
+  const { ProfileDropdown } = await import("@/components/providers/profile-dropdown");
+  const { resolveProfilePin } = await import("@/components/providers/provider-profile-model");
   return {
     HarnessModelPicker: (props: {
       readonly store: Parameters<typeof commitSelection>[0];
     }) => (
       <>
+        <ProfileDropdown
+          providerLabel="Claude"
+          profiles={dialogMocks.profiles}
+          pin={resolveProfilePin(dialogMocks.profiles, [], "row-a")}
+          unresolvedTriggerProfile={null}
+          onSelectProfile={(profileId) => {
+            commitSelection(props.store, "claude", "claude-opus-4-7", profileId);
+          }}
+          onCreateProfile={null}
+          createProfileDisabled={false}
+          createProfileDisabledReason={undefined}
+          shortcutHintForIndex={() => null}
+          profileEnablementPending={null}
+          contentContainer={null}
+          onCloseAutoFocus={null}
+          usagePresentation={null}
+          eligibilityControls={null}
+          admissionByProfileId={null}
+          showTerminalBadge
+          terminalComputerName={null}
+        />
         <button
           type="button"
           aria-label="Pick row-b"
@@ -172,7 +196,17 @@ vi.mock("@/components/home/pickers/agent-mode-toggle", () => ({
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
   () => ({
-    ActiveHostWorkspaceControls: () => null,
+    ActiveHostWorkspaceControls: (props: {
+      readonly hostScope: { readonly onSelect: (hostId: string) => void };
+    }) => (
+      <button
+        type="button"
+        aria-label="Select other host"
+        onClick={() => props.hostScope.onSelect("other-host-id")}
+      >
+        Select other host
+      </button>
+    ),
   }),
 );
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
@@ -253,6 +287,7 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
 }
 
 const TAB_HOST_CLIENT = buildHostClient("tab-host-id");
+const OTHER_HOST_CLIENT = buildHostClient("other-host-id");
 
 function managed(input: {
   readonly profileId: string;
@@ -272,7 +307,10 @@ function managed(input: {
   });
 }
 
-function forkTarget(profileId: string | null): ChatForkDialogTarget {
+function forkTarget(
+  profileId: string | null,
+  initialHostId: string | null,
+): ChatForkDialogTarget {
   return {
     sourceChatId: "source-chat",
     sourceChatTitle: "Source chat",
@@ -296,7 +334,7 @@ function forkTarget(profileId: string | null): ChatForkDialogTarget {
     seedIntentOverride: null,
     carriedInterviews: "settled",
     forkMode: "plain",
-    initialHostId: null,
+    initialHostId,
     onlyHostIds: null,
     stagedSandbox: null,
     carriesComposerDraft: false,
@@ -307,6 +345,7 @@ function install(input: {
   readonly profiles: readonly ProviderProfile[];
   readonly removed: readonly RemovedProviderProfile[];
 }): void {
+  dialogMocks.profiles = [...input.profiles];
   dialogMocks.providersByClient.set(TAB_HOST_CLIENT, [
     providerState({
       providerId: "claude-code",
@@ -349,8 +388,10 @@ const rowC = managed({
   aliases: ["row-a"],
 });
 
-function renderForkDialog(): { readonly rerender: () => void } {
-  const target = forkTarget("row-a");
+function renderForkDialog(): {
+  readonly rerender: () => void;
+} {
+  const target = forkTarget("row-a", null);
   const ui = (
     <ChatForkDialog
       open
@@ -370,9 +411,18 @@ describe("ChatForkDialog explicit account pick", () => {
     dialogMocks.removedByClient.clear();
     dialogMocks.clientsByHostId.clear();
     dialogMocks.clientsByHostId.set("tab-host-id", TAB_HOST_CLIENT);
+    dialogMocks.clientsByHostId.set("other-host-id", OTHER_HOST_CLIENT);
     dialogMocks.createMutate.mockReset();
     install({ profiles: [rowA, rowB], removed: [] });
   });
+
+  async function chooseBetaAccount(): Promise<void> {
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Claude profile: Alpha" }),
+      { button: 0, ctrlKey: false },
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Beta" }));
+  }
 
   afterEach(() => {
     cleanup();
@@ -380,8 +430,28 @@ describe("ChatForkDialog explicit account pick", () => {
 
   it("a list update that moves the seed to an alias keeps the picked account", async () => {
     const { rerender } = renderForkDialog();
-    fireEvent.click(screen.getByRole("button", { name: "Pick row-b" }));
+    await chooseBetaAccount();
     install({ profiles: [rowB, rowC], removed: [] });
+    rerender();
+    // The corrected seed now equals the explicit pick. Losing the alias in a
+    // subsequent answer must not make that corrected value look unchosen.
+    install({ profiles: [rowB], removed: [] });
+    rerender();
+    const request = await submitFork();
+    expect(request.settings?.profileId).toBe("row-b");
+  });
+
+  it("keeps an explicit pick after the seed alias is added and later disappears", async () => {
+    const { rerender } = renderForkDialog();
+    await chooseBetaAccount();
+    const betaWithSeedAlias = managed({
+      profileId: "row-b",
+      label: "Beta",
+      aliases: ["row-a"],
+    });
+    install({ profiles: [betaWithSeedAlias], removed: [] });
+    rerender();
+    install({ profiles: [rowB], removed: [] });
     rerender();
     const request = await submitFork();
     expect(request.settings?.profileId).toBe("row-b");
@@ -389,7 +459,7 @@ describe("ChatForkDialog explicit account pick", () => {
 
   it("a list update that drops the seed keeps the picked account", async () => {
     const { rerender } = renderForkDialog();
-    fireEvent.click(screen.getByRole("button", { name: "Pick row-b" }));
+    await chooseBetaAccount();
     install({ profiles: [rowB], removed: [] });
     rerender();
     const request = await submitFork();
@@ -414,5 +484,17 @@ describe("ChatForkDialog explicit account pick", () => {
       model: "claude-sonnet-4-5",
       profileId: "row-c",
     });
+  });
+
+  it("does not carry an explicit host-local pick when the fork is retargeted", async () => {
+    renderForkDialog();
+    await chooseBetaAccount();
+    dialogMocks.providersByClient.set(OTHER_HOST_CLIENT, [
+      providerState({ providerId: "claude-code", authStatus: "authenticated", profiles: [] }),
+    ]);
+    dialogMocks.removedByClient.set(OTHER_HOST_CLIENT, []);
+    fireEvent.click(screen.getByRole("button", { name: "Select other host" }));
+    const request = await submitFork();
+    expect(request.settings?.profileId).not.toBe("row-b");
   });
 });

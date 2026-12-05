@@ -79,10 +79,9 @@ export function railEntryKey(harnessId: GuiHarnessId): string {
 }
 
 /**
- * Resolves which profile is "active" for a harness: the reducer's browsed
- * `activeProfileId` if it belongs to this harness, else the composer's
- * already-committed `selectedProfileId`, else the harness's first selectable
- * profile. A committed account stays the active one whatever the list says
+ * Resolves which profile is "active" for a harness: the composer's
+ * committed `selectedProfileId`, else the reducer's browsed account when it
+ * belongs to this harness, else the harness's first selectable profile. A committed account stays the active one whatever the list says
  * about it (listed, Terminal, removed, or an id the list does not resolve), so
  * choosing a model or re-clicking the selected provider never replaces it;
  * only an account row does.

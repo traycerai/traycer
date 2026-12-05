@@ -599,7 +599,7 @@ describe("resolveActiveProfileForHarness", () => {
     ).toBeNull();
   });
 
-  it("prefers the browsed profile id when it belongs to this harness", () => {
+  it("keeps the committed profile when the browsed profile is stale", () => {
     expect(
       resolveActiveProfileForHarness({
         harnessId: "claude",
@@ -608,7 +608,7 @@ describe("resolveActiveProfileForHarness", () => {
         browsedProfileId: "work-uuid",
         selectedProfileId: null,
       }),
-    ).toBe("work-uuid");
+    ).toBeNull();
   });
 
   it("falls back to the selected profile id when the browsed one doesn't belong here", () => {

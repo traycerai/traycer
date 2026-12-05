@@ -340,12 +340,42 @@ function installUnknownPinList(): void {
   ];
 }
 
+function installAmbientResolvedList(): void {
+  mocks.providers = [providerState({
+    providerId: "claude-code",
+    authStatus: "authenticated",
+    profiles: [legacyProfile({
+      profileId: "ambient",
+      label: "Terminal",
+      kind: "ambient",
+      enabled: true,
+      authStatus: "authenticated",
+    })],
+  })];
+}
+
+function installNamedAliasList(): void {
+  mocks.providers = [providerState({
+    providerId: "claude-code",
+    authStatus: "authenticated",
+    profiles: [legacyProfile({
+      profileId: "loc-new",
+      label: "Work",
+      kind: "managed",
+      enabled: true,
+      authStatus: "authenticated",
+      aliases: ["ambient"],
+    })],
+  })];
+}
+
 interface RenderedPicker {
   readonly store: ComposerToolbarStore;
   readonly emitted: ChatRunSettings[];
+  readonly rerender: () => void;
 }
 
-function renderPicker(): RenderedPicker {
+function renderPicker(profileId: string): RenderedPicker {
   const emitted: RenderedPicker["emitted"] = [];
   const store = createComposerToolbarStore({
     purpose: "run",
@@ -357,7 +387,7 @@ function renderPicker(): RenderedPicker {
       selection: {
         harnessId: "claude",
         modelSlug: "claude-main",
-        profileId: "rec-old",
+        profileId,
       },
       reasoning: "",
       serviceTier: "",
@@ -369,7 +399,7 @@ function renderPicker(): RenderedPicker {
     ultracodeCarried: false,
     hostId: HOST_ID,
   });
-  render(
+  const ui = (
     <SurfaceActivityProvider active>
       <TooltipProvider delayDuration={0}>
         <HarnessModelPicker
@@ -388,9 +418,10 @@ function renderPicker(): RenderedPicker {
           embedding={null}
         />
       </TooltipProvider>
-    </SurfaceActivityProvider>,
+    </SurfaceActivityProvider>
   );
-  return { store, emitted };
+  const view = render(ui);
+  return { store, emitted, rerender: () => view.rerender(ui) };
 }
 
 async function openPicker(): Promise<void> {
@@ -412,7 +443,7 @@ describe("a chat pinned to an account the list does not resolve", () => {
   });
 
   it("a different model row keeps the pinned account", async () => {
-    const { store, emitted } = renderPicker();
+    const { store, emitted } = renderPicker("rec-old");
     await openPicker();
 
     fireEvent.click(screen.getByRole("option", { name: /claude-other/ }));
@@ -428,7 +459,7 @@ describe("a chat pinned to an account the list does not resolve", () => {
   });
 
   it("the Claude rail entry keeps the pinned account", async () => {
-    const { store, emitted } = renderPicker();
+    const { store, emitted } = renderPicker("rec-old");
     await openPicker();
 
     fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
@@ -440,7 +471,7 @@ describe("a chat pinned to an account the list does not resolve", () => {
   });
 
   it("an explicit account row still commits that account", async () => {
-    const { store } = renderPicker();
+    const { store } = renderPicker("rec-old");
     await openPicker();
 
     fireEvent.pointerDown(
@@ -453,7 +484,7 @@ describe("a chat pinned to an account the list does not resolve", () => {
   });
 
   it("shows the unavailable label without naming another account", async () => {
-    renderPicker();
+    renderPicker("rec-old");
     await openPicker();
     const trigger = screen.getByRole("button", {
       name: `Claude profile: ${unknownProfileLabel}`,
@@ -464,6 +495,50 @@ describe("a chat pinned to an account the list does not resolve", () => {
     );
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
     await screen.findByRole("menu");
-    expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
+    expect(screen.queryByRole("menuitem", { current: true })).toBeNull();
+  });
+
+  it("keeps an unresolved named pin visible when the settled provider has no rows", async () => {
+    mocks.providers = [
+      providerState({ providerId: "claude-code", authStatus: "authenticated", profiles: [] }),
+    ];
+    renderPicker("rec-old");
+    await openPicker();
+
+    expect(
+      screen.getByRole("button", { name: `Claude profile: ${unknownProfileLabel}` }),
+    ).toBeDefined();
+    const modelTrigger = screen.getByRole("button", { name: /^claude-main/ });
+    fireEvent.pointerOver(modelTrigger);
+    expect(await screen.findByText("Unavailable")).toBeDefined();
+  });
+
+  it("a model click uses the newly resolved seed pin", async () => {
+    installAmbientResolvedList();
+    const { store, rerender } = renderPicker("ambient");
+    await openPicker();
+
+    installNamedAliasList();
+    rerender();
+    const state = store.getState();
+    state.followSeedProfile(state.seedKey, "loc-new");
+    rerender();
+    expect(store.getState().selection.profileId).toBe("loc-new");
+    fireEvent.click(screen.getByRole("option", { name: /claude-other/ }));
+    expect(store.getState().selection.profileId).toBe("loc-new");
+
+  });
+
+  it("a rail click uses the newly resolved seed pin", async () => {
+    installAmbientResolvedList();
+    const { store, rerender } = renderPicker("ambient");
+    await openPicker();
+    installNamedAliasList();
+    rerender();
+    const state = store.getState();
+    state.followSeedProfile(state.seedKey, "loc-new");
+    rerender();
+    fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+    expect(store.getState().selection.profileId).toBe("loc-new");
   });
 });
