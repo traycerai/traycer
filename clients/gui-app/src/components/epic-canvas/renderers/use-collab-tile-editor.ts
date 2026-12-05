@@ -520,7 +520,6 @@ export function useCollabTileEditor(
         outgoingMutations += 1;
       };
       const scroller = scrollContainerRef?.current ?? null;
-      const scrollTop = scroller?.scrollTop ?? 0;
       let status: "prepared" | "installed" | "disposed" | "failed" = "prepared";
       const validate = () => status === "prepared" && !editor.isDestroyed;
       return {
@@ -587,13 +586,11 @@ export function useCollabTileEditor(
                   assertFresh();
                 }, releaseCandidate);
                 publishFocusedCursor(editor, binding);
-                if (scroller !== null) {
-                  scroller.scrollTop =
-                    anchor === null
-                      ? scrollTop
-                      : scrollTop +
-                        editor.view.coordsAtPos(anchor.position).top -
-                        anchor.top;
+                if (scroller !== null && anchor !== null) {
+                  const delta =
+                    editor.view.coordsAtPos(anchor.position).top - anchor.top;
+                  // Measuring the mapped anchor can flush native scroll anchoring.
+                  if (delta !== 0) scroller.scrollTop += delta;
                 }
                 assertFresh();
               });

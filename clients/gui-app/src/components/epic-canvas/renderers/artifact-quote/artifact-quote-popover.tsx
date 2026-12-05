@@ -86,11 +86,18 @@ export function ArtifactQuotePopover(props: ArtifactQuotePopoverProps) {
   // would otherwise be sent from nowhere in particular. Re-subscribed per
   // remap so the handler always maps from the range it last produced.
   const handleTransaction = useEffectEvent(
-    (event: { transaction: Transaction }) => {
+    (event: {
+      transaction: Transaction;
+      appendedTransactions?: readonly Transaction[];
+    }) => {
       if (!event.transaction.docChanged) return;
       const current = rangeRef.current;
-      const from = event.transaction.mapping.map(current.from, 1);
-      const to = event.transaction.mapping.map(current.to, -1);
+      let from = event.transaction.mapping.map(current.from, 1);
+      let to = event.transaction.mapping.map(current.to, -1);
+      for (const appended of event.appendedTransactions ?? []) {
+        from = appended.mapping.map(from, 1);
+        to = appended.mapping.map(to, -1);
+      }
       if (from >= to) {
         onDone();
         return;

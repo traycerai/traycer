@@ -41,6 +41,83 @@ function viewportBody(tail: string) {
 }
 
 describe("collaborative tile editor handoff", () => {
+  it.each(["editor", "linked-artifact index"])(
+    "preserves the browser's scroll adjustment over the %s",
+    async (surface) => {
+      const outgoing = body("Old body");
+      const successor = body("A longer successor body");
+      const scroller = document.createElement("div");
+      const registration: { handoff: EditorHandoff | null } = { handoff: null };
+      const hook = renderHook(() =>
+        useCollabTileEditor({
+          ...outgoing,
+          editable: true,
+          user: { name: "Synthetic", color: "#112233" },
+          onCommentShortcut: null,
+          anchorScope: null,
+          placeholderText: "Start",
+          titlePlaceholderText: "Title",
+          scrollContainerRef: { current: scroller },
+          registerHandoff(handoff) {
+            registration.handoff = handoff;
+            return () => {
+              registration.handoff = null;
+            };
+          },
+        }),
+      );
+      await waitFor(() =>
+        expect(hook.result.current?.state.doc.textContent).toBe("Old body"),
+      );
+      const editor = hook.result.current;
+      const handoff = registration.handoff;
+      if (editor === null || handoff === null)
+        throw new Error("Expected editor handoff");
+      document.body.append(scroller);
+      const index = document.createElement("aside");
+      index.textContent = "Linked artifacts";
+      scroller.append(editor.view.dom, index);
+      Object.defineProperty(scroller, "clientHeight", { value: 220 });
+      scroller.scrollTop = 646;
+      const nativeOffset = 998;
+      const inEditor = surface === "editor";
+      vi.spyOn(editor.view, "posAtCoords").mockReturnValue(
+        inEditor ? { pos: 1, inside: 0 } : null,
+      );
+      const before = editor.state.doc;
+      const coords = vi
+        .spyOn(editor.view, "coordsAtPos")
+        .mockImplementation(() => {
+          if (editor.state.doc === before)
+            return { top: 20, bottom: 40, left: 0, right: 100 };
+          // Reading the mapped geometry flushes native anchoring. A small
+          // remaining delta still needs to be applied to the new scroll offset.
+          scroller.scrollTop = nativeOffset;
+          return { top: 26, bottom: 46, left: 0, right: 100 };
+        });
+      const applyNativeScroll = () => {
+        scroller.scrollTop = nativeOffset;
+      };
+      if (!inEditor) editor.on("transaction", applyNativeScroll);
+      try {
+        const proposal = handoff.prepareInstall(successor);
+        if (proposal === null) throw new Error("Expected prepared install");
+        act(() => proposal.install());
+        expect(editor.state.doc.textContent).toBe("A longer successor body");
+        expect(scroller.scrollTop).toBe(
+          inEditor ? nativeOffset + 6 : nativeOffset,
+        );
+        if (!inEditor) expect(coords).not.toHaveBeenCalled();
+      } finally {
+        editor.off("transaction", applyNativeScroll);
+        hook.unmount();
+        outgoing.doc.destroy();
+        successor.doc.destroy();
+        scroller.remove();
+      }
+    },
+  );
+
   it("keeps the viewport anchor on the hit side of an untouched Mermaid atom", async () => {
     const first = viewportBody("Unchanged tail");
     const successor = viewportBody("Edited tail");
