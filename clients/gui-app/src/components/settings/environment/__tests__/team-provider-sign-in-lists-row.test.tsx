@@ -6,6 +6,7 @@ import {
   PROVIDER_PROFILE_ACCENT_COLORS,
   type ProviderProfileAccentColor,
 } from "@traycer/protocol/host/provider-schemas";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import {
@@ -126,7 +127,7 @@ describe("a team sign-in that closes before its row is listed", () => {
   });
 
   it.each(["Add a profile", "Sign in again"] as const)(
-    "settles %s as a completed sign-in once the host keeps answering with no profile past the re-ask cap",
+    "keeps %s on Not ready yet while the host answers with no profile past the old re-ask cap, and Done cancels nothing",
     async (entry) => {
       const harness = await mountTeamProviders({
         records: entry === "Sign in again" ? [EXISTING] : [],
@@ -140,15 +141,23 @@ describe("a team sign-in that closes before its row is listed", () => {
         await userEvent.click(
           within(dialog).getByRole("button", { name: "Sign in" }),
         );
+      const asks = () => harness.paramsOf("providers.awaitLogin").length;
+      const pastTheOldCap = AMBIENT_AUTH_PENDING_REPOLL_CAP + 4;
+      for (let step = 0; step < 20 && asks() < pastTheOldCap; step += 1) {
+        await advance(REASK_MS);
+      }
 
-      await advance(REASK_MS * (AMBIENT_AUTH_PENDING_REPOLL_CAP + 1));
-
+      expect(asks()).toBeGreaterThanOrEqual(pastTheOldCap);
+      expect(
+        within(dialog).getByText(PERSON_NOTICE_TEXT.waiting),
+      ).toBeTruthy();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
       await waitFor(() => {
         expect(screen.queryByRole("dialog")).toBeNull();
       });
-      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(
-        AMBIENT_AUTH_PENDING_REPOLL_CAP + 2,
-      );
+      const asked = asks();
+      await advance(REASK_MS * 5);
+      expect(asks()).toBe(asked);
       expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
     },
   );

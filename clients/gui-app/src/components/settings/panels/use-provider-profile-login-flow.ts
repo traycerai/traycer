@@ -250,6 +250,9 @@ function resolveListedOutcome(
   const echoes = echoedProfiles();
   const echoed = profileRowIn(echoes, pending.profileId);
   if (echoed !== null) return named(echoed, echoes);
+  // A row kept from before the failed read predates the answer, so it cannot
+  // say whether the account is still there.
+  if (read.readFailed) return { kind: "list-unread", pending };
   const listed = listing.kind === "row" ? listing.profile : null;
   if (sameEnvironment) {
     if (listed !== null) return named(listed, read.profiles);
@@ -260,7 +263,6 @@ function resolveListedOutcome(
     // A row id is scoped to its environment, even when it also appears in a different list.
     return { kind: "list-unread", pending };
   }
-  if (read.readFailed) return { kind: "list-unread", pending };
   if (pending.restoredExisting) return { kind: "list-unread", pending };
   // A duplicate names a record that already holds the account, so it is listed.
   return pending.kind === "signed-in"
@@ -520,7 +522,6 @@ export type ProviderProfileLoginFlowCodePastePhase =
   | "submitting"
   | "verifying";
 
-/** One projection of a sign-in's progress for both add-profile and reauth. */
 /**
  * What a sign-in the host has, with no row to use, says: its account is not
  * ready yet, or the list records it removed.
@@ -533,6 +534,7 @@ export function resultWithoutRow(
   return null;
 }
 
+/** One projection of a sign-in's progress for both add-profile and reauth. */
 export function providerProfileLoginProgress(
   state: ProviderProfileLoginFlowState,
 ): {

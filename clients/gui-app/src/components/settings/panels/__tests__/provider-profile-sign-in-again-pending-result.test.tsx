@@ -7,10 +7,13 @@ import {
   renderReauth,
   type RecordedCall,
 } from "./provider-profile-sign-in-again-test-support";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi, type Mock } from "vitest";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { toast } from "sonner";
-import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
+import {
+  AMBIENT_AUTH_PENDING_REPOLL_CAP,
+  AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS,
+} from "@/lib/providers/provider-ambient-auth";
 import {
   PERSON_NOTICE_TEXT,
   REMOVED_PROFILE_PIN_TEXT,
@@ -57,6 +60,24 @@ function renderWith(input: {
     holdAwait: false,
     ...input,
   });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/** Moves the fake clock one re-ask at a time until `done` holds. */
+async function advanceUntil(done: () => boolean): Promise<void> {
+  for (let step = 0; step < 100 && !done(); step += 1) {
+    await advance(AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS);
+  }
+  expect(done()).toBe(true);
 }
 
 async function untilAwaited(harness: Harness, count: number): Promise<void> {
@@ -106,22 +127,36 @@ describe("Sign in again while the host has not named the profile", () => {
     },
   );
 
-  it("Done closes the pending panel, cancels nothing and stops asking", async () => {
-    const harness = renderWith({
-      awaitAnswers: Array.from({ length: MORE_ASKS_THAN_THE_OLD_CAP }, () => WAITING),
-      listFailuresAfterAwait: 0,
-      listAfterAwait: undefined,
-    });
-    fireEvent.click(await screen.findByRole("button", { name: "Done" }));
-    await waitFor(() => {
+  it.each(["Done", "Close", "Escape"] as const)(
+    "closing the pending panel by %s cancels nothing, selects nothing and stops asking",
+    async (how) => {
+      vi.useFakeTimers();
+      const harness = renderWith({
+        awaitAnswers: Array.from({ length: 50 }, () => WAITING),
+        listFailuresAfterAwait: 0,
+        listAfterAwait: undefined,
+      });
+      await advanceUntil(
+        () => screen.queryByRole("button", { name: "Done" }) !== null,
+      );
+      const done = screen.getByRole("button", { name: "Done" });
+      if (how === "Escape") {
+        act(() => {
+          done.focus();
+        });
+        fireEvent.keyDown(done, { key: "Escape" });
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: how }));
+      }
       expect(harness.onOpenChange).toHaveBeenCalledWith(false);
-    });
-    harness.closeDialog();
-    const asked = methodCount(harness.calls, "providers.awaitLogin");
-    expect(harness.cancelCount()).toBe(0);
-    expect(harness.selected).not.toHaveBeenCalled();
-    expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(asked);
-  });
+      harness.closeDialog();
+      const asked = methodCount(harness.calls, "providers.awaitLogin");
+      await advance(AMBIENT_AUTH_PENDING_REPOLL_DELAY_MS * 10);
+      expect(methodCount(harness.calls, "providers.awaitLogin")).toBe(asked);
+      expect(harness.cancelCount()).toBe(0);
+      expect(harness.selected).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("Sign in again when the list read after a named result fails", () => {
@@ -155,9 +190,14 @@ describe("Sign in again when the list read after a named result fails", () => {
         listFailuresAfterAwait: 5,
         listAfterAwait: undefined,
       });
-      await screen.findByRole("button", { name: "Retry" });
+      const retry = await screen.findByRole("button", { name: "Retry" });
       if (how === "Escape") {
-        fireEvent.keyDown(document, { key: "Escape" });
+        // The dialog opens with focus on the profile's toggle, whose tooltip
+        // would take the first Escape.
+        act(() => {
+          retry.focus();
+        });
+        fireEvent.keyDown(retry, { key: "Escape" });
       } else {
         fireEvent.click(screen.getByRole("button", { name: "Close" }));
       }
