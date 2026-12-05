@@ -5,7 +5,6 @@ import {
   readLeaseBearer,
   type BearerLease,
 } from "@traycer-clients/shared/auth/bearer-source";
-import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import {
   fetchEnvironmentTransport,
@@ -20,6 +19,7 @@ import {
 } from "../store/credentials-store";
 import { cliCredentialsPath } from "../store/paths";
 import type { HostAuth } from "./host-auth";
+import { matchesTaskSignIn } from "./task-sign-in";
 
 export type SignInSync = "valid" | "transient" | "lost";
 export type OwnRefresh =
@@ -88,7 +88,6 @@ function createEnvironmentCloud(
   followAccount: boolean,
   originalToken: string,
 ): CliEnvironmentCloud {
-  const originalFamily = readAccessTokenFamilyId(originalToken);
   let lease: BearerLease = new MutableBearerLease(auth.token, auth.userId);
   let verifiedToken: string | null = followAccount ? null : auth.token;
   let refreshSpent = false;
@@ -121,7 +120,12 @@ function createEnvironmentCloud(
           stored.user.id !== auth.userId ||
           stored.token.length === 0 ||
           (followAccount &&
-            readAccessTokenFamilyId(stored.token) !== originalFamily)
+            !matchesTaskSignIn(
+              auth.userId,
+              originalToken,
+              stored.user.id,
+              stored.token,
+            ))
         ) {
           verifiedToken = null;
           return "lost";

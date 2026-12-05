@@ -3,14 +3,13 @@
  * credentials, or transport.
  */
 import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { EnvironmentCloud } from "../../../../shared/environment/environment-cloud";
 import {
   AUTHENTICATED_USER_FIXTURE_ID,
   createAuthenticatedUserFixture,
 } from "../../../../shared/test-fixtures/authenticated-user";
-import { cliError, CLI_ERROR_CODES } from "../../runner/errors";
-import type { OwnRefresh } from "../cli-environment-cloud";
 import { checkedTaskBearer, type TaskCloud } from "../task-placement";
 
 const FIXTURE_AT = new Date("2024-01-01T00:00:00Z");
@@ -22,6 +21,48 @@ export const SANDBOX_SELECTION = {
   harnessId: "codex",
   model: "some-model",
 };
+
+export function sandboxCatalogue(): SandboxCatalogue {
+  return {
+    offeredAgents: [SANDBOX_SELECTION.harnessId],
+    providers: [
+      {
+        provider: "firecracker",
+        os: ["linux"],
+        createBudgetMs: 480_000,
+        shape: {
+          cpuMin: 1,
+          cpuMax: 16,
+          cpuStep: 1,
+          memoryPerCpuMinMb: 1024,
+          memoryPerCpuMaxMb: 8192,
+          memoryMinMb: 1024,
+          memoryMaxMb: 65536,
+          memoryStepMb: 1024,
+          diskMinMb: 10240,
+          diskStepMb: 1024,
+          diskMaxMb: 102400,
+          diskDefaultMb: 20480,
+        },
+        shapes: null,
+        suspendFidelity: "memory",
+        stoppedStorage: "snapshot",
+        wakeClass: "resume",
+        dockerInGuest: true,
+        creatable: true,
+        notCreatableReason: null,
+        regions: [
+          {
+            id: "us-east",
+            label: "US East",
+            pricing: null,
+            fromPriceMcPerHour: { awakeMc: 80, suspendedMc: 4, stoppedMc: 2 },
+          },
+        ],
+      },
+    ],
+  };
+}
 
 export function unusedEnvironmentCloud(): EnvironmentCloud {
   return {
@@ -66,8 +107,8 @@ export function taskCloud(email: string | null): TaskCloud {
     email,
     () => "tok",
     async () => "valid",
-    async (_refused, _signal) => "not-own",
     () => undefined,
+    undefined,
   );
 }
 
@@ -75,8 +116,8 @@ export function taskCloudWithState(
   email: string | null,
   bearer: TaskCloud["bearer"],
   synchronize: TaskCloud["synchronize"],
-  refreshSignIn: (refused: string, signal: AbortSignal) => Promise<OwnRefresh>,
   bindLease: TaskCloud["bindLease"],
+  sendTask: TaskCloud["sendTask"] | undefined,
 ): TaskCloud {
   const user = createAuthenticatedUserFixture({});
   const cloud: TaskCloud = {
@@ -87,27 +128,10 @@ export function taskCloudWithState(
       teamSubscriptions: [acmeTeamSubscription()],
     },
     environment: unusedEnvironmentCloud(),
-    sendTask: async (request) => {
-      const sent = request.bearer ?? (await checkedTaskBearer(cloud));
-      const answer = await request.send(sent);
-      if (!request.isUnauthorized(answer)) return answer;
-      let current = await checkedTaskBearer(cloud);
-      if (current === sent) {
-        const outcome = await refreshSignIn(
-          sent,
-          request.signal ?? new AbortController().signal,
-        );
-        current = await checkedTaskBearer(cloud);
-        if (current === sent && outcome === "unreachable")
-          throw cliError({
-            code: CLI_ERROR_CODES.AUTH_NETWORK,
-            message: "traycer: couldn't read your computers. Try again.",
-            details: null,
-            exitCode: 1,
-          });
-      }
-      return current === sent ? answer : request.send(current);
-    },
+    sendTask:
+      sendTask ??
+      (async (request) =>
+        request.send(request.bearer ?? (await checkedTaskBearer(cloud)))),
     bearer,
     synchronize,
     bindLease,

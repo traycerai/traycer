@@ -113,7 +113,7 @@ describe("planTaskSandbox team environment recovery", () => {
 
     await expect(
       planTaskSandbox(cloud, "acme", { harnessId: "codex", model: "test" }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("couldn't read sandbox sizes and prices");
 
     expect(sent).toEqual([`Bearer ${tokenA}`, `Bearer ${tokenB}`]);
   });
@@ -147,5 +147,32 @@ describe("planTaskSandbox team environment recovery", () => {
     ).rejects.toThrow("couldn't read your team's sandbox settings");
 
     expect(sent).toEqual([`Bearer ${tokenA}`]);
+  });
+
+  it("preserves team sign-in rejection when catalogue lookup also fails", async () => {
+    const cloud = await readTaskCloud({
+      token: tokenA,
+      userId: USER_ID,
+      authnBaseUrl: "https://authn.test",
+    });
+    const taskCloud = {
+      ...cloud,
+      user: { ...cloud.user, teamSubscriptions: [acmeTeamSubscription()] },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (new URL(String(input)).pathname === "/api/v3/auth/refresh")
+          return Response.json({
+            token: unsignedJwt({ familyId: "another-family", generation: 1 }),
+            refreshToken: "refresh-new-login",
+          });
+        return Response.json({ error: "expired" }, { status: 401 });
+      }),
+    );
+
+    await expect(
+      planTaskSandbox(taskCloud, "acme", { harnessId: "codex", model: "test" }),
+    ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
   });
 });

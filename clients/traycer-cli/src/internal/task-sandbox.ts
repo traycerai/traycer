@@ -8,6 +8,7 @@ import {
   resolveModelBySlug,
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { EnvironmentTransportError } from "@traycer-clients/shared/environment/environment-cloud";
 import { readConfigurationItemsSettled } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   createAnswerNeedsFreshKey,
@@ -100,6 +101,14 @@ export async function planTaskSandbox(
           isUnauthorized: isUnauthorized401,
         }),
   ]);
+  for (const result of [catalogueResult, environmentResult]) {
+    if (
+      result.status === "rejected" &&
+      result.reason instanceof CliError &&
+      result.reason.code === CLI_ERROR_CODES.AUTH_REJECTED
+    )
+      throw result.reason;
+  }
   if (catalogueResult.status === "rejected") throw catalogueResult.reason;
   if (environmentResult.status === "rejected") throw environmentResult.reason;
   const catalogue = catalogueResult.value;
@@ -125,7 +134,23 @@ export async function planTaskSandbox(
           defaultsEnvironment,
         )
           .then(({ items }) => sandboxDefaultsOf(items).defaults)
-          .catch(() => null);
+          .catch((error: unknown) => {
+            const failures =
+              error instanceof AggregateError ? error.errors : [error];
+            const rejected = failures
+              .map((failure: unknown) =>
+                failure instanceof EnvironmentTransportError
+                  ? failure.originalError
+                  : failure,
+              )
+              .find(
+                (failure: unknown) =>
+                  failure instanceof CliError &&
+                  failure.code === CLI_ERROR_CODES.AUTH_REJECTED,
+              );
+            if (rejected !== undefined) throw rejected;
+            return null;
+          });
   const shape = configurationStageShape(catalogue.catalogue, defaults);
   if (shape === null)
     throw sandboxError("sandboxes aren't available right now.");

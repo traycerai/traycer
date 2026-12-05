@@ -177,125 +177,18 @@ describe("readTaskHosts", () => {
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
   });
 
-  it("retries once with a same-account bearer installed by refresh", async () => {
-    let token = "sign-in-A";
-    const refreshSignIn = vi.fn(async () => {
-      token = "sign-in-B";
-      return "refreshed" as const;
-    });
-    hostsMock
-      .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
-      .mockResolvedValueOnce({
-        kind: "ok",
-        response: { hosts: [hostRow("host-after-refresh", "fresh", {})] },
-      });
-    const cloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => token,
-      async () => "valid",
-      refreshSignIn,
-      () => undefined,
-    );
-
-    await expect(readTaskHosts(cloud)).resolves.toEqual([
-      hostRow("host-after-refresh", "fresh", {}),
-    ]);
-    expect(refreshSignIn).toHaveBeenCalledTimes(1);
-    expect(hostsMock.mock.calls).toEqual([
-      ["https://authn.test", "sign-in-A"],
-      ["https://authn.test", "sign-in-B"],
-    ]);
-  });
-
-  it("rejects a 401 when refresh confirms this is no longer the same sign-in", async () => {
-    hostsMock.mockResolvedValue({ kind: "unauthorized", status: 401 });
-    const refreshSignIn = vi.fn(async () => "not-own" as const);
-    const changedCloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => "original-token",
-      async () => "valid",
-      refreshSignIn,
-      () => undefined,
-    );
-
-    const error = await rejection(() => readTaskHosts(changedCloud));
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
-    expect(hostsMock).toHaveBeenCalledTimes(1);
-    expect(refreshSignIn).toHaveBeenCalledTimes(1);
-  });
-
   it("stops at a lost sign-in before reading the directory", async () => {
     const cloud = taskCloudWithState(
       TASK_CLOUD_EMAIL,
       () => "must-not-be-read",
       async () => "lost",
-      async () => "not-own",
       () => undefined,
+      undefined,
     );
 
     const error = await rejection(() => readTaskHosts(cloud));
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
     expect(hostsMock).not.toHaveBeenCalled();
-  });
-
-  it("does not refresh after a 403", async () => {
-    hostsMock.mockResolvedValue({ kind: "unauthorized", status: 403 });
-    const refreshSignIn = vi.fn(async () => "refreshed" as const);
-    const cloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => "current-token",
-      async () => "valid",
-      refreshSignIn,
-      () => undefined,
-    );
-
-    const error = await rejection(() => readTaskHosts(cloud));
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
-    expect(hostsMock).toHaveBeenCalledTimes(1);
-    expect(refreshSignIn).not.toHaveBeenCalled();
-  });
-
-  it("maps an unreachable sign-in refresh to AUTH_NETWORK", async () => {
-    hostsMock.mockResolvedValue({ kind: "unauthorized", status: 401 });
-    const refreshSignIn = vi.fn(async () => "unreachable" as const);
-    const cloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => "current-token",
-      async () => "valid",
-      refreshSignIn,
-      () => undefined,
-    );
-
-    const error = await rejection(() => readTaskHosts(cloud));
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
-    expect(hostsMock).toHaveBeenCalledTimes(1);
-    expect(refreshSignIn).toHaveBeenCalledTimes(1);
-  });
-
-  it("fails after the retry also receives 401", async () => {
-    let token = "old-token";
-    const refreshSignIn = vi.fn(async () => {
-      token = "rotated-token";
-      return "refreshed" as const;
-    });
-    hostsMock
-      .mockResolvedValueOnce({ kind: "unauthorized", status: 401 })
-      .mockResolvedValueOnce({ kind: "unauthorized", status: 401 });
-    const rotatingCloud = taskCloudWithState(
-      TASK_CLOUD_EMAIL,
-      () => token,
-      async () => "valid",
-      refreshSignIn,
-      () => undefined,
-    );
-
-    const error = await rejection(() => readTaskHosts(rotatingCloud));
-    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
-    expect(refreshSignIn).toHaveBeenCalledTimes(1);
-    expect(hostsMock.mock.calls).toEqual([
-      ["https://authn.test", "old-token"],
-      ["https://authn.test", "rotated-token"],
-    ]);
   });
 });
 

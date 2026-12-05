@@ -121,13 +121,21 @@ async function readConfigurationItemsWithSettlement(
     }
     return parseSettings(answer, authnItemsResponseSchema);
   });
-  const pages = settleAll
-    ? (await Promise.allSettled(reads)).map((result) => {
-        if (result.status === "rejected") throw result.reason;
-        return result.value;
-      })
-    : await Promise.all(reads);
-  return { items: pages.flatMap((page) => page.items) };
+  if (!settleAll) {
+    const pages = await Promise.all(reads);
+    return { items: pages.flatMap((page) => page.items) };
+  }
+  const results = await Promise.allSettled(reads);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures);
+  return {
+    items: results.flatMap((result) =>
+      result.status === "fulfilled" ? result.value.items : [],
+    ),
+  };
 }
 
 async function itemWriteOutcome(

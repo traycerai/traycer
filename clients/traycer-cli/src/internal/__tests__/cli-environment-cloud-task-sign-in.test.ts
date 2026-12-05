@@ -15,6 +15,7 @@ import * as credentialsStore from "../../store/credentials-store";
 import { readConfigurationItems } from "@traycer-clients/shared/environment/configuration-settings";
 import { createCliEnvironmentCloud } from "../cli-environment-cloud";
 import { checkedTaskBearer, readTaskCloud } from "../task-placement";
+import { CLI_ERROR_CODES } from "../../runner/errors";
 
 const originalCreateCliCredentialsStore =
   credentialsStore.createCliCredentialsStore;
@@ -22,7 +23,7 @@ const originalCreateCliCredentialsStore =
 const paths = vi.hoisted(() => ({ credentials: "" }));
 const identityProbe = vi.hoisted(() => ({
   sent: vi.fn(),
-  beforeReject: vi.fn(async () => undefined),
+  beforeReject: vi.fn(async (): Promise<void> => undefined),
   rejectedToken: "",
   userId: "synthetic-user-for-task-cloud",
 }));
@@ -38,10 +39,6 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
     >();
   return {
     ...actual,
-    refreshOnceAbortable: async () => ({
-      kind: "rejected" as const,
-      rejection: { kind: "credential" as const, revocation: null },
-    }),
     validateAuthTokenIdentityAccessOnly: async (
       _baseUrl: string,
       token: string,
@@ -91,6 +88,12 @@ beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "task-cloud-sign-in-"));
   paths.credentials = join(home, "credentials.json");
   await storeCredentials(USER_ID, ORIGINAL_TOKEN);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ error: "refresh rejected" }, { status: 401 }),
+    ),
+  );
 });
 
 afterEach(async () => {
@@ -120,6 +123,41 @@ describe("task placement sign-in boundary", () => {
     await storeCredentials("different-synthetic-user", "other-user-token");
     await expect(service.synchronize()).resolves.toBe("lost");
   });
+
+  it.each([
+    {
+      label: "family mismatch",
+      replace: () =>
+        storeCredentials(
+          USER_ID,
+          unsignedJwt({ familyId: FAMILY_A, generation: 2 }),
+        ),
+    },
+    {
+      label: "account mismatch",
+      replace: () => storeCredentials("another-synthetic-user", ROTATED_TOKEN),
+    },
+    {
+      label: "missing stored sign-in",
+      replace: () => rm(paths.credentials, { force: true }),
+    },
+  ])(
+    "does not probe an opaque task successor after $label",
+    async ({ replace }) => {
+      identityProbe.rejectedToken = ORIGINAL_TOKEN;
+      identityProbe.beforeReject.mockImplementation(replace);
+
+      await expect(
+        readTaskCloud({
+          token: ORIGINAL_TOKEN,
+          userId: USER_ID,
+          authnBaseUrl: "https://authn.test",
+        }),
+      ).rejects.toMatchObject({ code: CLI_ERROR_CODES.AUTH_REJECTED });
+      expect(identityProbe.sent).toHaveBeenCalledTimes(1);
+      expect(identityProbe.sent).toHaveBeenCalledWith(ORIGINAL_TOKEN);
+    },
+  );
 
   it("retries one environment 401 with a committed same-family sign-in", async () => {
     const original = unsignedJwt({ familyId: FAMILY_A });
@@ -254,6 +292,23 @@ describe("task placement sign-in boundary", () => {
     ).toHaveLength(ITEM_ROUTE_KINDS.length);
   });
 
+  it("propagates sign-in rejection from a settings page", async () => {
+    const service = cloud();
+    await expect(service.synchronize()).resolves.toBe("valid");
+    identityProbe.rejectedToken = ORIGINAL_TOKEN;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("unauthorized", { status: 401 })),
+    );
+
+    await expect(
+      readConfigurationItems(service.cloud, "synthetic-environment"),
+    ).rejects.toMatchObject({
+      kind: "unauthorized",
+      message: "Sign in again to manage settings.",
+    });
+  });
+
   it("reports transient when the same-account snapshot cannot be read", async () => {
     const service = cloud();
     vi.spyOn(credentialsStore, "createCliCredentialsStore").mockImplementation(
@@ -319,25 +374,50 @@ describe("task placement sign-in boundary", () => {
     expect(identityProbe.sent).toHaveBeenCalledTimes(1);
   });
 
-  it("does not probe a different family committed during bootstrap recovery", async () => {
-    const familyA = unsignedJwt({ familyId: "bootstrap-family-a" });
-    const familyB = unsignedJwt({ familyId: "bootstrap-family-b" });
-    await storeCredentials(USER_ID, familyA);
-    identityProbe.rejectedToken = familyA;
-    identityProbe.beforeReject.mockImplementation(async () => {
-      await storeCredentials(USER_ID, familyB);
+  it("does not probe a family-bearing successor after an opaque identity probe is refused", async () => {
+    const successor = unsignedJwt({
+      familyId: "bootstrap-family-b",
+      generation: 1,
     });
+    identityProbe.rejectedToken = ORIGINAL_TOKEN;
+    const refreshRequests: Request[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init: RequestInit | undefined) => {
+        const request = new Request(input, init);
+        if (new URL(request.url).pathname !== "/api/v3/auth/refresh")
+          return Response.json({}, { status: 404 });
+        refreshRequests.push(request);
+        return Response.json({
+          token: successor,
+          refreshToken: "successor-refresh-token",
+        });
+      }),
+    );
 
     await expect(
       readTaskCloud({
-        token: familyA,
+        token: ORIGINAL_TOKEN,
         userId: USER_ID,
         authnBaseUrl: "https://authn.test",
       }),
-    ).rejects.toMatchObject({ code: "E_AUTH_REJECTED" });
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.AUTH_REJECTED });
     expect(identityProbe.sent.mock.calls.map(([token]) => token)).toEqual([
-      familyA,
+      ORIGINAL_TOKEN,
     ]);
+    expect(refreshRequests).toHaveLength(1);
+    expect(refreshRequests[0]?.headers.get("authorization")).toBe(
+      `Bearer ${ORIGINAL_TOKEN}`,
+    );
+    expect(JSON.parse(await refreshRequests[0]!.clone().text())).toMatchObject({
+      refreshToken: `refresh-${ORIGINAL_TOKEN}`,
+    });
+    const store = originalCreateCliCredentialsStore();
+    try {
+      await expect(store.read()).resolves.toMatchObject({ token: successor });
+    } finally {
+      store.dispose();
+    }
   });
 
   it("stops a task before dispatch when the stored account changes family", async () => {

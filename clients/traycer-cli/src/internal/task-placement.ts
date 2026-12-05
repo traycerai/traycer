@@ -21,6 +21,8 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
+  HostTransportFailureError,
+  mayHaveReachedHost,
   type HostTransportEndpoint,
   type RequestOfMethod,
   type ResponseOfMethod,
@@ -45,6 +47,7 @@ import type { HostAuth } from "./host-auth";
 import {
   callHostRpcAtResolvedEndpoint,
   hostRpcToCliError,
+  hostRpcWroteNoRequest,
   isTransportFailureWithoutRefusal,
   markWroteNoRequest,
   resolveEndpoint,
@@ -127,6 +130,18 @@ export async function readTaskHosts(
   return readTaskHostsWithin(cloud, null);
 }
 
+class TaskDirectoryRefusal extends CliError {
+  constructor() {
+    const failure = signInChanged();
+    super({
+      code: failure.code,
+      message: failure.message,
+      details: failure.details,
+      exitCode: failure.exitCode,
+    });
+  }
+}
+
 async function readTaskHostsWithin(
   cloud: TaskCloud,
   signal: AbortSignal | null,
@@ -147,7 +162,10 @@ async function readTaskHostsWithin(
       result.kind === "unauthorized" && result.status === 401,
   });
   await checkedTaskBearer(cloud);
-  if (answer.kind === "unauthorized") throw signInChanged();
+  if (answer.kind === "unauthorized") {
+    if (answer.status === 403) throw new TaskDirectoryRefusal();
+    throw signInChanged();
+  }
   if (answer.kind === "network-error") {
     throw cliError({
       code: CLI_ERROR_CODES.AUTH_NETWORK,
@@ -387,9 +405,22 @@ export async function openTaskPlacement(
         const confirmation = new AbortController();
         void ended.then(() => confirmation.abort());
         const signal = AbortSignal.any([lifetime.signal, confirmation.signal]);
-        const current = (await readTaskHostsWithin(cloud, signal)).find(
-          (host) => host.hostId === row.hostId,
-        );
+        let hosts: readonly HostListItem[];
+        try {
+          hosts = await readTaskHostsWithin(cloud, signal);
+        } catch (error) {
+          if (
+            stillWaiting() &&
+            error instanceof CliError &&
+            !(error instanceof TaskDirectoryRefusal) &&
+            error.code === CLI_ERROR_CODES.AUTH_REJECTED
+          ) {
+            signInLost = true;
+            lifetime.abort();
+          }
+          throw error;
+        }
+        const current = hosts.find((host) => host.hostId === row.hostId);
         if (!stillWaiting()) return;
         liveEntry =
           current === undefined
@@ -447,7 +478,16 @@ export async function openTaskPlacement(
               options,
             ));
       } catch (error) {
-        if (signInLost) throw signInChanged();
+        if (signInLost) {
+          const changed = signInChanged();
+          if (
+            hostRpcWroteNoRequest(error) ||
+            (error instanceof HostTransportFailureError &&
+              !mayHaveReachedHost(error))
+          )
+            throw markWroteNoRequest(changed);
+          throw changed;
+        }
         throw error;
       }
     },
