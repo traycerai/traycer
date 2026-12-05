@@ -22,6 +22,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 
 interface SelectionAuthorityFixtureOptions {
   readonly hosts: ReadonlyArray<HostFleetEntry>;
+  readonly authenticatedSessions?: boolean;
   readonly localHostId?: string | null;
   readonly savedPick?: string | null;
   readonly readyComputers?: ReadonlyArray<string>;
@@ -137,6 +138,7 @@ export function mountTestSelectionAuthority(
     const session: LiveSessionAnnouncement = {
       hostId,
       sessionId: `selection-session-${++sequence}`,
+      ...(options.authenticatedSessions ? { hostInstanceId: null } : {}),
       transportKind:
         hostId === POOL_HOST_ID ? "pool-direct" : computerTransport,
     };
