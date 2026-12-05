@@ -317,6 +317,8 @@ import {
   NO_INSTALL_PHASE_HOOKS,
   type InstallPhaseHooks,
 } from "../install";
+import { config } from "../../config";
+import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { applyHostWithAttempt } from "../../host/update-mutation";
 import type { WithCliUpdateContenderOptions } from "../../host/update-contender";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
@@ -483,6 +485,82 @@ describe("applyHost", () => {
     expect(result).toEqual({ outcome: "no-op", installedVersion: "1.0.0" });
     expect(mocks.lifecycleCalls).toHaveLength(0);
   });
+
+  it.each([
+    ["does not commit", true, "no-op", "1.0.0"],
+    ["commits as before", false, "applied", "2.0.0"],
+  ])(
+    "%s a stage without countersignature evidence (key baked: %s)",
+    async (_name, baked, outcome, installedVersion) => {
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = baked
+        ? [makeMldsaKey().publicKeyText]
+        : [];
+      try {
+        await writeInstall("1.0.0", {});
+        await writeStaged("2.0.0", {});
+
+        const result = await applyHost({
+          environment: ENV,
+          command: "host apply",
+          force: false,
+          noService: false,
+          expectedStageFingerprint: null,
+          onProgress: () => {},
+        });
+
+        expect(result.outcome).toBe(outcome);
+        expect((await readHostInstallRecord(ENV))?.version).toBe(
+          installedVersion,
+        );
+        expect(mocks.lifecycleCalls).toHaveLength(baked ? 0 : 1);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
+
+  // chmod cannot make a file unreadable to root, nor on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    ["unpinned", null],
+    ["pinned to that stage", "test-stage-id"],
+  ])(
+    "refuses to apply (%s) of a stage whose countersignature evidence cannot be read",
+    async (_name, expectedStageFingerprint) => {
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      try {
+        await writeInstall("1.0.0", {});
+        const record = await writeStaged("2.0.0", {});
+        const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+        writeFileSync(
+          evidencePath,
+          JSON.stringify({
+            stageId: record.stageId,
+            archiveSha256: record.archiveSha256,
+          }),
+          { mode: 0o000 },
+        );
+
+        await expect(
+          applyHost({
+            environment: ENV,
+            command: "host apply",
+            force: false,
+            noService: false,
+            expectedStageFingerprint,
+            onProgress: () => {},
+          }),
+        ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
+
+        expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+        expect(mocks.lifecycleCalls).toHaveLength(0);
+        expect(existsSync(evidencePath)).toBe(true);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
 
   it("consults the store-format floor BEFORE the busy check, and refuses without ever probing busy when the floor refuses - even with force: true", async () => {
     await writeInstall("1.0.0", {});

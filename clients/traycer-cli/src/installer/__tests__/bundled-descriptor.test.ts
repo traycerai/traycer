@@ -109,6 +109,7 @@ beforeEach(() => {
   trusted.load.mockResolvedValue({
     keys: [signingKey.trusted],
     sources: ["test"],
+    mldsaKeys: null,
   });
 });
 
@@ -195,6 +196,7 @@ describe("bundled host descriptor verification", () => {
     trusted.load.mockResolvedValue({
       keys: [signingKey.trusted, archiveKey.trusted],
       sources: ["test"],
+      mldsaKeys: null,
     });
     writeFileSync(`${archivePath}.minisig`, signBytes(archivePath, archiveKey));
     const descriptor = await readBundledHostDescriptor(archivePath);
