@@ -959,11 +959,12 @@ describe("desktop preference reset", () => {
       layoutInitializer(layout.DEFAULT_LAYOUT_SNAPSHOT, 0),
     ]);
     await awaitLayoutWrite(bridge);
+    await service.flush();
     expect(persistedTabStrip(await fileBody(fs, "layout"))).toBe("top");
 
     vi.resetModules();
     const restarted = createService(fs, clock);
-    await openWindow(restarted, noHold);
+    const reopened = await openWindow(restarted, noHold);
     const again = await import("@/stores/layout/layout-store");
     await untilHydrated(() => again.useLayoutStore.persist.hasHydrated());
     expect(
@@ -972,5 +973,6 @@ describe("desktop preference reset", () => {
         "tabStripPlacement",
       ),
     ).toBe("top");
+    expect(reopened.writes).toEqual([]);
   });
 });
