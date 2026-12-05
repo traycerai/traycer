@@ -549,8 +549,8 @@ export class FileTokenStore {
       }
       if (
         observation.kind === "present" &&
-        this.rememberFile(observation.file, revision) &&
-        !observation.retirementReadDeferred
+        !observation.retirementReadDeferred &&
+        this.rememberFile(observation.file, revision)
       ) {
         this.publishAccountRetirements(observation.retirementHistory, revision);
       }

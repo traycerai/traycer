@@ -14,6 +14,7 @@ import {
   renameWithWindowsRetry,
   writeJsonFileAtomic,
 } from "./credentials-fs";
+import { nextSignOutEpoch } from "./credentials-sign-out";
 import type {
   CommitPaths,
   SidecarReadResult,
@@ -30,6 +31,8 @@ export interface CredentialAccountRetirement {
   readonly emailHash?: string;
   readonly id: string;
   readonly epoch: number;
+  /** The original WAL epoch of an imported prepare. */
+  readonly legacyCoreEpoch?: number;
 }
 
 export interface CredentialRetirementHistory {
@@ -85,12 +88,17 @@ export function parseAccountRetirement(
       ACCOUNT_HASH_PATTERN.test(value.emailHash)
         ? { emailHash: value.emailHash }
         : {}),
+      ...("legacyCoreEpoch" in value &&
+      isEpoch(value.legacyCoreEpoch) &&
+      value.legacyCoreEpoch < value.epoch
+        ? { legacyCoreEpoch: value.legacyCoreEpoch }
+        : {}),
     };
   }
   return undefined;
 }
 
-class RetirementJournalReadError extends Error {
+export class RetirementJournalReadError extends Error {
   constructor(cause: unknown) {
     super("Credential retirement journal is unreadable", { cause });
     this.name = "RetirementJournalReadError";
@@ -280,10 +288,11 @@ export function coreLostRetirementProof(
 ): boolean {
   if (core.kind !== "present") return true;
   const { state } = core;
+  const preparedEpoch = intent.legacyCoreEpoch ?? intent.epoch;
   return (
-    !committedRemoval(state, intent.epoch) &&
+    !committedRemoval(state, preparedEpoch) &&
     (state.pending?.op !== "signOut" ||
-      state.pending.nextEpoch !== intent.epoch ||
+      state.pending.nextEpoch !== preparedEpoch ||
       state.pending.undoTokenDigest !== undefined)
   );
 }
@@ -299,11 +308,21 @@ async function reconcileLoadedJournal(
   await removeOrphanStages(paths, journal?.pending ?? null);
   if (journal === null) {
     const legacy = core.kind === "present" ? core.state : null;
+    const imported = legacy?.pending?.accountRetirement;
+    const epoch =
+      legacy !== null && imported !== undefined
+        ? Math.max(imported.epoch, nextSignOutEpoch(legacy.epoch))
+        : undefined;
     const seed = {
       receipts: legacy?.accountRetirements ?? [],
       evictedThrough: legacy?.retirementsEvictedThrough ?? 0,
       // The old pending sign-out was already published in the core.
-      pending: legacy?.pending?.accountRetirement ?? null,
+      pending:
+        imported === undefined
+          ? null
+          : epoch !== undefined && epoch !== imported.epoch && isEpoch(epoch)
+            ? { ...imported, epoch, legacyCoreEpoch: imported.epoch }
+            : imported,
     };
     if (
       seed.receipts.length > 0 ||
@@ -342,10 +361,11 @@ async function reconcilePending(
   const state = core.state;
   const contents = await inspectCredentialsFile(paths.credentialsPath);
   if (contents.kind === "malformed") return journal;
-  if (!committedRemoval(state, intent.epoch)) {
+  const preparedEpoch = intent.legacyCoreEpoch ?? intent.epoch;
+  if (!committedRemoval(state, preparedEpoch)) {
     if (
       state.pending?.op !== "signOut" ||
-      state.pending.nextEpoch !== intent.epoch ||
+      state.pending.nextEpoch !== preparedEpoch ||
       state.pending.undoTokenDigest !== undefined ||
       contents.kind !== "absent"
     )
@@ -372,14 +392,14 @@ async function reconcilePending(
   return next;
 }
 
-/** Keep an imported receipt attached when core recovery normalizes its epoch. */
-export async function rebaseRecoveredRetirement(
+/** Preserve the receipt's association across a legacy core's range advance. */
+export async function normalizeCompletedRetirement(
   paths: CommitPaths,
-  journal: RetirementJournal,
+  journal: RetirementJournal | null,
   previousEpoch: number,
   epoch: number,
 ): Promise<void> {
-  if (epoch === previousEpoch) return;
+  if (journal === null || previousEpoch === epoch) return;
   const receipt = journal.receipts.find(
     (entry) => entry.epoch === previousEpoch,
   );
@@ -387,7 +407,9 @@ export async function rebaseRecoveredRetirement(
   await writeJournal(paths, {
     ...journal,
     receipts: journal.receipts.map((entry) =>
-      entry === receipt ? { ...entry, epoch } : entry,
+      entry === receipt
+        ? { ...entry, epoch, legacyCoreEpoch: previousEpoch }
+        : entry,
     ),
   });
 }

@@ -42,6 +42,7 @@ import {
   type SidecarState,
 } from "@traycer/protocol/config/credentials-wal";
 import { credentialsSignOutGenerationPath } from "@traycer/protocol/config/credentials-sign-out";
+import { credentialsRetirementsPath } from "@traycer/protocol/config/credentials-retirements";
 import {
   quarantinePath,
   type RemovedAccountCredentials,
@@ -4395,6 +4396,86 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
       WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
     );
+
+    it("keeps a completed watch observation publishable across a deferred get", async () => {
+      const notices: Array<(event: string, file: string) => void> = [];
+      const writer = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory) => watch(directory, () => undefined),
+      });
+      const watcher = new FileTokenStore({
+        environment: ENVIRONMENT,
+        authnBaseUrl: AUTHN_BASE_URL,
+        watchImpl: (directory, listener) => {
+          notices.push(listener);
+          return watch(directory, () => undefined);
+        },
+      });
+      stores.push(writer, watcher);
+      await writer.signIn(
+        { token: "before-logout", refreshToken: "fixture-refresh" },
+        IDENTITY,
+      );
+      expect((await watcher.get())?.token).toBe("before-logout");
+      await writer.delete(undefined);
+      await writer.signIn(
+        { token: "after-logout", refreshToken: "fixture-refresh" },
+        IDENTITY,
+      );
+
+      const path = credentialsPath();
+      const lockPath = path + ".lock";
+      const journalPath = credentialsRetirementsPath(path);
+      const observationRead = Promise.withResolvers<void>();
+      const finishObservation = Promise.withResolvers<void>();
+      const update = Promise.withResolvers<void>();
+      const order: string[] = [];
+      watcher.onAccountRetirements((history) => {
+        if (history?.receipts.length === 1) order.push("retirement");
+      });
+      watcher.subscribe((change) => {
+        if (change.present) {
+          order.push("successor");
+          update.resolve();
+        }
+      });
+      let readJournal = false;
+      diskWriteFault.beforeRead = (file) => {
+        if (file === journalPath) readJournal = true;
+      };
+      diskWriteFault.afterUnlink = async (file) => {
+        if (!readJournal || file !== lockPath) return;
+        diskWriteFault.afterUnlink = null;
+        observationRead.resolve();
+        await finishObservation.promise;
+      };
+      const [deliver] = notices;
+      deliver("rename", basename(path));
+      try {
+        await observationRead.promise;
+        const lock = await acquireCredentialsLock({
+          lockPath,
+          reason: "other writer",
+          waitMs: 2_000,
+          pollIntervalMs: 50,
+          signal: null,
+        });
+        if (!lock.acquired) throw new Error("Credential lock was not acquired");
+        try {
+          expect((await watcher.get())?.token).toBe("after-logout");
+          expect(order).toEqual([]);
+        } finally {
+          await lock.handle.release();
+        }
+      } finally {
+        diskWriteFault.beforeRead = null;
+        diskWriteFault.afterUnlink = null;
+        finishObservation.resolve();
+      }
+      await update.promise;
+      expect(order).toEqual(["retirement", "successor"]);
+    });
 
     it.each(["transient", "persistent"] as const)(
       "handles a single real logout notice through a %s post-ENOENT WAL error",

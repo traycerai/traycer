@@ -16,17 +16,21 @@ import {
   type StoredCredentials,
 } from "./credentials";
 import { withCredentialsLock } from "./credentials-lock";
-import { recordCredentialsSignOut } from "./credentials-sign-out";
+import {
+  EPOCHS_PER_SIGN_OUT_GENERATION,
+  nextSignOutEpoch,
+  recordCredentialsSignOut,
+} from "./credentials-sign-out";
 import {
   ACCOUNT_HASH_PATTERN,
   coreLostRetirementProof,
   isEpoch,
   MAX_ACCOUNT_RETIREMENTS,
+  normalizeCompletedRetirement,
   parseAccountRetirement,
   preserveUnprovedRetirement,
   publishRetirementPrepare,
   reconcileRetirements,
-  rebaseRecoveredRetirement,
   reconcileRetirementsForCore,
   retirementsForPrepare,
   type CredentialAccountRetirement,
@@ -135,8 +139,6 @@ export function digestCredentials(credentials: StoredCredentials): string {
 
 // A released writer treats the epoch as a single integer. Its plus-one
 // interactive mutation stays in the same range unless it exhausts that range.
-const EPOCHS_PER_SIGN_OUT_GENERATION = 2 ** 24;
-
 export function credentialsSignOutGeneration(epoch: number): number {
   return Math.floor(epoch / EPOCHS_PER_SIGN_OUT_GENERATION);
 }
@@ -148,9 +150,7 @@ export function credentialsSignOutGeneration(epoch: number): number {
 function nextEpochFor(op: MutationKind, currentEpoch: number): number {
   let nextEpoch = currentEpoch;
   if (op === "signOut") {
-    nextEpoch =
-      (credentialsSignOutGeneration(currentEpoch) + 1) *
-      EPOCHS_PER_SIGN_OUT_GENERATION;
+    nextEpoch = nextSignOutEpoch(currentEpoch);
   } else if (op === "signIn") {
     nextEpoch += 1;
   }
@@ -387,6 +387,7 @@ export async function commitMutation(args: {
 async function recoverPendingCore(args: {
   readonly paths: CommitPaths;
   readonly state: SidecarState;
+  readonly journal: RetirementJournal | null;
 }): Promise<SidecarState> {
   const { paths, state } = args;
   const pending = state.pending;
@@ -439,6 +440,12 @@ async function recoverPendingCore(args: {
     // advances it. A current writer's already did, and one sign-out is one
     // advance. The write that never landed added no receipt.
     const epoch = signedOutRangeEpoch(state.epoch);
+    await normalizeCompletedRetirement(
+      paths,
+      args.journal,
+      state.epoch,
+      epoch,
+    ).catch(() => undefined);
     return finalizeSignOut(paths, {
       ...coreState(state),
       epoch,
@@ -516,19 +523,9 @@ export async function recoverCredentialsCore(
   if (state !== null && pending !== null) {
     const recovered = {
       kind: "present" as const,
-      state: await recoverPendingCore({ paths, state }),
+      state: await recoverPendingCore({ paths, state, journal }),
     };
-    const history = await reconcileRetirementsForCore(paths, recovered);
-    if (history !== null && recovered.state.lastMutation === "signOut") {
-      const priorEpoch =
-        pending.op === "signOut" ? pending.nextEpoch : state.epoch;
-      await rebaseRecoveredRetirement(
-        paths,
-        history,
-        priorEpoch,
-        recovered.state.epoch,
-      ).catch(() => undefined);
-    }
+    await reconcileRetirementsForCore(paths, recovered);
     return recovered;
   }
   return core;

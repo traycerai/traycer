@@ -425,6 +425,37 @@ describe("credentials mutation store", () => {
     },
   );
 
+  it("recovers a published core sign-out on startup with an unreadable journal", async () => {
+    const store = makeStore();
+    await seedSignedIn(store);
+    retirementFault.credentialsPath = fixture.credentialsPath;
+    retirementFault.phase = "unlink";
+    try {
+      expect((await store.signOut(null, undefined)).outcome).toBe(
+        "commit-failed",
+      );
+      expect(await store.read()).toEqual(CREDS);
+    } finally {
+      retirementFault.phase = "";
+    }
+    writeFileSync(credentialsRetirementsPath(fixture.credentialsPath), "{");
+    expect(
+      await runInitGate({
+        paths: {
+          credentialsPath: fixture.credentialsPath,
+          metaPath: fixture.metaPath,
+        },
+        lockPath: fixture.lockPath,
+        waitMs: 500,
+        pollIntervalMs: 15,
+      }),
+    ).toBe("ready");
+    expect(await makeStore().read()).toBeNull();
+    await expect(store.readAccountRetirements(500)).rejects.toThrow(
+      "unreadable",
+    );
+  });
+
   it.skipIf(isWindows)(
     "publishes one receipt after a later holder proves the unlink and syncs the journal",
     async () => {
@@ -436,6 +467,7 @@ describe("credentials mutation store", () => {
       );
       retirementFault.journalRenames = 0;
       retirementFault.failPromotionSync = true;
+      const successor = { ...CREDS, token: "after-proved-unlink" };
       try {
         expect((await store.signOut(null, undefined)).outcome).toBe(
           "commit-failed",
@@ -446,6 +478,16 @@ describe("credentials mutation store", () => {
         await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
           "directory sync failed",
         );
+        expect((await restarted.signIn(successor, false, null)).outcome).toBe(
+          "applied",
+        );
+        const observed = await restarted.observe(CREDS.token);
+        expect(observed).toMatchObject({
+          kind: "present",
+          file: successor,
+          retirementReadDeferred: true,
+        });
+        expect(observed.retirementHistory).toBeUndefined();
       } finally {
         retirementFault.failPromotionSync = false;
       }
@@ -457,8 +499,67 @@ describe("credentials mutation store", () => {
         }),
       ]);
       expect(await store.readAccountRetirements(500)).toEqual(history);
+      expect(
+        (await firstReader.observe(CREDS.token)).retirementHistory,
+      ).toEqual(history);
     },
   );
+
+  it("publishes the normalized legacy receipt after a crash following the core finalize", async () => {
+    const store = makeStore();
+    await seedSignedIn(store);
+    const receipt = {
+      accountHash: credentialAccountHash(CREDS.user.id),
+      id: "00000000-0000-4000-8000-000000000080",
+      epoch: 2,
+    };
+    await writeSidecarState(fixture.metaPath, {
+      epoch: 1,
+      lastMutation: "signIn",
+      mtimeFloorMs: 0,
+      pending: {
+        op: "signOut",
+        nextEpoch: receipt.epoch,
+        targetDigest: null,
+        floorCandidate: 0,
+        accountRetirement: receipt,
+      },
+    });
+    retirementFault.journalPath = credentialsRetirementsPath(
+      fixture.credentialsPath,
+    );
+    retirementFault.journalRenames = 0;
+    retirementFault.phase = "promotion";
+    try {
+      expect(
+        await runInitGate({
+          paths: {
+            credentialsPath: fixture.credentialsPath,
+            metaPath: fixture.metaPath,
+          },
+          lockPath: fixture.lockPath,
+          waitMs: 500,
+          pollIntervalMs: 15,
+        }),
+      ).toBe("ready");
+      expect(await store.read()).toBeNull();
+      expect(await readSidecar(fixture.metaPath)).toMatchObject({
+        kind: "present",
+        state: { epoch: 2 ** 24, lastMutation: "signOut", pending: null },
+      });
+      await expect(store.readAccountRetirements(500)).rejects.toThrow();
+    } finally {
+      retirementFault.phase = "";
+    }
+    const observation = await makeStore().observe(CREDS.token);
+    const normalized = {
+      ...receipt,
+      epoch: 2 ** 24,
+      legacyCoreEpoch: receipt.epoch,
+    };
+    expect(observation.accountRetirement).toEqual(normalized);
+    expect(observation.retirementHistory?.receipts).toEqual([normalized]);
+  });
 
   it("uses the credential reserve when creating its publication stage hits ENOSPC", async () => {
     const store = makeStore();

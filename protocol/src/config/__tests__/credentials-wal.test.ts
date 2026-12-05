@@ -214,7 +214,7 @@ describe("credentials WAL", () => {
     });
     expect((await history()).receipts).toEqual([
       ...oldReceipts.slice(1),
-      { ...receipt, epoch: SIGN_OUT_RANGE },
+      { ...receipt, epoch: SIGN_OUT_RANGE, legacyCoreEpoch: receipt.epoch },
     ]);
   });
 
@@ -730,7 +730,13 @@ describe("credentials WAL", () => {
         });
         expect((await history()).receipts).toEqual([
           earlier,
-          { ...receipt, epoch: SIGN_OUT_RANGE },
+          preparedEpoch === SIGN_OUT_RANGE
+            ? receipt
+            : {
+                ...receipt,
+                epoch: SIGN_OUT_RANGE,
+                legacyCoreEpoch: preparedEpoch,
+              },
         ]);
         expect(readFileSync(markerPath, "utf8")).not.toBe(previousMarker);
         expect(await readSidecar(paths.metaPath)).toEqual({
@@ -788,7 +794,16 @@ describe("credentials WAL", () => {
           undoTokenDigest: "a".repeat(64),
         });
         expect(await history()).toEqual({
-          receipts: [earlier, { ...signedOut, epoch: recoveredEpoch }],
+          receipts: [
+            earlier,
+            signedOutEpoch === recoveredEpoch
+              ? signedOut
+              : {
+                  ...signedOut,
+                  epoch: recoveredEpoch,
+                  legacyCoreEpoch: signedOutEpoch,
+                },
+          ],
           evictedThrough: 1,
         });
         expect(await readCredentialsFile(paths.credentialsPath)).toBeNull();

@@ -21,7 +21,11 @@ import {
   ownPidStartFingerprintAsync,
   withCredentialsLock,
 } from "./credentials-lock";
-import { reconcileRetirements } from "./credentials-retirements";
+import {
+  coreLostRetirementProof,
+  reconcileRetirements,
+  RetirementJournalReadError,
+} from "./credentials-retirements";
 import {
   commitMutation,
   credentialAccountHash,
@@ -1158,14 +1162,25 @@ export function createCredentialsMutationStore(
         if (!isDeepStrictEqual(core, await readSidecar(paths.metaPath)))
           return { ...observed, retirementReadDeferred: true as const };
         const journal = await reconcileRetirements(commitPaths, core);
-        if (journal.pending !== null) return null;
+        if (journal.pending !== null) {
+          return journal.pending.unavailable ||
+            coreLostRetirementProof(core, journal.pending)
+            ? null
+            : { ...observed, retirementReadDeferred: true as const };
+        }
         const state = core.kind === "present" ? core.state : null;
         let epoch: number | undefined;
         if (observed.kind === "absent") {
           if (state?.pending?.op === "signOut") epoch = state.pending.nextEpoch;
           else if (state?.lastMutation === "signOut") epoch = state.epoch;
         }
-        const receipt = journal.receipts.find((entry) => entry.epoch === epoch);
+        const receipt =
+          epoch === undefined
+            ? undefined
+            : journal.receipts.find(
+                (entry) =>
+                  entry.epoch === epoch || entry.legacyCoreEpoch === epoch,
+              );
         return {
           ...observed,
           retirementHistory: {
@@ -1175,7 +1190,14 @@ export function createCredentialsMutationStore(
           ...(receipt === undefined ? {} : { accountRetirement: receipt }),
         };
       },
-    ).catch(() => null);
+    ).catch((error: unknown) =>
+      error instanceof RetirementJournalReadError
+        ? null
+        : {
+            acquired: true as const,
+            value: { ...observed, retirementReadDeferred: true as const },
+          },
+    );
     if (result === null) return null;
     return result.acquired
       ? result.value

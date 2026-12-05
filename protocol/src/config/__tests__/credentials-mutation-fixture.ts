@@ -7,6 +7,7 @@ import {
   type CredentialsMutationStore,
   type ObservableCredentialsMutationStore,
   type RefreshFn,
+  type RefreshResult,
 } from "../credentials-mutation";
 import { createCaseWorkDir, endCaseWorkDir } from "./credentials-run-root";
 
@@ -82,3 +83,24 @@ export function credentialsMutationFixture() {
     seedSignedIn,
   };
 }
+
+// Refresh stub: records call count, mints a deterministic distinct pair.
+export function refreshStub(behavior: (token: string) => RefreshResult): {
+  fn: RefreshFn;
+  calls: () => number;
+} {
+  let count = 0;
+  return {
+    fn: async ({ token }) => {
+      count += 1;
+      return behavior(token);
+    },
+    calls: () => count,
+  };
+}
+
+export const rotateOk = (token: string): RefreshResult => ({
+  kind: "refreshed",
+  token: `${token}::r`,
+  refreshToken: `rt::${token}`,
+});
