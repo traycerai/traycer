@@ -34,6 +34,8 @@ import {
 } from "./data-command-types";
 import {
   blockerLines,
+  DISCARD_LEFTOVERS,
+  FINISH_DISCARD,
   formatBytes,
   impactLines,
   nextStepLines,
@@ -286,9 +288,13 @@ export async function settleMigrationRun(
 ): Promise<DataCommandOutcome> {
   let result = first;
   for (;;) {
-    if (result.kind === "done") return doneOutcome(result.journal);
+    if (result.kind === "done") return doneOutcome(result);
     const journal = result.journal;
-    if (result.reason === "acceptance-required" && result.impact !== null) {
+    if (
+      result.reason === "acceptance-required" &&
+      journal?.phase === "planned" &&
+      result.impact !== null
+    ) {
       const presentation = presentImpact(result.impact);
       const lines = impactLines(presentation);
       if (options.prompt) {
@@ -304,16 +310,13 @@ export async function settleMigrationRun(
           continue;
         }
       }
-      const discard =
-        options.fromStart && journal?.phase === "planned"
-          ? await discardPlan(engine, journal)
-          : null;
+      const discard = options.fromStart
+        ? await discardPlan(engine, journal)
+        : null;
       const command =
-        journal === null
-          ? "traycer data migrate --to <folder> --yes"
-          : discard?.discarded === true
-            ? `traycer data migrate --to "${journal.destination.path}" --yes`
-            : "traycer data recover --yes";
+        discard?.discarded === true
+          ? `traycer data migrate --to "${journal.destination.path}" --yes`
+          : "traycer data recover --yes";
       return failed(
         CLI_ERROR_CODES.DATA_ACCEPTANCE_REQUIRED,
         options.prompt
@@ -322,20 +325,15 @@ export async function settleMigrationRun(
         {
           digest: presentation.digest,
           report: presentation.report,
-          migrationId: journal?.id ?? null,
-          phase:
-            discard?.discarded === true
-              ? "rolled-back"
-              : (journal?.phase ?? null),
+          migrationId: journal.id,
+          phase: discard?.discarded === true ? "rolled-back" : journal.phase,
         },
         [
           ...(options.prompt ? [] : lines),
           `Session impact digest: ${presentation.digest}`,
           ...(discard !== null
             ? discard.lines
-            : journal === null
-              ? []
-              : ["Next:", ...nextStepLines(journal)]),
+            : ["Next:", ...nextStepLines(journal)]),
         ],
       );
     }
@@ -380,7 +378,10 @@ export async function discardPlan(
   journal: MigrationJournal,
 ): Promise<{ readonly discarded: boolean; readonly lines: readonly string[] }> {
   const rolledBack = await rollbackMigration(engine);
-  if (rolledBack.kind !== "done") {
+  if (
+    rolledBack.kind === "stopped" &&
+    rolledBack.journal?.phase !== "rolled-back"
+  ) {
     return {
       discarded: false,
       lines: [
@@ -401,7 +402,15 @@ export async function discardPlan(
   return {
     discarded: true,
     lines: [
-      `The planned move ${journal.id} was rolled back before Traycer was stopped or anything was copied; your data stays in ${journal.source.path}.`,
+      ...(rolledBack.kind === "stopped"
+        ? [
+            DISCARD_LEFTOVERS,
+            ...blockerLines(rolledBack.blockers),
+            FINISH_DISCARD,
+          ]
+        : [
+            `The planned move ${journal.id} was rolled back before Traycer was stopped or anything was copied; your data stays in ${journal.source.path}.`,
+          ]),
       destination === "removed"
         ? `The empty destination folder ${journal.destination.path} it had created was removed.`
         : destination === "kept"
@@ -412,7 +421,10 @@ export async function discardPlan(
   };
 }
 
-function doneOutcome(journal: MigrationJournal): DataCommandOutcome {
+function doneOutcome(
+  result: Extract<EngineResult, { kind: "done" }>,
+): DataCommandOutcome {
+  const { journal } = result;
   const data = {
     migrationId: journal.id,
     phase: journal.phase,
@@ -426,11 +438,13 @@ function doneOutcome(journal: MigrationJournal): DataCommandOutcome {
     ]);
   }
   if (journal.phase === "rolled-back") {
+    const steps = nextStepLines(journal);
+    const next = steps.length === 0 ? [] : ["Next:", ...steps];
     return ok(data, [
-      `Everything is back in ${journal.source.path}; Traycer can start again.`,
-      ...(journal.copyManifest === null
-        ? []
-        : ["Next:", ...nextStepLines(journal)]),
+      result.hostRunning === true
+        ? `Everything is back in ${journal.source.path}. Traycer is running from it.`
+        : `Everything is back in ${journal.source.path}.`,
+      ...next,
     ]);
   }
   if (journal.phase === "cleaning") {

@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { ServiceController, ServiceLabel } from "../index";
 
@@ -396,7 +397,7 @@ describe("withStopIntent", () => {
     const started = withStopIntent(
       baseController({ start: async () => undefined }),
     );
-    await started.start(label);
+    await started.start(label, traycerDataRoot());
 
     const relaunched = withStopIntent(
       baseController({ relaunchAfterRestart: async () => undefined }),
