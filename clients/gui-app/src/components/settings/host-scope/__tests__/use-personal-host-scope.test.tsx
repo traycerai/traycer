@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
+  waitFor,
   render,
   renderHook,
   screen,
@@ -34,15 +36,30 @@ vi.mock("@/components/onboarding/getting-started-checklist", () => ({
 vi.mock("@/components/settings/settings-modal-content", async () => {
   const { usePersonalHostScope } =
     await import("@/components/settings/host-scope/use-host-scope");
+  const { PersonalPageFrame } =
+    await import("@/components/settings/personal/personal-page-frame");
+  function Requester() {
+    const scope = usePersonalHostScope();
+    return (
+      <button
+        type="button"
+        data-testid="page-requester"
+        onClick={() => {
+          void scope.client
+            ?.request("environment.status", {})
+            .catch(() => undefined);
+        }}
+      >
+        {scope.client?.getActiveHostId()}
+      </button>
+    );
+  }
   return {
-    SettingsPanelForSection: () => {
-      const scope = usePersonalHostScope();
-      return (
-        <output data-testid="page-requester">
-          {scope.client?.getActiveHostId()}
-        </output>
-      );
-    },
+    SettingsPanelForSection: () => (
+      <PersonalPageFrame section="permissions">
+        <Requester />
+      </PersonalPageFrame>
+    ),
   };
 });
 vi.mock(
@@ -66,6 +83,13 @@ vi.mock(
     return { ...actual, useRegisteredHostEnvironmentStatuses: () => statuses };
   },
 );
+vi.mock("@/hooks/environment/use-reread-host-reads-on-focus", () => ({
+  useRereadHostReadsOnFocus: () => undefined,
+}));
+vi.mock("@/components/settings/host-scope/host-scope-gate", () => ({
+  HostMinimumVersionGate: ({ children }: { readonly children: ReactNode }) =>
+    children,
+}));
 vi.mock("@/hooks/host/use-host-negotiated-method-version", () => {
   const versions = new Map([
     ["host-a", { major: 1, minor: 1 }],
@@ -131,6 +155,7 @@ const harness = vi.hoisted(() => ({
   overrideClient: null as HostClient<HostRpcRegistry> | null,
   realSelection: false,
   clients: {} as Record<string, HostClient<HostRpcRegistry>>,
+  requests: [] as string[],
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -187,6 +212,7 @@ vi.mock("@/lib/analytics", () => ({
   AnalyticsEvent: { HostSelected: "HostSelected" },
 }));
 
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   useAccountHostScope,
@@ -263,7 +289,15 @@ function makeClient(hostId: string): HostClient<HostRpcRegistry> {
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
       requestId: () => `req-personal-scope-${hostId}`,
-      handlers: {},
+      handlers: {
+        "environment.status": () => {
+          harness.requests.push(hostId);
+          return environmentStatusFixture({
+            principal: null,
+            planes: { records: "local", broker: "local", room: "local" },
+          });
+        },
+      },
     }),
   });
   client.setRequestContext(
@@ -318,6 +352,7 @@ afterEach(() => {
   harness.pageDefault = null;
   harness.realSelection = false;
   harness.clients = {};
+  harness.requests = [];
   harness.hosts = [];
   harness.activeHostId = null;
   harness.ambientClient = null;
@@ -627,6 +662,9 @@ describe("Settings page across a real relay return", () => {
         screen.getByTestId("environment-picker-trigger").textContent,
       ).toContain(b);
       expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      const count = harness.requests.length;
+      fireEvent.click(screen.getByTestId("page-requester"));
+      await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
       act(() => {
         kernel.sessionEstablished(c, "c-ready", "remote-relay", undefined);
         kernel.sessionLost(b, "b-ready", "remote-relay");
@@ -639,6 +677,11 @@ describe("Settings page across a real relay return", () => {
         screen.getByTestId("environment-picker-trigger").textContent,
       ).toContain(b);
       expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      {
+        const count = harness.requests.length;
+        fireEvent.click(screen.getByTestId("page-requester"));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+      }
       await act(async () => {
         await new Promise<void>((resolve) => {
           const off = session.subscribeAvailabilityRecovered(() => {
@@ -654,6 +697,11 @@ describe("Settings page across a real relay return", () => {
         screen.getByTestId("environment-picker-trigger").textContent,
       ).toContain(b);
       expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      {
+        const count = harness.requests.length;
+        fireEvent.click(screen.getByTestId("page-requester"));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+      }
       await act(async () => {
         await client.activate(c);
       });
@@ -662,6 +710,11 @@ describe("Settings page across a real relay return", () => {
         screen.getByTestId("environment-picker-trigger").textContent,
       ).toContain(b);
       expect(screen.getByTestId("page-requester").textContent).toBe(b);
+      {
+        const count = harness.requests.length;
+        fireEvent.click(screen.getByTestId("page-requester"));
+        await waitFor(() => expect(harness.requests.slice(count)).toEqual([b]));
+      }
       rendered.unmount();
     } finally {
       session.close();
