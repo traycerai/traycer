@@ -259,6 +259,7 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
                 (lease) => lease.hostId === noticeHost,
               )?.status !== "ready"));
         this.pendingRestartOrStopHosts.clear();
+        this.invalidatedNoticeHosts.clear();
         return notice === undefined ||
           this.reattachEpoch !== epoch ||
           invalidated ||
@@ -410,6 +411,7 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     // inventory from the kernel's live state.
     this.pendingEvidence = [];
     this.pendingRestartOrStopHosts.clear();
+    this.invalidatedNoticeHosts.clear();
   }
 
   private receive(entry: BufferedEvent): void {
