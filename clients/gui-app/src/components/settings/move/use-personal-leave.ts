@@ -170,7 +170,13 @@ export function usePersonalLeaveAccounts(
   return {
     states,
     change,
-    forgetStale: (
+    /**
+     * Puts each row whose staged sign-in the host reported stale back on Sign
+     * in / Skip and releases this sheet's claim on it. A stale handle can
+     * still be a live admission holding staged credentials, which a later
+     * Sign in for the folder would attach to; another window's claim keeps it.
+     */
+    releaseStale: (
       stale: readonly {
         readonly providerId: EnvironmentMovePersonalProfile["providerId"];
         readonly profileId: string;
@@ -186,6 +192,8 @@ export function usePersonalLeaveAccounts(
           state.admissionId !== entry.admissionId
         )
           continue;
+        const signIn = held.current.get(address);
+        if (signIn !== undefined) release(signIn);
         held.current.delete(address);
         matched.set(address, entry.admissionId);
       }

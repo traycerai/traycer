@@ -271,7 +271,7 @@ function OpenStopSharingSession(
             return;
           }
           if (data.outcome === "sign-ins-stale") {
-            accounts.forgetStale(data.staleSignIns);
+            accounts.releaseStale(data.staleSignIns);
             return;
           }
           announceUnkeptSignIns(data, personalProfiles ?? [], accounts.states);
