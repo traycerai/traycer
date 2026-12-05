@@ -110,12 +110,17 @@ export class RetirementJournalReadError extends Error {
   }
 }
 
-async function retryJournalIo<T>(operation: () => Promise<T>): Promise<T> {
+async function retryRetirementIo<T>(operation: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await operation();
     } catch (error) {
-      if (errorCode(error) === null || attempt >= CREDENTIALS_FILE_ATTEMPTS)
+      const code = errorCode(error);
+      if (
+        code === null ||
+        code === "EEXIST" ||
+        attempt >= CREDENTIALS_FILE_ATTEMPTS
+      )
         throw error;
       await waitForCredentialsFileRetry();
     }
@@ -123,7 +128,7 @@ async function retryJournalIo<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 async function readJournal(path: string): Promise<RetirementJournal | null> {
-  const raw = await retryJournalIo(() =>
+  const raw = await retryRetirementIo(() =>
     readFile(path, "utf8").catch((error: unknown) => {
       if (errorCode(error) === "ENOENT") return null;
       throw error;
@@ -181,16 +186,16 @@ async function writeJournal(
   journal: RetirementJournal,
 ): Promise<void> {
   const path = credentialsRetirementsPath(paths.credentialsPath);
-  await writeJsonFileAtomic(path, journal, OWNER_ONLY);
+  await retryRetirementIo(() => writeJsonFileAtomic(path, journal, OWNER_ONLY));
   await syncDirectory(path);
 }
 
 async function syncFile(path: string): Promise<void> {
-  const handle = await open(path, "r");
+  const handle = await retryRetirementIo(() => open(path, "r"));
   try {
-    await credentialsWrite(() => handle.sync());
+    await retryRetirementIo(() => credentialsWrite(() => handle.sync()));
   } finally {
-    await handle.close();
+    await retryRetirementIo(() => handle.close());
   }
 }
 
@@ -201,14 +206,24 @@ async function syncDirectory(path: string): Promise<void> {
 }
 
 async function hasStage(path: string): Promise<boolean> {
-  try {
-    const entry = await lstat(path);
-    if (!entry.isFile()) throw new Error("Invalid retirement prepare stage");
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") return false;
-    throw error;
-  }
+  return retryRetirementIo(async () => {
+    try {
+      const entry = await lstat(path);
+      if (!entry.isFile()) throw new Error("Invalid retirement prepare stage");
+      return true;
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return false;
+      throw error;
+    }
+  });
+}
+
+async function removeStage(path: string): Promise<void> {
+  await retryRetirementIo(() =>
+    credentialsWrite(() => unlink(path)).catch((error: unknown) => {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }),
+  );
 }
 
 async function abandon(
@@ -219,7 +234,7 @@ async function abandon(
   const next = { ...journal, pending: null };
   await writeJournal(paths, next);
   try {
-    await credentialsWrite(() => unlink(stage));
+    await removeStage(stage);
     await syncDirectory(stage);
   } catch (error) {
     if (errorCode(error) === null) throw error;
@@ -234,11 +249,11 @@ async function removeOrphanStages(
 ): Promise<void> {
   const directory = dirname(paths.metaPath);
   const prefix = basename(paths.metaPath) + ".retirement-";
-  const entries = await readdir(directory, { withFileTypes: true }).catch(
-    (error: unknown) => {
+  const entries = await retryRetirementIo(() =>
+    readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
       if (errorCode(error) === "ENOENT") return [];
       throw error;
-    },
+    }),
   );
   const orphans = entries.filter(
     (entry) =>
@@ -247,7 +262,7 @@ async function removeOrphanStages(
       RETIREMENT_ID_PATTERN.test(entry.name.slice(prefix.length)) &&
       entry.name !== prefix + pending?.id,
   );
-  for (const { name } of orphans) await unlink(join(directory, name));
+  for (const { name } of orphans) await removeStage(join(directory, name));
   if (orphans.length > 0) await syncDirectory(paths.metaPath);
 }
 
@@ -366,7 +381,9 @@ async function reconcilePending(
   if (await hasStage(stage)) return abandon(paths, journal, stage);
   if (core.kind !== "present") return journal;
   const state = core.state;
-  const contents = await inspectCredentialsFile(paths.credentialsPath);
+  const contents = await retryRetirementIo(() =>
+    inspectCredentialsFile(paths.credentialsPath),
+  );
   if (contents.kind === "malformed") return journal;
   if (!committedRemoval(state, intent.epoch)) {
     if (
@@ -408,21 +425,22 @@ export async function publishRetirementPrepare(
   if (journal.pending !== null && !journal.pending.unavailable) return false;
   const stage = stagePath(paths, receipt.id);
   try {
-    const handle = await credentialsWrite(() => open(stage, "wx", OWNER_ONLY));
-    await handle.close();
-    // Reopen at offset zero if the reserve is needed after a partial write.
-    await credentialsWrite(() =>
-      writeFile(stage, JSON.stringify(prepare, null, 2) + "\n", {
-        flag: "r+",
-        flush: true,
-      }),
+    const handle = await retryRetirementIo(() =>
+      credentialsWrite(() => open(stage, "wx", OWNER_ONLY)),
+    );
+    await retryRetirementIo(() => handle.close());
+    // Reopen at offset zero on retries after a partial write.
+    const bytes = JSON.stringify(prepare, null, 2) + "\n";
+    await retryRetirementIo(() =>
+      credentialsWrite(() =>
+        writeFile(stage, bytes, { flag: "r+", flush: true }),
+      ),
     );
     await syncDirectory(stage);
-    // The exact stage stays intact while the same intent is written again.
-    await retryJournalIo(() =>
-      writeJournal(paths, { ...journal, pending: receipt }),
+    await writeJournal(paths, { ...journal, pending: receipt });
+    await retryRetirementIo(() =>
+      renameWithWindowsRetry(stage, paths.metaPath, 0),
     );
-    await renameWithWindowsRetry(stage, paths.metaPath, 0);
     await syncDirectory(paths.metaPath);
     return true;
   } catch (error) {

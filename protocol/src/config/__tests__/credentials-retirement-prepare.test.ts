@@ -1,4 +1,7 @@
-import { retirementFault } from "./credentials-retirement-fs.fixture";
+import {
+  retirementFault,
+  startRetirementFault,
+} from "./credentials-retirement-fs.fixture";
 import {
   existsSync,
   readFileSync,
@@ -31,9 +34,11 @@ describe("credentials mutation store", () => {
     const journalPath = credentialsRetirementsPath(fixture.credentialsPath);
     retirementFault.metaPath = fixture.metaPath;
     retirementFault.journalPath = journalPath;
-    retirementFault.phase = "prepare";
+    retirementFault.phase = "prepare-blocked";
     try {
-      expect((await store.signOut(null, undefined)).outcome).toBe("disk-full");
+      expect((await store.signOut(null, undefined)).outcome).toBe(
+        "commit-failed",
+      );
     } finally {
       retirementFault.phase = "";
     }
@@ -114,6 +119,34 @@ describe("credentials mutation store", () => {
     }
   });
 
+  it.each(["stage stat", "intent replace", "stage unlink"] as const)(
+    "abandons a failed prepare despite a transient %s fault",
+    async (step) => {
+      const store = makeStore();
+      const journalPath = await stopBeforePreparePublished(store);
+      const successor = { ...CREDS, token: "after-abandonment" };
+      const injected = startRetirementFault(step);
+      try {
+        expect((await store.signIn(successor, false, null)).outcome).toBe(
+          "applied",
+        );
+        expect(injected.hit).toBe(true);
+        expect(
+          readdirSync(fixture.workDir).some((name) =>
+            name.includes(".retirement-"),
+          ),
+        ).toBe(false);
+        expect(JSON.parse(readFileSync(journalPath, "utf8"))).toEqual({
+          receipts: [],
+          evictedThrough: 0,
+          pending: null,
+        });
+      } finally {
+        retirementFault.transientWrite = null;
+      }
+    },
+  );
+
   it.skipIf(isWindows)(
     "keeps a durably abandoned prepare cleared when stage cleanup cannot sync",
     async () => {
@@ -121,12 +154,13 @@ describe("credentials mutation store", () => {
       const journalPath = await stopBeforePreparePublished(store);
       const successor = { ...CREDS, token: "after-abandoned-prepare" };
       retirementFault.abandonedStage = false;
+      retirementFault.abandonedStageSyncFailures = 0;
       retirementFault.failAbandonedStageSync = true;
       try {
         expect((await store.signIn(successor, false, null)).outcome).toBe(
           "applied",
         );
-        expect(retirementFault.failAbandonedStageSync).toBe(false);
+        expect(retirementFault.abandonedStageSyncFailures).toBeGreaterThan(0);
       } finally {
         retirementFault.failAbandonedStageSync = false;
       }
