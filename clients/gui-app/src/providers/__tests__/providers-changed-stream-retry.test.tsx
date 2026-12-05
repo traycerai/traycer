@@ -34,11 +34,15 @@ it("keeps one subscription after a cold compatible handshake and catches up once
   const { hostId } = mockLocalHostEntry;
   const queryClient = createAppQueryClient();
   const readProviders = vi.fn(() => ({ providers: [], native: null }));
+  const queryKey = hostQueryKeys.methodScope(hostId, "providers.list");
   const observer = new QueryObserver(queryClient, {
-    queryKey: hostQueryKeys.methodScope(hostId, "providers.list"),
+    queryKey,
     queryFn: readProviders,
   });
   const unsubscribe = observer.subscribe(() => undefined);
+  // Settled before the stream opens: a catch-up would otherwise join this
+  // first read and no count could tell one catch-up from none.
+  await queryClient.getQueryCache().find({ queryKey, exact: true })?.promise;
 
   try {
     render(
@@ -53,11 +57,13 @@ it("keeps one subscription after a cold compatible handshake and catches up once
     );
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
     completeHandshake(sockets[0]);
-    await vi.waitFor(() => expect(readProviders).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(readProviders).toHaveBeenCalledTimes(2));
     expect(subscribeFrame(sockets[0])).toMatchObject({
       kind: "subscribe",
       method: "providers.changed",
     });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(readProviders).toHaveBeenCalledTimes(2);
     expect(sockets).toHaveLength(1);
   } finally {
     unsubscribe();
