@@ -2,9 +2,11 @@ import {
   hostInventorySubscribeServerFrameSchemaV10,
   hostInventorySubscribeServerFrameSchemaV11,
   hostInventorySubscribeServerFrameSchemaV12,
+  hostInventorySubscribeServerFrameSchemaV13,
   type HostInventorySubscribeServerFrameV10,
   type HostInventorySubscribeServerFrameV11,
   type HostInventorySubscribeServerFrameV12,
+  type HostInventorySubscribeServerFrameV13,
 } from "@traycer/protocol/host/host-inventory";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -71,7 +73,7 @@ export interface HostInventoryStreamClientOptions {
  * fields the minor existed to carry, and the ladder is only safe if it starts
  * this way.
  */
-export const HOST_INVENTORY_STREAM_PARSED_MINOR_CEILING = 2;
+export const HOST_INVENTORY_STREAM_PARSED_MINOR_CEILING = 3;
 
 type ParsedFrame =
   | {
@@ -79,7 +81,8 @@ type ParsedFrame =
       readonly data:
         | HostInventorySubscribeServerFrameV10
         | HostInventorySubscribeServerFrameV11
-        | HostInventorySubscribeServerFrameV12;
+        | HostInventorySubscribeServerFrameV12
+        | HostInventorySubscribeServerFrameV13;
     }
   | { readonly success: false };
 
@@ -104,6 +107,9 @@ function parseNegotiatedFrame(
   // fields and include `kind: sandbox` rows; @1.0 (and the pre-handshake
   // parse) is the frozen pre-sandbox row, which REJECTS those fields rather
   // than stripping them.
+  if (negotiated !== null && negotiated.minor === 3) {
+    return hostInventorySubscribeServerFrameSchemaV13.safeParse(envelope);
+  }
   if (negotiated !== null && negotiated.minor === 2) {
     return hostInventorySubscribeServerFrameSchemaV12.safeParse(envelope);
   }

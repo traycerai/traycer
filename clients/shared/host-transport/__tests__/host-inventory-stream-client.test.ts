@@ -441,3 +441,44 @@ describe("the 1.2 arm carries a team's own computer, the 1.1 arm refuses it", ()
     h.client.close();
   });
 });
+
+describe("the 1.3 arm carries a host's post-quantum key, the 1.2 arm refuses it", () => {
+  function keyedRow(hostId: string): HostListItem {
+    return { ...buildRow(hostId), pqPublicKey: "pq-k" };
+  }
+
+  function emitSnapshot(h: Harness, hosts: readonly HostListItem[]): void {
+    h.session.emitFrame({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      hosts,
+      fetchedAtMs: 9_000,
+      stale: false,
+    });
+  }
+
+  it("delivers a keyed row verbatim beside an unkeyed one on 1.3", () => {
+    const h = harness();
+    h.session.negotiatedSchemaVersion = { major: 1, minor: 3 };
+    const hosts = [buildRow("host-1"), keyedRow("host-2")];
+    emitSnapshot(h, hosts);
+
+    expect(h.snapshots).toEqual([
+      {
+        hosts,
+        fetchedAtMs: 9_000,
+        stale: false,
+        includesSandboxRows: true,
+      },
+    ]);
+    h.client.close();
+  });
+
+  it("DROPS a frame whose row carries a key when the session negotiated only 1.2", () => {
+    const h = harness();
+    h.session.negotiatedSchemaVersion = { major: 1, minor: 2 };
+    emitSnapshot(h, [keyedRow("host-2")]);
+    expect(h.snapshots).toEqual([]);
+    h.client.close();
+  });
+});
