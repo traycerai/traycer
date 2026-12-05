@@ -568,22 +568,6 @@ export async function renderSession(
   mountSession(client, harness.queryClient, options, onRender);
 }
 
-export async function renderTwoSessions(client: HostClient<HostRpcRegistry>): Promise<void> {
-  const harness = harnesses.find((entry) => entry.client === client);
-  if (harness === undefined) throw new Error("expected a test query client");
-  harness.session.start();
-  await vi.waitFor(() => expect(harness.session.isReady()).toBe(true));
-  render(
-    <QueryClientProvider client={harness.queryClient}>
-      <>
-        <div data-testid="first-sheet"><SessionView client={client} showListAfterStop={false} showToaster={false} /></div>
-        <div data-testid="second-sheet"><SessionView client={client} showListAfterStop={false} showToaster={false} /></div>
-        <Toaster />
-      </>
-    </QueryClientProvider>,
-  );
-}
-
 export interface LeaveSheetCommit {
   readonly mutationStatus: string | null;
   readonly confirmDisabled: boolean;

@@ -1,4 +1,7 @@
-import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
+import {
+  providerProfileSchema,
+  type ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import { toast } from "sonner";
 import type {
   EnvironmentMovePersonalProfile,
@@ -139,9 +142,12 @@ function PendingLeaveSignIn(props: {
             (item) => item.profileId === entry.row.profileId,
           );
           if (profile !== undefined)
-            toast(`${entry.row.label}: ${profileAuthStatusText(profile)}`, {
-              id,
-            });
+            toast(
+              `${entry.row.label}: ${profileAuthStatusText(providerProfileSchema.parse(profile))}`,
+              {
+                id,
+              },
+            );
           else toast.dismiss(id);
           finished = true;
           onDone(entry.admissionId);

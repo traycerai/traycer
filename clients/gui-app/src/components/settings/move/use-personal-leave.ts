@@ -171,13 +171,21 @@ export function usePersonalLeaveAccounts(
     states,
     change,
     forgetStale: (
-      stale: readonly { readonly providerId: EnvironmentMovePersonalProfile["providerId"]; readonly profileId: string; readonly admissionId: string }[],
+      stale: readonly {
+        readonly providerId: EnvironmentMovePersonalProfile["providerId"];
+        readonly profileId: string;
+        readonly admissionId: string;
+      }[],
     ): void => {
       const matched = new Map<string, string>();
       for (const entry of stale) {
         const address = personalLeaveAddress(entry);
         const state = states.get(address);
-        if (state?.kind !== "signed-in" || state.admissionId !== entry.admissionId) continue;
+        if (
+          state?.kind !== "signed-in" ||
+          state.admissionId !== entry.admissionId
+        )
+          continue;
         held.current.delete(address);
         matched.set(address, entry.admissionId);
       }
@@ -185,7 +193,8 @@ export function usePersonalLeaveAccounts(
         const next = new Map(current);
         for (const [address, admissionId] of matched) {
           const state = current.get(address);
-          if (state?.kind === "signed-in" && state.admissionId === admissionId) next.delete(address);
+          if (state?.kind === "signed-in" && state.admissionId === admissionId)
+            next.delete(address);
         }
         return next;
       });

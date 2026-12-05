@@ -1,5 +1,12 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { providerState } from "@/components/providers/__tests__/profile-pin-fixtures";
 import {
   currentAuthService,
   FOLDER,
@@ -13,7 +20,7 @@ import {
   renderSession,
   requestCount,
   loginAnswer,
-  type HostResponse,
+  providerProfile,
 } from "./stop-sharing-session-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => {
@@ -26,62 +33,275 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
 });
 
 describe("Stop sharing staged sign-ins", () => {
+  it("resets only rows named by a matching stale admission and leaves the sheet open", async () => {
+    const rows = [
+      FOLDER("folder-one", "Work", "offered"),
+      FOLDER("folder-two", "Home", "offered"),
+      FOLDER("folder-three", "Studio", "offered"),
+    ];
+    let startedCount = 0;
+    let stopCount = 0;
+    const harness = makeHarness(({ method }) => {
+      if (method === "environment.move.stopPreview")
+        return successful({
+          ...preview(rows),
+          needsChoice: [
+            {
+              row: {
+                kind: "variable",
+                key: "EDITOR",
+                os: null,
+                label: "Editor",
+                detail: null,
+              },
+              reason: "edited_here",
+              origin: "changed_here",
+              usedBy: [],
+            },
+          ],
+        });
+      if (method === "providers.list") return successful(providerList([]));
+      if (method === "providers.startLogin") {
+        startedCount += 1;
+        return successful(
+          started(startedCount === 1 ? "admission-one" : "admission-two", null),
+        );
+      }
+      if (method === "providers.awaitLogin")
+        return successful(
+          staged(startedCount === 1 ? "folder-one" : "folder-two"),
+        );
+      if (method === "environment.move.stop") {
+        stopCount += 1;
+        if (stopCount > 1)
+          return successful({ outcome: "stopped", profileResults: null });
+        return successful({
+          outcome: "sign-ins-stale",
+          staleSignIns: [
+            {
+              providerId: "codex",
+              profileId: "folder-one",
+              admissionId: "admission-one",
+            },
+            {
+              providerId: "codex",
+              profileId: "folder-two",
+              admissionId: "other-admission",
+            },
+          ],
+        });
+      }
+      return failed("E_UNEXPECTED", `unexpected method: ${method}`);
+    });
+    await renderSession(
+      harness.client,
+      { showListAfterStop: false, showToaster: false },
+      null,
+    );
+    const firstRow = await screen.findByTestId(
+      "personal-leave-codex-folder-one",
+    );
+    fireEvent.click(within(firstRow).getByRole("button", { name: "Sign in" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    await screen.findByText("Signed in");
+    fireEvent.click(
+      within(
+        await screen.findByTestId("personal-leave-codex-folder-two"),
+      ).getByRole("button", { name: "Sign in" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    await waitFor(() =>
+      expect(screen.getAllByText("Signed in")).toHaveLength(2),
+    );
+    fireEvent.click(
+      within(
+        await screen.findByTestId("personal-leave-codex-folder-three"),
+      ).getByRole("button", { name: "Skip" }),
+    );
+    fireEvent.click(
+      screen.getByTestId(
+        "stop-sharing-choice-variable-EDITOR-remove_from_this_computer",
+      ),
+    );
+    fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
+    await waitFor(() =>
+      expect(requestCount(harness.relay, "environment.move.stop")).toBe(1),
+    );
+    await screen.findByRole("button", { name: "Sign in" });
+    expect(screen.getByTestId("stop-sharing-sheet")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("personal-leave-codex-folder-one")).getByRole(
+        "button",
+        { name: "Sign in" },
+      ),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByTestId("personal-leave-codex-folder-two")).getByText(
+        "Signed in",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByTestId("personal-leave-codex-folder-three")).getByRole(
+        "button",
+        { name: "Undo" },
+      ),
+    ).toBeTruthy();
+    expect(requestCount(harness.relay, "providers.cancelLogin")).toBe(0);
+    fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
+    await screen.findByTestId("stop-complete");
+    expect(
+      harness.relay.unaryRequests
+        .filter((request) => request.method === "environment.move.stop")
+        .at(-1)?.params,
+    ).toMatchObject({
+      choices: [
+        {
+          kind: "variable",
+          key: "EDITOR",
+          choice: "remove_from_this_computer",
+        },
+      ],
+    });
+  });
+
   it("keeps an installation-pending sign-in visible while readers remain", async () => {
     let awaitCount = 0;
-    const held = new Promise<HostResponse>(() => undefined);
     const harness = makeHarness(({ method, params }) => {
       if (method === "environment.move.stopPreview")
         return successful(preview([FOLDER("folder-one", "Work", "offered")]));
       if (method === "providers.list") return successful(providerList([]));
-      if (method === "providers.startLogin") return successful(started("held-admission", null));
+      if (method === "providers.startLogin")
+        return successful(started("held-admission", null));
       if (method === "providers.awaitLogin") {
         awaitCount += 1;
         if (awaitCount === 1) return successful(staged("folder-one"));
-        if (awaitCount === 2) return successful({ ...loginAnswer(null), installation: { kind: "waiting-for-readers", admissionId: "held-admission", count: 1 } });
-        return held;
+        if (awaitCount === 2)
+          return successful({
+            ...loginAnswer(null),
+            installation: {
+              kind: "waiting-for-readers",
+              admissionId: "held-admission",
+              count: 1,
+            },
+          });
+        return successful({
+          ...loginAnswer(null),
+          state: providerState({
+            providerId: "codex",
+            authStatus: "authenticated",
+            profiles: [providerProfile("folder-one", "Work", [])],
+          }),
+        });
       }
       if (method === "environment.move.stop")
-        return successful({ outcome: "stopped", profileResults: [{ providerId: "codex", profileId: "folder-one", signIn: "installation-pending" }] });
-      return failed("E_UNEXPECTED", `unexpected method: ${method} ${JSON.stringify(params)}`);
+        return successful({
+          outcome: "stopped",
+          profileResults: [
+            {
+              providerId: "codex",
+              profileId: "folder-one",
+              signIn: "installation-pending",
+            },
+          ],
+        });
+      return failed(
+        "E_UNEXPECTED",
+        `unexpected method: ${method} ${JSON.stringify(params)}`,
+      );
     });
-    await renderSession(harness.client, { showListAfterStop: false, showToaster: true }, null);
-    fireEvent.click(within(await screen.findByTestId("personal-leave-codex-folder-one")).getByRole("button", { name: "Sign in" }));
+    await renderSession(
+      harness.client,
+      { showListAfterStop: false, showToaster: true },
+      null,
+    );
+    fireEvent.click(
+      within(
+        await screen.findByTestId("personal-leave-codex-folder-one"),
+      ).getByRole("button", { name: "Sign in" }),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await screen.findByText("Signed in");
     fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
     await screen.findByText("Work: Not ready yet");
     await waitFor(() => expect(awaitCount).toBe(3));
-    expect(harness.relay.unaryRequests.filter((request) => request.method === "providers.awaitLogin").at(-1)?.params).toMatchObject({ providerId: "codex", profileId: "held-admission", lastSeenReaderCount: 1 });
-    expect(screen.getByText("Work: Not ready yet")).toBeTruthy();
+    expect(
+      harness.relay.unaryRequests
+        .filter((request) => request.method === "providers.awaitLogin")
+        .at(-1)?.params,
+    ).toMatchObject({
+      providerId: "codex",
+      profileId: "held-admission",
+      lastSeenReaderCount: 1,
+    });
+    await screen.findByText("Work: Signed in");
+    expect(screen.queryByText("Work: Not ready yet")).toBeNull();
   });
 
   it("dismisses an installation-pending toast when the sheet owner unmounts", async () => {
     let awaitCount = 0;
-    const held = new Promise<HostResponse>(() => undefined);
+    const controllers: AbortController[] = [];
+    class TrackedAbortController extends AbortController {
+      constructor() {
+        super();
+        controllers.push(this);
+      }
+    }
+    vi.stubGlobal("AbortController", TrackedAbortController);
     const harness = makeHarness(({ method }) => {
       if (method === "environment.move.stopPreview")
         return successful(preview([FOLDER("folder-one", "Work", "offered")]));
       if (method === "providers.list") return successful(providerList([]));
-      if (method === "providers.startLogin") return successful(started("held-admission", null));
+      if (method === "providers.startLogin")
+        return successful(started("held-admission", null));
       if (method === "providers.awaitLogin") {
         awaitCount += 1;
         if (awaitCount === 1) return successful(staged("folder-one"));
-        if (awaitCount === 2) return successful({ ...loginAnswer(null), installation: { kind: "waiting-for-readers", admissionId: "held-admission", count: 1 } });
-        return held;
+        if (awaitCount < 4)
+          return successful({
+            ...loginAnswer(null),
+            installation: {
+              kind: "waiting-for-readers",
+              admissionId: "held-admission",
+              count: 1,
+            },
+          });
+        harness.relay.silentMethods.add("providers.awaitLogin");
+        return successful(loginAnswer(null));
       }
       if (method === "environment.move.stop")
-        return successful({ outcome: "stopped", profileResults: [{ providerId: "codex", profileId: "folder-one", signIn: "installation-pending" }] });
+        return successful({
+          outcome: "stopped",
+          profileResults: [
+            {
+              providerId: "codex",
+              profileId: "folder-one",
+              signIn: "installation-pending",
+            },
+          ],
+        });
       return failed("E_UNEXPECTED", `unexpected method: ${method}`);
     });
-    await renderSession(harness.client, { showListAfterStop: false, showToaster: true }, null);
-    fireEvent.click(within(await screen.findByTestId("personal-leave-codex-folder-one")).getByRole("button", { name: "Sign in" }));
+    await renderSession(
+      harness.client,
+      { showListAfterStop: false, showToaster: true },
+      null,
+    );
+    fireEvent.click(
+      within(
+        await screen.findByTestId("personal-leave-codex-folder-one"),
+      ).getByRole("button", { name: "Sign in" }),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await screen.findByText("Signed in");
     fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
     await screen.findByText("Work: Not ready yet");
-    await waitFor(() => expect(awaitCount).toBe(3));
+    await waitFor(() => expect(awaitCount).toBe(4));
     cleanup();
     expect(screen.queryByText("Work: Not ready yet")).toBeNull();
+    expect(controllers.some((controller) => controller.signal.aborted)).toBe(
+      true,
+    );
+    vi.unstubAllGlobals();
   });
 
   it.each(["skipped", "installed"] as const)(
@@ -106,19 +326,32 @@ describe("Stop sharing staged sign-ins", () => {
           });
         return failed("E_UNEXPECTED", `unexpected method: ${method}`);
       });
-      await renderSession(harness.client, { showListAfterStop: false, showToaster: false }, null);
-      fireEvent.click(within(await screen.findByTestId("personal-leave-codex-folder-one")).getByRole("button", { name: "Sign in" }));
+      await renderSession(
+        harness.client,
+        { showListAfterStop: false, showToaster: false },
+        null,
+      );
+      fireEvent.click(
+        within(
+          await screen.findByTestId("personal-leave-codex-folder-one"),
+        ).getByRole("button", { name: "Sign in" }),
+      );
       fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
       await screen.findByText("Signed in");
       fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
       await screen.findByTestId("stop-complete");
       if (signIn === "skipped") {
-        await waitFor(() => expect(requestCount(harness.relay, "providers.cancelLogin")).toBe(1));
-        expect(harness.relay.unaryRequests.find((request) => request.method === "providers.cancelLogin")?.params).toMatchObject({ providerId: "codex", profileId: null });
+        await waitFor(() =>
+          expect(requestCount(harness.relay, "providers.cancelLogin")).toBe(1),
+        );
+        expect(
+          harness.relay.unaryRequests.find(
+            (request) => request.method === "providers.cancelLogin",
+          )?.params,
+        ).toMatchObject({ providerId: "codex", profileId: null });
       } else {
         expect(requestCount(harness.relay, "providers.cancelLogin")).toBe(0);
       }
     },
   );
 });
-
