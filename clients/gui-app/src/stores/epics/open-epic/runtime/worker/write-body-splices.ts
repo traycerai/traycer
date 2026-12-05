@@ -121,7 +121,9 @@ function writeChildren(
     indices.set(node, indices.has(node) ? -1 : index),
   );
   const candidates = desired.map((node) => {
-    const index = indices.get(writer.counterparts.get(node) ?? node);
+    const index = indices.has(node)
+      ? indices.get(node)
+      : indices.get(writer.counterparts.get(node) ?? node);
     return index !== undefined && index >= 0 ? index : null;
   });
   const matched = longestOrderedCounterparts(candidates);
