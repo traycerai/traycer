@@ -567,7 +567,7 @@ it("keeps the outgoing cut when the prepared successor reconnects and retries wh
     ),
   ).toBe(held);
   expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(2);
-  await rig.computerComesBack(72);
+  await rig.computerComesBack(72, undefined);
   await rig.reaches({
     text: ["published words vn2a vn2b vn2c late-tail"],
     order: "exact",
@@ -813,11 +813,23 @@ it("keeps the resident binding when a reserved equality needs no write", async (
   await rig.type(edits.append(0, "vn2b"));
   await rig.poolAnswers(72, undefined);
   await rig.poolLeaves();
-  rig.typeWithoutSending(edits.append(0, "vn2c"));
+  rig.typeWithoutSending((fragment) => {
+    const paragraph = fragment.get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("expected source paragraph");
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText))
+      throw new Error("expected source paragraph text");
+    const at = text.length;
+    text.insert(at, " x");
+    text.delete(at, 2);
+  });
+  await rig.send();
   const prepare = holdNextPrepareReply();
   const seeding = rig.computerSeeds({
-    paragraphs: ["published words vn2a vn2b vn2c"],
+    paragraphs: ["published words vn2a vn2b"],
     position: 72,
+    receipt: "pool-document",
   });
   const { held } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
@@ -837,7 +849,7 @@ it("keeps the resident binding when a reserved equality needs no write", async (
   prepare.release();
   await seeding;
   await rig.reaches({
-    text: ["published words vn2a vn2b vn2c"],
+    text: ["published words vn2a vn2b"],
     order: "exact",
   });
   expect(handoff.installed()?.fragment).toBe(resident);
@@ -847,7 +859,7 @@ it("keeps the resident binding when a reserved equality needs no write", async (
   expect(rig.snapshot().computerWrites).toBe(0);
 });
 
-it("admits a late tail when prepare reserved equality only", async () => {
+it("recaptures a late tail after an equality-only prepare is cancelled", async () => {
   const name = "recorded-handoff-equality-late-tail";
   const rig = await openReleaseRig({
     name,
@@ -860,11 +872,23 @@ it("admits a late tail when prepare reserved equality only", async () => {
   await rig.type(edits.append(0, "vn2b"));
   await rig.poolAnswers(72, undefined);
   await rig.poolLeaves();
-  rig.typeWithoutSending(edits.append(0, "vn2c"));
+  rig.typeWithoutSending((fragment) => {
+    const paragraph = fragment.get(0);
+    if (!(paragraph instanceof Y.XmlElement))
+      throw new Error("expected source paragraph");
+    const text = paragraph.get(0);
+    if (!(text instanceof Y.XmlText))
+      throw new Error("expected source paragraph text");
+    const at = text.length;
+    text.insert(at, " x");
+    text.delete(at, 2);
+  });
+  await rig.send();
   const prepare = holdNextPrepareReply();
   const seeding = rig.computerSeeds({
-    paragraphs: ["published words vn2a vn2b vn2c"],
+    paragraphs: ["published words vn2a vn2b"],
     position: 72,
+    receipt: "pool-document",
   });
   const { held, fragment } = await heldSource(rig, name);
   const handoff = prepareRecordingHandoff(
@@ -874,20 +898,27 @@ it("admits a late tail when prepare reserved equality only", async () => {
   );
   onTestFinished(handoff.unregister);
   const before = held.source.readOwedBodyCuts?.(rig.artifactId) ?? [];
-  expect(before).toHaveLength(1);
+  expect(before).toHaveLength(2);
 
   await prepare.ready;
   expect(prepare.requestUpdate()).toBeNull();
   insertText(fragment, "late-tail");
-  expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(2);
+  expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(3);
 
   prepare.release();
+  await prepare.cancelled;
+  expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(3);
+  await rig.computerEdits(() => {}, 73, "now");
   await seeding;
   await rig.reaches({
-    text: ["published words vn2a vn2b vn2c late-tail"],
+    text: ["published words vn2a vn2b late-tail"],
     order: "exact",
   });
   const installed = handoff.installed();
-  assertTestFixture(installed, "expected the equality reservation to install");
+  assertTestFixture(
+    installed,
+    "expected recaptured equality reservation to install",
+  );
   expect(JSON.stringify(installed.fragment.toJSON())).toContain("late-tail");
+  expect(rig.snapshot().computerWrites).toBe(1);
 });

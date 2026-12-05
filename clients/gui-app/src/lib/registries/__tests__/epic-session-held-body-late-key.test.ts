@@ -307,7 +307,7 @@ it("a word typed right after the adoption lands once when the computer drops bef
 
   rig.computerAway();
   await rig.drive();
-  await rig.computerComesBack(73);
+  await rig.computerComesBack(73, undefined);
   await expectPlacedOnce(rig, `${LINE} vn2c vn2d`);
 }, 20_000);
 
