@@ -12,7 +12,8 @@
 // genuinely vary per release: `environment`, `version`, `supportedHostVersion`
 // (the exact host this CLI installs by default), and `releaseRepo` (so a
 // forked/relocated build fetches from the repo it publishes to, via
-// RELEASE_REPO), plus the verified host and CLI feed revision floors.
+// RELEASE_REPO), plus the verified host and CLI feed revision floors and the
+// ML-DSA-65 public keys (`hostTrustedMldsaPubkeys`) from the target stamp.
 
 const path = require("node:path");
 const {
@@ -110,6 +111,49 @@ function readFeedFloor(name) {
 const hostFeedFloor = readFeedFloor("host-feed-floor");
 const cliFeedFloor = readFeedFloor("cli-feed-floor");
 
+// The ML-DSA-65 public keys a released CLI requires a second signature under,
+// from the target stamp's `mldsaPublicKeys` (standard base64 of each raw
+// 1952-byte key). A staging or production build without a valid, non-empty
+// list is refused: it would look for no second signature at all.
+// `--without-mldsa-keys` is the npm package's interim exception: that package
+// runs on the user's own Node, which may predate ML-DSA, and until that is
+// ruled on it bakes no key and checks exactly what it checks today.
+const MLDSA_PUBLIC_KEY_BYTES = 1952;
+
+function readMldsaPublicKeys() {
+  const releaseTarget = target === "production" || target === "staging";
+  if (process.argv.includes("--restore") || !releaseTarget) return [];
+  if (process.argv.includes("--without-mldsa-keys")) return [];
+  const refuse = (detail) => {
+    console.error(
+      `[set-deploy-target] MLDSA_PUBLIC_KEYS_REQUIRED: ${detail}. A ${target} CLI takes its ML-DSA-65 public keys from --target-input=<client stamp> ("mldsaPublicKeys": base64 of each raw ${MLDSA_PUBLIC_KEY_BYTES}-byte key).`,
+    );
+    process.exit(2);
+  };
+  const keys = targetInput?.mldsaPublicKeys;
+  if (!Array.isArray(keys) || keys.length === 0) {
+    refuse("the target stamp carries no ML-DSA public key");
+  }
+  for (const [index, key] of keys.entries()) {
+    const decoded = typeof key === "string" ? Buffer.from(key, "base64") : null;
+    if (
+      decoded === null ||
+      decoded.toString("base64") !== key ||
+      decoded.length !== MLDSA_PUBLIC_KEY_BYTES
+    ) {
+      refuse(
+        `mldsaPublicKeys[${index}] is not canonical base64 of ${MLDSA_PUBLIC_KEY_BYTES} bytes`,
+      );
+    }
+  }
+  if (new Set(keys).size !== keys.length) {
+    refuse("mldsaPublicKeys lists the same key twice");
+  }
+  return keys;
+}
+
+const mldsaPublicKeys = readMldsaPublicKeys();
+
 const production = {
   cloud: {
     authnApiUrl: "https://authn.traycer.ai",
@@ -185,6 +229,13 @@ runConfigTargetCli({
       dev: null,
       staging: supportedHostVersion,
       production: supportedHostVersion,
+    },
+  },
+  arrayFields: {
+    hostTrustedMldsaPubkeys: {
+      dev: [],
+      staging: mldsaPublicKeys,
+      production: mldsaPublicKeys,
     },
   },
 });

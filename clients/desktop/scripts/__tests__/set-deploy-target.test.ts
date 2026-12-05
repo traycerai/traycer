@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -114,6 +115,22 @@ function createFixture(component: "desktop" | "cli"): Fixture {
   };
 }
 
+// A real ML-DSA-65 public key as a client stamp carries it: base64 of the raw
+// 1952 bytes.
+function mldsaPublicKey(): string {
+  return generateKeyPairSync("ml-dsa-65")
+    .publicKey.export({ format: "der", type: "spki" })
+    .subarray(-1952)
+    .toString("base64");
+}
+
+function bakedMldsaKeys(fixture: Fixture): readonly string[] {
+  const source = readFileSync(fixture.configPath, "utf8");
+  const array = /hostTrustedMldsaPubkeys: \[([^\]]*)\]/.exec(source);
+  if (array === null) throw new Error("config.ts has no ML-DSA key list");
+  return Array.from(array[1].matchAll(/"([^"]*)"/g), (match) => match[1]);
+}
+
 const IAP_AUDIENCE = "audience-fixture.apps.googleusercontent.example";
 /** Service-account-shaped, but a fixture: it signs nothing. */
 const IAP_KEY_FIXTURE = JSON.stringify({
@@ -214,6 +231,47 @@ function runWithoutReleaseRepo(fixture: Fixture, args: readonly string[]) {
   );
 }
 
+type ReleaseTarget = "staging" | "production";
+
+function writeCliTargetInput(
+  fixture: Fixture,
+  target: ReleaseTarget,
+  extra: Record<string, unknown>,
+): void {
+  const base = stamp() as { cloud: Record<string, unknown> };
+  base.cloud.iapAudience = IAP_AUDIENCE;
+  const production = {
+    target: "production",
+    environment: "production",
+    credentialEnvironmentVariable: null,
+    credentialSources: [],
+    authorizedOrigins: [],
+    cliInstallRoot: "~/.traycer/cli",
+    hostInstallRoot: "~/.traycer/host",
+    serviceLabelId: "ai.traycer.host",
+    windowsTaskName: "\\Traycer\\Host",
+  };
+  writeFileSync(
+    fixture.targetInputPath,
+    JSON.stringify({
+      ...base,
+      ...(target === "production" ? production : {}),
+      ...extra,
+    }),
+    "utf8",
+  );
+}
+
+// A complete released-CLI invocation, short of the target input.
+function cliReleaseArgs(target: ReleaseTarget): string[] {
+  return [
+    `--target=${target}`,
+    "--supported-host-version=2.3.4",
+    "--host-feed-floor=17",
+    "--cli-feed-floor=23",
+  ];
+}
+
 afterEach(() => {
   while (roots.length > 0) {
     const root = roots.pop();
@@ -292,7 +350,8 @@ describe("set-deploy-target scripts", () => {
 
   it("stamps and restores the CLI registry coordinates and host version", () => {
     const fixture = createFixture("cli");
-    withIapAudience(fixture);
+    const mldsaKey = mldsaPublicKey();
+    writeCliTargetInput(fixture, "staging", { mldsaPublicKeys: [mldsaKey] });
     const original = readFileSync(fixture.configPath, "utf8");
     const missingHostFloor = run(fixture, [
       "--target=staging",
@@ -338,6 +397,7 @@ describe("set-deploy-target scripts", () => {
       'releaseCdnBaseUrl: "https://releases.dev.traycer.ai"',
     );
     expect(source).toContain(`iapAudience: "${IAP_AUDIENCE}"`);
+    expect(bakedMldsaKeys(fixture)).toEqual([mldsaKey]);
     // The CLI has no packaging step that reads a stamp, so its stamper never
     // writes one; the input file is the caller's to keep.
     expect(existsSync(fixture.stampPath)).toBe(false);
@@ -462,5 +522,82 @@ describe("set-deploy-target IAP service-account key", () => {
 
     expect(restored.status).toBe(0);
     expect(existsSync(iapKeyPath(fixture))).toBe(false);
+  });
+});
+
+describe("set-deploy-target CLI ML-DSA keys", () => {
+  const first = mldsaPublicKey();
+  const second = mldsaPublicKey();
+
+  it.each([
+    ["staging", [first]],
+    ["staging", [second, first]],
+    ["production", [first]],
+    ["production", [second, first]],
+  ] as const)("bakes the %s stamp's keys in order (%#)", (target, keys) => {
+    const fixture = createFixture("cli");
+    writeCliTargetInput(fixture, target, { mldsaPublicKeys: keys });
+
+    const result = run(fixture, [
+      ...cliReleaseArgs(target),
+      `--target-input=${fixture.targetInputPath}`,
+    ]);
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(bakedMldsaKeys(fixture)).toEqual(keys);
+  });
+
+  const raw = Buffer.from(first, "base64");
+  // `undefined` is dropped by JSON.stringify: the field is absent.
+  const refused: ReadonlyArray<readonly [string, unknown]> = [
+    ["no list", undefined],
+    ["an empty list", []],
+    ["a non-string entry", [first, 7]],
+    ["base64 with whitespace", [`${first}\n`]],
+    ["URL-safe base64", [first.replaceAll("+", "-").replaceAll("/", "_")]],
+    ["a 1951-byte key", [raw.subarray(1).toString("base64")]],
+    [
+      "a 1953-byte key",
+      [Buffer.concat([raw, Buffer.alloc(1)]).toString("base64")],
+    ],
+    ["the same key twice", [first, first]],
+  ];
+
+  it.each([
+    ...(["staging", "production"] as const).flatMap((target) =>
+      refused.map(([name, keys]) => [target, name, keys, true] as const),
+    ),
+    ["production", "no target input at all", undefined, false] as const,
+  ])("refuses a %s CLI given %s", (target, _name, keys, withInput) => {
+    const fixture = createFixture("cli");
+    const original = readFileSync(fixture.configPath, "utf8");
+    writeCliTargetInput(fixture, target, { mldsaPublicKeys: keys });
+
+    const result = run(fixture, [
+      ...cliReleaseArgs(target),
+      ...(withInput ? [`--target-input=${fixture.targetInputPath}`] : []),
+    ]);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("MLDSA_PUBLIC_KEYS_REQUIRED");
+    expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
+  });
+
+  it("bakes no key for production under --without-mldsa-keys", () => {
+    const fixture = createFixture("cli");
+
+    const result = run(fixture, [
+      ...cliReleaseArgs("production"),
+      "--without-mldsa-keys",
+    ]);
+
+    expect(result.status).toBe(0);
+    expect(bakedMldsaKeys(fixture)).toEqual([]);
+    const source = readFileSync(fixture.configPath, "utf8");
+    expect(source).toContain('environment: "production"');
+    expect(source).toContain('supportedHostVersion: "2.3.4"');
+    expect(source).toContain('hostFeedFloor: "17"');
+    expect(source).toContain('cliFeedFloor: "23"');
   });
 });
