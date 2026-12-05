@@ -89,6 +89,7 @@ import { waitingStepCopy } from "./waiting-step-copy";
 import {
   useProviderDestinationLoginFlow,
   providerProfileLoginProgress,
+  resultWithoutRow,
   type ProviderProfileLoginFlowCodePaste,
   type ProviderProfileLoginFlowState,
   type ProviderTargetLoginResult,
@@ -406,7 +407,7 @@ function ProviderProfileSignInDialog({
       if (completedHandledRef.current) return;
       completedHandledRef.current = true;
       onFailedAttempt(null);
-      if (flow.state.profileId !== null) onProfileCreated(flow.state.profileId);
+      onProfileCreated(flow.state.profileId);
       onOpenChange(false);
       return;
     }
@@ -681,14 +682,19 @@ function AddProfileDialogHeader({
   );
 }
 
-/** Closing after a completed sign-in never cancels: it is already done. */
+/**
+ * Closing after the host has the sign-in never cancels: a cancel would retire
+ * the answer the computer keeps for it.
+ */
 function dialogShowsCloseButton(
   flowState: ProviderProfileLoginFlowState,
 ): boolean {
   return (
     flowState.kind === "start" ||
     flowState.kind === "already-signed-in" ||
-    flowState.kind === "list-unread"
+    flowState.kind === "list-unread" ||
+    flowState.kind === "profile-pending" ||
+    flowState.kind === "removed"
   );
 }
 
@@ -760,7 +766,8 @@ function AddProfileAccountSection({
   readonly onRetryLogin: () => void;
   readonly onRetryFinalize: () => void;
 }): ReactNode {
-  const signInBody = offersSignIns
+  const signInBody =
+    offersSignIns || resultWithoutRow(flowState) !== null
     ? signInAccountBody({
         providerId,
         flowState,
@@ -871,6 +878,8 @@ function signInAccountBody({
         />
       );
     case "list-unread":
+    case "profile-pending":
+    case "removed":
       return (
         <p className="text-ui-sm text-muted-foreground">
           {PROVIDER_DISPLAY_NAMES[providerId]}
@@ -998,6 +1007,17 @@ function AddProfileOutcomeFooter({
   readonly onRetryListRead: () => void;
   readonly onDone: () => void;
 }): ReactNode {
+  const resultSentence = resultWithoutRow(flowState);
+  if (resultSentence !== null) {
+    return (
+      <DialogFooter>
+        <FooterSentence>{resultSentence}</FooterSentence>
+        <Button type="button" size="sm" onClick={onDone}>
+          Done
+        </Button>
+      </DialogFooter>
+    );
+  }
   if (!offersSignIns) return null;
   if (flowState.kind === "list-unread") {
     return (
