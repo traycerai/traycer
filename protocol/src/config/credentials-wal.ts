@@ -502,8 +502,13 @@ export async function recoverCredentialsCore(
   const state = core.kind === "present" ? core.state : null;
   const pending = state?.pending ?? null;
   if (journal?.pending && coreLostRetirementProof(core, journal.pending)) {
-    if (operation === "startup") return core;
-    await preserveUnprovedRetirement(paths, journal);
+    if (operation === "startup" && pending === null) return core;
+    try {
+      await preserveUnprovedRetirement(paths, journal);
+    } catch (error) {
+      if (operation === "startup") return core;
+      throw error;
+    }
   }
   if (state !== null && pending !== null) {
     const recovered = {

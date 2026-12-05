@@ -104,3 +104,37 @@ export const rotateOk = (token: string): RefreshResult => ({
   token: `${token}::r`,
   refreshToken: `rt::${token}`,
 });
+
+const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+
+// A read-only parent dir blocks temp creation, forcing every WAL write to fail
+// -> commit-failed, while reads still succeed. Root and Windows ignore the bits.
+export const canForceCommitFailure = !isWindows && !isRoot;
+
+export function singleUseRefreshServer(): {
+  readonly fn: RefreshFn;
+  readonly requests: () => readonly { token: string; rotationCode: string }[];
+} {
+  const results = new Map<string, { code: string; result: RefreshResult }>();
+  const seen: { token: string; rotationCode: string }[] = [];
+  return {
+    fn: async ({ token, rotationCode }) => {
+      seen.push({ token, rotationCode });
+      const existing = results.get(token);
+      if (existing !== undefined) {
+        if (existing.code !== rotationCode) {
+          throw new Error("single-use refresh code mismatch");
+        }
+        return existing.result;
+      }
+      const result: RefreshResult = {
+        kind: "refreshed",
+        token: `${token}::server-pair`,
+        refreshToken: `rt::${token}::server-pair`,
+      };
+      results.set(token, { code: rotationCode, result });
+      return result;
+    },
+    requests: () => seen,
+  };
+}

@@ -110,23 +110,28 @@ export class RetirementJournalReadError extends Error {
   }
 }
 
-async function readJournalBytes(path: string): Promise<string | null> {
+async function retryJournalIo<T>(operation: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await readFile(path, "utf8");
+      return await operation();
     } catch (error) {
-      const code = errorCode(error);
-      if (code === "ENOENT") return null;
-      if (code === null) throw error;
-      if (attempt >= CREDENTIALS_FILE_ATTEMPTS)
-        throw new RetirementJournalReadError(error, false);
+      if (errorCode(error) === null || attempt >= CREDENTIALS_FILE_ATTEMPTS)
+        throw error;
       await waitForCredentialsFileRetry();
     }
   }
 }
 
 async function readJournal(path: string): Promise<RetirementJournal | null> {
-  const raw = await readJournalBytes(path);
+  const raw = await retryJournalIo(() =>
+    readFile(path, "utf8").catch((error: unknown) => {
+      if (errorCode(error) === "ENOENT") return null;
+      throw error;
+    }),
+  ).catch((error: unknown) => {
+    if (errorCode(error) === null) throw error;
+    throw new RetirementJournalReadError(error, false);
+  });
   if (raw === null) return null;
   try {
     return parseJournal(raw);
@@ -213,8 +218,13 @@ async function abandon(
 ): Promise<RetirementJournal> {
   const next = { ...journal, pending: null };
   await writeJournal(paths, next);
-  await credentialsWrite(() => unlink(stage));
-  await syncDirectory(stage);
+  try {
+    await credentialsWrite(() => unlink(stage));
+    await syncDirectory(stage);
+  } catch (error) {
+    if (errorCode(error) === null) throw error;
+    // The journal is already clear. Any surviving stage is now an orphan.
+  }
   return next;
 }
 
@@ -405,7 +415,10 @@ export async function publishRetirementPrepare(
       }),
     );
     await syncDirectory(stage);
-    await writeJournal(paths, { ...journal, pending: receipt });
+    // The exact stage stays intact while the same intent is written again.
+    await retryJournalIo(() =>
+      writeJournal(paths, { ...journal, pending: receipt }),
+    );
     await renameWithWindowsRetry(stage, paths.metaPath, 0);
     await syncDirectory(paths.metaPath);
     return true;
