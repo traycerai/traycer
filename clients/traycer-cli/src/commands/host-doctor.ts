@@ -78,7 +78,10 @@ export const hostDoctorCommand: CommandFn = async (
     }),
     readRunningHostIssues(),
   ]);
-  const metadata = await readHostPidMetadata(ctx.runtime.environment);
+  const metadata =
+    hostIssues === null
+      ? await readHostPidMetadata(ctx.runtime.environment)
+      : null;
   const serving =
     metadata !== null && !publishedHostProcessGone(metadata)
       ? await readServingState(ctx.runtime.environment, metadata)
@@ -133,14 +136,7 @@ export const hostDoctorCommand: CommandFn = async (
     issues:
       hostIssues === null
         ? [...local.issues, ...servingIssues]
-        : [
-            ...withThisProcessPathIssue(hostIssues, local.issues).filter(
-              (issue) => issue.code !== "HOST_NOT_SERVING" || serving === null,
-            ),
-            ...servingIssues.filter(
-              (issue) => issue.code === "HOST_NOT_SERVING",
-            ),
-          ],
+        : withThisProcessPathIssue(hostIssues, local.issues),
     lifecycle: local.lifecycle,
     localOnly: hostIssues === null,
   };

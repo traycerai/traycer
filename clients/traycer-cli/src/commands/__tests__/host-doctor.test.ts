@@ -836,6 +836,7 @@ it("reports the team refusal from the local record when RPC is refused", async (
       processStartIdentity: metadata.processStartIdentity,
       state: "serving",
       reason: "team_authorization_refused",
+      validUntil: "2100-01-01T00:00:00.000Z",
       since: "2026-08-01T00:00:00.000Z",
     }),
   );
@@ -868,6 +869,7 @@ it("reports the existing personal warning from the local record when RPC is refu
       processStartIdentity: metadata.processStartIdentity,
       state: "serving",
       reason: "personal_authorization_refused",
+      validUntil: "2100-01-01T00:00:00.000Z",
       since: "2026-08-01T00:00:00.000Z",
     }),
   );
@@ -878,7 +880,7 @@ it("reports the existing personal warning from the local record when RPC is refu
   expect(result.human).toContain("fix:  traycer login");
 });
 
-it("uses the host's current credential verdict over an older local record", async () => {
+it("uses the host's answer over an older local not-serving record", async () => {
   const metadata = {
     pid: process.pid,
     hostId: "host-1",
@@ -899,13 +901,44 @@ it("uses the host's current credential verdict over an older local record", asyn
       version: 1,
       pid: metadata.pid,
       processStartIdentity: metadata.processStartIdentity,
+      state: "not_serving",
+      reason: "owner_change",
+      since: "2026-08-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostDoctorCommand(makeCtx());
+  expect(result.human).not.toContain("while it changes owners");
+});
+
+it("does not report an expired refusal from the local record", async () => {
+  const metadata = {
+    pid: process.pid,
+    hostId: "host-1",
+    version: "1",
+    websocketUrl: "ws://127.0.0.1:9876",
+    startedAt: "2026-08-01T00:00:00.000Z",
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present",
+    layer0: null,
+    layer0Slot: null,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mkdirSync(hostHomeDir("production"), { recursive: true });
+  writeFileSync(
+    join(hostHomeDir("production"), "serving-state.json"),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
       state: "serving",
       reason: "team_authorization_refused",
       since: "2026-08-01T00:00:00.000Z",
+      validUntil: "2001-01-01T00:00:00.000Z",
     }),
   );
   const result = await hostDoctorCommand(makeCtx());
   expect(result.human).not.toContain(
     "This team computer's authorization was refused",
   );
+  expect(result.human).toContain("Checked on this machine only");
 });

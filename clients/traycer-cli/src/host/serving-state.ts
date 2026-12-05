@@ -36,6 +36,11 @@ export async function readServingState(
       ),
     );
     if (
+      matchLiveProcessStartIdentity(host.pid, host.processStartIdentity) !==
+      "same"
+    )
+      return null;
+    if (
       typeof data !== "object" ||
       data === null ||
       !("version" in data) ||
@@ -54,6 +59,20 @@ export async function readServingState(
       !Number.isFinite(Date.parse(data.since))
     )
       return null;
+    if (
+      data.state === "serving" &&
+      (data.reason === null ||
+        data.reason === "team_authorization_refused" ||
+        data.reason === "personal_authorization_refused")
+    )
+      if (
+        data.reason !== null &&
+        (!("validUntil" in data) ||
+          typeof data.validUntil !== "string" ||
+          !Number.isFinite(Date.parse(data.validUntil)) ||
+          Date.parse(data.validUntil) <= Date.now())
+      )
+        return null;
     if (
       data.state === "serving" &&
       (data.reason === null ||
