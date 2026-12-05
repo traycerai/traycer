@@ -117,17 +117,44 @@ function intersectRanges(
   return result;
 }
 
-/** The authority seed can share original Yjs items across a changed room GUID.
- * A staged candidate may also contain speculative local writes. */
-function sharesSourceHistory(
-  authority: Y.Snapshot | null,
-  source: Y.Snapshot,
+/** A causal prefix may predate the edit's own parent. On divergent branches,
+ * require the types the edit changed to belong to the authority's history.
+ * A common, untouched sibling says nothing about the edited paragraph.
+ */
+function sharesIntervalHistory(
+  authority: Y.Snapshot,
+  {
+    start,
+    before: from,
+    endpoint: end,
+    after: to,
+  }: Pick<BodyWrite, "start" | "before" | "endpoint" | "after">,
 ): boolean {
-  if (authority === null) return false;
-  for (const client of source.sv.keys()) {
-    if (authority.sv.has(client)) return true;
+  if (authority.sv.size === 0) return false;
+  if (
+    (from.sv.size > 0 && snapshotContainsSnapshot(authority, from)) ||
+    snapshotContainsSnapshot(to, authority)
+  )
+    return true;
+  const source = new Y.Doc();
+  try {
+    Y.applyUpdate(source, start);
+    let shared = false;
+    source.on("afterTransaction", (transaction: Y.Transaction) => {
+      shared =
+        transaction.changed.size > 0 &&
+        [...transaction.changed.keys()].every((type) => {
+          const id = type._item?.id;
+          return (
+            id !== undefined && (authority.sv.get(id.client) ?? 0) > id.clock
+          );
+        });
+    });
+    Y.applyUpdate(source, end);
+    return shared;
+  } finally {
+    source.destroy();
   }
-  return false;
 }
 
 function sourceAtCut(
@@ -248,9 +275,14 @@ export class OwedBodyWork {
     const updates: Uint8Array[] = [];
     const evidence: Uint8Array[] = [];
     const retained = this.bindings.get(binding)?.writes ?? [];
+    const basis = authority ?? seed;
     const prior = retained.filter(
       (write) =>
         write.sourceGuid === source.sourceDocGuid &&
+        (!write.native ||
+          plan.target.currentAttachment === true ||
+          (basis.sv.size === 0 && write.destinationGuid === destinationGuid) ||
+          sharesIntervalHistory(basis, write)) &&
         (write.destinationGuid === destinationGuid ||
           snapshotContainsBodyProof(seed, write.proof) ||
           (write.destination.sv.size > 0 &&
@@ -290,9 +322,13 @@ export class OwedBodyWork {
     ): boolean => {
       const native =
         plan.target.currentAttachment === true ||
-        sharesSourceHistory(authority, to) ||
-        (destinationGuid === source.sourceDocGuid && seed.sv.size === 0) ||
-        (from.sv.size > 0 && snapshotContainsSnapshot(Y.snapshot(doc), from));
+        sharesIntervalHistory(basis, {
+          start,
+          before: from,
+          endpoint: end,
+          after: to,
+        }) ||
+        (destinationGuid === source.sourceDocGuid && basis.sv.size === 0);
       let bytes: Uint8Array | null;
       if (native) {
         if (authority !== null && !snapshotContainsSnapshot(authority, from)) {
