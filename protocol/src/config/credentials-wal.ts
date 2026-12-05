@@ -2,11 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   bumpMtimeAbove,
+  CREDENTIALS_FILE_ATTEMPTS,
   errorCode,
   fileMtimeMsOrZero,
   isDiskFullError,
   recordCredentialsSave,
   recordCredentialsCommitFailure,
+  waitForCredentialsFileRetry,
   writeJsonFileAtomic,
 } from "./credentials-fs";
 import {
@@ -106,10 +108,6 @@ export type InitGateResult = "ready" | "recovery-deferred" | "unavailable";
 
 // Token-free, but kept owner-only for tidiness alongside the credentials file.
 const SIDECAR_MODE = 0o600;
-// Bounded in-place retry of the local WAL chain within a single lock hold
-// (pure filesystem work). Exhaustion -> `commit-failed`.
-const COMMIT_ATTEMPTS = 3;
-const COMMIT_RETRY_DELAY_MS = 20;
 
 export function credentialAccountHash(accountId: string): string {
   return sha256Hex(accountId).slice(0, 16);
@@ -306,7 +304,7 @@ export async function commitMutation(args: {
   }
 
   let lastError: unknown = null;
-  for (let attempt = 0; attempt < COMMIT_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < CREDENTIALS_FILE_ATTEMPTS; attempt += 1) {
     try {
       // 1. Prepare: record the intent (committed fields unchanged).
       if (accountRetirement === undefined)
@@ -359,7 +357,7 @@ export async function commitMutation(args: {
         return { kind: "commit-failed", error: err };
       }
       lastError = err;
-      await sleep(COMMIT_RETRY_DELAY_MS);
+      await waitForCredentialsFileRetry();
     }
   }
   recordCredentialsCommitFailure(lastError);
@@ -645,10 +643,4 @@ function isMtimeMs(value: unknown): value is number {
     value >= 0 &&
     value <= MAX_MTIME_FLOOR_MS
   );
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }

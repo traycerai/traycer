@@ -9,9 +9,11 @@ import {
 import { basename, dirname, join } from "node:path";
 import { inspectCredentialsFile } from "./credentials";
 import {
+  CREDENTIALS_FILE_ATTEMPTS,
   credentialsWrite,
   errorCode,
   renameWithWindowsRetry,
+  waitForCredentialsFileRetry,
   writeJsonFileAtomic,
 } from "./credentials-fs";
 import type {
@@ -108,14 +110,24 @@ export class RetirementJournalReadError extends Error {
   }
 }
 
-async function readJournal(path: string): Promise<RetirementJournal | null> {
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") return null;
-    throw new RetirementJournalReadError(error, false);
+async function readJournalBytes(path: string): Promise<string | null> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await readFile(path, "utf8");
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === "ENOENT") return null;
+      if (code === null) throw error;
+      if (attempt >= CREDENTIALS_FILE_ATTEMPTS)
+        throw new RetirementJournalReadError(error, false);
+      await waitForCredentialsFileRetry();
+    }
   }
+}
+
+async function readJournal(path: string): Promise<RetirementJournal | null> {
+  const raw = await readJournalBytes(path);
+  if (raw === null) return null;
   try {
     return parseJournal(raw);
   } catch (error) {
