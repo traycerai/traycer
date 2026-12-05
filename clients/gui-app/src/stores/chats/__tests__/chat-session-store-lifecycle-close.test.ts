@@ -140,6 +140,9 @@ function makeRig(): Rig {
         wsStreamClient,
         epicId,
         chatId,
+        expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
         callbacks,
       });
       return {

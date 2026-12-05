@@ -3,7 +3,11 @@ import { openTileIntoTargetGroup } from "@/lib/commands/actions/open-into-target
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import type { PaneTileOpenOptions } from "@/lib/canvas/tile-open/intent";
-import { paneTabRefs } from "@/stores/epics/canvas/actions";
+import {
+  paneTabRefs,
+  TILE_NOT_PLACED,
+  type TilePlacement,
+} from "@/stores/epics/canvas/actions";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
@@ -25,15 +29,14 @@ function resetCanvasStore(): void {
 }
 
 function installOpenTileInGroupMock() {
-  const mock =
-    vi.fn<
-      (
-        tabId: string,
-        groupId: string,
-        ref: EpicCanvasTileRef,
-        options: PaneTileOpenOptions,
-      ) => void
-    >();
+  const mock = vi.fn<
+    (
+      tabId: string,
+      groupId: string,
+      ref: EpicCanvasTileRef,
+      options: PaneTileOpenOptions,
+    ) => TilePlacement
+  >(() => TILE_NOT_PLACED);
   useEpicCanvasStore.setState({ openTileInPane: mock });
   return mock;
 }

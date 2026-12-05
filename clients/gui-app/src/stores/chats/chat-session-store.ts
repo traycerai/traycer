@@ -330,7 +330,11 @@ import type {
   PendingFallback,
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { QUEUE_STEER_RESTART_UNCONFIRMED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_EXPECTATION_UNCONFIRMED_CODE,
+  QUEUE_STEER_RESTART_UNCONFIRMED_CODE,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -405,6 +409,17 @@ import type {
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
 import type { OpenChatSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpencodeLineHeld } from "@traycer/protocol/common/opencode-line";
+
+/**
+ * The serving host's refusals of an open by address. The host sends them only
+ * in reply to an expectation, and the tile that stated it closes itself with
+ * its own notice (`useCloseRefusedAddressOpen`), so they raise no "closed
+ * unexpectedly" notification of their own.
+ */
+const ADDRESS_OPEN_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_EXPECTATION_UNCONFIRMED_CODE,
+]);
 
 export type ChatStreamClientHandle = Pick<
   ChatStreamClient,
@@ -2600,6 +2615,8 @@ export interface ChatSessionStoreOptions {
    * build these options by hand already have.
    */
   readonly fatalCloseNotification?: "raise" | "silent";
+  /** An address-open refusal is handled by the tile that filed the expectation. */
+  readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
   readonly backgroundRecovery?: boolean;
   readonly poolRead?: {
@@ -9108,8 +9125,29 @@ export function createChatSessionStoreWithNotificationDependencies(
       chatId: options.chatId,
     };
 
-    function acceptPoolSnapshot(ownerUserId: string): boolean {
-      if (expectedPoolOwner === null || ownerUserId === expectedPoolOwner)
+    function mayUsePoolChatIdentity(): boolean {
+      return (
+        expectedPoolOwner === null || get().poolSnapshotSubscriptionId !== null
+      );
+    }
+
+    function isQualifiedTurnCompletion(turnId: string): boolean {
+      return get().activeTurn?.turnId === turnId && mayUsePoolChatIdentity();
+    }
+
+    function acceptPoolSnapshot(snapshot: {
+      readonly chat: { readonly id: string; readonly userId: string };
+      readonly access: { readonly ownerUserId: string };
+    }): boolean {
+      // The access owner comes from the cloud row and the payload identity
+      // from its indexed head. The head's host is only capture provenance:
+      // an authority transfer can leave the same head on a different host.
+      if (
+        expectedPoolOwner === null ||
+        (snapshot.access.ownerUserId === expectedPoolOwner &&
+          snapshot.chat.userId === expectedPoolOwner &&
+          snapshot.chat.id === options.chatId)
+      )
         return true;
       set({
         connectionStatus: "closed",
@@ -9233,7 +9271,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (!acceptPoolSnapshot(frame.snapshot.access.ownerUserId)) return;
+        if (!acceptPoolSnapshot(frame.snapshot)) return;
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
         windowedLine = true;
         // NEITHER the dedup slot nor the ledger is cleared here, and both
@@ -10655,7 +10693,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // failure write below flips the row unread again.
         if (
           frame.event.type === "turn.completed" &&
-          get().activeTurn?.turnId === frame.event.turnId &&
+          isQualifiedTurnCompletion(frame.event.turnId) &&
           notificationUserId !== null &&
           notificationDependencies.appLocalNotifications.getState()
             .activeUserId === notificationUserId
@@ -11087,7 +11125,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         });
       },
       onErrorNotice: (frame) => {
-        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
+        if (
+          disposed ||
+          !matchesChat(options, frame.epicId, frame.chatId) ||
+          !mayUsePoolChatIdentity()
+        ) {
           return;
         }
         // The host does not stop at the rejected ack. `rejectAction` persists
@@ -11331,6 +11373,15 @@ export function createChatSessionStoreWithNotificationDependencies(
        * that one decision at the boundary instead of growing a second,
        * construction-time copy of this logic.
        */
+      // A sandbox a member destroyed ends its session as a revocation; the
+      // chat says who destroyed it, and nothing needs attention. A refused
+      // open by address closes its own tile with its own notice.
+      const fatalCloseHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        poolIndexCloseCode(reason) !== null ||
+        endedSandboxHost(options.hostId) !== null ||
+        (options.openedByAddress === true &&
+          reason.kind === "fatalError" &&
+          ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
@@ -11355,13 +11406,11 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) {
           fatalCloseNotificationGeneration = streamGeneration;
           fatalCloseTurnId = get().activeTurn?.turnId ?? null;
-          // A sandbox a member destroyed ends its session as a revocation;
-          // the chat says who destroyed it, and nothing needs attention.
           if (
             attempt.mayNotify &&
+            !get().poolChatIdentityMismatch &&
             options.fatalCloseNotification !== "silent" &&
-            poolIndexCloseCode(reason) === null &&
-            endedSandboxHost(options.hostId) === null
+            !fatalCloseHasOwnSurface(reason)
           ) {
             notificationDependencies.appLocalNotifications
               .getState()
@@ -11390,7 +11439,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         onSnapshot: (frame) => {
           if (!streamGuard.isCurrent(streamGeneration)) return;
           if (matchesChat(options, frame.epicId, frame.chatId)) {
-            if (!acceptPoolSnapshot(frame.snapshot.access.ownerUserId)) return;
+            if (!acceptPoolSnapshot(frame.snapshot)) return;
             noteSendSnapshot(
               frame.snapshot.chat.messages,
               frame.snapshot.queue,
@@ -13669,7 +13718,13 @@ export function createChatSessionStoreWithNotificationDependencies(
     unsubscribeLiveCompletionAcknowledgements =
       notificationDependencies.completionAcknowledgements.subscribe(
         (acknowledgement) => {
-          const activeTurnId = store.getState().activeTurn?.turnId ?? null;
+          const state = store.getState();
+          if (
+            expectedPoolOwner !== null &&
+            state.poolSnapshotSubscriptionId === null
+          )
+            return;
+          const activeTurnId = state.activeTurn?.turnId ?? null;
           const recoverableTurnId = activeTurnId ?? fatalCloseTurnId;
           if (
             !liveChatCompletionAcknowledgementMatches(acknowledgement, {

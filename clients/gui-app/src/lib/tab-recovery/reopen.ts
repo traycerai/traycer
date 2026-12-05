@@ -12,6 +12,7 @@ import {
 import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
 import { rejectClosedPlainTerminalRestore } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { queryClient } from "@/lib/query-client";
+import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
 import type {
   EpicCanvasState,
@@ -30,6 +31,7 @@ import {
 
 let reopening = false;
 function tileIsRecoverable(tile: EpicCanvasTileRef, tab: EpicViewTab): boolean {
+  if (isTileInstanceUnrestorable(tile.instanceId)) return false;
   const state = useEpicCanvasStore.getState();
   // Successful deletions prune recovery by task/type/host identity. The
   // legacy global bare-ID set can also name unrelated content on another host.

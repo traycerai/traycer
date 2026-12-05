@@ -7,15 +7,15 @@ import {
 import { PendingSandboxSendForChat } from "@/components/sandboxes/pending-sandbox-sends";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { use, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { createStore, useStore } from "zustand";
-import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
 import type {
   HostRpcError,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -33,8 +33,12 @@ import {
   useCloudChatTranscript,
   type CloudChatTranscriptState,
 } from "@/hooks/chats/use-cloud-chat-transcript";
-import { useChatReplicaRead } from "@/hooks/chats/use-chat-replica-read";
+import {
+  type ChatReplicaReadResult,
+  useChatReplicaRead,
+} from "@/hooks/chats/use-chat-replica-read";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import { QualifiedPublishedCopyContext } from "@/lib/chats/chat-open-expectations";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { isCloudChatsUnsupported } from "@/lib/chats/cloud-chat-read-port";
 import {
@@ -367,21 +371,24 @@ function PublishedSandboxStateLine(props: {
   );
 }
 
-export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
-  const { node } = props;
-  // The TAB's client, not the app's. The ref records which host was chosen to
-  // serve this read at open, and `renderTile` binds exactly that host - so the
-  // app-wide client silently moved an open tab's cloud reads onto whatever host
-  // became active later, taking its credential and its capabilities with it. A
-  // previously readable tab could turn unsupported without anything about the
-  // chat changing. Host-for-life applies to the serving host too.
-  const client = useTabHostClient();
-  // The host SERVING this copy - the one `client` addresses and the one whose
-  // absence is what leaves the reads pending. Deliberately distinct from
-  // `ownerReachability` below, which is about the machine that OWNS the chat;
-  // the two are different hosts and this tile exists because of that.
-  const servingHostId = useTabHostId();
-  const servingReachability = useHostReachability(servingHostId);
+function cloudCopyIdentityMismatch(
+  state: CloudChatTranscriptState,
+  matchingRow: CloudChatSummary | null,
+): boolean {
+  if (state.kind === "ready") return matchingRow === null;
+  return (
+    state.kind === "refused" &&
+    (state.read.outcome.kind === "ambiguous-identity" ||
+      (matchingRow === null && state.read.chat !== null))
+  );
+}
+
+function useQualifiedCloudCopy(
+  node: PublishedChatTileRef,
+  epicId: string,
+  client: HostClient<HostRpcRegistry> | null,
+  qualified: boolean,
+) {
   const identity = useMemo(
     () => ({
       taskId: node.taskId,
@@ -395,13 +402,14 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
   // tile is rendered under; `null` when the row carries none, which keys the
   // read on `""` and leaves it one read per open.
   const recordHead = useEpicChatRecordHead(
-    props.epicId,
+    epicId,
     node.ownerUserId,
     node.chatId,
   );
   const state = useCloudChatTranscript({
     client,
     identity,
+    expectedOwnerHostId: qualified ? node.ownerHostId : undefined,
     enabled: true,
     recordHeadSha256: recordHead?.headSha256 ?? null,
   });
@@ -418,6 +426,133 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
       ? resolvedCloudChat
       : null;
   }, [node.chatId, node.ownerHostId, node.ownerUserId, node.taskId, state]);
+  const cloudMismatch =
+    qualified && cloudCopyIdentityMismatch(state, matchingCloudChat);
+  const conversion = useMemo(
+    () =>
+      !cloudMismatch && state.kind === "ready"
+        ? convertPublishedChat(state.presented)
+        : null,
+    [cloudMismatch, state],
+  );
+
+  const applied = useAppliedPublishedCopy({
+    state,
+    conversion,
+    epicId: epicId,
+    node,
+  });
+  const handle = applied?.handle ?? null;
+
+  const cloudUnpublished =
+    !cloudMismatch &&
+    handle === null &&
+    state.kind === "refused" &&
+    state.read.outcome.kind === "unpublished";
+  return {
+    identity,
+    state,
+    matchingCloudChat,
+    cloudMismatch,
+    applied,
+    handle,
+    cloudUnpublished,
+  };
+}
+
+function useQualifiedReplicaCopy(
+  node: PublishedChatTileRef,
+  epicId: string,
+  client: HostClient<HostRpcRegistry> | null,
+  read: { readonly cloudUnpublished: boolean; readonly qualified: boolean },
+) {
+  const { cloudUnpublished, qualified } = read;
+  const replicaQuery = useChatReplicaRead({
+    client,
+    epicId: epicId,
+    chatId: node.chatId,
+    enabled: cloudUnpublished,
+    expectedOwner: qualified
+      ? { userId: node.ownerUserId, hostId: node.ownerHostId }
+      : undefined,
+  });
+  const replicaOutcome = replicaQuery.data?.outcome;
+  const replicaMismatch =
+    cloudUnpublished &&
+    qualified &&
+    (replicaOutcome?.status === "identity-mismatch" ||
+      (replicaOutcome?.status === "ok" &&
+        (replicaOutcome.chat.userId !== node.ownerUserId ||
+          replicaOutcome.chat.hostId !== node.ownerHostId ||
+          replicaOutcome.chat.chatId !== node.chatId)));
+  const replicaConversion = useMemo(
+    () =>
+      !replicaMismatch && replicaOutcome?.status === "ok"
+        ? convertReplicaChat(replicaOutcome.messages, replicaOutcome.events)
+        : null,
+    [replicaMismatch, replicaOutcome],
+  );
+  const replicaHandle = useMemo(() => {
+    // Gated on `cloudUnpublished` explicitly, not just on the query having
+    // data: a stale cache entry from an EARLIER unpublished read must not
+    // render once the cloud read settles on a different refusal (or on
+    // `ready`) - the "only then" in this branch's whole reason for existing.
+    if (
+      !cloudUnpublished ||
+      replicaOutcome?.status !== "ok" ||
+      replicaConversion === null
+    ) {
+      return null;
+    }
+    return createPublishedChatSessionHandle({
+      epicId: epicId,
+      chatId: node.chatId,
+      ownerUserId: replicaOutcome.chat.userId,
+      // No `?? node.name` fallback here unlike the published branch below:
+      // this outcome's `title` comes straight off the doc record
+      // (`ChatV200.title: z.string()`, never nullable), so a fallback would
+      // be dead code the repo's `no-unnecessary-condition` rule would flag.
+      title: replicaOutcome.chat.title,
+      createdAt: replicaOutcome.chat.createdAt,
+      updatedAt: replicaOutcome.chat.updatedAt,
+      conversion: replicaConversion,
+    });
+  }, [
+    cloudUnpublished,
+    replicaOutcome,
+    replicaConversion,
+    epicId,
+    node.chatId,
+  ]);
+
+  return { replicaQuery, replicaMismatch, replicaConversion, replicaHandle };
+}
+
+export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
+  const { node } = props;
+  const qualified = use(QualifiedPublishedCopyContext);
+  // The TAB's client, not the app's. The ref records which host was chosen to
+  // serve this read at open, and `renderTile` binds exactly that host - so the
+  // app-wide client silently moved an open tab's cloud reads onto whatever host
+  // became active later, taking its credential and its capabilities with it. A
+  // previously readable tab could turn unsupported without anything about the
+  // chat changing. Host-for-life applies to the serving host too.
+  const client = useTabHostClient();
+  // The host SERVING this copy - the one `client` addresses and the one whose
+  // absence is what leaves the reads pending. Deliberately distinct from
+  // `ownerReachability` below, which is about the machine that OWNS the chat;
+  // the two are different hosts and this tile exists because of that.
+  const servingHostId = useTabHostId();
+  const servingReachability = useHostReachability(servingHostId);
+  const {
+    identity,
+    state,
+    matchingCloudChat,
+    cloudMismatch,
+    applied,
+    handle,
+    cloudUnpublished,
+  } = useQualifiedCloudCopy(node, props.epicId, client, qualified);
   const owner = usePublishedChatOwner(node, props.epicId, matchingCloudChat);
   const publishedSource = useMemo(
     () => ({ identity, client }),
@@ -450,77 +585,11 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
     ownerRefusesStore: owner.lockFacts.ownerRefusesStore,
     ownerIsThisHost: owner.lockFacts.ownerIsThisHost,
   });
-  const conversion = useMemo(
-    () =>
-      state.kind === "ready" ? convertPublishedChat(state.presented) : null,
-    [state],
-  );
-
-  const applied = useAppliedPublishedCopy({
-    state,
-    conversion,
-    epicId: props.epicId,
-    node,
-  });
-  const handle = applied?.handle ?? null;
-
-  // The doc-replica fallback: enabled ONLY once the cloud read has settled
-  // `unpublished` - every other refusal (needs-newer-app, ambiguous-identity,
-  // corrupt) keeps its own notice, unmasked - and only while NO published
-  // copy has been shown. A refusal that follows a shown copy (a head moved
-  // and the re-read was declined) keeps that copy and says so in the footer;
-  // it does not swap a transcript that was published moments ago for a doc
-  // replica.
-  const cloudUnpublished =
-    handle === null &&
-    state.kind === "refused" &&
-    state.read.outcome.kind === "unpublished";
-  const replicaQuery = useChatReplicaRead({
-    client,
-    epicId: props.epicId,
-    chatId: node.chatId,
-    enabled: cloudUnpublished,
-  });
-  const replicaOutcome = replicaQuery.data?.outcome;
-  const replicaConversion = useMemo(
-    () =>
-      replicaOutcome?.status === "ok"
-        ? convertReplicaChat(replicaOutcome.messages, replicaOutcome.events)
-        : null,
-    [replicaOutcome],
-  );
-  const replicaHandle = useMemo(() => {
-    // Gated on `cloudUnpublished` explicitly, not just on the query having
-    // data: a stale cache entry from an EARLIER unpublished read must not
-    // render once the cloud read settles on a different refusal (or on
-    // `ready`) - the "only then" in this branch's whole reason for existing.
-    if (
-      !cloudUnpublished ||
-      replicaOutcome?.status !== "ok" ||
-      replicaConversion === null
-    ) {
-      return null;
-    }
-    return createPublishedChatSessionHandle({
-      epicId: props.epicId,
-      chatId: node.chatId,
-      ownerUserId: replicaOutcome.chat.userId,
-      // No `?? node.name` fallback here unlike the published branch below:
-      // this outcome's `title` comes straight off the doc record
-      // (`ChatV200.title: z.string()`, never nullable), so a fallback would
-      // be dead code the repo's `no-unnecessary-condition` rule would flag.
-      title: replicaOutcome.chat.title,
-      createdAt: replicaOutcome.chat.createdAt,
-      updatedAt: replicaOutcome.chat.updatedAt,
-      conversion: replicaConversion,
+  const { replicaQuery, replicaMismatch, replicaConversion, replicaHandle } =
+    useQualifiedReplicaCopy(node, props.epicId, client, {
+      cloudUnpublished,
+      qualified,
     });
-  }, [
-    cloudUnpublished,
-    replicaOutcome,
-    replicaConversion,
-    props.epicId,
-    node.chatId,
-  ]);
 
   // At the surface the catalog names: this tile's reads go through
   // the TAB's client, and when that client is null every `useHostQuery` under
@@ -552,6 +621,20 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
     hostLabel: resolvedHostLabel(servingReachability),
     pending: copyPending,
   });
+
+  if (cloudMismatch || replicaMismatch) {
+    const outcome = {
+      kind: "ambiguous-identity",
+      resolvedOwnerUserId: null,
+    } as const;
+    return (
+      <PublishedChatNotice
+        state={{ kind: "refused", read: { chat: null, outcome } }}
+        ownerLabel={owner.lockFacts.ownerLabel}
+        refusal={describeCloudChatRefusal(outcome)}
+      />
+    );
+  }
 
   if (boundedLoad.kind !== "ready") {
     return (
@@ -880,7 +963,7 @@ function PublishedChatDeadTileBanner(props: {
  */
 function replicaTransportFailure(
   cloudUnpublished: boolean,
-  query: UseQueryResult<ChatReplicaReadResponse, HostRpcError>,
+  query: UseQueryResult<ChatReplicaReadResult, HostRpcError>,
 ): HostRpcError | null {
   if (!cloudUnpublished || !query.isError) return null;
   return isCloudChatsUnsupported(query.error) ? null : query.error;
