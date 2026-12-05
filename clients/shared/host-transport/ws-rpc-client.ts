@@ -1260,6 +1260,8 @@ export class WsRpcClient<
       let token: string | null = null;
       if (cause.fatalDetails.code === SESSION_GRANT_REQUIRED) {
         const signal = authority.abortSignal;
+        // A transport that drops the signal would still send an aborted mint.
+        if (signal.aborted) throw signal.reason;
         const mint = await raceRequestAbort(
           mintLocalSessionGrant(
             {
