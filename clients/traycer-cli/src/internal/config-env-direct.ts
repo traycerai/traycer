@@ -440,11 +440,14 @@ async function commandSignIn(): Promise<SignIn | null> {
   const stored = await readCredentials();
   if (stored === null || stored.token.length === 0) return null;
   return {
-    session: createCliEnvironmentCloud({
-      token: stored.token,
-      authnBaseUrl: config.authnBaseUrl,
-      userId: stored.user.id,
-    }),
+    session: createCliEnvironmentCloud(
+      {
+        token: stored.token,
+        authnBaseUrl: config.authnBaseUrl,
+        userId: stored.user.id,
+      },
+      false,
+    ),
     userId: stored.user.id,
   };
 }

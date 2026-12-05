@@ -38,6 +38,7 @@ import {
   chatSubscribeV146,
   chatSubscribeV147,
   chatSubscribeV148,
+  chatSubscribeV149,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -204,6 +205,7 @@ import {
   agentResolveMessagePeerV10,
   agentResolveMessagePeerV11,
 } from "@traycer/protocol/host/agent/message-peer";
+import { agentResolveReferenceV10 } from "@traycer/protocol/host/agent/reference";
 import {
   agentConfigureDowngradeV20ToV10,
   agentConfigureDowngradeV30ToV10,
@@ -948,6 +950,8 @@ import {
   epicChatBackupStatusV10,
   epicChatReplicaReadV10,
   epicListChatRecordsV17,
+  epicListChatRecordsV18,
+  epicListChatRecordsUpgradeV17ToV18,
   epicHydrateChatV10,
   epicFetchArtifactAttachmentV10,
   epicFetchArtifactAttachmentV11,
@@ -1472,7 +1476,10 @@ import {
   hostInventorySubscribeV11,
   hostInventorySubscribeV12,
 } from "@traycer/protocol/host/host-inventory";
-import { hostChatRecordsSubscribeV16 } from "@traycer/protocol/host/epic/chat-records";
+import {
+  hostChatRecordsSubscribeV16,
+  hostChatRecordsSubscribeV17,
+} from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
   editorOpenPathsUpgradeV11ToV12,
@@ -8826,6 +8833,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "agent.resolveReference": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: agentResolveReferenceV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "agent.sendMessage": {
     1: {
       latestMinor: 2,
@@ -11102,13 +11122,20 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // speaks @1.7, a client below that epoch is refused before it reaches this
   // method, and an older minor would serve a terminal agent's pending row as
   // a chat it could open.
+  // @1.8 says on each row the chat's public id when the host knows it
+  // (`publicId`, required and nullable); a @1.7 peer's rows upgrade with null.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
           upgradeFromPreviousVersion: null,
+        },
+        8: {
+          contract: epicListChatRecordsV18,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV17ToV18,
+          // No `responseGrowthProjectionGated`: zod strips `publicId` for a 1.7 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -16620,12 +16647,16 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // adds `pendingMove` to the chat row, and dropping arms is not additive, so
   // @1.0-@1.5 are retired with it. Every client at compatibility epoch 4
   // speaks @1.6; an older client is refused before it subscribes.
+  // @1.7: the chat row states its `publicId`.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
+        },
+        7: {
+          contract: hostChatRecordsSubscribeV17,
         },
       },
     },
@@ -16940,7 +16971,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 48,
+      latestMinor: 49,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17169,6 +17200,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // `queueEdit` (stripped below; an older `queueEdit` upgrades to null).
         47: { contract: chatSubscribeV147 },
         48: { contract: chatSubscribeV148 },
+        // @1.49: the open request's `expected` (owner key and public id); a
+        // tile carrying one pins this minor, since an older host strips it.
+        49: { contract: chatSubscribeV149 },
       },
     },
   },

@@ -39,7 +39,7 @@ export const SANDBOX_SECRETS_FETCH_TIMEOUT_MS = 15_000;
  *                      a stable classification, never a raw server body.
  */
 export type SandboxSecretsFailure =
-  | { readonly kind: "unauthorized" }
+  | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | { readonly kind: "not-found" }
   | { readonly kind: "network-error"; readonly detail: string };
 
@@ -379,7 +379,8 @@ export async function fetchTeamEnvironmentViaHttp(
     bearerToken,
   );
   if (raw.kind === "network-error") return raw;
-  if (raw.status === 401 || raw.status === 403) return { kind: "unauthorized" };
+  if (raw.status === 401) return { kind: "unauthorized", status: 401 };
+  if (raw.status === 403) return { kind: "unauthorized" };
   if (raw.status === 404) return { kind: "not-a-member" };
   const parsed = environmentMeSchema.safeParse(raw.body);
   if (raw.status !== 200 || !parsed.success) {
