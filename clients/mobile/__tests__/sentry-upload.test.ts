@@ -34,7 +34,7 @@ describe("sentryUploadOptionsFromEnv", () => {
     ).toBeNull();
   });
 
-  it("names the release from the trimmed version and deletes uploaded maps", () => {
+  it("hands the plugin the release name and the map cleanup glob", () => {
     expect(
       sentryUploadOptionsFromEnv(
         {

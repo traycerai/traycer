@@ -22,6 +22,7 @@ import {
   bundledBuildReloadClient,
   resolveBundledDevelopment,
 } from "./scripts/bundled-build-reload";
+import { checkoutCommit } from "./scripts/checkout-commit";
 import { phoneTiersAtEveryWidth } from "./scripts/phone-tier-css";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
 import { sentryUploadOptionsFromEnv } from "./scripts/sentry-upload";
@@ -333,9 +334,7 @@ export default defineConfig(async (): Promise<UserConfig> => {
       ? await guiAppDevConfig()
       : shippedConfig(environment, {
           sentryDsn: sentryDsnFromEnv(process.env),
-          // The release lanes run on GitHub Actions, which names the commit
-          // being built; `""` for a shipped build made anywhere else.
-          buildCommit: process.env.GITHUB_SHA?.trim() ?? "",
+          buildCommit: checkoutCommit(mobileRoot),
         });
   const webOutDir = resolve(mobileRoot, "dist", "web");
   // Never under the bundled dev loop: it emits full sourcemaps for local

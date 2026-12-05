@@ -59,9 +59,10 @@ interface TraycerMobileBakedConfig {
    */
   readonly sentryDsn: string;
   /**
-   * The commit a release lane built from (`GITHUB_SHA`), or `""` for a build
-   * made outside CI. Tagged on every Sentry event, because many staging
-   * builds share one version and so one release name.
+   * The HEAD commit of the checkout a shipped bundle was built from
+   * (`scripts/checkout-commit.ts`), or `""` for a dev build or when git cannot
+   * say. Tagged on every Sentry event, because many staging builds share one
+   * version and so one release name.
    */
   readonly buildCommit: string;
   /** Dev host scaffolding, or `null` in shipped (staging/production) builds. */

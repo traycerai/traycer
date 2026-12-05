@@ -1,6 +1,6 @@
 import { App } from "@capacitor/app";
 import { Device } from "@capacitor/device";
-import { setContext, type BrowserOptions } from "@sentry/browser";
+import { setContext, setTag, type BrowserOptions } from "@sentry/browser";
 import {
   scrubSentryBreadcrumbInPlace,
   scrubSentryEventInPlace,
@@ -14,7 +14,7 @@ import {
  */
 export type SentryBakedConfig = Pick<
   TraycerMobileBakedConfig,
-  "sentryDsn" | "environment" | "buildCommit"
+  "sentryDsn" | "environment"
 >;
 
 /**
@@ -56,8 +56,8 @@ export type SentryBakedConfig = Pick<
  * `SENTRY_RELEASE` global the upload plugin injects at build time,
  * `traycer-mobile@<version>` (`scripts/sentry-upload.ts`), so events and their
  * sourcemaps agree by construction. Many staging builds share one version, so
- * a lane build also tags every event with its `commit`; which native build
- * sent it is the `app` context `attachDeviceContexts` adds after `init`.
+ * which code and which native build sent an event is the `commit` tag and the
+ * `app` context `attachBuildAndPhoneDetails` adds after `init`.
  *
  * No `setUser` and `sendDefaultPii: false`: the account is not attached to
  * events. Sentry is a third party, and the repo's log-hygiene rule keeps
@@ -72,9 +72,6 @@ export function sentryInitOptions(
   return {
     dsn: config.sentryDsn,
     environment: config.environment,
-    ...(config.buildCommit.length === 0
-      ? {}
-      : { initialScope: { tags: { commit: config.buildCommit } } }),
     attachStacktrace: true,
     sendDefaultPii: false,
     beforeSend: (event) => {
@@ -97,16 +94,21 @@ export function sentryInitOptions(
 }
 
 /**
- * Describes the phone to Sentry in the context shapes its own screens read
- * (`device`, `os`, `app`, `browser`), the shapes the native iOS and Android
- * SDKs send too. The scrub drops request headers, the User-Agent with them,
- * so Sentry has nothing else to derive these from.
+ * Which build and which phone a report came from, attached right after `init`
+ * inside the native shells: the `commit` tag of the checkout the bundle was
+ * built from, then Sentry's standard `device`, `os`, `browser` and `app`
+ * contexts - the shapes its own screens read and the native iOS and Android
+ * SDKs send. The scrub drops request headers, the User-Agent with them, so
+ * Sentry has nothing else to derive the phone from.
  *
- * Called after `init`, inside the native shells only, and never awaited:
- * startup does not wait on a native call. An event captured before both calls
- * answer goes out without these details, and a call that fails leaves its
- * contexts off. Resolves in every case, so a failure here never becomes an
- * error report of its own.
+ * Everything goes on the isolation scope, where push registration's closed
+ * report (`push-registration.ts`) still finds it after clearing its own scope.
+ *
+ * The two native reads are not awaited and each is applied as soon as it
+ * answers: startup never waits on a native call, and a read the bridge never
+ * answers cannot hold back the other. A report sent before a read answers, or
+ * after it failed, goes out without that read's contexts; a failed read is not
+ * worth a report of its own.
  *
  * Left out on purpose: the device's name (people name phones after
  * themselves), any device identifier, and `memUsed`, which is the app
@@ -114,32 +116,36 @@ export function sentryInitOptions(
  * WebView process - on a report it would pass for memory at the time of the
  * error.
  */
-export async function attachDeviceContexts(): Promise<void> {
-  const [device, app] = await Promise.allSettled([
-    Device.getInfo(),
-    App.getInfo(),
-  ]);
-  if (device.status === "fulfilled") {
-    const info = device.value;
-    setContext("device", {
-      model: info.model,
-      manufacturer: info.manufacturer,
-      simulator: info.isVirtual,
-    });
-    // Sentry's spelling, which its screens and the native SDKs use.
-    setContext("os", {
-      name: info.operatingSystem === "ios" ? "iOS" : "Android",
-      version: info.osVersion,
-    });
-    // The app is a web page, so the engine drawing it matters as much as the
-    // OS. iOS's WebView ships with the OS, so there it is the OS version.
-    setContext("browser", { name: "WebView", version: info.webViewVersion });
+export function attachBuildAndPhoneDetails(buildCommit: string): void {
+  if (buildCommit.length > 0) {
+    setTag("commit", buildCommit);
   }
-  if (app.status === "fulfilled") {
-    setContext("app", {
-      app_identifier: app.value.id,
-      app_version: app.value.version,
-      app_build: app.value.build,
-    });
-  }
+  void Device.getInfo().then(
+    (info) => {
+      setContext("device", {
+        model: info.model,
+        manufacturer: info.manufacturer,
+        simulator: info.isVirtual,
+      });
+      // Sentry's spelling, which its screens and the native SDKs use.
+      setContext("os", {
+        name: info.operatingSystem === "ios" ? "iOS" : "Android",
+        version: info.osVersion,
+      });
+      // The app is a web page, so the engine drawing it matters as much as the
+      // OS. iOS's WebView ships with the OS, so there it is the OS version.
+      setContext("browser", { name: "WebView", version: info.webViewVersion });
+    },
+    () => undefined,
+  );
+  void App.getInfo().then(
+    (info) => {
+      setContext("app", {
+        app_identifier: info.id,
+        app_version: info.version,
+        app_build: info.build,
+      });
+    },
+    () => undefined,
+  );
 }

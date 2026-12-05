@@ -45,7 +45,7 @@ import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
 import { SANDBOXES_UNAVAILABLE_IN_STAGING } from "@traycer-clients/shared/host-client/sandbox-control";
 import { MobileRunnerHost } from "../mobile-runner-host";
-import { attachDeviceContexts, sentryInitOptions } from "../sentry";
+import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
@@ -191,10 +191,10 @@ function bootstrap(): void {
   const sentryOptions = sentryInitOptions(config);
   if (sentryOptions !== null) {
     initSentry(sentryOptions);
-    // Not awaited: startup never waits on the native calls behind it. The dev
-    // browser tab has no native app or device to describe.
+    // Startup never waits on the native calls behind it. The dev browser tab
+    // has no phone to describe, and as a dev build no build commit either.
     if (Capacitor.isNativePlatform()) {
-      void attachDeviceContexts();
+      attachBuildAndPhoneDetails(config.buildCommit);
     }
   }
   initializeWindowLineage(Capacitor.isNativePlatform());
