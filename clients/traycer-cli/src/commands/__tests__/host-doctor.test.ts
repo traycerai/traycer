@@ -764,7 +764,7 @@ describe("serving state", () => {
     mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
     mkdirSync(hostHomeDir("production"), { recursive: true });
     writeFileSync(
-      join(hostHomeDir("production"), "serving-state.json"),
+      join(hostHomeDir("production"), `serving-state.${metadata.pid}.json`),
       JSON.stringify({
         version: 1,
         pid: metadata.pid,
@@ -799,7 +799,7 @@ describe("host serving record states", () => {
     mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
     mkdirSync(hostHomeDir("production"), { recursive: true });
     writeFileSync(
-      join(hostHomeDir("production"), "serving-state.json"),
+      join(hostHomeDir("production"), `serving-state.${metadata.pid}.json`),
       JSON.stringify({
         version: 1,
         pid: metadata.pid,
@@ -829,7 +829,7 @@ it("reports the team refusal from the local record when RPC is refused", async (
   mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
   mkdirSync(hostHomeDir("production"), { recursive: true });
   writeFileSync(
-    join(hostHomeDir("production"), "serving-state.json"),
+    join(hostHomeDir("production"), `serving-state.${metadata.pid}.json`),
     JSON.stringify({
       version: 1,
       pid: metadata.pid,
@@ -862,7 +862,7 @@ it("reports the existing personal warning from the local record when RPC is refu
   mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
   mkdirSync(hostHomeDir("production"), { recursive: true });
   writeFileSync(
-    join(hostHomeDir("production"), "serving-state.json"),
+    join(hostHomeDir("production"), `serving-state.${metadata.pid}.json`),
     JSON.stringify({
       version: 1,
       pid: metadata.pid,
@@ -896,7 +896,7 @@ it("uses the host's answer over an older local not-serving record", async () => 
   mocks.callHostRpcMock.mockResolvedValue(hostOk([]));
   mkdirSync(hostHomeDir("production"), { recursive: true });
   writeFileSync(
-    join(hostHomeDir("production"), "serving-state.json"),
+    join(hostHomeDir("production"), `serving-state.${metadata.pid}.json`),
     JSON.stringify({
       version: 1,
       pid: metadata.pid,
@@ -925,7 +925,7 @@ it("does not report an expired refusal from the local record", async () => {
   mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
   mkdirSync(hostHomeDir("production"), { recursive: true });
   writeFileSync(
-    join(hostHomeDir("production"), "serving-state.json"),
+    join(hostHomeDir("production"), `serving-state.${metadata.pid}.json`),
     JSON.stringify({
       version: 1,
       pid: metadata.pid,

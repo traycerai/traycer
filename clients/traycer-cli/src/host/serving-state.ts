@@ -31,7 +31,7 @@ export async function readServingState(
   try {
     const data: unknown = JSON.parse(
       await readFile(
-        join(hostHomeDir(environment), "serving-state.json"),
+        join(hostHomeDir(environment), `serving-state.${host.pid}.json`),
         "utf8",
       ),
     );
