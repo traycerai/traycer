@@ -57,15 +57,6 @@ function holdConnection(name: string): Promise<IDBDatabase> {
   });
 }
 
-/** Lets every queued promise turn and file operation run. */
-async function quiet(): Promise<void> {
-  for (let turn = 0; turn < 20; turn += 1) {
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0);
-    });
-  }
-}
-
 beforeEach(async () => {
   installFreshIndexedDb();
   main = await DesktopStateTestMain.create();
@@ -210,40 +201,65 @@ describe("draft image writes across a Clear", () => {
   it("lets reads go at a clear and after it, though the import they wait on is held by another window's open partition", async () => {
     const before = imageBytes("kept by an earlier build");
     const beforeHash = await sha256Of(before);
+    const missing = await sha256Of(imageBytes("never stored"));
     const partition = "traycer-gui-app:window-0:landing-images";
     await rawPut(partition, "bytes", beforeHash, before);
     const holder = await holdConnection(partition);
-    // Window B's plan is decided now, before window A records the import.
-    let answerB = (): void => undefined;
-    images.holdNextLegacyImport = new Promise((resolve) => {
-      answerB = resolve;
+    const deletionQueued = Promise.withResolvers<void>();
+    holder.addEventListener("versionchange", () => deletionQueued.resolve(), {
+      once: true,
     });
-    vi.resetModules();
-    const bPreferences = await import("@/lib/persist/preference-storage");
-    await bPreferences.openDesktopPreferences(main.openWindow("window-b"));
-    const bStore = await import("@/lib/composer/landing-image-store");
-    // Window A imports and records it; its deletion waits behind the holder.
-    const aStore = await openWindow(main.bridge);
-    expect(await aStore.getImageBytes(beforeHash)).toEqual(before);
-
-    // B opens the partition behind A's deletion, and its import never ends.
-    answerB();
-    const missing = await sha256Of(imageBytes("never stored"));
-    const reading = bStore.getImageBytes(missing);
-    let settled = false;
-    void reading.then(() => {
-      settled = true;
-    });
-    await quiet();
-    expect(settled).toBe(false);
-
-    await main.service.clear({ requestId: "clear-1" });
-
+    const answerB = Promise.withResolvers<void>();
+    const readInMain = images.bridge.get.bind(images.bridge);
+    const readAnswered = Promise.withResolvers<void>();
+    const get = vi
+      .spyOn(images.bridge, "get")
+      .mockImplementation(async (hash) => {
+        const reply = await readInMain(hash);
+        if (hash === missing) readAnswered.resolve();
+        return reply;
+      });
+    const openPartition = indexedDB.open.bind(indexedDB);
+    const open = vi.spyOn(indexedDB, "open");
     try {
+      // Main decides B's plan before A records the import.
+      images.holdNextLegacyImport = answerB.promise;
+      vi.resetModules();
+      const bPreferences = await import("@/lib/persist/preference-storage");
+      await bPreferences.openDesktopPreferences(main.openWindow("window-b"));
+      const bStore = await import("@/lib/composer/landing-image-store");
+
+      const aStore = await openWindow(main.bridge);
+      expect(await aStore.getImageBytes(beforeHash)).toEqual(before);
+      // A can read the copied bytes before its import reply queues deletion.
+      await deletionQueued.promise;
+
+      const bOpenedPartition = Promise.withResolvers<IDBOpenDBRequest>();
+      open.mockImplementation((name, version) => {
+        const request = openPartition(name, version);
+        if (name === partition) bOpenedPartition.resolve(request);
+        return request;
+      });
+      const reading = bStore.getImageBytes(missing);
+      let settled = false;
+      void reading.then(() => {
+        settled = true;
+      });
+      await readAnswered.promise;
+
+      answerB.resolve();
+      const request = await bOpenedPartition.promise;
+      expect(settled).toBe(false);
+
+      await main.service.clear({ requestId: "clear-1" });
       expect(await reading).toBeUndefined();
       // The import the clear retired holds no read that misses after it.
       expect(await bStore.getImageBytes(missing)).toBeUndefined();
+      expect(request.readyState).toBe("pending");
     } finally {
+      open.mockRestore();
+      get.mockRestore();
+      answerB.resolve();
       holder.close();
     }
   });
