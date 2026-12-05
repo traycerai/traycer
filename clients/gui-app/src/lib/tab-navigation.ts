@@ -559,6 +559,7 @@ function intentForRef(
       focus: {
         focusedAt: normalizedSearch.focusedAt,
         focusArtifactId: normalizedSearch.focusArtifactId,
+        focusAgentPublicId: normalizedSearch.focusAgentPublicId,
         focusThreadId: normalizedSearch.focusThreadId,
         migrationSource: normalizedSearch.migrationSource,
       },
@@ -1327,6 +1328,7 @@ export class TabNavigationController {
         focus: requested.focus ?? {
           focusedAt: undefined,
           focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
           focusThreadId: undefined,
           migrationSource: "phase",
         },
@@ -2000,6 +2002,7 @@ export class TabNavigationController {
       focus: {
         focusedAt: search.focusedAt,
         focusArtifactId: search.focusArtifactId,
+        focusAgentPublicId: search.focusAgentPublicId,
         focusThreadId: search.focusThreadId,
         migrationSource: search.migrationSource,
       },

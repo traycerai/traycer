@@ -61,7 +61,10 @@ vi.mock("@/lib/canvas/tile-open/open-tile", () => ({
     _tabId: string,
     prepare: () => unknown,
   ) => prepare(),
-  openTileWithNavigation: () => null,
+  openTileReportingPlacement: () => ({
+    target: null,
+    placement: { kind: "not-placed" },
+  }),
 }));
 
 vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
@@ -248,6 +251,7 @@ const INTENT: EpicRouteFocusIntent = {
   tabId: TAB_ID,
   focusedAt: undefined,
   focusArtifactId: undefined,
+  focusAgentPublicId: undefined,
   focusThreadId: undefined,
   focusPaneId: undefined,
   focusTileInstanceId: undefined,

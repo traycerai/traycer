@@ -2280,6 +2280,7 @@ const EpicsListRow = memo(function EpicsListRow(props: EpicsListRowProps) {
             search={{
               focusedAt: undefined,
               focusArtifactId: undefined,
+              focusAgentPublicId: undefined,
               focusThreadId: undefined,
               migrationSource: isPhase ? "phase" : undefined,
               focusPaneId: undefined,

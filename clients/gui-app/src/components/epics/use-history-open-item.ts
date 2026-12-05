@@ -60,6 +60,7 @@ export function useHistoryOpenItem(
             focus: {
               focusedAt: undefined,
               focusArtifactId: undefined,
+              focusAgentPublicId: undefined,
               focusThreadId: undefined,
               migrationSource: "phase",
             },

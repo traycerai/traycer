@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
@@ -8,6 +9,7 @@ import {
   type RefObject,
 } from "react";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   ChatStreamClient,
@@ -74,6 +76,11 @@ import { setEpicChatWorkProbe } from "@/stores/epics/open-epic/session-registry"
 import { subscribeAgentActivity } from "@/stores/agent-activity-store";
 import { getRetentionProfile } from "@/stores/replica-memory/retention-profile";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  type ChatOpenExpectationEntry,
+  markChatOpenExpectationChecked,
+  useChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import {
   useChatServingHostId,
   useChatServingSettled,
@@ -163,6 +170,7 @@ const STREAM_FLUSH_COORDINATOR = createStreamFlushCoordinator(
   BROWSER_STREAM_FLUSH_TIMERS,
 );
 const CHAT_SESSION_SCOPE_SEPARATOR = "\u0000";
+const NO_EXPECTATION_SCOPE = "no-expectation";
 
 /** Passed to `reconnectAll` so a hand-driven wake is distinguishable in logs. */
 const CHAT_SESSION_WAKE_REASON = "user-retry";
@@ -312,6 +320,7 @@ export function disposeAllChatSessions(): void {
  */
 subscribeEpicParking((epicId) => {
   if (!isEpicParked(epicId)) return;
+  dropTileSessionAddresses((_instanceId, entry) => entry.epicId === epicId);
   registry.disposeForEpic(epicId);
 });
 
@@ -320,25 +329,159 @@ export function useChatSessionHandle(
   hostId: string,
   acquisition: boolean | ChatTileSessionAcquisition,
 ): ChatSessionStoreHandle | null {
+  return useChatTileSessionBinding(chatId, hostId, acquisition)?.handle ?? null;
+}
+
+/** The binding selected by this mount, even if another mount probes the same tile. */
+export function useChatTileSessionBinding(
+  chatId: string,
+  hostId: string,
+  acquisition: boolean | ChatTileSessionAcquisition,
+): AcquiredChatSessionBinding | null {
   const epicId = useOpenEpicId();
   const tile = typeof acquisition === "boolean" ? null : acquisition;
-  return (
-    useChatSessionHandleInContainer({
-      epicId,
-      chatId,
-      hostId,
-      enabled:
-        typeof acquisition === "boolean" ? acquisition : acquisition.enabled,
-      fatalCloseNotification: "raise",
-      instanceId: tile?.instanceId,
-      ownerUserId: tile?.ownerUserId,
-      ownerPoolState: tile?.ownerPoolState,
-      servingHostOverride: tileServingHostOverride(hostId, tile),
-      poolRecoveryHandshake: tile?.poolRecoveryHandshake,
-      backgroundRecovery:
-        tile?.ownerProbe === true || tile?.poolRecoveryHandshake !== undefined,
-    })?.handle ?? null
+  const binding = useChatSessionHandleInContainer({
+    epicId,
+    chatId,
+    hostId,
+    enabled:
+      typeof acquisition === "boolean" ? acquisition : acquisition.enabled,
+    fatalCloseNotification: "raise",
+    instanceId: tile?.instanceId,
+    ownerUserId: tile?.ownerUserId,
+    ownerPoolState: tile?.ownerPoolState,
+    servingHostOverride: tileServingHostOverride(hostId, tile),
+    poolRecoveryHandshake: tile?.poolRecoveryHandshake,
+    backgroundRecovery:
+      tile?.ownerProbe === true || tile?.poolRecoveryHandshake !== undefined,
+  });
+  const selected = binding?.address ?? null;
+  const instanceId = tile?.instanceId ?? null;
+  useLayoutEffect(() => {
+    if (instanceId !== null && selected !== null) {
+      recordTileSessionAddress(epicId, instanceId, selected);
+    }
+  }, [epicId, instanceId, selected]);
+  return binding;
+}
+
+/**
+ * The last session each chat tile selected, whether shared or instance-keyed.
+ * Kept past the tile's unmount, so a tab that replaced the tile can read the
+ * session the tile last held. Dropped
+ * when the instance leaves every canvas (closed, or retired by a refusal) or
+ * its task parks: at most one entry per chat tile on a canvas. A restore that
+ * reuses an instance id therefore starts with no entry.
+ */
+interface TileSessionEntry {
+  readonly epicId: string;
+  readonly address: ChatSessionAddress;
+}
+const tileSessionAddresses = new Map<string, TileSessionEntry>();
+const tileSessionListeners = new Set<() => void>();
+let canvasWatchInstalled = false;
+
+function notifyTileSessionAddresses(): void {
+  for (const listener of [...tileSessionListeners]) listener();
+}
+
+function sameSessionAddress(
+  a: ChatSessionAddress,
+  b: ChatSessionAddress,
+): boolean {
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  return a.chatId === b.chatId && a.tileInstanceId === b.tileInstanceId;
+}
+
+function recordTileSessionAddress(
+  epicId: string,
+  instanceId: string,
+  address: ChatSessionAddress,
+): void {
+  watchCanvasForTileSessions();
+  const held = tileSessionAddresses.get(instanceId)?.address;
+  if (held !== undefined && sameSessionAddress(held, address)) return;
+  tileSessionAddresses.set(instanceId, { epicId, address });
+  notifyTileSessionAddresses();
+}
+
+function dropTileSessionAddresses(
+  drops: (instanceId: string, entry: TileSessionEntry) => boolean,
+): void {
+  let dropped = false;
+  for (const [instanceId, entry] of tileSessionAddresses) {
+    if (!drops(instanceId, entry)) continue;
+    tileSessionAddresses.delete(instanceId);
+    dropped = true;
+  }
+  if (dropped) notifyTileSessionAddresses();
+}
+
+/**
+ * Drops the record of every instance that has left every canvas. Installed
+ * once, by the first record before it is stored, and never removed, so no
+ * record is ever held unwatched; importing the registry subscribes to nothing.
+ */
+function watchCanvasForTileSessions(): void {
+  if (canvasWatchInstalled) return;
+  canvasWatchInstalled = true;
+  useEpicCanvasStore.subscribe((state) => {
+    if (tileSessionAddresses.size === 0) return;
+    const onCanvas = (instanceId: string): boolean =>
+      Object.values(state.canvasByTabId).some(
+        (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+      );
+    dropTileSessionAddresses((instanceId) => !onCanvas(instanceId));
+  });
+}
+
+function subscribeTileSessionAddresses(listener: () => void): () => void {
+  tileSessionListeners.add(listener);
+  return () => {
+    tileSessionListeners.delete(listener);
+  };
+}
+
+/**
+ * The key of the session a chat tile's binding selected, read from the
+ * binding itself: its own session's key, or the chat's shared one. Null
+ * until the tile's binding has selected one.
+ */
+export function useTileSessionAddress(
+  instanceId: string,
+): ChatSessionAddress | null {
+  return useSyncExternalStore(
+    subscribeTileSessionAddresses,
+    () => tileSessionAddresses.get(instanceId)?.address ?? null,
   );
+}
+
+/**
+ * Whether `handle` is still the session registered at `address` for `epicId`
+ * on `hostId`, built under exactly `expectationToken` (null: none). Proof made
+ * on a session holds only while both do: a rebuilt, evicted or re-scoped
+ * session is another session.
+ */
+export function chatTileSessionStillServes(input: {
+  readonly epicId: string;
+  readonly address: ChatSessionAddress;
+  readonly hostId: string;
+  readonly handle: ChatSessionStoreHandle;
+  readonly expectationToken: string | null;
+}): boolean {
+  const { epicId, address, hostId, handle, expectationToken } = input;
+  return (
+    registry.peek(epicId, address, hostId) === handle &&
+    scopeStatesExpectation(
+      registry.peekScopeKey(epicId, address, hostId),
+      expectationToken,
+    )
+  );
+}
+
+/** Called when a chat session is created, rebuilt or disposed. */
+export function subscribeChatSessionRegistry(listener: () => void): () => void {
+  return registry.subscribe(listener);
 }
 
 function tileServingHostOverride(
@@ -485,6 +628,8 @@ export function useChatSessionHandleForContainer(
 interface AcquiredChatSessionBinding {
   readonly handle: ChatSessionStoreHandle;
   readonly servingHostId: string;
+  /** The registry key the handle was acquired under. */
+  readonly address: ChatSessionAddress;
 }
 
 interface ChatSessionBindingInput {
@@ -588,6 +733,17 @@ function useChatSessionRuntime(): ChatSessionRuntime {
   };
 }
 
+/**
+ * Whether a chat tile's session is its own, acquired under its tile instance
+ * rather than the chat's shared key: the pool serves it for a stated owner.
+ */
+function chatSessionIsTileOwned(
+  servingHostId: string | null,
+  ownerUserId: string | undefined,
+): boolean {
+  return servingHostId === POOL_HOST_ID && ownerUserId !== undefined;
+}
+
 function useChatSessionBinding(
   input: ChatSessionBindingInput,
   peer: {
@@ -611,8 +767,16 @@ function useChatSessionBinding(
   const fromPool = servingHostId === POOL_HOST_ID;
   const recoveryHandshake = input.poolRecoveryHandshake;
   const expectedOwnerUserId = fromPool ? input.ownerUserId : undefined;
-  const tileInstanceId =
-    expectedOwnerUserId === undefined ? undefined : input.instanceId;
+  const tileInstanceId = chatSessionIsTileOwned(
+    servingHostId,
+    input.ownerUserId,
+  )
+    ? input.instanceId
+    : undefined;
+  // What an open by address expects this chat to be (memory only). Its token,
+  // never the owner, is part of the session's scope, so a new expectation is
+  // a fresh subscribe that states it, on whichever peer serves it.
+  const expectation = useChatOpenExpectation({ epicId, chatId, hostId });
 
   // Dialability, for the gate below and never for the scope: null with no
   // request context, no websocket URL, or a CONFIRMED refusal. The test seam
@@ -688,6 +852,7 @@ function useChatSessionBinding(
       hostKind,
       ownerIdentityKey,
       poolOwnerUserId: expectedOwnerUserId,
+      expectationToken: expectation?.token ?? null,
     });
 
     // The session OWNS its transport: the factory builds it (socket + auth +
@@ -729,6 +894,16 @@ function useChatSessionBinding(
             wsStreamClient: ws,
             epicId: factoryEpicId,
             chatId: factoryChatId,
+            expected: expectation?.expected ?? null,
+            expectationChecked: expectation?.checked ?? false,
+            onExpectationChecked: () => {
+              if (expectation !== null) {
+                markChatOpenExpectationChecked(
+                  { epicId, chatId, hostId },
+                  expectation.token,
+                );
+              }
+            },
             callbacks,
           });
         },
@@ -854,7 +1029,12 @@ function useChatSessionBinding(
           next,
         );
       }
-      setBinding({ handle: next, servingHostId });
+      setBinding({
+        handle: next,
+        servingHostId,
+        address:
+          tileInstanceId === undefined ? chatId : { chatId, tileInstanceId },
+      });
     };
 
     const cacheKey = { userId, hostId, epicId, chatId };
@@ -907,6 +1087,7 @@ function useChatSessionBinding(
     recoveryHandshake,
     expectedOwnerUserId,
     tileInstanceId,
+    expectation,
   ]);
 
   // The desired peer moves before the acquisition effect replaces the handle.
@@ -977,18 +1158,42 @@ export function useExistingChatSessionFatalClose(
   epicId: string,
   chat: ChatSessionAddress,
   hostId: string | null,
+  expectation: ChatOpenExpectationEntry | null,
 ): FatalErrorDetails | null {
+  const expectationToken = expectation === null ? null : expectation.token;
   const handle = useExistingChatSessionHandle(epicId, chat, hostId);
   const subscribe = useCallback(
     (listener: () => void) =>
       handle === null ? () => undefined : handle.store.subscribe(listener),
     [handle],
   );
+  // A session kept warm from an open under another expectation is not this
+  // open's: its close says nothing about the expectation held now.
   const getSnapshot = useCallback(
-    () => handle?.store.getState().fatalClose ?? null,
-    [handle],
+    () =>
+      handle !== null &&
+      hostId !== null &&
+      scopeStatesExpectation(
+        registry.peekScopeKey(epicId, chat, hostId),
+        expectationToken,
+      )
+        ? handle.store.getState().fatalClose
+        : null,
+    [handle, epicId, chat, hostId, expectationToken],
   );
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
+}
+
+/** Whether a session scope was built under `expectationToken` (its last segment). */
+function scopeStatesExpectation(
+  scopeKey: string | null,
+  expectationToken: string | null,
+): boolean {
+  return (
+    scopeKey !== null &&
+    scopeKey.split(CHAT_SESSION_SCOPE_SEPARATOR).at(-1) ===
+      (expectationToken ?? NO_EXPECTATION_SCOPE)
+  );
 }
 
 function chatSessionScopeKey(input: {
@@ -999,6 +1204,7 @@ function chatSessionScopeKey(input: {
   readonly hostKind: HostKind | null;
   readonly ownerIdentityKey: string;
   readonly poolOwnerUserId: string | undefined;
+  readonly expectationToken: string | null;
 }): string {
   return [
     input.epicId,
@@ -1009,5 +1215,7 @@ function chatSessionScopeKey(input: {
     input.hostKind ?? "none",
     input.ownerIdentityKey,
     ...(input.poolOwnerUserId === undefined ? [] : [input.poolOwnerUserId]),
+    // Last: `scopeStatesExpectation` reads it there.
+    input.expectationToken ?? NO_EXPECTATION_SCOPE,
   ].join(CHAT_SESSION_SCOPE_SEPARATOR);
 }

@@ -183,7 +183,8 @@ import {
   useWorkspaceMentionRoots,
   worktreeBindingIsFolderless,
 } from "@/hooks/composer/use-workspace-mention-roots";
-import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useChatTileSessionBinding } from "@/lib/registries/chat-session-registry";
+import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
@@ -289,6 +290,7 @@ import {
   useChatEvictionServing,
   useChatServing,
   useChatServingHostId,
+  useTakeServingHandoff,
 } from "@/lib/chats/chat-serving-witness";
 import {
   useEvictedChatSend,
@@ -333,6 +335,7 @@ import {
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
+import { useChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { flattenCollaborators } from "@/hooks/epics/use-epic-collaborators-query";
 import {
   canReadCachedCollaborators,
@@ -639,14 +642,24 @@ function useChatTileTranscript(
     ownerUserId === undefined ? null : hostId,
   );
   const enabled = !parked && (canOpen || ownerPoolState !== "legacy");
-  const handle = useChatSessionHandle(chatId, hostId, {
+  const binding = useChatTileSessionBinding(chatId, hostId, {
     enabled,
     instanceId: node.instanceId,
     ownerUserId: ownerPoolState === "legacy" ? undefined : ownerUserId,
     ownerPoolState,
   });
+  const handle = binding?.handle ?? null;
   // The selected live binding alone can adopt an open recovery attempt.
   useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
+  useChatTileLiveSurface({
+    epicId: servingKey.epicId,
+    chatId,
+    hostId,
+    instanceId: node.instanceId,
+    ownerTag: ownerUserId,
+    handle,
+    address: binding?.address ?? null,
+  });
   const witnessedHost = useChatServingHostId({
     ...servingKey,
     offlineOwner:
@@ -702,6 +715,49 @@ function ChatTileForChat(props: ChatTileProps) {
     );
   }
   return <LiveChatTile {...props} />;
+}
+
+/**
+ * Existence evidence for a chat with no record here that this tile did not
+ * open across hosts: a published cloud row, or an open by address.
+ */
+function useRecordlessOpenEvidence(args: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly tabHostId: string;
+  readonly wanted: boolean;
+}): boolean {
+  const tabHostClientForRecordEvidence = useTabHostClient();
+  const cloudChatsForRecordEvidence = useCloudChatList({
+    client: tabHostClientForRecordEvidence,
+    taskId: args.epicId,
+    enabled: args.wanted,
+  });
+  // The id alone is not the identity: `chatId` is host-minted and the list
+  // deliberately carries every task-visible row including collaborators'. A
+  // row proves this tab's chat when it is the viewer's own, or when the tab's
+  // host owns it, since that host minted the id: a collaborator's chat opened
+  // on the host serving this task. A collaborator's row on another host is a
+  // different chat. Same predicate the canvas's two record gates read.
+  const isCloudKnown =
+    args.wanted &&
+    (cloudChatsForRecordEvidence.data?.chats.some(
+      (chat) =>
+        chat.identity.chatId === args.chatId &&
+        cloudRowKeepsChatTileLive(chat, args.tabHostId),
+    ) ??
+      false);
+  // An open by address is evidence too: the click that filed it had the agent
+  // confirmed by the cloud or found in this task's list, so the chat exists
+  // even when it is not the viewer's own and has no record here. The serving
+  // host still refuses it if it is not the chat the click named.
+  const openedByAddress =
+    useChatOpenExpectation({
+      epicId: args.epicId,
+      chatId: args.chatId,
+      hostId: args.tabHostId,
+    }) !== null;
+  return isCloudKnown || openedByAddress;
 }
 
 function LiveChatTile(props: ChatTileProps) {
@@ -777,27 +833,12 @@ function LiveChatTile(props: ChatTileProps) {
   // chat. For a same-host tab that resolves to the same host id the canvas's
   // `useCloudChatList` already keyed its copy of `epic.listCloudChats` under,
   // so the two share one cache entry and one request.
-  const tabHostClientForRecordEvidence = useTabHostClient();
-  const wantsCloudRecordEvidence = chatRecord === null && !isCrossHostOpen;
-  const cloudChatsForRecordEvidence = useCloudChatList({
-    client: tabHostClientForRecordEvidence,
-    taskId: epicId,
-    enabled: wantsCloudRecordEvidence,
+  const recordlessEvidence = useRecordlessOpenEvidence({
+    epicId,
+    chatId: node.id,
+    tabHostId,
+    wanted: chatRecord === null && !isCrossHostOpen,
   });
-  // The id alone is not the identity: `chatId` is host-minted and the list
-  // deliberately carries every task-visible row including collaborators'. A
-  // row proves this tab's chat when it is the viewer's own, or when the tab's
-  // host owns it, since that host minted the id: a collaborator's chat opened
-  // on the host serving this task. A collaborator's row on another host is a
-  // different chat. Same predicate the canvas's two record gates read.
-  const isCloudKnown =
-    wantsCloudRecordEvidence &&
-    (cloudChatsForRecordEvidence.data?.chats.some(
-      (chat) =>
-        chat.identity.chatId === node.id &&
-        cloudRowKeepsChatTileLive(chat, tabHostId),
-    ) ??
-      false);
   // Renderer parking: a parked epic holds no
   // `chat.subscribe`, because that subscription claims a VISIBLE lease on the
   // epic through the host's chat session and one survivor pins the slot.
@@ -815,9 +856,13 @@ function LiveChatTile(props: ChatTileProps) {
     useChatTileTranscript(
       node,
       servingKey,
-      chatRecord !== null || isCrossHostOpen || isCloudKnown,
+      chatRecord !== null || isCrossHostOpen || recordlessEvidence,
       epicParked,
     );
+  // After the transcript's serving read has its own retain: a click that
+  // placed this tile parked the serving state its open was decided on until
+  // now.
+  useTakeServingHandoff(node.instanceId);
   useEffect(() => {
     if (handle !== null) {
       notifyChatTileSessionAcquired(

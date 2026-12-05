@@ -330,7 +330,11 @@ import type {
   PendingFallback,
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { QUEUE_STEER_RESTART_UNCONFIRMED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_EXPECTATION_UNCONFIRMED_CODE,
+  QUEUE_STEER_RESTART_UNCONFIRMED_CODE,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   WorktreeBinding,
   WorktreeIntent,
@@ -405,6 +409,17 @@ import type {
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
 import type { OpenChatSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpencodeLineHeld } from "@traycer/protocol/common/opencode-line";
+
+/**
+ * The serving host's refusals of an open by address. The host sends them only
+ * in reply to an expectation, and the tile that stated it closes itself with
+ * its own notice (`useCloseRefusedAddressOpen`), so they raise no "closed
+ * unexpectedly" notification of their own.
+ */
+const ADDRESS_OPEN_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  CHAT_EXPECTATION_MISMATCH_CODE,
+  CHAT_EXPECTATION_UNCONFIRMED_CODE,
+]);
 
 export type ChatStreamClientHandle = Pick<
   ChatStreamClient,
@@ -11331,6 +11346,14 @@ export function createChatSessionStoreWithNotificationDependencies(
        * that one decision at the boundary instead of growing a second,
        * construction-time copy of this logic.
        */
+      // A sandbox a member destroyed ends its session as a revocation; the
+      // chat says who destroyed it, and nothing needs attention. A refused
+      // open by address closes its own tile with its own notice.
+      const fatalCloseHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        poolIndexCloseCode(reason) !== null ||
+        endedSandboxHost(options.hostId) !== null ||
+        (reason.kind === "fatalError" &&
+          ADDRESS_OPEN_REFUSAL_CODES.has(reason.details.code));
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
@@ -11355,13 +11378,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) {
           fatalCloseNotificationGeneration = streamGeneration;
           fatalCloseTurnId = get().activeTurn?.turnId ?? null;
-          // A sandbox a member destroyed ends its session as a revocation;
-          // the chat says who destroyed it, and nothing needs attention.
           if (
             attempt.mayNotify &&
             options.fatalCloseNotification !== "silent" &&
-            poolIndexCloseCode(reason) === null &&
-            endedSandboxHost(options.hostId) === null
+            !fatalCloseHasOwnSurface(reason)
           ) {
             notificationDependencies.appLocalNotifications
               .getState()

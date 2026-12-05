@@ -45,6 +45,7 @@ export interface RecordListStampHold {
   readonly hold: (
     stamp: RecordListStamp | null,
     snapshotIncompleteSeqAtDispatch: number | null,
+    rowSetGenerationAtDispatch: number | null,
   ) => void;
   /**
    * Move the held stamp forward with NO dispatch behind it - what a push
@@ -96,6 +97,15 @@ export interface RecordListStampInputs {
    * because the holder it produces is a dependency of the applying effect.
    */
   readonly readSnapshotIncompleteSeq: () => number | null;
+  /**
+   * The generation of the row set the stamp describes, read live from the
+   * store where the rows are replaced in place (a viewer change empties the
+   * chat references without a new store). A stamp is held with the
+   * generation read at its answer's DISPATCH and never sent once the store's
+   * generation differs, even when every input above is back where it was.
+   * Stable across the ticks of one session, like the getter above.
+   */
+  readonly readRowSetGeneration: () => number | null;
 }
 
 /**
@@ -161,6 +171,7 @@ export function useRecordListStamp(
     hostId,
     storeGeneration,
     readSnapshotIncompleteSeq,
+    readRowSetGeneration,
   } = inputs;
   // `sessionKeyOf` rather than a separator join, for the reason
   // `ownerScopedRowKey` gives: it is length-prefixed, so it reserves no
@@ -177,7 +188,13 @@ export function useRecordListStamp(
     readonly identity: string;
     readonly stamp: RecordListStamp | null;
     readonly snapshotIncompleteSeq: number | null;
-  }>({ identity, stamp: null, snapshotIncompleteSeq: null });
+    readonly rowSetGeneration: number | null;
+  }>({
+    identity,
+    stamp: null,
+    snapshotIncompleteSeq: null,
+    rowSetGeneration: null,
+  });
   return useMemo(() => {
     // The held entry when it may still be used, `null` when it may not. Three
     // ways it may not, and `read` and `advance` owe the same answer to all
@@ -187,6 +204,7 @@ export function useRecordListStamp(
       readonly identity: string;
       readonly stamp: RecordListStamp | null;
       readonly snapshotIncompleteSeq: number | null;
+      readonly rowSetGeneration: number | null;
     } | null => {
       const current = held.current;
       if (current.identity !== identity) return null;
@@ -198,6 +216,13 @@ export function useRecordListStamp(
       if (readSnapshotIncompleteSeq() !== current.snapshotIncompleteSeq) {
         return null;
       }
+      // The rows were replaced in place since this stamp's request left.
+      if (
+        current.rowSetGeneration === null ||
+        readRowSetGeneration() !== current.rowSetGeneration
+      ) {
+        return null;
+      }
       return current;
     };
     return {
@@ -205,11 +230,13 @@ export function useRecordListStamp(
       hold: (
         stamp: RecordListStamp | null,
         snapshotIncompleteSeqAtDispatch: number | null,
+        rowSetGenerationAtDispatch: number | null,
       ) => {
         held.current = {
           identity,
           stamp,
           snapshotIncompleteSeq: snapshotIncompleteSeqAtDispatch,
+          rowSetGeneration: rowSetGenerationAtDispatch,
         };
       },
       advance: (stamp: RecordListStamp) => {
@@ -218,7 +245,7 @@ export function useRecordListStamp(
         held.current = { ...current, stamp };
       },
     };
-  }, [identity, readSnapshotIncompleteSeq]);
+  }, [identity, readSnapshotIncompleteSeq, readRowSetGeneration]);
 }
 /**
  * One of the record projection's counters, read reactively off an open-epic
@@ -353,7 +380,7 @@ export function useRecordListStreamStamp(
     seenDeltaIncompleteSeq.current = deltaIncompleteSeq;
     // The stamp goes regardless. It was advanced by a delta whose apply this
     // client cannot describe, so it may not be sent whatever repairs it.
-    stamp.hold(null, null);
+    stamp.hold(null, null, null);
     // Re-read EVEN WITH A READ IN FLIGHT - `refetch` cancels that read and
     // re-dispatches. A read already on the wire cannot be trusted to state
     // the field: one dispatched after the delta's announcement carried the
@@ -386,7 +413,7 @@ export function useRecordListStreamStamp(
         }
         // Dropped. A `null` counter is the decline: the next `read` finds
         // nothing held for a dispatch and asks for a snapshot.
-        stamp.hold(null, null);
+        stamp.hold(null, null, null);
         void refetchRef.current();
       }),
     [epicId, stamp],
