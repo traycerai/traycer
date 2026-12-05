@@ -24,7 +24,12 @@
  * `RuntimeEnvironment` / `EpicSessionFacts` / transport boundary, matching
  * `open-epic/__tests__` convention.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
+import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
+import { startEpicRuntimeWorkerHost } from "../worker/epic-runtime-worker-host";
+import { stubCore } from "../../test-support/stub-epic-runtime-worker-core";
 import * as Y from "yjs";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import type {
@@ -1216,6 +1221,53 @@ describe("zero-byte carry authority coverage", () => {
     return { tier, entry, seed, request };
   }
 
+  it("shares a pending equality prepare across one unanswered delivery until the covering ACK", async () => {
+    const { tier, entry, request } = withUntrackedLiveBatch();
+    const pair = createFakeBridgePair("sync");
+    const host = startEpicRuntimeWorkerHost(pair.worker);
+    const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+    host.installCore(
+      stubCore({
+        acceptBodyCarry: (input) => tier.acceptExternalCarry(input, () => true),
+      }),
+    );
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      main.dispose();
+      host.shutdown();
+      vi.useRealTimers();
+    });
+    const preparing = main.call(
+      "body/accept-carry",
+      { ...request, admission: "prepare" },
+      [],
+    );
+    const pending = entry.pendingCarrySeed;
+    expect(pending?.request.attemptId).toBe(request.attemptId);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(pair.fromMain).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pair.fromMain).toHaveLength(2);
+    expect(pair.fromMain[1]?.delivered).toEqual(pair.fromMain[0]?.delivered);
+    expect(entry.pendingCarrySeed).toBe(pending);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pair.fromMain).toHaveLength(2);
+    expect(pair.fromWorker).toHaveLength(0);
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    await expect(preparing).resolves.toEqual({
+      covered: false,
+      admitted: true,
+    });
+    await expect(
+      main.call("body/accept-carry", { ...request, admission: "commit" }, []),
+    ).resolves.toEqual({ covered: true });
+  });
+
   it("waits through an irrelevant ACK for the exact batch on the same attachment", async () => {
     const { tier, entry, seed, request } = withUntrackedLiveBatch();
     const prepare = { ...request, admission: "prepare" } as const;
@@ -2036,94 +2088,125 @@ describe("atomic named body admission", () => {
     },
   );
 
-  it("retains one exact read-only basis until the replay batch is covered", () => {
-    const { tier, sent } = createHarness();
-    trackTierDisposal(tier);
-    const room = "read-only-basis";
-    const docGuid = "same-guid";
-    const seed = makeSnapshotBytes("body");
-    const reseed = () =>
-      tier.applySnapshot({
-        artifactRoomId: room,
-        snapshotBytes: seed.bytes,
-        hostStateVectorBase64: seed.hostStateVectorBase64,
-        seed: "full",
-        docGuid,
-      });
-    tier.acquireSync(room);
-    reseed();
-    const live = requireHotEntry(tier, room);
-    const initialAttachment = tier.statedAttachment(room);
-    if (initialAttachment === null) throw new Error("expected an attachment");
-    tier.noteOfferedAttachment(room, initialAttachment);
+  it.each(["ack", "full reseed after eviction"] as const)(
+    "retains the exact read-only basis until %s covers the replay batch",
+    (delivery) => {
+      const { tier, sent } = createHarness();
+      trackTierDisposal(tier);
+      const room = "read-only-basis";
+      const docGuid = "same-guid";
+      const seed = makeSnapshotBytes("body");
+      const reseed = () =>
+        tier.applySnapshot({
+          artifactRoomId: room,
+          snapshotBytes: seed.bytes,
+          hostStateVectorBase64: seed.hostStateVectorBase64,
+          seed: "full",
+          docGuid,
+        });
+      tier.acquireSync(room);
+      reseed();
+      const live = requireHotEntry(tier, room);
+      const initialAttachment = tier.statedAttachment(room);
+      if (initialAttachment === null) throw new Error("expected an attachment");
+      tier.noteOfferedAttachment(room, initialAttachment);
 
-    reseed();
-    expect(tier.readOwedSources(room)).toEqual([]);
-    const sourceAttachment = tier.statedAttachment(room);
-    if (sourceAttachment === null) throw new Error("expected an attachment");
-    tier.noteOfferedAttachment(room, sourceAttachment);
-    tier.noteRefusedReadOnlyEdit(room, initialAttachment);
-    tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
-    tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
-
-    reseed();
-    const target = requireHotEntry(tier, room);
-    const targetAttachment = tier.statedAttachment(room);
-    if (targetAttachment === null) throw new Error("expected an attachment");
-    expect(target).toBe(live);
-    expect(targetAttachment).not.toBe(sourceAttachment);
-    const sources = tier.readOwedSources(room);
-    expect(sources).toHaveLength(1);
-    const source = sources.at(0);
-    if (source === undefined) throw new Error("expected a retained basis");
-    expect(source.sourceAttachment).toBe(sourceAttachment);
-    expect(source.baseUpdate).toEqual(seed.bytes);
-    expect(source.localUpdate).toEqual(seed.bytes);
-    expect(tier.hasDivergence()).toBe(false);
-    expect(sent).toHaveLength(0);
-
-    const editor = new Y.Doc();
-    try {
-      Y.applyUpdate(editor, source.baseUpdate);
-      const basis = Y.encodeStateVector(editor);
-      const body = editor.getText("body");
-      body.insert(body.length, " queued edit");
-      const update = Y.encodeStateAsUpdate(editor, basis);
-      expect(
-        tier.admitReplay(
-          room,
-          {
-            id: "read-only-replay",
-            target: { docGuid, attachment: targetAttachment, hold: "hold" },
-            sources: [
-              {
-                cutId: source.cutId,
-                throughLocalSequence: source.includedLocalSequence,
-              },
-            ],
-            rendererSequences: [1],
-            rendererUpdates: [{ cutId: source.cutId, sequences: [1], update }],
-            placement: { kind: "write" },
-          },
-          update,
-          undefined,
-        ),
-      ).toBe("worker-owned");
-      expect(sent).toHaveLength(1);
-      expect(tier.hasDivergence()).toBe(true);
-
-      tier.applyCoverage(
-        room,
-        encodeDocStateVectorBase64(editor),
-        docGuid,
-        undefined,
-      );
+      reseed();
       expect(tier.readOwedSources(room)).toEqual([]);
+      const sourceAttachment = tier.statedAttachment(room);
+      if (sourceAttachment === null) throw new Error("expected an attachment");
+      tier.noteOfferedAttachment(room, sourceAttachment);
+      tier.noteRefusedReadOnlyEdit(room, initialAttachment);
+      tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
+      tier.noteRefusedReadOnlyEdit(room, sourceAttachment);
+
+      reseed();
+      const target = requireHotEntry(tier, room);
+      const targetAttachment = tier.statedAttachment(room);
+      if (targetAttachment === null) throw new Error("expected an attachment");
+      expect(target).toBe(live);
+      expect(targetAttachment).not.toBe(sourceAttachment);
+      const sources = tier.readOwedSources(room);
+      expect(sources).toHaveLength(1);
+      const source = sources.at(0);
+      if (source === undefined) throw new Error("expected a retained basis");
+      expect(source.sourceAttachment).toBe(sourceAttachment);
+      expect(source.baseUpdate).toEqual(seed.bytes);
+      expect(source.localUpdate).toEqual(seed.bytes);
       expect(tier.hasDivergence()).toBe(false);
-    } finally {
-      editor.destroy();
-    }
-  });
+      expect(sent).toHaveLength(0);
+
+      const editor = new Y.Doc();
+      try {
+        Y.applyUpdate(editor, source.baseUpdate);
+        const basis = Y.encodeStateVector(editor);
+        const body = editor.getText("body");
+        body.insert(body.length, " queued edit");
+        const update = Y.encodeStateAsUpdate(editor, basis);
+        expect(
+          tier.admitReplay(
+            room,
+            {
+              id: "read-only-replay",
+              target: { docGuid, attachment: targetAttachment, hold: "hold" },
+              sources: [
+                {
+                  cutId: source.cutId,
+                  throughLocalSequence: source.includedLocalSequence,
+                },
+              ],
+              rendererSequences: [1],
+              rendererUpdates: [
+                { cutId: source.cutId, sequences: [1], update },
+              ],
+              placement: { kind: "write" },
+            },
+            update,
+            undefined,
+          ),
+        ).toBe("worker-owned");
+        expect(sent).toHaveLength(1);
+        expect(tier.hasDivergence()).toBe(true);
+
+        if (delivery === "ack") {
+          tier.applyCoverage(
+            room,
+            encodeDocStateVectorBase64(editor),
+            docGuid,
+            undefined,
+          );
+          expect(tier.readOwedSources(room)).toEqual([]);
+          expect(tier.hasDivergence()).toBe(false);
+        } else {
+          tier.destroyAll(true);
+          reseed();
+          const rotated = tier
+            .readOwedSources(room)
+            .find(
+              (item) =>
+                item.sourceAttachment === sourceAttachment &&
+                item.includedLocalSequence === 1,
+            );
+          if (rotated === undefined)
+            throw new Error(
+              "The stale seed must leave the original renderer tail owed",
+            );
+          tier.applySnapshot({
+            artifactRoomId: room,
+            docGuid,
+            seed: "full",
+            snapshotBytes: Y.encodeStateAsUpdate(editor),
+            hostStateVectorBase64: encodeDocStateVectorBase64(editor),
+          });
+          expect(
+            tier.readOwedSources(room).map((item) => item.cutId),
+          ).not.toContain(rotated.cutId);
+        }
+      } finally {
+        editor.destroy();
+      }
+    },
+  );
 
   it.each(["ordinary", "replay"])(
     "refuses a mixed %s update without integrating or queuing any part",

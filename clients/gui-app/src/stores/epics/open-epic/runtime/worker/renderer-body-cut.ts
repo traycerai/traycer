@@ -4,6 +4,7 @@ import type {
   AttachmentId,
   OwedSource,
   CutId,
+  CutUse,
   WriteBinding,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
@@ -27,6 +28,7 @@ export type RendererBodyCutState =
   | "retired";
 
 export interface RendererBodyCutRef {
+  readonly archived?: true;
   readonly artifactId: string;
   readonly binding: WriteBinding;
   readonly cutId: CutId;
@@ -39,7 +41,70 @@ export interface RendererBodyCutRef {
   readonly retire: () => void;
 }
 
+/** Keep an archive that cannot be reconstructed from the renderer edits after worker loss. */
+export function archiveBodyCut(
+  source: OwedSource,
+  cuts: readonly RendererBodyCutRef[],
+  owner: { artifactId: string; binding: WriteBinding; target: AttachmentId },
+): RendererBodyCutRef | null {
+  const archiveId = source.archiveId ?? source.cutId;
+  if (
+    cuts.some(
+      (cut) =>
+        cut.archived &&
+        cut.cutId === archiveId &&
+        cut.sequence === source.includedLocalSequence,
+    )
+  )
+    return null;
+  const proof = sourceSnapshots(source);
+  if (!proof.complete) throw new Error("Incomplete archive body history");
+  const represented = new Y.Doc();
+  try {
+    Y.applyUpdate(represented, source.baseUpdate);
+    for (const cut of cuts) {
+      const captured = cut.capture();
+      if (
+        captured?.sourceDocGuid === source.sourceDocGuid &&
+        snapshotContainsBodyUpdate(proof.local, captured.rawUpdate)
+      )
+        Y.applyUpdate(represented, captured.rawUpdate);
+    }
+    if (Y.equalSnapshots(Y.snapshot(represented), proof.local)) return null;
+  } finally {
+    represented.destroy();
+  }
+  let held: CapturedRendererBodyCut | null = {
+    ...source,
+    rawUpdate: Y.diffUpdate(
+      source.localUpdate,
+      Y.encodeStateVectorFromUpdate(source.baseUpdate),
+    ),
+  };
+  return {
+    archived: true,
+    artifactId: owner.artifactId,
+    binding: owner.binding,
+    cutId: archiveId,
+    attachment: source.sourceAttachment ?? source.cutId,
+    sequence: source.includedLocalSequence,
+    capture: () => held,
+    isOwed: () => held !== null,
+    state: () => (held === null ? "retired" : "worker-owned"),
+    workerAttachment: () => owner.target,
+    retire: () => {
+      held = null;
+    },
+  };
+}
+
 export type RendererBodyCutEvent =
+  | {
+      readonly kind: "archives-covered";
+      readonly artifactId: string;
+      readonly binding: WriteBinding;
+      readonly uses: readonly CutUse[];
+    }
   | {
       readonly kind: "owed" | "covered";
       readonly cut: RendererBodyCutRef;
@@ -119,32 +184,23 @@ type CapturedCarryBody = WorkerCarryBody & {
   readonly acknowledged?: true;
 };
 
-export interface AuthoredBodyCarry {
-  readonly origin: object;
-  readonly pin: object;
-  readonly position: number;
-  readonly cut: RendererBodyCutRef;
-}
-
 /** Identify an original renderer cut rather than an aggregate worker capture. */
-export function authoredBodyCarry(
+export function authoredBodyCut(
   capture: CapturedCarryBody,
-  origin: object,
-  pin: { readonly binding: WriteBinding },
-  position: number,
-): AuthoredBodyCarry | undefined {
+  binding: WriteBinding,
+): RendererBodyCutRef | undefined {
   const cut = capture.rendererCuts?.[0];
   if (
     capture.rendererCuts?.length !== 1 ||
     capture.cutId === undefined ||
     cut === undefined ||
-    cut.binding !== pin.binding ||
+    cut.binding !== binding ||
     cut.artifactId !== capture.artifactId ||
     cut.sequence !== capture.source.includedLocalSequence ||
     (cut.cutId !== capture.cutId && capture.equivalentRendererCut !== cut)
   )
     return undefined;
-  return { origin, pin, position, cut };
+  return cut;
 }
 
 export interface CapturedBodyCarryManifest extends ArtifactBodyCarryManifest {

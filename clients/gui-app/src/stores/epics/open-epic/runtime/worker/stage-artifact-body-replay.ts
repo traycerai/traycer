@@ -1,9 +1,9 @@
 import {
-  placeProvedBodyChangesWithCounterparts,
-  placeUncoveredBodyChangesWithCounterparts,
-  type ProvedBodyPlacement,
+  placeAuthoredBodyChanges,
+  type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
-import { writeBodySplices } from "./write-body-splices";
+import { completeUpdatesEqual, type OwedBodyWork } from "./owed-body-work";
+import { writeBodyChildren } from "./write-body-splices";
 import {
   artifactProofSchema,
   artifactReplaySchema,
@@ -12,7 +12,11 @@ import {
   readArtifactDocument,
   undeclaredArtifactContent,
 } from "@/editor-core/read-artifact-document";
-import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
+import {
+  Fragment,
+  type Node as ProseMirrorNode,
+  type Schema,
+} from "@tiptap/pm/model";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import {
   applyCanvasJson,
@@ -25,7 +29,6 @@ import {
   projectCanvasJson,
   readCanvasLayout,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
-import { updateYFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import type {
   BodyTarget,
@@ -59,39 +62,18 @@ export function stageArtifactBodyReplay(
   source: ArtifactBodyReplaySource,
   tail: readonly Uint8Array[],
 ): ArtifactBodyReplayPlacement {
-  return stageBodyReplay(artifactId, fresh, { ...source, tail }, null);
-}
-
-/**
- * Stages an edit whose base `fresh` is proved to hold, as
- * `placeProvedBodyChanges` places it.
- */
-export function stageProvedBodyReplay(
-  artifactId: string,
-  fresh: Y.Doc,
-  source: ArtifactBodyReplaySource,
-  placement: ProvedBodyPlacement,
-): ArtifactBodyReplayPlacement {
-  return stageBodyReplay(artifactId, fresh, { ...source, tail: [] }, placement);
-}
-
-function stageBodyReplay(
-  artifactId: string,
-  fresh: Y.Doc,
-  source: ArtifactBodyReplaySource & { readonly tail: readonly Uint8Array[] },
-  proved: ProvedBodyPlacement | null,
-): ArtifactBodyReplayPlacement {
   const base = new Y.Doc();
   const local = new Y.Doc();
   try {
-    Y.applyUpdate(base, source.baseUpdate);
-    Y.applyUpdate(local, source.localUpdate);
-    for (const update of source.tail) Y.applyUpdate(local, update);
-
-    if (![base, local, fresh].every(hasCompleteHistory)) {
+    try {
+      Y.applyUpdate(base, source.baseUpdate);
+      Y.applyUpdate(local, source.localUpdate);
+      for (const update of tail) Y.applyUpdate(local, update);
+    } catch {
       return { kind: "unplaced" };
     }
-
+    if (![base, local, fresh].every(hasCompleteHistory))
+      return { kind: "unplaced" };
     const layoutRoots = canvasReplayRoots(artifactId);
     const bodyName = artifactBodyFragmentName(artifactId);
     const knownRoots = new Set([bodyName, ...layoutRoots]);
@@ -102,9 +84,15 @@ function stageBodyReplay(
     ) {
       return { kind: "unplaced" };
     }
+    // Without the full authored basis, absent element IDs do not prove a deletion.
+    if (
+      (base.share.has(bodyName) || local.share.has(bodyName)) &&
+      !Y.snapshotContainsUpdate(Y.snapshot(local), source.baseUpdate)
+    )
+      return { kind: "unplaced" };
     const applyMarkdown =
       base.share.has(bodyName) || local.share.has(bodyName)
-        ? prepareMarkdownPlacement({ base, local, fresh, bodyName, proved })
+        ? prepareMarkdownPlacement({ base, local, fresh, bodyName })
         : undefined;
     if (applyMarkdown === null) return { kind: "unplaced" };
 
@@ -186,6 +174,7 @@ function groupRendererEdits(
   return { tailByCut, native };
 }
 
+/** Renderer tail frames can depend on a translated item installed in their source attachment. */
 function previousPlacementFor(
   source: OwedSource,
   previous: StagedBodySettlement | null,
@@ -203,6 +192,23 @@ function previousPlacementFor(
   return bytes === undefined ? previous.update : bytes;
 }
 
+function sourceWithTail(
+  source: OwedSource,
+  tail: readonly Uint8Array[],
+  basis: Uint8Array | null,
+): ArtifactBodyReplaySource {
+  const baseUpdate =
+    basis === null
+      ? source.baseUpdate
+      : Y.mergeUpdates([source.baseUpdate, basis]);
+  const frames = basis === null ? tail : [basis, ...tail];
+  const localUpdate =
+    frames.length === 0
+      ? source.localUpdate
+      : Y.mergeUpdates([source.localUpdate, ...frames]);
+  return { ...source, baseUpdate, localUpdate };
+}
+
 function stageOriginalBodyCuts(
   key: string,
   fresh: Y.Doc,
@@ -210,28 +216,48 @@ function stageOriginalBodyCuts(
   input: Readonly<{
     tailByCut: ReadonlyMap<CutId, readonly OwedRendererEdit[]>;
     previous: StagedBodySettlement | null;
+    targetGuid: string;
+    work: OwedBodyWork | null;
+    binding?: string | undefined;
+    authority: Y.Snapshot | null;
   }>,
 ) {
   const updates: Uint8Array[] = [];
+  const coveredBytes: Uint8Array[] = [];
   const rendererUpdates: NonNullable<
     ReplayCompletion["rendererUpdates"]
   >[number][] = [];
   for (const source of sources) {
     const tail = input.tailByCut.get(source.cutId) ?? [];
     const priorBytes = previousPlacementFor(source, input.previous);
-    const authored =
-      priorBytes === null
-        ? source
-        : {
-            ...source,
-            baseUpdate: Y.mergeUpdates([source.baseUpdate, priorBytes]),
-            localUpdate: Y.mergeUpdates([source.localUpdate, priorBytes]),
-          };
     const raw = tail.map((edit) => edit.update);
-    const placed = stageArtifactBodyReplay(key, fresh, authored, raw);
-    if (placed.kind === "unplaced")
+    const authored = sourceWithTail(source, raw, priorBytes);
+    if (
+      input.work === null &&
+      !completeUpdatesEqual(authored.baseUpdate, authored.localUpdate)
+    )
+      throw new Error("The owed body changes have no registry owner");
+    const placed = input.work?.place(
+      fresh,
+      authored,
+      (remaining, candidate) =>
+        stageArtifactBodyReplay(key, candidate, remaining, []),
+      {
+        readSource: (doc) =>
+          readArtifactBodyReplayProof(doc, key)?.snapshot ?? null,
+        raw: undefined,
+        authority: input.authority,
+        destinationGuid: input.targetGuid,
+        binding: input.binding,
+      },
+    );
+    if (placed?.kind === "unplaced")
       throw new Error("Could not place the owed body changes");
-    if (placed.update !== null) updates.push(placed.update);
+    if (placed?.kind === "placed") {
+      if (placed.update !== null) updates.push(placed.update);
+      else if (placed.evidence !== undefined)
+        coveredBytes.push(placed.evidence);
+    }
     if (raw.length > 0) {
       rendererUpdates.push({
         cutId: source.cutId,
@@ -242,13 +268,60 @@ function stageOriginalBodyCuts(
     }
   }
   return {
+    coveredBytes,
     carriedUpdate: updates.length === 0 ? null : Y.mergeUpdates(updates),
     rendererUpdates,
   };
 }
 
+function stageCurrentAttachmentEdits(
+  doc: Y.Doc,
+  edits: readonly OwedRendererEdit[],
+  {
+    work,
+    target,
+    authority,
+  }: {
+    work: OwedBodyWork | null;
+    target: BodyTarget;
+    authority: Y.Snapshot | null;
+  },
+) {
+  const updates: Uint8Array[] = [];
+  const evidence: Uint8Array[] = [];
+  for (const edit of edits) {
+    const cut = edit.cut;
+    if (cut === undefined) {
+      // A current-attachment frame without a captured basis can only be sent natively.
+      Y.applyUpdate(doc, edit.update);
+      updates.push(edit.update);
+      continue;
+    }
+    const capture = cut.capture();
+    if (work === null || capture === null)
+      throw new Error("The current attachment's body edit is no longer owed");
+    const placed = work.place(doc, capture, () => ({ kind: "unplaced" }), {
+      readSource: (source) =>
+        readArtifactBodyReplayProof(source, cut.artifactId)?.snapshot ?? null,
+      currentAttachment: true,
+      raw: edit.update,
+      authority,
+      destinationGuid: target.docGuid,
+      binding: cut.binding,
+    });
+    if (placed.kind === "unplaced")
+      throw new Error("Could not place the current attachment's body edit");
+    if (placed.update !== null) updates.push(placed.update);
+    else if (placed.evidence !== undefined) evidence.push(placed.evidence);
+  }
+  return { updates, evidence };
+}
+
 /** Place the immutable lineage cuts in authorship order in one detached seed. */
 export function stageBodyObligation(input: {
+  readonly work: OwedBodyWork | null;
+  readonly authority?: Y.Snapshot | null;
+  readonly binding?: string;
   readonly key: string;
   readonly fresh: Y.Doc;
   readonly target: BodyTarget;
@@ -260,15 +333,37 @@ export function stageBodyObligation(input: {
   assertCompleteReplayHistory(fresh);
   const { tailByCut, native } = groupRendererEdits(target, sources, edits);
   if (sources.length === 0 && native.length === 0) return null;
-  const { carriedUpdate, rendererUpdates } = stageOriginalBodyCuts(
-    key,
-    fresh,
-    sources,
-    { tailByCut, previous },
-  );
-  for (const edit of native) Y.applyUpdate(fresh, edit.update);
+  const authority =
+    input.authority === undefined ? Y.snapshot(fresh) : input.authority;
+  const {
+    carriedUpdate: translated,
+    rendererUpdates,
+    coveredBytes,
+  } = stageOriginalBodyCuts(key, fresh, sources, {
+    tailByCut,
+    previous,
+    targetGuid: target.docGuid,
+    binding: input.binding,
+    work: input.work,
+    authority,
+  });
+  const current = stageCurrentAttachmentEdits(fresh, native, {
+    work: input.work,
+    target,
+    authority,
+  });
   assertCompleteReplayHistory(fresh);
-  const update = mergePlacementAndNativeEdits(carriedUpdate, native);
+  if (translated !== null) coveredBytes.push(translated);
+  const carriedUpdate =
+    (translated !== null || current.updates.length > 0) &&
+    coveredBytes.length > 0
+      ? Y.mergeUpdates(coveredBytes)
+      : null;
+  const update = mergePlacementAndNativeEdits(
+    carriedUpdate,
+    current.updates,
+    current.evidence,
+  );
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),
     target,
@@ -294,11 +389,13 @@ export function stageBodyObligation(input: {
 
 function mergePlacementAndNativeEdits(
   carried: Uint8Array | null,
-  native: readonly OwedRendererEdit[],
+  native: readonly Uint8Array[],
+  evidence: readonly Uint8Array[],
 ): Uint8Array {
-  if (native.length === 0) return carried ?? new Uint8Array();
-  const updates = native.map((edit) => edit.update);
-  return Y.mergeUpdates(carried === null ? updates : [carried, ...updates]);
+  if (native.length === 0 && carried === null) return new Uint8Array();
+  const updates = [...native, ...evidence];
+  if (carried !== null) updates.push(carried);
+  return updates.length === 1 ? updates[0] : Y.mergeUpdates(updates);
 }
 
 function mergeCanvasReplayOrder(
@@ -451,8 +548,6 @@ export function assertOwedBodyCandidateCanInstall(
   }
 }
 
-type ReplayBindingMetadata = Parameters<typeof updateYFragment>[3];
-
 /**
  * The first node or mark in `update`'s body that the replay schema does not
  * declare, named for a person to read, or null when every element is
@@ -500,29 +595,23 @@ function readReplayBody(
   doc: Y.Doc,
   bodyName: string,
   schema: Schema,
-): {
-  readonly doc: ProseMirrorNode;
-  readonly fragment: Y.XmlFragment;
-  readonly meta: ReplayBindingMetadata;
-  readonly nodes: ReadonlyMap<ProseMirrorNode, Y.XmlElement>;
-} | null {
-  const nodes = new Map<ProseMirrorNode, Y.XmlElement>();
-  const meta: ReplayBindingMetadata = {
-    mapping: new Map(),
-    isOMark: new Map(),
-  };
+): ReplayBody | null {
+  const values = new Map<
+    Y.XmlElement | Y.XmlText,
+    ProseMirrorNode | Fragment
+  >();
   try {
     const fragment = doc.getXmlFragment(bodyName);
     const root = readArtifactDocument(fragment, schema, {
       trackNode: (element, node) => {
-        meta.mapping.set(element, node);
-        nodes.set(node, element);
+        values.set(element, node);
       },
+      trackText: (text, nodes) => values.set(text, Fragment.fromArray(nodes)),
       // Replay writes the decoded document back. An element left out of it
       // would be deleted from the body, so every element must decode.
       omitElements: new Set(),
     });
-    return { doc: root, fragment, meta, nodes };
+    return { doc: root, fragment, values };
   } catch {
     return null;
   }
@@ -563,6 +652,10 @@ export function readArtifactBodyReplayProof(
 ): ArtifactBodyReplayProof | null {
   if (!hasCompleteHistory(doc)) return null;
   const bodyName = artifactBodyFragmentName(artifactId);
+  if (doc.share.size === 1 && doc.share.has(bodyName)) {
+    const markdown = readMarkdownBodyProof(doc, bodyName);
+    return markdown === null ? null : { ...markdown, canvas: null };
+  }
   const layoutRoots = canvasReplayRoots(artifactId);
   const knownRoots = new Set([bodyName, ...layoutRoots]);
   if ([...doc.share.keys()].some((key) => !knownRoots.has(key))) return null;
@@ -576,34 +669,16 @@ export function readArtifactBodyReplayProof(
   return { body: body?.doc ?? null, canvas, snapshot: Y.snapshot(doc) };
 }
 
-/** Whether each authored top-level node retains its Yjs identity. */
-function sameAuthoredBodyNodes(
-  original: Y.XmlFragment,
-  edited: Y.XmlFragment,
-): readonly boolean[] {
-  if (original.length !== edited.length) return [];
-  const before = original.toArray();
-  const after = edited.toArray();
-  return before.map((node, index) =>
-    Y.compareRelativePositions(
-      Y.createRelativePositionFromTypeIndex(node, 0, -1),
-      Y.createRelativePositionFromTypeIndex(after[index], 0, -1),
-    ),
-  );
-}
-
 function prepareMarkdownPlacement({
   base,
   local,
   fresh,
   bodyName,
-  proved,
 }: {
   readonly base: Y.Doc;
   readonly local: Y.Doc;
   readonly fresh: Y.Doc;
   readonly bodyName: string;
-  readonly proved: ProvedBodyPlacement | null;
 }): (() => void) | null {
   const original = readReplayBody(base, bodyName, artifactReplaySchema);
   const edited = readReplayBody(local, bodyName, artifactReplaySchema);
@@ -613,60 +688,21 @@ function prepareMarkdownPlacement({
     Y.applyUpdate(shadow, Y.encodeStateAsUpdate(fresh));
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const sameAuthoredNode = (
-      before: ProseMirrorNode,
-      after: ProseMirrorNode,
-    ): boolean => {
-      const left = original.nodes.get(before);
-      const right = edited.nodes.get(after);
-      return (
-        left !== undefined &&
-        right !== undefined &&
-        Y.compareRelativePositions(
-          Y.createRelativePositionFromTypeIndex(left, 0, -1),
-          Y.createRelativePositionFromTypeIndex(right, 0, -1),
-        )
-      );
-    };
-    const placement =
-      proved === null
-        ? placeUncoveredBodyChangesWithCounterparts(
-            original.doc,
-            edited.doc,
-            seed.doc,
-            sameAuthoredNode,
-          )
-        : placeProvedBodyChangesWithCounterparts(
-            original.doc,
-            edited.doc,
-            seed.doc,
-            {
-              proof: {
-                combining: proved,
-                sameAuthoredNodes: sameAuthoredBodyNodes(
-                  original.fragment,
-                  edited.fragment,
-                ),
-              },
-              sameAuthoredNode,
-            },
-          );
+    const placement = placeAuthoredBodyChanges(original, edited, seed);
+    shadow.transact(() =>
+      writeBodyChildren(artifactReplaySchema, seed.fragment, placement),
+    );
+    const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (
-      placement.unplaced.length > 0 ||
-      !writeBodySplices({
-        doc: shadow,
-        fragment: seed.fragment,
-        seed: seed.doc,
-        steps: placement.steps,
-        counterparts: placement.counterparts,
-        meta: seed.meta,
-      })
+      result === null ||
+      (seed.doc.childCount > 0 &&
+        !result.doc.type.validContent(result.doc.content))
     )
       return null;
-    const result = readReplayBody(shadow, bodyName, artifactReplaySchema);
-    if (result === null) return null;
     const update = Y.encodeStateAsUpdate(shadow, Y.encodeStateVector(fresh));
     return () => Y.applyUpdate(fresh, update);
+  } catch {
+    return null;
   } finally {
     shadow.destroy();
   }

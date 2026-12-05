@@ -58,7 +58,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
 /** The paragraphs of a server's copy of the document. */
-function paragraphBodyDoc(
+export function paragraphBodyDoc(
   artifactId: string,
   texts: readonly string[],
   clientId: number,
@@ -123,6 +123,12 @@ function locate(text: Y.XmlText, word: string): number {
 
 /** Every edit names the paragraph it changes, counting from 0. */
 export const edits = {
+  applyUpdate:
+    (update: Uint8Array): BodyEdit =>
+    (fragment) => {
+      assertTestFixture(fragment.doc, "expected an integrated body");
+      Y.applyUpdate(fragment.doc, update);
+    },
   /** A word at the end of the line. */
   append:
     (paragraph: number, word: string): BodyEdit =>
@@ -227,6 +233,15 @@ type ReleaseBodyFactory = (
   clientId: number,
 ) => Y.Doc;
 
+export function makeBodyFromUpdate(update: Uint8Array): ReleaseBodyFactory {
+  return (_artifactId, _paragraphs, clientId) => {
+    const doc = new Y.Doc();
+    doc.clientID = clientId;
+    Y.applyUpdate(doc, update);
+    return doc;
+  };
+}
+
 export interface SeedOptions {
   readonly makeBody?: ReleaseBodyFactory;
   readonly afterSeedBeforeReact?: (handle: OpenEpicStoreHandle) => void;
@@ -305,6 +320,8 @@ export interface ReleaseRig {
   ) => Promise<void>;
   /** What the computer has saved, paragraph by paragraph. */
   readonly computerSaved: () => readonly string[];
+  readonly computerSavedUpdate: () => Uint8Array;
+  readonly poolSavedUpdate: () => Uint8Array;
   /** The person closes the document's tile, or opens it again. */
   readonly closeTile: () => void;
   readonly openTile: () => Promise<void>;
@@ -314,7 +331,7 @@ export interface ReleaseRig {
    * window is served by.
    */
   readonly secondPoolSeeds: (
-    paragraphs: readonly string[],
+    seed: readonly string[] | Pick<SeedOptions, "paragraphs" | "makeBody">,
     position: number | undefined,
   ) => Promise<void>;
   readonly holdSecondPoolAnswer: () => void;
@@ -868,6 +885,7 @@ export async function openReleaseRig(
       act(() => {
         session.status.onConnectionStatus("reconnecting", null, null, null);
         session.status.onConnectionStatus("open", null, null, null);
+        session.status.onSnapshot(statusSnapshot(computerRef.epoch), true);
       });
       await flushAll();
     },
@@ -941,10 +959,18 @@ export async function openReleaseRig(
       );
     },
     computerComesBack: async (position, autoAnswer) => {
-      const { lane, doc, worker } = computerRef;
+      const { doc, worker } = computerRef;
+      const lane =
+        computerSession?.bodyLanes.findLast(
+          (body) => body.artifactId === artifactId && !body.closed,
+        ) ?? computerRef.lane;
       assertTestFixture(lane, "the computer has no lane");
       assertTestFixture(doc, "the computer has not seeded yet");
       assertTestFixture(worker, "the computer has no worker");
+      if (computerRef.lane !== lane) {
+        computerRef.lane = lane;
+        computerRef.taken = 0;
+      }
       computerRef.answers = autoAnswer !== false;
       await act(async () => {
         lane.callbacks.onConnectionStatus("open", null, null, null);
@@ -952,6 +978,11 @@ export async function openReleaseRig(
         await worker.flush();
       });
       if (autoAnswer !== false) await serveComputer();
+    },
+    poolSavedUpdate: () => Y.encodeStateAsUpdate(poolDoc),
+    computerSavedUpdate: () => {
+      assertTestFixture(computerRef.doc, "the computer has not seeded yet");
+      return Y.encodeStateAsUpdate(computerRef.doc);
     },
     computerSaved: () => {
       assertTestFixture(computerRef.doc, "the computer has not seeded yet");
@@ -1000,9 +1031,12 @@ export async function openReleaseRig(
       }
       await serveComputer();
     },
-    secondPoolSeeds: async (paragraphs, position) => {
+    secondPoolSeeds: async (seed, position) => {
       const next = await openHost(POOL_HOST_ID, 3, `${name}-pool-2`);
-      const doc = served(base + 5, paragraphs, undefined);
+      const doc =
+        "paragraphs" in seed
+          ? served(base + 5, seed.paragraphs, seed.makeBody)
+          : served(base + 5, seed, undefined);
       computerRef.doc = doc;
       computerRef.lane = next.lane;
       computerRef.worker = next.worker;

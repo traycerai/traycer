@@ -180,8 +180,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * unknown command.
  *
  * Version 25 adds the candidate body's published-position demand command.
+ *
+ * Version 26 shares a held-body prepare ruling across repeated deliveries.
+ * An older worker would supersede a pending equality check on the second call.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 25;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 26;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -428,6 +431,7 @@ export interface BodyCutAcknowledgement {
 
 /** Exact renderer edits proven by this worker's authority-only replica. */
 export interface BodyCutCoverage {
+  readonly archives?: readonly CutUse[];
   readonly docKey: string;
   readonly binding: WriteBinding;
   /**
@@ -1202,6 +1206,7 @@ export interface RuntimeWorkerCallMap {
       readonly sources?: readonly OwedSource[];
       readonly settledCompletions?: readonly SettledBodyCompletion[];
       readonly workerOwesBodyWork?: true;
+      readonly authoritySnapshot?: Uint8Array;
     };
   };
   /**
@@ -1421,6 +1426,7 @@ export type BodyTarget = Readonly<{
 
 export type OwedSource = ArtifactBodyReplaySource &
   Readonly<{
+    readonly archiveId?: CutId;
     cutId: CutId;
     sourceAttachment?: AttachmentId;
   }>;
@@ -2016,14 +2022,29 @@ export function isWorkerToMainFrame(
     if (!isRecord(value.event)) return false;
     const { kind, docGuid, attachment } = value.event;
     if (kind === "body/cuts-covered") {
-      const { docKey, binding, sequences, acknowledgement } = value.event;
+      const { docKey, binding, sequences, acknowledgement, archives } =
+        value.event;
+      if (
+        archives !== undefined &&
+        (!Array.isArray(archives) ||
+          !archives.every(
+            (use: unknown) =>
+              isRecord(use) &&
+              isBodyIdentity(use.cutId) &&
+              Number.isSafeInteger(use.throughLocalSequence) &&
+              typeof use.throughLocalSequence === "number" &&
+              use.throughLocalSequence >= 0,
+          ))
+      )
+        return false;
       return (
         isBodyIdentity(docKey) &&
         isBodyIdentity(binding) &&
         Array.isArray(sequences) &&
         sequences.every(isBodySequence) &&
         (acknowledgement === undefined
-          ? sequences.length > 0
+          ? sequences.length > 0 ||
+            (Array.isArray(archives) && archives.length > 0)
           : isBodyCutAcknowledgement(acknowledgement) &&
             (sequences.length > 0 || statesPosition(acknowledgement)))
       );
@@ -2174,7 +2195,13 @@ export const CALL_RESPONSE_PARSERS: {
       sources,
       settledCompletions,
       workerOwesBodyWork,
+      authoritySnapshot,
     } = value;
+    if (
+      authoritySnapshot !== undefined &&
+      (!isUint8Array(authoritySnapshot) || attachment === undefined)
+    )
+      return null;
     if (docKey !== null && typeof docKey !== "string") return null;
     if (update !== null && !isUint8Array(update)) return null;
     if (docGuid !== null && typeof docGuid !== "string") return null;
@@ -2224,12 +2251,14 @@ export const CALL_RESPONSE_PARSERS: {
         const source = readBodyReplaySource(item);
         if (source === null) return null;
         seen.add(item.cutId);
-        const { sourceAttachment } = item;
+        const { sourceAttachment, archiveId } = item;
+        if (archiveId !== undefined && !isBodyIdentity(archiveId)) return null;
         if (sourceAttachment !== undefined && !isBodyIdentity(sourceAttachment))
           return null;
         owedSources.push({
           ...source,
           cutId: item.cutId,
+          ...(archiveId === undefined ? {} : { archiveId }),
           ...(sourceAttachment === undefined ? {} : { sourceAttachment }),
         });
       }
@@ -2251,6 +2280,7 @@ export const CALL_RESPONSE_PARSERS: {
       ...(attachment === undefined ? {} : { attachment }),
       ...(owedSources === undefined ? {} : { sources: owedSources }),
       ...(workerOwesBodyWork === undefined ? {} : { workerOwesBodyWork }),
+      ...(authoritySnapshot === undefined ? {} : { authoritySnapshot }),
       ...(settled === undefined ? {} : { settledCompletions: settled }),
     };
     if (replay === undefined) return materialized;

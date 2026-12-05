@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -7,6 +7,7 @@ import {
   openReleaseRig,
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
+import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
 let restore: (() => void) | null = null;
@@ -26,16 +27,23 @@ it("retries a terminally unavailable successor body while the outgoing editor re
     minors: { pool: 5, computer: 5 },
   });
   await rig.type(edits.append(0, "pool edit"));
-  await rig.poolAnswers(9, undefined);
+  await rig.poolAnswers(72, undefined);
   await rig.poolLeaves();
   rig.typeWithoutSending(edits.append(0, "outgoing edit"));
-  await rig.computerSeeds({ paragraphs: ["saved"], position: 10 });
+  await rig.computerSeeds({ paragraphs: ["saved pool edit"], position: 71 });
   const held = __getOpenEpicRegistryForTests().heldArtifactBody(
     "epic-terminal-body-retry-witness",
     rig.artifactId,
   );
   assertTestFixture(held, "expected outgoing body to remain held");
-  expect(held.source.mountedBodyIds?.()).toContain(rig.artifactId);
+  const handoff = registerRecordingBodyEditorHandoff(
+    held.source,
+    rig.artifactId,
+    () => true,
+  );
+  onTestFinished(() => handoff.unregister());
+  const owed = held.source.readOwedBodyCuts?.(rig.artifactId)[0];
+  assertTestFixture(owed, "expected the outgoing edit to be owed");
 
   const lanes = () =>
     rig
@@ -63,6 +71,9 @@ it("retries a terminally unavailable successor body while the outgoing editor re
   expect(held.source.mountedBodyIds?.()).toContain(rig.artifactId);
   const reopened = lanes().at(-1);
   assertTestFixture(reopened, "expected reopened successor body lane");
+  await rig.computerComesBack(71, false);
+  expect(owed.isOwed()).toBe(true);
+  expect(handoff.installed()).toBeNull();
   reopened.callbacks.onUnavailable(refusal);
   await rig.flushComputerWorker();
   expect(lanes().length).toBe(afterFirst);
@@ -76,5 +87,20 @@ it("retries a terminally unavailable successor body while the outgoing editor re
   );
   afterReconnect.callbacks.onUnavailable(refusal);
   await waitFor(() => expect(lanes()).toHaveLength(afterFirst + 2));
-  expect(held.source.mountedBodyIds?.()).toContain(rig.artifactId);
+  // The control session can also reconnect while its automatic body lane is open.
+  const beforeControlEdge = lanes().at(-1);
+  assertTestFixture(beforeControlEdge, "expected the second reopened body");
+  await rig.reconnectComputerControl();
+  expect(lanes()).toHaveLength(afterFirst + 2);
+  beforeControlEdge.callbacks.onUnavailable(refusal);
+  await waitFor(() => expect(lanes()).toHaveLength(afterFirst + 3));
+  expect(owed.isOwed()).toBe(true);
+  await rig.computerComesBack(72, true);
+  await rig.reaches({
+    text: ["saved pool edit outgoing edit"],
+    order: "exact",
+  });
+  expect(owed.isOwed()).toBe(false);
+  expect(handoff.installed()).not.toBeNull();
+  expect(rig.snapshot().computerWrites).toBe(1);
 }, 20_000);

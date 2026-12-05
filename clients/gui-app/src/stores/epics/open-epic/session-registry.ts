@@ -1,3 +1,4 @@
+import { OwedBodyWork } from "./runtime/worker/owed-body-work";
 import type { ArtifactSeedRequirement } from "./runtime/artifact-seed-coverage";
 import type {
   OpenEpicState,
@@ -14,9 +15,10 @@ import {
   type BodyProgressStatus,
 } from "./artifact-body-convergence";
 import type { BodyTarget } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import type {
-  RendererBodyCutEvent,
-  RendererBodyCutRef,
+import {
+  archiveBodyCut,
+  type RendererBodyCutEvent,
+  type RendererBodyCutRef,
 } from "./runtime/worker/renderer-body-cut";
 import { isUncoveredBodyCarry } from "./runtime/worker/body-carry-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -897,6 +899,7 @@ type RegistryBodyDestination = BodyProgressDestination<
 >;
 
 interface RegistryBodyProgress {
+  readonly work: OwedBodyWork;
   readonly userId: string;
   readonly carrySources: Set<OpenEpicStoreHandle>;
   heldBody: HeldArtifactBody | null;
@@ -1251,6 +1254,7 @@ export class OpenEpicSessionRegistry {
     if (room.destination?.handle === handle) return room.destination.port;
     const port =
       handle.bodyProgressDestination?.(artifactId, {
+        work: room.work,
         getHeldBody: () => room.heldBody,
         adoptHeldBody: (held, publish, accept) => {
           const adopted = this.releaseHeldArtifactBody(
@@ -1341,6 +1345,7 @@ export class OpenEpicSessionRegistry {
       },
     });
     const created: RegistryBodyProgress = {
+      work: new OwedBodyWork(),
       userId,
       driver,
       heldBody: null,
@@ -1413,6 +1418,26 @@ export class OpenEpicSessionRegistry {
           rooms?.get(event.cut.artifactId)?.driver.retire([event.cut]);
         }
         return;
+      case "archives-covered": {
+        const room = rooms?.get(event.artifactId);
+        if (room !== undefined)
+          room.driver.retire(
+            room.driver
+              .cuts()
+              .filter(
+                (cut) =>
+                  cut.archived &&
+                  cut.binding === event.binding &&
+                  this.bodyCutOrigins.get(cut) === handle &&
+                  event.uses.some(
+                    (use) =>
+                      use.cutId === cut.cutId &&
+                      use.throughLocalSequence >= cut.sequence,
+                  ),
+              ),
+          );
+        return;
+      }
       case "capture-ready":
         this.wakeBodyCapture(handle, event);
         return;
@@ -1422,6 +1447,7 @@ export class OpenEpicSessionRegistry {
       case "fenced":
         for (const [artifactId, room] of rooms ?? []) {
           const { driver } = room;
+          room.work.discard(event.binding);
           driver.retire(
             driver
               .cuts()
@@ -1516,6 +1542,35 @@ export class OpenEpicSessionRegistry {
       unsubscribe: null,
     };
     this.bodyCutObservers.set(handle, observer);
+    handle.bindOwedBodyWork?.((artifactId, sources, target, binding) => {
+      if (
+        handle.userId === null ||
+        this.bodyCutObservers.get(handle) !== observer ||
+        this.isBodyProgressFenced(handle.epicId)
+      )
+        throw new Error("The body source binding has ended");
+      const existing = this.bodyProgress.get(handle.epicId)?.get(artifactId);
+      const refs = (existing?.driver.cuts() ?? []).filter(
+        (cut) =>
+          cut.binding === binding && this.bodyCutOrigins.get(cut) === handle,
+      );
+      for (const source of sources) {
+        const archive = archiveBodyCut(source, refs, {
+          artifactId,
+          binding,
+          target: target.attachment,
+        });
+        if (archive !== null) {
+          refs.push(archive);
+          this.addBodyCut(handle, archive);
+        }
+      }
+      const room = this.bodyProgress.get(handle.epicId)?.get(artifactId);
+      if (room === undefined) return null;
+      if (room.userId !== handle.userId)
+        throw new Error("The body source belongs to a different user");
+      return room.work;
+    });
     const unsubscribe = handle.observeBodyCuts((event) => {
       if (this.bodyCutObservers.get(handle) !== observer) return;
       this.sessions.transact(() => this.applyBodyCutEvent(handle, event));
@@ -2486,7 +2541,13 @@ export class OpenEpicSessionRegistry {
             return;
           const outstanding = new Set(
             manifest.bodies
-              .filter((cut) => isUncoveredBodyCarry(source, pin.binding, cut))
+              .filter((cut) =>
+                isUncoveredBodyCarry(
+                  this.bodyProgress.get(epicId)?.get(cut.artifactId)?.work,
+                  pin.binding,
+                  cut,
+                ),
+              )
               .map((cut) => cut.artifactId),
           );
           this.registerScannedBodyCarry(source, userId, outstanding);

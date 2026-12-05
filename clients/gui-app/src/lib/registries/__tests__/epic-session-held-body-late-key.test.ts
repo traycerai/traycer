@@ -14,6 +14,7 @@ import {
 import {
   edits,
   openReleaseRig,
+  makeBodyFromUpdate,
   prepareHeldBodyReleaseWorld,
   type BodyEdit,
   type ReleaseRig,
@@ -67,6 +68,7 @@ async function holdUnsentWord(
   beforeComputerOpens: () => void,
 ): Promise<{
   readonly rig: ReleaseRig;
+  readonly applySavedB: BodyEdit;
   readonly isOutgoingBound: () => boolean;
   readonly typeInOutgoing: (edit: BodyEdit) => void;
 }> {
@@ -77,6 +79,7 @@ async function holdUnsentWord(
     minors: { pool: 5, computer: 5 },
   });
   rig.otherWindowTypesOnPool("vn2a");
+  const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
   await rig.poolAnswers(72, undefined);
   await rig.poolLeaves();
@@ -84,6 +87,7 @@ async function holdUnsentWord(
   await rig.computerSeeds({
     paragraphs: ["published words vn2a"],
     position: 71,
+    makeBody: makeBodyFromUpdate(lagging),
   });
   await rig.type(edits.append(0, "vn2c"));
   const outgoing = __getOpenEpicRegistryForTests().heldArtifactBody(
@@ -97,6 +101,7 @@ async function holdUnsentWord(
   assertTestFixture(outgoingBody, "expected the outgoing editor's body");
   return {
     rig,
+    applySavedB: edits.applyUpdate(rig.poolSavedUpdate()),
     isOutgoingBound: () =>
       outgoing.mountedBodyIds?.().includes(rig.artifactId) === true,
     typeInOutgoing: (edit) => edit(outgoingBody),
@@ -264,20 +269,17 @@ it.each(
       bound: null,
       type: () => undefined,
     };
-    const { rig, isOutgoingBound, typeInOutgoing } = await holdUnsentWord(
-      `late-key-${label}-${boundary}`.replaceAll(" ", "-"),
-      () => tapNextAdoption(boundary, () => reached.type()),
-    );
+    const { rig, isOutgoingBound, typeInOutgoing, applySavedB } =
+      await holdUnsentWord(
+        `late-key-${label}-${boundary}`.replaceAll(" ", "-"),
+        () => tapNextAdoption(boundary, () => reached.type()),
+      );
     reached.type = () => {
       reached.bound = isOutgoingBound();
       typeInOutgoing(edit);
       typeInOutgoing(edits.append(0, "vn2e"));
     };
-    await rig.computerEdits(
-      edits.after(0, "published words vn2a", "vn2b"),
-      72,
-      "now",
-    );
+    await rig.computerEdits(applySavedB, 72, "now");
     expect(reached.bound, "the outgoing editor is still bound").toBe(true);
     await expectPlacedOnce(rig, line);
   },
@@ -285,10 +287,10 @@ it.each(
 );
 
 it("a word typed right after the adoption lands once when the computer drops before it answers", async () => {
-  const { rig, isOutgoingBound, typeInOutgoing } = await holdUnsentWord(
-    "late-key-computer-drops",
-    () => tapNextAdoption("after the adoption", () => reached.type()),
-  );
+  const { rig, isOutgoingBound, typeInOutgoing, applySavedB } =
+    await holdUnsentWord("late-key-computer-drops", () =>
+      tapNextAdoption("after the adoption", () => reached.type()),
+    );
   const reached = {
     bound: false,
     type: () => {
@@ -297,11 +299,7 @@ it("a word typed right after the adoption lands once when the computer drops bef
     },
   };
   rig.computerStopsAnswering();
-  await rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  await rig.computerEdits(applySavedB, 72, "now");
   expect(reached.bound, "the outgoing editor is still bound").toBe(true);
   expect(rig.computerSaved(), "the computer took c").toEqual([`${LINE} vn2c`]);
 
@@ -319,25 +317,24 @@ it("a second edit the pool answered before the move stays unplaced until the cop
     minors: { pool: 5, computer: 5 },
   });
   rig.otherWindowTypesOnPool("vn2a");
+  const lagging = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2b"));
   await rig.poolAnswers(72, undefined);
+  const savedB = rig.poolSavedUpdate();
   await rig.type(edits.append(0, "vn2d"));
   await rig.poolAnswers(73, undefined);
   await rig.poolLeaves();
   await rig.computerSeeds({
     paragraphs: ["published words vn2a"],
     position: 71,
+    makeBody: makeBodyFromUpdate(lagging),
   });
   await rig.type(edits.append(0, "vn2c"));
-  await rig.computerEdits(
-    edits.after(0, "published words vn2a", "vn2b"),
-    72,
-    "now",
-  );
+  await rig.computerEdits(edits.applyUpdate(savedB), 72, "now");
   await rig.drive();
   expect(rig.snapshot()).toMatchObject({ held: "pool", computerWrites: 0 });
 
-  await rig.computerEdits(edits.after(0, LINE, "vn2d"), 73, "now");
+  await rig.computerEdits(edits.applyUpdate(rig.poolSavedUpdate()), 73, "now");
   await rig.reaches({ text: [`${LINE} vn2d vn2c`], order: "exact" });
 }, 20_000);
 
@@ -420,6 +417,7 @@ it.each([
     });
     const servers = rig.servers;
     servers.otherWindowTypesOnPool("vn2a");
+    const lagging = servers.poolSavedUpdate();
     await rig.clickInto(0, rig.text()[0]?.length ?? 0);
     await rig.typeKeys(" vn2b");
     if (answerAll) await rig.poolAnswersAll(72);
@@ -433,6 +431,7 @@ it.each([
     await servers.computerSeeds({
       paragraphs: ["published words vn2a"],
       position: 71,
+      ...(answerAll ? { makeBody: makeBodyFromUpdate(lagging) } : {}),
     });
     await rig.clickInto(0, rig.text()[0]?.length ?? 0);
     await rig.typeKeys(" vn2c");
@@ -444,7 +443,9 @@ it.each([
     )?.source;
     assertTestFixture(outgoing, "expected the outgoing held source");
     const move = servers.computerEdits(
-      edits.after(0, "published words vn2a", "vn2b"),
+      answerAll
+        ? edits.applyUpdate(servers.poolSavedUpdate())
+        : edits.after(0, "published words vn2a", "vn2b"),
       72,
       "now",
     );
@@ -722,19 +723,13 @@ it.each(LATE_KEYS)(
       {
         prepare: null,
       };
-    const { rig, isOutgoingBound, typeInOutgoing } = await holdUnsentWord(
-      `late-key-${label.replaceAll(" ", "-")}`,
-      () => {
+    const { rig, isOutgoingBound, typeInOutgoing, applySavedB } =
+      await holdUnsentWord(`late-key-${label.replaceAll(" ", "-")}`, () => {
         gate.prepare = holdNextPrepareResult();
-      },
-    );
+      });
     const prepare = gate.prepare;
     assertTestFixture(prepare, "expected the prepare gate");
-    await rig.computerEdits(
-      edits.after(0, "published words vn2a", "vn2b"),
-      72,
-      "frame-only",
-    );
+    await rig.computerEdits(applySavedB, 72, "frame-only");
     const moved = rig.drive();
     await prepare.ready;
     expect(isOutgoingBound(), "the outgoing editor is still bound").toBe(true);

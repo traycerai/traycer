@@ -183,6 +183,7 @@ interface OpenBodyLane {
   readonly authorityEpoch: string;
   /** Report the next open as a reconnect: an editor may still hold this body. */
   notifyOnOpen: boolean;
+  offerHeldRetry: boolean;
   /**
    * The guid the outbound path stamps on updates, learned from the snapshot
    * that seeded this body.
@@ -254,7 +255,8 @@ export function createEpicArtifactBodyLanes(
    * re-dials it - not a projection push, not a control frame, not an
    * availability flap, because none of those is new information ABOUT THE
    * REFUSAL and re-asking on one turns a steady no into a dial per push. The
-   * set is cleared by the events that genuinely end the world it describes: a
+   * mounted held editor may consume its named refusal once. The map
+   * is cleared by the events that genuinely end the world it describes: a
    * transport reconnect, an authority-epoch change, and a detach. A NEW DEMAND
    * clears its own id, because a fresh mount is a person asking.
    *
@@ -372,6 +374,7 @@ export function createEpicArtifactBodyLanes(
     const lane: OpenBodyLane = {
       adapter,
       authorityEpoch,
+      offerHeldRetry,
       docGuid: null,
       readOnly: false,
       sentMinPublishedSeq: null,
@@ -395,7 +398,6 @@ export function createEpicArtifactBodyLanes(
         // needs it to name the document it is writing to, and the snapshot is
         // the only frame that carries it.
         if (event.kind === "doc-snapshot") {
-          offerHeldRetry = true;
           bindBodySeed(lane, event.docGuid, event.readOnly === true);
           servedBodies.add(artifactId);
         }
@@ -433,7 +435,7 @@ export function createEpicArtifactBodyLanes(
         }
         if (event.kind === "doc-unavailable") {
           if (event.terminal)
-            finishUnavailable(artifactId, bodyMoved, offerHeldRetry);
+            finishUnavailable(artifactId, bodyMoved, lane.offerHeldRetry);
           else reportAttachment(artifactId, "pending");
         }
       },
@@ -493,12 +495,18 @@ export function createEpicArtifactBodyLanes(
    * reconciles, which is what makes "one re-drive per edge" a property of the
    * structure instead of a rule each caller has to remember.
    */
-  function reopenDemandedBodies(authorityEpoch: string): void {
+  function reopenDemandedBodies(
+    authorityEpoch: string,
+    reconnected: boolean,
+  ): void {
     for (const artifactId of demand.keys()) {
       if (refused.has(artifactId)) continue;
       const existing = open.get(artifactId);
       if (existing !== undefined) {
-        if (existing.authorityEpoch === authorityEpoch) continue;
+        if (existing.authorityEpoch === authorityEpoch) {
+          if (reconnected) existing.offerHeldRetry = true;
+          continue;
+        }
         closeLane(artifactId, "superseded");
       }
       openLane(artifactId, authorityEpoch, true);
@@ -639,7 +647,7 @@ export function createEpicArtifactBodyLanes(
         // refused set exists to prevent.
         refused.clear();
       }
-      reopenDemandedBodies(authorityEpoch);
+      reopenDemandedBodies(authorityEpoch, false);
     },
 
     noteTransportStatus(status): void {
@@ -659,7 +667,7 @@ export function createEpicArtifactBodyLanes(
       // No epoch to attach under yet. The refusals are already cleared, so the
       // status snapshot that names one reconciles them in.
       if (authorityEpoch === null) return;
-      reopenDemandedBodies(authorityEpoch);
+      reopenDemandedBodies(authorityEpoch, true);
     },
 
     attachedArtifactIds: () => Array.from(open.keys()),
