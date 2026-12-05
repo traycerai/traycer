@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
+import { appLogger } from "@/lib/logger";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
 
 /** Matches the library's own strict-edge tolerance (`EDGE_POSITION_EPSILON`
@@ -482,6 +483,18 @@ interface ChatTimelineFollowLatchOptions {
    */
   readonly isReattachSuppressed: (() => boolean) | undefined;
 }
+
+/** Which path turned follow on; the grant's log line names it. */
+type ChatTimelineFollowGrantCause =
+  | "explicit"
+  | "owned-end-navigation"
+  | "owned-end-navigation-landed"
+  | "free-navigation-landed-at-end"
+  | "strict-bottom-report"
+  | "strict-bottom-maintenance"
+  | "reader-end-candidate"
+  | "reader-momentum-arrival"
+  | "reader-end-reached-before-settle";
 
 function readScrollGeometry(node: HTMLElement): ChatTimelineScrollGeometry {
   return {
@@ -1470,6 +1483,7 @@ export function useChatTimelineFollowLatch(
   const onReaderGestureRef = useRef(onReaderGesture);
   const correctionGenerationRef = useRef(0);
   const readerGestureGenerationRef = useRef(0);
+  const lastReaderInputAtRef = useRef<number | null>(null);
   // Where a reader's own departure stands, until it ends: they follow again,
   // arrive at the end, gesture toward it, or the turn's rest finds them at
   // the strict bottom with no report of theirs owed. Each report of theirs off the strict bottom moves it
@@ -1809,6 +1823,38 @@ export function useChatTimelineFollowLatch(
     [cancelActiveCorrection],
   );
 
+  // A detached reader becoming a following one is the transition a reader
+  // feels, and nothing else records which path made it.
+  const grantFollow = useCallback(
+    (cause: ChatTimelineFollowGrantCause): void => {
+      if (!permissionRef.current) {
+        const node = listRef.current?.getScrollableNode();
+        const lastReaderInputAt = lastReaderInputAtRef.current;
+        appLogger.info("[transcript] follow granted", {
+          cause,
+          scrollTop: node?.scrollTop ?? null,
+          scrollHeight: node?.scrollHeight ?? null,
+          clientHeight: node?.clientHeight ?? null,
+          msSinceReaderInput:
+            lastReaderInputAt === null
+              ? null
+              : Math.round(performance.now() - lastReaderInputAt),
+          reattachSuppressed: isReattachSuppressed?.() === true,
+          correctionSuppressed: isCorrectionSuppressed?.() === true,
+          layoutHeld: isLayoutHeld(),
+        });
+      }
+      setFollowIntent(true);
+    },
+    [
+      isCorrectionSuppressed,
+      isLayoutHeld,
+      isReattachSuppressed,
+      listRef,
+      setFollowIntent,
+    ],
+  );
+
   // A departure a reader owes stands at the first view off the strict bottom.
   const takeOwedDeparture = useCallback(
     (geometry: ChatTimelineScrollGeometry): void => {
@@ -1843,15 +1889,17 @@ export function useChatTimelineFollowLatch(
 
   const setExplicitFollowIntent = useCallback(
     (isFollowing: boolean): void => {
-      setFollowIntent(isFollowing);
+      if (isFollowing) grantFollow("explicit");
+      else setFollowIntent(false);
       oweDepartureAtView();
     },
-    [oweDepartureAtView, setFollowIntent],
+    [grantFollow, oweDepartureAtView, setFollowIntent],
   );
 
   const noteReaderGesture = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
       readerGestureGenerationRef.current += 1;
+      lastReaderInputAtRef.current = performance.now();
       readerMomentumEndRef.current = null;
       expectedScrollTopRef.current = null;
       retireEndWrites();
@@ -2187,9 +2235,9 @@ export function useChatTimelineFollowLatch(
     armedReaderDepartureRef.current = null;
     readerMomentumEndRef.current = null;
     ownsFreeNavigationRef.current = false;
-    setFollowIntent(true);
+    grantFollow("owned-end-navigation");
     createActiveCorrection();
-  }, [createActiveCorrection, listRef, setFollowIntent]);
+  }, [createActiveCorrection, grantFollow, listRef]);
 
   const beginOwnedFreeNavigation = useCallback((): void => {
     cancelActiveCorrection();
@@ -2202,10 +2250,11 @@ export function useChatTimelineFollowLatch(
   const completeOwnedEndNavigation = useCallback(
     (didLandAtEnd: boolean): void => {
       cancelActiveCorrection();
-      setFollowIntent(didLandAtEnd);
+      if (didLandAtEnd) grantFollow("owned-end-navigation-landed");
+      else setFollowIntent(false);
       oweDepartureAtView();
     },
-    [cancelActiveCorrection, oweDepartureAtView, setFollowIntent],
+    [cancelActiveCorrection, grantFollow, oweDepartureAtView, setFollowIntent],
   );
 
   // A correction suppression (a hydration restore's) lets a strict-bottom
@@ -2218,7 +2267,11 @@ export function useChatTimelineFollowLatch(
   );
 
   const reconcileStrictBottom = useCallback(
-    (geometry: ChatTimelineScrollGeometry, isOwnedLanding: boolean): void => {
+    (
+      geometry: ChatTimelineScrollGeometry,
+      isOwnedLanding: boolean,
+      cause: ChatTimelineFollowGrantCause,
+    ): void => {
       cancelActiveCorrection();
       const readerCandidate = readerEndCandidateRef.current;
       readerEndCandidateRef.current = null;
@@ -2277,11 +2330,13 @@ export function useChatTimelineFollowLatch(
       ) {
         return;
       }
-      setFollowIntent(suppressionLetsStrictBottomFollow());
+      if (suppressionLetsStrictBottomFollow()) grantFollow(cause);
+      else setFollowIntent(false);
       oweDepartureAtView();
     },
     [
       cancelActiveCorrection,
+      grantFollow,
       isReattachSuppressed,
       listRef,
       oweDepartureAtView,
@@ -2310,7 +2365,7 @@ export function useChatTimelineFollowLatch(
       isChatTimelineGeometryMeasurable(geometry) &&
       isChatTimelineAtStrictBottom(geometry)
     ) {
-      reconcileStrictBottom(geometry, true);
+      reconcileStrictBottom(geometry, true, "free-navigation-landed-at-end");
       return;
     }
     setFollowIntent(false);
@@ -2338,12 +2393,12 @@ export function useChatTimelineFollowLatch(
         return false;
       }
       readerEndCandidateRef.current = null;
-      setFollowIntent(true);
+      grantFollow("reader-end-candidate");
       const list = listRef.current;
       if (list) startEndCorrection(list, node);
       return true;
     },
-    [isCorrectionSuppressed, listRef, setFollowIntent, startEndCorrection],
+    [grantFollow, isCorrectionSuppressed, listRef, startEndCorrection],
   );
 
   /** Whether a non-bottom report under this arm is the reader leaving the
@@ -2731,12 +2786,12 @@ export function useChatTimelineFollowLatch(
         return false;
       }
       readerMomentumEndRef.current = null;
-      setFollowIntent(true);
+      grantFollow("reader-momentum-arrival");
       const list = listRef.current;
       if (list) startEndCorrection(list, node);
       return true;
     },
-    [isCorrectionSuppressed, listRef, setFollowIntent, startEndCorrection],
+    [grantFollow, isCorrectionSuppressed, listRef, startEndCorrection],
   );
 
   // A free reader's gesture away from the end awaits nothing once its scroll
@@ -2820,7 +2875,7 @@ export function useChatTimelineFollowLatch(
       // The view reached the end: a correction the hold kept back has
       // nothing left to correct.
       owedCorrectionRef.current = false;
-      reconcileStrictBottom(geometry, false);
+      reconcileStrictBottom(geometry, false, "strict-bottom-report");
       return;
     }
     // Ahead of a correction in flight: its own writes only move the view
@@ -2890,14 +2945,14 @@ export function useChatTimelineFollowLatch(
         return false;
       }
       readerEndCandidateRef.current = null;
-      setFollowIntent(true);
+      grantFollow("reader-end-reached-before-settle");
       startEndCorrection(list, node);
       return true;
     },
     [
+      grantFollow,
       isCorrectionSuppressed,
       isReattachSuppressed,
-      setFollowIntent,
       startEndCorrection,
     ],
   );
@@ -2970,7 +3025,7 @@ export function useChatTimelineFollowLatch(
       // leave a jump pill visible when there is no useful bottom to reach.
       // This performs no imperative navigation, preserving destructive-clamp
       // behavior while allowing subsequent streaming growth to stay latched.
-      reconcileStrictBottom(geometry, false);
+      reconcileStrictBottom(geometry, false, "strict-bottom-maintenance");
     },
     [
       cancelActiveCorrection,
@@ -3258,6 +3313,7 @@ export function useChatTimelineFollowLatch(
       // told at the first report that moved the view, not here - a tap
       // publishes no reading position.
       readerGestureGenerationRef.current += 1;
+      lastReaderInputAtRef.current = performance.now();
       ownsFreeNavigationRef.current = false;
       cancelActiveCorrection();
       readerEndCandidateRef.current = null;

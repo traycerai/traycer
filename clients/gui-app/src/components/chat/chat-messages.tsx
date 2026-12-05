@@ -149,6 +149,7 @@ import { SubagentChatView } from "@/components/chat/subagent-chat-view";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
 import { useArrangementValue, useRegionShown } from "@/lib/layout-overrides";
+import { appLogger } from "@/lib/logger";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
@@ -421,6 +422,9 @@ const CHAT_TIMELINE_RESTORE_POSITION_HELD_EPSILON_PX = 64;
 /** The controller's own follow-vs-free scroll state - a pure mirror of
  *  LegendList's strict `isAtEnd`, never an independent source of truth. */
 type ChatTimelineScrollMode = "following-end" | "free-scrolling";
+
+/** What asked for the end; the navigation's log line names it. */
+type ChatEndNavigationCause = "pill" | "end-request" | "saved-anchor-gone";
 
 function resolvePersistedChatTabScrollMode(
   scrollMode: ChatTimelineScrollMode,
@@ -2896,7 +2900,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // explicit supersession, so the pending
   // hydration id is cleared above and the gate always releases.
   const scrollToEnd = useCallback(
-    (animated: boolean): void => {
+    (animated: boolean, cause: ChatEndNavigationCause): void => {
+      const node = chatTimelineRef.current?.getScrollableNode();
+      appLogger.info("[transcript] end navigation", {
+        epicId,
+        chatId: taskId,
+        cause,
+        fromMode: timelineScrollModeRef.current,
+        scrollTop: node?.scrollTop ?? null,
+        scrollHeight: node?.scrollHeight ?? null,
+        clientHeight: node?.clientHeight ?? null,
+      });
       activeNavigationSettleCleanupRef.current?.cancel();
       activeNavigationSettleCleanupRef.current = null;
       clearNavigationHighlight();
@@ -2968,10 +2982,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       beginImperativeScrollOperation,
       claimNavigationSettle,
       clearNavigationHighlight,
+      epicId,
       finishImperativeScrollOperation,
       identity,
       reconcileInvalidTimelineLanding,
       setTimelineMode,
+      taskId,
     ],
   );
 
@@ -4653,7 +4669,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // callback's identity moved.
   const followLatestOverGoneAnchor = useEffectEvent((): void => {
     queueMicrotask(() => {
-      scrollToEnd(false);
+      scrollToEnd(false, "saved-anchor-gone");
     });
   });
   // A whole-row anchor clamped to a nearby row keeps that landing. A mount
@@ -4956,7 +4972,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const superseded = pendingScrollRequestLandingRef.current;
       if (superseded !== null)
         settleScrollRequest(superseded.requestId, "cancelled");
-      scrollToEnd(request.animated ?? true);
+      scrollToEnd(request.animated ?? true, "end-request");
       scrollRequestRef.current = null;
       return;
     }
@@ -5203,7 +5219,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 {hasContent ? (
                   <ScrollToEndPill
                     state={scrollToEndPillState}
-                    onClick={() => scrollToEnd(true)}
+                    onClick={() => scrollToEnd(true, "pill")}
                     bottomOffsetPx={endInset + 4}
                   />
                 ) : null}
