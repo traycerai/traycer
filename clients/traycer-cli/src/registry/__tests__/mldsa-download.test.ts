@@ -413,7 +413,10 @@ describe("downloaded archive countersignature", () => {
     ]);
   });
 
-  it("keeps the host of a signature URL that has a query and no path", async () => {
+  it.each([
+    ["a query and no path", "?download=1"],
+    ["neither a path nor a query", ""],
+  ])("keeps the host of a signature URL with %s", async (_n, query) => {
     const signature = minisign(true, "archive");
     const fetched = vi.spyOn(globalThis, "fetch");
 
@@ -421,16 +424,15 @@ describe("downloaded archive countersignature", () => {
       const { result, requested } = await downloadFrom(
         { signature, sidecar: { status: 200, body: validSidecar(signature) } },
         null,
-        "?download=1",
+        query,
       );
 
       await expect(result).resolves.toMatchObject({
         archiveSha256: sha256(ARCHIVE),
       });
-      expect(requested.filter((path) => path.includes("download="))).toEqual([
-        "/?download=1",
-        "/.mldsa?download=1",
-      ]);
+      expect(
+        requested.filter((path) => /^\/(\.mldsa)?(\?|$)/.test(path)),
+      ).toEqual([`/${query}`, `/.mldsa${query}`]);
       const { host } = new URL(state.manifestUrl);
       expect([
         ...new Set(

@@ -651,10 +651,12 @@ function isOriginUnavailable(err: unknown): boolean {
 }
 
 // The countersignature is the signature resource's sibling: the suffix goes
-// on the URL's path, never into its host, query or fragment. A URL with
-// neither a query nor a fragment keeps its exact bytes.
+// on the URL's path, never into its host, query or fragment. A URL that ends
+// in an explicit path keeps its exact bytes.
+const ENDS_IN_PATH = /^[^:/?#]+:\/\/[^/?#]*\/[^?#]*$/;
+
 function mldsaSidecarUrl(signatureUrl: string): string {
-  if (!/[?#]/.test(signatureUrl)) {
+  if (ENDS_IN_PATH.test(signatureUrl)) {
     return `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
   }
   const url = new URL(signatureUrl);
