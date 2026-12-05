@@ -718,6 +718,65 @@ describe("reconcileHostStage countersignature evidence", () => {
     },
   );
 
+  // An aside left by an interrupted rename, countersigned, one version up.
+  async function writeCountersignedAside(
+    age: number,
+    version: string,
+    stageId: string,
+  ): Promise<string> {
+    const aside = `${stagedDirFor(ENV)}.old-${Date.now() - age}`;
+    const record = await writeStagedAt(aside, version, { stageId });
+    writeFileSync(
+      join(aside, "staged.mldsa.json"),
+      JSON.stringify({ stageId, archiveSha256: record.archiveSha256 }),
+    );
+    return aside;
+  }
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores a sole aside whose evidence cannot be read, and trusts it once it can",
+    async () => {
+      const aside = await writeCountersignedAside(0, "1.5.0", "sole");
+      chmodSync(join(aside, "staged.mldsa.json"), 0o000);
+      const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).toBe("restored");
+      expect(result.stageDeletedReason).toBeNull();
+      expect(existsSync(join(stagedDirFor(ENV), "staged.json"))).toBe(true);
+      expect(existsSync(evidencePath)).toBe(true);
+      expect(await readHostStagedRecord(ENV)).toBeNull();
+
+      chmodSync(evidencePath, 0o600);
+      expect((await reconcileHostStage(ENV)).stageDeletedReason).toBeNull();
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("sole");
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "restores an older eligible aside over a newer unreadable one",
+    async () => {
+      await writeCountersignedAside(1000, "1.5.0", "older");
+      const newer = await writeCountersignedAside(0, "1.6.0", "newer");
+      chmodSync(join(newer, "staged.mldsa.json"), 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stagedAsideOutcome).toBe("restored");
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("older");
+    },
+  );
+
+  it("deletes a stage whose evidence file reads 'unreadable'", async () => {
+    await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeFileSync(join(stagedDirFor(ENV), "staged.mldsa.json"), "unreadable");
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+  });
+
   it("deletes a stage whose correct evidence is padded past 1024 bytes", async () => {
     const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
     writeFileSync(

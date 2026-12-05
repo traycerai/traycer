@@ -24,6 +24,7 @@ import { readHostInstallRecord } from "../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
   readHostStagedRecord,
+  readHostStagedRecordAt,
   writeHostStagedRecordAt,
   writeStageCountersignatureEvidence,
   type HostStagedRecord,
@@ -754,9 +755,12 @@ export async function downloadAndStageHostInSegment(
         // ignore-installed) - the staged-monotonicity check below only
         // applies to the latest/automatic path, where a slower "latest"
         // download must not regress a faster one that already promoted.
+        // The stage on disk, not the decision view: reconcile just deleted
+        // any stage whose ML-DSA evidence is known bad, and one whose
+        // evidence cannot be read right now still holds its slot.
         const freshStaged = explicitVersionRequested
           ? null
-          : await readHostStagedRecord(opts.environment);
+          : await readHostStagedRecordAt(hostStagedDir(opts.environment));
         const promotionDecision = decideHostDownloadPromotion({
           candidateVersion: stagedRecord.version,
           installedVersion: freshInstalled.version,

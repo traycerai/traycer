@@ -229,6 +229,12 @@ async function reconcileStagedAside(
   if (candidates.length === 0) return "none";
   const stagedExists = await pathExists(stagedDir);
   if (!stagedExists) {
+    // The newest aside with valid ML-DSA evidence wins: the re-evaluation
+    // after a restore would delete an ineligible one. Failing that, the
+    // newest whose evidence cannot be read right now is the one stage left,
+    // kept (and not applied) until its evidence can be read.
+    let eligibleCandidate: string | null = null;
+    let unreadableCandidate: string | null = null;
     for (const candidate of candidates) {
       const record = await readHostStagedRecordAt(candidate);
       if (record === null) continue;
@@ -241,18 +247,24 @@ async function reconcileStagedAside(
       if (!(await stagedExecutableIsFile(candidate, record.executablePath))) {
         continue;
       }
-      // The re-evaluation after a restore would delete this one; an older
-      // aside that carries the evidence is the one to restore.
-      if (
-        (await stageCountersignatureEligibility(candidate, record)) !==
-        "eligible"
-      ) {
-        continue;
+      const countersignature = await stageCountersignatureEligibility(
+        candidate,
+        record,
+      );
+      if (countersignature === "eligible") {
+        eligibleCandidate = candidate;
+        break;
       }
-      await renameWithRetry(candidate, stagedDir, verifyMutationCapability);
+      if (countersignature === "unreadable") {
+        unreadableCandidate ??= candidate;
+      }
+    }
+    const restore = eligibleCandidate ?? unreadableCandidate;
+    if (restore !== null) {
+      await renameWithRetry(restore, stagedDir, verifyMutationCapability);
       logger.info("Stage reconcile restored staged/ from an aside copy", {
         environment,
-        candidate,
+        candidate: restore,
       });
       return "restored";
     }

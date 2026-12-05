@@ -117,14 +117,14 @@ export async function stageCountersignatureEligibility(
     return "eligible";
   }
   if (record.stageId === null) return "ineligible";
-  const text = await readStageEvidence(
+  const bytes = await readStageEvidence(
     join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME),
   );
-  if (text === "unreadable") return "unreadable";
-  if (text === null) return "ineligible";
+  if (bytes === "unreadable") return "unreadable";
+  if (bytes === null) return "ineligible";
   let evidence: unknown;
   try {
-    evidence = JSON.parse(text);
+    evidence = JSON.parse(bytes.toString("utf8"));
   } catch {
     return "ineligible";
   }
@@ -146,11 +146,11 @@ const EVIDENCE_OPEN_FLAGS =
   (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0) |
   (typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0);
 
-// The entry's text; null when no regular file of evidence size stands at the
+// The entry's bytes; null when no regular file of evidence size stands at the
 // name (nothing there, a link, a FIFO, an oversized file).
 async function readStageEvidence(
   path: string,
-): Promise<string | null | "unreadable"> {
+): Promise<Buffer | null | "unreadable"> {
   let handle: FileHandle;
   try {
     handle = await open(path, EVIDENCE_OPEN_FLAGS);
@@ -169,7 +169,7 @@ async function readStageEvidence(
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     return bytesRead > EVIDENCE_MAX_BYTES
       ? null
-      : buffer.subarray(0, bytesRead).toString("utf8");
+      : buffer.subarray(0, bytesRead);
   } catch {
     return "unreadable";
   } finally {

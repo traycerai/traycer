@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -1033,6 +1034,50 @@ describe("downloadAndStageHost", () => {
       config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
     }
   });
+
+  // chmod cannot make a file unreadable to root, nor on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps a newer stage with unreadable evidence over an older latest download",
+    async () => {
+      await writeInstall("1.0.0", {});
+      let downloads = 0;
+      const stage = (versionRequest: string | null, latest: string) =>
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest,
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: fakeRegistryClient({
+            latest,
+            versions: [{ version: latest, yanked: false }],
+            downloadGate: null,
+            onDownloadStart: () => {
+              downloads += 1;
+            },
+          }),
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+        });
+      const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      try {
+        await stage("1.6.0", "1.6.0");
+        chmodSync(evidencePath, 0o000);
+
+        const outcome = await stage(null, "1.5.0");
+
+        expect(downloads).toBe(2);
+        expect(outcome).toMatchObject({ outcome: "discarded" });
+        expect(existsSync(evidencePath)).toBe(true);
+        chmodSync(evidencePath, 0o600);
+        expect((await readHostStagedRecord(ENV))?.version).toBe("1.6.0");
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
 
   it("promotes nothing from an archive that carries the evidence name", async () => {
     await writeInstall("1.0.0", {});
