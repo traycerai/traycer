@@ -140,14 +140,28 @@ export interface TeamProfileRecordWireRow {
   readonly otherNames: readonly string[];
 }
 
+export interface TeamProfileRecordRemovedRow {
+  readonly profileId: string;
+  readonly harnessId: string;
+  readonly removedAt: number;
+  readonly personIntentNumber: string;
+}
+
+export interface TeamProfileRecordAliasRow {
+  readonly harnessId: string;
+  readonly sourceScope: "environment";
+  readonly oldProfileId: string;
+  readonly profileId: string;
+}
+
 export type TeamProfileRecordListBody =
   | { readonly enabled: false }
   | {
       readonly enabled: true;
       readonly environmentRevision: string;
       readonly records: readonly TeamProfileRecordWireRow[];
-      readonly removed: readonly [];
-      readonly aliases: readonly [];
+      readonly removed: readonly TeamProfileRecordRemovedRow[];
+      readonly aliases: readonly TeamProfileRecordAliasRow[];
       readonly providerKeys: readonly [];
     };
 
@@ -243,6 +257,24 @@ export function teamProfileRecordsBody(
     records,
     removed: [],
     aliases: [],
+    providerKeys: [],
+  };
+}
+
+/** The authn list with the ids it records as removed and as folded into another row. */
+export function teamProfileRecordsBodyWithHistory(
+  records: readonly TeamProfileRecordWireRow[],
+  history: {
+    readonly removed: readonly TeamProfileRecordRemovedRow[];
+    readonly aliases: readonly TeamProfileRecordAliasRow[];
+  },
+): TeamProfileRecordListBody {
+  return {
+    enabled: true,
+    environmentRevision: "1",
+    records,
+    removed: history.removed,
+    aliases: history.aliases,
     providerKeys: [],
   };
 }
