@@ -9,6 +9,10 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
@@ -165,7 +169,8 @@ function remoteEntry(
       displayName: hostId,
       platform: "Linux",
       kind,
-      publicKey: "key",
+      publicKey: staticKeyHex(hostId),
+      pqPublicKey: pqKeyWire(hostId),
       createdAt: "2026-07-01T12:00:00.000Z",
       updatePolicy: "manual",
       status: {
