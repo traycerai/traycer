@@ -2557,6 +2557,34 @@ describe("config shell direct environment storage", () => {
     },
   );
 
+  it("forgets the local selection while an environment shell remains in force", async () => {
+    await signInAndEnroll();
+    const path = "/file/shell";
+    await setShell(path, ["--file"]);
+    shellRows = [
+      {
+        key: "shell",
+        os: null,
+        value: { path: "/environment/shell", args: [] },
+        revision: 1,
+      },
+    ];
+
+    const result = await buildConfigShellRemoveCommand({ path })(makeCtx());
+
+    expect(result.data).toMatchObject({
+      removed: true,
+      path: "/environment/shell",
+    });
+    const shell = (await readCliConfig()).shell;
+    expect(shell.path).toBeNull();
+    expect(shell.args).toBeNull();
+    expect(shell.entries.some((entry) => entry.path === path)).toBe(false);
+    expect((await configShellGetCommand(makeCtx())).data).toMatchObject({
+      path: "/environment/shell",
+    });
+  });
+
   it("adds a shell in the environment while keeping the file selection", async () => {
     await signInAndEnroll();
     await setShell("/file/shell", ["--file"]);

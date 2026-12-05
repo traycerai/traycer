@@ -39,6 +39,7 @@ import {
   pickedShellArgs,
   readCliConfig,
   rememberShellArgs,
+  removeShell,
   resetShell,
   type CliConfig,
 } from "../store/config-store";
@@ -958,6 +959,13 @@ async function changeShellEntries(operation: ShellEntryOperation): Promise<{
   readonly entries: readonly ShellEntry[];
   readonly changed: boolean;
 }> {
+  if (operation.op === "remove") {
+    const result = await removeShell(operation.path);
+    return {
+      entries: (await readCliConfig()).shell.entries,
+      changed: result.removed,
+    };
+  }
   return updateCliConfig((current) => {
     const entries = current.shell.entries;
     let next = entries;
@@ -970,12 +978,6 @@ async function changeShellEntries(operation: ShellEntryOperation): Promise<{
           ),
           { path: operation.path, args: null },
         ];
-        break;
-      case "remove":
-        next = entries.filter(
-          (entry) => !shellPathsEqual(entry.path, operation.path),
-        );
-        changed = next.length !== entries.length;
         break;
       case "revertArgs":
         changed = entries.some((entry) =>
