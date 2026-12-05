@@ -23,20 +23,21 @@ import { registryFetch } from "./staging-release-auth";
 // (explicit CLI command) or swallow (background launch-time check -
 // landed in NP-5/NP-6, contract reserved here).
 //
-// `fetchText` is used for `versions.json` and `.minisig` files (both
-// small). `downloadToFile` streams arbitrarily-large archives to disk
-// with progress callbacks so the install UX can render a live %.
+// `fetchText` reads the registry feeds (`versions.json`); `fetchBytes` and
+// `fetchRequiredSignatureBytes` read `.minisig` files. `downloadToFile`
+// streams arbitrarily-large archives to disk with progress callbacks so the
+// install UX can render a live %.
 //
 // Both paths enforce a streaming size cap and abort the underlying
 // fetch the moment the cap is exceeded. This stops a hostile CDN from
-// streaming gigabytes into the user's tmpdir before the post-hoc
-// sha256/size verification has a chance to fail.
+// streaming gigabytes into memory (text) or into the user's tmpdir before
+// an archive's post-hoc sha256/size verification has a chance to fail.
 
-// Hard cap for `fetchText` payloads (manifests + minisign files). A
-// production versions.json with thousands of entries is well under
-// 1MB, and minisign signature files are <1KB; anything larger is a
-// red flag.
-const FETCH_TEXT_MAX_BYTES = 1024 * 1024;
+// Hard caps for registry text. A feed grows with release history, so it gets
+// the larger bound; a minisign signature file is <1KB, and anything near its
+// bound is a red flag.
+const FEED_MAX_BYTES = 8 * 1024 * 1024;
+const SIGNATURE_MAX_BYTES = 1024 * 1024;
 
 // Small absolute slack added on top of `expectedSizeBytes` when
 // streaming an archive to disk. Lets implementations append a few
@@ -120,16 +121,17 @@ export async function fetchText(
   url: string,
   opts: FetchOptions,
 ): Promise<string> {
-  return (await fetchBytes(url, opts)).toString("utf8");
+  const body = await fetchCappedBytes(url, opts, FEED_MAX_BYTES, false);
+  return body.toString("utf8");
 }
 
-// The exact bytes a registry document was served as, for a signature that
-// another signature covers byte for byte.
+// The exact bytes a minisign signature was served as, which the ML-DSA
+// signature covers byte for byte.
 export async function fetchBytes(
   url: string,
   opts: FetchOptions,
 ): Promise<Buffer> {
-  return fetchCappedBytes(url, opts, FETCH_TEXT_MAX_BYTES, false);
+  return fetchCappedBytes(url, opts, SIGNATURE_MAX_BYTES, false);
 }
 
 // A minisign signature a keyed `cli upgrade` requires. One the origin answers
@@ -141,12 +143,12 @@ export async function fetchRequiredSignatureBytes(
   opts: FetchOptions,
 ): Promise<Buffer> {
   try {
-    return await fetchCappedBytes(url, opts, FETCH_TEXT_MAX_BYTES, true);
+    return await fetchCappedBytes(url, opts, SIGNATURE_MAX_BYTES, true);
   } catch (err) {
     let detail: string;
     if (isMissingDocument(err)) detail = "missing";
     else if (isOversizeError(err)) {
-      detail = `exceeds ${FETCH_TEXT_MAX_BYTES} bytes`;
+      detail = `exceeds ${SIGNATURE_MAX_BYTES} bytes`;
     } else throw err;
     throw cliError({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
