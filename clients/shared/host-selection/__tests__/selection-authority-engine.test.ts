@@ -5204,6 +5204,99 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
+  it("returns to the ready local computer after a cold ensure and failed retry", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "local",
+        hosts: [fleetHost("local", "local"), fleetHost("remote", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      localHostEnsure: ensure.port,
+      poolConfigured: true,
+    });
+    try {
+      const { engine } = authority;
+      const window = attachReporter(engine, "window");
+      await ensure.resolve(true);
+      engine.ingestEvidence("window", window, {
+        ...sessionEvidence("remote", "remote", "established", clock.now()),
+        hostInstanceId: "remote",
+      });
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "local",
+      });
+      killHostWithRefusals(engine, "window", window, "local");
+      await ensure.resolve(false);
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "remote",
+      });
+      expect(engine.snapshot().departedHostIds).toEqual(["local"]);
+      engine.ingestEvidence("window", window, {
+        ...sessionEvidence("local", "first", "established", clock.now()),
+        hostInstanceId: "first",
+      });
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(engine.snapshot()).toMatchObject({
+        effectiveHostId: "local",
+        servingPeer: { kind: "computer", hostId: "local" },
+      });
+    } finally {
+      authority.dispose();
+    }
+  });
+
+  it("does not mark a first remote session as a return", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("remote", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      poolConfigured: true,
+    });
+    try {
+      const { engine } = authority;
+      const window = attachReporter(engine, "window");
+      engine.ingestEvidence(
+        "window",
+        window,
+        sessionEvidence("pool", "pool", "established", clock.now()),
+      );
+      expect(engine.snapshot()).toMatchObject({
+        effectiveHostId: "remote",
+        servingPeer: { kind: "pool" },
+      });
+      killHostWithRefusals(engine, "window", window, "remote");
+      expect(engine.snapshot().departedHostIds).toBeUndefined();
+      engine.ingestEvidence("window", window, {
+        ...sessionEvidence("remote", "first", "established", clock.now()),
+        hostInstanceId: "first",
+      });
+      clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "remote",
+      });
+      expect(
+        authority.events.some(
+          (event) =>
+            event.kind === "selection" && event.change.returnedToDepartedHost,
+        ),
+      ).toBe(false);
+    } finally {
+      authority.dispose();
+    }
+  });
+
   it("keeps a ready implicit local computer when a departed remote has become stable", () => {
     const clock = createFakeAuthorityClock(0);
     const remote = fleetHost("remote", "remote");
