@@ -16,7 +16,7 @@ export function useOpenSettingsHost(): string | null {
       setHeld((prior) =>
         change.returnedToDepartedHost
           ? (prior ?? change.previousEffectiveHostId)
-          : null,
+          : prior,
       );
     };
     pages.add(moved);
