@@ -196,8 +196,19 @@ export function carrySelection(
     };
     const anchor = locate(selection.$anchorCell.pos);
     const head = locate(selection.$headCell.pos);
-    if (anchor !== null && head !== null)
-      return CellSelection.create(to, anchor, head);
+    if (anchor !== null && head !== null) {
+      const tableAt = (pos: number): number | null => {
+        const resolved = to.resolve(pos);
+        for (let depth = resolved.depth; depth > 0; depth -= 1) {
+          const role: unknown = resolved.node(depth).type.spec.tableRole;
+          if (role === "table") return resolved.before(depth);
+        }
+        return null;
+      };
+      const anchorTable = tableAt(anchor);
+      if (anchorTable !== null && anchorTable === tableAt(head))
+        return CellSelection.create(to, anchor, head);
+    }
   }
   const before = flatten(from);
   const after = flatten(to);

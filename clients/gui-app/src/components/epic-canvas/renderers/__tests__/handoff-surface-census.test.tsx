@@ -333,6 +333,8 @@ it.each(["remote", "handoff"] as const)(
       fireEvent.drop(editor.view.dom, { dataTransfer });
       const newFirstParagraph = editor.state.doc.firstChild?.textContent;
       expect(newFirstParagraph).toBe("Bravo target");
+      if (mode === "handoff")
+        expect(editor.getText()).toBe("Bravo target\n\nTail");
     } finally {
       coords.mockRestore();
       hit.mockRestore();

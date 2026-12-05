@@ -286,6 +286,7 @@ export function useCollabTileEditor(
   const [fallbackBinding, setFallbackBinding] =
     useState<CollaborationBinding | null>(null);
   const composing = useRef(false);
+  const cancelledDrag = useRef(false);
   const inputSettledListeners = useRef(new Set<() => void>());
   if (
     fallbackBinding !== null &&
@@ -400,15 +401,27 @@ export function useCollabTileEditor(
     const transaction = () => {
       wake();
     };
+    const cancelDrop = (event: DragEvent) => {
+      if (!cancelledDrag.current) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cancelledDrag.current = false;
+    };
+    const endDrag = () => {
+      cancelledDrag.current = false;
+      wake();
+    };
     root.addEventListener("compositionstart", start);
     root.addEventListener("compositionend", end);
-    root.addEventListener("dragend", wake);
+    root.addEventListener("dragend", endDrag);
+    root.addEventListener("drop", cancelDrop, true);
     editor.on("transaction", transaction);
     const stopChildChanges = observeEditorChildChanges(editor, wake);
     return () => {
       root.removeEventListener("compositionstart", start);
       root.removeEventListener("compositionend", end);
-      root.removeEventListener("dragend", wake);
+      root.removeEventListener("dragend", endDrag);
+      root.removeEventListener("drop", cancelDrop, true);
       editor.off("transaction", transaction);
       stopChildChanges();
       composing.current = false;
@@ -460,7 +473,13 @@ export function useCollabTileEditor(
         install: () => {
           if (!validate()) throw new Error("Stale editor handoff");
           status = "installed";
-          editor.view.dragging = null;
+          if (editor.view.dragging !== null) {
+            cancelledDrag.current = true;
+            editor.view.dragging = null;
+          }
+          editor.view.dom.dispatchEvent(
+            new MouseEvent("dragleave", { bubbles: true, relatedTarget: null }),
+          );
           focusHandover?.capture(editor);
           withCleanup(() => {
             withHandoffGuard(editor, () => {
@@ -536,7 +555,6 @@ export function useCollabTileEditor(
       editor !== null &&
       !composing.current &&
       !editor.view.composing &&
-      editor.view.dragging === null &&
       flushEditorDOM(editor.view) &&
       artifactImagesSettled(editor) &&
       drainEditorInput(editor),
@@ -590,7 +608,6 @@ export function useCollabTileEditor(
   const previousBodyProps = useRef({ doc, fragment, awareness });
   useLayoutEffect(() => {
     const previous = previousBodyProps.current;
-    previousBodyProps.current = { doc, fragment, awareness };
     if (
       previous.doc === doc &&
       previous.fragment === fragment &&
@@ -598,6 +615,7 @@ export function useCollabTileEditor(
     )
       return;
     if (editor === null || editor.isDestroyed) return;
+    previousBodyProps.current = { doc, fragment, awareness };
     if (ownsBinding({ doc, fragment, awareness })) return;
     focusHandover?.capture(editor);
     rebuildEditor(

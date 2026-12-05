@@ -380,10 +380,12 @@ function refreshCreateTarget(
   mappedAnchor: number,
 ): LinkTarget | null {
   if (!isSingleTextblockLinkRange(editor, mappedRange)) return null;
+  const text = editor.state.doc.textBetween(mappedRange.from, mappedRange.to);
   return {
     ...target,
     range: mappedRange,
-    text: editor.state.doc.textBetween(mappedRange.from, mappedRange.to),
+    text,
+    identityText: text,
     anchorDocPosition: mappedAnchor,
     anchor: rangeAnchor(
       editor,
@@ -1160,6 +1162,10 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         documents.failed === true
       )
         return;
+      if (current.mode === "edit" && !current.editing) {
+        close();
+        return;
+      }
       const selection = TextSelection.create(
         documents.previous,
         current.range.from,
@@ -1171,10 +1177,11 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         editor.state.doc,
       );
       const range = { from: mapped.from, to: mapped.to };
-      if (
-        editor.state.doc.textBetween(range.from, range.to) !==
-        current.identityText
-      ) {
+      const nextText = editor.state.doc.textBetween(range.from, range.to);
+      let evidence = 0;
+      for (const char of nextText)
+        if (char === current.identityText[evidence]) evidence += 1;
+      if (evidence !== current.identityText.length) {
         close();
         return;
       }

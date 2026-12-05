@@ -93,6 +93,11 @@ export function carryDraftQuote(
   draft: QuotedRange,
 ): Range | null {
   if (draftQuoteMatchesBody(previous, draft)) {
+    if (
+      findUniqueDraftQuote(previous, draft.quotedText) === null &&
+      findUniqueDraftQuote(next, draft.quotedText) !== null
+    )
+      return null;
     const selection = TextSelection.create(previous, draft.from, draft.to);
     const mapped = carrySelection(selection, previous, next);
     const candidate = { from: mapped.from, to: mapped.to };

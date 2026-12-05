@@ -154,6 +154,7 @@ const EPOCH = "epoch-1";
 const EPIC_ID = "epic-collab-tile-reconnect";
 const fixture = vi.hoisted(() => ({
   mountDraftPopover: false,
+  mountToolbar: false,
   moving: false,
   commentsUnavailable: false,
   queryHash: "reconnect-query",
@@ -255,7 +256,9 @@ vi.mock("@/editor-core", async (importOriginal) => {
     ...actual,
     applyCommentDecorationSnapshot: () => undefined,
     ArtifactLinkPopover: () => null,
-    ArtifactToolbar: () => null,
+    ArtifactToolbar: (
+      props: React.ComponentProps<typeof actual.ArtifactToolbar>,
+    ) => (fixture.mountToolbar ? <actual.ArtifactToolbar {...props} /> : null),
     deriveCollabUser: () => ({ name: "Guest", color: "#000" }),
     updateArtifactToolbarPosition: () => undefined,
   };
@@ -1244,6 +1247,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
   afterEach(() => {
     fixture.mountDraftPopover = false;
+    fixture.mountToolbar = false;
     fixture.moving = false;
     fixture.commentsUnavailable = false;
     cleanup();
@@ -1482,6 +1486,62 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       client,
     };
   }
+
+  it("retained handoff never reanchors a deleted duplicate quote onto the other occurrence", async () => {
+    const args = await prepareBoundDraft("quoted words, then quoted words");
+    const seed = makeBodySeed(
+      "synthetic-successor",
+      "quoted words, then changed words",
+    );
+    const receiving = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
+    await receiving.announceEpoch("editor");
+    const release = receiving.handle.store
+      .getState()
+      .acquireArtifactBodyLease(NODE_A.id);
+    try {
+      await settleLeaseAttach(receiving.handle);
+      await receiving.seedDoc(NODE_A.id, seed.docGuid, false);
+      const { getArtifactFragment, getArtifactBodyAwareness } =
+        receiving.handle.store.getState();
+      const fragment = getArtifactFragment(NODE_A.id);
+      const awareness = getArtifactBodyAwareness(NODE_A.id);
+      const doc = fragment?.doc ?? null;
+      if (doc === null || fragment === null || awareness === null)
+        throw new Error("Successor fixture has no body");
+      if (args.handoff.current === null)
+        throw new Error("Handoff unregistered");
+      const prepared = args.handoff.current.prepareInstall({
+        doc,
+        fragment,
+        awareness,
+      });
+      if (prepared === null) throw new Error("Successor was refused");
+
+      act(() => {
+        prepared.install();
+        const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+        expect(draft?.bodyDoc === args.bodyDoc).toBe(true);
+        expect(draft?.from).toBe(args.rangeStart);
+        args.view.rerender(
+          <QueryClientProvider client={args.queryClient}>
+            {tileElement(receiving.handle, COMMENT_NODE_A, args.client)}
+          </QueryClientProvider>,
+        );
+      });
+      expect(latestBodyEditor()).toBe(args.editor);
+      const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+      expect(draft?.draftId).toBe(args.draft.draftId);
+      expect(JSON.stringify(draft?.composer?.content)).toContain(
+        "Unsent words stay attached",
+      );
+      expect({
+        boundToSuccessor: draft?.bodyDoc === doc,
+        from: draft?.from,
+      }).toEqual({ boundToSuccessor: false, from: args.rangeStart });
+    } finally {
+      release();
+    }
+  });
 
   it("retained handoff never reanchors a deleted duplicate quote onto the other occurrence", async () => {
     const args = await prepareBoundDraft("quoted words, then quoted words");
@@ -2516,5 +2576,36 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(JSON.stringify(retainedBody?.toJSON())).toContain(
       "outgoing local edit",
     );
+  });
+  it("retained toolbar cannot write after the real lane marks its tile read-only", async () => {
+    fixture.mountToolbar = true;
+    const seed = makeBodySeed("synthetic-read-only-seed", "Alpha target");
+    const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, seed]]));
+    const queryClient = createAppQueryClient();
+    fixture.mountDraftPopover = true;
+    await rig.announceEpoch("owner");
+    render(
+      <QueryClientProvider client={queryClient}>
+        {tileElement(rig.handle, COMMENT_NODE_A, null)}
+      </QueryClientProvider>,
+    );
+    await settleLeaseAttach(rig.handle);
+    await rig.seedDoc(NODE_A.id, seed.docGuid, false);
+    const editor = latestBodyEditor();
+    const fragment = rig.handle.store.getState().getArtifactFragment(NODE_A.id);
+    if (editor === undefined || fragment === null)
+      throw new Error("Missing live editor");
+    act(() => {
+      editor.view.focus();
+      editor.commands.setTextSelection({ from: 1, to: 6 });
+    });
+    const bold = await screen.findByRole("button", { name: "Bold" });
+    expect(bold.isConnected).toBe(true);
+    const before = fragment.toJSON();
+    await rig.seedDoc(NODE_A.id, seed.docGuid, true);
+    expect(latestBodyEditor()).toBe(editor);
+    expect(editor.view.dom.getAttribute("contenteditable")).toBe("false");
+    if (bold.isConnected) fireEvent.click(bold);
+    expect(fragment.toJSON()).toBe(before);
   });
 });
