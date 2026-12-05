@@ -31,13 +31,13 @@ import type { FailedProviderProfileAttempt } from "./add-provider-profile-dialog
 import {
   duplicateProfileLabel,
   listOffersSignIns,
+  profileAuthStatusText,
   profileEligibilityToggleDisabledReason,
   profileInventorySummary,
   profileInventoryAttributes,
   profileCommitId,
   profileDisplayLabel,
   profileOtherNames,
-  profilePersonNoticeText,
   profileSignInReconnects,
   profileSignInWithheld,
   profileTerminalAccountLine,
@@ -48,10 +48,7 @@ import {
 } from "@/components/providers/provider-profile-model";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { ProfileOtherNames } from "./provider-profile-other-names";
-import {
-  NOT_ON_THIS_COMPUTER_YET_TEXT,
-  SIGN_IN_TO_USE_EVERYWHERE_TEXT,
-} from "@/components/providers/profile-sync-copy";
+import { SIGN_IN_TO_USE_EVERYWHERE_TEXT } from "@/components/providers/profile-sync-copy";
 import { isProviderAmbientSignedOut } from "@/lib/providers/provider-ambient-auth";
 import {
   isRateLimitProfileFetchEligible,
@@ -489,6 +486,7 @@ export function ProviderProfileScopedSection(
             admissionByProfileId={null}
             showTerminalBadge={false}
             terminalComputerName={hostName}
+            offersSignIns={offersSignIns}
           />
           <ProviderOnHostOnlyLine
             providerId={state.providerId}
@@ -760,7 +758,13 @@ function ProfileSummary({
   const tier = profile.identity?.tier;
   const planText =
     tier === null || tier === undefined || tier.length === 0 ? null : tier;
-  const inventory = profileInventorySummary(profile);
+  const inventory = profileInventorySummary(
+    profile,
+    offersSignIns,
+    profileReadsSignedOut(state, profile)
+      ? "Signed out"
+      : profileAuthStatusText(profile),
+  );
   const terminalLine = profileTerminalAccountLine(profile, computerName);
 
   return (
@@ -777,11 +781,7 @@ function ProfileSummary({
           largely to itself. */}
         <ProfileIdentity profile={profile} />
         <Badge variant="outline" size="xs" className="shrink-0">
-          {profile.kind === "ambient" &&
-          isProviderAmbientSignedOut(state) &&
-          profilePersonNoticeText(profile) === null
-            ? "Signed out"
-            : inventory.badge}
+          {inventory.badge}
         </Badge>
         {planText !== null ? (
           <TooltipWrapper
@@ -806,13 +806,6 @@ function ProfileSummary({
             {terminalLine}
           </p>
         )}
-        {profile.presence?.kind === "no-home" ? (
-          <p className="min-w-0 whitespace-normal break-words">
-            {offersSignIns
-              ? NOT_ON_THIS_COMPUTER_YET_TEXT
-              : "Not on this device yet"}
-          </p>
-        ) : null}
         {profile.presence?.kind === "placeholder-only" ? (
           <p className="min-w-0 whitespace-normal break-words">
             Used from the environment. Nothing is kept on this sandbox.

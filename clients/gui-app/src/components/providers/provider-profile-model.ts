@@ -1,6 +1,8 @@
 import { isSyncedProviderProfile as profileUsesRecord } from "@traycer-clients/shared/host-client/profile-record-actions";
 import {
   CREDENTIAL_STANDING_TEXT,
+  PERSON_NOTICE_TEXT,
+  profileMissingHomeText,
   profileRevocationText,
   profileStatusText,
 } from "@traycer-clients/shared/providers/profile-status";
@@ -9,10 +11,7 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
-import {
-  PERSON_NOTICE_TEXT,
-  terminalAccountLineText,
-} from "@/components/providers/profile-sync-copy";
+import { terminalAccountLineText } from "@/components/providers/profile-sync-copy";
 
 /**
  * Canonical provider-profile identity model (multi-profile UX overhaul):
@@ -212,31 +211,41 @@ export function profileInventoryNotice(
     : CREDENTIAL_STANDING_TEXT[standing.material];
 }
 
-/** The status badge and its detail line; only an unreadable or revoking row has a detail. */
-export function profileInventorySummary(profile: ProviderProfile): {
+/**
+ * The status badge and the line under it. The badge is the account's own word
+ * (`profileStatusText`, as the chooser and the CLI list show it), else
+ * `probeText`, the surface's reading of the sign-in probe. The line carries
+ * only what the badge leaves out: an unreadable row's reason, or the missing
+ * home behind the computer's notice.
+ */
+export function profileInventorySummary(
+  profile: ProviderProfile,
+  offersSignIns: boolean,
+  probeText: string,
+): {
   readonly badge: string;
   readonly detail: string | null;
 } {
-  // The computer's word for the person replaces the status words, detail
-  // included: it is the one thing this account has to say.
-  const personNotice = profilePersonNoticeText(profile);
-  if (personNotice !== null) return { badge: personNotice, detail: null };
-  const standing = profile.credentialHome?.standing;
-  let badge = profileAuthStatusText(profile);
-  if (standing !== undefined) {
-    if (
-      standing.observation.status === "unknown" ||
-      standing.material === null
-    ) {
-      badge = "Unknown";
-    } else if (standing.material !== "usable") {
-      badge = CREDENTIAL_STANDING_TEXT[standing.material];
-    }
+  const badge = profileStatusText(profile, offersSignIns) ?? probeText;
+  // The computer's word for the person replaces the status words; only where
+  // the account is missing stays beside it.
+  if (profilePersonNoticeText(profile) !== null) {
+    return {
+      badge,
+      detail:
+        profile.presence?.kind === "no-home"
+          ? profileMissingHomeText(offersSignIns)
+          : null,
+    };
   }
-  const whole =
-    profile.readability?.kind === "unreadable" ||
-    profile.presence?.kind === "revoking";
-  return { badge, detail: whole ? profileInventoryNotice(profile) : null };
+  const unreadableReason =
+    profile.readability?.kind === "unreadable"
+      ? profile.readability.reason
+      : null;
+  return {
+    badge,
+    detail: unreadableReason === null ? null : profileInventoryNotice(profile),
+  };
 }
 
 /** A `waiting` account settles by itself, so no surface offers a sign-in over it. */
@@ -274,8 +283,9 @@ export function profileInventoryAttributes(profile: ProviderProfile) {
 // show for the same row: the account's own status ahead of its sign-in probe.
 export function profileRowStatusSuffix(
   profile: ProviderProfile,
+  offersSignIns: boolean,
 ): string | null {
-  const status = profileStatusText(profile);
+  const status = profileStatusText(profile, offersSignIns);
   if (status !== null) return status;
   if (profile.auth.status === "unauthenticated") return "Signed out";
   if (profile.auth.status === "unavailable") return "Unavailable";

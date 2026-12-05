@@ -1,5 +1,8 @@
 import type { CredentialStanding } from "@traycer/protocol/host/provider-credential-home-schemas";
-import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderProfile,
+  ProviderProfilePersonNotice,
+} from "@traycer/protocol/host/provider-schemas";
 
 type ProfileStatusSource = Pick<
   ProviderProfile,
@@ -18,10 +21,14 @@ type UnusableMaterial = Exclude<
   "usable"
 >;
 
-const NOTICE_TEXT = {
+export const PERSON_NOTICE_TEXT: Readonly<
+  Record<ProviderProfilePersonNotice, string>
+> = {
   "needs-sign-in": "Needs a sign-in",
   waiting: "Not ready yet",
-} as const;
+};
+
+export const NOT_ON_THIS_COMPUTER_YET_TEXT = "Not on this computer yet";
 
 const REVOCATION_TEXT: Readonly<Record<RevocationCause, string>> = {
   "host-left-environment": "Disconnecting: this host left the environment.",
@@ -43,27 +50,42 @@ export function profileRevocationText(cause: RevocationCause | null): string {
 }
 
 /**
+ * Where an account with no home on the answering host is missing.
+ * `offersSignIns` is the list's own flag: only a computer that offers
+ * sign-ins by itself is named a computer.
+ */
+export function profileMissingHomeText(offersSignIns: boolean): string {
+  return offersSignIns
+    ? NOT_ON_THIS_COMPUTER_YET_TEXT
+    : "Not on this device yet";
+}
+
+/**
  * What an account says ahead of its sign-in probe, in the words every surface
  * shows for it: the computer's notice, an unreadable row, a disconnect under
- * way, or an answered credential that cannot be used. Null when only the probe
- * has something to say. A standing's cause is a host code and is never part of
- * the sentence.
+ * way, no home on this host, or a credential standing that is unanswered or
+ * cannot be used. Null when only the probe has something to say. A standing's
+ * cause is a host code and is never part of the sentence.
  */
-export function profileStatusText(profile: ProfileStatusSource): string | null {
+export function profileStatusText(
+  profile: ProfileStatusSource,
+  offersSignIns: boolean,
+): string | null {
   const notice = profile.personNotice;
-  if (notice !== null && notice !== undefined) return NOTICE_TEXT[notice];
+  if (notice !== null && notice !== undefined) return PERSON_NOTICE_TEXT[notice];
   if (profile.readability?.kind === "unreadable") return "Unreadable profile";
   if (profile.presence?.kind === "revoking") {
     return profileRevocationText(profile.presence.cause);
   }
-  const standing = profile.credentialHome?.standing;
-  if (
-    standing === undefined ||
-    standing.observation.status === "unknown" ||
-    standing.material === null ||
-    standing.material === "usable"
-  ) {
-    return null;
+  if (profile.presence?.kind === "no-home") {
+    return profileMissingHomeText(offersSignIns);
   }
-  return CREDENTIAL_STANDING_TEXT[standing.material];
+  const standing = profile.credentialHome?.standing;
+  if (standing === undefined) return null;
+  if (standing.observation.status === "unknown" || standing.material === null) {
+    return "Unknown";
+  }
+  return standing.material === "usable"
+    ? null
+    : CREDENTIAL_STANDING_TEXT[standing.material];
 }

@@ -10,7 +10,7 @@ import {
   describeProvider,
   parseProviderArgument,
   printable,
-  readProviderStates,
+  readProvidersList,
   type ProviderListState,
 } from "../internal/profile-target";
 import type { CommandFn } from "../runner/runner";
@@ -59,12 +59,13 @@ export function buildProfileListCommand(opts: {
   return async () => {
     const only =
       opts.provider === null ? null : parseProviderArgument(opts.provider);
-    const states = (await readProviderStates()).filter((state) =>
+    const list = await readProvidersList();
+    const states = list.providers.filter((state) =>
       only === null ? state.profiles.length > 0 : state.providerId === only,
     );
     return {
       data: { providers: states.map(summarizeProvider) },
-      human: formatProfileList(states, only),
+      human: formatProfileList(states, only, list.offersSignIns === true),
       exitCode: 0,
     };
   };
@@ -119,9 +120,11 @@ export function summarizeProfile(
 
 const COLUMNS = ["PROFILE", "LABEL", "ACCOUNT", "STATE", "SIGN-IN", "LIMIT"];
 
+/** `offersSignIns` is the list's own flag, which names where a row with no home is missing. */
 function formatProfileList(
   states: readonly ProviderListState[],
   only: ProviderId | null,
+  offersSignIns: boolean,
 ): string {
   if (only !== null && states.every((state) => state.profiles.length === 0)) {
     return `No profiles for ${describeProvider(only)} on this host.`;
@@ -129,9 +132,10 @@ function formatProfileList(
   if (states.length === 0) return "No profiles on this host.";
   return states
     .map((state) =>
-      [describeProvider(state.providerId), ...formatRows(state.profiles)].join(
-        "\n",
-      ),
+      [
+        describeProvider(state.providerId),
+        ...formatRows(state.profiles, offersSignIns),
+      ].join("\n"),
     )
     .join("\n\n");
 }
@@ -161,10 +165,13 @@ function detailLinesOf(row: ProfileListRow): string[] {
   ];
 }
 
-function formatRows(profiles: readonly ProviderProfile[]): string[] {
+function formatRows(
+  profiles: readonly ProviderProfile[],
+  offersSignIns: boolean,
+): string[] {
   const rows = profiles.map(summarizeProfile);
   const cells = profiles.map((profile, index) =>
-    cellsOf(rows[index], profileStatusText(profile)),
+    cellsOf(rows[index], profileStatusText(profile, offersSignIns)),
   );
   const widths = COLUMNS.map((_, column) =>
     Math.max(...[COLUMNS, ...cells].map((row) => row[column].length)),

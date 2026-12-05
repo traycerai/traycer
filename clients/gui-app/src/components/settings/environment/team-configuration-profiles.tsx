@@ -149,6 +149,7 @@ export function ConfigurationProfiles(props: {
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
+        offersSignIns={false}
       />
       <ProfileSummaryActions
         onManage={

@@ -364,10 +364,11 @@ function TeamSelectedProviderProfile(props: {
         admissionByProfileId={null}
         showTerminalBadge={false}
         terminalComputerName={null}
+        offersSignIns={false}
       />
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-          {profileStatusText(props.profile) ??
+          {profileStatusText(props.profile, false) ??
             (props.profile.apiKey?.configured === true
               ? "API key set"
               : profileAuthStatusText(props.profile))}
