@@ -805,41 +805,51 @@ describe("a body whose room leaves ready while a lease is still held", () => {
     return rig;
   }
 
-  it("a still-held body re-materializes when its room is ready again", async () => {
+  it("keeps the same editor body across an outage and saves its late typing on acknowledgement", async () => {
     const rig = rigUnderTest();
     await rig.announceEpoch();
     const tile = await rig.mountTile();
 
-    await rig.seed("hello");
+    const authority = await rig.seed("hello");
     const first = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
     if (first === null) throw new Error("expected a materialized fragment");
     expect(first.toJSON()).toContain("hello");
 
     await rig.dropRoom();
-    // THE REDDENING ASSERTION pre-fix: `forget` deleted the entry and posted
-    // nothing, so nothing here would ever ask for this body again - the
-    // fragment goes null and stays null.
-    expect(
-      rig.handle.store.getState().getArtifactFragment(ARTIFACT),
-    ).toBeNull();
+    expect(rig.handle.store.getState().getArtifactFragment(ARTIFACT)).toBe(
+      first,
+    );
     expect(
       rig.handle.store.getState().getArtifactBodyAvailability(ARTIFACT),
-    ).toBe("retrying");
+    ).toBe("ready");
 
-    // The SAME document identity, a fresh seed - the room coming back, not a
-    // different document arriving under this artifact's id.
-    await rig.seed("recovered");
+    await editBody(rig, " saved while the room was unavailable");
+    expect(rig.handle.store.getState().getArtifactFragment(ARTIFACT)).toBe(
+      first,
+    );
+    expect(first.toJSON()).toContain("saved while the room was unavailable");
+    expect(rig.writes()).toHaveLength(0);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+
+    await rig.reseed(authority, DOC_GUID, EPOCH);
 
     const recovered = rig.handle.store.getState().getArtifactFragment(ARTIFACT);
     if (recovered === null) {
       throw new Error("expected the body to be resident again");
     }
-    expect(recovered.toJSON()).toContain("recovered");
-    // NOT a merge of the old and new content: the tier destroyed the old
-    // replica when the room left `ready` (`invalidate` keeps the doc's
-    // identity but not its bytes), so a live-held lease recovering it gets
-    // a FRESH document seeded from this snapshot alone.
-    expect(recovered.toJSON()).not.toContain("hello");
+    expect(recovered.toJSON()).toContain("hello");
+    expect(recovered.toJSON()).toContain(
+      "saved while the room was unavailable",
+    );
+    expect(rig.writes()).toHaveLength(1);
+    expect(rig.handle.store.getState().isDirty).toBe(true);
+    expect(rig.handle.isClean()).toBe(false);
+    await rig.applyAndAcknowledgeWrite(0, DOC_GUID, authority, EPOCH);
+    expect(
+      authority.getXmlFragment(artifactBodyFragmentName(ARTIFACT)).toJSON(),
+    ).toBe("<paragraph>hello saved while the room was unavailable</paragraph>");
+    expect(rig.writes()).toHaveLength(1);
+    expect(rig.handle.store.getState().isDirty).toBe(false);
 
     tile.release();
   });
@@ -1713,10 +1723,6 @@ describe("a body whose room leaves ready while a lease is still held", () => {
 
     await rig.dropRoom();
 
-    // THE REDDENING ASSERTION pre-fix: `forget` posted nothing on either
-    // side, so this holder's release found no accounting to decrement and
-    // the subscription stayed open for the rest of the session even though
-    // nothing is mounted to use it any more.
     tile.release();
     await rig.handle.flush();
 

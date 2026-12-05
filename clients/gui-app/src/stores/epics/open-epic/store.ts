@@ -4957,7 +4957,11 @@ export function createOpenEpicStore(
     positionsCoverEarlierAcks: hostId === POOL_HOST_ID,
     readProof: (key) => {
       const rooms = storeApi?.getState().artifactRooms;
-      if (rooms?.stateByArtifactId[key] !== "ready") return null;
+      if (
+        rooms?.stateByArtifactId[key] !== "ready" ||
+        rooms.reconnectingByArtifactId?.[key] === true
+      )
+        return null;
       const attachment = rooms.attachmentByArtifactId?.[key];
       const docGuid = rooms.docGuidByArtifactId?.[key];
       return attachment === undefined || docGuid === undefined
