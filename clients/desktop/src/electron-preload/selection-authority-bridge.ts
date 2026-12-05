@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 /**
  * Preload half of the selection-authority binding (P1.1).
  *
@@ -91,9 +92,10 @@ export function buildSelectionFleetRefresh(): () => Promise<FleetRefreshOutcome>
   // window closing) and an answer this preload cannot read are both a read
   // that published nothing.
   return () =>
-    ipcRenderer
-      .invoke(SelectionAuthorityChannels.invoke.refreshFleet)
-      .then(readFleetRefreshOutcome, (): FleetRefreshOutcome => UNAVAILABLE);
+    invokeRunnerHost(SelectionAuthorityChannels.invoke.refreshFleet).then(
+      readFleetRefreshOutcome,
+      (): FleetRefreshOutcome => UNAVAILABLE,
+    );
 }
 
 const UNAVAILABLE: FleetRefreshOutcome = { kind: "unavailable" };
@@ -111,9 +113,8 @@ function createIpcTransport(): SelectionAuthorityClientTransport {
     allocateAttachSeq: () =>
       readSyncNumber(RunnerHostSync.selectionAttachSeq, NO_ISSUED_ATTACH_SEQ),
     attach: (request) =>
-      ipcRenderer
-        .invoke(SelectionAuthorityChannels.invoke.attach, request)
-        .then((raw: unknown) => {
+      invokeRunnerHost(SelectionAuthorityChannels.invoke.attach, request).then(
+        (raw: unknown) => {
           const parsed = parseSelectionAttachResult(raw);
           if (parsed === null) {
             // Unusable completion: treated exactly like a rejection, which
@@ -121,21 +122,20 @@ function createIpcTransport(): SelectionAuthorityClientTransport {
             throw new Error("selection attach result did not parse");
           }
           return parsed;
-        }),
+        },
+      ),
     reportEvidence: (incarnationId, report) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         SelectionAuthorityChannels.invoke.reportEvidence,
         incarnationId,
         report,
       ) as Promise<void>,
     activate: (incarnationId, hostId) =>
-      ipcRenderer
-        .invoke(
-          SelectionAuthorityChannels.invoke.activate,
-          incarnationId,
-          hostId,
-        )
-        .then((raw: unknown) => parseActivateResult(raw)),
+      invokeRunnerHost(
+        SelectionAuthorityChannels.invoke.activate,
+        incarnationId,
+        hostId,
+      ).then((raw: unknown) => parseActivateResult(raw)),
     onSelectionChanged: (listener) =>
       subscribeParsed(
         SelectionAuthorityChannels.event.selectionChanged,

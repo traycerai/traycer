@@ -82,15 +82,25 @@ function signIn(email: string): void {
     status: "signed-in",
     profile: { userId, userName: email, email },
     contextMetadata: { userId, username: email },
+    signedOutCause: null,
+    namedRetirementAccountId: null,
   });
 }
 
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
 function signOut(): void {
-  useAuthStore.setState({
-    status: "signed-out",
-    profile: null,
-    contextMetadata: null,
-  });
+  useAuthStore.getState().setSignedOut();
+}
+
+/**
+ * The launch default: signed out, naming no account. A case starts from it
+ * whatever the case before it did.
+ */
+function resetAuthToLaunchDefault(): void {
+  useAuthStore.getState().setSignedOutUnclassified();
 }
 
 function savedLayout(
@@ -169,7 +179,7 @@ beforeEach(() => {
   control.removes.length = 0;
   control.trace.length = 0;
   control.hydrated = false;
-  signOut();
+  resetAuthToLaunchDefault();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
   useEpicCanvasStore.persist.setOptions({ name: epicCanvasKey(null) });
 });
@@ -177,7 +187,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   cleanup();
-  signOut();
+  resetAuthToLaunchDefault();
   setEpicCanvasBrowserPersistenceStorage(null);
   setEpicCanvasBrowserPersistenceHydrating(false);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());

@@ -76,6 +76,9 @@ const testState = vi.hoisted(() => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({
+  useRouterState: (options: {
+    select: (state: { location: typeof testState.routerLocation }) => string;
+  }) => options.select({ location: testState.routerLocation }),
   useRouter: () => ({
     navigate: testState.navigate,
     options: { parseSearch: testState.parseSearch },

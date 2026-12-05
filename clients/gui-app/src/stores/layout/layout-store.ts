@@ -1,39 +1,40 @@
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { useMemo } from "react";
-import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
 import {
-  DEFAULT_ARRANGEMENT,
-  type LayoutArrangement,
-} from "@/lib/layout/layout-arrangement";
+  DEFAULT_LAYOUT_SNAPSHOT,
+  LAYOUT_PERSIST_VERSION,
+  migrateLayoutPersistedState,
+  isLayoutPresetId,
+} from "./layout-persisted";
+export { DEFAULT_LAYOUT_SNAPSHOT } from "./layout-persisted";
+import { create } from "zustand";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import {
+  appliedClearCount,
+  desktopPreferencesBridged,
+  initializeDesktopPreference,
+  isPreferenceServed,
+  preferenceStorage,
+  subscribeAppliedClear,
+} from "@/lib/persist/preference-storage";
+import {
+  migrateOnRead,
+  type PersistMigration,
+} from "@/lib/persist/migrate-on-read";
+import { type LayoutArrangement } from "@/lib/layout/layout-arrangement";
 import {
   normalizeArrangement,
   resolvePersistedArrangement,
 } from "@/lib/layout/arrangement-persist";
+import { RAIL_REGION_IDS } from "@/lib/layout/rail";
+
 import {
-  DEFAULT_RAIL,
-  BROWSERS_SIMULATORS_STACK_ID,
-  GIT_DIFF_PULL_REQUESTS_STACK_ID,
-  normalizeRail,
-  RAIL_REGION_BY_PANEL,
-  RAIL_REGION_IDS,
-  railPanelEntriesFromIds,
-  railStackId,
-  railVisibilityFor,
-  type RailEntry,
-} from "@/lib/layout/rail";
-import type { RailRegionId } from "@/lib/layout/region-id";
-import {
-  sameRegionValue,
   type LayoutOverrides,
   type LayoutValues,
-  type ReadingStyle,
-  type RegionSize,
-  type Visibility,
 } from "@/lib/layout/layout-values";
 import {
-  LAYOUT_PRESET_IDS,
   PRESET_VALUES,
-  SHIPPED_DEFAULT_VALUES,
   type LayoutPresetId,
 } from "@/lib/layout/layout-presets";
 import {
@@ -41,9 +42,9 @@ import {
   resolvePersistedRecordOverrides,
 } from "@/lib/layout/layout-values-persist";
 import {
-  legacyLeftPanelRecord,
-  legacyRecordsPresent,
-  legacySettingsRecord,
+  launchLegacyLayoutRecords,
+  MISSING_LAYOUT_VERSION,
+  readLegacyLayoutRecords,
 } from "@/lib/layout/legacy-layout-records";
 import type {
   LayoutSnapshot,
@@ -97,80 +98,58 @@ function railOverrides(overrides: LayoutOverrides): LayoutOverrides {
   );
 }
 
-export const DEFAULT_LAYOUT_SNAPSHOT: LayoutSnapshot = {
-  basePreset: "default",
-  overrides: {},
-  arrangement: DEFAULT_ARRANGEMENT,
-};
-
 const LAYOUT_PERSIST_KEY = persistKey(STORE_KEYS.layout);
 
-/**
- * The versions a stored record can carry, each with exactly one translation
- * to this build's shape (`migrateLayoutPersistedState`).
- *
- * - 0: no layout record at all. Not a version anyone wrote: it is seeded
- *   (`seedMissingLayoutRecord`) so a fresh install and an install from before
- *   the layout store take the same migrate-and-write-back path as everyone
- *   else, rather than an implicit fallback. Which of the two it is, the
- *   legacy records tell (`legacyRecordsPresent`).
- * - 1: desktop-v1.4.0's record, `{ statusBar, composer }`.
- * - 7: desktop-v1.5.0 to v1.5.3: this store's shape without
- *   `sidebarStartCollapsed`.
- * - 8: this store's shape, written only by builds before a release, with
- *   File Tree on by default.
- * - 9: this shape, whose shipped defaults differ for a NEW install: the tabs
- *   at the left edge, the task sidebar on the right with Browsers stacked on
- *   Simulators, Git Diff stacked on Pull Requests and File Tree off, and the
- *   side strip listing agents. Every earlier version reads what its record does
- *   not say against the EARLIER defaults, so an install that exists keeps
- *   the layout it had. File Tree is a value, read through the record's
- *   delta, so no earlier record can leave it out: each is given it as shown.
- *
- * 2 to 6 were written only by pre-release builds of this store and are
- * deliberately NOT reused: zustand skips `migrate` when the stored version
- * equals the current one, so reusing one would load a development record
- * as-is.
- */
-const MISSING_LAYOUT_VERSION = 0;
-const SHIPPED_LAYOUT_VERSION = 1;
-const EARLIER_DEFAULTS_LAYOUT_VERSION = 7;
-const FILE_TREE_ON_LAYOUT_VERSION = 8;
-const LAYOUT_PERSIST_VERSION = 9;
+// Local Storage takes the ordinary Zustand migration on its first read.
+const MISSING_LAYOUT_RECORD = JSON.stringify({
+  state: {},
+  version: MISSING_LAYOUT_VERSION,
+});
 
-/**
- * The fields whose shipped default changed after a release wrote records, as
- * every build before the change shipped them: what an install from one of
- * those builds was looking at wherever its record says nothing. A record at
- * 0 or 1 says nothing about any of them.
- *
- * `DEFAULT_ARRANGEMENT` and `DEFAULT_RAIL` speak for a new install only, and
- * every reader of an earlier record falls back here instead.
- */
-const EARLIER_INSTALL_ARRANGEMENT: Pick<
-  LayoutArrangement,
-  "tabStripPlacement" | "sidebarSide" | "sideStripView" | "rail"
-> = {
-  tabStripPlacement: "top",
-  sidebarSide: "left",
-  sideStripView: "layered",
-  rail: DEFAULT_RAIL.filter(
-    (entry) =>
-      entry.id !== GIT_DIFF_PULL_REQUESTS_STACK_ID &&
-      entry.id !== BROWSERS_SIMULATORS_STACK_ID,
-  ),
+let layoutRecordRead = false;
+
+const layoutStorage = {
+  getItem: (key: string): string | null => {
+    if (
+      desktopPreferencesBridged() &&
+      !preferenceStorage.servesFromLocalStorage(key)
+    ) {
+      if (!layoutRecordRead && isPreferenceServed(key)) {
+        layoutRecordRead = true;
+        initializeDesktopPreference(key, LAYOUT_PERSIST_VERSION, () =>
+          appliedClearCount() > 0
+            ? DEFAULT_LAYOUT_SNAPSHOT
+            : migrateLayoutPersistedState(
+                {},
+                MISSING_LAYOUT_VERSION,
+                readLegacyLayoutRecords(),
+              ),
+        );
+      }
+      return preferenceStorage.getItem(key);
+    }
+    const record = preferenceStorage.getItem(key);
+    const first = !layoutRecordRead;
+    layoutRecordRead = true;
+    if (record !== null || !first) return record;
+    return MISSING_LAYOUT_RECORD;
+  },
+  setItem: (key: string, value: string): void => {
+    preferenceStorage.setItem(key, value);
+  },
+  removeItem: (key: string): void => {
+    preferenceStorage.removeItem(key);
+  },
 };
 
-/**
- * What an earlier install's delta starts from: File Tree on, as it drew it.
- * The record's own value for the panel, if it hid it, is laid over this.
- */
-const EARLIER_INSTALL_OVERRIDES = { railFileTree: { shown: "shown" } };
-
-seedMissingLayoutRecord();
+const LAYOUT_MIGRATION = {
+  version: LAYOUT_PERSIST_VERSION,
+  migrate: (state, version) =>
+    migrateLayoutPersistedState(state, version, launchLegacyLayoutRecords),
+} satisfies PersistMigration;
 
 export const useLayoutStore = create<LayoutStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       applyPreset: (basePreset) => {
@@ -210,9 +189,10 @@ export const useLayoutStore = create<LayoutStoreState>()(
     }),
     {
       ...basePersistOptions(LAYOUT_PERSIST_KEY),
-      version: LAYOUT_PERSIST_VERSION,
-      migrate: migrateLayoutPersistedState,
-      storage: createJSONStorage(() => localStorage),
+      ...LAYOUT_MIGRATION,
+      storage: createJSONStorage(() =>
+        migrateOnRead(layoutStorage, LAYOUT_MIGRATION),
+      ),
       // Field by field against the defaults, like every resolver in this app:
       // a corrupt arrangement cannot reach the values, and a value union this
       // build no longer has cannot reach a render path.
@@ -298,6 +278,18 @@ function nextOverrides(
  */
 installCrossWindowRehydrate(useLayoutStore, LAYOUT_PERSIST_KEY);
 
+if (desktopPreferencesBridged()) {
+  const rehydrate = () => useLayoutStore.persist.rehydrate();
+  if (!isPreferenceServed(LAYOUT_PERSIST_KEY))
+    void preferenceStorage.whenServed(LAYOUT_PERSIST_KEY).then(rehydrate);
+  // The store has reset and can now write under the new Clear revision.
+  subscribeAppliedClear(() => {
+    if (appliedClearCount() === 0) return;
+    layoutRecordRead = false;
+    void rehydrate();
+  });
+}
+
 /** The persisted triple, for the seams that hold a snapshot rather than subscribe. */
 export function getLayoutSnapshot(): LayoutSnapshot {
   const state = useLayoutStore.getState();
@@ -348,386 +340,4 @@ export function isThinkingShown(): boolean {
     (state.overrides.thinking?.shown ??
       PRESET_VALUES[state.basePreset].thinking.shown) === "shown"
   );
-}
-
-/**
- * A launch that finds no layout record at all is version 0, written down
- * before the store hydrates so zustand's own `migrate` translates it and
- * writes the result back: the same one-shot path every stored version takes,
- * which is why no "carry done" flag exists.
- *
- * It only ever fills an ABSENT key. A record that exists, whatever it holds,
- * is left for `migrate` to read.
- */
-function seedMissingLayoutRecord(): void {
-  try {
-    if (window.localStorage.getItem(LAYOUT_PERSIST_KEY) !== null) return;
-    window.localStorage.setItem(
-      LAYOUT_PERSIST_KEY,
-      JSON.stringify({ state: {}, version: MISSING_LAYOUT_VERSION }),
-    );
-  } catch {
-    // Unreadable or full storage: the store starts on the defaults, as it
-    // does for any record it cannot read.
-  }
-}
-
-/**
- * One translation per stored version, straight to this build's shape.
- *
- * A version-0 launch with no legacy record either is a fresh install, and
- * the only launch that gets the shipped defaults as they are. 0 with a legacy
- * record and 1 are the same translation: a missing record is a v1.4.0 record
- * with no layout data in it, and both take the values that shipped in the
- * settings and sidebar records alongside. 7 is this store's own record from
- * before `sidebarStartCollapsed`, and 8 adds that field. Both use the earlier
- * defaults when translating their records. Anything else - a pre-release 2 to
- * 6, or a newer build's record after a downgrade - resets to the defaults
- * rather than guessing at a shape this build never defined.
- */
-function migrateLayoutPersistedState(
-  persistedState: unknown,
-  version: number,
-): LayoutSnapshot {
-  const stored = isRecord(persistedState) ? persistedState : {};
-  if (version === MISSING_LAYOUT_VERSION && !legacyRecordsPresent()) {
-    return DEFAULT_LAYOUT_SNAPSHOT;
-  }
-  if (
-    version === MISSING_LAYOUT_VERSION ||
-    version === SHIPPED_LAYOUT_VERSION
-  ) {
-    return fromShippedRecords(stored);
-  }
-  if (
-    version === EARLIER_DEFAULTS_LAYOUT_VERSION ||
-    version === FILE_TREE_ON_LAYOUT_VERSION
-  ) {
-    return fromEarlierDefaultsRecord(stored);
-  }
-  return DEFAULT_LAYOUT_SNAPSHOT;
-}
-
-/**
- * A version-7 or version-8 record, read by the same validating resolvers a
- * rehydrate runs. Version 7 could not have written `sidebarStartCollapsed`,
- * so it reads as that build drew it: the sidebar open in a new task. A valid
- * version-8 choice is kept. File Tree starts from the earlier shown baseline,
- * with the record's own override laid over it.
- */
-function fromEarlierDefaultsRecord(
-  stored: Record<string, unknown>,
-): LayoutSnapshot {
-  const basePreset = isLayoutPresetId(stored.basePreset)
-    ? stored.basePreset
-    : DEFAULT_LAYOUT_SNAPSHOT.basePreset;
-  return {
-    basePreset,
-    overrides: resolvePersistedRecordOverrides(
-      { ...EARLIER_INSTALL_OVERRIDES, ...recordOrEmpty(stored.overrides) },
-      basePreset,
-    ),
-    arrangement: resolvePersistedArrangement({
-      ...EARLIER_INSTALL_ARRANGEMENT,
-      ...recordOrEmpty(stored.arrangement),
-    }),
-  };
-}
-
-/**
- * Everything desktop-v1.4.0 persisted about the chrome, as this build's
- * snapshot: its own layout record (`{ statusBar, composer }`, empty for
- * version 0), the settings record and the sidebar record.
- *
- * Each value is renamed into its new home and handed UNPARSED to the same
- * total resolvers a rehydrate runs, so a corrupt field carries nothing rather
- * than something malformed. A value is then kept only where it differs from
- * the shipped Default (`withoutShippedDefaults`): the old records hold every
- * field whether or not anyone touched it, and the delta is the user's own
- * picks (L-133).
- *
- * What v1.4.0 had no setting for reads as v1.4.0 drew it
- * (`EARLIER_INSTALL_ARRANGEMENT`, `EARLIER_INSTALL_OVERRIDES`): this is an
- * install that exists, and the layout it had is the one it keeps.
- *
- * Two things do not survive, deliberately:
- * - A provider on Automatic AND explicit limits keeps only the explicit keys.
- * The two are exclusive now, and the explicit picks are the more
- *   specific answer.
- * - The resource monitor's Scope (host tree or this app) has no equivalent:
- *   the monitor always reads the host.
- */
-function fromShippedRecords(layout: Record<string, unknown>): LayoutSnapshot {
-  const settings = legacySettingsRecord();
-  const leftPanel = legacyLeftPanelRecord();
-  const statusBar = recordOrEmpty(layout.statusBar);
-  const rateLimits = recordOrEmpty(statusBar.rateLimits);
-  const composer = recordOrEmpty(layout.composer);
-  const overrides = {
-    homeTab: { shown: shownIf(settings.homeTabEnabled) },
-    usageLimits: carriedUsageLimits(statusBar),
-    resourceMonitor: carriedResourceMonitor(statusBar, settings),
-    minimap: {
-      shown: settings.chatTurnMinimapSide === "hide" ? "hidden" : undefined,
-    },
-    contextUsage: {
-      style: settings.contextIndicatorStyle,
-      pinBreakdown: settings.pinContextUsageBreakdown,
-      pinnedFields: settings.pinnedContextBreakdownFields,
-      compactButton: hideableShown(composer.compactButton),
-    },
-    changedFiles: { size: compactableSize(composer.filesChanged) },
-    runningAgents: { size: compactableSize(composer.activeAgents) },
-    background: { size: compactableSize(composer.background) },
-    access: { size: compactableSize(composer.access) },
-    attachImage: { shown: hideableShown(composer.attachImage) },
-    mic: { shown: hideableShown(composer.mic) },
-    model: {
-      style: composer.reasoningIndicator,
-      reasoningControl: composer.reasoningFooterControl,
-    },
-    ...EARLIER_INSTALL_OVERRIDES,
-    ...carriedRailVisibility(leftPanel.panelVisibilityOverrideById),
-  };
-  return {
-    basePreset: DEFAULT_LAYOUT_SNAPSHOT.basePreset,
-    overrides: withoutShippedDefaults(resolvePersistedOverrides(overrides)),
-    arrangement: resolvePersistedArrangement({
-      // One placement for both readings, which is exactly what a lone
-      // `usageHost` means to the resolver (L-161): `header` puts the pair up
-      // at the right end, where v1.4.0 drew it.
-      usageHost: statusBar.placement,
-      mobileFooter: statusBar.mobileFooter,
-      hiddenProviders: rateLimits.hiddenProviders,
-      // The resolver reads `limitKeys` alone, which IS the explicit-keys-win
-      // rule above: an `automatic` beside a non-empty list is dropped, and a
-      // selection with no keys is Automatic.
-      providerLimits: rateLimits.providers,
-      shownProfiles: rateLimits.shownProfiles,
-      // `"hide"` is not a side, so the resolver falls back to the default one
-      // and the minimap's Shown above is what carries the hidden state.
-      minimapSide: settings.chatTurnMinimapSide,
-      rail: carriedRail(leftPanel.panelGroups),
-      taskTabLayout: settings.taskTabLayout,
-      tabStripPlacement: EARLIER_INSTALL_ARRANGEMENT.tabStripPlacement,
-      sidebarSide: EARLIER_INSTALL_ARRANGEMENT.sidebarSide,
-      sideStripView: EARLIER_INSTALL_ARRANGEMENT.sideStripView,
-    }),
-  };
-}
-
-/**
- * The usage reading's display picks. `enabled` is carried only while the
- * readings lived in the strip: in the header, v1.4.0 drew the usage button
- * whatever it said, so there it never spoke for anything on screen. `reset`,
- * `amount` and the reading style are carried whichever placement drew them:
- * they describe what a reading says, not where it sits.
- */
-function carriedUsageLimits(
-  statusBar: Record<string, unknown>,
-): Record<string, unknown> {
-  const rateLimits = recordOrEmpty(statusBar.rateLimits);
-  return {
-    shown:
-      statusBar.placement === "header"
-        ? undefined
-        : shownIf(rateLimits.enabled),
-    reset: rateLimits.showTimer,
-    amount: rateLimits.percentMode,
-    readingStyle: carriedReadingStyle(rateLimits),
-  };
-}
-
-/**
- * v1.4.0's `showBar` and `showModeWord` as the one reading style that replaced
- * them (`bar` | `percent` | `both` | `full`).
- *
- * v1.4.0 always drew the percent, so a reader who turned the bar off had chosen
- * a percent reading: `percent`. The mode word (the used/remaining word) has no
- * home outside `full`, so with the bar off `percent` is the closest reading
- * that exists. A bar with the word off is `both`: bar and percent, no word.
- *
- * Bar and word both on carries nothing, and that is a limit of the data, not a
- * choice: the old records store every field, so a user who never touched the
- * two cannot be told apart from one who set exactly this. It is left to the
- * shipped default rather than guessed at. A `showBar` that is not a boolean
- * says nothing either.
- */
-function carriedReadingStyle(
-  rateLimits: Record<string, unknown>,
-): ReadingStyle | undefined {
-  if (rateLimits.showBar === false) return "percent";
-  if (rateLimits.showBar === true && rateLimits.showModeWord === false) {
-    return "both";
-  }
-  return undefined;
-}
-
-/**
- * The monitor, from whichever switch drew it: v1.4.0 put the header's monitor
- * behind `showGlobalResourceMonitor` and the strip's behind the strip's own
- * `resources.enabled`. A record with no strip slice answers from the global
- * switch, the one a build before the strip had.
- *
- * Its readings are the strip's own list when there is one, except under the
- * header placement. There the strip's list was never on screen, so nobody
- * picked it: the only metrics that user saw and chose were the sidebar's
- * chips, and in this build the metric booleans are what the agent rows draw
- * (`useNavigatorResourceMetrics`). A non-empty chip list therefore wins under
- * the header. Under the status bar the strip's list stays the answer, and the
- * chips stand in only for a record with no strip list, written before the
- * strip existed. The chips themselves became `agentRows`, and an empty list,
- * the old default, is an answer: no readings on the rows.
- */
-function carriedResourceMonitor(
-  statusBar: Record<string, unknown>,
-  settings: Record<string, unknown>,
-): Record<string, unknown> {
-  const resources = recordOrEmpty(statusBar.resources);
-  const chips = Array.isArray(settings.navigatorResourceMetrics)
-    ? settings.navigatorResourceMetrics
-    : null;
-  const chipMetrics = chips !== null && chips.length > 0 ? chips : null;
-  const stripMetrics = Array.isArray(resources.metrics)
-    ? resources.metrics
-    : null;
-  const metrics =
-    statusBar.placement === "header" && chipMetrics !== null
-      ? chipMetrics
-      : (stripMetrics ?? chipMetrics);
-  const stripDrawsIt =
-    statusBar.placement !== "header" && typeof resources.enabled === "boolean";
-  return {
-    shown: shownIf(
-      stripDrawsIt ? resources.enabled : settings.showGlobalResourceMonitor,
-    ),
-    ...(metrics === null
-      ? {}
-      : {
-          cpu: metrics.includes("cpu"),
-          memory: metrics.includes("memory"),
-          processes: metrics.includes("processes"),
-          ramShare: metrics.includes("ramShare"),
-        }),
-    agentRows: chips === null ? undefined : chips.length > 0,
-  };
-}
-
-/**
- * The delta with every value the shipped Default already has taken out, so
- * an untouched v1.4.0 field is not recorded as a pick nobody made.
- */
-function withoutShippedDefaults(overrides: LayoutOverrides): LayoutOverrides {
-  const defaults: Record<string, unknown> = { ...SHIPPED_DEFAULT_VALUES };
-  const kept: Record<string, unknown> = {};
-  for (const [region, patch] of Object.entries(overrides)) {
-    const base = defaults[region];
-    if (!isRecord(patch) || !isRecord(base)) continue;
-    kept[region] = Object.fromEntries(
-      Object.entries(patch).filter(
-        ([key, value]) => !sameRegionValue(key, value, base[key]),
-      ),
-    );
-  }
-  return resolvePersistedOverrides(kept);
-}
-
-function shownIf(value: unknown): Visibility | undefined {
-  if (typeof value !== "boolean") return undefined;
-  return value ? "shown" : "hidden";
-}
-
-/** A v1.4.0 composer row that compacts: `compact` is the chip. */
-function compactableSize(mode: unknown): RegionSize | undefined {
-  if (mode === "visible") return "full";
-  if (mode === "compact") return "chip";
-  return undefined;
-}
-
-/** A v1.4.0 composer element that hides. */
-function hideableShown(mode: unknown): Visibility | undefined {
-  if (mode === "visible") return "shown";
-  if (mode === "hidden") return "hidden";
-  return undefined;
-}
-
-function recordOrEmpty(value: unknown): Record<string, unknown> {
-  return isRecord(value) ? value : {};
-}
-
-/**
- * The rail's per-panel Hide/Show as the nine rail regions' tri-state `shown`
- * (L-61). An absent entry is `auto`, which is the default, so it carries
- * nothing and the resolver drops it.
- */
-function carriedRailVisibility(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) return {};
-  const overrides: Record<string, unknown> = {};
-  for (const [panelId, regionId] of Object.entries(RAIL_REGION_BY_PANEL)) {
-    const override = value[panelId];
-    if (typeof override !== "boolean") continue;
-    overrides[regionId] = { shown: railVisibilityFor(override) };
-  }
-  return overrides;
-}
-
-/**
- * The sidebar's persisted grouping, as the rail's panel ORDER and its stacks
- * (L-155, L-166).
- *
- * The order is the user's and so is a group that actually drew two panels
- * together, which is what a stack IS. What does not come across is a group of
- * ONE: the shipped sidebar put every lone panel in a group of its own and a
- * divider between every pair, and neither of those was a thing anybody placed.
- *
- * A group becomes one stack of every member this build still has (L-181):
- * the shipped groups had no cap, and neither has a stack.
- *
- * A record with no readable grouping falls back to the rail v1.4.0 drew, not
- * to today's shipped rail: this is an install that exists.
- */
-function carriedRail(value: unknown): ReadonlyArray<RailEntry> {
-  if (!Array.isArray(value)) return EARLIER_INSTALL_ARRANGEMENT.rail;
-  const groups = value.flatMap(
-    (group): ReadonlyArray<ReadonlyArray<string>> => {
-      if (!isRecord(group) || !Array.isArray(group.panelIds)) return [];
-      return [
-        group.panelIds.filter(
-          (panelId): panelId is string => typeof panelId === "string",
-        ),
-      ];
-    },
-  );
-  const panelIds = groups.flat();
-  if (panelIds.length === 0) return EARLIER_INSTALL_ARRANGEMENT.rail;
-  const rail = railPanelEntriesFromIds(panelIds);
-  const links = groups.flatMap((group): RailEntry[] => {
-    const members = group.flatMap((panelId) => {
-      const regionId = carriedRailRegion(panelId);
-      return regionId === null ? [] : [regionId];
-    });
-    return members.length < 2
-      ? []
-      : [{ kind: "stack", id: railStackId(members) }];
-  });
-  // Appended rather than threaded in: a stack IS the members its id names, so
-  // `normalizeRail` puts each one where it belongs and keeps only the members
-  // this build ended up placing side by side.
-  return normalizeRail([...rail, ...links]);
-}
-
-/** One `panelGroups` id as a rail region, or `null` for one this build retired. */
-function carriedRailRegion(panelId: string): RailRegionId | null {
-  const match = Object.entries(RAIL_REGION_BY_PANEL).find(
-    ([candidate]) => candidate === panelId,
-  );
-  return match === undefined ? null : match[1];
-}
-
-function isLayoutPresetId(value: unknown): value is LayoutPresetId {
-  return LAYOUT_PRESET_IDS.some((presetId) => presetId === value);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

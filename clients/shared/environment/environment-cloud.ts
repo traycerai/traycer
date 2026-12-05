@@ -37,6 +37,16 @@ export class EnvironmentCloudError extends Error {
   }
 }
 
+/** Retains a transport failure for callers that need its specific verdict. */
+export class EnvironmentTransportError extends EnvironmentCloudError {
+  readonly originalError: unknown;
+
+  constructor(message: string, originalError: unknown) {
+    super("no_response", message);
+    this.originalError = originalError;
+  }
+}
+
 export const NEEDS_CONNECTION_MESSAGE: Readonly<
   Record<EnvironmentPurpose, string>
 > = {
@@ -244,10 +254,10 @@ async function sendWithHeaders(
       answer: { status: answer.status, body: bodyOf(answer.text) },
       bearer,
     };
-  } catch {
-    throw new EnvironmentCloudError(
-      "no_response",
+  } catch (error) {
+    throw new EnvironmentTransportError(
       NEEDS_CONNECTION_MESSAGE[purpose],
+      error,
     );
   } finally {
     abort.clear();

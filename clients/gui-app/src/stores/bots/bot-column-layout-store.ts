@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -7,6 +8,7 @@ import {
   STORE_KEYS,
 } from "@/lib/persist";
 import type { HomeBotsModel } from "@/lib/home-bots/bots-model";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * How the person arranged the channel column (Tracy Bots, decision 151): the
@@ -115,7 +117,7 @@ function persistedLayout(persistedState: unknown): BotColumnLayout {
 }
 
 export const useBotColumnLayoutStore = create<BotColumnLayoutState>()(
-  persist(
+  persistRouted(
     (set) => ({
       ...EMPTY_LAYOUT,
       setSectionOrder: (order, model) => {
@@ -147,7 +149,7 @@ export const useBotColumnLayoutStore = create<BotColumnLayoutState>()(
     }),
     {
       ...basePersistOptions(BOT_COLUMN_LAYOUT_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         sectionOrder: state.sectionOrder,
         channelOrder: state.channelOrder,

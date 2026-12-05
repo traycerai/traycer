@@ -4,6 +4,8 @@ import {
   preparedWorkspaceFolderToWorkspaceFolderInfo,
   useWorkspaceFolderActionsForClient,
 } from "@/hooks/workspace/use-workspace-folder-actions";
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
+import { applyWorktreeStagingWrite } from "@/stores/worktree/worktree-intent-staging-store";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import type { HomeWorkspaceSource } from "./use-home-workspace-source";
@@ -23,6 +25,7 @@ export function usePickAndAddWorkspaceFolders(
 ): () => Promise<boolean> {
   const folderActions = useWorkspaceFolderActionsForClient(client);
   return useCallback(async (): Promise<boolean> => {
+    const lifetime = captureAccountWriteLifetime();
     const result = await folderActions.pickAndPrepareFolders(true);
     if (result === null) return false;
     // Stamp with dispatch-time hostId from the prepare result — never re-read
@@ -30,8 +33,12 @@ export function usePickAndAddWorkspaceFolders(
     const folders = result.folders.map((folder) =>
       preparedWorkspaceFolderToWorkspaceFolderInfo(folder, result.hostId),
     );
-    workspaceSource.addResolvedFolders(folders);
-    return folders.length > 0;
+    return (
+      folders.length > 0 &&
+      applyWorktreeStagingWrite(lifetime, () => {
+        workspaceSource.addResolvedFolders(folders);
+      })
+    );
   }, [folderActions, workspaceSource]);
 }
 
@@ -48,16 +55,22 @@ export function useLocateAndReplaceWorkspaceFolder(
   const folderActions = useWorkspaceFolderActionsForClient(client);
   return useCallback(
     async (absentPath: string): Promise<boolean> => {
+      const lifetime = captureAccountWriteLifetime();
       const result = await folderActions.pickAndPrepareFolders(true);
       if (result === null) return false;
       const folders = result.folders.map((folder) =>
         preparedWorkspaceFolderToWorkspaceFolderInfo(folder, result.hostId),
       );
-      return replaceAbsentWorkspaceFolder({
-        workspaceSource,
-        absentPath,
-        folders,
-      });
+      return (
+        folders.length > 0 &&
+        applyWorktreeStagingWrite(lifetime, () => {
+          replaceAbsentWorkspaceFolder({
+            workspaceSource,
+            absentPath,
+            folders,
+          });
+        })
+      );
     },
     [folderActions, workspaceSource],
   );

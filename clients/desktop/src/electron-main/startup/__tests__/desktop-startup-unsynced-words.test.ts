@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
   afterAll,
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -128,6 +129,7 @@ vi.mock("electron", () => ({
     fromWebContents: () => null,
     getAllWindows: () => shell.windows,
   },
+  webContents: { fromId: () => undefined },
   shell: {
     openExternal: () => Promise.resolve(),
     openPath: () => Promise.resolve(""),
@@ -600,6 +602,11 @@ async function quitOutcome(): Promise<"app quit" | "app stayed open"> {
   );
   return shell.quitCompleted > 0 ? "app quit" : "app stayed open";
 }
+
+// The first import of the whole app is the slow part, and no case's to time.
+beforeAll(async () => {
+  await import("../desktop-startup");
+}, 60_000);
 
 beforeEach(() => {
   vi.resetModules();

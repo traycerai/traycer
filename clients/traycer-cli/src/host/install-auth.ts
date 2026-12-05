@@ -538,6 +538,9 @@ export function credentialProvisionForResult(
 // `traycer host doctor` rather than promising that a later client will fix
 // it: on a machine without Desktop no client connects on its own, and the
 // doctor reports a host left without its credential.
+const HOST_RECOVERY_PENDING_NOTE =
+  "host authorization not confirmed (the host is still recovering) - run `traycer host doctor` to see how to fix it";
+
 export function formatCredentialProvisionNote(
   outcome: HostCredentialProvisionOutcome | null,
 ): string | null {
@@ -556,6 +559,8 @@ export function formatCredentialProvisionNote(
       return "host authorization not confirmed - update the Traycer CLI using your install method, run `traycer host update`, then `traycer login`";
     case "host-update-required":
       return HOST_UPDATE_COMPATIBILITY_HINT;
+    case "recovery-pending":
+      return HOST_RECOVERY_PENDING_NOTE;
     case "mint-unavailable":
       return `host authorization not confirmed (the authorization did not complete) - ${nextStep}`;
     case "not-adopted":
@@ -987,7 +992,7 @@ async function giveInstalledHostToTeam(
   moveTarget: EnvironmentOperationTarget,
   planHash: string,
 ): Promise<EnvironmentHostBinding> {
-  const { cloud, signInRejected } = createCliEnvironmentCloud(auth);
+  const { cloud, signInRejected } = createCliEnvironmentCloud(auth, false);
   // The computer can start the move and restart before `start`'s reply is
   // sent; the staged attempt is then followed on the status instead.
   const sent: { attemptId: string | null; startReplyLost: boolean } = {

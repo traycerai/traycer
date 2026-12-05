@@ -58,7 +58,7 @@ import {
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { pngBytesOfSize } from "@/lib/composer/__tests__/image-fixtures";
 import {
@@ -344,7 +344,7 @@ function rejectMissingAttachmentBytes(
 async function seedConfirmedImage(
   bytes: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
-  await putImage(bytes);
+  await startImageWrite().put(bytes);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hash = Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),
@@ -1186,7 +1186,7 @@ describe("R5F2: the four-state x cap matrix (each state protects the session, an
       //
       // Two wrong versions preceded this one. The first claimed the bytes are
       // never resolvable here - false: `seedConfirmedImage` calls the real
-      // `putImage`, so they are in this window's landing partition. The second
+      // `LandingImageWrite.put`, so they are in this window's landing partition. The second
       // asserted per-case survival and failed on state (2), which reported
       // "the bytes could not be read in time".
       //

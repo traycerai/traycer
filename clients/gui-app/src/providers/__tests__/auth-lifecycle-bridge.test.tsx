@@ -148,10 +148,26 @@ function resetAuth(
       status,
       profile: { userId, userName: email, email },
       contextMetadata: { userId, username: email },
+      signedOutCause: null,
+      namedRetirementAccountId: null,
     });
     return;
   }
+  if (status === "signed-out") {
+    // The launch default: signed out, naming no account. A case starts from it
+    // whatever the case before it did.
+    useAuthStore.getState().setSignedOutUnclassified();
+    return;
+  }
   useAuthStore.setState({ status, profile: null, contextMetadata: null });
+}
+
+/**
+ * A sign-out retires only the account it names; a signed-out status with no
+ * name is held and retires nothing. `setSignedOut` names the profile's account.
+ */
+function signOut(): void {
+  useAuthStore.getState().setSignedOut();
 }
 
 describe("<EpicSessionLifecycleBridge />", () => {
@@ -220,7 +236,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
     // Flip to signed-out.
     act(() => {
-      resetAuth("signed-out", null, null);
+      signOut();
     });
 
     expect(epicRegistry.size()).toBe(0);
@@ -311,7 +327,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     );
 
     act(() => {
-      resetAuth("signed-out", null, null);
+      signOut();
     });
 
     expect(settingsHostSelection()?.hostId ?? null).toBeNull();
@@ -619,7 +635,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     );
 
     act(() => {
-      resetAuth("signed-out", null, null);
+      signOut();
     });
 
     expect(useWatchHostStore.getState().scopedHostId).toBeNull();
@@ -658,7 +674,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     );
 
     act(() => {
-      resetAuth("signed-out", null, null);
+      signOut();
     });
 
     expect(useAddHostDialogStore.getState().open).toBe(false);

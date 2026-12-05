@@ -659,12 +659,14 @@ function resume(): void {
  */
 function startSignOutThatFails(): { readonly fail: () => void } {
   let reject: (error: Error) => void = () => undefined;
-  const storage = new Promise<void>((_resolve, no) => {
+  const storage = new Promise<never>((_resolve, no) => {
     reject = no;
   });
   const fail = (): void => reject(new Error("the credentials file is locked"));
   heldGates.push({ promise: storage, resolve: fail });
-  vi.spyOn(host.tokenStore, "delete").mockImplementation(() => storage);
+  vi.spyOn(host.tokenStore, "deleteIfAccount").mockImplementation(
+    () => storage,
+  );
   pendingSignOuts.push(service.signOut());
   return { fail };
 }

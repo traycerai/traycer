@@ -12,7 +12,7 @@ import {
 } from "./composer-canvas-persistence";
 
 /** What the read found: no retired record, a completed move, or a refusal. */
-type RetiredComposerAdoption = "none" | "moved" | "failed";
+export type RetiredComposerAdoption = "none" | "moved" | "failed";
 
 /**
  * Moves this device's chat drafts off the retired record keyed by chat id
@@ -45,7 +45,9 @@ type RetiredComposerAdoption = "none" | "moved" | "failed";
  * reads and writes only the retired key: it starts with no chat drafts and
  * never overwrites these.
  */
-function adoptLegacyComposerDrafts(storage: Storage): RetiredComposerAdoption {
+export function adoptLegacyComposerDrafts(
+  storage: Storage,
+): RetiredComposerAdoption {
   try {
     const retiredName = persistKey(STORE_KEYS.composerDraft);
     const retired = storage.getItem(retiredName);

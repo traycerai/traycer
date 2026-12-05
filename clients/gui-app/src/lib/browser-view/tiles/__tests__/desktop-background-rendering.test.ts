@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RunnerHostError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { installDesktopBackgroundRendering } from "../desktop-background-rendering";
 import {
   acquireBrowserMediaEntry,
@@ -48,8 +49,10 @@ function bridgeWith(
           status: "signed-out" as const,
           token: null,
           profile: null,
+          credentialVersion: 0,
         }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => idleDisposable,
     },
     backgroundRendering,
@@ -214,6 +217,8 @@ describe("installDesktopBackgroundRendering", () => {
   });
 
   it("resends an answer main never applied: a rejected setRequired does not deduplicate the next identical send", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fault = { code: "EACCES", name: "Error" };
     const sent: boolean[] = [];
     let reject = true;
     const uninstall = installDesktopBackgroundRendering(
@@ -222,16 +227,27 @@ describe("installDesktopBackgroundRendering", () => {
           sent.push(required);
           if (!reject) return Promise.resolve();
           reject = false;
-          return Promise.reject(new Error("ipc down"));
+          return Promise.reject(
+            new RunnerHostError({
+              runnerHostFault: fault,
+              displayMessage: "Permission denied on the local path",
+            }),
+          );
         },
       }),
     );
-    // The install's `false` was rejected, so main never applied it.
-    await vi.advanceTimersByTimeAsync(0);
-    expect(sent).toEqual([false]);
-
-    // The next `false` (uninstall) is the same value, but it must go out.
-    uninstall();
+    try {
+      // The install's `false` was rejected, so main never applied it.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toEqual([false]);
+      expect(warning).toHaveBeenCalledWith(
+        '[traycer-gui] {"source":"gui-app","level":"warn","message":"[browser-view] could not set background rendering","fields":{"required":false,"cause":{"code":"EACCES","name":"Error"}}}',
+      );
+    } finally {
+      // The next `false` (uninstall) is the same value, but it must go out.
+      uninstall();
+      warning.mockRestore();
+    }
     expect(sent).toEqual([false, false]);
   });
 });
