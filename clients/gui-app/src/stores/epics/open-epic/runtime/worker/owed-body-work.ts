@@ -59,24 +59,87 @@ export function completeUpdatesEqual(
   return a !== null && b !== null && Y.equalSnapshots(a, b);
 }
 
-/** Compare two complete source cuts, including deletion-only changes. */
-function compareCuts(left: Y.Snapshot, right: Y.Snapshot): -1 | 0 | 1 | null {
-  if (Y.equalSnapshots(left, right)) return 0;
-  if (snapshotContainsSnapshot(right, left)) return -1;
-  if (snapshotContainsSnapshot(left, right)) return 1;
-  return null;
+/** Restrict a captured cut to changes inside the requested source interval.
+ * Concurrent renderer and authority edits can give the same authored frame
+ * different surrounding histories. Its structs and deletions still coincide.
+ */
+function cutWithinInterval(
+  cut: Y.Snapshot,
+  start: Y.Snapshot,
+  end: Y.Snapshot,
+): Y.Snapshot {
+  if (snapshotContainsSnapshot(start, cut)) return start;
+  if (snapshotContainsSnapshot(cut, end)) return end;
+  if (
+    snapshotContainsSnapshot(end, cut) &&
+    snapshotContainsSnapshot(cut, start)
+  )
+    return cut;
+  const clocks = new Map(start.sv);
+  for (const [client, clock] of cut.sv) {
+    const shared = Math.min(clock, end.sv.get(client) ?? 0);
+    if (shared > (clocks.get(client) ?? 0)) clocks.set(client, shared);
+  }
+  const sharedDeletes = Y.createDeleteSet();
+  for (const [client, ranges] of end.ds.clients) {
+    const other = cut.ds.clients.get(client);
+    if (other === undefined) continue;
+    const shared = intersectRanges(ranges, other);
+    if (shared.length > 0) sharedDeletes.clients.set(client, shared);
+  }
+  return Y.createSnapshot(Y.mergeDeleteSets([start.ds, sharedDeletes]), clocks);
 }
 
-function splitAroundWrite(from: Y.Snapshot, to: Y.Snapshot, write: BodyWrite) {
-  if (
-    compareCuts(from, write.after) !== -1 ||
-    compareCuts(write.before, to) !== -1
-  )
+interface ClockRange {
+  readonly clock: number;
+  readonly len: number;
+}
+
+function intersectRanges(
+  left: readonly ClockRange[],
+  right: readonly ClockRange[],
+): ClockRange[] {
+  const result: ClockRange[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    const a = left[i];
+    const b = right[j];
+    const start = Math.max(a.clock, b.clock);
+    const aEnd = a.clock + a.len;
+    const bEnd = b.clock + b.len;
+    const end = Math.min(aEnd, bEnd);
+    if (end > start) result.push({ clock: start, len: end - start });
+    if (aEnd <= bEnd) i++;
+    if (bEnd <= aEnd) j++;
+  }
+  return result;
+}
+
+function sourceAtCut(
+  cut: Y.Snapshot,
+  write: BodyWrite,
+  start: Uint8Array,
+  end: Uint8Array,
+): Uint8Array | null {
+  if (Y.equalSnapshots(cut, write.before)) return write.start;
+  if (Y.equalSnapshots(cut, write.after)) return write.endpoint;
+  const history = new Y.Doc({ gc: false });
+  const projected = new Y.Doc();
+  try {
+    for (const bytes of [start, write.start, end, write.endpoint])
+      Y.applyUpdate(history, bytes);
+    Y.createDocFromSnapshot(history, cut, projected);
+    // A previously garbage-collected item cannot establish this intermediate cut.
+    return Y.equalSnapshots(Y.snapshot(projected), cut)
+      ? Y.encodeStateAsUpdate(projected)
+      : null;
+  } catch {
     return null;
-  const start = compareCuts(from, write.before);
-  const end = compareCuts(to, write.after);
-  if (start === null || end === null) return null;
-  return { prefix: start < 0, suffix: end > 0 };
+  } finally {
+    history.destroy();
+    projected.destroy();
+  }
 }
 
 interface PlacementTarget {
@@ -252,22 +315,29 @@ export class OwedBodyWork {
     ): boolean => {
       if (Y.equalSnapshots(from, to)) return true;
       for (const write of prior) {
-        const split = splitAroundWrite(from, to, write);
-        if (split === null) continue;
-        if (
-          split.prefix &&
-          !placeInterval(start, from, write.start, write.before)
-        )
-          return false;
+        const left = cutWithinInterval(write.before, from, to);
+        const right = cutWithinInterval(write.after, from, to);
+        if (Y.equalSnapshots(left, right)) continue;
+        if (!Y.equalSnapshots(left, from)) {
+          const prefix = sourceAtCut(left, write, start, end);
+          if (prefix === null || !placeInterval(start, from, prefix, left))
+            return false;
+        }
         if (!reuse(write)) return false;
-        return (
-          !split.suffix || placeInterval(write.endpoint, write.after, end, to)
-        );
+        if (Y.equalSnapshots(right, to)) return true;
+        const suffixBase = sourceAtCut(right, write, start, end);
+        return suffixBase !== null && placeInterval(suffixBase, right, end, to);
       }
       return writeInterval(start, from, end, to);
     };
     for (const write of prior) {
-      if (snapshotContainsSnapshot(before, write.after) && !reuse(write))
+      if (
+        Y.equalSnapshots(
+          cutWithinInterval(before, write.before, write.after),
+          write.after,
+        ) &&
+        !reuse(write)
+      )
         return { kind: "unplaced" };
     }
     if (!placeInterval(source.baseUpdate, before, source.localUpdate, after))

@@ -5,12 +5,18 @@ import type { OwedSource } from "@traycer-clients/shared/replica-runtime/worker/
 import {
   authoredBodyCut,
   captureRendererBodyCut,
+  combineBodyCutCaptures,
   type RendererBodyCutRef,
 } from "../renderer-body-cut";
 import { stageBodyObligation } from "../stage-artifact-body-replay";
 import type { StagedBodySettlement } from "../named-body-obligations";
-import { OwedBodyWork } from "../owed-body-work";
+import { OwedBodyWork, completeSnapshot } from "../owed-body-work";
 import { stageBodyCarries } from "../stage-body-carries";
+
+import { createArtifactRoomTier } from "../../artifact-room-tier";
+import { snapshotContainsSnapshot } from "../../body-update-coverage";
+import { encodeDocStateVectorBase64 } from "../../dirty-watermark";
+import { createRendererRuntimeEnvironment } from "../../runtime-environment";
 
 const artifactId = "held-first-write";
 const bodyName = artifactBodyFragmentName(artifactId);
@@ -658,3 +664,250 @@ it.each(["old-first", "old-last"] as const)(
     ).toBe(true);
   },
 );
+
+function transactionUpdate(doc: Y.Doc, write: () => void): Uint8Array {
+  const frames: Uint8Array[] = [];
+  const observe = (bytes: Uint8Array) => frames.push(bytes);
+  doc.on("update", observe);
+  try {
+    write();
+  } finally {
+    doc.off("update", observe);
+  }
+  if (frames.length !== 1)
+    throw new Error("expected the one frame produced by the transaction");
+  return frames[0];
+}
+
+it("reuses the authored key across incomparable real worker and renderer captures", () => {
+  const binding = "same-binding";
+  const tier = createArtifactRoomTier({
+    environment: createRendererRuntimeEnvironment(),
+    session: {
+      transportStatus: () => "open",
+      permissionRole: () => "owner",
+      writeGateRole: () => "owner",
+      isWritableRole: () => true,
+      hasFreshRootSnapshotForOpenCycle: () => true,
+      canSendBodyWrites: () => true,
+      degradedReason: () => null,
+    },
+    send: () => ({ kind: "sent" }),
+    onDivergenceChanged: () => undefined,
+    isDisposed: () => false,
+    budget: null,
+  });
+  onTestFinished(() => tier.dispose());
+  tier.acquireSync(artifactId);
+  const seed = replica(101, ["alpha", "bravo", "charlie"]);
+  const bytes = Y.encodeStateAsUpdate(seed);
+  tier.applySnapshot({
+    artifactRoomId: artifactId,
+    docGuid: "source",
+    snapshotBytes: bytes,
+    hostStateVectorBase64: encodeDocStateVectorBase64(seed),
+    seed: "full",
+  });
+  const attachment = tier.statedAttachment(artifactId);
+  if (attachment === null) throw new Error("expected a real tier attachment");
+  tier.noteOfferedAttachment(artifactId, attachment);
+  const author = replica(102, bytes);
+  const peer = replica(103, bytes);
+  const deletion = transactionUpdate(author, () =>
+    author.getXmlFragment(bodyName).delete(0, 1),
+  );
+  const admit = (
+    update: Uint8Array,
+    localSequence: number,
+    currentAttachment: string,
+  ) =>
+    tier.admitLocalEdit(artifactId, {
+      docGuid: "source",
+      attachment: currentAttachment,
+      update,
+      localSequence,
+      binding,
+    });
+  expect(admit(deletion, 1, "superseded")).toBe("refused");
+
+  const peerUpdate = transactionUpdate(peer, () =>
+    leaf(peer, 1).insert(5, " peer"),
+  );
+  tier.applyUpdate(
+    artifactId,
+    peerUpdate,
+    encodeDocStateVectorBase64(peer),
+    "source",
+  );
+  const beforeKey = Y.encodeStateAsUpdate(author);
+  // Encoding against a vector would include the earlier deletion and spoil
+  // the distinction between what only the renderer and only the worker saw.
+  const key = transactionUpdate(author, () =>
+    leaf(author, 1).insert(7, " key"),
+  );
+  expect(admit(key, 2, attachment)).toBe("worker-owned");
+
+  const cut = (
+    sequence: number,
+    base: Uint8Array,
+    raw: Uint8Array,
+  ): RendererBodyCutRef => ({
+    artifactId,
+    binding,
+    attachment,
+    cutId: `cut-${String(sequence)}`,
+    sequence,
+    isOwed: () => true,
+    state: () => "recoverable",
+    workerAttachment: () => null,
+    retire: () => {},
+    capture: () =>
+      captureRendererBodyCut(
+        "source",
+        sequence,
+        { previous: null, update: base },
+        raw,
+      ),
+  });
+  const keyCut = cut(2, beforeKey, key);
+  const cuts = [cut(1, bytes, deletion), keyCut];
+  const withWorker = combineBodyCutCaptures(
+    tier.readCarryManifest({ artifactId }),
+    cuts,
+  );
+  const rendererOnly = combineBodyCutCaptures(
+    { bodies: [], complete: false, bodyComplete: true },
+    cuts,
+  );
+  const workerKey = withWorker.bodies.find((body) =>
+    body.rendererCuts?.includes(keyCut),
+  );
+  const rendererKey = rendererOnly.bodies.find((body) =>
+    body.rendererCuts?.includes(keyCut),
+  );
+  if (workerKey === undefined || rendererKey === undefined)
+    throw new Error("expected both real reads to represent the authored key");
+  const a = completeSnapshot(workerKey.source.localUpdate);
+  const b = completeSnapshot(rendererKey.source.localUpdate);
+  if (a === null || b === null)
+    throw new Error("expected both endpoints to decode completely");
+  expect([
+    snapshotContainsSnapshot(a, b),
+    snapshotContainsSnapshot(b, a),
+  ]).toEqual([false, false]);
+
+  const authority = replica(201, ["alpha", "bravo", "charlie"]);
+  const target = Y.encodeStateAsUpdate(authority);
+  const work = new OwedBodyWork();
+  const offer = (capture: typeof withWorker, client: number) =>
+    stageBodyCarries(
+      artifactId,
+      replica(client, target),
+      capture.bodies.map((body) => ({
+        ...body,
+        work,
+        sourceBinding: binding,
+      })),
+    );
+  const first = offer(withWorker, 301);
+  const retry = offer(rendererOnly, 302);
+  expect([first.unplacedCarries, retry.unplacedCarries]).toEqual([[], []]);
+  for (const hosted of deliveredInBothOrders(
+    target,
+    requireWrite(first.update),
+    retry.update,
+  )) {
+    expect(
+      hosted
+        .getXmlFragment(bodyName)
+        .toArray()
+        .map((_, index) => leaf(hosted, index).toJSON()),
+    ).toEqual(["bravo", "charlie key"]);
+    expect(ids(hosted)).toEqual(ids(authority).slice(1));
+  }
+});
+
+it("reuses an overlapping source edit when the offered intervals carry independent ambient histories", () => {
+  const origin = replica(101, ["alpha", "bravo", "charlie", "ambient"]);
+  const initial = Y.encodeStateAsUpdate(origin);
+  const ambientA = replica(111, initial);
+  const ambientB = replica(112, initial);
+  const ambientOld = transactionUpdate(ambientA, () =>
+    leaf(ambientA, 3).insert(7, " old peer"),
+  );
+  const ambientNew = transactionUpdate(ambientB, () =>
+    leaf(ambientB, 3).insert(7, " new peer"),
+  );
+  const head = transactionUpdate(origin, () =>
+    leaf(origin, 0).insert(5, " head"),
+  );
+  const afterHead = Y.encodeStateAsUpdate(origin);
+  const middle = transactionUpdate(origin, () =>
+    leaf(origin, 1).insert(5, " middle"),
+  );
+  const tail = transactionUpdate(origin, () =>
+    leaf(origin, 2).insert(7, " tail"),
+  );
+  const work = new OwedBodyWork();
+  const attachment = "source-attachment";
+  const binding = "source-binding";
+  const later: OwedSource = {
+    ...captureRendererBodyCut(
+      "source",
+      3,
+      {
+        previous: null,
+        update: Y.mergeUpdates([afterHead, ambientOld]),
+      },
+      Y.mergeUpdates([middle, tail]),
+    ),
+    cutId: "later-with-old-peer",
+    sourceAttachment: attachment,
+  };
+  const earlier: OwedSource = {
+    ...captureRendererBodyCut(
+      "source",
+      2,
+      {
+        previous: null,
+        update: Y.mergeUpdates([initial, ambientNew]),
+      },
+      Y.mergeUpdates([head, middle]),
+    ),
+    cutId: "earlier-with-new-peer",
+    sourceAttachment: attachment,
+  };
+  const firstEndpoint = completeSnapshot(later.localUpdate);
+  const secondEndpoint = completeSnapshot(earlier.localUpdate);
+  if (firstEndpoint === null || secondEndpoint === null)
+    throw new Error(
+      "expected complete endpoints with independent peer context",
+    );
+  expect([
+    snapshotContainsSnapshot(firstEndpoint, secondEndpoint),
+    snapshotContainsSnapshot(secondEndpoint, firstEndpoint),
+  ]).toEqual([false, false]);
+
+  const authority = replica(201, ["alpha", "bravo", "charlie", "ambient"]);
+  const seed = Y.encodeStateAsUpdate(authority);
+  const stage = (source: OwedSource, client: number) =>
+    stageBodyCarries(artifactId, replica(client, seed), [
+      { source, work, sourceBinding: binding },
+    ]);
+  const first = stage(later, 301);
+  const retry = stage(earlier, 302);
+  expect([first.unplacedCarries, retry.unplacedCarries]).toEqual([[], []]);
+  for (const hosted of deliveredInBothOrders(
+    seed,
+    requireWrite(first.update),
+    retry.update,
+  )) {
+    expect([0, 1, 2, 3].map((index) => leaf(hosted, index).toJSON())).toEqual([
+      "alpha head",
+      "bravo middle",
+      "charlie tail",
+      "ambient",
+    ]);
+    expect(ids(hosted)).toEqual(ids(authority));
+  }
+});
