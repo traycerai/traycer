@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { WINDOWS_RESTORE_UNCONFIRMED } from "../../windows-task-restoration";
 import { createHash } from "node:crypto";
 import {
@@ -6123,7 +6124,7 @@ describe("Windows startService post-/Run spawn verification", () => {
 
     const controller = createWindowsController(runner, noTimingDeps);
     await expect(
-      controller.start(serviceLabelFor("staging")),
+      controller.start(serviceLabelFor("staging"), traycerDataRoot()),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       message: expect.stringContaining("Last Run Result: 0x1"),
@@ -6173,7 +6174,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     const runner: ProcessRunner = async () => success("");
     const controller = createWindowsController(runner, noTimingDeps);
     await expect(
-      controller.start(serviceLabelFor("staging")),
+      controller.start(serviceLabelFor("staging"), traycerDataRoot()),
     ).resolves.toBeUndefined();
     expect(polls).toBeGreaterThanOrEqual(2);
   });
@@ -6307,6 +6308,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     try {
       await createWindowsController(runner, noTimingDeps).start(
         serviceLabelFor("staging"),
+        traycerDataRoot(),
       );
     } catch (error) {
       caught = error;
@@ -6366,6 +6368,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     try {
       await createWindowsController(runner, noTimingDeps).start(
         serviceLabelFor("staging"),
+        traycerDataRoot(),
       );
     } catch (error) {
       caught = error;
@@ -6442,6 +6445,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     try {
       await createWindowsController(runner, noTimingDeps).start(
         serviceLabelFor("staging"),
+        traycerDataRoot(),
       );
     } catch (error) {
       caught = error;
@@ -6584,6 +6588,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     try {
       await createWindowsController(runner, noTimingDeps).start(
         serviceLabelFor("staging"),
+        traycerDataRoot(),
       );
     } catch (error) {
       caught = error;
@@ -10359,7 +10364,7 @@ describe("Windows controller — spawn-edge placement", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await runWithLeaseAtServiceSpawnEdge(publish, () =>
-      controller.start(serviceLabelFor("staging")),
+      controller.start(serviceLabelFor("staging"), traycerDataRoot()),
     );
 
     expectPublishImmediatelyPrecedes(log, "/Run");
@@ -10542,7 +10547,7 @@ describe("Windows controller — spawn-edge placement", () => {
 
     const rejection: unknown = await runWithLeaseAtServiceSpawnEdge(
       publish,
-      () => controller.start(serviceLabelFor("staging")),
+      () => controller.start(serviceLabelFor("staging"), traycerDataRoot()),
     ).catch((cause: unknown) => cause);
 
     expect(rejection).toBe(publishError);

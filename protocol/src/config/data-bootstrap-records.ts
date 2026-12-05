@@ -335,7 +335,7 @@ async function replacePair<T>(input: {
  */
 export async function writeFileAtomic(
   path: string,
-  data: string,
+  data: string | Uint8Array,
 ): Promise<void> {
   const tmp = `${path}.${randomUUID()}.tmp`;
   try {

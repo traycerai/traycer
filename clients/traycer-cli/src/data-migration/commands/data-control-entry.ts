@@ -1,9 +1,10 @@
 import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { Command, CommanderError } from "commander";
+import { Command, CommanderError, Option } from "commander";
 import { clientProcessIncarnationProbe } from "@traycer-clients/shared/host-lock/data-migration-admission";
 import { evaluateStartupGate } from "@traycer/protocol/config/data-bootstrap-records";
 import {
+  migrationIdSchema,
   sha256DigestSchema,
   type Sha256Digest,
 } from "@traycer/protocol/config/data-migration-contracts";
@@ -25,6 +26,8 @@ import {
   writeStderr,
   writeStdout,
 } from "../../runner/std-write";
+import { UnexpectedDataAbort } from "../engine/engine-types";
+import { moveFailureLabel } from "../engine/migration-engine";
 import { productionMigrationEngineDeps } from "../engine/engine-deps";
 import { DATA_ROOT_AVAILABILITY } from "./data-availability";
 import { dataCleanup } from "./data-cleanup";
@@ -268,6 +271,7 @@ export function buildDataProgram(
       .description(
         "Continue an interrupted move, or with --rollback put everything back (only before the move took effect)",
       )
+      .addOption(new Option("--automatic <id>").hideHelp())
       .option(
         "--rollback",
         "Put everything back in the old folder instead of continuing",
@@ -282,6 +286,18 @@ export function buildDataProgram(
         "Accept exactly the reported session impact (the digest it printed)",
       ),
   ).action(async (opts: Record<string, unknown>) => {
+    const automatic = migrationIdSchema.safeParse(opts.automatic);
+    if (opts.automatic !== undefined && !automatic.success) {
+      settle(
+        failed(
+          CLI_ERROR_CODES.INVALID_ARGUMENT,
+          "That is not a migration id.",
+          null,
+          [],
+        ),
+      );
+      return;
+    }
     const accept = digestOption(opts.acceptSessionImpact);
     if (accept === "invalid") {
       settle(
@@ -296,6 +312,7 @@ export function buildDataProgram(
     }
     settle(
       await dataRecover(deps, {
+        automatic: automatic.success ? automatic.data : null,
         rollback: opts.rollback === true,
         restoreRecord: opts.restoreRecord === true,
         yes: opts.yes === true,
@@ -359,14 +376,13 @@ function renderError(code: CliErrorCode, message: string, json: boolean): void {
   render(failed(code, message, null, []), json);
 }
 
-/**
- * Run one `traycer data ...` invocation and exit. Ctrl+C asks the engine to
- * stop at its next safe point; the journal keeps the phase, so
- * `traycer data recover` continues or rolls back from there.
- */
 /** How long an aborted command may take to reach a safe point after an unexpected failure. */
 const FATAL_SETTLE_CEILING_MS = 5 * 60_000;
 
+/**
+ * Run one `traycer data ...` invocation and exit. Ctrl+C lets the engine
+ * reach its next safe point before the process exits.
+ */
 export async function runDataControlEntry(
   argv: readonly string[],
 ): Promise<void> {
@@ -440,10 +456,10 @@ export async function runDataControlEntry(
   const onFatal = (cause: unknown): void => {
     if (state.fatal) return;
     state.fatal = true;
-    abort.abort();
+    abort.abort(new UnexpectedDataAbort(cause));
     renderError(
       CLI_ERROR_CODES.UNEXPECTED,
-      `unexpected failure (${cause instanceof Error ? cause.message : String(cause)}); run \`traycer data status\``,
+      `unexpected failure (${moveFailureLabel(cause)}); run \`traycer data status\``,
       io.json,
     );
     if (!state.inFlight) {
@@ -460,14 +476,6 @@ export async function runDataControlEntry(
   };
   process.on("unhandledRejection", onFatal);
   process.on("uncaughtException", onFatal);
-  const onInterrupt = (): void => {
-    if (abort.signal.aborted) return;
-    io.note(
-      "Stopping at the next safe point; `traycer data recover` continues or rolls back from there.",
-    );
-    abort.abort();
-  };
-  process.on("SIGINT", onInterrupt);
   let jsonOut = "";
   const program = buildDataProgram(
     productionDataCommandDeps(io, abort.signal),
@@ -478,6 +486,30 @@ export async function runDataControlEntry(
       jsonOut += text;
     },
   );
+  let activeCommand: string | null = null;
+  program.hook("preAction", (_program, command) => {
+    activeCommand = command.name();
+  });
+  const onInterrupt = (): void => {
+    if (abort.signal.aborted) return;
+    switch (activeCommand) {
+      case "cleanup":
+        io.note(
+          "Stopping cleanup. Files already deleted stay deleted. Run `traycer data cleanup` again with the same move ID to continue.",
+        );
+        break;
+      case "migrate":
+      case "recover":
+        io.note(
+          "Stopping. If the move hasn't taken effect yet, Traycer puts everything back and starts again from the old folder.",
+        );
+        break;
+      default:
+        io.note("Stopping.");
+    }
+    abort.abort();
+  };
+  process.on("SIGINT", onInterrupt);
   let exitCode = 0;
   state.inFlight = true;
   try {

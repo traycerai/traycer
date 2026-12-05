@@ -245,8 +245,9 @@ async function runCleanup(
   if (
     journal.phase === "complete" &&
     journal.cleanupProgress?.finished === true
-  )
+  ) {
     return { kind: "done", journal };
+  }
   if (
     journal.phase !== "activated" &&
     journal.phase !== "complete" &&
@@ -335,6 +336,11 @@ async function runCleanup(
       );
     }
     // The last pass removed the root itself before recording completion.
+    await deps.moveTask?.remove(
+      session.coordinatorLock,
+      journal.id,
+      bootstrapDir,
+    );
     const done = await session.advance({
       phase: "complete",
       cleanupProgress: { ...progress, finished: true },
@@ -381,6 +387,11 @@ async function runCleanup(
     deps.platform,
   );
   if (provider.length > 0) throw new EngineStop("blocked", provider, null);
+  await deps.moveTask?.remove(
+    session.coordinatorLock,
+    journal.id,
+    bootstrapDir,
+  );
   if (!resuming)
     await session.advance({ phase: "cleaning", cleanupProgress: progress });
 
