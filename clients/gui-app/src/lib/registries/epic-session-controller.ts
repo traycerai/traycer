@@ -2014,6 +2014,7 @@ function createEpicSessionController(): EpicSessionController {
       (current === null ||
         (current.hostId === POOL_HOST_ID &&
           (entry.presentation.kind === "failed" ||
+            entry.poolRetry !== null ||
             needsPoolReplacement(entry))))
     ) {
       startRepoint({
@@ -2512,6 +2513,15 @@ function createEpicSessionController(): EpicSessionController {
       // coordinator closes the tab. Presenting it "failed" offered a Retry
       // that meets the same verdict.
       if (state.accessLost || state.epicDeleted !== null) return true;
+      if (
+        state.poolTaskStatus === "replace" &&
+        !isEpicSessionHandleDead(nextHandle)
+      ) {
+        // This authority detached before installation. Start its successor
+        // against the same mounted handle, which still owns the pending edits.
+        bumpRetry(entry);
+        return false;
+      }
       if (
         state.poolTaskStatus === "failed" ||
         isEpicSessionHandleDead(nextHandle)
