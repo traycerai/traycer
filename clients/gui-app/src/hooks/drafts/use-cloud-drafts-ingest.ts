@@ -2,8 +2,7 @@ import {
   desktopLandingSends,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
-import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import { webCryptoSha256Hex } from "@traycer-clients/shared/cloud-chat/bytes";
@@ -23,17 +22,20 @@ import { draftDocumentFromCloudHead } from "@/lib/drafts/cloud-draft-apply";
 import {
   abandonCloudDraftHeadRead,
   beginCloudDraftHeadRead,
+  captureDraftMirrorApplyLifetime,
   cloudDraftHeadKey,
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
   flushAbsentOwnCloudDrafts,
   ingestCloudDraftSummary,
   noteCloudDraftHeadHost,
+  readDesktopDraftMirrorAccountLifetime,
   releaseCloudDraftHeadRead,
   reserveCloudDraftIngestFence,
   reserveCloudDraftSweepFence,
   settleCloudDraftHeadWithoutApply,
   subscribeCloudDraftHeadAbandoned,
+  subscribeDraftMirrorSessions,
   sweepAbsentCloudDraftMirrors,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
@@ -78,6 +80,11 @@ export function useCloudDraftsIngest(
   hostId: string | null,
 ): void {
   const directory = useCloudDraftsDirectory(client, hostId);
+  const accountLifetime = useSyncExternalStore(
+    subscribeDraftMirrorSessions,
+    readDesktopDraftMirrorAccountLifetime,
+    () => null,
+  );
   const landingRetirementsReady = useLandingSendStamps(
     ({ view }) => !desktopLandingSends() || view !== null,
   );
@@ -97,7 +104,13 @@ export function useCloudDraftsIngest(
     nudged.current = { fenceSeq: -1, ids: new Set() };
   }, [directory.scopeId]);
   useEffect(() => {
-    if (!directory.visible || client === null || hostId === null) return;
+    if (
+      !directory.visible ||
+      client === null ||
+      hostId === null ||
+      accountLifetime !== readDesktopDraftMirrorAccountLifetime()
+    )
+      return;
     // The verdict is re-read by the port before every head and part request,
     // as `use-cloud-chat-queries` does: a session demoted mid-ingest stops the
     // next read rather than the reads already in flight.
@@ -106,8 +119,10 @@ export function useCloudDraftsIngest(
     );
     // The reads below are detached, so a host or scope change while one is in
     // flight would otherwise let it hand a stale record to the global draft
-    // stores. `ingestCloudDraftSummary` validates neither.
+    // stores. The same lifetime guards both the read and the eventual install.
     const scope = new AbortController();
+    const accountIsCurrent = captureDraftMirrorApplyLifetime();
+    const readIsCurrent = () => !scope.signal.aborted && accountIsCurrent();
     // Two teardown obligations, and both exist because a head is claimed in
     // the coordinator BEFORE the work that settles it finishes:
     //   - a pending retry is waiting on a timer, and
@@ -139,7 +154,6 @@ export function useCloudDraftsIngest(
     const exhaustedKeys = new Set<string>();
     const exhaustedKeyOf = (summary: CloudChatSummary): string =>
       `${cloudDraftHeadKey(summary)}@${summary.publishedAt ?? "unpublished"}`;
-    const tornDown = (): boolean => scope.signal.aborted;
     const foreign = directory.chats.filter(
       (chat) => chat.ownerHostId !== hostId,
     );
@@ -236,6 +250,7 @@ export function useCloudDraftsIngest(
         unsettledKeys.delete(key);
       };
       const attemptRead = async (attempt: number): Promise<void> => {
+        if (!readIsCurrent()) return;
         // A retry runs on a timer, and the claim it is retrying may be gone
         // by then. Two ways, told apart by what the guard says about the
         // head now. A newer head's read displaced it and is applying: the
@@ -260,12 +275,6 @@ export function useCloudDraftsIngest(
         // snapshot settling during the read must not sweep the mirror this
         // head is about to refresh (and clear its active surface with it).
         reserveCloudDraftIngestFence(summary.identity.chatId);
-        // And the ACCOUNT this read is for, captured at the same point and for
-        // the same reason. A head read that finishes after a switch carries the
-        // previous account's draft; capturing the owner where the apply STARTS
-        // reads the new one and installs that text under it. The request knows
-        // whose it is; its continuation does not.
-        const readOwner = currentDraftBlobOwnerId();
         let outcome: CloudDraftReadOutcome;
         try {
           outcome = await readCloudDraft({
@@ -275,7 +284,7 @@ export function useCloudDraftsIngest(
           });
         } catch (error: unknown) {
           // Teardown owns the claim once the scope is aborted - see above.
-          if (scope.signal.aborted) return;
+          if (!readIsCurrent()) return;
           const nextAttempt = attempt + 1;
           if (nextAttempt >= MAX_HEAD_READ_ATTEMPTS) {
             // Out of attempts. Give the claim back so a later run of this
@@ -302,7 +311,7 @@ export function useCloudDraftsIngest(
           pendingTimers.add(timer);
           return;
         }
-        if (scope.signal.aborted) return;
+        if (!readIsCurrent()) return;
         // A SETTLED refusal - unpublished, corrupt, needs-newer-app - is
         // settled in the coordinator rather than retried: it is terminal for
         // THIS head, and a head that later publishes arrives under a new
@@ -336,13 +345,13 @@ export function useCloudDraftsIngest(
             hostId,
             summary,
             document,
-            readOwner,
+            readIsCurrent,
           });
-          settle();
+          if (readIsCurrent()) settle();
         } catch (error: unknown) {
           // Re-read through the scope: the earlier check narrowed the
           // property, and the await above may have torn the effect down.
-          if (tornDown()) return;
+          if (!readIsCurrent()) return;
           // The store is the only projection this row has on this device, so
           // a failed apply (a blob read or write that threw) is retried on
           // the same bounded schedule as a failed head read; nothing else
@@ -393,7 +402,7 @@ export function useCloudDraftsIngest(
     // claimed it first).
     const unsubscribeAbandoned = subscribeCloudDraftHeadAbandoned(
       (abandoned, cause) => {
-        if (tornDown()) return;
+        if (!readIsCurrent()) return;
         const abandonedKey = cloudDraftHeadKey(abandoned);
         // What THIS run lists under the head's key, which is what it would
         // read, and whose publication is what it may have exhausted.
@@ -426,7 +435,7 @@ export function useCloudDraftsIngest(
         // walk and read each once. A mount torn down alone (a tab closed)
         // still wakes the survivors, one microtask later.
         queueMicrotask(() => {
-          if (tornDown() || ignored() || guardMaySkip(listed)) return;
+          if (!readIsCurrent() || ignored() || guardMaySkip(listed)) return;
           startRead(listed);
         });
       },
@@ -444,6 +453,7 @@ export function useCloudDraftsIngest(
       unsettledKeys.clear();
     };
   }, [
+    accountLifetime,
     client,
     directory.chats,
     directory.settled,

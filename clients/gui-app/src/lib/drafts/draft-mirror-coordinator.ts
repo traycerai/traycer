@@ -86,10 +86,11 @@ import {
   dropLandingAbsentFromList,
   landingDraftIsDirty,
   landingDraftRememberSynced,
+  landingDraftsUseDesktopProjection,
   landingRowIsForeign,
   rememberLandingBlobsOnHost,
   reopenLandingDraftView,
-  resetLandingMirrorEvidence,
+  restoreLandingMirrorsAfterAccountChange,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -221,8 +222,15 @@ export function subscribeDraftMirrorSessions(listener: () => void): () => void {
 const stoppedSessionListeners = new Set<() => void>();
 let draftMirrorAccountLifetime = 0;
 
-export function readDraftMirrorAccountLifetime(): number {
-  return draftMirrorAccountLifetime;
+export function readDesktopDraftMirrorAccountLifetime(): number | null {
+  return landingDraftsUseDesktopProjection()
+    ? draftMirrorAccountLifetime
+    : null;
+}
+
+export function captureDraftMirrorApplyLifetime(): () => boolean {
+  const lifetime = draftMirrorAccountLifetime;
+  return () => draftMirrorAccountLifetime === lifetime;
 }
 
 export function subscribeDraftMirrorStopped(listener: () => void): () => void {
@@ -909,15 +917,15 @@ function inheritLandingTab(
  * composer and, worse, gives its images a live root there - which is why no
  * amount of fencing at the byte layer is sufficient on its own.
  */
-function applyStillOwned(
-  applyOwner: string | null,
+function applyWasAbandoned(
+  stillCurrent: () => boolean,
   document: DraftDocument,
 ): boolean {
-  if (currentDraftBlobOwnerId() === applyOwner) return true;
-  appLogger.warn("[draft-mirror] dropped an apply after an identity change", {
+  if (stillCurrent()) return false;
+  appLogger.warn("[draft-mirror] dropped an apply after its lifetime ended", {
     draft: document.draftId,
   });
-  return false;
+  return true;
 }
 
 /**
@@ -1046,11 +1054,8 @@ async function applyHostDocument(
   document: DraftDocument,
   stashImages: ReadonlyMap<string, ImageBlob> | null,
   onQueued: (() => void) | null,
-  sessionIsCurrent: (() => boolean) | null,
+  stillCurrent: () => boolean,
 ): Promise<boolean> {
-  const applyOwner = currentDraftBlobOwnerId();
-  const stillCurrent =
-    sessionIsCurrent ?? (() => applyStillOwned(applyOwner, document));
   if (!stillCurrent()) return false;
   const holderId = holdDocumentBlobs(document);
   try {
@@ -1136,7 +1141,7 @@ async function applyHeldHostDocument(
   if (prefetched === "abandoned") return false;
   // A stash row WAS converted into a landing draft, so its hashes are rooted.
   if (prefetched === "ingested") return true;
-  if (!stillCurrent()) return false;
+  if (applyWasAbandoned(stillCurrent, document)) return false;
   if (rejectRetiredDraftDocument(document)) return false;
   if (document.kind === "stash-entry") {
     return convertStashDocument(
@@ -1168,7 +1173,7 @@ async function installLandingHostDocument(
   onQueued?.();
   await turn;
   // The owner first: the retirement check binds deletes to the current account.
-  if (!stillCurrent()) return false;
+  if (applyWasAbandoned(stillCurrent, document)) return false;
   // Re-checked after the turn: a delete routed meanwhile retired it.
   if (rejectRetiredDraftDocument(document)) return false;
   // A re-key moves the row to this document's id; the row is live and its
@@ -1765,7 +1770,8 @@ export function acquireDraftMirrorSession(
   const existing = sessions.get(args.hostId);
   if (
     existing !== undefined &&
-    existing.accountId === currentDraftBlobOwnerId()
+    (!landingDraftsUseDesktopProjection() ||
+      existing.accountId === currentDraftBlobOwnerId())
   ) {
     existing.refCount += 1;
     return existing.session;
@@ -1800,7 +1806,8 @@ export function retryDraftMirrorSession(args: AcquireDraftMirrorArgs): void {
   if (
     version === null ||
     entry === undefined ||
-    entry.accountId !== currentDraftBlobOwnerId()
+    (landingDraftsUseDesktopProjection() &&
+      entry.accountId !== currentDraftBlobOwnerId())
   )
     return;
 
@@ -1931,10 +1938,11 @@ useAuthStore.subscribe((state, previous) => {
   const accountId = state.contextMetadata?.userId ?? null;
   if (accountId === (previous.contextMetadata?.userId ?? null)) return;
   draftMirrorAccountLifetime += 1;
+  if (!landingDraftsUseDesktopProjection()) return;
   for (const [hostId, entry] of sessions) {
     if (entry.accountId !== accountId) closeDraftMirrorSession(hostId, entry);
   }
-  resetLandingMirrorEvidence();
+  restoreLandingMirrorsAfterAccountChange();
   notifySessionListeners();
 });
 
@@ -2115,7 +2123,12 @@ export function collectDraftMirrorDirtyWrites(
 export async function applyIncomingDraftDocument(
   document: DraftDocument,
 ): Promise<void> {
-  await applyHostDocument(document, null, null, null);
+  await applyHostDocument(
+    document,
+    null,
+    null,
+    captureDraftMirrorApplyLifetime(),
+  );
 }
 
 export async function ingestCloudDraftSummary(input: {
@@ -2123,11 +2136,13 @@ export async function ingestCloudDraftSummary(input: {
   readonly summary: CloudChatSummary;
   readonly document: DraftDocument;
   /**
-   * The account the head read was ISSUED under. See below: a continuation
-   * cannot ask who it belongs to, it can only be told.
+   * The lifetime that issued the read, including the caller's cancellation.
    */
-  readonly readOwner: string | null;
+  readonly readIsCurrent: () => boolean;
 }): Promise<void> {
+  const stillCurrent = () =>
+    input.readIsCurrent() && cloudDraftHeadClaimStands(input.summary);
+  if (!stillCurrent()) return;
   if (input.summary.ownerHostId === input.hostId) return;
   // A host-bound surface is never a replica here. `applyComposerHostDocument`
   // keys on the target's task and chat, so ingesting another host's
@@ -2147,19 +2162,6 @@ export async function ingestCloudDraftSummary(input: {
   // snapshot. Ownership never moves, so there is nothing else to admit: a
   // dirty own row keeps its content (`applyLandingHostDocument`), and a
   // replica head is exactly what the directory is for.
-  // The ACCOUNT this ingest belongs to. Taken from the CALLER, which captured
-  // it when it issued the head read - reading it here would answer with
-  // whoever holds the window now, which is the whole failure: a read that
-  // started under A and finished under B would install A's text under B with
-  // every check agreeing.
-  const ingestOwner = input.readOwner;
-  // A head read under another account decides nothing about this one: the
-  // claim is released, like every refusal about the moment, or a reader
-  // that switched A -> B -> A would find its own stale claim and never ask.
-  if (currentDraftBlobOwnerId() !== ingestOwner) {
-    releaseCloudDraftHeadRead(input.summary);
-    return;
-  }
   // A stash row's bytes have to arrive WITH it. `ingestRemote` is idempotent
   // by entry id and the images ride the same durable write as the row, so
   // there is no second chance after the apply - which is why this fetch is
@@ -2183,27 +2185,20 @@ export async function ingestCloudDraftSummary(input: {
   const stashImages = fetchesStashImages
     ? await recoverCloudStashImages(input)
     : null;
-  // Keyed on whether this SUSPENDED, not on what came back. The fetch answers
-  // `null` for a stash document too - no hashes, no mounted client, a read that
-  // threw - and every one of those still awaited, so every one of them still
-  // needs the account re-asked before this document is applied.
-  if (fetchesStashImages && currentDraftBlobOwnerId() !== ingestOwner) {
-    releaseCloudDraftHeadRead(input.summary);
-    return;
-  }
   // A newer head of the row claimed or installed while this read was in
   // flight (two host-scoped directory caches list successive heads at once).
   // The settle below would leave that record alone, but the apply has to be
   // refused too: a cloud document carries a synthetic revision, so the store
   // would take the older head over the newer one and the row would show it
   // for as long as the newer record stands.
-  if (!cloudDraftHeadClaimStands(input.summary)) return;
+  if (!stillCurrent()) return;
   const installed = await applyHostDocument(
     input.document,
     stashImages,
     null,
-    null,
+    stillCurrent,
   );
+  if (!stillCurrent()) return;
   // What the guard remembers about this head. An installed landing head is
   // remembered WITH its mirror's id, so the record ends when that mirror
   // leaves the store. An installed new-chat or stash document has no mirror
@@ -2212,7 +2207,7 @@ export async function ingestCloudDraftSummary(input: {
   // (stash already worked this way, `retiredStashIdsThisSession`). A landing
   // head refused because its id is RETIRED here is settled too (a landing
   // pending delete is such a retirement receipt). Every other refusal - a
-  // newer apply, an identity that changed under the read, a dirty local row
+  // newer apply or a dirty local row
   // - is about this moment, not this head, so the record is released and
   // the next mount asks again, as it always did.
   if (installed) {
@@ -2225,27 +2220,14 @@ export async function ingestCloudDraftSummary(input: {
   } else {
     releaseCloudDraftHeadRead(input.summary);
   }
-  // No row took it, so this document roots nothing and there is nothing for
-  // recovery to fetch FOR - whether it was retired, fenced by a pending
-  // delete, beaten by a newer apply, refused as an older revision, or kept out
-  // by a dirty local row. The owner re-check below covers only the last of
-  // those, which is why it is not enough on its own.
+  // An abandoned apply roots no images for recovery.
   if (!installed) return;
-  // An apply that abandoned installed no row, so this document roots nothing
-  // and there is nothing for recovery to fetch FOR. Running it anyway is not
-  // merely wasted: recording its sources spends slots in a shared, per-digest
-  // candidate list and can evict the address of the account that IS being
-  // served. `applyHostDocument` swallows its own abandonment, so the condition
-  // is re-derived here rather than returned from it.
-  if (currentDraftBlobOwnerId() === ingestOwner) {
-    recoverIngestedCloudDraftImages(input);
-  }
+  recoverIngestedCloudDraftImages(input);
   // The ingesting host is a host of the ROW too: a later head of the row
   // installed through another host registers it for that head's images when
   // its directory is still cached at this one. Noted AFTER its own sources
   // are recorded above, so the note's registration for this head is the
-  // registry's no-op; when the account moved and recovery was skipped, the
-  // note still marks the host on the row and registers nothing.
+  // registry's no-op.
   noteCloudDraftHeadHost(input.summary, input.hostId);
 }
 
