@@ -1391,33 +1391,36 @@ export function createEpicReplicaRuntime(
           },
           epicId,
           environment,
-          stateStreamClientFactory: onPool
-            ? (id, callbacks, resume) =>
-                laneSelection.stateStreamClientFactory(
-                  id,
-                  {
-                    ...callbacks,
-                    onResumed: (frame) => {
-                      callbacks.onResumed(frame);
-                      // A resume can be followed by replay deltas. If the
-                      // subscribe was already in flight when an adoption was
-                      // prepared, ask for a full records answer before sending.
-                      if (!hasCarriedWritesToSend()) return;
-                      environment.scheduler.scheduleMicrotask(() => {
-                        if (
-                          !isDisposed() &&
-                          !taskFenced &&
-                          !transportDetached &&
-                          poolRecordsAuthority === null &&
-                          hasCarriedWritesToSend()
-                        )
-                          laneArm?.reopenRecordsTransport();
-                      });
-                    },
-                  },
-                  () => (hasCarriedWritesToSend() ? null : resume()),
-                )
-            : laneSelection.stateStreamClientFactory,
+          stateStreamClientFactory: (id, callbacks, resume) =>
+            laneSelection.stateStreamClientFactory(
+              id,
+              {
+                ...callbacks,
+                // A records-only reseed carries both the reset and the replacement rows.
+                onSnapshot: (frame) =>
+                  delivery.batch(() => callbacks.onSnapshot(frame)),
+                onResumed: (frame) => {
+                  callbacks.onResumed(frame);
+                  // A pool resume can be followed by replay deltas. If the
+                  // subscribe was already in flight when an adoption was
+                  // prepared, ask for a full records answer before sending.
+                  if (!onPool || !hasCarriedWritesToSend()) return;
+                  environment.scheduler.scheduleMicrotask(() => {
+                    if (
+                      !isDisposed() &&
+                      !taskFenced &&
+                      !transportDetached &&
+                      poolRecordsAuthority === null &&
+                      hasCarriedWritesToSend()
+                    )
+                      laneArm?.reopenRecordsTransport();
+                  });
+                },
+              },
+              onPool
+                ? () => (hasCarriedWritesToSend() ? null : resume())
+                : resume,
+            ),
           statusStreamClientFactory: (id, callbacks) =>
             laneSelection.statusStreamClientFactory(id, {
               ...callbacks,
