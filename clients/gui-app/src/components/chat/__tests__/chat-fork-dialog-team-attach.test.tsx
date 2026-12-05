@@ -369,6 +369,7 @@ function teamSandboxEntry(
       lastSeenAt: null,
     },
     publicKey: `pubkey-${hostId}`,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: {
       state: "awake",

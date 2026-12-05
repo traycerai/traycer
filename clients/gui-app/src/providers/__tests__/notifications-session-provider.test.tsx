@@ -874,6 +874,7 @@ function remoteHostB(publicKey: string): RemoteHostDirectoryEntry {
       lastSeenAt: null,
     },
     publicKey,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
   };

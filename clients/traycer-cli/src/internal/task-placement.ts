@@ -1,3 +1,4 @@
+import { holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -244,6 +245,8 @@ export async function openTaskPlacement(
     relayAttachUrl: config.relayBaseUrl,
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
+    hostPqPublicKey: entry.pqPublicKey,
+    onHostPqKeyDigest: holdHostPqKeyDigest.bind(null, entry.hostId, entry.publicKey),
     bearer: () => (hasSignIn() ? signIn.lease : null),
     cloudAuthorized: hasSignIn,
     hostTokens: signIn.tokens.remoteSource,

@@ -226,6 +226,7 @@ export function remoteAwareOwnerIdentity(
       target.hostId,
       userId,
       target.publicKey,
+      target.pqPublicKey ?? "",
       target.websocketUrl ?? "",
     ].join(SEPARATOR);
   }

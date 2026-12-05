@@ -141,6 +141,7 @@ function sandboxEntryOwnedBy(
     transportDialability: "dialable",
     publicKey: "public-key",
     owner: null,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox:
       sandbox === null

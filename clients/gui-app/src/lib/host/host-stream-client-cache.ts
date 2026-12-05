@@ -160,6 +160,7 @@ export interface HostStreamClientIdentity {
   readonly websocketUrl: string;
   /** The remote host's static key; `""` for a non-remote target. */
   readonly publicKey: string;
+  readonly pqPublicKey: string | null;
   /** Captured by the remote branch's attach-grant provider. */
   readonly authnBaseUrl: string;
   /** `auth === null` is a deliberate one-shot and never shares. */
@@ -197,6 +198,7 @@ export function hostStreamClientCacheKey(
     identity.userId,
     identity.websocketUrl,
     identity.publicKey,
+    identity.pqPublicKey ?? "",
     identity.authnBaseUrl,
     identity.authRecovery,
   ].join(KEY_SEPARATOR);

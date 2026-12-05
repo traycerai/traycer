@@ -121,6 +121,7 @@ function remoteEntry(
       lastSeenAt: null,
     },
     publicKey,
+    pqPublicKey: "pq-k",
     relayFuseGrace: false,
     owner: null,
     sandbox: {

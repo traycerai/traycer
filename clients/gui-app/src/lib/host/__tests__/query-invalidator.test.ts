@@ -42,6 +42,7 @@ function rotationEntry(publicKey: string) {
   return {
     ...mockRemoteHostEntry,
     publicKey,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

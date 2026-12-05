@@ -75,6 +75,7 @@ function fixture(renewed: HostToken) {
     relayAttachUrl: "wss://relay.test/attach",
     authnBaseUrl: "https://authn.test",
     hostPublicKey: Buffer.from(peer.hostStaticPublicKey).toString("hex"),
+    hostPqPublicKey: null,
     bearer: () => lease,
     hostTokens,
     door: null,

@@ -222,6 +222,7 @@ const directory = vi.hoisted(() => ({
       transportDialability: "dialable",
       publicKey: "pubkey-default",
       owner: null,
+      pqPublicKey: null,
       relayFuseGrace: false,
       sandbox: null,
       remoteStatus: {
@@ -430,6 +431,7 @@ function remoteRow(
     transportDialability: "dialable",
     publicKey: "pubkey-tab",
     owner: null,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

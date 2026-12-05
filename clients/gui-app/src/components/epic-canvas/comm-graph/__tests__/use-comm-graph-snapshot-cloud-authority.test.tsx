@@ -833,6 +833,7 @@ function directoryEntry(
     version: null,
     publicKey: "public-key-a",
     owner: null,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

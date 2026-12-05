@@ -52,6 +52,7 @@ const legacyTeamSandbox: RemoteHostDirectoryEntry = {
     lastSeenAt: null,
   },
   publicKey: "legacy-team-sandbox-key",
+  pqPublicKey: null,
   relayFuseGrace: false,
   sandbox: {
     state: "awake",

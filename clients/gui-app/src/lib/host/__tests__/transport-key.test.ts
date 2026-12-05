@@ -61,6 +61,7 @@ function remoteEntry(
     version: "2.0.0",
     transportDialability: "dialable",
     publicKey: "pubkey-a",
+    pqPublicKey: "pq-k",
     relayFuseGrace: false,
     sandbox: null,
     owner: null,
@@ -276,6 +277,29 @@ describe("remoteAwareOwnerIdentityKey", () => {
     );
   });
 
+  it("gives (S, null) and (S, K) different owner identities, and the same K the same one", () => {
+    const classical = remoteAwareOwnerIdentityKey(
+      remoteEntry({ publicKey: "pubkey-a", pqPublicKey: null }),
+      "user-1",
+    );
+    const hybrid = remoteAwareOwnerIdentityKey(
+      remoteEntry({ publicKey: "pubkey-a", pqPublicKey: "pq-k" }),
+      "user-1",
+    );
+    const hybridAgain = remoteAwareOwnerIdentityKey(
+      remoteEntry({ publicKey: "pubkey-a", pqPublicKey: "pq-k" }),
+      "user-1",
+    );
+    const rotated = remoteAwareOwnerIdentityKey(
+      remoteEntry({ publicKey: "pubkey-a", pqPublicKey: "pq-k2" }),
+      "user-1",
+    );
+    expect(classical).not.toBeNull();
+    expect(hybrid).not.toBe(classical);
+    expect(hybrid).toBe(hybridAgain);
+    expect(rotated).not.toBe(hybrid);
+  });
+
   it("is mode-aware: a local host's identity ignores a websocket URL move (self-healed live by the owned transport, not by owner rebuild)", () => {
     const before = remoteAwareOwnerIdentityKey(
       entry({ websocketUrl: "ws://127.0.0.1:9/stream" }),
@@ -313,6 +337,7 @@ function offlineHostListItem(lastSeenAt: string): HostListItem {
     platform: "Ubuntu",
     kind: "personal",
     publicKey: "pk-fuse-host",
+    pqPublicKey: "pq-k",
     createdAt: "2026-07-01T12:00:00.000Z",
     status: {
       connectivity: "offline",

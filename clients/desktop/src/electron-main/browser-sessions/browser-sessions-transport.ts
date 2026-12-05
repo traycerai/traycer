@@ -1,3 +1,4 @@
+import { holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
 import { randomUUID } from "node:crypto";
 import {
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
@@ -343,6 +344,12 @@ export function browserSessionsOwnerKey(
   ]);
 }
 
+export function browserSessionsTransportKey(entry: HostDirectoryEntry): string {
+  return isRemoteHostDirectoryEntry(entry)
+    ? JSON.stringify([entry.publicKey, entry.pqPublicKey])
+    : "local";
+}
+
 export interface BrowserSessionsTransportDeps {
   readonly authnBaseUrl: () => string;
   readonly bearer: BearerSourceProvider;
@@ -420,6 +427,8 @@ export function openBrowserSessionsTransport(
       relayAttachUrl: target.websocketUrl,
       authnBaseUrl: deps.authnBaseUrl(),
       hostPublicKey: lane.entry.publicKey,
+      hostPqPublicKey: lane.entry.pqPublicKey,
+      onHostPqKeyDigest: holdHostPqKeyDigest.bind(null, lane.entry.hostId, lane.entry.publicKey),
       bearer: deps.bearer,
       hostTokens: deps.hostTokens,
       opensReleasedWay: () => {

@@ -814,6 +814,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
       relayAttachUrl: ATTACH_URL,
       authnBaseUrl: "https://authn.test",
       hostPublicKey: Buffer.from(relay.publicKey).toString("hex"),
+      hostPqPublicKey: null,
       bearer,
       hostTokens,
       door: null,

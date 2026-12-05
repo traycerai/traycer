@@ -166,6 +166,7 @@ describe("useHostDirectoryEntry", () => {
       transportDialability: "dialable",
       publicKey: "pubkey-a",
       owner: null,
+      pqPublicKey: null,
       relayFuseGrace: false,
       sandbox: null,
       remoteStatus: {
@@ -214,6 +215,7 @@ describe("useHostDirectoryEntry", () => {
       transportDialability: "not-dialable",
       publicKey: "pubkey-fuse",
       owner: null,
+      pqPublicKey: null,
       relayFuseGrace: true,
       sandbox: null,
       remoteStatus: {

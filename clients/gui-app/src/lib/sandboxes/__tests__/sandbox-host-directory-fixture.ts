@@ -35,6 +35,7 @@ export function sandboxHostEntry(
       team === null
         ? { kind: "user", id: AUTHENTICATED_USER_FIXTURE_ID }
         : { kind: "team", id: team.id, name: team.name },
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: {
       state: "awake",

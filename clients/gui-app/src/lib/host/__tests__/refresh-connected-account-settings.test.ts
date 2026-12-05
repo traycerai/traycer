@@ -37,6 +37,7 @@ const remoteHost = {
   transportDialability: "dialable",
   publicKey: "public-key",
   owner: null,
+  pqPublicKey: null,
   relayFuseGrace: false,
   sandbox: null,
   remoteStatus: {
@@ -354,6 +355,7 @@ describe("refreshConnectedAccountSettings", () => {
       userId: "viewer-1",
       websocketUrl: localWebsocketUrl,
       publicKey: "",
+      pqPublicKey: null,
       authnBaseUrl: "",
       authRecovery: "revalidate",
     };
