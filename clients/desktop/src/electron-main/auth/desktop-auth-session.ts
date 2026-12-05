@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
-import { readBearerExpiryMs } from "./bearer-verifier";
+import { readBearerExpiryMs, readBearerRevocationKey } from "./bearer-verifier";
 
 /**
  * What main HOLDS, as opposed to what a renderer sent: the same snapshot plus
@@ -58,9 +58,15 @@ export class DesktopAuthSession {
    * any string from any renderer - so eight bogus revocations pushed a real
    * bearer's out, and a set for that still-unexpired bearer then verified
    * clean and restored `verified: true` after authn had terminally rejected
-   * it. A string that does not decode as a bearer with an `exp` is not
-   * retained at all: it could never have verified, so remembering it protects
-   * nothing and would only be the growth the ceiling above guards against.
+   * it. A string that does not decode as a bearer with an `exp` and a `pq` is
+   * not retained at all: it could never have verified, so remembering it
+   * protects nothing and would only be the growth the ceiling above guards
+   * against.
+   *
+   * Keyed by `readBearerRevocationKey`, never by the literal token: the
+   * verifier accepts one bearer under any spelling of its outer header and
+   * RS256 segment, so a revoked bearer re-spelled must still be the bearer
+   * that was revoked.
    */
   private readonly revokedBearers = new Map<string, number>();
   /**
@@ -190,7 +196,9 @@ export class DesktopAuthSession {
    * after a sibling window's fresh sign-in was verified here; an unfenced
    * revoke would then strip the NEW session's verification and tear the jar
    * plane down for an account the cloud still vouches for. A revoke naming a
-   * bearer this session does not hold never touches the held session.
+   * bearer this session does not hold never touches the held session. "The
+   * same bearer" is the same revocation key, so the held bearer is withdrawn
+   * whichever spelling of it the revoke names.
    *
    * Every revoke is RETAINED (`revokedBearers`), the held bearer's included:
    * `authSessionSet` awaits JWKS verification before storing, so a set for
@@ -206,30 +214,40 @@ export class DesktopAuthSession {
     // its `setVerified` landing after this revoke must not restore the
     // verification the renderer has already withdrawn.
     this.retainRevocation(rejectedToken, Date.now());
-    if (this.snapshotValue.token !== rejectedToken) return;
+    const held = this.snapshotValue.token;
+    if (held === null) return;
+    const rejectedKey = readBearerRevocationKey(rejectedToken);
+    if (
+      held !== rejectedToken &&
+      (rejectedKey === null || readBearerRevocationKey(held) !== rejectedKey)
+    ) {
+      return;
+    }
     this.commit(this.snapshotValue, false, this.latestCommittedGeneration);
   }
 
   private retainRevocation(rejectedToken: string, now: number): void {
     this.pruneRevocations(now);
+    const key = readBearerRevocationKey(rejectedToken);
     const expiresAt = readBearerExpiryMs(rejectedToken);
-    if (expiresAt === null) return;
+    if (key === null || expiresAt === null) return;
     const retainUntil = Math.min(
       expiresAt + REVOCATION_CLOCK_TOLERANCE_MS,
       now + MAX_REVOCATION_RETENTION_MS,
     );
     if (retainUntil <= now) return;
-    this.revokedBearers.set(rejectedToken, retainUntil);
+    this.revokedBearers.set(key, retainUntil);
   }
 
   private isRevoked(token: string, now: number): boolean {
     this.pruneRevocations(now);
-    return this.revokedBearers.has(token);
+    const key = readBearerRevocationKey(token);
+    return key !== null && this.revokedBearers.has(key);
   }
 
   private pruneRevocations(now: number): void {
-    for (const [token, retainUntil] of this.revokedBearers) {
-      if (retainUntil <= now) this.revokedBearers.delete(token);
+    for (const [key, retainUntil] of this.revokedBearers) {
+      if (retainUntil <= now) this.revokedBearers.delete(key);
     }
   }
 

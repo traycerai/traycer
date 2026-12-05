@@ -1,19 +1,41 @@
 import { describe, expect, it } from "vitest";
 import { DesktopAuthSession } from "../desktop-auth-session";
 
+function segment(value: unknown): string {
+  return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+}
+
 /**
- * A bearer-SHAPED token: three base64url segments with a numeric `exp`. Not
- * signed - nothing here verifies - but a revocation is retained for the
- * bearer's lifetime, and a string that does not decode as a bearer is not
+ * A bearer-SHAPED side-by-side token: an RS256 outer header carrying a `pq`
+ * member (`<P>..<S>`), a payload with a numeric `exp`, and an outer signature.
+ * Not signed - nothing here verifies, so `<S>` is a 3,309-byte filler - but a
+ * revocation is retained for the bearer's lifetime and keyed by `pq` and the
+ * payload, and a string that does not read as a bearer of that shape is not
  * retained at all, so the fixtures have to look like the real thing.
  */
 function bearer(name: string, expiresAtMs: number): string {
-  const segment = (value: unknown): string =>
-    Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
-  return `${segment({ alg: "RS256", kid: "k" })}.${segment({
-    id: name,
-    exp: Math.floor(expiresAtMs / 1_000),
-  })}.sig`;
+  const pqHeader = segment({ alg: "ML-DSA-65", kid: "k" });
+  const pqSignature = Buffer.alloc(3_309, 7).toString("base64url");
+  return [
+    segment({ alg: "RS256", kid: "k", pq: `${pqHeader}..${pqSignature}` }),
+    segment({ id: name, exp: Math.floor(expiresAtMs / 1_000) }),
+    "sig",
+  ].join(".");
+}
+
+/** The token with its outer header or its outer signature spelled otherwise. */
+function respelled(
+  token: string,
+  change: { outerHeader: Record<string, unknown> } | { outerSignature: string },
+): string {
+  const [header, payload, signature] = token.split(".");
+  if ("outerSignature" in change) {
+    return `${header}.${payload}.${change.outerSignature}`;
+  }
+  const parsed: Record<string, unknown> = JSON.parse(
+    Buffer.from(header, "base64url").toString("utf8"),
+  );
+  return `${segment({ ...parsed, ...change.outerHeader })}.${payload}.${signature}`;
 }
 
 const ONE_HOUR_MS = 60 * 60_000;
@@ -21,6 +43,12 @@ const BEARER_1 = bearer("one", Date.now() + ONE_HOUR_MS);
 const BEARER_2 = bearer("two", Date.now() + ONE_HOUR_MS);
 const BEARER_3 = bearer("three", Date.now() + ONE_HOUR_MS);
 const BEARER_4 = bearer("four", Date.now() + ONE_HOUR_MS);
+
+/** A pre-`pq` bearer shape: never retained, since it could never verify. */
+const rs256Only = `${segment({ alg: "RS256", kid: "k" })}.${segment({
+  id: "legacy",
+  exp: Math.floor((Date.now() + ONE_HOUR_MS) / 1_000),
+})}.sig`;
 
 const SIGNED_IN = {
   status: "signed-in" as const,
@@ -213,7 +241,8 @@ describe("DesktopAuthSession.revokeVerification", () => {
     const expired = bearer("expired", Date.now() - 10 * 60_000);
     session.revokeVerification(expired);
     session.revokeVerification("not-a-bearer");
-    // Both would still be "revoked" under a plain string set; neither is
+    session.revokeVerification(rs256Only);
+    // All three would still be "revoked" under a plain string set; none is
     // retained here, so the same tokens verify as any unrevoked one would.
     session.setVerified({ ...SIGNED_IN, token: expired }, session.beginSet());
     expect(session.get().verified).toBe(true);
@@ -222,6 +251,50 @@ describe("DesktopAuthSession.revokeVerification", () => {
       session.beginSet(),
     );
     expect(session.get().verified).toBe(true);
+    session.setVerified({ ...SIGNED_IN, token: rs256Only }, session.beginSet());
+    expect(session.get().verified).toBe(true);
+  });
+
+  it.each<[string, (token: string) => string]>([
+    [
+      "its outer signature replaced",
+      (token) => respelled(token, { outerSignature: "other" }),
+    ],
+    [
+      "its outer header carrying an extra member",
+      (token) => respelled(token, { outerHeader: { typ: "JWT" } }),
+    ],
+    [
+      "its outer header naming another kid",
+      (token) => respelled(token, { outerHeader: { kid: "other" } }),
+    ],
+  ])(
+    "keeps a revoked bearer unverified when a set lands with %s",
+    (_name, spell) => {
+      // The verifier never checks the outer signature or the outer header
+      // beyond `pq`, so one bearer arrives under many strings; revocation
+      // names the bearer, not the string.
+      const session = new DesktopAuthSession();
+      session.revokeVerification(BEARER_2);
+
+      session.setVerified(
+        { ...SIGNED_IN, token: spell(BEARER_2) },
+        session.beginSet(),
+      );
+
+      expect(session.get().verified).toBe(false);
+    },
+  );
+
+  it("withdraws a held bearer when a revoke names another spelling of it", () => {
+    const session = new DesktopAuthSession();
+    const held = respelled(BEARER_2, { outerSignature: "other" });
+    session.setVerified({ ...SIGNED_IN, token: held }, session.beginSet());
+    expect(session.get().verified).toBe(true);
+
+    session.revokeVerification(BEARER_2);
+
+    expect(session.get().verified).toBe(false);
   });
 
   it("is a no-op on a session main never verified", () => {
