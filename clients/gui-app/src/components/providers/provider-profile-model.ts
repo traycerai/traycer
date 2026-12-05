@@ -2,6 +2,7 @@ import { isSyncedProviderProfile as profileUsesRecord } from "@traycer-clients/s
 import {
   CREDENTIAL_STANDING_TEXT,
   PERSON_NOTICE_TEXT,
+  profileAccountStatusText,
   profileMissingHomeText,
   profileRevocationText,
   profileStatusText,
@@ -212,11 +213,10 @@ export function profileInventoryNotice(
 }
 
 /**
- * The status badge and the line under it. The badge is the account's own word
- * (`profileStatusText`, as the chooser and the CLI list show it), else
- * `probeText`, the surface's reading of the sign-in probe. The line carries
- * only what the badge leaves out: an unreadable row's reason, or the missing
- * home behind the computer's notice.
+ * The status badge and the line under it. The badge is the word the chooser
+ * and the CLI list show (`profileStatusText`), else `probeText`, the surface's
+ * reading of the sign-in probe. The line carries only what the badge leaves
+ * out: where the account is missing, or an unreadable row's reason.
  */
 export function profileInventorySummary(
   profile: ProviderProfile,
@@ -226,24 +226,21 @@ export function profileInventorySummary(
   readonly badge: string;
   readonly detail: string | null;
 } {
-  const badge = profileStatusText(profile, offersSignIns) ?? probeText;
-  // The computer's word for the person replaces the status words; only where
-  // the account is missing stays beside it.
-  if (profilePersonNoticeText(profile) !== null) {
-    return {
-      badge,
-      detail:
-        profile.presence?.kind === "no-home"
-          ? profileMissingHomeText(offersSignIns)
-          : null,
-    };
-  }
+  const status = profileAccountStatusText(profile);
+  const missingHome =
+    profile.presence?.kind === "no-home"
+      ? profileMissingHomeText(offersSignIns)
+      : null;
+  if (status === null) return { badge: missingHome ?? probeText, detail: null };
+  if (missingHome !== null) return { badge: status, detail: missingHome };
+  // The computer's word for the person replaces the status words, detail included.
   const unreadableReason =
+    profilePersonNoticeText(profile) === null &&
     profile.readability?.kind === "unreadable"
       ? profile.readability.reason
       : null;
   return {
-    badge,
+    badge: status,
     detail: unreadableReason === null ? null : profileInventoryNotice(profile),
   };
 }

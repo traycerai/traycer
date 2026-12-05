@@ -61,24 +61,19 @@ export function profileMissingHomeText(offersSignIns: boolean): string {
 }
 
 /**
- * What an account says ahead of its sign-in probe, in the words every surface
- * shows for it: the computer's notice, an unreadable row, a disconnect under
- * way, no home on this host, or a credential standing that is unanswered or
- * cannot be used. Null when only the probe has something to say. A standing's
- * cause is a host code and is never part of the sentence.
+ * The account's own word, apart from a missing home: the computer's notice, an
+ * unreadable row, a disconnect under way, or a credential standing that is
+ * unanswered or cannot be used. A standing's cause is a host code and is never
+ * part of the sentence.
  */
-export function profileStatusText(
+export function profileAccountStatusText(
   profile: ProfileStatusSource,
-  offersSignIns: boolean,
 ): string | null {
   const notice = profile.personNotice;
   if (notice !== null && notice !== undefined) return PERSON_NOTICE_TEXT[notice];
   if (profile.readability?.kind === "unreadable") return "Unreadable profile";
   if (profile.presence?.kind === "revoking") {
     return profileRevocationText(profile.presence.cause);
-  }
-  if (profile.presence?.kind === "no-home") {
-    return profileMissingHomeText(offersSignIns);
   }
   const standing = profile.credentialHome?.standing;
   if (standing === undefined) return null;
@@ -88,4 +83,20 @@ export function profileStatusText(
   return standing.material === "usable"
     ? null
     : CREDENTIAL_STANDING_TEXT[standing.material];
+}
+
+/**
+ * What an account says ahead of its sign-in probe, in the one word every
+ * surface shows for it: its own word, else where it is missing. Null when
+ * only the probe has something to say.
+ */
+export function profileStatusText(
+  profile: ProfileStatusSource,
+  offersSignIns: boolean,
+): string | null {
+  const status = profileAccountStatusText(profile);
+  if (status !== null) return status;
+  return profile.presence?.kind === "no-home"
+    ? profileMissingHomeText(offersSignIns)
+    : null;
 }
