@@ -745,16 +745,16 @@ interface PriorServingContext {
   readonly remoteOrder: readonly string[];
 }
 
+interface DueWindowContext {
+  readonly servingBefore: PriorServingContext;
+  stagedRevision: number | null;
+}
+
 interface PriorWindowFacts {
   readonly window: WindowDecisionFacts;
   readonly leases: readonly LeaseDecisionFacts[];
   readonly priorLeases: readonly HostLeaseSnapshot[];
   readonly ensureExpiresAt: number | null;
-  readonly ensureBusy: boolean;
-  readonly ensureFailedUntil: number | null;
-  readonly ensureRetryUntil: number | null;
-  readonly localNeverDialed: boolean;
-  readonly localOutageActive: boolean;
   readonly allowGone: boolean;
 }
 
@@ -775,45 +775,19 @@ function decidePriorWindow(f: PriorWindowFacts): {
       item.ensureFailed || (item.hostId === f.window.local && expired),
   }));
   const first = inputs.map(decideLease);
-  const localIndex = inputs.findIndex((item) => item.hostId === f.window.local);
-  const localInput = inputs[localIndex];
-  const localLease = first[localIndex]?.lease;
-  const cooldown = expired
-    ? now + LOCAL_ENSURE_RETRY_COOLDOWN_MS
-    : f.ensureFailedUntil;
-  const ensure =
-    localInput !== undefined &&
-    localLease !== undefined &&
-    (!f.ensureBusy || expired) &&
-    (cooldown === null || now >= cooldown) &&
-    (f.ensureRetryUntil === null || now >= f.ensureRetryUntil) &&
-    (localLease.status === "dead"
-      ? localLease.dead.reason !== "incompatible"
-      : localLease.status !== "restarting-expected" &&
-        f.localNeverDialed &&
-        !f.localOutageActive);
-  const decisions = inputs.map((item, index) => {
-    if (!ensure || index !== localIndex) return first[index]!;
-    return decideLease({
-      ...item,
-      ensureInFlight: true,
-      silenceDead: item.silenceDead || first[index]!.latchSilence,
-    });
-  });
-  const leases = decisions.map((item) => item.lease);
+  const localInput = inputs.find((item) => item.hostId === f.window.local);
+  const leases = first.map((item) => item.lease);
   const latchSilence = first.flatMap((item, index) =>
     item.latchSilence ? [inputs[index]!.hostId] : [],
   );
   const heldOnlyByEnsure =
-    localInput !== undefined &&
-    !localInput.live &&
-    (localInput.ensureInFlight || ensure)
+    localInput !== undefined && !localInput.live && localInput.ensureInFlight
       ? localInput.hostId
       : null;
   const usableSince = leases.filter(isUsableForSelection).map((item) => ({
     hostId: item.hostId,
     since:
-      item.hostId === heldOnlyByEnsure
+      item.hostId === f.window.local && localInput?.ensureInFlight
         ? now
         : (f.window.usableSince.find((old) => old.hostId === item.hostId)
             ?.since ?? now),
@@ -1554,7 +1528,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return { ok: false, kind: "superseded" };
     }
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true)) return { ok: false, kind: "superseded" };
+    if (!this.settleDueDeadline(true, this.options.clock.now(), null))
+      return { ok: false, kind: "superseded" };
     // The claim is consumed; the previous attachment is retired inside the
     // same synchronous call, and (on success) replaced before anything is
     // emitted - so no observer ever sees the reporter session-less.
@@ -1636,7 +1611,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return false;
     }
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true)) return false;
+    if (!this.settleDueDeadline(true, this.options.clock.now(), null))
+      return false;
     const lostSessions = [
       ...(record.attachment?.sessions.values() ?? []),
     ].filter((session) => this.isQualifiedSession(session));
@@ -1656,7 +1632,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const record = this.reporters.get(reporterId) ?? null;
     if (record === null || record.attachment === null) return;
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true)) return;
+    if (!this.settleDueDeadline(true, this.options.clock.now(), null)) return;
     // A hard detach ends any handover in flight: there is no attachment left
     // for the ceiling to retire.
     this.clearHandoverTimer(record);
@@ -1684,7 +1660,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true)) return;
+    if (!this.settleDueDeadline(true, this.options.clock.now(), null)) return;
     attachment = this.reporters.get(reporterId)?.attachment ?? null;
     if (attachment === null || attachment.incarnationId !== incarnationId)
       return;
@@ -1900,7 +1876,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         // retired it in between.
         if (this.disposed || record.attachment === null) return;
         const servingBefore = this.captureServingContext();
-        if (!this.settleDueDeadline(true)) return;
+        if (!this.settleDueDeadline(true, this.options.clock.now(), null))
+          return;
         this.options.log.warn(
           "[selection-authority] attach handover expired; retiring the held attachment",
           { reporterId, attachSeq: record.latestIssuedSeq },
@@ -2625,7 +2602,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
-    if (source === "published" && !this.settleDueWindow(false, false)) return;
+    const dueContext = this.dueWindowContext();
+    if (
+      source === "published" &&
+      !this.settleDueWindow(false, false, this.options.clock.now(), dueContext)
+    )
+      return;
     if (
       snapshot.identityGeneration !== this.identityGeneration ||
       snapshot.revision <= this.appliedFleetRevision
@@ -2640,7 +2622,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.pruneEvidenceOutsideFleet(previous);
     this.commit(
       this.clearPreferredOutsideFleet() ? "deregister-clear" : "fleet-shift",
-      undefined,
+      this.validServingContext(dueContext),
     );
   }
 
@@ -2938,10 +2920,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private applyLocalOutage(inExpectedOutage: boolean): void {
     const startedAt = this.localOutageStartedAt;
     if ((startedAt !== null) === inExpectedOutage) return;
-    if (!this.settleDueDeadline(false)) return;
-    if (this.options.localOutage.inExpectedOutage() !== inExpectedOutage)
+    const dueContext = this.dueWindowContext();
+    if (!this.settleDueDeadline(false, this.options.clock.now(), dueContext))
       return;
-    if ((this.localOutageStartedAt !== null) === inExpectedOutage) return;
+    if (
+      this.options.localOutage.inExpectedOutage() !== inExpectedOutage ||
+      (this.localOutageStartedAt !== null) === inExpectedOutage
+    ) {
+      if (dueContext.stagedRevision !== null)
+        this.commit("failover", this.validServingContext(dueContext));
+      return;
+    }
     if (inExpectedOutage) {
       this.localOutageStartedAt = this.options.clock.now();
       const localHostId = this.fleet.localHostId;
@@ -2954,7 +2943,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     } else {
       this.localOutageStartedAt = null;
     }
-    this.commit("failover", undefined);
+    this.commit("failover", this.validServingContext(dueContext));
   }
 
   // ------------------------------------------------------------ derivation
@@ -3021,6 +3010,22 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       useDepartures: true,
       hypothetical: undefined,
     };
+  }
+
+  private dueWindowContext(): DueWindowContext {
+    return {
+      servingBefore: this.captureServingContext(),
+      stagedRevision: null,
+    };
+  }
+
+  private validServingContext(
+    context: DueWindowContext,
+  ): PriorServingContext | undefined {
+    return context.stagedRevision !== null &&
+      context.stagedRevision === this.revision
+      ? context.servingBefore
+      : undefined;
   }
 
   private captureServingContext(): PriorServingContext {
@@ -3798,13 +3803,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     const expiresAt = this.localEnsureExpiresAt;
-    const expired = expiresAt !== null && this.options.clock.now() >= expiresAt;
-    if (!this.settleDueDeadline(false)) return;
+    const now = this.options.clock.now();
+    const expired = expiresAt !== null && now >= expiresAt;
+    const dueContext = this.dueWindowContext();
+    if (!this.settleDueDeadline(false, now, dueContext)) return;
     if (expired && this.localEnsureToken === token) {
       // The completion is not evidence once the request's ceiling has passed.
       // A window decision may not have changed at that boundary, so commit the
       // expiry even when the prior-window pass had nothing to stage.
-      this.commit("failover", undefined);
+      this.commit("failover", this.validServingContext(dueContext));
       return;
     }
     if (this.localEnsureToken !== token) {
@@ -3814,7 +3821,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         this.identityGeneration === token.generation &&
         this.fleet.localHostId === token.hostId
       ) {
-        this.commit("failover", undefined);
+        this.commit("failover", this.validServingContext(dueContext));
       }
       return;
     }
@@ -3852,7 +3859,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         "[selection-authority] ensure completed for a superseded local host",
         { tokenHostId: token.hostId, localHostId: this.fleet.localHostId, ok },
       );
-      this.commit("failover", undefined);
+      this.commit("failover", this.validServingContext(dueContext));
       return;
     }
     this.localEnsureToken = null;
@@ -3907,7 +3914,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         reason,
       });
     }
-    this.commit("failover", undefined);
+    this.commit("failover", this.validServingContext(dueContext));
   }
 
   /**
@@ -4125,11 +4132,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /** Make an already-due timer visible before a simultaneous observation. */
-  private settleDueWindow(deferDelivery: boolean, allowGone: boolean): boolean {
+  private settleDueWindow(
+    deferDelivery: boolean,
+    allowGone: boolean,
+    now: number,
+    context: DueWindowContext | null,
+  ): boolean {
     const deadline = this.scheduledDeadline;
-    const now = this.options.clock.now();
     if (deadline === null || deadline > now) return !this.disposed;
-    const local = this.fleet.localHostId;
     const facts: PriorWindowFacts = {
       window: this.captureWindowFacts([], "failover", now),
       leases: this.fleet.hosts.map((entry) =>
@@ -4142,11 +4152,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       ),
       priorLeases: this.leases.map((lease) => ({ ...lease })),
       ensureExpiresAt: this.localEnsureExpiresAt,
-      ensureBusy: this.localEnsureToken !== null,
-      ensureFailedUntil: this.localEnsureFailedUntil,
-      ensureRetryUntil: this.localEnsureRetryHoldUntil,
-      localNeverDialed: local !== null && this.isLocalNeverDialed(local),
-      localOutageActive: this.localOutageStartedAt !== null,
       allowGone,
     };
     const decision = decidePriorWindow(facts);
@@ -4187,13 +4192,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           }),
     };
     this.applyWindowDecision("failover", now, leases, derived);
+    if (context !== null) context.stagedRevision = this.revision;
     if (!deferDelivery) this.drain();
     return !this.disposed;
   }
 
-  private settleDueDeadline(deferDelivery: boolean): boolean {
+  private settleDueDeadline(
+    deferDelivery: boolean,
+    now: number,
+    context: DueWindowContext | null,
+  ): boolean {
     if (this.disposed) return false;
-    return this.settleDueWindow(deferDelivery, true);
+    return this.settleDueWindow(deferDelivery, true, now, context);
   }
 
   private armDeadlineTimer(now: number): void {
