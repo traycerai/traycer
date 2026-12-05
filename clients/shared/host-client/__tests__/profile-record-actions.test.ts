@@ -191,7 +191,6 @@ function sessionRecordFields(profileId: string, name: string) {
     expiresAt: 1,
     renewal: { unsettledSince: 1, standing: "lost" },
     otherNames: ["Earlier name"],
-    aliases: [],
   };
 }
 
@@ -254,6 +253,7 @@ function projectedProfile(
     ambientDriftNotice: null,
     personNotice: readerLabel === "live" ? null : readerLabel,
     otherNames: ["Earlier name"],
+    aliases: [],
   };
 }
 

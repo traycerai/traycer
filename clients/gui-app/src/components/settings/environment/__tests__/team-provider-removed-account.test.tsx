@@ -108,7 +108,6 @@ const SIGN_IN_ANSWER_NEVER: () => TeamAwaitLoginWireAnswer = () => {
 async function openEditorOnA() {
   const harness = await mountTeamProviders({
     records: [ACCOUNT_A, ACCOUNT_B],
-    list: null,
     revision: () => revision,
     answerAfterRequest: SIGN_IN_ANSWER_NEVER,
   });
@@ -259,7 +258,6 @@ async function mountSignInThatReads(
 ) {
   return mountTeamProviders({
     records: [ACCOUNT_A, ACCOUNT_B],
-    list: null,
     revision: () => revision,
     answerAfterRequest: () => {
       showList(listAtAnswer);
@@ -384,7 +382,7 @@ describe("a team sign-in result that names an account the list says was removed"
   });
 
   it("keeps the removed result open when a held successful color write completes after removal", async () => {
-    await mountSignInThatReads(
+    const harness = await mountSignInThatReads(
       { kind: "signed-in", profileId: ACCOUNT_A.profileId },
       teamProfileRecordsBodyWithHistory([ACCOUNT_A, ACCOUNT_B], {
         removed: [],
@@ -432,7 +430,7 @@ describe("a team sign-in result that names an account the list says was removed"
 
     // The response is resolved by the boundary after the tombstone is visible.
     heldWrite.resolve(200);
-    await advance(0);
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
 
     expect(screen.getByRole("dialog", { name: "Add a profile" })).toBe(dialog);
     expect(within(dialog).getByRole("button", { name: "Done" })).toBeTruthy();

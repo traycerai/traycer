@@ -48,7 +48,6 @@ describe("a team sign-in that closes before its row is listed", () => {
   it("lists the row on the configuration revision's own poll, with no focus, and writes the picked colour", async () => {
     let revision = "10";
     const harness = await mountTeamProviders({
-      list: null,
       records: [],
       revision: () => revision,
       answerAfterRequest: () =>
@@ -130,7 +129,6 @@ describe("a team sign-in that closes before its row is listed", () => {
     "settles %s as a completed sign-in once the host keeps answering with no profile past the re-ask cap",
     async (entry) => {
       const harness = await mountTeamProviders({
-        list: null,
         records: entry === "Sign in again" ? [EXISTING] : [],
         revision: () => "10",
         answerAfterRequest: () =>
@@ -189,7 +187,6 @@ async function startSwitchBeforeDestinationIsListed(
 }> {
   let revision = "10";
   const harness = await mountTeamProviders({
-    list: null,
     records: [EXISTING],
     revision: () => revision,
     answerAfterRequest: () =>
@@ -301,7 +298,6 @@ describe("a team Switch account whose destination is not listed yet", () => {
     };
     const otherColor = PROVIDER_PROFILE_ACCENT_COLORS[3];
     await mountTeamProviders({
-      list: null,
       records: [EXISTING],
       revision: () => revision,
       answerAfterRequest: () =>

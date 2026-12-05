@@ -927,18 +927,11 @@ function teamAuthnResponse(url: URL): Promise<Response> | null {
 }
 
 function teamItemsResponse(url: URL): Promise<Response> | null {
-  if (
-    url.pathname.endsWith("/items/managed_profile") &&
-    (verifiedSettingsTransport === null ||
-      teamProfileRecordHttpBoundary.items !== DEFAULT_TEAM_PROFILE_ITEMS ||
-      teamProfileRecordHttpBoundary.itemWriteStatus !== 200 ||
-      teamProfileRecordHttpBoundary.deferredItemWrite !== null)
-  )
-    if (teamProfileRecordHttpBoundary.deferredItemWrite !== null) {
-      const deferred = teamProfileRecordHttpBoundary.deferredItemWrite;
-      teamProfileRecordHttpBoundary.deferredItemWrite = null;
-      return deferred.promise.then((status) => new Response(null, { status }));
-    }
+  const deferred = teamProfileRecordHttpBoundary.deferredItemWrite;
+  if (url.pathname.endsWith("/items/managed_profile") && deferred !== null) {
+    teamProfileRecordHttpBoundary.deferredItemWrite = null;
+    return deferred.promise.then((status) => new Response(null, { status }));
+  }
   if (
     url.pathname.endsWith("/items/managed_profile") &&
     (verifiedSettingsTransport === null ||

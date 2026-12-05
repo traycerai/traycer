@@ -11,7 +11,6 @@ import {
   teamProfileRecordsBody,
   type TeamAwaitLoginWireAnswer,
   type TeamBoundaryPageHarness,
-  type TeamProfileRecordListBody,
   type TeamProfileRecordWireRow,
 } from "./team-configuration-test-support";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
@@ -34,13 +33,12 @@ export function colourWrites() {
 /** The team Providers page, with the sign-in's second answer chosen by the test. */
 export async function mountTeamProviders(options: {
   readonly records: readonly TeamProfileRecordWireRow[];
-  readonly list: TeamProfileRecordListBody | null;
   readonly revision: () => string;
   readonly answerAfterRequest: () => TeamAwaitLoginWireAnswer;
 }): Promise<TeamBoundaryPageHarness> {
   teamProfileRecordHttpBoundary.list = {
     status: 200,
-    body: options.list ?? teamProfileRecordsBody([...options.records]),
+    body: teamProfileRecordsBody([...options.records]),
   };
   let awaits = 0;
   const harness = mountTeamPageThroughBoundary(

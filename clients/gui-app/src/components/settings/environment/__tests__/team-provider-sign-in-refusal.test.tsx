@@ -54,7 +54,6 @@ function legacyAnswer(
 async function startAddSignIn(answer: TeamAwaitLoginWireAnswer) {
   const harness = await mountTeamProviders({
     records: [OLD_ACCOUNT],
-    list: null,
     revision: () => "10",
     answerAfterRequest: () => answer,
   });
