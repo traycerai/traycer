@@ -484,7 +484,6 @@ interface ChatTimelineFollowLatchOptions {
   readonly isReattachSuppressed: (() => boolean) | undefined;
 }
 
-/** Which path turned follow on; the grant's log line names it. */
 type ChatTimelineFollowGrantCause =
   | "explicit"
   | "owned-end-navigation"
@@ -1483,7 +1482,7 @@ export function useChatTimelineFollowLatch(
   const onReaderGestureRef = useRef(onReaderGesture);
   const correctionGenerationRef = useRef(0);
   const readerGestureGenerationRef = useRef(0);
-  const lastReaderInputAtRef = useRef<number | null>(null);
+  const lastReaderGestureAtRef = useRef<number | null>(null);
   // Where a reader's own departure stands, until it ends: they follow again,
   // arrive at the end, gesture toward it, or the turn's rest finds them at
   // the strict bottom with no report of theirs owed. Each report of theirs off the strict bottom moves it
@@ -1829,16 +1828,16 @@ export function useChatTimelineFollowLatch(
     (cause: ChatTimelineFollowGrantCause): void => {
       if (!permissionRef.current) {
         const node = listRef.current?.getScrollableNode();
-        const lastReaderInputAt = lastReaderInputAtRef.current;
+        const lastReaderGestureAt = lastReaderGestureAtRef.current;
         appLogger.info("[transcript] follow granted", {
           cause,
           scrollTop: node?.scrollTop ?? null,
           scrollHeight: node?.scrollHeight ?? null,
           clientHeight: node?.clientHeight ?? null,
-          msSinceReaderInput:
-            lastReaderInputAt === null
+          msSinceReaderGesture:
+            lastReaderGestureAt === null
               ? null
-              : Math.round(performance.now() - lastReaderInputAt),
+              : Math.round(performance.now() - lastReaderGestureAt),
           reattachSuppressed: isReattachSuppressed?.() === true,
           correctionSuppressed: isCorrectionSuppressed?.() === true,
           layoutHeld: isLayoutHeld(),
@@ -1899,7 +1898,7 @@ export function useChatTimelineFollowLatch(
   const noteReaderGesture = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
       readerGestureGenerationRef.current += 1;
-      lastReaderInputAtRef.current = performance.now();
+      lastReaderGestureAtRef.current = performance.now();
       readerMomentumEndRef.current = null;
       expectedScrollTopRef.current = null;
       retireEndWrites();
@@ -3313,7 +3312,7 @@ export function useChatTimelineFollowLatch(
       // told at the first report that moved the view, not here - a tap
       // publishes no reading position.
       readerGestureGenerationRef.current += 1;
-      lastReaderInputAtRef.current = performance.now();
+      lastReaderGestureAtRef.current = performance.now();
       ownsFreeNavigationRef.current = false;
       cancelActiveCorrection();
       readerEndCandidateRef.current = null;

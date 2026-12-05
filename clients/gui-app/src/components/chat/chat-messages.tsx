@@ -423,8 +423,11 @@ const CHAT_TIMELINE_RESTORE_POSITION_HELD_EPSILON_PX = 64;
  *  LegendList's strict `isAtEnd`, never an independent source of truth. */
 type ChatTimelineScrollMode = "following-end" | "free-scrolling";
 
-/** What asked for the end; the navigation's log line names it. */
-type ChatEndNavigationCause = "pill" | "end-request" | "saved-anchor-gone";
+type ChatEndNavigationCause =
+  | "pill"
+  | "end-request"
+  | "saved-anchor-gone"
+  | "visibility-replay";
 
 function resolvePersistedChatTabScrollMode(
   scrollMode: ChatTimelineScrollMode,
@@ -2633,6 +2636,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     : "free-scrolling";
   const timelineScrollModeRef =
     useRef<ChatTimelineScrollMode>(initialScrollMode);
+  const logMount = useEffectEvent((): void => {
+    appLogger.info("[transcript] mounted", {
+      epicId,
+      chatId: taskId,
+      mode: initialScrollMode,
+      parkedAtEnd: initialParkAtEnd,
+      savedMode: rawSavedTabState?.mode ?? null,
+    });
+  });
+  useEffect(() => {
+    logMount();
+  }, []);
   // The one ref every imperative callback reads/writes synchronously;
   // `scrollMode` below is purely a render-time mirror of it.
   const isAtEndRef = useRef(initialIsAtEnd);
@@ -2892,15 +2907,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     setShowScrollToBottom(true);
   }, [setTimelineMode]);
 
-  // scrollToEnd reset (pill click / any future explicit "go live" action).
-  // This is an explicit user action - the `setTimelineMode`
-  // call below is decision-sanctioned and unconditional, same as before;
-  // the settle/re-issue only corrects the LANDING it produces, never
-  // re-decides whether the click counts as "following". Pill action is an
-  // explicit supersession, so the pending
-  // hydration id is cleared above and the gate always releases.
-  const scrollToEnd = useCallback(
-    (animated: boolean, cause: ChatEndNavigationCause): void => {
+  const logEndNavigation = useCallback(
+    (cause: ChatEndNavigationCause): void => {
       const node = chatTimelineRef.current?.getScrollableNode();
       appLogger.info("[transcript] end navigation", {
         epicId,
@@ -2911,6 +2919,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         scrollHeight: node?.scrollHeight ?? null,
         clientHeight: node?.clientHeight ?? null,
       });
+    },
+    [epicId, taskId],
+  );
+
+  // scrollToEnd reset (pill click / any future explicit "go live" action).
+  // This is an explicit user action - the `setTimelineMode`
+  // call below is decision-sanctioned and unconditional, same as before;
+  // the settle/re-issue only corrects the LANDING it produces, never
+  // re-decides whether the click counts as "following". Pill action is an
+  // explicit supersession, so the pending
+  // hydration id is cleared above and the gate always releases.
+  const scrollToEnd = useCallback(
+    (animated: boolean, cause: ChatEndNavigationCause): void => {
+      logEndNavigation(cause);
       activeNavigationSettleCleanupRef.current?.cancel();
       activeNavigationSettleCleanupRef.current = null;
       clearNavigationHighlight();
@@ -2982,12 +3004,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       beginImperativeScrollOperation,
       claimNavigationSettle,
       clearNavigationHighlight,
-      epicId,
       finishImperativeScrollOperation,
       identity,
+      logEndNavigation,
       reconcileInvalidTimelineLanding,
       setTimelineMode,
-      taskId,
     ],
   );
 
@@ -3004,6 +3025,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         (timelineScrollModeRef.current === "following-end") === isFollowing;
       if (isAtEndRef.current === isFollowing && modeAlreadyMatches) return;
       if (isFollowing) {
+        // The latch's grant line carries no chat: this one, written in the
+        // same task, says which transcript it was.
+        appLogger.info("[transcript] follow granted by the list", {
+          epicId,
+          chatId: taskId,
+        });
         setFollowingEndFromTimelinePosition();
       } else {
         // A following-to-free transition is NOT necessarily reader intent -
@@ -3021,7 +3048,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         setShowScrollToBottom(true);
       }
     },
-    [setFollowingEndFromTimelinePosition, setTimelineMode],
+    [epicId, setFollowingEndFromTimelinePosition, setTimelineMode, taskId],
   );
 
   // --- Keyboard scrolling (existing window-level claiming survives) ---------
@@ -4497,6 +4524,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (replay.mode === "following-end") {
+      logEndNavigation("visibility-replay");
       void chatTimelineRef.current?.scrollToEnd({ animated: false });
       return;
     }
@@ -4538,6 +4566,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     identity,
     isSavedTurnPart,
     landScrollRequestRow,
+    logEndNavigation,
     reconcileInvalidTimelineLanding,
     rememberVisibilityReplaySource,
     restorePersistedTimelineLocation,
