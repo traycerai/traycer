@@ -359,6 +359,18 @@ describe("AuthService", () => {
     // provisioning awaits, so these races are exactly the window only the
     // identity generation can fence.
 
+    function observeDeviceFinalization(service: AuthService): Promise<void> {
+      const finished = Promise.withResolvers<void>();
+      const finalize = service["finalizeDeviceResult"].bind(service);
+      // The poll callback discards the finalizer's promise.
+      service["finalizeDeviceResult"] = (result, epoch) => {
+        const completion = finalize(result, epoch);
+        finished.resolve(completion);
+        return completion;
+      };
+      return finished.promise;
+    }
+
     it("a sign-out during the token save wins over the in-flight finalization", async () => {
       const { service, host } = makeService();
       await service.start();
@@ -382,6 +394,7 @@ describe("AuthService", () => {
         return originalSignIn(tokens, identity);
       };
 
+      const finalization = observeDeviceFinalization(service);
       host.deviceFlow.emitResult({
         kind: "authorized",
         token: "raced-token",
@@ -399,7 +412,7 @@ describe("AuthService", () => {
       await signOutSettled;
       expect(useAuthStore.getState().status).toBe("signed-out");
 
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await finalization;
 
       // The stale finalization must not resurrect the signed-in projection.
       expect(useAuthStore.getState().status).toBe("signed-out");
@@ -435,6 +448,7 @@ describe("AuthService", () => {
 
       await service.signIn();
       const sessionA = host.deviceFlow.lastSession;
+      const finalizationA = observeDeviceFinalization(service);
       sessionA?.emit({
         kind: "authorized",
         token: "token-a",
@@ -447,7 +461,7 @@ describe("AuthService", () => {
       expect(useAuthStore.getState().status).toBe("signing-in");
 
       releaseSave();
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await finalizationA;
 
       // A's finalization must not project its identity over attempt B.
       expect(useAuthStore.getState().status).toBe("signing-in");
@@ -615,11 +629,20 @@ describe("AuthService", () => {
       );
       fixture.restoreFetch();
       const deferredValidate = createDeferredResponse();
-      fixture.restoreFetch = installFetch(() => deferredValidate.promise);
+      const validationStarted = Promise.withResolvers<void>();
+      fixture.restoreFetch = installFetch((input, init) => {
+        if (
+          input === NEGOTIATED_VALIDATION_URL &&
+          init?.headers?.Authorization === "Bearer persisted-token"
+        ) {
+          validationStarted.resolve();
+          return deferredValidate.promise;
+        }
+        return status(500);
+      });
 
       const startPromise = service.start();
-      // Let start() get past the token load and dispatch its validation.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await validationStarted.promise;
 
       await service.signIn();
       expect(useAuthStore.getState().status).toBe("signing-in");
@@ -1337,11 +1360,13 @@ describe("AuthService", () => {
       // newer file token must still resolve so adopt can land mid-flight.
       fixture.restoreFetch();
       const deferredProjectionValidate = createDeferredResponse();
+      const validationStarted = Promise.withResolvers<void>();
       fixture.restoreFetch = installFetch((input, init) => {
         const url = typeof input === "string" ? input : String(input);
         if (url === NEGOTIATED_VALIDATION_URL) {
           const auth = init?.headers?.Authorization ?? "";
           if (auth === "Bearer projected-token") {
+            validationStarted.resolve();
             return deferredProjectionValidate.promise;
           }
           if (auth === "Bearer file-newer-token") {
@@ -1363,8 +1388,7 @@ describe("AuthService", () => {
         contextMetadata: null,
         signedOutCause: null,
       });
-      // Let the ingest reach its hung validate await.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await validationStarted.promise;
 
       // Concurrent file-watcher reconcile adopts a different valid token.
       // This changes currentBearer without bumping identityGeneration.

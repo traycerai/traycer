@@ -135,6 +135,7 @@ import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines
 
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
+import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-storage";
 
 import {
   PendingSandboxSendsDriver,
@@ -2986,8 +2987,12 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
       await seedClaim(kind, "uncertain", SANDBOX_ID);
       answerSandboxRows([rowIn("awake")], FRESH);
       answerHost(SANDBOX_HOST, CODEX_READY);
-      await requestClaimedRetryFromNonOwner();
+      const requestId = await requestClaimedRetryFromNonOwner();
 
+      const handled: Array<string | undefined> = [];
+      const unsubscribe = usePendingSandboxSendStore.subscribe((state) => {
+        handled.push(state.sends[SEND_ID]?.retryHandledId);
+      });
       const restoreLocks = installImmediateExclusiveLocks();
       try {
         await reloadPendingSandboxStores();
@@ -2996,9 +3001,11 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
         mount();
 
         await waitForRelease();
+        expect(handled).toContain(requestId);
         expectClaimReleased(kind);
         expect(createChatCalls()).toEqual([]);
       } finally {
+        unsubscribe();
         restoreLocks();
       }
     },
@@ -3053,11 +3060,19 @@ describe("a durable dispatch claim and its sandbox's lifecycle", () => {
   it.each(KINDS)(
     "keeps a recorded %s Retry when a stale window later writes the claim's progress",
     async (kind) => {
-      await seedClaim(kind, "uncertain", SANDBOX_ID);
-      const requestId = usePendingSandboxSendStore
-        .getState()
-        .requestDispatchRetry(SEND_ID);
+      const input = await seedClaim(kind, "sending", SANDBOX_ID);
+      // Another window writes the shared Retry register without delivering a
+      // storage event to this window.
+      const requestId = requestPendingDispatchRetry({
+        id: SEND_ID,
+        userId: "user-1",
+        chatId: input.chatId,
+        hostId: input.hostId,
+      });
       if (requestId === null) throw new Error("the request was not recorded");
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID]?.retryRequest,
+      ).toBeUndefined();
 
       // A window holding the older record persists its own progress afterwards.
       const saved =
@@ -4385,10 +4400,14 @@ describe("an owner that takes up each kind of retry request", () => {
 
   /** The record's persisted boundary, read at the instant an effect leaves. */
   function recordedBoundary(): number {
-    return (
-      usePendingSandboxSendStore.getState().sends[SEND_ID]
-        ?.observationRequestedAt ?? 0
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      SEND_ID,
     );
+    const raw = localStorage.getItem(key);
+    if (raw === null) throw new Error("expected the persisted send");
+    const boundary = sendOf(raw).observationRequestedAt;
+    return typeof boundary === "number" ? boundary : 0;
   }
 
   it("persists the observation boundary before the owner's direct Retry creation reaches the control plane", async () => {

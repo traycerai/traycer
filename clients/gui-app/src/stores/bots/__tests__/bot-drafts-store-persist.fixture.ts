@@ -2,6 +2,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 import type { UseStore } from "idb-keyval";
 import {
   startFresh,
+  stopRunningApp,
   type App,
 } from "@/stores/bots/__tests__/bot-box-draft-persist-support";
 
@@ -46,16 +47,13 @@ vi.mock("idb-keyval", async (importOriginal) => {
 });
 
 export function setupBotDraftPersistence(started: (app: App) => void): void {
-  let app: App;
-
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    app = await startFresh();
-    started(app);
+    started(await startFresh());
   });
 
   afterEach(() => {
-    app.close();
+    stopRunningApp();
     vi.useRealTimers();
   });
 }
