@@ -9,25 +9,27 @@ import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schem
  * The two arms exist because "no matching row in this host's providers.list"
  * answers two different questions, and only one of them is an accusation:
  *
- * - `removedOnThisHost: true` - the anchor was minted on THIS host, so this
- *   host's own list is authoritative evidence: the profile was genuinely
- *   deleted here. History renders "Ran on <label> (removed)".
+ * - `removedOnThisHost: true` - the anchor was minted on THIS host and this
+ *   host's list records the profile as removed (`removedProfiles`): the
+ *   profile was genuinely deleted here. History renders
+ *   "Ran on <label> (removed)".
  * - `removedOnThisHost: false` - the anchor was minted somewhere else (a fork
  *   or clone carries message bodies verbatim, so a carried anchor still names
- *   its origin host). Profile ids are host-local: they name a managed config
- *   dir on one machine, so an id from another machine can never match here and
- *   its absence proves nothing. The provenance is still worth keeping - which
- *   account a past turn ran on is useful - so history renders "Ran on <label>"
- *   with no removal claim.
+ *   its origin host), or minted here but neither listed nor recorded as
+ *   removed. Profile ids are host-local: they name a managed config dir on one
+ *   machine, so an id from another machine can never match here, and an id
+ *   this host's list does not account for proves nothing either. The
+ *   provenance is still worth keeping - which account a past turn ran on is
+ *   useful - so history renders "Ran on <label>" with no removal claim.
  */
 export type TombstonedProfileVerdict = {
   /** `labelSnapshot`, or a generic `"profile"` when the snapshot has none. */
   readonly label: string;
   /**
    * Whether this host's `providers.list` is entitled to call the profile
-   * removed - true only for an anchor MINTED here. See the type doc above:
-   * for a foreign anchor the absence proves nothing, so the footer renders the
-   * provenance without the removal claim.
+   * removed - true only for an anchor MINTED here whose removal the list
+   * records. See the type doc above: otherwise the absence proves nothing, so
+   * the footer renders the provenance without the removal claim.
    */
   readonly removedOnThisHost: boolean;
 };

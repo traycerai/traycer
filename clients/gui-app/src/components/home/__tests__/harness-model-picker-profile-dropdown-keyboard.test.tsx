@@ -106,6 +106,7 @@ function NestedPickerSurface() {
         <div ref={setContentContainer}>
           {contentContainer === null ? null : (
             <ProfileDropdown
+          unresolvedTriggerProfile={null}
               providerLabel="Claude"
               profiles={PROFILES}
               pin={resolveProfilePin(PROFILES, [], null)}
@@ -259,6 +260,7 @@ function OpenProfileDropdownSurface() {
         <div ref={setContentContainer}>
           {contentContainer === null ? null : (
             <ProfileDropdown
+          unresolvedTriggerProfile={null}
               providerLabel="Claude"
               profiles={PROFILES_WITH_MIDDLE_DISABLED}
               pin={resolveProfilePin(PROFILES_WITH_MIDDLE_DISABLED, [], null)}

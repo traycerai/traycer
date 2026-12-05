@@ -199,7 +199,7 @@ describe("a 10.10 answer upgraded to 10.11", () => {
       screen
         .getByRole("button", { name: /^Claude profile: / })
         .getAttribute("aria-label"),
-    ).toBe("Claude profile: Desk login, Terminal");
+    ).toBe("Claude profile: Unavailable");
     expect(screen.queryByRole("menuitem", { current: true })).toBeNull();
   });
 

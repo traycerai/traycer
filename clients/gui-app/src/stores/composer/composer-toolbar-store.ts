@@ -256,6 +256,16 @@ export interface ComposerToolbarActions {
    * Never emits.
    */
   readonly applySeed: (seedKey: string, values: ComposerToolbarValues) => void;
+  /**
+   * A list read corrected the current seed's account (an alias folded it into
+   * another row, or the account is gone). The selection follows only while it
+   * is still on the seed's account: an account or provider the person chose
+   * stays, and so does every other edit. Never emits.
+   */
+  readonly followSeedProfile: (
+    seedKey: string,
+    profileId: string | null,
+  ) => void;
   /** Push fresh catalog data; flushes a deferred emit once the model resolves. */
   readonly setCatalog: (catalog: ComposerToolbarCatalog) => void;
   readonly setOnSettingsChange: (
@@ -369,6 +379,9 @@ export function createComposerToolbarStore(
   return createStore<ComposerToolbarStoreState>((set, get) => {
     let pendingSettingsLifetime: AccountWriteLifetime | null = null;
     let keptPickLifetime: AccountWriteLifetime | null = null;
+    // The account the current seed carries, as last corrected by
+    // `followSeedProfile`. A selection still on it is following the seed.
+    let seedAccount: SeedAccount = seedAccountOf(input.values);
     const settleKeptPick = (
       state: ComposerToolbarStoreState,
       input: {
@@ -588,6 +601,7 @@ export function createComposerToolbarStore(
         );
         pendingSettingsLifetime = null;
         keptPickLifetime = null;
+        seedAccount = seedAccountOf(values);
         set({
           seedKey,
           values,
@@ -595,6 +609,26 @@ export function createComposerToolbarStore(
           // A new seed supersedes any edit queued under the previous one.
           pendingSettingsEmit: false,
           keptPickUnwritten: false,
+        });
+      },
+
+      followSeedProfile: (seedKey, profileId) => {
+        const state = get();
+        if (state.seedKey !== seedKey || seedAccount.profileId === profileId)
+          return;
+        const current = state.values.selection;
+        const following =
+          current.harnessId === seedAccount.harnessId &&
+          current.profileId === seedAccount.profileId;
+        seedAccount = { harnessId: seedAccount.harnessId, profileId };
+        if (!following) return;
+        const values = {
+          ...state.values,
+          selection: { ...current, profileId },
+        };
+        set({
+          values,
+          ...deriveToolbarState(values, state.catalog, state, policyFor(state)),
         });
       },
 
@@ -730,6 +764,13 @@ function catalogMatchesSelection(
     catalog.modelsHarnessId === selection.harnessId &&
     catalog.modelsProfileId === selection.profileId
   );
+}
+
+type SeedAccount = Pick<HarnessModelSelection, "harnessId" | "profileId">;
+
+function seedAccountOf(values: ComposerToolbarValues): SeedAccount {
+  const { harnessId, profileId } = values.selection;
+  return { harnessId, profileId };
 }
 
 function presentedAccount(

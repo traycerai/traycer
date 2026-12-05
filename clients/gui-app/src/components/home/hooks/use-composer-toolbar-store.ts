@@ -207,7 +207,10 @@ export function useComposerToolbarStore(
       ? settingsSeed
       : { ...settingsSeed, profileId: effectiveSeedProfileId };
   }, [settingsSeed, effectiveSeedProfileId]);
-  const settingsKey = chatRunSettingsSeedKey(resolvedSettingsSeed);
+  // The seed's identity is the seed as given. The list's correction of its
+  // account is not a new seed: it reaches the store through
+  // `followSeedProfile`, never by replacing what the person picked since.
+  const settingsKey = chatRunSettingsSeedKey(settingsSeed);
   const seedKey =
     seedAccountId === undefined
       ? settingsKey
@@ -288,16 +291,21 @@ export function useComposerToolbarStore(
   }, [store, recordingOnSettingsChange]);
   // Re-seed when the seed identity changes (applySeed no-ops on a matching
   // key, so default-value churn never clobbers user edits). A LAYOUT effect,
-  // not a passive one: the transition-window gap - a seed
-  // whose `profileId` flips (e.g. `resolveSeededProfileId` clearing a stale
-  // pin once `providers.list` settles) must land in the store before the
-  // browser paints, so a submit triggered by the very next user interaction
-  // can never read a stale committed `selection` through a passive-effect
-  // scheduling gap. `applySeed`'s no-op-on-matching-key guard keeps this
-  // synchronous timing side-effect-free for every other render.
+  // not a passive one: the transition-window gap - a seed account the list
+  // corrects (e.g. `resolveSeededProfileId` clearing a stale pin once
+  // `providers.list` settles) must land in the store before the browser
+  // paints, so a submit triggered by the very next user interaction can never
+  // read a stale committed `selection` through a passive-effect scheduling
+  // gap. `applySeed`'s no-op-on-matching-key guard and `followSeedProfile`'s
+  // no-op on an unchanged account keep this synchronous timing
+  // side-effect-free for every other render.
+  const seeded = settingsSeed !== null;
   useLayoutEffect(() => {
-    store.getState().applySeed(seedKey, seededValues);
-  }, [store, seedKey, seededValues]);
+    const state = store.getState();
+    state.applySeed(seedKey, seededValues);
+    if (seeded)
+      state.followSeedProfile(seedKey, seededValues.selection.profileId);
+  }, [store, seedKey, seededValues, seeded]);
 
   // Feed the catalog. The models query follows the store's RESOLVED harness
   // (availability rerouting included); `modelsHarnessId` rides along so a

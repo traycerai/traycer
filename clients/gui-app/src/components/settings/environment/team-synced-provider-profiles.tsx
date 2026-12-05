@@ -344,6 +344,7 @@ function TeamSelectedProviderProfile(props: {
   return (
     <>
       <ProfileDropdown
+          unresolvedTriggerProfile={null}
         providerLabel={props.providerLabel}
         profiles={props.profiles}
         pin={resolveProfilePin(props.profiles, [], props.profile.profileId)}

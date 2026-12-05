@@ -104,7 +104,7 @@ import {
   resolveProfilePin,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
-import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
+import { unlistedProfilePinText } from "@/components/providers/profile-sync-copy";
 import { usePickerLeaderScope } from "@/components/home/pickers/use-picker-leader-scope";
 import { handleHarnessModelPickerKeyDown } from "@/components/home/pickers/harness-model-picker-keyboard";
 import {
@@ -1969,11 +1969,8 @@ function profileTooltipLabel(
   )
     return null;
   const pin = resolveProfilePin(profiles, removedProfiles, selectedProfileId);
-  if (pin.kind === "removed") return REMOVED_PROFILE_PIN_TEXT;
-  if (pin.kind === "terminal") return "Terminal account";
-  const activeProfile = pin.kind === "row" ? pin.profile : profiles.at(0);
-  if (activeProfile === undefined) return null;
-  return profileDisplayLabel(activeProfile);
+  if (pin.kind === "row") return profileDisplayLabel(pin.profile);
+  return unlistedProfilePinText(pin.kind);
 }
 
 // Short current-selection summary for the palette's "Change model…" subtitle.

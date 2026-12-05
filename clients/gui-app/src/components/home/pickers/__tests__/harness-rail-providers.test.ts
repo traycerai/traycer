@@ -623,14 +623,14 @@ describe("resolveActiveProfileForHarness", () => {
     ).toBe("work-uuid");
   });
 
-  it("falls back to the ambient profile (commit id null) when neither matches", () => {
+  it("falls back to the ambient profile (commit id null) when the browsed id matches no row and nothing is committed here", () => {
     expect(
       resolveActiveProfileForHarness({
         harnessId: "claude",
         profiles: profilesWithAmbient,
         removedProfiles: [],
         browsedProfileId: "nope",
-        selectedProfileId: "nope-2",
+        selectedProfileId: undefined,
       }),
     ).toBeNull();
   });
@@ -642,9 +642,21 @@ describe("resolveActiveProfileForHarness", () => {
         profiles: managedOnlyProfiles,
         removedProfiles: [],
         browsedProfileId: "nope",
-        selectedProfileId: "nope-2",
+        selectedProfileId: undefined,
       }),
     ).toBe("a-uuid");
+  });
+
+  it("keeps a committed id the list neither lists nor records as removed", () => {
+    expect(
+      resolveActiveProfileForHarness({
+        harnessId: "claude",
+        profiles: managedOnlyProfiles,
+        removedProfiles: [],
+        browsedProfileId: "nope",
+        selectedProfileId: "nope-2",
+      }),
+    ).toBe("nope-2");
   });
 
   it("keeps an explicitly browsed Terminal selection beside one signed-in saved profile", () => {
