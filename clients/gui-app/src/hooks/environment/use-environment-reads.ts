@@ -1,3 +1,4 @@
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useEffect, useRef } from "react";
 import { type Query, useQueryClient } from "@tanstack/react-query";
@@ -67,11 +68,8 @@ export function useEnvironmentStatusRead(
   enabled: boolean,
 ): EnvironmentRead<EnvironmentStatusResponseV13> {
   const supported = useHostMethodSupport(hostId, "environment.status");
-  const query = useHostQuery<HostRpcRegistry, "environment.status">({
-    cacheKeyIdentity: undefined,
+  const query = useEnvironmentStatusQuery(hostId, {
     client,
-    method: "environment.status",
-    params: {},
     options: { enabled: enabled && supported === true, poll: true },
   });
   const personal = usePersonalEnvironment(

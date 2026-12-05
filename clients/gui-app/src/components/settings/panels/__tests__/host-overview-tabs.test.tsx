@@ -26,6 +26,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
+    readonly findById: (hostId: string) => null;
     readonly getLocalEntry: () => { readonly hostId: string } | null;
     // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog`) calls
     // `useFocusModel()` -> `useConnectableHostIds()` -> `useHostDirectoryList()`,
@@ -208,6 +209,7 @@ function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
     directory: {
+      findById: () => null,
       getLocalEntry: () => null,
       list: () => Promise.resolve([]),
       onChange: () => ({ dispose: () => undefined }),

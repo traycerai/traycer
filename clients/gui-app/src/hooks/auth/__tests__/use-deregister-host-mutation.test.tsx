@@ -194,7 +194,7 @@ describe("useDeregisterHostFromAccount", () => {
     expect(refreshHostFleet).not.toHaveBeenCalled();
   });
 
-  it("leaves both caches alone when the removal is refused", async () => {
+  it("keeps the registry and fleet unchanged while refreshing placement on refusal", async () => {
     deregisterHostFromAccount.mockResolvedValue({ kind: "revoked" });
     const queryClient = new QueryClient({
       defaultOptions: {
@@ -202,7 +202,24 @@ describe("useDeregisterHostFromAccount", () => {
         mutations: { retry: false },
       },
     });
-    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const registryKey = authQueryKeys.registeredHosts(auth, null);
+    const statusKey = ["host", "host-b", "environment.status", {}] as const;
+    const otherStatusKey = [
+      "host",
+      "host-c",
+      "environment.status",
+      {},
+    ] as const;
+    const listKey = [
+      "host",
+      "cloud",
+      "environment.host.list",
+      { environmentId: "team-1" },
+    ] as const;
+    queryClient.setQueryData(registryKey, ["host-b"]);
+    queryClient.setQueryData(statusKey, { status: "held" });
+    queryClient.setQueryData(otherStatusKey, { status: "held" });
+    queryClient.setQueryData(listKey, { hosts: [] });
 
     const { result } = renderHook(
       () => useDeregisterHostFromAccount("host-b"),
@@ -212,6 +229,12 @@ describe("useDeregisterHostFromAccount", () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(refresh).not.toHaveBeenCalled();
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(refreshHostFleet).not.toHaveBeenCalled();
+    expect(queryClient.getQueryState(registryKey)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(otherStatusKey)?.isInvalidated).toBe(
+      false,
+    );
+    expect(queryClient.getQueryState(statusKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
   });
 });

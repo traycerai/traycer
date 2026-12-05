@@ -1,3 +1,4 @@
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -13,10 +14,7 @@ import {
   type AddressedEnvironment,
 } from "@/hooks/environment/use-addressed-environment";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
-
-const STATUS_PARAMS = {};
 
 export interface HostOwnEnvironment extends AddressedEnvironment {
   /** A read that answered is not asked again. */
@@ -52,11 +50,8 @@ export function useHostOwnEnvironment(
 ): HostPlacement {
   const asking = enabled && client !== null && hostId !== null;
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
-  const status = useHostQuery<HostRpcRegistry, "environment.status">({
-    cacheKeyIdentity: undefined,
+  const status = useEnvironmentStatusQuery(hostId, {
     client,
-    method: "environment.status",
-    params: STATUS_PARAMS,
     // Adds no cadence of its own: a principal changes only with a move.
     options: { enabled: asking && statusSupported === true, poll: false },
   });
