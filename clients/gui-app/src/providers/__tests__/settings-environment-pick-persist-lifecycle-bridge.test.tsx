@@ -56,18 +56,18 @@ function signIn(userId: string): void {
   act(() => {
     useAuthStore.setState({
       status: "signed-in",
+      signedOutCause: null,
+      namedRetirementAccountId: null,
+      profile: { userId, userName: userId, email: `${userId}@example.com` },
       contextMetadata: { userId, username: userId },
     });
   });
 }
 
+/** A sign-out that names the signed-in account, so it retires it. */
 function signOut(): void {
   act(() => {
-    useAuthStore.setState({
-      status: "signed-out",
-      signedOutCause: "retired",
-      contextMetadata: null,
-    });
+    useAuthStore.getState().setSignedOut();
   });
 }
 
@@ -98,11 +98,7 @@ function mountBridge(): void {
 function resetState(): void {
   window.localStorage.clear();
   tab.id = "tab-1";
-  useAuthStore.setState({
-    status: "signed-out",
-    signedOutCause: "retired",
-    contextMetadata: null,
-  });
+  useAuthStore.getState().setSignedOutUnclassified();
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
 }
@@ -334,7 +330,7 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     });
 
     act(() => {
-      useAuthStore.setState({ signedOutCause: "retired" });
+      useAuthStore.getState().noteNamedRetirement(ALICE_ID);
     });
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     expect(shownInPersonal()).toBeUndefined();
@@ -343,6 +339,24 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
     expect(shownInPersonal()).toBeUndefined();
     expect(savedFor(ALICE_ID, "tab-1")).toBeNull();
+  });
+
+  it("keeps the pick and its saved record through a sign-out shown before its account is named, when the account comes back", () => {
+    const record = {
+      pick: ALICE_TEAM,
+      host: { environment: "team:env-alice-team", ...LAPTOP },
+    };
+    saveBeforeReload(ALICE_ID, record);
+    mountBridge();
+    signIn(ALICE_ID);
+
+    act(() => {
+      useAuthStore.getState().setCommittedSignOutDisplay();
+    });
+    signIn(ALICE_ID);
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(ALICE_TEAM);
+    expect(savedFor(ALICE_ID, "tab-1")).toMatchObject({ state: record });
   });
 
   it("forgets the pick and the computer chosen inside it on sign-out", () => {

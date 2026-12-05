@@ -161,21 +161,21 @@ export function SettingsEnvironmentPickPersistLifecycleBridge(): ReactNode {
   }, [readWindowId]);
 
   // In the auth store's own update, so no render sees one account's pick
-  // under the next. Only a retirement or another account clears: a failed
-  // sign-in attempt holds the account (`useAuthIdentityTransition`), and its
-  // re-admission restores nothing.
+  // under the next. Only a named retirement or another account clears: a
+  // failed sign-in attempt, and a sign-out shown before its account is named,
+  // hold the account (`useAuthIdentityTransition`), and their re-admission
+  // restores nothing.
   useLayoutEffect(
     () =>
       useAuthStore.subscribe((next, previous) => {
         const nextUserId = next.contextMetadata?.userId ?? null;
         const held = account.current;
-        // Also a retirement published over a held failure, whose status
-        // was already `signed-out`.
+        // Also a retirement named over a held failure or a shown sign-out,
+        // whose status was already `signed-out`.
         const retired =
           next.status === "signed-out" &&
-          next.signedOutCause === "retired" &&
-          (previous.status !== "signed-out" ||
-            previous.signedOutCause !== "retired");
+          next.namedRetirementAccountId !== null &&
+          next.namedRetirementAccountId !== previous.namedRetirementAccountId;
         const anotherAccount =
           held !== null && nextUserId !== null && nextUserId !== held.userId;
         if (!retired && !anotherAccount) return;
