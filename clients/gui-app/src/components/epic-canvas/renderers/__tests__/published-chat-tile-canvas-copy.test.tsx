@@ -334,10 +334,35 @@ describe("TabGroupView with the live and published chat renderers", () => {
     const binding = fixtureState.accountBinding;
     if (binding === null) throw new Error("expected the host runtime binding");
     const entry = currentPoolDirectoryEntry();
-    const contextReader = vi.spyOn(binding.hostClient, "getRequestContext");
-    const streamAcquisitions = vi.spyOn(
-      streamClientCache,
-      "acquireHostStreamClient",
+    // A read made synchronously inside a real non-pool client build is that
+    // owner stream's own build-time bearer check; any read outside such a
+    // build is not, so a premature pool read cannot hide behind a cache hit.
+    let nonPoolBuildDepth = 0;
+    let readsOutsideBuilds = 0;
+    const originalContextRead = binding.hostClient.getRequestContext.bind(
+      binding.hostClient,
+    );
+    vi.spyOn(binding.hostClient, "getRequestContext").mockImplementation(() => {
+      if (nonPoolBuildDepth === 0) readsOutsideBuilds += 1;
+      return originalContextRead();
+    });
+    const poolAcquisitions: string[] = [];
+    const realAcquire = streamClientCache.acquireHostStreamClient;
+    vi.spyOn(streamClientCache, "acquireHostStreamClient").mockImplementation(
+      (identity, createClient) => {
+        if (identity.hostId === POOL_ID) {
+          poolAcquisitions.push(identity.hostId);
+          return realAcquire(identity, createClient);
+        }
+        return realAcquire(identity, () => {
+          nonPoolBuildDepth += 1;
+          try {
+            return createClient();
+          } finally {
+            nonPoolBuildDepth -= 1;
+          }
+        });
+      },
     );
     const clientSubscriptions = vi.spyOn(binding.hostClient, "onChange");
     const capabilityReads = vi.spyOn(
@@ -357,20 +382,8 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
     const poolHandle = await waitForCanvasHandle(node, "pool");
     expect(poolHandle.servingHostId).toBe(POOL_ID);
-    // The remote owner row is valid and dialable, so its stream client's
-    // build-time bearer read is legitimate; the pool must add none: no stream
-    // client is acquired for the pool and every read is accounted for by a
-    // non-pool acquisition.
-    const absentReads = contextReader.mock.calls.length;
-    const nonPoolAcquisitions = streamAcquisitions.mock.calls.filter(
-      ([identity]) => identity.hostId !== POOL_ID,
-    );
-    expect(
-      streamAcquisitions.mock.calls.filter(
-        ([identity]) => identity.hostId === POOL_ID,
-      ),
-    ).toEqual([]);
-    expect(absentReads).toBeLessThanOrEqual(nonPoolAcquisitions.length);
+    expect(poolAcquisitions).toEqual([]);
+    expect(readsOutsideBuilds).toBe(0);
     expect(capabilityReads).not.toHaveBeenCalled();
     // The cover and sandbox setup stream also observe the requester identity.
     expect(clientSubscriptions).toHaveBeenCalledTimes(4);
@@ -379,7 +392,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
 
     act(() => canvas.setPoolDirectoryEntryForTest?.(entry));
     await waitFor(() => expect(capabilityReads).toHaveBeenCalled());
-    expect(contextReader.mock.calls.length).toBeGreaterThan(absentReads);
+    expect(readsOutsideBuilds).toBeGreaterThan(0);
     expect(clientSubscriptions).toHaveBeenCalledTimes(5);
     expect(readinessSubscriptions).toHaveBeenCalledTimes(11);
   });
