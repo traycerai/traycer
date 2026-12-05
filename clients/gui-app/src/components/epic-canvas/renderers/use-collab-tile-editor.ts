@@ -440,6 +440,16 @@ export function useCollabTileEditor(
       let outgoingMutations = 0;
       let appendedChange = false;
       const onMutation = (transaction: Y.Transaction) => {
+        // A selection update can open a Yjs transaction without writing.
+        if (
+          transaction.changed.size === 0 &&
+          transaction.deleteSet.clients.size === 0 &&
+          transaction.beforeState.size === transaction.afterState.size &&
+          Array.from(transaction.afterState).every(
+            ([client, clock]) => transaction.beforeState.get(client) === clock,
+          )
+        )
+          return;
         mutations += 1;
         for (const type of transaction.changed.keys()) {
           let parent: typeof type | null = type;

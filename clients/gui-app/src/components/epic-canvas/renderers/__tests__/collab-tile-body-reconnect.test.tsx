@@ -1896,6 +1896,89 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     view.unmount();
   });
 
+  it("restores a hidden comment draft during install without rebuilding or writing either body", async () => {
+    const args = await prepareLiveDraft("computer", "pool", undefined);
+    const staleText = args.originalText.replace("quoted ", "");
+    const staleSeed = makeBodySeed("stale-draft", staleText);
+    const rig = rigUnderTestWithSeeds(new Map([[NODE_A.id, staleSeed]]));
+    const registration: { current: EditorHandoff | null } = { current: null };
+    Object.assign(rig.handle, {
+      registerBodyEditorInstall: (
+        _artifactId: string,
+        handoff: EditorHandoff,
+      ) => {
+        registration.current = handoff;
+        return () => {
+          registration.current = null;
+        };
+      },
+    });
+    await rig.announceEpoch("editor");
+    const view = render(
+      <QueryClientProvider client={args.queryClient}>
+        {tileElement(rig.handle, COMMENT_NODE_A, args.receivingClient)}
+      </QueryClientProvider>,
+    );
+    await settleLeaseAttach(rig.handle);
+    await rig.seedDoc(NODE_A.id, staleSeed.docGuid, false);
+    const editor = latestBodyEditor();
+    const outgoing =
+      rig.handle.store.getState().getArtifactFragment(NODE_A.id)?.doc ?? null;
+    const handoff = registration.current;
+    if (editor === undefined || outgoing === null || handoff === null)
+      throw new Error("Expected a mounted editor with a registered handoff");
+    expect(editor.getText()).toBe(staleText);
+    expect(composerEditors()).toHaveLength(0);
+
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment(artifactBodyFragmentName(NODE_A.id));
+    Y.applyUpdate(
+      doc,
+      makeBodySeed("restored-draft", args.originalText).update,
+    );
+    const awareness = new Awareness(doc);
+    const outgoingWrite = vi.fn();
+    const successorWrite = vi.fn();
+    outgoing.on("update", outgoingWrite);
+    doc.on("update", successorWrite);
+    try {
+      expect(handoff.drain()).toBe(true);
+      const prepared = handoff.prepareInstall({ doc, fragment, awareness });
+      if (prepared === null) throw new Error("Successor was refused");
+      const successorTransaction = vi.fn();
+      doc.on("afterTransaction", successorTransaction);
+      try {
+        act(() => {
+          try {
+            prepared.install();
+          } catch (error) {
+            prepared.fallback(error);
+            throw error;
+          }
+        });
+      } finally {
+        doc.off("afterTransaction", successorTransaction);
+      }
+      expect(successorTransaction).toHaveBeenCalled();
+      expect(successorWrite).not.toHaveBeenCalled();
+      expect(outgoingWrite).not.toHaveBeenCalled();
+      expect(latestBodyEditor()).toBe(editor);
+      expect(handoff.ownsBinding({ doc, fragment, awareness })).toBe(true);
+      expect([editor.state.selection.from, editor.state.selection.to]).toEqual([
+        args.rangeStart,
+        args.rangeEnd,
+      ]);
+      expect(composerEditorAt(0).getText()).toBe(
+        "Unsent words survive handover",
+      );
+    } finally {
+      view.unmount();
+      outgoing.off("update", outgoingWrite);
+      awareness.destroy();
+      doc.destroy();
+    }
+  });
+
   it("keeps an unmatched replacement hidden until an own body edit retires the draft", async () => {
     const args = await prepareLiveDraft("pool", "computer", undefined);
     const staleText = args.originalText.replace("quoted ", "");

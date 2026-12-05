@@ -172,16 +172,20 @@ export function rebindableCollaborationPlugin(
         const activation = pendingActivations.get(delegate);
         pendingActivations.delete(delegate);
         activation?.assertFresh();
-        // The root projection is remote. Appended normalization is an
-        // ordinary successor edit and must be written by the new binding.
-        if (
-          name === "sync" &&
-          activation !== undefined &&
-          !nextView.state.doc.eq(activation.candidate)
-        ) {
-          activation.withWriteback(() => inner?.update?.(nextView, previous));
-          activation.assertFresh();
+        if (name !== "sync" || activation === undefined) return;
+        const update = () => inner?.update?.(nextView, previous);
+        if (nextView.state.doc.eq(activation.candidate)) {
+          const binding = syncBinding(ySyncPluginKey.getState(nextView.state));
+          if (binding === undefined)
+            throw new Error("Missing successor binding");
+          // Prime the stock sync view for a first edit that clears the body.
+          // The mutex suppresses its nested write of the remote projection.
+          binding.mux(update);
+        } else {
+          // Appended normalization is an ordinary successor edit.
+          activation.withWriteback(update);
         }
+        activation.assertFresh();
       };
       try {
         mount(view, view.state);
