@@ -390,14 +390,14 @@ export function useChatTileCopySurface(input: {
   readonly instanceId: string;
   readonly ownerTag: string | undefined;
   readonly ref: PublishedChatTileRef | null;
-  readonly hidden?: boolean;
-  readonly enabled?: boolean;
+  readonly hidden: boolean;
+  readonly enabled: boolean;
 }): void {
   const { epicId, chatId, hostId, instanceId, ownerTag, ref, hidden, enabled } =
     input;
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
   useLayoutEffect(() => {
-    if (enabled === false) return undefined;
+    if (!enabled) return undefined;
     const occurrence = {
       epicId,
       chatId,
@@ -406,8 +406,7 @@ export function useChatTileCopySurface(input: {
       ownerTag,
       viewerUserId,
     };
-    if (hidden === true)
-      return publishChatTileSurface({ kind: "hidden", occurrence });
+    if (hidden) return publishChatTileSurface({ kind: "hidden", occurrence });
     return ref === null
       ? undefined
       : publishChatTileSurface({ kind: "copy", occurrence, ref });

@@ -12,14 +12,22 @@ export interface DesktopPerWindowProjectionBridge {
 }
 
 export interface DesktopCanvasProjectionBridge extends DesktopPerWindowProjectionBridge {
-  correctCanvases(
+  readPendingLocalCanvases(): ReadonlyMap<string, DesktopJsonValue>;
+  reconcileCanvases(
     incoming: Readonly<Record<string, DesktopJsonValue>>,
-    filterPending: (canvas: DesktopJsonValue) => DesktopJsonValue,
+    corrections: Readonly<Record<string, DesktopJsonValue>>,
   ): void;
 }
 
 interface DesktopPerWindowProjectionTarget {
   update(patch: DesktopPerWindowStatePatch): Promise<unknown>;
+}
+
+interface QueuedCanvas {
+  readonly canvas: DesktopJsonValue;
+  readonly kind: "local" | "repair";
+  /** An older repair already reached IPC, so this tab still needs a write. */
+  readonly replacesSentRepair?: true;
 }
 
 let activeProjectionBridge: DesktopPerWindowProjectionBridge | null = null;
@@ -32,11 +40,9 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
   let timer: Parameters<typeof clearTimeout>[0] | null = null;
   let disposed = false;
   let writeChain: Promise<void> = Promise.resolve();
-  // The detached patch may be queued behind another IPC or still in flight.
-  const unsettledCanvases = new Map<
-    string,
-    { readonly canvas: DesktopJsonValue }
-  >();
+  const pendingCanvases = new Set<string>();
+  const unsettledCanvases = new Map<string, QueuedCanvas>();
+  const inFlightCanvases = new Map<string, QueuedCanvas>();
 
   const clearTimer = (): void => {
     if (timer === null) return;
@@ -48,18 +54,38 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
     clearTimer();
     const patch = pendingPatch;
     pendingPatch = null;
-    if (patch === null) return writeChain;
-    const settling = Object.keys(patch.canvasByTabId ?? {}).map(
-      (id) => [id, unsettledCanvases.get(id)] as const,
+    if (patch === null && pendingCanvases.size === 0) return writeChain;
+    const detached = new Map(
+      [...pendingCanvases].flatMap((id) => {
+        const entry = unsettledCanvases.get(id);
+        return entry === undefined ? [] : [[id, entry] as const];
+      }),
     );
-    const attempt = writeChain
-      .then(() => target.update(patch))
-      .then(() => undefined)
-      .finally(() => {
-        for (const [id, entry] of settling) {
+    pendingCanvases.clear();
+    const attempt = writeChain.then(async () => {
+      const writing = [...detached].filter(
+        ([id, entry]) => unsettledCanvases.get(id) === entry,
+      );
+      if (patch === null && writing.length === 0) return;
+      for (const [id, entry] of writing) inFlightCanvases.set(id, entry);
+      try {
+        await target.update(
+          writing.length === 0
+            ? (patch ?? {})
+            : {
+                ...patch,
+                canvasByTabId: Object.fromEntries(
+                  writing.map(([id, { canvas }]) => [id, canvas]),
+                ),
+              },
+        );
+      } finally {
+        for (const [id, entry] of writing) {
+          inFlightCanvases.delete(id);
           if (unsettledCanvases.get(id) === entry) unsettledCanvases.delete(id);
         }
-      });
+      }
+    });
     // Ordering has to survive a failed projection. A rejected `writeChain` has
     // no handler, so every later patch would chain off it and be skipped for
     // the rest of the session. Sequence on a recovered chain and hand the
@@ -77,33 +103,70 @@ export function createDebouncedDesktopPerWindowProjectionBridge(
     }, debounceMs);
   };
 
-  const enqueue = (patch: DesktopPerWindowStatePatch): void => {
-    for (const [id, canvas] of Object.entries(patch.canvasByTabId ?? {})) {
-      unsettledCanvases.set(id, { canvas });
-    }
-    pendingPatch =
-      pendingPatch === null
-        ? patch
-        : mergePerWindowPatches(pendingPatch, patch);
+  const enqueueCanvas = (id: string, entry: QueuedCanvas): void => {
+    unsettledCanvases.set(id, entry);
+    pendingCanvases.add(id);
     schedule();
   };
 
   return {
     update: (patch) => {
-      if (!disposed) enqueue(patch);
+      if (disposed) return Promise.resolve();
+      const { canvasByTabId, ...scalars } = patch;
+      for (const [id, canvas] of Object.entries(canvasByTabId ?? {})) {
+        enqueueCanvas(id, { kind: "local", canvas });
+      }
+      if (canvasByTabId === undefined || Object.keys(scalars).length > 0) {
+        pendingPatch =
+          pendingPatch === null
+            ? scalars
+            : mergePerWindowPatches(pendingPatch, scalars);
+        schedule();
+      }
       return Promise.resolve();
     },
-    correctCanvases: (incoming, filterPending) => {
+    readPendingLocalCanvases: () =>
+      new Map(
+        [...unsettledCanvases].flatMap(([id, entry]) =>
+          entry.kind === "local" ? [[id, entry.canvas] as const] : [],
+        ),
+      ),
+    reconcileCanvases: (incoming, corrections) => {
       if (disposed) return;
-      const correction = new Map(Object.entries(incoming));
-      for (const [id, { canvas }] of unsettledCanvases) {
-        const filtered = filterPending(canvas);
-        if (correction.has(id) || filtered !== canvas) {
-          correction.set(id, filtered);
+      const tabs = new Set([
+        ...unsettledCanvases.keys(),
+        ...Object.keys(corrections),
+      ]);
+      for (const id of tabs) {
+        const queued = unsettledCanvases.get(id);
+        const sent = inFlightCanvases.get(id);
+        const corrected = Object.hasOwn(corrections, id)
+          ? corrections[id]
+          : undefined;
+        if (queued?.kind === "local") {
+          if (corrected !== undefined || sent === queued) {
+            enqueueCanvas(id, {
+              kind: "local",
+              canvas: corrected === undefined ? queued.canvas : corrected,
+            });
+          }
+          continue;
         }
-      }
-      if (correction.size > 0) {
-        enqueue({ canvasByTabId: Object.fromEntries(correction) });
+        // An unsent correction can be dropped. Once sent, keep the newest
+        // desktop winner queued behind it until that winner is written.
+        const replacesSentRepair =
+          sent !== undefined || queued?.replacesSentRepair === true;
+        if (corrected !== undefined || replacesSentRepair) {
+          enqueueCanvas(id, {
+            kind: "repair",
+            canvas:
+              corrected === undefined ? (incoming[id] ?? null) : corrected,
+            ...(replacesSentRepair ? { replacesSentRepair: true } : {}),
+          });
+        } else {
+          unsettledCanvases.delete(id);
+          pendingCanvases.delete(id);
+        }
       }
     },
     flush,
@@ -150,14 +213,6 @@ function mergePerWindowPatches(
   const merged: DesktopPerWindowStatePatch = {};
   for (const key of SCALAR_PATCH_KEYS) {
     mergeScalarKey(merged, current, next, key);
-  }
-  if ("canvasByTabId" in current || "canvasByTabId" in next) {
-    Object.assign(merged, {
-      canvasByTabId: {
-        ...("canvasByTabId" in current ? current.canvasByTabId : {}),
-        ...("canvasByTabId" in next ? next.canvasByTabId : {}),
-      },
-    });
   }
   return merged;
 }

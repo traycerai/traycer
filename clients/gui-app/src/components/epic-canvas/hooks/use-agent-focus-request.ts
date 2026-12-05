@@ -356,6 +356,7 @@ function answeredPlacementIn(
   ) {
     return "held-by-other-owner";
   }
+  if (!state.openTabOrder.includes(tab.tabId)) return "places";
   const canvas = state.canvasByTabId[tab.tabId];
   if (canvas === undefined) return "places";
   const hit = openTileHit(probe, canvas);

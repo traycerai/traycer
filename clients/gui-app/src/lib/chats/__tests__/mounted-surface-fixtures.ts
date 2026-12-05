@@ -189,7 +189,7 @@ export function mountCopySurface(args: {
   readonly ref: PublishedChatTileRef;
 }): MountedLiveSurface {
   const view = renderHook(() => {
-    useChatTileCopySurface(args);
+    useChatTileCopySurface({ ...args, hidden: false, enabled: true });
   });
   onTestFinished(() => {
     view.unmount();

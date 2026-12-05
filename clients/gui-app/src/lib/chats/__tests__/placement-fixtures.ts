@@ -2,6 +2,21 @@
  * Shared fixtures for the #4406 placement and canvas tests: real canvas store,
  * real expectation module, one task with two tabs and a held entry for B.
  */
+import { vi } from "vitest";
+import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import type {
+  DesktopPerWindowSnapshot,
+  DesktopPerWindowStatePatch,
+} from "@/lib/windows/types";
+import {
+  projectCanvasByTabIdForDesktop,
+  projectTabsForDesktop,
+} from "@/stores/epics/canvas/canvas-desktop-projection";
+import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import {
+  applyEpicCanvasDesktopProjection,
+  setEpicCanvasDesktopProjectionBridge,
+} from "@/stores/epics/canvas/store";
 import {
   installChatOpenExpectation,
   markChatOpenExpectationChecked,
@@ -100,4 +115,74 @@ export function paneOf(tabId: string, instanceId: string): string {
         );
   if (pane === undefined) throw new Error(`no open tile ${instanceId}`);
   return pane.id;
+}
+
+/** The whole desktop projection of the store as it stands, as the desktop would echo it. */
+export function echoSnapshot(): DesktopPerWindowSnapshot {
+  const state = useEpicCanvasStore.getState();
+  const epicTabs = projectTabsForDesktop(state);
+  const canvasByTabId = projectCanvasByTabIdForDesktop(state);
+  if (epicTabs === undefined || canvasByTabId === undefined) {
+    throw new Error("expected a whole desktop projection");
+  }
+  return {
+    epicTabs,
+    activeTabId: state.activeTabId,
+    canvasByTabId,
+    landingDrafts: [],
+    activeLandingDraftId: null,
+  };
+}
+
+/**
+ * The real debounced desktop bridge over a fake desktop that keeps what it was
+ * sent: a write may be held in flight, and `receive` is the desktop's own
+ * newer snapshot arriving.
+ */
+export function desktopWith(snapshot: DesktopPerWindowSnapshot) {
+  let saved = snapshot;
+  let holdNext: {
+    readonly started: () => void;
+    readonly until: Promise<void>;
+  } | null = null;
+  const update = vi.fn(async (patch: DesktopPerWindowStatePatch) => {
+    const hold = holdNext;
+    holdNext = null;
+    if (hold !== null) {
+      hold.started();
+      await hold.until;
+    }
+    // As the desktop's own record merge does: an explicit null deletes the key.
+    const canvasByTabId = { ...saved.canvasByTabId };
+    for (const [tabId, canvas] of Object.entries(patch.canvasByTabId ?? {})) {
+      if (canvas === null) delete canvasByTabId[tabId];
+      else canvasByTabId[tabId] = canvas;
+    }
+    saved = { ...saved, ...patch, canvasByTabId };
+  });
+  const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+    { update },
+    100,
+  );
+  setEpicCanvasDesktopProjectionBridge(bridge);
+  return {
+    bridge,
+    update,
+    holdNextWrite: () => {
+      const started = Promise.withResolvers<void>();
+      const done = Promise.withResolvers<void>();
+      holdNext = { started: () => started.resolve(), until: done.promise };
+      return { started: started.promise, release: () => done.resolve() };
+    },
+    receive: (next: DesktopPerWindowSnapshot) => {
+      saved = next;
+      applyEpicCanvasDesktopProjection(next);
+    },
+    saved: () => saved,
+    savedInstances: (tabId: string) =>
+      Object.keys(
+        parseEpicCanvasState(saved.canvasByTabId[tabId])?.tilesByInstanceId ??
+          {},
+      ),
+  };
 }

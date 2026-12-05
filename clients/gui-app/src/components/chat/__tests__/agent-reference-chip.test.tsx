@@ -3809,6 +3809,66 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
       expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(interposed);
     });
 
+    it("lets the click's retain go at once, and parks nothing for the new tile, when a chip the host answered joins the equal entry held at the address", async () => {
+      seedPopulatedPane(true);
+      fileOverOtherTab(
+        { ownerUserId: OWNER_KEY, publicId: PUBLIC_A },
+        PUBLIC_A,
+      );
+      const filed = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      if (filed === null) throw new Error("the expectation was not filed");
+      markChatOpenExpectationChecked(addressOf(CHAT_A_ID), filed.token);
+      const held = readChatOpenExpectation(addressOf(CHAT_A_ID));
+      const client = serveChat(AT_THE_LINE);
+      const releases = trackWitnessReleases();
+      // The real parking boundary: a joined tile's session dials no peer of
+      // this decision, so nothing is parked for it.
+      const parked: string[] = [];
+      const park = chatServingWitness.parkServingRetainForTile;
+      const parkSpy = vi
+        .spyOn(chatServingWitness, "parkServingRetainForTile")
+        .mockImplementation((instanceId, release) => {
+          parked.push(instanceId);
+          return park(instanceId, release);
+        });
+      onTestFinished(() => {
+        parkSpy.mockRestore();
+      });
+      servingChatSubscribe(AT_THE_LINE, HOST_ID);
+      answerWithPublicId();
+      renderMarkdown(openEpicListing({ chats: [] }), `Ask ${PUBLIC_A} now.`);
+      const chip = await chipOfChatA();
+      const askedAtDraw = resolveCalls(mocks.request);
+      const reCheck = holdReCheck();
+      fireEvent.click(chip);
+      await waitFor(() => {
+        expect(resolveCalls(mocks.request)).toBe(askedAtDraw + 1);
+      });
+      await answered(client, reCheck);
+
+      state(client, "at-rest");
+
+      await waitFor(() => {
+        expect(mocks.openTile).toHaveBeenCalledTimes(1);
+      });
+      // A real join: the entry is the one that was held, and the chip placed a
+      // second tile beside the live one under it.
+      expect(readChatOpenExpectation(addressOf(CHAT_A_ID))).toEqual(held);
+      const instances = chatInstancesOnCanvas(CHAT_A_ID);
+      expect(instances).toHaveLength(2);
+      expect(instances).toContain("instance-in-the-other-tab");
+      const created = instances.find(
+        (instanceId) => instanceId !== "instance-in-the-other-tab",
+      );
+      if (created === undefined) throw new Error("the chip placed no tile");
+      await waitFor(() => {
+        expect(everySessionClosed(client)).toBe(true);
+      });
+      expectEachRetainReleasedOnce(releases);
+      expect(parked).not.toContain(created);
+      expect(parked).toEqual([]);
+    });
+
     /** The other tab's tile was opened under this expectation, which a peer has checked. */
     function holdCheckedExpectation(
       held: { readonly ownerUserId: string; readonly publicId: string },

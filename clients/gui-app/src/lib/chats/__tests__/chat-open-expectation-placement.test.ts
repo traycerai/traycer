@@ -9,20 +9,23 @@ import type { MockInstance } from "vitest";
 import { toast } from "sonner";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import {
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
   __resetChatOpenExpectationsForTests,
+  chatPlacementAuthority,
+  installChatOpenExpectation,
   readChatOpenExpectation,
 } from "@/lib/chats/chat-open-expectations";
 import { epicCanvasKey } from "@/lib/persist";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import {
-  projectCanvasByTabIdForDesktop,
-  projectTabsForDesktop,
-} from "@/stores/epics/canvas/canvas-desktop-projection";
-import {
   applyEpicCanvasDesktopProjection,
   setEpicCanvasDesktopProjectionBridge,
   useEpicCanvasStore,
-  type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
 import {
@@ -35,6 +38,9 @@ import {
   TAB,
   chatInstances,
   chatTile,
+  chatTileOf,
+  desktopWith,
+  echoSnapshot,
   fileB,
   openChatInstances,
   paneOf,
@@ -89,33 +95,20 @@ function useBridge(): void {
       bridgeCanvases.push(JSON.stringify(patch.canvasByTabId));
       return Promise.resolve();
     },
-    correctCanvases: (canvasByTabId) => {
-      bridgeCanvases.push(JSON.stringify(canvasByTabId));
+    readPendingLocalCanvases: () => new Map(),
+    reconcileCanvases: (_incoming, correction) => {
+      if (Object.keys(correction).length === 0) return;
+      bridgeCanvases.push(JSON.stringify(correction));
     },
     flush: () => Promise.resolve(),
     dispose: () => undefined,
   });
 }
 
-function snapshotOfStore(state: EpicCanvasStore): DesktopPerWindowSnapshot {
-  const epicTabs = projectTabsForDesktop(state);
-  const canvasByTabId = projectCanvasByTabIdForDesktop(state);
-  if (epicTabs === undefined || canvasByTabId === undefined) {
-    throw new Error("expected a whole desktop projection");
-  }
-  return {
-    epicTabs,
-    activeTabId: state.activeTabId,
-    canvasByTabId,
-    landingDrafts: [],
-    activeLandingDraftId: null,
-  };
-}
-
 /** Builds what the desktop sends by real actions, then returns the store to the baseline. */
 function capture(build: () => void): DesktopPerWindowSnapshot {
   build();
-  const snapshot = snapshotOfStore(useEpicCanvasStore.getState());
+  const snapshot = echoSnapshot();
   setBaseline();
   return snapshot;
 }
@@ -281,5 +274,249 @@ describe("a closed tile restored after the entry was forfeited", () => {
     store.restoreClosedTilePreview(TAB_H, null, chatTile(H, null));
 
     expect(openChatInstances()).toEqual([A, H].sort());
+  });
+});
+
+describe("a local edit pending in the desktop write queue while a snapshot retires the entry's members", () => {
+  const LOCAL = "inst-local";
+  const REMOTE = "inst-remote";
+  type Where = "debounced" | "unrelated store change" | "in flight";
+
+  /** B (TAB) and B2 (OTHER_TAB) are the members; the incoming layout carries both beside a foreign tile. */
+  function baselineAndIncoming() {
+    const incoming = capture(() => {
+      const store = useEpicCanvasStore.getState();
+      store.openTileInTab(TAB, chatTile(B, null));
+      store.openTileInTab(TAB, chatTileOf(REMOTE, null, "chat-remote"));
+      store.openTileInTab(OTHER_TAB, chatTile(B2, null));
+      store.openTileInTab(TAB_A, chatTile(A, OWNER_A));
+    });
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, chatTile(B, null));
+    store.openTileInTab(OTHER_TAB, chatTile(B2, null));
+    mounted.add(B).add(B2);
+    fileB(false);
+    return incoming;
+  }
+
+  function tilesOf(tabId: string): string[] {
+    return Object.keys(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {},
+    );
+  }
+
+  it.each<Where>(["debounced", "unrelated store change", "in flight"])(
+    "keeps the local winner on the overlapping tab and filters the members from both tabs, saved and reloaded (%s)",
+    async (where) => {
+      vi.useFakeTimers();
+      const incoming = baselineAndIncoming();
+      const desktop = desktopWith(echoSnapshot());
+      try {
+        const store = useEpicCanvasStore.getState();
+        store.openTileInTab(TAB, chatTileOf(LOCAL, null, "chat-local"));
+        const held = desktop.holdNextWrite();
+        try {
+          if (where === "in flight") {
+            void desktop.bridge.flush();
+            await held.started;
+          }
+
+          desktop.receive({ ...incoming, revision: 16 });
+          if (where === "unrelated store change") {
+            useEpicCanvasStore
+              .getState()
+              .openTileInTab(
+                TAB_H,
+                chatTileOf("inst-unrelated", null, "chat-unrelated"),
+              );
+          }
+
+          expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+          expect(tilesOf(TAB)).toContain(LOCAL);
+          expect(tilesOf(TAB)).not.toContain(B);
+          expect(tilesOf(TAB)).not.toContain(REMOTE);
+          expect(tilesOf(OTHER_TAB)).not.toContain(B2);
+          expect(openChatInstances()).toContain(A);
+        } finally {
+          held.release();
+        }
+        await desktop.bridge.flush();
+
+        expect(desktop.savedInstances(TAB)).toContain(LOCAL);
+        expect(desktop.savedInstances(TAB)).not.toContain(REMOTE);
+        for (const tab of [TAB, OTHER_TAB]) {
+          expect(desktop.savedInstances(tab)).not.toContain(B);
+          expect(desktop.savedInstances(tab)).not.toContain(B2);
+        }
+        expect(desktop.savedInstances(TAB_A)).toContain(A);
+
+        setEpicCanvasDesktopProjectionBridge(null);
+        setBaseline();
+        applyEpicCanvasDesktopProjection(desktop.saved());
+        expect(tilesOf(TAB)).toContain(LOCAL);
+        expect(tilesOf(TAB)).not.toContain(REMOTE);
+        expect(tilesOf(TAB_A)).toContain(A);
+        expect(openChatInstances()).not.toContain(B);
+        expect(openChatInstances()).not.toContain(B2);
+        expect(openChatInstances()).toContain(A);
+      } finally {
+        desktop.bridge.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("does not bring the members back to a tab whose canvas was deleted locally", async () => {
+    vi.useFakeTimers();
+    const incoming = baselineAndIncoming();
+    const desktop = desktopWith(echoSnapshot());
+    try {
+      useEpicCanvasStore.setState((state) => ({
+        canvasByTabId: Object.fromEntries(
+          Object.entries(state.canvasByTabId).filter(([id]) => id !== TAB),
+        ),
+      }));
+
+      desktop.receive({ ...incoming, revision: 16 });
+      await desktop.bridge.flush();
+
+      expect(tilesOf(TAB)).not.toContain(B);
+      expect(desktop.saved().canvasByTabId[TAB]).toBeUndefined();
+      expect(desktop.savedInstances(OTHER_TAB)).not.toContain(B2);
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    } finally {
+      desktop.bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a hidden preserved tab holding a foreign-tagged tile at the address", () => {
+  const OTHER_TASK_TAB = "tab-other-task";
+
+  /** A is hidden with its canvas preserved; B's entry is filed by reference in TAB; returns B's instance id. */
+  function holdBInTabBesideHiddenA(): string {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));
+    store.setActiveTab(OTHER_TAB);
+    store.closeTab(OTHER_TAB);
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(OTHER_TAB);
+    const install = installChatOpenExpectation(
+      ADDRESS,
+      EXPECTED,
+      EXPECTED.publicId,
+    );
+    if (install.kind !== "filed") throw new Error("the filing was refused");
+    const { placement } = openTileReportingPlacement(
+      {
+        ...tileIntent(
+          chatTile(B, null),
+          { tabId: TAB },
+          "explicit",
+          "direct_ui",
+        ),
+        addressAuthority: chatPlacementAuthority({
+          address: ADDRESS,
+          token: install.token,
+          ownerUserId: EXPECTED.ownerUserId,
+          focusOnly: false,
+          checkDestination: () => true,
+        }),
+      },
+      commitWithoutNavigation,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+    if (placement.kind !== "created") throw new Error("the open was refused");
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(install.token);
+    return placement.instanceId;
+  }
+
+  it.each([
+    {
+      name: "setActiveTab",
+      reveal: () => useEpicCanvasStore.getState().setActiveTab(OTHER_TAB),
+    },
+    {
+      name: "openEpicTabInBackground",
+      reveal: () => {
+        // The hidden header is the task's recent tab and nothing of the task is active.
+        const store = useEpicCanvasStore.getState();
+        store.openEpicTabWithId(OTHER_TASK_TAB, "task-2", "Other");
+        useEpicCanvasStore.setState((state) => ({
+          mostRecentTabIdByEpicId: {
+            ...state.mostRecentTabIdByEpicId,
+            [ADDRESS.epicId]: OTHER_TAB,
+          },
+        }));
+        expect(
+          useEpicCanvasStore
+            .getState()
+            .openEpicTabInBackground(ADDRESS.epicId, undefined),
+        ).toBe(OTHER_TAB);
+      },
+    },
+  ])(
+    "wins over the entry's tile in the reveal write itself, by $name",
+    ({ reveal }) => {
+      const bInstance = holdBInTabBesideHiddenA();
+      const hiddenCanvas =
+        useEpicCanvasStore.getState().canvasByTabId[OTHER_TAB];
+      const heldCanvas = useEpicCanvasStore.getState().canvasByTabId[TAB];
+      const observed: {
+        instances: string[];
+        held: boolean;
+        revealed: boolean;
+      }[] = [];
+      const stop = useEpicCanvasStore.subscribe((state) => {
+        observed.push({
+          instances: chatInstances(state),
+          held: readChatOpenExpectation(ADDRESS) !== null,
+          revealed: state.openTabOrder.includes(OTHER_TAB),
+        });
+      });
+
+      reveal();
+      stop();
+
+      const reveals = observed.filter((seen) => seen.revealed);
+      expect(reveals[0]).toEqual({
+        instances: [A],
+        held: false,
+        revealed: true,
+      });
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      expect(openChatInstances()).toEqual([A]);
+      expect(openChatInstances()).not.toContain(bInstance);
+      const after = useEpicCanvasStore.getState();
+      expect(after.canvasByTabId[OTHER_TAB]).toBe(hiddenCanvas);
+      expect(after.canvasByTabId[TAB]).not.toBe(heldCanvas);
+    },
+  );
+
+  it("refuses to file the entry while the same tile sits in a tab that is still open in the background", () => {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(OTHER_TAB);
+
+    const install = installChatOpenExpectation(
+      ADDRESS,
+      EXPECTED,
+      EXPECTED.publicId,
+    );
+
+    expect(install.kind).toBe("refused");
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+  });
+
+  it("ends an unchecked entry when the header holding its last open member closes", () => {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, chatTile(B, null));
+    mounted.add(B);
+    fileB(false);
+
+    store.closeTab(TAB);
+
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
   });
 });

@@ -165,12 +165,14 @@ export function deferOccupiedChatOpenExpectation(
         return null;
       seatEntry(key, entry, occupants);
       seated = true;
+      const isCurrent = () => entries.get(key)?.token === entry.token;
       return {
+        isCurrent,
         announce: () => {
-          if (entries.get(key)?.token === entry.token) notify();
+          if (isCurrent()) notify();
         },
         rollback: () => {
-          if (entries.get(key)?.token !== entry.token) return;
+          if (!isCurrent()) return;
           entries.delete(key);
           instancesUnder.delete(key);
           seated = false;
@@ -358,8 +360,16 @@ interface AddressTiles {
 
 /** Every chat tile on every open canvas, by its address key. */
 function openChatTiles(state: CanvasTiles): ReadonlyMap<string, AddressTiles> {
+  return chatTilesOnHeaders(state, state.openTabOrder);
+}
+
+function chatTilesOnHeaders(
+  state: CanvasTiles,
+  tabIds: readonly string[],
+): ReadonlyMap<string, AddressTiles> {
   const byKey = new Map<string, AddressTiles>();
-  for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
+  for (const tabId of tabIds) {
+    const canvas = state.canvasByTabId[tabId];
     const epicId = state.tabsById[tabId]?.epicId;
     if (canvas === undefined || epicId === undefined) continue;
     for (const tile of Object.values(canvas.tilesByInstanceId)) {
@@ -404,6 +414,31 @@ function admittedOnCanvas(
 ): string[] {
   return (at?.tiles ?? [])
     .filter((tile) => admitted?.has(tile.instanceId))
+    .map((tile) => tile.instanceId);
+}
+
+function closedChatTiles(
+  state: CanvasTiles,
+): ReadonlyMap<string, AddressTiles> {
+  const visible = new Set(state.openTabOrder);
+  return chatTilesOnHeaders(
+    state,
+    Object.keys(state.canvasByTabId).filter((tabId) => !visible.has(tabId)),
+  );
+}
+
+/** A previously admitted tile can still need cleanup in a preserved header. */
+function admittedOnClosedHeaders(
+  at: AddressTiles | undefined,
+  owner: string,
+  admitted: ReadonlySet<string>,
+): string[] {
+  return (at?.tiles ?? [])
+    .filter(
+      (tile) =>
+        admitted.has(tile.instanceId) &&
+        (tile.ownerUserId === undefined || tile.ownerUserId === owner),
+    )
     .map((tile) => tile.instanceId);
 }
 
@@ -520,6 +555,9 @@ function forfeitOnForeignArrival(
   );
   if (resolved === null) return "refused";
   const { plans, protectedIds } = resolved;
+  const closed = plans.some(({ entry }) => entry.checked)
+    ? closedChatTiles(candidate)
+    : null;
   const retire: Array<{ epicId: string; members: ReadonlySet<string> }> = [];
   const forfeited: string[] = [];
   let dropped = false;
@@ -528,22 +566,26 @@ function forfeitOnForeignArrival(
       [...plan.present].filter((id) => !protectedIds.has(id)),
     );
     const forfeit = plan.ordinary.size > 0;
+    const eligible = plan.entry.checked
+      ? [
+          ...present,
+          ...admittedOnClosedHeaders(
+            closed?.get(plan.key),
+            plan.entry.expected.ownerUserId,
+            plan.admitted,
+          ),
+        ]
+      : [...plan.admitted];
+    const members = new Set(eligible.filter((id) => !protectedIds.has(id)));
     if (!forfeit && (present.size > 0 || !plan.wasOccupied)) {
-      instancesUnder.set(
-        plan.key,
-        plan.entry.checked
-          ? present
-          : new Set([...plan.admitted].filter((id) => !protectedIds.has(id))),
-      );
+      instancesUnder.set(plan.key, members);
       continue;
     }
     entries.delete(plan.key);
     instancesUnder.delete(plan.key);
     dropped = true;
     if (forfeit) forfeited.push(plan.entry.token);
-    const members = plan.entry.checked
-      ? present
-      : new Set([...plan.admitted].filter((id) => !protectedIds.has(id)));
+    if (plan.entry.checked && !forfeit) continue;
     for (const id of members) retiredInstances.add(id);
     if (members.size > 0) retire.push({ epicId: plan.epicId, members });
   }
@@ -582,14 +624,18 @@ export function markChatOpenExpectationChecked(
   const held = entries.get(key);
   if (held === undefined || held.token !== token || held.checked) return;
   entries.set(key, { ...held, checked: true });
+  const state = useEpicCanvasStore.getState();
+  const admitted = instancesUnder.get(key) ?? new Set<string>();
   instancesUnder.set(
     key,
-    new Set(
-      admittedOnCanvas(
-        openChatTiles(useEpicCanvasStore.getState()).get(key),
-        instancesUnder.get(key),
+    new Set([
+      ...admittedOnCanvas(openChatTiles(state).get(key), admitted),
+      ...admittedOnClosedHeaders(
+        closedChatTiles(state).get(key),
+        held.expected.ownerUserId,
+        admitted,
       ),
-    ),
+    ]),
   );
   notify();
 }

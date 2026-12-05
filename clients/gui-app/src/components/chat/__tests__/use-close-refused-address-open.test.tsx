@@ -48,7 +48,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import { seedActiveEpicTabInTabsStore } from "@/stores/tabs/test-support/tabs-store-fixtures";
+import { tabItemId } from "@/stores/tabs/layout";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
@@ -262,6 +262,30 @@ function placeUnderEntry(
     viewerUserId: "user-test",
   });
   return placement.instanceId;
+}
+
+/**
+ * The tabs strip holds every header tab the canvas has open, with `activeTabId`
+ * on show, so closing one of them leaves the others in the strip.
+ */
+function seedEpicStripInTabsStore(activeTabId: string): void {
+  const refs = useEpicCanvasStore
+    .getState()
+    .openTabOrder.map((id) => ({ kind: "epic", id }) as const);
+  const items = refs.map((ref) => ({
+    kind: "tab" as const,
+    id: tabItemId(ref),
+    ref,
+  }));
+  const active = refs.find((ref) => ref.id === activeTabId);
+  if (active === undefined) throw new Error(`${activeTabId} is not open`);
+  useTabsStore.setState({
+    version: 2,
+    items,
+    activeItemId: tabItemId(active),
+    stripOrder: refs,
+    systemTabs: { history: null, settings: null },
+  });
 }
 
 /** Closes the one tile `instanceId` of `tabId`, as the tile that observed the refusal closes itself. */
@@ -988,7 +1012,7 @@ describe("what a refused open leaves to restore", () => {
       openChatTile("tab-z", "inst-in-a-closed-tab");
       fileExpectation();
       if (entry === "checked") checkExpectation();
-      seedActiveEpicTabInTabsStore("tab-z");
+      seedEpicStripInTabsStore("tab-z");
       expect(
         tabCommandCoordinator.closeRefAfterConfirmed({
           kind: "epic",
@@ -1028,7 +1052,7 @@ describe("what a refused open leaves to restore", () => {
     openChatTile("tab-z", "inst-in-a-closed-tab");
     fileExpectation();
     checkExpectation();
-    seedActiveEpicTabInTabsStore("tab-z");
+    seedEpicStripInTabsStore("tab-z");
     expect(
       tabCommandCoordinator.closeRefAfterConfirmed({
         kind: "epic",
@@ -1113,7 +1137,7 @@ describe("what a refused open leaves to restore", () => {
     openChatTile("tab-y", "inst-b");
     openChatTile("tab-z", "inst-z");
     checkExpectation();
-    seedActiveEpicTabInTabsStore("tab-z");
+    seedEpicStripInTabsStore("tab-z");
     expect(
       tabCommandCoordinator.closeRefAfterConfirmed({
         kind: "epic",
@@ -1258,7 +1282,7 @@ describe("what a refused open leaves to restore", () => {
       }),
     );
     openChatTile("tab-z", "inst-b");
-    seedActiveEpicTabInTabsStore("tab-z");
+    seedEpicStripInTabsStore("tab-z");
     expect(
       tabCommandCoordinator.closeRefAfterConfirmed({
         kind: "epic",

@@ -13,8 +13,6 @@ import type {
 } from "@/lib/windows/types";
 import type { EpicCanvasState, EpicViewTab } from "./types";
 import { createEmptyCanvas } from "./canvas-state";
-import { closeTab } from "./actions";
-import { collectPanes } from "./tile-tree";
 import {
   epicCanvasStatesEqual,
   parseDesktopEpicCanvasState,
@@ -63,20 +61,6 @@ export function projectTabsForDesktop(
   });
 }
 
-// Retain the live source while its serialized value is queued. Parsing the
-// desktop value alone drops live-only slots, such as pending browser tabs.
-const canvasSourceByProjection = new WeakMap<object, EpicCanvasState>();
-
-export function projectCanvasForDesktop(
-  canvas: EpicCanvasState,
-): DesktopJsonValue {
-  const serialized = serializeEpicCanvasState(canvas);
-  if (typeof serialized === "object" && serialized !== null) {
-    canvasSourceByProjection.set(serialized, canvas);
-  }
-  return serialized;
-}
-
 export function projectCanvasByTabIdForDesktop(
   state: Pick<EpicCanvasStore, "openTabOrder" | "tabsById" | "canvasByTabId">,
 ): DesktopPerWindowStatePatch["canvasByTabId"] {
@@ -85,27 +69,41 @@ export function projectCanvasByTabIdForDesktop(
       const canvas = state.canvasByTabId[tabId];
       return state.tabsById[tabId] === undefined || canvas === undefined
         ? []
-        : [[tabId, projectCanvasForDesktop(canvas)]];
+        : [[tabId, serializeEpicCanvasState(canvas)]];
     }),
   );
 }
 
-export function scrubRetiredFromCanvasProjection(
-  value: DesktopJsonValue,
-  retired: ReadonlySet<string>,
-): DesktopJsonValue {
-  const source =
-    typeof value === "object" && value !== null
-      ? canvasSourceByProjection.get(value)
-      : undefined;
-  if (source === undefined) return value;
-  let next = source;
-  for (const pane of collectPanes(source.root)) {
-    for (const id of pane.tabInstanceIds) {
-      if (retired.has(id)) next = closeTab(next, pane.id, id);
+/** Only canvas edits carry local intent. A metadata write must not replay
+ * unrelated tabs that the desktop may have changed. */
+export function projectChangedCanvasesForDesktop(
+  state: Pick<EpicCanvasStore, "openTabOrder" | "tabsById" | "canvasByTabId">,
+  previous: Pick<EpicCanvasStore, "openTabOrder" | "canvasByTabId">,
+): Readonly<Record<string, DesktopJsonValue>> {
+  const changes: Record<string, DesktopJsonValue> = {};
+  const wasOpen = new Set(previous.openTabOrder);
+  for (const tabId of state.openTabOrder) {
+    const current = state.canvasByTabId[tabId];
+    const before = previous.canvasByTabId[tabId];
+    if (
+      current !== undefined &&
+      state.tabsById[tabId] !== undefined &&
+      (!wasOpen.has(tabId) ||
+        before === undefined ||
+        !epicCanvasStatesEqual(current, before))
+    ) {
+      changes[tabId] = serializeEpicCanvasState(current);
     }
   }
-  return next === source ? value : projectCanvasForDesktop(next);
+  for (const tabId of wasOpen) {
+    if (
+      previous.canvasByTabId[tabId] !== undefined &&
+      state.canvasByTabId[tabId] === undefined
+    ) {
+      changes[tabId] = null;
+    }
+  }
+  return changes;
 }
 
 function parseProjectedEpicTabs(

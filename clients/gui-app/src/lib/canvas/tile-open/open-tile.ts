@@ -195,7 +195,9 @@ export function openTileExistingInstanceId(
 ): string | null {
   const tabId = resolveHeaderTabId(intent, false);
   if (tabId === null) return null;
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const state = useEpicCanvasStore.getState();
+  if (!state.openTabOrder.includes(tabId)) return null;
+  const canvas = state.canvasByTabId[tabId];
   return canvas === undefined
     ? null
     : (openTileHit(intent, canvas)?.instanceId ?? null);

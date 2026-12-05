@@ -91,6 +91,20 @@ function heldExpectationAt(
   return held === null ? null : { ...held.expected, token: held.token };
 }
 
+/** A header reveal must finish its canvas ruling before the open can file. */
+function revealAgentDestination(
+  intent: TileOpenIntent,
+  epicId: string,
+  focusOnly: boolean,
+): TileOpenIntent {
+  if (focusOnly) return intent;
+  const state = useEpicCanvasStore.getState();
+  const tabId = state.resolveTabIdForEpic(epicId);
+  if (tabId === null || state.openTabOrder.includes(tabId)) return intent;
+  state.setActiveTab(tabId);
+  return { ...intent, target: { tabId } };
+}
+
 function hasUnprovenAgentOccupant(agent: ReferencedAgent): boolean {
   return hasUnprovenChatOccupant(
     useEpicCanvasStore.getState(),
@@ -256,6 +270,11 @@ export function useAgentAddressOpen(args: {
       ): void => {
         const { agent } = verdict;
         const address = addressOf(agent);
+        const intent = revealAgentDestination(
+          chatOpenIntent(agent),
+          address.epicId,
+          verdict.focusOnly === true,
+        );
         const install =
           verdict.expected === null
             ? CHAT_OPEN_EXPECTATION_UNCHANGED
@@ -271,7 +290,6 @@ export function useAgentAddressOpen(args: {
           toast.error(AGENT_NOT_CHECKED_NOTICE);
           return;
         }
-        const intent = chatOpenIntent(agent);
         const existing = openTileExistingInstanceId(intent);
         const addressAuthority = chatPlacementAuthority({
           address,
@@ -334,7 +352,11 @@ export function useAgentAddressOpen(args: {
         // that placed nothing, or one that joins the address's held
         // expectation (its session dials no peer of this decision)
         // releases at once.
-        if (placement.kind === "created" && !verdict.joinsHeldExpectation) {
+        if (
+          placement.kind === "created" &&
+          install.kind !== "joined" &&
+          !verdict.joinsHeldExpectation
+        ) {
           placed.instanceId = placement.instanceId;
         }
       };

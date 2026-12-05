@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
-import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
+import type {
+  DesktopJsonValue,
+  DesktopPerWindowStatePatch,
+} from "@/lib/windows/types";
 
 /**
  * The debounce interval is parked far past the test so only the explicit
@@ -53,11 +56,14 @@ describe("createDebouncedDesktopPerWindowProjectionBridge", () => {
   it("keeps a newer explicit deletion when the preceding write settles", async () => {
     const updates: DesktopPerWindowStatePatch[] = [];
     const first = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
     const bridge = createDebouncedDesktopPerWindowProjectionBridge(
       {
         update: (patch) => {
           updates.push(patch);
-          return updates.length === 1 ? first.promise : Promise.resolve();
+          if (updates.length > 1) return Promise.resolve();
+          started.resolve();
+          return first.promise;
         },
       },
       NEVER_FIRES_MS,
@@ -65,13 +71,15 @@ describe("createDebouncedDesktopPerWindowProjectionBridge", () => {
     try {
       await bridge.update({ canvasByTabId: { tab: { tile: "C" } } });
       const writing = bridge.flush();
+      // The preceding write is on the wire when the deletion supersedes it.
+      await started.promise;
 
       await bridge.update({
         canvasByTabId: { tab: null, other: { tile: "D" } },
       });
       first.resolve();
       await writing;
-      bridge.correctCanvases({ tab: { tiles: [] } }, (canvas) => canvas);
+      bridge.reconcileCanvases({ tab: { tiles: [] } }, {});
       await bridge.flush();
 
       expect(updates).toEqual([
@@ -97,5 +105,164 @@ describe("createDebouncedDesktopPerWindowProjectionBridge", () => {
     // re-raising an already-reported failure.
     await expect(bridge.flush()).resolves.toBeUndefined();
     bridge.dispose();
+  });
+
+  describe("a correction-only canvas superseded by the desktop's clean canvas", () => {
+    const DIRTY: DesktopJsonValue = { tiles: ["A", "B"] };
+    const CORRECTION: DesktopJsonValue = { tiles: ["A"] };
+    const CLEAN_CASES: ReadonlyArray<
+      readonly [
+        string,
+        Readonly<Record<string, DesktopJsonValue>>,
+        DesktopJsonValue,
+      ]
+    > = [
+      ["a clean canvas", { tab: { tiles: ["A", "X"] } }, { tiles: ["A", "X"] }],
+      // A tab missing from the incoming record is a deletion, written as an
+      // explicit null rather than dropped from the patch.
+      ["a deletion", {}, null],
+    ];
+
+    /** A bridge that owes the correction [A] for a tab the desktop holds as the dirty [A, B]. */
+    function bridgeOwingCorrection(
+      update: (patch: DesktopPerWindowStatePatch) => Promise<unknown>,
+    ) {
+      const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+        { update },
+        NEVER_FIRES_MS,
+      );
+      bridge.reconcileCanvases({ tab: DIRTY }, { tab: CORRECTION });
+      return bridge;
+    }
+
+    it("reports only genuine local intent as pending, never the owed correction", () => {
+      const bridge = bridgeOwingCorrection(() => Promise.resolve());
+      try {
+        void bridge.update({ canvasByTabId: { other: { tiles: ["L"] } } });
+
+        expect([...bridge.readPendingLocalCanvases()]).toEqual([
+          ["other", { tiles: ["L"] }],
+        ]);
+      } finally {
+        bridge.dispose();
+      }
+    });
+
+    it.each(CLEAN_CASES)(
+      "writes nothing for the stale correction when %s arrives before the debounce",
+      async (_name, incoming) => {
+        const updates: DesktopPerWindowStatePatch[] = [];
+        const bridge = bridgeOwingCorrection((patch) => {
+          updates.push(patch);
+          return Promise.resolve();
+        });
+        try {
+          bridge.reconcileCanvases(incoming, {});
+          await bridge.flush();
+
+          expect(updates).toEqual([]);
+        } finally {
+          bridge.dispose();
+        }
+      },
+    );
+
+    it.each(CLEAN_CASES)(
+      "skips the stale correction entirely when %s arrives after it was detached but never sent, behind a blocked write",
+      async (_name, incoming) => {
+        const updates: DesktopPerWindowStatePatch[] = [];
+        const blocked = Promise.withResolvers<void>();
+        const bridge = createDebouncedDesktopPerWindowProjectionBridge(
+          {
+            update: (patch) => {
+              updates.push(patch);
+              return updates.length === 1 ? blocked.promise : Promise.resolve();
+            },
+          },
+          NEVER_FIRES_MS,
+        );
+        try {
+          // An earlier write holds the chain, so the correction detached by the
+          // next flush is queued behind it and has not left the renderer.
+          await bridge.update({ activeTabId: "tab-x" });
+          const first = bridge.flush();
+          bridge.reconcileCanvases({ tab: DIRTY }, { tab: CORRECTION });
+          const detached = bridge.flush();
+
+          bridge.reconcileCanvases(incoming, {});
+          blocked.resolve();
+          await first;
+          await detached;
+          await bridge.flush();
+
+          expect(updates).toEqual([{ activeTabId: "tab-x" }]);
+        } finally {
+          bridge.dispose();
+        }
+      },
+    );
+
+    it.each(CLEAN_CASES)(
+      "writes the desktop's canvas after the stale correction when %s arrives while that correction is still in flight",
+      async (_name, incoming, compensation) => {
+        const updates: DesktopPerWindowStatePatch[] = [];
+        const inFlight = Promise.withResolvers<void>();
+        const sent = Promise.withResolvers<void>();
+        const bridge = bridgeOwingCorrection((patch) => {
+          updates.push(patch);
+          if (updates.length > 1) return Promise.resolve();
+          sent.resolve();
+          return inFlight.promise;
+        });
+        try {
+          const writing = bridge.flush();
+          await sent.promise;
+
+          // The snapshot is delivered while the stale correction is unsettled.
+          bridge.reconcileCanvases(incoming, {});
+          inFlight.resolve();
+          await writing;
+          await bridge.flush();
+
+          expect(updates).toEqual([
+            { canvasByTabId: { tab: CORRECTION } },
+            { canvasByTabId: { tab: compensation } },
+          ]);
+        } finally {
+          bridge.dispose();
+        }
+      },
+    );
+
+    it("writes only the latest snapshot's canvas when a second clean snapshot arrives after the stale write settled, while the first compensation is still debounced", async () => {
+      const updates: DesktopPerWindowStatePatch[] = [];
+      const inFlight = Promise.withResolvers<void>();
+      const sent = Promise.withResolvers<void>();
+      const bridge = bridgeOwingCorrection((patch) => {
+        updates.push(patch);
+        if (updates.length > 1) return Promise.resolve();
+        sent.resolve();
+        return inFlight.promise;
+      });
+      try {
+        const writing = bridge.flush();
+        await sent.promise;
+
+        bridge.reconcileCanvases({ tab: { tiles: ["A", "X"] } }, {});
+        // The stale write settles while the first compensation is still
+        // debounced; the bridge must remember the repair was sent.
+        inFlight.resolve();
+        await writing;
+        bridge.reconcileCanvases({ tab: { tiles: ["A", "X", "Y"] } }, {});
+        await bridge.flush();
+
+        expect(updates).toEqual([
+          { canvasByTabId: { tab: CORRECTION } },
+          { canvasByTabId: { tab: { tiles: ["A", "X", "Y"] } } },
+        ]);
+      } finally {
+        bridge.dispose();
+      }
+    });
   });
 });

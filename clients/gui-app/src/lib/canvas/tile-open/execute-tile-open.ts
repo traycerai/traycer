@@ -34,6 +34,7 @@ import {
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
+import type { ChatOpenAddress } from "@/lib/chats/chat-open-expectations";
 import { markTileOpenRequested } from "./tile-open-provenance";
 import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
 import {
@@ -121,73 +122,93 @@ function showInMobileSecondary(
     ExecuteTileOpenArgs,
     "node" | "source" | "store" | "adoptHtmlVersion" | "addressAuthority"
   >,
-  report: PlacementReport | null,
-): void {
+): TilePlacement {
   const { node, source, store, addressAuthority } = args;
   const { existingInstanceId, tabId } = plan;
-  let instanceId: string;
-  if (existingInstanceId === null) {
-    const { placement } = store.placeTileInBackgroundTabFromSource(
-      tabId,
-      node,
-      source,
-      addressAuthority,
-    );
-    report?.(placement);
-    if (
-      placement.kind === "authority-refused" ||
-      (addressAuthority !== undefined && placement.kind === "not-placed")
-    )
-      return;
-    instanceId =
-      placement.kind === "created" ||
-      (addressAuthority !== undefined && placement.kind === "focused-existing")
-        ? placement.instanceId
-        : node.instanceId;
-  } else {
+  if (existingInstanceId !== null) {
     if (
       !permitExistingFocus(addressAuthority, tabId, existingInstanceId, null)
     ) {
-      report?.(TILE_AUTHORITY_REFUSED);
-      return;
+      return TILE_AUTHORITY_REFUSED;
     }
-    instanceId = existingInstanceId;
-    report?.({ kind: "focused-existing", instanceId: existingInstanceId });
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
+    return selectMobileSecondary(plan, args, existingInstanceId, undefined)
+      ? { kind: "focused-existing", instanceId: existingInstanceId }
+      : TILE_AUTHORITY_REFUSED;
   }
-  selectMobileSecondary(plan, args, instanceId);
+
+  const { placement, receipt } = store.placeTileInBackgroundTabFromSource(
+    tabId,
+    node,
+    source,
+    addressAuthority,
+  );
+  if (
+    placement.kind === "authority-refused" ||
+    (addressAuthority !== undefined && placement.kind === "not-placed")
+  ) {
+    return placement;
+  }
+  const instanceId =
+    placement.kind === "created" ||
+    (addressAuthority !== undefined && placement.kind === "focused-existing")
+      ? placement.instanceId
+      : node.instanceId;
+  return selectMobileSecondary(plan, args, instanceId, receipt)
+    ? placement
+    : TILE_AUTHORITY_REFUSED;
 }
 
 function selectMobileSecondary(
   plan: Extract<TileOpenPlan, { kind: "show-in-mobile-secondary" }>,
   args: Pick<ExecuteTileOpenArgs, "store" | "addressAuthority">,
   instanceId: string,
-): void {
+  receipt: PlacedFocusTarget["receipt"],
+): boolean {
   const { tabId, existingInstanceId, transient } = plan;
   const { addressAuthority, store } = args;
   const state = useEpicCanvasStore.getState();
   if (
     addressAuthority !== undefined &&
-    !currentAddressTile(state, tabId, instanceId, addressAuthority)
-  )
-    return;
+    (!currentAddressTile(
+      state,
+      tabId,
+      instanceId,
+      receipt?.address ?? addressAuthority.address,
+    ) ||
+      !canCompleteAddressPlacement(addressAuthority, instanceId, receipt))
+  ) {
+    return false;
+  }
   const held = state.mobileSecondaryTileByTabId[tabId];
   if (existingInstanceId === null || held?.instanceId !== instanceId) {
     store.setMobileSecondaryTile(tabId, { instanceId, transient });
   }
   if (addressAuthority !== undefined) markTileOpenRequested(instanceId);
+  return true;
+}
+
+function canCompleteAddressPlacement(
+  authority: ChatPlacementAuthority,
+  instanceId: string,
+  receipt: PlacedFocusTarget["receipt"],
+): boolean {
+  // Deferred filings required an empty address when they entered the reducer.
+  // Completing a create requires the token that was published with that tile.
+  if (receipt === undefined) return authority.isCurrent();
+  return receipt.instanceId === instanceId && receipt.isCurrent();
 }
 
 function currentAddressTile(
   state: CanvasTiles,
   tabId: string,
   instanceId: string,
-  authority: ChatPlacementAuthority,
+  address: ChatOpenAddress,
 ): boolean {
   const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
-  const { epicId, chatId, hostId } = authority.address;
+  const { epicId, chatId, hostId } = address;
   return (
-    authority.isCurrent() &&
+    state.openTabOrder.includes(tabId) &&
     state.tabsById[tabId]?.epicId === epicId &&
     tile?.type === "chat" &&
     tile.id === chatId &&
@@ -205,7 +226,8 @@ function permitExistingFocus(
   const state = useEpicCanvasStore.getState();
   const canvas = state.canvasByTabId[tabId];
   return (
-    currentAddressTile(state, tabId, instanceId, authority) &&
+    authority.isCurrent() &&
+    currentAddressTile(state, tabId, instanceId, authority.address) &&
     canvas !== undefined &&
     (paneId === null ||
       isNestedFocusTargetValid(canvas, {
@@ -283,8 +305,21 @@ function runTileOpen(
 
   const tabId = plan.tabId;
 
+  const markAcceptedIntent = (placement: TilePlacement): void => {
+    if (
+      (placement.kind === "created" || placement.kind === "focused-existing") &&
+      addressAuthority !== undefined &&
+      epicId !== null &&
+      args.provenance === "user"
+    ) {
+      markExplicitNestedFocusIntent(epicId, tabId);
+    }
+  };
+
   if (plan.kind === "show-in-mobile-secondary") {
-    showInMobileSecondary(plan, args, report);
+    const placement = showInMobileSecondary(plan, args);
+    markAcceptedIntent(placement);
+    report?.(placement);
     return null;
   }
 
@@ -296,16 +331,7 @@ function runTileOpen(
       : navigateNested(
           epicId,
           tabId,
-          () => {
-            const target = prepare();
-            if (
-              target !== null &&
-              addressAuthority !== undefined &&
-              args.provenance === "user"
-            )
-              markExplicitNestedFocusIntent(epicId, tabId);
-            return target;
-          },
+          prepare,
           addressAuthority === undefined ? args.provenance : "automatic",
         );
 
@@ -319,6 +345,7 @@ function runTileOpen(
     if (report === null && addressAuthority === undefined) return prepare();
     const placed = place();
     decision.authorityRefused = placed.placement.kind === "authority-refused";
+    markAcceptedIntent(placed.placement);
     if (addressAuthority !== undefined && placed.placement.kind === "created") {
       markTileOpenRequested(placed.placement.instanceId);
     }
@@ -346,10 +373,15 @@ function runTileOpen(
         plan.instanceId,
       );
       if (focused !== null) {
+        const placement = {
+          kind: "focused-existing",
+          instanceId: plan.instanceId,
+        } as const;
+        markAcceptedIntent(placement);
         if (plan.promote) store.promotePreviewInTab(tabId, plan.paneId);
         if (addressAuthority !== undefined)
           markTileOpenRequested(plan.instanceId);
-        report?.({ kind: "focused-existing", instanceId: plan.instanceId });
+        report?.(placement);
       }
       return focused;
     });

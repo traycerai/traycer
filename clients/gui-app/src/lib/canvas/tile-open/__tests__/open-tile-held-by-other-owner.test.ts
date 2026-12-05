@@ -4,7 +4,9 @@ import {
   makeOpenableNodeRef,
   type EpicArtifactRef,
 } from "@/stores/epics/canvas/types";
+import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
 import { tileIntent, type TileOpenIntent } from "../intent";
+import { wasTileOpenRequested } from "../tile-open-provenance";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
@@ -160,5 +162,78 @@ describe("an open by address, with the header tab holding a tile at the address"
     expect(chatTiles()).toHaveLength(1);
     expect(created.instanceId).toBe("inst-new");
     expect(created).not.toHaveProperty("ownerUserId");
+  });
+});
+
+describe("a focus-only open by address whose dedupe hit is in a header tab the person closed", () => {
+  const HELD_INSTANCE = "inst-closed-header-held";
+
+  /** Matching authority on purpose: only the header tab's absence from the strip can refuse. */
+  const focusOnly: ChatPlacementAuthority = {
+    address: { epicId: EPIC_ID, chatId: CHAT_ID, hostId: HOST_ID },
+    token: null,
+    focusOnly: true,
+    isCurrent: () => true,
+    allows: () => true,
+  };
+
+  function focusOnlyOpen(): TileOpenIntent {
+    return { ...openByAddress(null), addressAuthority: focusOnly };
+  }
+
+  /** The header tab holds the chat's tile under an instance id no other test wakes. */
+  function holdUniqueChatTile(): void {
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
+    store.openTileInTab(TAB_ID, chatNode(HELD_INSTANCE));
+  }
+
+  function expectNothingFocusedOrWoken(): void {
+    const state = useEpicCanvasStore.getState();
+    expect(state.openTabOrder).toEqual([]);
+    expect(state.activeTabId).not.toBe(TAB_ID);
+    expect(wasTileOpenRequested(HELD_INSTANCE)).toBe(false);
+  }
+
+  it("focuses and wakes nothing when the task's pointer still names the closed, preserved tab", () => {
+    holdUniqueChatTile();
+    useEpicCanvasStore.getState().closeTab(TAB_ID);
+    const state = useEpicCanvasStore.getState();
+    // The pointer and the preserved canvas still lead to the tile.
+    expect(state.mostRecentTabIdByEpicId[EPIC_ID]).toBe(TAB_ID);
+    expect(state.canvasByTabId[TAB_ID]?.tilesByInstanceId).toHaveProperty(
+      HELD_INSTANCE,
+    );
+    const intent = focusOnlyOpen();
+
+    expect(openTileLandsOnOpenTile(intent)).toBe(false);
+    const { placement } = openTileReportingPlacement(
+      intent,
+      commitWithoutNavigation,
+      OPEN_OPTIONS,
+    );
+
+    expect(placement.kind).not.toBe("focused-existing");
+    expect(placement.kind).not.toBe("created");
+    expectNothingFocusedOrWoken();
+  });
+
+  it("focuses and wakes nothing when the header tab closes between planning and the navigation's preparation", () => {
+    holdUniqueChatTile();
+    const intent = focusOnlyOpen();
+    expect(openTileLandsOnOpenTile(intent)).toBe(true);
+
+    const { placement } = openTileReportingPlacement(
+      intent,
+      (_epicId, _tabId, prepare) => {
+        useEpicCanvasStore.getState().closeTab(TAB_ID);
+        return prepare();
+      },
+      OPEN_OPTIONS,
+    );
+
+    expect(placement.kind).not.toBe("focused-existing");
+    expect(placement.kind).not.toBe("created");
+    expectNothingFocusedOrWoken();
   });
 });

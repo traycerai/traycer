@@ -4,6 +4,8 @@
  * the one held at the address refuses the creation before anything publishes.
  */
 import { act } from "@testing-library/react";
+import { toast } from "sonner";
+import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
@@ -14,7 +16,9 @@ import {
   chatPlacementAuthority,
   deferOccupiedChatOpenExpectation,
   installChatOpenExpectation,
+  markChatOpenExpectationChecked,
   readChatOpenExpectation,
+  reissueCheckedChatOpenExpectation,
   subscribeChatOpenExpectations,
   type ChatOpenExpectationInstall,
 } from "@/lib/chats/chat-open-expectations";
@@ -32,6 +36,7 @@ import {
   openChatInstances,
   paneOf,
 } from "@/lib/chats/__tests__/placement-fixtures";
+import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { wasTileOpenRequested } from "../tile-open-provenance";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -149,6 +154,35 @@ function retireHeldEntry(): void {
   const store = useEpicCanvasStore.getState();
   store.openTileInTab(TAB, chatTile(FOREIGN, OWNER_A));
   store.closeCanvasTab(TAB, paneOf(TAB, FOREIGN), FOREIGN);
+}
+
+/**
+ * Runs `run` with the canvas store's persistence failing synchronously on each
+ * write it publishes, restoring the storage afterwards. Returns how many writes
+ * tried to persist, so a test can show the failure really was injected.
+ */
+function runWithFailingPersistence(run: () => void): number {
+  const { persist } = useEpicCanvasStore;
+  const original = persist.getOptions().storage;
+  if (original === undefined) throw new Error("the store has no storage");
+  let attempts = 0;
+  persist.setOptions({
+    storage: {
+      ...original,
+      setItem: () => {
+        attempts += 1;
+        throw new Error("storage quota exceeded");
+      },
+    },
+  });
+  try {
+    run();
+  } catch {
+    // The publication still has to settle its filing and its ruling.
+  } finally {
+    persist.setOptions({ storage: original });
+  }
+  return attempts;
 }
 
 beforeEach(() => {
@@ -669,6 +703,53 @@ describe("a fresh filing over a proven occupant in another header tab", () => {
     expect(openChatInstances()).toEqual([FOREIGN]);
   });
 
+  it("announces the seated filing exactly once even when persistence throws on the publication", () => {
+    const prepared = prepareDeferred();
+    const announced = vi.fn();
+    const stop = subscribeChatOpenExpectations(announced);
+
+    const attempts = runWithFailingPersistence(() => {
+      openTileReportingPlacement(
+        openByReference(deferredAuthority(prepared), CREATED),
+        commitWithoutNavigation,
+        OPEN_OPTIONS,
+      );
+    });
+    stop();
+
+    expect(attempts).toBeGreaterThan(0);
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(prepared.filing.token);
+    expect(openChatInstances()).toHaveLength(2);
+    expect(announced).toHaveBeenCalledTimes(1);
+  });
+
+  it("still prunes and announces a ruling-triggered forfeit exactly once when persistence throws", () => {
+    const prepared = prepareDeferred();
+    const { placement } = openTileReportingPlacement(
+      openByReference(deferredAuthority(prepared), CREATED),
+      commitWithoutNavigation,
+      OPEN_OPTIONS,
+    );
+    if (placement.kind !== "created") throw new Error("the open was refused");
+    const announced = vi.fn();
+    const stop = subscribeChatOpenExpectations(announced);
+    const notice = vi.spyOn(toast, "error").mockImplementation(() => "toast");
+
+    const attempts = runWithFailingPersistence(() => {
+      useEpicCanvasStore
+        .getState()
+        .openTileInTab(TAB_FOREIGN, chatTile(FOREIGN, OWNER_A));
+    });
+    stop();
+
+    expect(attempts).toBeGreaterThan(0);
+    expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+    expect(openChatInstances()).toEqual([FOREIGN]);
+    expect(announced).toHaveBeenCalledTimes(1);
+    expect(notice).toHaveBeenCalledTimes(1);
+    expect(isTileInstanceUnrestorable(placement.instanceId)).toBe(false);
+  });
+
   it("refuses when B's real authenticated baseline is invalidated by a connection epoch move, with its snapshot still loaded", () => {
     const viewer = "user-test";
     act(() => {
@@ -731,5 +812,105 @@ describe("a fresh filing over a proven occupant in another header tab", () => {
     expect(readChatOpenExpectation(ADDRESS)).toBeNull();
     expect(openChatInstances()).toEqual([B]);
     expect(wasTileOpenRequested(REFUSED)).toBe(false);
+  });
+});
+
+describe("an open by reference from the mobile secondary slot", () => {
+  const OCCUPANT = "inst-occupant";
+  const NEW_BACKGROUND = "inst-mobile-new";
+  const STALE_BACKGROUND = "inst-mobile-stale";
+
+  /** TAB is active with ORDINARY primary and a different chat already in the secondary slot. */
+  function occupySecondary(): void {
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(TAB, chatTileOf(ORDINARY, null, "chat-other"));
+    store.openTileInBackgroundTab(
+      TAB,
+      chatTileOf(OCCUPANT, null, "chat-occupant"),
+    );
+    store.setMobileSecondaryTile(TAB, {
+      instanceId: OCCUPANT,
+      transient: false,
+    });
+    store.setActiveTab(TAB);
+    layout.twoTilesFit = true;
+  }
+
+  const fromSecondary: OpenTileOptions = {
+    ...OPEN_OPTIONS,
+    mobileTarget: { tabId: TAB, slot: "secondary" },
+  };
+
+  it("shows a created tile under a deferred filing in the secondary slot, wakes it, and keeps the primary", () => {
+    const store = useEpicCanvasStore.getState();
+    store.openEpicTabWithId(OTHER_TAB, ADDRESS.epicId, "Task");
+    store.openTileInTab(OTHER_TAB, chatTile(B, null));
+    mounted.add(B);
+    const prepared = deferOccupiedChatOpenExpectation(
+      ADDRESS,
+      EXPECTED,
+      EXPECTED.publicId,
+    );
+    if (prepared?.kind !== "deferred") throw new Error("not deferred");
+    occupySecondary();
+    const authority = chatPlacementAuthority({
+      address: ADDRESS,
+      token: null,
+      ownerUserId: EXPECTED.ownerUserId,
+      focusOnly: false,
+      deferredFiling: prepared.filing,
+      checkDestination: () => true,
+    });
+
+    const { placement } = openTileReportingPlacement(
+      openByReference(authority, NEW_BACKGROUND),
+      commitWithoutNavigation,
+      fromSecondary,
+    );
+
+    if (placement.kind !== "created") throw new Error("the open was refused");
+    const state = useEpicCanvasStore.getState();
+    expect(state.mobileSecondaryTileByTabId[TAB]?.instanceId).toBe(
+      placement.instanceId,
+    );
+    expect(wasTileOpenRequested(placement.instanceId)).toBe(true);
+    const canvas = state.canvasByTabId[TAB];
+    expect(
+      canvas === undefined ? null : selectMobileTile(canvas)?.ref.instanceId,
+    ).toBe(ORDINARY);
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(prepared.filing.token);
+  });
+
+  it("keeps the old secondary slot and wakes nothing when the token is replaced between the create and the slot assignment", () => {
+    occupySecondary();
+    const first = fileAt(ADDRESS);
+    const authority = authorityOf(first);
+    let replacedWith: string | null = null;
+    const stop = useEpicCanvasStore.subscribe((state) => {
+      const created = Object.values(
+        state.canvasByTabId[TAB]?.tilesByInstanceId ?? {},
+      ).some((tile) => tile?.instanceId === STALE_BACKGROUND);
+      if (!created || replacedWith !== null) return;
+      expect(readChatOpenExpectation(ADDRESS)?.token).toBe(first);
+      markChatOpenExpectationChecked(ADDRESS, first);
+      reissueCheckedChatOpenExpectation(ADDRESS, first);
+      replacedWith = readChatOpenExpectation(ADDRESS)?.token ?? null;
+    });
+
+    const { placement } = openTileReportingPlacement(
+      openByReference(authority, STALE_BACKGROUND),
+      commitWithoutNavigation,
+      fromSecondary,
+    );
+    stop();
+
+    expect(replacedWith).not.toBeNull();
+    expect(replacedWith).not.toBe(first);
+    expect(placement).toEqual({ kind: "authority-refused" });
+    expect(readChatOpenExpectation(ADDRESS)?.token).toBe(replacedWith);
+    const state = useEpicCanvasStore.getState();
+    expect(state.mobileSecondaryTileByTabId[TAB]?.instanceId).toBe(OCCUPANT);
+    expect(openChatInstances()).toContain(STALE_BACKGROUND);
+    expect(wasTileOpenRequested(STALE_BACKGROUND)).toBe(false);
   });
 });

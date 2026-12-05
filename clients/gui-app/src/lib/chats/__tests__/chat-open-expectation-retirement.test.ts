@@ -212,8 +212,16 @@ function stepBackOnto(tabId: string, instanceId: string): void {
   goBack({ history });
 }
 
-/** Opens the task `tabId` holding the chat tile and the bystander, then closes it as the strip does. */
-function closeTaskHoldingChat(tabId: string, instanceId: string): void {
+/**
+ * Opens the task `tabId` holding the chat tile and the bystander, then closes it
+ * as the strip does. A checked entry is checked while the tile is still open:
+ * the close ends an unchecked entry as its last member hides.
+ */
+function closeTaskHoldingChat(
+  tabId: string,
+  instanceId: string,
+  checked: boolean,
+): void {
   const store = useEpicCanvasStore.getState();
   store.openTileInTab(tabId, bystander());
   if (readChatOpenExpectation(ADDRESS) === null) {
@@ -221,6 +229,7 @@ function closeTaskHoldingChat(tabId: string, instanceId: string): void {
   } else {
     placeUnderEntry(tabId, instanceId);
   }
+  if (checked) checkExpectation();
   seedActiveEpicTabInTabsStore(tabId);
   expect(
     tabCommandCoordinator.closeRefAfterConfirmed({ kind: "epic", id: tabId }),
@@ -255,7 +264,7 @@ describe("the last tile of an open expectation's address closing while the entry
 
   it("brings no chat tile back when the closed task is reopened, and no recovery entry holds it", async () => {
     fileExpectation();
-    closeTaskHoldingChat(TAB, id("inst-1"));
+    closeTaskHoldingChat(TAB, id("inst-1"), false);
     dropCanvasOf(TAB);
 
     await settled();
@@ -326,8 +335,7 @@ describe("the last tile of an open expectation's address closing after the entry
 
   it("keeps the closed task's recovery entry, and reopening it brings the chat tile back", async () => {
     fileExpectation();
-    closeTaskHoldingChat(TAB, id("inst-1"));
-    checkExpectation();
+    closeTaskHoldingChat(TAB, id("inst-1"), true);
     dropCanvasOf(TAB);
 
     await settled();
@@ -398,7 +406,7 @@ describe("restoring in the call stack of the close that ended an unchecked entry
 
   it("brings no chat tile back with the reopened task, and no recovery entry holds it after the store write", async () => {
     fileExpectation();
-    closeTaskHoldingChat(TAB, id("inst-1"));
+    closeTaskHoldingChat(TAB, id("inst-1"), false);
     dropCanvasOf(TAB);
     expect(recoveryTiles().map(({ tile }) => tile.instanceId)).toEqual([
       "inst-bystander",
@@ -465,8 +473,7 @@ describe("restoring in the call stack of the close that ended an unchecked entry
 
   it("brings the chat tile back with the reopened task after the entry was checked", async () => {
     fileExpectation();
-    closeTaskHoldingChat(TAB, id("inst-1"));
-    checkExpectation();
+    closeTaskHoldingChat(TAB, id("inst-1"), true);
     dropCanvasOf(TAB);
 
     await reopenClosedTab(router);

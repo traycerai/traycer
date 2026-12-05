@@ -23,11 +23,11 @@ import {
   sealRefusedChatOpenExpectation,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
-import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { TILE_NOT_PLACED } from "@/stores/epics/canvas/actions";
-import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import { createDebouncedDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { appLogger } from "@/lib/logger";
+import { desktopWith } from "./placement-fixtures";
 import { epicCanvasKey } from "@/lib/persist";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import type {
@@ -256,8 +256,10 @@ function useBridge(): void {
       bridgeUpdates.push(patch);
       return Promise.resolve();
     },
-    correctCanvases: (canvasByTabId) => {
-      bridgeUpdates.push({ canvasByTabId });
+    readPendingLocalCanvases: () => new Map(),
+    reconcileCanvases: (_incoming, correction) => {
+      if (Object.keys(correction).length === 0) return;
+      bridgeUpdates.push({ canvasByTabId: correction });
     },
     flush: () => Promise.resolve(),
     dispose: () => undefined,
@@ -624,52 +626,6 @@ describe("an incoming layout that still holds a retired tile", () => {
 });
 
 describe("retirement corrections in the desktop write queue", () => {
-  function desktopWith(snapshot: DesktopPerWindowSnapshot) {
-    let saved = snapshot;
-    let holdNext: {
-      readonly started: () => void;
-      readonly until: Promise<void>;
-    } | null = null;
-    const update = vi.fn(async (patch: DesktopPerWindowStatePatch) => {
-      const hold = holdNext;
-      holdNext = null;
-      if (hold !== null) {
-        hold.started();
-        await hold.until;
-      }
-      saved = {
-        ...saved,
-        ...patch,
-        canvasByTabId: { ...saved.canvasByTabId, ...patch.canvasByTabId },
-      };
-    });
-    const bridge = createDebouncedDesktopPerWindowProjectionBridge(
-      { update },
-      100,
-    );
-    setEpicCanvasDesktopProjectionBridge(bridge);
-    return {
-      bridge,
-      update,
-      holdNextWrite: () => {
-        const started = Promise.withResolvers<void>();
-        const done = Promise.withResolvers<void>();
-        holdNext = { started: () => started.resolve(), until: done.promise };
-        return { started: started.promise, release: () => done.resolve() };
-      },
-      receive: (next: DesktopPerWindowSnapshot) => {
-        saved = next;
-        applyEpicCanvasDesktopProjection(next);
-      },
-      saved: () => saved,
-      savedInstances: () =>
-        Object.keys(
-          parseEpicCanvasState(saved.canvasByTabId[TAB])?.tilesByInstanceId ??
-            {},
-        ),
-    };
-  }
-
   function refuseB(token: string): void {
     const sealed = sealRefusedChatOpenExpectation(ADDRESS, token, B);
     if (sealed === null) throw new Error("the refusal was not sealed");
@@ -731,8 +687,8 @@ describe("retirement corrections in the desktop write queue", () => {
         }
         await desktop.bridge.flush();
 
-        expect(desktop.savedInstances()).toContain("inst-ordinary");
-        expect(desktop.savedInstances()).not.toContain(B);
+        expect(desktop.savedInstances(TAB)).toContain("inst-ordinary");
+        expect(desktop.savedInstances(TAB)).not.toContain(B);
         expect(desktop.saved().landingDrafts).toEqual([]);
         expect(desktop.saved().activeLandingDraftId).toBeNull();
       } finally {
@@ -760,8 +716,8 @@ describe("retirement corrections in the desktop write queue", () => {
       await desktop.bridge.flush();
 
       expect({
-        ordinary: desktop.savedInstances().includes("inst-ordinary"),
-        retired: desktop.savedInstances().includes(B),
+        ordinary: desktop.savedInstances(TAB).includes("inst-ordinary"),
+        retired: desktop.savedInstances(TAB).includes(B),
       }).toEqual({ ordinary: true, retired: false });
     } finally {
       desktop.bridge.dispose();
@@ -769,36 +725,63 @@ describe("retirement corrections in the desktop write queue", () => {
     }
   });
 
-  it.each(["foreign tile", "last unchecked tile dropped"])(
-    "scrubs a pending B absent from the received snapshot: %s",
-    async (replacement) => {
-      vi.useFakeTimers();
-      if (replacement === "foreign tile") {
-        useEpicCanvasStore
-          .getState()
-          .openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));
-      }
-      const before = echoSnapshot();
-      resetBaseline();
-      const desktop = desktopWith(before);
-      try {
-        openB();
-        fileB(false);
-        expect(desktop.update).not.toHaveBeenCalled();
-        desktop.receive({ ...before, revision: 16 });
-        expect(readChatOpenExpectation(ADDRESS)).toBeNull();
-        await desktop.bridge.flush();
+  it("scrubs a pending B absent from the received snapshot: foreign tile", async () => {
+    vi.useFakeTimers();
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(OTHER_TAB, chatTile(A, OWNER_A));
+    const before = echoSnapshot();
+    resetBaseline();
+    const desktop = desktopWith(before);
+    try {
+      openB();
+      fileB(false);
+      expect(desktop.update).not.toHaveBeenCalled();
+      desktop.receive({ ...before, revision: 16 });
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      await desktop.bridge.flush();
 
-        setEpicCanvasDesktopProjectionBridge(null);
-        resetBaseline();
-        applyEpicCanvasDesktopProjection(desktop.saved());
-        expect(openChatInstances()).not.toContain(B);
-      } finally {
-        desktop.bridge.dispose();
-        vi.useRealTimers();
-      }
-    },
-  );
+      setEpicCanvasDesktopProjectionBridge(null);
+      resetBaseline();
+      applyEpicCanvasDesktopProjection(desktop.saved());
+      expect(openChatInstances()).not.toContain(B);
+    } finally {
+      desktop.bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps an unfinished local create under a lagged pre-create snapshot, retires it when the desktop's own later snapshot removes it, and keeps it retired on replay", async () => {
+    vi.useFakeTimers();
+    const lagged = echoSnapshot();
+    const desktop = desktopWith(lagged);
+    try {
+      openB();
+      fileB(false);
+      const withB = echoSnapshot();
+      expect(desktop.update).not.toHaveBeenCalled();
+
+      desktop.receive({ ...lagged, revision: 16 });
+      expect(readChatOpenExpectation(ADDRESS)).not.toBeNull();
+      expect(openChatInstances()).toContain(B);
+      await desktop.bridge.flush();
+      expect(desktop.savedInstances(TAB)).toContain(B);
+
+      desktop.receive({ ...lagged, revision: 17 });
+      expect(readChatOpenExpectation(ADDRESS)).toBeNull();
+      expect(openChatInstances()).not.toContain(B);
+      await desktop.bridge.flush();
+      expect(desktop.savedInstances(TAB)).not.toContain(B);
+
+      desktop.receive({ ...withB, revision: 18 });
+      await desktop.bridge.flush();
+      expect(openChatInstances()).not.toContain(B);
+      expect(desktop.savedInstances(TAB)).not.toContain(B);
+    } finally {
+      desktop.bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
 
   it("corrects a tab with no pending local edit and suppresses an ordinary echo", async () => {
     vi.useFakeTimers();
@@ -815,7 +798,34 @@ describe("retirement corrections in the desktop write queue", () => {
       desktop.receive({ ...stale, revision: 17 });
       await desktop.bridge.flush();
       expect(desktop.update).toHaveBeenCalledTimes(1);
-      expect(desktop.savedInstances()).not.toContain(B);
+      expect(desktop.savedInstances(TAB)).not.toContain(B);
+    } finally {
+      desktop.bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a queued repair when a clean remote layout with an unrelated tile supersedes it before the flush", async () => {
+    vi.useFakeTimers();
+    openB();
+    const token = fileB(false);
+    const stale = echoSnapshot();
+    refuseB(token);
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(OTHER_TAB, chatTileOf("inst-x", null, "chat-x"));
+    const clean = echoSnapshot();
+    closeTile(OTHER_TAB, "inst-x");
+    const desktop = desktopWith(stale);
+    try {
+      desktop.receive({ ...stale, revision: 17 });
+      desktop.receive({ ...clean, revision: 18 });
+      await desktop.bridge.flush();
+
+      expect(desktop.update).not.toHaveBeenCalled();
+      expect(desktop.savedInstances(OTHER_TAB)).toContain("inst-x");
+      expect(desktop.savedInstances(TAB)).not.toContain(B);
+      expect(openChatInstances()).toContain("inst-x");
     } finally {
       desktop.bridge.dispose();
       vi.useRealTimers();
@@ -1126,15 +1136,16 @@ describe("the token a filing holds while its open places the tile", () => {
 });
 
 describe("a canvas write while no entry is held and no filing is placing", () => {
-  /** Whether the expectation module walked the record the write carried. */
+  /** Whether the expectation module read an open tab's canvas out of the record the write carried. */
   function walkedByTheModule(): boolean {
     const walks: string[] = [];
     const watched = new Proxy(
       { ...useEpicCanvasStore.getState().canvasByTabId },
       {
-        ownKeys: (target) => {
-          walks.push(new Error("walk").stack ?? "");
-          return Reflect.ownKeys(target);
+        get: (target, key, receiver) => {
+          if (key === TAB) walks.push(new Error("read").stack ?? "");
+          const value: unknown = Reflect.get(target, key, receiver);
+          return value;
         },
       },
     );

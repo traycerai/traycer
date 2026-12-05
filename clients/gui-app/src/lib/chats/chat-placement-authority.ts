@@ -29,6 +29,7 @@ export interface DeferredChatFiling {
 }
 
 export interface ChatFilingPublication {
+  readonly isCurrent: () => boolean;
   readonly announce: () => void;
   readonly rollback: () => void;
 }
@@ -38,5 +39,6 @@ export interface ChatPlacementReceipt {
   readonly address: ChatOpenAddress;
   readonly token: string;
   readonly instanceId: string;
+  readonly isCurrent: () => boolean;
   readonly filing?: ChatFilingPublication;
 }

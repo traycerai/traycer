@@ -55,6 +55,8 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -239,6 +241,8 @@ interface RouteProps {
 }
 
 let latest: RouteFocusRequest | null = null;
+/** Every request the route committed, in order: what was actually published to it. */
+const committedRequests: RouteFocusRequest[] = [];
 
 /** The request the route names: a new one is a later focus on the same agent. */
 const requestClock = { at: 1 };
@@ -334,6 +338,7 @@ function Route(props: RouteProps): ReactNode {
   });
   useEffect(() => {
     latest = request;
+    committedRequests.push(request);
   });
   return props.focusAgentPublicId !== undefined &&
     props.focusArtifactId === undefined ? (
@@ -527,6 +532,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  committedRequests.length = 0;
   meanwhile.when = null;
   meanwhile.change = null;
   meanwhile.atAnswer = null;
@@ -2583,18 +2589,34 @@ describe("a route that focuses the tile whose mounted body proves the answered o
 
   it("refuses when the body is gone after the verdict was decided and before it is published", async () => {
     holdUntaggedTile();
-    const body = mountBody(OWNER_KEY);
+    mountBody(OWNER_KEY);
     answerAsA();
-    meanwhile.atCommit = {
-      when: () => latest?.agentAnswer !== null,
-      change: () => {
-        queueMicrotask(() => {
-          act(() => {
-            body.unmount();
-          });
-        });
-      },
-      fired: false,
+    const proof = () =>
+      readChatTileSurfaceOwner({
+        epicId: TASK_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+        instanceId: "inst-held",
+        ownerUserId: undefined,
+      });
+    const seen: string[] = [];
+    // In the commit where the asking component first renders the host's
+    // answer, after its open verdict is decided and before its effects publish it.
+    meanwhile.atAnswer = () => {
+      seen.push(`proof before: ${proof()}`);
+      const handle = __getChatSessionRegistryForTests().peek(
+        TASK_ID,
+        { chatId: CHAT_ID, tileInstanceId: "inst-held" },
+        HOST_ID,
+      );
+      if (handle === null) {
+        throw new Error("the tile's session is not registered");
+      }
+      // The body stays mounted; the connection moves past its baseline.
+      handle.store.setState((state) => ({
+        connectionEpoch: state.connectionEpoch + 1,
+      }));
+      seen.push(`proof after: ${proof()}`);
     };
 
     mountWith(route, (handle) => {
@@ -2602,9 +2624,20 @@ describe("a route that focuses the tile whose mounted body proves the answered o
     });
 
     await waitFor(() => {
-      expect(toastError).toHaveBeenCalledTimes(1);
+      expect(toastError).toHaveBeenCalled();
     });
+    // One notice, under the request's own id: a repeat of it is the same toast.
+    expect(new Set(toastError.mock.calls.map(([notice]) => notice))).toEqual(
+      new Set(["Couldn't check this agent"]),
+    );
+    expect(
+      new Set(toastError.mock.calls.map(([, options]) => options?.id)).size,
+    ).toBe(1);
+    expect(seen).toEqual([`proof before: ${OWNER_KEY}`, "proof after: null"]);
     expect(latestRequest().agentTarget).toBeNull();
+    expect(
+      committedRequests.some((request) => request.agentAnswer !== null),
+    ).toBe(false);
     expect(heldInstances()).toEqual(["inst-held"]);
   });
 });

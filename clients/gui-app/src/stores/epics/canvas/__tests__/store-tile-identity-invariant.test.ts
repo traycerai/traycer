@@ -918,8 +918,10 @@ describe("canvas tile identity invariant: desktop-projection ingress", () => {
         updates.push(patch);
         return Promise.resolve();
       },
-      correctCanvases: (canvasByTabId) => {
-        updates.push({ canvasByTabId });
+      readPendingLocalCanvases: () => new Map(),
+      reconcileCanvases: (_incoming, canvasByTabId) => {
+        if (Object.keys(canvasByTabId).length > 0)
+          updates.push({ canvasByTabId });
       },
       flush: () => Promise.resolve(),
       dispose: () => {},
