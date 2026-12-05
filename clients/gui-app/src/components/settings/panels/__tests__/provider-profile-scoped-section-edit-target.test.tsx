@@ -135,7 +135,10 @@ function answer(
 
 let pendingAwait: ((value: AwaitResponse) => void) | null = null;
 
-function ListedSection() {
+function ListedSection(props: {
+  readonly selectedProfileId: string;
+  readonly startInReauth: boolean;
+}) {
   const list = useProvidersList({ enabled: true, subscribed: true });
   const state = list.data?.providers.find(
     (provider) => provider.providerId === "opencode",
@@ -149,13 +152,13 @@ function ListedSection() {
       canAddProfile
       credentialRefusal={null}
       onOpenCliSettings={() => undefined}
-      startInReauth={false}
+      startInReauth={props.startInReauth}
       failedAttempt={null}
       onAddProfile={() => undefined}
       onDismissFailedAttempt={() => undefined}
-      selectedProfileId="alpha-row"
+      selectedProfileId={props.selectedProfileId}
       onSelectedProfileIdChange={() => undefined}
-      profileEnablementAvailable={false}
+      profileEnablementAvailable
       profileEnablementPending={() => false}
       onSetProfileEnabled={() => undefined}
     />
@@ -169,12 +172,23 @@ interface Mounted {
   readonly replaceList: (next: ListResponse) => Promise<void>;
 }
 
-function mount(first: ListResponse): Mounted {
+function mount(
+  first: ListResponse,
+  sectionProps: {
+    readonly selectedProfileId: string;
+    readonly startInReauth: boolean;
+  },
+): Mounted {
   let current = first;
   const { client, messenger } = buildEnvironmentClient({
     hostId: HOST_ID,
     handlers: {
       "providers.list": () => current,
+      "host.getRateLimitUsage": () => ({
+        totalTokens: 0,
+        remainingTokens: 0,
+        providerRateLimits: null,
+      }),
       "providers.startLogin": () => ({
         url: "https://example.test/sign-in",
         started: true,
@@ -190,6 +204,7 @@ function mount(first: ListResponse): Mounted {
           pendingAwait = resolve;
         }),
       "providers.cancelLogin": () => ({ cancelled: true }),
+      "providers.setEnabled": () => ({ state: current.providers[0] }),
     },
   });
   holder.client = client;
@@ -198,12 +213,14 @@ function mount(first: ListResponse): Mounted {
     "providers.startLogin": { major: 1, minor: 5 },
     "providers.awaitLogin": { major: 2, minor: 6 },
     "providers.cancelLogin": { major: 1, minor: 2 },
+    "providers.setEnabled": { major: 2, minor: 2 },
+    "host.getRateLimitUsage": { major: 1, minor: 0 },
   });
   const queryClient = createAppQueryClient();
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <ListedSection />
+        <ListedSection {...sectionProps} />
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -272,7 +289,10 @@ describe("an open account editor stays on its own account", () => {
   });
 
   it("a list that removes the account shows it removed, with no control that reaches another", async () => {
-    const mounted = mount(answer([alpha(true), beta], []));
+    const mounted = mount(answer([alpha(true), beta], []), {
+      selectedProfileId: "alpha-row",
+      startInReauth: false,
+    });
     await openManage();
     typeName("Typed name");
     await mounted.replaceList(answer([beta], ["alpha-row"]));
@@ -288,8 +308,73 @@ describe("an open account editor stays on its own account", () => {
     expect(writes(mounted)).toEqual([]);
   });
 
+  it("keeps the removed dialog open when the list has no live profiles", async () => {
+    const mounted = mount(answer([alpha(true)], []), {
+      selectedProfileId: "alpha-row",
+      startInReauth: false,
+    });
+    await openManage();
+    typeName("Typed name");
+    await mounted.replaceList(answer([], ["alpha-row"]));
+
+    await screen.findByText(REMOVED_PROFILE_PIN_TEXT);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(REMOVED_PROFILE_PIN_TEXT);
+    expect(dialog.textContent).toContain(ALPHA);
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+  });
+
+  it("replaces an open remove confirmation when the account is removed externally", async () => {
+    const mounted = mount(answer([alpha(true), beta], []), {
+      selectedProfileId: "alpha-row",
+      startInReauth: false,
+    });
+    await openManage();
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "Remove profile",
+      }),
+    );
+    await screen.findByTestId("confirm-action");
+
+    await mounted.replaceList(answer([beta], ["alpha-row"]));
+    await screen.findByText(REMOVED_PROFILE_PIN_TEXT);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(REMOVED_PROFILE_PIN_TEXT);
+    expect(dialog.textContent).toContain(ALPHA);
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
+  });
+
+  it("opening Manage after closing the removed account edits the currently shown account", async () => {
+    const mounted = mount(answer([alpha(true), beta], []), {
+      selectedProfileId: "alpha-row",
+      startInReauth: false,
+    });
+    await openManage();
+    await mounted.replaceList(answer([beta], ["alpha-row"]));
+    await screen.findByText(REMOVED_PROFILE_PIN_TEXT);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: /profile: Beta/ })).toBeTruthy();
+    await openManage();
+
+    expect(
+      within(screen.getByRole("dialog")).getByRole<HTMLInputElement>(
+        "textbox",
+        {
+          name: "Profile name",
+        },
+      ).value,
+    ).toBe(BETA);
+    expect(screen.getByRole("dialog").textContent).toContain(BETA);
+  });
+
   it("a sign-in started on the account is not restarted on another when the list drops it", async () => {
-    const mounted = mount(answer([alpha(false), beta], []));
+    const mounted = mount(answer([alpha(false), beta], []), {
+      selectedProfileId: "alpha-row",
+      startInReauth: false,
+    });
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
     await waitFor(() => {
       expect(startLoginTargets(mounted)).toEqual(["alpha-row"]);
@@ -299,10 +384,21 @@ describe("an open account editor stays on its own account", () => {
     expect(dialog.textContent).toContain(`Sign in to ${ALPHA}`);
     expect(dialog.textContent).not.toContain(BETA);
     expect(startLoginTargets(mounted)).toEqual(["alpha-row"]);
+    expect(
+      within(dialog).queryByRole("switch", {
+        name: "Allow agents to use Alpha",
+      }),
+    ).toBeNull();
+    expect(
+      mounted.rpc().filter((call) => call.method === "providers.setEnabled"),
+    ).toEqual([]);
   });
 
   it("a row that lists the account as an alias keeps the same open editor and draft", async () => {
-    const mounted = mount(answer([alpha(true), beta], []));
+    const mounted = mount(answer([alpha(true), beta], []), {
+      selectedProfileId: "alpha-row",
+      startInReauth: false,
+    });
     await openManage();
     typeName("Typed name");
     const renamed = row({
@@ -311,7 +407,7 @@ describe("an open account editor stays on its own account", () => {
       aliases: ["alpha-row"],
       signedIn: true,
     });
-    await mounted.replaceList(answer([renamed, beta], []));
+    await mounted.replaceList(answer([beta, renamed], []));
     const dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).getByRole<HTMLInputElement>("textbox", {
@@ -319,21 +415,85 @@ describe("an open account editor stays on its own account", () => {
       }).value,
     ).toBe("Typed name");
     expect(dialog.textContent).not.toContain(BETA);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() => {
+      const rename = mounted.rpc().find((call) => {
+        if (
+          call.method !== "providers.setEnabled" ||
+          typeof call.params !== "object" ||
+          call.params === null ||
+          !("profileAction" in call.params)
+        ) {
+          return false;
+        }
+        const action = call.params.profileAction;
+        return (
+          typeof action === "object" &&
+          action !== null &&
+          "type" in action &&
+          action.type === "rename"
+        );
+      });
+      expect(rename?.params).toMatchObject({
+        profileAction: {
+          type: "rename",
+          profileId: "alpha-two",
+          label: "Typed name",
+        },
+      });
+    });
   });
 
   it("a list that merely stops listing the account leaves the editor on it", async () => {
-    const mounted = mount(answer([alpha(true), beta], []));
+    const mounted = mount(answer([alpha(true), beta], []), {
+      selectedProfileId: "alpha-row",
+      startInReauth: false,
+    });
     await openManage();
     typeName("Typed name");
     await mounted.replaceList(answer([beta], []));
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByRole<HTMLInputElement>("textbox", {
-        name: "Profile name",
-      }).value,
-    ).toBe("Typed name");
+    await screen.findByText("Unavailable");
+    const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toContain(ALPHA);
     expect(dialog.textContent).not.toContain(BETA);
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    for (const name of ["Save changes", "Remove profile", "Switch account"]) {
+      expect(within(dialog).queryByRole("button", { name })).toBeNull();
+    }
     expect(writes(mounted)).toEqual([]);
+
+    await mounted.replaceList(
+      answer(
+        [
+          row({
+            profileId: "alpha-two",
+            label: "Alpha restored",
+            aliases: ["alpha-row"],
+            signedIn: true,
+          }),
+          beta,
+        ],
+        [],
+      ),
+    );
+    expect(
+      (
+        await screen.findByRole<HTMLInputElement>("textbox", {
+          name: "Profile name",
+        })
+      ).value,
+    ).toBe("Typed name");
+  });
+
+  it("does not open a sign-in dialog for a missing deep-link target", async () => {
+    const mounted = mount(answer([beta], []), {
+      selectedProfileId: "missing-row",
+      startInReauth: true,
+    });
+    await screen.findByRole("button", { name: "Manage profile" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(startLoginTargets(mounted)).toEqual([]);
   });
 });

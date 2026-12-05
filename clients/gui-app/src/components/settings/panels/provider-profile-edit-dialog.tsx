@@ -756,11 +756,11 @@ function useProfileEnvironmentName(
 }
 
 /**
- * The account this edit was opened on is reported removed. Nothing here acts
- * on it, and the edit never moves to another account.
+ * Hold edits while the account is absent from the current list.
  */
-function RemovedProfileDialog(props: {
+function UnavailableProfileDialog(props: {
   readonly profile: ProviderProfile;
+  readonly removed: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
@@ -769,11 +769,21 @@ function RemovedProfileDialog(props: {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{profileDisplayLabel(props.profile)}</DialogTitle>
-          <DialogDescription>{REMOVED_PROFILE_PIN_TEXT}</DialogDescription>
+          <DialogDescription>
+            {props.removed ? REMOVED_PROFILE_PIN_TEXT : "Unavailable"}
+          </DialogDescription>
         </DialogHeader>
       </DialogContent>
     </Dialog>
   );
+}
+
+function showUnavailableProfile(
+  unavailable: boolean,
+  switchingAccount: boolean,
+  removePending: boolean,
+): boolean {
+  return unavailable && !switchingAccount && !removePending;
 }
 
 export function ProfileEditDialog(props: {
@@ -963,19 +973,29 @@ export function ProfileEditDialog(props: {
     );
   };
 
-  const profileRemoved =
-    resolveProfilePin(
-      props.profiles,
-      removedProfilesForProvider(providersList, providerId),
-      profileCommitId(props.profile),
-    ).kind === "removed";
+  const profilePin = resolveProfilePin(
+    props.profiles,
+    removedProfilesForProvider(providersList, providerId),
+    profileCommitId(props.profile),
+  );
+  const profileUnavailable = profilePin.kind !== "row";
   // A sign-in already running stays on its account and settles there.
-  if (profileRemoved && !switchingAccount) {
+  if (
+    showUnavailableProfile(
+      profileUnavailable,
+      switchingAccount,
+      removeProfile.isPending,
+    )
+  ) {
     return (
-      <RemovedProfileDialog
+      <UnavailableProfileDialog
         profile={props.profile}
-        open={props.open}
-        onOpenChange={props.onOpenChange}
+        removed={profilePin.kind === "removed"}
+        open={props.open || confirmRemoveOpen}
+        onOpenChange={(open) => {
+          setConfirmRemoveOpen(false);
+          props.onOpenChange(open);
+        }}
       />
     );
   }
@@ -1034,7 +1054,9 @@ export function ProfileEditDialog(props: {
     >
       <ProfileEligibilityEditor
         profile={props.profile}
-        available={props.profileEnablementAvailable}
+        available={
+          props.profileEnablementAvailable ? !profileUnavailable : false
+        }
         pending={enablementPending}
         disabledReason={eligibilityDisabledReason}
         onSetEnabled={(enabled) =>

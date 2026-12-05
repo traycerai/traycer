@@ -372,13 +372,16 @@ export function ProviderProfileScopedSection(
   });
   const offersSignIns = listOffersSignIns(providersList);
 
-  if (profiles.length === 0) return null;
+  const fallbackProfile = profiles.at(0) ?? edit?.opened;
+  if (fallbackProfile === undefined) return null;
 
-  const selection = settingsProfileSelection(
-    profiles,
-    removedProfiles,
-    selectedProfileId,
-  );
+  const selection: {
+    readonly pin: ProfilePinResolution;
+    readonly profile: ProviderProfile;
+  } =
+    profiles.length === 0
+      ? { pin: { kind: "unknown" }, profile: fallbackProfile }
+      : settingsProfileSelection(profiles, removedProfiles, selectedProfileId);
   const selectedProfile = selection.profile;
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
   const addProfileDisabled = !canAddProfile;
@@ -421,120 +424,124 @@ export function ProviderProfileScopedSection(
       data-settings-provider-id={state.providerId}
       {...profileInventoryAttributes(selectedProfile)}
     >
-      <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="text-ui-sm font-medium text-foreground">Profiles</div>
-          <div className="flex flex-wrap items-center gap-1">
-            <TooltipWrapper
-              label={addProfileDisabledReason}
-              side="top"
-              sideOffset={6}
-              align="start"
-            >
-              {/* Span between the tooltip and the button because a `disabled`
+      {profiles.length === 0 ? null : (
+        <div className="flex flex-col gap-3 rounded-lg border border-border/60 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-ui-sm font-medium text-foreground">
+              Profiles
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <TooltipWrapper
+                label={addProfileDisabledReason}
+                side="top"
+                sideOffset={6}
+                align="start"
+              >
+                {/* Span between the tooltip and the button because a `disabled`
                   button emits no pointer events for Radix to hover-detect -
                   and the reason it is disabled is exactly what this says. */}
-              <span className="inline-flex">
-                <Button
-                  type="button"
-                  size="sm"
-                  className="shrink-0"
-                  disabled={addProfileDisabled}
-                  onClick={onAddProfile}
-                >
-                  <Plus className="size-3.5" />
-                  Add a profile
-                </Button>
-              </span>
-            </TooltipWrapper>
+                <span className="inline-flex">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="shrink-0"
+                    disabled={addProfileDisabled}
+                    onClick={onAddProfile}
+                  >
+                    <Plus className="size-3.5" />
+                    Add a profile
+                  </Button>
+                </span>
+              </TooltipWrapper>
+            </div>
+          </div>
+          <ProfileDropdown
+            providerLabel={providerLabel}
+            profiles={labelledProfiles}
+            pin={labelledPin(selection.pin, ownLogin)}
+            onSelectProfile={onSelectedProfileIdChange}
+            onCreateProfile={onAddProfile}
+            createProfileDisabled={addProfileDisabled}
+            createProfileDisabledReason={addProfileDisabledReason ?? undefined}
+            // ⌘⇧-digit isn't wired to Settings - no picker leader scope here.
+            shortcutHintForIndex={noProfileShortcutHint}
+            contentContainer={null}
+            onCloseAutoFocus={null}
+            usagePresentation={null}
+            profileEnablementPending={profileEnablementPending}
+            eligibilityControls={
+              profileEnablementAvailable
+                ? {
+                    pending: profileEnablementPending,
+                    disabledReason: (profile) =>
+                      profileEligibilityToggleDisabledReason(
+                        state.enabled,
+                        providerLabel,
+                        profile,
+                        profiles,
+                      ),
+                    onSetEnabled: onSetProfileEnabled,
+                  }
+                : null
+            }
+            admissionByProfileId={null}
+            showTerminalBadge={false}
+            terminalComputerName={hostName}
+          />
+          <ProviderOnHostOnlyLine
+            providerId={state.providerId}
+            profileId={selectedProfile.profileId}
+          />
+          <SelectedProfileRow
+            state={state}
+            profile={selectedProfile}
+            computerName={hostName}
+            offersSignIns={offersSignIns}
+            canAddProfile={canAddProfile}
+            signInUnavailableHint={signInUnavailableHint}
+            managementHeldReason={managementHeldReason}
+            onSignIn={() => openEdit("sign-in")}
+            onAddProfile={onAddProfile}
+            onManage={() => openEdit("manage")}
+          />
+          {profileOtherNames(selectedProfile).length > 0 ? (
+            <ProfileOtherNames
+              hostId={hostId}
+              providerId={state.providerId}
+              profile={selectedProfile}
+            />
+          ) : null}
+
+          <ProfileScopedSectionMessages
+            addProfileDisabled={addProfileDisabled}
+            addProfileDisabledReason={addProfileDisabledReason}
+            onOpenCliSettings={cliSetupNeeded ? onOpenCliSettings : null}
+            retryDisabled={addProfileDisabled}
+            failedAttempt={failedAttempt}
+            onAddProfile={onAddProfile}
+            onDismissFailedAttempt={onDismissFailedAttempt}
+            duplicateLabel={duplicateLabel}
+          />
+
+          <div
+            className={cn(
+              "flex flex-col",
+              managementHeldReason !== null && "pointer-events-none opacity-50",
+            )}
+            {...(managementHeldReason !== null ? { inert: true } : {})}
+          >
+            <EmbeddedProviderRateLimitForProvider
+              providerId={state.providerId}
+              profileId={profileCommitId(selectedProfile)}
+              usageUpdatedAt={selectedProfile.usageUpdatedAt}
+              fetchEligible={profileRateLimitFetchEligible(
+                state,
+                selectedProfile,
+              )}
+            />
           </div>
         </div>
-        <ProfileDropdown
-          providerLabel={providerLabel}
-          profiles={labelledProfiles}
-          pin={labelledPin(selection.pin, ownLogin)}
-          onSelectProfile={onSelectedProfileIdChange}
-          onCreateProfile={onAddProfile}
-          createProfileDisabled={addProfileDisabled}
-          createProfileDisabledReason={addProfileDisabledReason ?? undefined}
-          // ⌘⇧-digit isn't wired to Settings - no picker leader scope here.
-          shortcutHintForIndex={noProfileShortcutHint}
-          contentContainer={null}
-          onCloseAutoFocus={null}
-          usagePresentation={null}
-          profileEnablementPending={profileEnablementPending}
-          eligibilityControls={
-            profileEnablementAvailable
-              ? {
-                  pending: profileEnablementPending,
-                  disabledReason: (profile) =>
-                    profileEligibilityToggleDisabledReason(
-                      state.enabled,
-                      providerLabel,
-                      profile,
-                      profiles,
-                    ),
-                  onSetEnabled: onSetProfileEnabled,
-                }
-              : null
-          }
-          admissionByProfileId={null}
-          showTerminalBadge={false}
-          terminalComputerName={hostName}
-        />
-        <ProviderOnHostOnlyLine
-          providerId={state.providerId}
-          profileId={selectedProfile.profileId}
-        />
-        <SelectedProfileRow
-          state={state}
-          profile={selectedProfile}
-          computerName={hostName}
-          offersSignIns={offersSignIns}
-          canAddProfile={canAddProfile}
-          signInUnavailableHint={signInUnavailableHint}
-          managementHeldReason={managementHeldReason}
-          onSignIn={() => openEdit("sign-in")}
-          onAddProfile={onAddProfile}
-          onManage={() => openEdit("manage")}
-        />
-        {profileOtherNames(selectedProfile).length > 0 ? (
-          <ProfileOtherNames
-            hostId={hostId}
-            providerId={state.providerId}
-            profile={selectedProfile}
-          />
-        ) : null}
-
-        <ProfileScopedSectionMessages
-          addProfileDisabled={addProfileDisabled}
-          addProfileDisabledReason={addProfileDisabledReason}
-          onOpenCliSettings={cliSetupNeeded ? onOpenCliSettings : null}
-          retryDisabled={addProfileDisabled}
-          failedAttempt={failedAttempt}
-          onAddProfile={onAddProfile}
-          onDismissFailedAttempt={onDismissFailedAttempt}
-          duplicateLabel={duplicateLabel}
-        />
-
-        <div
-          className={cn(
-            "flex flex-col",
-            managementHeldReason !== null && "pointer-events-none opacity-50",
-          )}
-          {...(managementHeldReason !== null ? { inert: true } : {})}
-        >
-          <EmbeddedProviderRateLimitForProvider
-            providerId={state.providerId}
-            profileId={profileCommitId(selectedProfile)}
-            usageUpdatedAt={selectedProfile.usageUpdatedAt}
-            fetchEligible={profileRateLimitFetchEligible(
-              state,
-              selectedProfile,
-            )}
-          />
-        </div>
-      </div>
+      )}
 
       {edited === null ? null : (
         <ProfileEditDialog
