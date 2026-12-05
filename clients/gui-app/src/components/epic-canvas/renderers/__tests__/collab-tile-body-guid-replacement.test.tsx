@@ -1022,10 +1022,6 @@ describe("body-only reconnect with a mounted editor", () => {
         expect(screen.getByTestId("editor-content").dataset.editorText).toBe(
           "base typed while reconnecting",
         );
-        // The peer's guid-2 update already covers the local edit, so installing
-        // the staged reply must not send duplicate replay bytes.
-        expect(rig.writes().slice(writesBeforeFreshBody)).toEqual([]);
-
         if (recoveryOrder === "seed before transport opens") {
           expect(screen.getByTestId("sync-pill-state").dataset.state).toBe(
             "reconnecting",
@@ -1037,6 +1033,9 @@ describe("body-only reconnect with a mounted editor", () => {
             "connected",
           ),
         );
+        // The peer's guid-2 update already covers the local edit, so installing
+        // the staged reply and reopening transport must not send replay bytes.
+        expect(rig.writes().slice(writesBeforeFreshBody)).toEqual([]);
       } finally {
         replyHold.release();
       }
