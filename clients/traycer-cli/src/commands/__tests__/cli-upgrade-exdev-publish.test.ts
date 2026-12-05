@@ -125,6 +125,7 @@ vi.mock("node:os", async (importOriginal) => {
 });
 
 import type { CommandContext } from "../../runner/runner";
+import { stagedName } from "./cli-upgrade-staging-names";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -177,8 +178,7 @@ function readManifest(): Record<string, unknown> {
 // <pid>-<rand>.tmp`, cleaned up (successfully or via `safeUnlink`) by
 // `publishAcrossFilesystems` either way. Deliberately narrower than "any
 // name containing .traycer-upgrade-": `buildCliUpgradeCommand`'s staged
-// DOWNLOAD file now also lives under that prefix
-// (`.traycer-upgrade-<version>-<platform>.download<ext>`, see
+// DOWNLOAD file lives under `.traycer-cli-staged-` (see
 // `resolveStagingPath`) and is left in place on purpose so a retry can
 // reuse it - that is a deliberate design choice, not a leak, so it must
 // not be conflated with the publish temp this helper exists to catch.
@@ -392,7 +392,12 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
     // the (writable) install dir since it's a sibling of the live binary.
     const stagedBinaryPath = join(
       installDir,
-      `.traycer.traycer-upgrade-1.5.0-${platformKey}.ready${binaryExtension()}`,
+      stagedName({
+        liveName: "traycer",
+        version: "1.5.0",
+        platformKey,
+        stage: "ready",
+      }),
     );
     mocks.failRenameOnceFor = { src: stagedBinaryPath, dest: liveBinaryPath };
     mocks.corruptCopyDestSuffix = ".traycer-upgrade-";

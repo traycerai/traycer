@@ -6,6 +6,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { hashFileSha256 } from "../installer/sha256";
 import { mldsaSidecarCheck } from "../registry/client";
@@ -881,11 +882,13 @@ async function publishAcrossFilesystems(opts: {
 // renamed onto it, so a retry that fails part-way changes the `.download`
 // file and never what a pending upgrade will publish.
 //
-// Both names start with the live binary's own name, so each install sharing
-// a directory has its own files, and neither can be a name a CLI from before
-// the signature check recorded in a `pendingUpgrade`
-// (`.traycer-upgrade-<version>-<platform>.download`): such a record survives
-// a finalizer that stopped after the swap, and no download may refill it.
+// Both names are `.traycer-cli-staged-<digest>.<stage>`, the digest taken
+// over the live binary's name, the target version and the platform. So each
+// install sharing a directory has its own files; neither can be a name a CLI
+// from before the signature check recorded in a `pendingUpgrade`
+// (`.traycer-upgrade-<version>-<platform>.download`), a record that survives
+// a finalizer stopped after the swap and that no download may refill; and
+// the name stays short whatever the live name or the version.
 //
 // `downloadToFile` treats its destination as a RESUMABLE PARTIAL: it
 // reads the existing size to resume from, and discards or truncates it
@@ -896,11 +899,9 @@ async function publishAcrossFilesystems(opts: {
 //
 // A name built from the version alone could collide: a re-anchored manual
 // install may already be named like it, since `cli re-anchor` records the
-// version it is told rather than the one in the filename. Each name here is
-// the live binary's own name with a leading dot and a suffix, in the live
-// binary's directory, so it is longer than the live name and cannot equal it,
-// even on a case-insensitive filesystem. Symlinks, hardlinks and Windows 8.3
-// short names are outside what naming can rule out.
+// version it is told rather than the one in the filename. A live binary can
+// carry a staging name only if that name is the digest of itself. Symlinks,
+// hardlinks and Windows 8.3 short names are outside what naming can rule out.
 function resolveStagingPath(opts: {
   readonly installDir: string;
   readonly targetVersion: string;
@@ -912,15 +913,24 @@ function resolveStagingPath(opts: {
   // littering the install directory.
   //
   // NOTE for anyone asserting on this directory's contents: unrelated
-  // temp families live here and all carry `.traycer-upgrade-`. The
-  // `.download` file is deliberately LEFT BEHIND after a failure so the
-  // next attempt reuses it, unless the signatures condemn it. The `.ready`
-  // file stays only while a `pendingUpgrade` names it. The `.tmp` file
-  // (see `publishAcrossFilesystems`) is always cleaned up. Match on the
-  // suffix, never on the shared prefix.
+  // temp families live here. The `.download` file is deliberately LEFT
+  // BEHIND after a failure so the next attempt reuses it, unless the
+  // signatures condemn it. The `.ready` file stays only while a
+  // `pendingUpgrade` names it. The `.tmp` file (see
+  // `publishAcrossFilesystems`) is always cleaned up. Match on the suffix.
+  const digest = createHash("sha256")
+    .update(
+      JSON.stringify([
+        basename(opts.livePath),
+        opts.targetVersion,
+        opts.platformKey,
+      ]),
+    )
+    .digest("hex")
+    .slice(0, 32);
   return join(
     opts.installDir,
-    `.${basename(opts.livePath)}.traycer-upgrade-${opts.targetVersion}-${opts.platformKey}.${opts.stage}${binaryExtension()}`,
+    `.traycer-cli-staged-${digest}.${opts.stage}${binaryExtension()}`,
   );
 }
 

@@ -115,6 +115,11 @@ vi.mock("node:os", async (importOriginal) => {
 });
 
 import type { CommandContext } from "../../runner/runner";
+import {
+  isStagedFile,
+  stagedName,
+  type StagingStage,
+} from "./cli-upgrade-staging-names";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -331,13 +336,10 @@ async function runUpgrade(
   })(fakeCtx(environment));
 }
 
-// Files an upgrade of the live binary named `liveName` left beside it, by
-// staging suffix.
-function stagedFiles(liveName: string, stage: "download" | "ready"): string[] {
-  return readdirSync(join(workHome, "bin")).filter(
-    (name) =>
-      name.startsWith(`.${liveName}.traycer-upgrade-${TARGET_VERSION}-`) &&
-      name.includes(`.${stage}`),
+// Staged files an upgrade left beside the live binary, by staging suffix.
+function stagedFiles(stage: StagingStage): string[] {
+  return readdirSync(join(workHome, "bin")).filter((name) =>
+    isStagedFile(name, stage),
   );
 }
 
@@ -359,7 +361,12 @@ function readyPath(liveName: string): string {
   return join(
     workHome,
     "bin",
-    `.${liveName}.traycer-upgrade-${TARGET_VERSION}-${platformKey}.ready${binaryExtension()}`,
+    stagedName({
+      liveName,
+      version: TARGET_VERSION,
+      platformKey,
+      stage: "ready",
+    }),
   );
 }
 
@@ -602,8 +609,8 @@ describe("cli upgrade signature checks", () => {
     expect(
       origin.requested.filter((path) => path === "/cli.minisig").length,
     ).toBeGreaterThan(1);
-    expect(stagedFiles("traycer", "download")).toHaveLength(1);
-    expect(stagedFiles("traycer", "ready")).toEqual([]);
+    expect(stagedFiles("download")).toHaveLength(1);
+    expect(stagedFiles("ready")).toEqual([]);
     expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
     expect(readManifest("production")).toMatchObject({
       version: "1.0.0",
@@ -626,7 +633,7 @@ describe("cli upgrade signature checks", () => {
       status: "pending-upgrade",
       reason: "binary-locked",
     });
-    const [readyName] = stagedFiles("traycer", "ready");
+    const [readyName] = stagedFiles("ready");
     const readyPath = join(workHome, "bin", readyName);
     expect(readFileSync(readyPath, "utf8")).toBe(NEW_BYTES);
     expect(readManifest("production")).toMatchObject({
@@ -807,7 +814,7 @@ describe("cli upgrade signature checks", () => {
 
       await expect(runUpgrade("production")).rejects.toThrow(/chmod/);
 
-      expect(stagedFiles("traycer", "ready")).toEqual([]);
+      expect(stagedFiles("ready")).toEqual([]);
       expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
       expect(readManifest("production")).toMatchObject({
         pendingUpgrade: null,

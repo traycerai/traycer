@@ -28,10 +28,8 @@ import type { HostPlatformKey } from "../../registry/types";
 // check ever runs.
 //
 // The fix (`resolveStagingPath` in `commands/cli-upgrade.ts`) stages at
-// a dotted, `.download`-suffixed name instead
-// (`.traycer-upgrade-<targetVersion>-<platformKey>.download<ext>`) and
-// falls back to an additional `.staged` suffix on the (now practically
-// impossible) chance even THAT collides with the live path.
+// a dotted, fixed-length `.traycer-cli-staged-<digest>.download<ext>` name
+// instead, which cannot equal the live path.
 //
 // `fetchCliVersions` and `downloadToFile` are mocked to avoid the
 // network, matching `cli-upgrade-target-version.test.ts`.
@@ -106,6 +104,7 @@ vi.mock("node:os", async (importOriginal) => {
 });
 
 import type { CommandContext } from "../../runner/runner";
+import { stagedName as stagingFileName } from "./cli-upgrade-staging-names";
 
 const ORIGINAL_HOME = process.env.HOME;
 const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
@@ -284,7 +283,7 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
     expect(manifest.version).toBe("1.5.0");
   });
 
-  it("stages the download at the dotted name that starts with the live binary's own name, never the plain traycer-<version>-<platform> template", async () => {
+  it("stages the download at the dotted fixed-length name, never the plain traycer-<version>-<platform> template", async () => {
     const installDir = join(workHome, "bin");
     mkdirSync(installDir, { recursive: true });
     const platformKey = await currentPlatformKey();
@@ -311,7 +310,12 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
     expect(mocks.downloadCalls).toHaveLength(1);
     const stagedName = basename(mocks.downloadCalls[0]?.destPath ?? "");
     expect(stagedName).toBe(
-      `.traycer.traycer-upgrade-1.5.0-${platformKey}.download${binaryExtension()}`,
+      stagingFileName({
+        liveName: "traycer",
+        version: "1.5.0",
+        platformKey,
+        stage: "download",
+      }),
     );
     // The download actually landed under that exact name on disk (the
     // rename target for the final swap), not merely in the recorded call.
@@ -363,7 +367,12 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
       // Neither an exact nor a case-folded match against the live path.
       expect(destPath.toLowerCase()).not.toBe(liveBinaryPath.toLowerCase());
       expect(basename(destPath)).toBe(
-        `.${liveName}.traycer-upgrade-1.5.0-${platformKey}.download${binaryExtension()}`,
+        stagingFileName({
+          liveName,
+          version: "1.5.0",
+          platformKey,
+          stage: "download",
+        }),
       );
       // The live binary was untouched while staging began, and the upgrade
       // still completes onto it.
@@ -375,4 +384,53 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
       expect(readdirSync(installDir)).toEqual([liveName]);
     },
   );
+  it("upgrades an install whose live binary name is 240 bytes long, with both staging names under 100 bytes", async () => {
+    const installDir = join(workHome, "bin");
+    mkdirSync(installDir, { recursive: true });
+    const platformKey = await currentPlatformKey();
+
+    const liveName = `${"t".repeat(240 - binaryExtension().length)}${binaryExtension()}`;
+    expect(Buffer.byteLength(liveName)).toBe(240);
+    const liveBinaryPath = join(installDir, liveName);
+    writeFileSync(liveBinaryPath, "original-live-bytes-long-name");
+    writeManifest({
+      version: "1.4.0",
+      installedAt: "2026-04-01T00:00:00Z",
+      binaryPath: liveBinaryPath,
+      source: "manual",
+      pendingUpgrade: null,
+    });
+    mocks.versionsManifest = await makeVersionsManifest(platformKey);
+
+    const { buildCliUpgradeCommand } = await import("../cli-upgrade");
+    const result = await buildCliUpgradeCommand({
+      dryRun: false,
+      targetVersion: null,
+      allowDowngrade: false,
+    })(fakeCtx());
+
+    expect(result.data).toMatchObject({ status: "replaced" });
+    expect(readFileSync(liveBinaryPath, "utf8")).toBe(mocks.downloadContent);
+    const downloadName = basename(mocks.downloadCalls[0]?.destPath ?? "");
+    expect(downloadName).toBe(
+      stagingFileName({
+        liveName,
+        version: "1.5.0",
+        platformKey,
+        stage: "download",
+      }),
+    );
+    expect(Buffer.byteLength(downloadName)).toBeLessThan(100);
+    expect(
+      Buffer.byteLength(
+        stagingFileName({
+          liveName,
+          version: "1.5.0",
+          platformKey,
+          stage: "ready",
+        }),
+      ),
+    ).toBeLessThan(100);
+    expect(readdirSync(installDir)).toEqual([liveName]);
+  });
 });
