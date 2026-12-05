@@ -89,6 +89,7 @@ import {
   landingRowIsForeign,
   rememberLandingBlobsOnHost,
   reopenLandingDraftView,
+  resetLandingMirrorEvidence,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -218,6 +219,11 @@ export function subscribeDraftMirrorSessions(listener: () => void): () => void {
 }
 
 const stoppedSessionListeners = new Set<() => void>();
+let draftMirrorAccountLifetime = 0;
+
+export function readDraftMirrorAccountLifetime(): number {
+  return draftMirrorAccountLifetime;
+}
 
 export function subscribeDraftMirrorStopped(listener: () => void): () => void {
   const unsubscribe = subscribeDraftMirrorSessions(listener);
@@ -472,19 +478,16 @@ export function draftsCloudScopeId(hostId: string): string | null {
  * before calling here. A full partition may have kept them ephemeral; the
  * conversion imports from this map under its own batch reservation.
  *
- * `applyOwner` is the account the apply belongs to, captured before its first
- * await. Re-asked here because the conversion installs a landing draft - this
- * account's private text, and a set of hashes this account's partition will
- * root - and every await upstream is a window in which a sign-out or a user
- * switch could have moved the answer.
+ * The caller's lifetime must still own the apply when conversion installs
+ * the draft and roots its images.
  */
 async function convertStashDocument(
   document: DraftDocument,
   images: ReadonlyMap<string, ImageBlob>,
-  applyOwner: string | null,
+  stillCurrent: () => boolean,
 ): Promise<boolean> {
   if (document.kind !== "stash-entry") return false;
-  if (currentDraftBlobOwnerId() !== applyOwner) return false;
+  if (!stillCurrent()) return false;
   // Not while the landing store may still be replaced wholesale: on desktop
   // the per-window projection is authoritative when it lands, so a row
   // installed before it would be dropped while the converted map recorded it
@@ -504,7 +507,7 @@ async function convertStashDocument(
   // check above is now the stale side of it: a sign-out or a user switch
   // during the poll would otherwise convert account A's stash row into
   // account B's landing draft.
-  if (currentDraftBlobOwnerId() !== applyOwner) return false;
+  if (!stillCurrent()) return false;
   let outcome: StashConversionOutcome;
   try {
     outcome = await convertStashEntry({
@@ -517,7 +520,7 @@ async function convertStashDocument(
       // conversion's own awaits - the image import and, for an entry with no
       // images, the async call itself - so on its own it fences nothing that
       // happens after them.
-      stillCurrent: () => currentDraftBlobOwnerId() === applyOwner,
+      stillCurrent,
     });
   } catch (error: unknown) {
     appLogger.warn("[draft-mirror] stash conversion failed", {
@@ -528,7 +531,7 @@ async function convertStashDocument(
   // Nothing was installed and no receipt was written, so the source row is the
   // only remaining copy: retiring it here would destroy a prompt that no
   // account now holds. It stays listed for a later session to convert.
-  if (outcome.status === "abandoned") return false;
+  if (outcome.status === "abandoned" || !stillCurrent()) return false;
   // A row converted in an EARLIER session still has to be retired, so the
   // retire below is not gated on this call having done the conversion - but
   // the fence is this session's, and an earlier session reserved its own.
@@ -671,7 +674,8 @@ const sink: DraftMirrorSink = {
     settleLandingDeleteOutcome(draftId, hostId, outcome);
     useComposerDraftStore.getState().completeSubmittedDraftDelete(draftId);
   },
-  async applyUpsert(document) {
+  async applyUpsert(document, stillCurrent) {
+    if (!stillCurrent()) return;
     if (document.kind === "chat-composer" || document.kind === "new-chat") {
       const accountId = currentDraftBlobOwnerId();
       if (
@@ -689,10 +693,10 @@ const sink: DraftMirrorSink = {
     // abandonment to, and `rememberIncomingSynced` already re-derives what it
     // needs from `held`. The boolean exists for the CLOUD ingest caller, which
     // writes bytes on the strength of the apply.
-    await applyHostDocument(document, null, null);
+    await applyHostDocument(document, null, null, stillCurrent);
   },
-  queueUpsert(document) {
-    return queueHostDocument(document);
+  queueUpsert(document, stillCurrent) {
+    return queueHostDocument(document, stillCurrent);
   },
   applyDelete(draftId) {
     rememberInheritableLandingTab(draftId);
@@ -928,7 +932,7 @@ function applyStillOwned(
 async function prefetchDocumentBlobs(
   document: DraftDocument,
   applySeq: number,
-  applyOwner: string | null,
+  stillCurrent: () => boolean,
 ): Promise<"abandoned" | "ingested" | "continue"> {
   const client = sessionClients.get(document.ownerHostId);
   const hashes = blobHashesOfDocument(document);
@@ -944,13 +948,13 @@ async function prefetchDocumentBlobs(
   ) {
     return "abandoned";
   }
-  if (!applyStillOwned(applyOwner, document)) return "abandoned";
+  if (!stillCurrent()) return "abandoned";
   rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
   if (document.kind === "stash-entry") {
     // `"abandoned"` for a conversion that installed nothing: the caller must
     // not go on to report the document as applied, and a stash row has no
     // landing/new-chat apply below to fall through to either.
-    return (await convertStashDocument(document, images, applyOwner))
+    return (await convertStashDocument(document, images, stillCurrent))
       ? "ingested"
       : "abandoned";
   }
@@ -1042,10 +1046,20 @@ async function applyHostDocument(
   document: DraftDocument,
   stashImages: ReadonlyMap<string, ImageBlob> | null,
   onQueued: (() => void) | null,
+  sessionIsCurrent: (() => boolean) | null,
 ): Promise<boolean> {
+  const applyOwner = currentDraftBlobOwnerId();
+  const stillCurrent =
+    sessionIsCurrent ?? (() => applyStillOwned(applyOwner, document));
+  if (!stillCurrent()) return false;
   const holderId = holdDocumentBlobs(document);
   try {
-    return await applyHeldHostDocument(document, stashImages, onQueued);
+    return await applyHeldHostDocument(
+      document,
+      stashImages,
+      onQueued,
+      stillCurrent,
+    );
   } finally {
     if (holderId !== null) releasePendingIngestImageHashes(holderId);
   }
@@ -1060,14 +1074,18 @@ async function applyHostDocument(
  */
 function queueHostDocument(
   document: DraftDocument,
+  stillCurrent: () => boolean,
 ): Promise<QueuedDraftUpsert> {
   return new Promise((resolve) => {
     const queued = (): void => {
       resolve({ installed });
     };
-    const installed = applyHostDocument(document, null, queued).then(
-      () => undefined,
-    );
+    const installed = applyHostDocument(
+      document,
+      null,
+      queued,
+      stillCurrent,
+    ).then(() => undefined);
     installed.then(queued, queued);
   });
 }
@@ -1089,6 +1107,7 @@ async function applyHeldHostDocument(
    */
   stashImages: ReadonlyMap<string, ImageBlob> | null,
   onQueued: (() => void) | null,
+  stillCurrent: () => boolean,
 ): Promise<boolean> {
   if (document.kind === "landing") {
     knownLandingDraftIds.add(document.draftId);
@@ -1104,21 +1123,6 @@ async function applyHeldHostDocument(
   // its head read), and cloud heads carry revision 0 so nothing later
   // fences an older head by revision: whoever reserved last wins the row.
   const applySeq = cloudIngestSeq;
-  // The ACCOUNT this apply belongs to, captured before any await.
-  //
-  // Every fence below this line is about the DOCUMENT's freshness - a newer
-  // apply, a routed delete, a retired row. None of them is about WHO the
-  // document is for, and the blob read is not cancellable, so a sign-out or a
-  // user switch during it left this continuation to install account A's
-  // private draft under account B: its text in B's composer, and - the part
-  // that defeats the byte-level fences entirely - a row that ROOTS A's images
-  // in B's partition, so the GC keeps them and the retirement upstream is
-  // undone by the very apply that follows it.
-  //
-  // A byte fence cannot answer this; only the apply can. Re-checked before
-  // every side effect below rather than once here, because each of them is
-  // past a different set of awaits.
-  const applyOwner = currentDraftBlobOwnerId();
   if (rejectRetiredDraftDocument(document)) return false;
   if (composerSubmittedDraftDeleteIsPending(document.draftId)) {
     await retrySubmittedDraftDelete(document.draftId);
@@ -1127,22 +1131,26 @@ async function applyHeldHostDocument(
   const prefetched = await prefetchDocumentBlobs(
     document,
     applySeq,
-    applyOwner,
+    stillCurrent,
   );
   if (prefetched === "abandoned") return false;
   // A stash row WAS converted into a landing draft, so its hashes are rooted.
   if (prefetched === "ingested") return true;
-  if (!applyStillOwned(applyOwner, document)) return false;
+  if (!stillCurrent()) return false;
   if (rejectRetiredDraftDocument(document)) return false;
   if (document.kind === "stash-entry") {
-    return convertStashDocument(document, stashImages ?? new Map(), applyOwner);
+    return convertStashDocument(
+      document,
+      stashImages ?? new Map(),
+      stillCurrent,
+    );
   }
   if (document.kind === "interview") {
     applyInterviewHostDocument(document);
     return true;
   }
   if (document.kind === "landing") {
-    return installLandingHostDocument(document, applyOwner, onQueued);
+    return installLandingHostDocument(document, stillCurrent, onQueued);
   }
   if (document.kind === "chat-composer") {
     return applyComposerHostDocument(document);
@@ -1153,14 +1161,14 @@ async function applyHeldHostDocument(
 /** A landing document past its reads: it waits for its turn, then installs. */
 async function installLandingHostDocument(
   document: Extract<DraftDocument, { kind: "landing" }>,
-  applyOwner: string | null,
+  stillCurrent: () => boolean,
   onQueued: (() => void) | null,
 ): Promise<boolean> {
   const turn = nextLandingApplyTurn();
   onQueued?.();
   await turn;
   // The owner first: the retirement check binds deletes to the current account.
-  if (!applyStillOwned(applyOwner, document)) return false;
+  if (!stillCurrent()) return false;
   // Re-checked after the turn: a delete routed meanwhile retired it.
   if (rejectRetiredDraftDocument(document)) return false;
   // A re-key moves the row to this document's id; the row is live and its
@@ -1922,9 +1930,12 @@ function closeDraftMirrorSession(hostId: string, entry: SessionEntry): void {
 useAuthStore.subscribe((state, previous) => {
   const accountId = state.contextMetadata?.userId ?? null;
   if (accountId === (previous.contextMetadata?.userId ?? null)) return;
+  draftMirrorAccountLifetime += 1;
   for (const [hostId, entry] of sessions) {
     if (entry.accountId !== accountId) closeDraftMirrorSession(hostId, entry);
   }
+  resetLandingMirrorEvidence();
+  notifySessionListeners();
 });
 
 export async function flushDraftMirrorSessions(
@@ -2104,7 +2115,7 @@ export function collectDraftMirrorDirtyWrites(
 export async function applyIncomingDraftDocument(
   document: DraftDocument,
 ): Promise<void> {
-  await applyHostDocument(document, null, null);
+  await applyHostDocument(document, null, null, null);
 }
 
 export async function ingestCloudDraftSummary(input: {
@@ -2187,7 +2198,12 @@ export async function ingestCloudDraftSummary(input: {
   // would take the older head over the newer one and the row would show it
   // for as long as the newer record stands.
   if (!cloudDraftHeadClaimStands(input.summary)) return;
-  const installed = await applyHostDocument(input.document, stashImages, null);
+  const installed = await applyHostDocument(
+    input.document,
+    stashImages,
+    null,
+    null,
+  );
   // What the guard remembers about this head. An installed landing head is
   // remembered WITH its mirror's id, so the record ends when that mirror
   // leaves the store. An installed new-chat or stash document has no mirror

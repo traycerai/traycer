@@ -14,9 +14,11 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import {
   holdDraftMirrorSession,
+  readDraftMirrorAccountLifetime,
   readDraftMirrorRetryVersion,
   retryDraftMirrorSession,
   type AcquireDraftMirrorArgs,
+  subscribeDraftMirrorSessions,
   subscribeDraftMirrorStopped,
 } from "@/lib/drafts/draft-mirror-coordinator";
 
@@ -34,6 +36,11 @@ export function useDraftMirrorForHost(hostId: string | null): void {
     (state) => state.contextMetadata?.userId ?? null,
   );
   const requestAccountId = useRequestContextUserId(client);
+  const accountLifetime = useSyncExternalStore(
+    subscribeDraftMirrorSessions,
+    readDraftMirrorAccountLifetime,
+    () => 0,
+  );
   const transportKey = remoteAwareOwnerIdentityKey(entry, accountId);
   const unarySupport = useHostMethodSupport(hostId, "drafts.upsert");
   const readiness = useReactiveHostReadiness(client);
@@ -87,26 +94,29 @@ export function useDraftMirrorForHost(hostId: string | null): void {
   ]);
 
   useEffect(() => {
-    if (mirror === null || !stillOwnsMirror(client, accountId)) return;
+    if (mirror === null || !stillOwnsMirror(client, accountId, accountLifetime))
+      return;
     return holdDraftMirrorSession(mirror);
-  }, [accountId, client, mirror]);
+  }, [accountId, accountLifetime, client, mirror]);
 
   useEffect(() => {
     if (
       mirror !== null &&
       retryVersion !== null &&
-      stillOwnsMirror(client, accountId)
+      stillOwnsMirror(client, accountId, accountLifetime)
     )
       retryDraftMirrorSession(mirror);
-  }, [accountId, client, mirror, retryVersion]);
+  }, [accountId, accountLifetime, client, mirror, retryVersion]);
 }
 
 function stillOwnsMirror(
   client: HostClient<HostRpcRegistry> | null,
   accountId: string | null,
+  accountLifetime: number,
 ): boolean {
   return (
     accountId !== null &&
+    readDraftMirrorAccountLifetime() === accountLifetime &&
     useAuthStore.getState().contextMetadata?.userId === accountId &&
     client?.getRequestContextUserId() === accountId
   );
