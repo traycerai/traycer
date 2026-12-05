@@ -14,6 +14,8 @@ import {
   runWindowsPowerShell,
 } from "@traycer/protocol/config/data-root-target";
 import { config } from "../../config";
+import { engineBlocker } from "../../data-migration/engine/engine-types";
+import { recordMoveReason } from "../../data-migration/engine/move-reason";
 import {
   asWindowsHostStopWorker,
   windowsHostStopHandoffMode,
@@ -642,6 +644,10 @@ export async function runWindowsHostStopWorker(
     () => null,
   );
   let outcome: WindowsHandoffOutcome;
+  // Thrown before the command's own body ran. A move's body is its engine run;
+  // a host command's starts only once `withRunner` takes it.
+  let startFailure: string | null = null;
+  let moveRunning = false;
   try {
     if ((await readFile(paths.claimed, "utf8")) !== raw)
       throw new Error(
@@ -654,11 +660,17 @@ export async function runWindowsHostStopWorker(
         record.callerStartIdentity,
       );
     assertWorkerDataRoot(profile, record.dataRoot);
+    moveRunning = record.request.kind === "move";
     outcome = await asWindowsHostStopWorker(record.mode, () =>
       execute(record.request),
     );
   } catch (error) {
     outcome = windowsHandoffErrorOutcome(toCliError(error));
+    if (!moveRunning)
+      startFailure =
+        error instanceof WindowsWorkerProofRefusal || error instanceof CliError
+          ? error.message
+          : "Traycer could not confirm the command finished.";
   }
   try {
     const worker = { workerAncestry, workerInJob };
@@ -671,14 +683,28 @@ export async function runWindowsHostStopWorker(
       await writeFileAtomic(paths.outcome, JSON.stringify(worker)).catch(
         () => undefined,
       );
-    // Any handed-off command that finishes clears the line, a move or an
-    // update included; only the host commands whose result has no other home
-    // (a move's is its journal, an update's its attempt) write it.
+    // Any handed-off command that finishes clears the line. A move's failure
+    // goes where its hand-off line sent the person, `traycer data status`:
+    // the engine records its own, the worker one thrown before the move ran.
+    // A host command's returned failure is written only when its result has
+    // no other home (an update's is its attempt); one thrown before its body
+    // ran is written for every host command, since nothing else records it.
     const last = lastFailurePath(profile);
     if (outcome.exitCode === 0) {
       await rm(last, { force: true });
+    } else if (record.request.kind === "move") {
+      if (startFailure !== null)
+        await recordMoveReason(
+          dataBootstrapDir(profile),
+          record.request.id,
+          engineBlocker(
+            "move-handoff-refused",
+            record.request.id,
+            startFailure,
+          ),
+        );
     } else if (
-      record.request.kind === "host" &&
+      startFailure !== null ||
       record.request.command !== "host update"
     ) {
       await writeFileAtomic(
@@ -686,6 +712,7 @@ export async function runWindowsHostStopWorker(
         JSON.stringify({
           command: record.request.command,
           message:
+            startFailure ??
             outcome.error?.message ??
             outcome.text.at(-1) ??
             "Traycer could not confirm the command finished.",

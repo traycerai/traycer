@@ -189,7 +189,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 import { config } from "../../../config";
 import { resolveRuntimeContext } from "../../../runner/runtime";
-import { CLI_ERROR_CODES } from "../../../runner/errors";
+import { CLI_ERROR_CODES, cliError } from "../../../runner/errors";
 import { serviceLabelFor } from "../../label";
 import type {
   WindowsHandoffOutcome,
@@ -401,6 +401,10 @@ class World {
   workerTable: readonly TableRow[] | "unreadable" = WORKER_OUTSIDE_SLOT;
   /** The creation stamp the native job probe reports for the caller. */
   probeIdentity = CALLER_IDENTITY;
+  /** The command's body throws instead of returning. */
+  executeThrows: Error | null = null;
+  /** Waiting for the caller to exit fails with this. */
+  waitThrows: Error | null = null;
   /** The worker's job-membership diagnostic cannot be read. */
   workerProbeFails = false;
   /** Whether a child of the foreground can leave its job. */
@@ -478,6 +482,7 @@ class World {
     if (/if \(\$true\) \{/u.test(script)) {
       const identity = /-ne '(\d+)'/u.exec(script)?.[1] ?? "";
       this.waits.push({ pid, identity });
+      if (this.waitThrows !== null) throw this.waitThrows;
       return ok("gone");
     }
     this.jobProbes.push({ pid, worker: this.workerRunning });
@@ -517,6 +522,7 @@ class World {
         this.executed.push(request);
         this.atExecute = (await readdir(this.bootstrapDir)).sort();
         await this.duringExecute?.();
+        if (this.executeThrows !== null) throw this.executeThrows;
         return this.outcome;
       });
       return this.workerExit;
@@ -2215,6 +2221,117 @@ describe("the worker's receipt for the other host commands", () => {
     );
   });
 
+  describe("a failure before the command's own body ran is recorded for a host command", () => {
+    const PRIVATE = "C:\\Users\\private-person\\AppData\\Local\\Traycer";
+    const SUCCEEDED: WindowsHandoffOutcome = {
+      exitCode: 0,
+      error: null,
+      data: null,
+      text: [],
+    };
+    const UPDATE: WindowsHandoffRequest = {
+      ...RESTART,
+      command: "host update",
+      args: ["host", "update"],
+    };
+    const receiptPath = (): string =>
+      join(world.bootstrapDir, `handoff-failure-${label.id}.json`);
+
+    it("host update whose body throws a CliError: the receipt carries that message", async () => {
+      world.executeThrows = cliError({
+        code: CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
+        message: "A data move is in progress.",
+        details: null,
+        exitCode: 1,
+      });
+
+      await handoffWindowsHostStop(UPDATE, () => Promise.resolve(false));
+
+      await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
+        command: "host update",
+        message: "A data move is in progress.",
+      });
+    });
+
+    it("host restart whose wait for the caller throws a plain error with a path: the fixed sentence, no path", async () => {
+      world.waitThrows = new Error(`${PRIVATE}\\caller.lock is busy`);
+
+      await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+
+      const failure = await readWindowsHostHandoffFailure();
+      expect(failure).toEqual({
+        command: "host restart",
+        message: "Traycer could not confirm the command finished.",
+      });
+      expect(await readFile(receiptPath(), "utf8")).not.toContain(
+        "private-person",
+      );
+      expect(world.executed).toEqual([]);
+    });
+
+    it("host update returning exit 1 writes nothing, and a seeded receipt keeps its bytes", async () => {
+      world.outcome = FAILED;
+      await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
+      const before = await readFile(receiptPath(), "utf8");
+
+      await handoffWindowsHostStop(UPDATE, () => Promise.resolve(false));
+
+      expect(await readFile(receiptPath(), "utf8")).toBe(before);
+    });
+
+    it("host update returning exit 1 with no receipt writes none", async () => {
+      world.outcome = FAILED;
+
+      await handoffWindowsHostStop(UPDATE, () => Promise.resolve(false));
+
+      expect(existsSync(receiptPath())).toBe(false);
+    });
+
+    it.each([
+      {
+        name: "a thrown CliError",
+        arrange: () => {
+          world.executeThrows = cliError({
+            code: CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
+            message: "A data move is in progress.",
+            details: null,
+            exitCode: 1,
+          });
+        },
+      },
+      {
+        name: "a failed caller wait",
+        arrange: () => {
+          world.waitThrows = new Error("the wait failed");
+        },
+      },
+    ])(
+      "after $name, any command that finishes with exit 0 removes the receipt",
+      async ({ arrange }) => {
+        arrange();
+        await handoffWindowsHostStop(UPDATE, () => Promise.resolve(false));
+        expect(existsSync(receiptPath())).toBe(true);
+        world.executeThrows = null;
+        world.waitThrows = null;
+        world.outcome = SUCCEEDED;
+
+        await handoffWindowsHostStop(
+          {
+            kind: "move",
+            id: newMigrationId(),
+            revision: 1,
+            acceptedDigest: null,
+            plannedDigest: null,
+          },
+          () => Promise.resolve(false),
+        );
+
+        expect(existsSync(receiptPath())).toBe(false);
+        await expect(readWindowsHostHandoffFailure()).resolves.toBeNull();
+      },
+    );
+  });
+
   it("reads no receipt off Windows", async () => {
     world.outcome = FAILED;
     await handoffWindowsHostStop(RESTART, () => Promise.resolve(false));
@@ -2421,10 +2538,11 @@ describe("the worker's claim by rename", () => {
 
     expect(world.executed).toEqual([]);
     expect(world.workerExit).toBe(1);
+    // A plain error before the body ran is reported as a fixed sentence, never
+    // its own text.
     await expect(readWindowsHostHandoffFailure()).resolves.toEqual({
       command: "host restart",
-      message:
-        "Traycer's hand-off record changed before the command could start.",
+      message: "Traycer could not confirm the command finished.",
     });
   });
 });
