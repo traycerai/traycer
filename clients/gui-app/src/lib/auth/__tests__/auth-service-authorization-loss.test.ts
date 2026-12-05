@@ -1,3 +1,4 @@
+import { NOISE_SUITE_V1 } from "@traycer/protocol/crypto/noise";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
@@ -357,7 +358,7 @@ function fakeSession(): FakeSession {
         methodSupportListeners.delete(listener);
       };
     },
-    noiseSuite: () => null,
+    noiseSuite: () => NOISE_SUITE_V1,
     terminalFatal: () => null,
     setMethodSupport: (support, schemaVersion) => {
       methodSupport = support;
@@ -385,6 +386,7 @@ function freshIdentity(): RemoteSessionIdentity {
     hostId: `authz-loss-host-${nextIdentitySeq}`,
     userId: `authz-loss-user-${nextIdentitySeq}`,
     hostPublicKey: `authz-loss-pubkey-${nextIdentitySeq}`,
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/authz-loss-attach-${nextIdentitySeq}`,
     authRecovery: "revalidate",
     authEpoch: "authz-loss-lease-1",

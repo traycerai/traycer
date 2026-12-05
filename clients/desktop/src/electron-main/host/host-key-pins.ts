@@ -44,7 +44,12 @@ export function setHostKeyPinMismatchEmitter(
 
 const payloadSchema = z.object({
   pins: z.record(z.string(), z.string()).catch({}),
-  pqPins: z.record(z.string(), z.object({ publicKey: z.string(), pqPublicKey: z.string() })).catch({}),
+  pqPins: z
+    .record(
+      z.string(),
+      z.object({ publicKey: z.string(), pqPublicKey: z.string() }),
+    )
+    .catch({}),
 });
 
 type Payload = z.infer<typeof payloadSchema>;
@@ -64,56 +69,92 @@ export function installDesktopHostKeyPins(): void {
   // resolve), and memoising the settled value let both start a load, both see
   // an empty map, and the second's write clobber the first's first-sight pin.
   let pins: Promise<Payload> | null = null;
+  const pendingStaticPins = new Map<string, Promise<string>>();
+  let writes: Promise<void> = Promise.resolve();
+  const serialize = <T>(action: () => Promise<T>): Promise<T> => {
+    const result = writes.then(action);
+    writes = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
   const loaded = (): Promise<Payload> => {
-    pins ??= file.load().then((payload) => ({ pins: { ...payload.pins }, pqPins: { ...payload.pqPins } }));
+    pins ??= file.load().then((payload) => ({
+      pins: { ...payload.pins },
+      pqPins: { ...payload.pqPins },
+    }));
     return pins;
   };
 
   const store: HostKeyPinStore = {
-    async read(hostId) { return (await loaded()).pins[hostId] ?? null; },
+    async read(hostId) {
+      const current = await loaded();
+      const pending = pendingStaticPins.get(hostId);
+      if (pending !== undefined) await pending.catch(() => undefined);
+      return current.pins[hostId] ?? null;
+    },
     async readPq(hostId, publicKey) {
-      const entry = (await loaded()).pqPins[hostId];
+      const current = await loaded();
+      await writes;
+      const entry = current.pqPins[hostId];
       return entry?.publicKey === publicKey ? entry.pqPublicKey : null;
     },
     async pin(hostId, publicKey) {
       const current = await loaded();
-      const incumbent = current.pins[hostId];
-      if (incumbent !== undefined) return incumbent;
-      // Claim first sight synchronously before saving, so concurrent readers
-      // share one winner. Strict writes expose failure for rollback and retry.
-      const previousPq = current.pqPins[hostId];
-      delete current.pqPins[hostId];
-      current.pins[hostId] = publicKey;
-      try { await file.saveStrict(current); }
-      catch (cause) {
-        delete current.pins[hostId];
-        if (previousPq !== undefined && current.pqPins[hostId] === undefined) {
-          current.pqPins[hostId] = previousPq;
+      const pending = pendingStaticPins.get(hostId);
+      if (pending !== undefined) return pending;
+      const write = serialize(async (): Promise<string> => {
+        const incumbent = current.pins[hostId];
+        if (incumbent !== undefined) return incumbent;
+        const previousPq = current.pqPins[hostId];
+        delete current.pqPins[hostId];
+        current.pins[hostId] = publicKey;
+        try {
+          await file.saveStrict(current);
+        } catch (cause) {
+          delete current.pins[hostId];
+          if (
+            previousPq !== undefined &&
+            current.pqPins[hostId] === undefined
+          ) {
+            current.pqPins[hostId] = previousPq;
+          }
+          throw cause;
         }
-        throw cause;
+        log.info("[host-key-pin] pinned a host key on first sight", { hostId });
+        return publicKey;
+      });
+      pendingStaticPins.set(hostId, write);
+      try {
+        return await write;
+      } finally {
+        if (pendingStaticPins.get(hostId) === write)
+          pendingStaticPins.delete(hostId);
       }
-      log.info("[host-key-pin] pinned a host key on first sight", { hostId });
-      return publicKey;
     },
     async pinPq(hostId, publicKey, pqPublicKey) {
       const current = await loaded();
-      // Claim the pair before the strict save; a concurrent first sight sees
-      // the winner, and a failed write restores the prior entry.
-      const incumbent = current.pqPins[hostId];
-      if (incumbent?.publicKey === publicKey) return incumbent.pqPublicKey;
-      current.pqPins[hostId] = { publicKey, pqPublicKey };
-      try { await file.saveStrict(current); }
-      catch (cause) {
-        if (current.pqPins[hostId]?.publicKey === publicKey && current.pqPins[hostId]?.pqPublicKey === pqPublicKey) {
+      return serialize(async () => {
+        if (current.pins[hostId] !== publicKey)
+          throw new Error("static host key is not pinned");
+        const incumbent = current.pqPins[hostId];
+        if (incumbent?.publicKey === publicKey) return incumbent.pqPublicKey;
+        current.pqPins[hostId] = { publicKey, pqPublicKey };
+        try {
+          await file.saveStrict(current);
+        } catch (cause) {
           if (incumbent === undefined) delete current.pqPins[hostId];
           else current.pqPins[hostId] = incumbent;
+          throw cause;
         }
-        throw cause;
-      }
-      log.info("[host-key-pin] pinned a host key on first sight", { hostId });
-      return pqPublicKey;
+        log.info("[host-key-pin] pinned a host key on first sight", { hostId });
+        return pqPublicKey;
+      });
     },
-    describeLocation() { return filePath; },
+    describeLocation() {
+      return filePath;
+    },
   };
 
   installHostKeyPinStore({

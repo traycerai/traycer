@@ -425,6 +425,7 @@ acquireHostStreamClient(
     userId: USER_ID,
     websocketUrl: WEBSOCKET_URL,
     publicKey: "",
+    pqPublicKey: null,
     authnBaseUrl: AUTHN_BASE_URL,
     authRecovery: "revalidate",
   },

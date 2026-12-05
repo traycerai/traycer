@@ -1045,10 +1045,12 @@ describe("<WindowHostModalHost />", () => {
     installTaggedOpenFetch(hostId);
 
     const publicKey = btoa(String.fromCharCode(...relay.hostStaticPublicKey));
+    const pqPublicKey = relay.hostPqPublicKeyWire;
     const entry: RemoteHostDirectoryEntry = {
       ...remoteHostEntry("9.9.9", "current"),
       hostId,
       publicKey,
+      pqPublicKey,
       websocketUrl: "wss://relay.test/attach",
       owner: { kind: "user", id: "user-1" },
     };
@@ -1583,6 +1585,7 @@ describe("<WindowHostModalHost />", () => {
     const entry: RemoteHostDirectoryEntry = {
       ...remoteHostEntry(MINIMUM_HOST_VERSION, "current"),
       publicKey: peer.hostPublicKey,
+      pqPublicKey: peer.hostPqPublicKeyWire,
       websocketUrl: "wss://relay.test/attach",
     };
     const fixture = await createModalHostRuntimeFixture(entry, "normal");
@@ -2074,7 +2077,6 @@ describe("<WindowHostModalHost />", () => {
       {
         ...entry,
         transportDialability: "not-dialable",
-        pqPublicKey: null,
         relayFuseGrace: false,
         remoteStatus: { ...entry.remoteStatus, connectivity: "offline" },
       },
@@ -2782,6 +2784,7 @@ describe("<WindowHostModalHost />", () => {
     const floorEntry: RemoteHostDirectoryEntry = {
       ...remoteHostEntry(MINIMUM_HOST_VERSION, "current"),
       publicKey: peer.hostPublicKey,
+      pqPublicKey: peer.hostPqPublicKeyWire,
       websocketUrl: relayAttachUrl,
     };
     const fixture = await createModalHostRuntimeFixture(floorEntry, "normal");
@@ -2943,6 +2946,7 @@ describe("<WindowHostModalHost />", () => {
         {
           ...remoteHostEntry("1.5.4", "current"),
           publicKey: peer.hostPublicKey,
+          pqPublicKey: peer.hostPqPublicKeyWire,
           websocketUrl: relayAttachUrl,
         },
       ];

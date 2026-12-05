@@ -970,6 +970,17 @@ describe("a live stream on a transient host client", () => {
     expect(streams.map((stream) => stream.closed)).toEqual([false]);
   });
 
+  it("builds no client for a remote host row with no post-quantum key, so no old-handshake transport is selected", () => {
+    const keyless: RemoteHostDirectoryEntry = {
+      ...TEAM_HOST,
+      pqPublicKey: null,
+    };
+    const surface = renderSubscriber(keyless, false);
+
+    expect(surface.result.current?.client ?? null).toBeNull();
+    expect(ledger()).toEqual([]);
+  });
+
   it("stays open on a remote host when the cloud capability comes back", () => {
     const profile = { userId: "u1", userName: "U", email: "u@example.com" };
     const context = { userId: "u1", username: "U" };
@@ -993,6 +1004,10 @@ describe("a live stream on a transient host client", () => {
       next: { ...TEAM_HOST, owner: { kind: "user", id: teamOwner.id } },
     },
     { field: "public key", next: { ...TEAM_HOST, publicKey: "rotated-key" } },
+    {
+      field: "post-quantum key alone",
+      next: { ...TEAM_HOST, pqPublicKey: "pq-k2" },
+    },
     {
       field: "relay address",
       next: { ...TEAM_HOST, websocketUrl: "wss://relay.invalid/moved" },

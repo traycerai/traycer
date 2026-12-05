@@ -90,11 +90,20 @@ describe("buildHostKeyRotationSweep", () => {
     "sweeps a host that %s while S is unchanged, and only that host",
     (_name, before, after) => {
       const { sweep, swept } = buildSweepRecorder();
-      const other = remoteEntry({ hostId: "other-host", publicKey: "pk-other" });
-      sweep([{ ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: before }, other]);
+      const other = remoteEntry({
+        hostId: "other-host",
+        publicKey: "pk-other",
+      });
+      sweep([
+        { ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: before },
+        other,
+      ]);
       expect(swept).toEqual([]);
 
-      sweep([{ ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: after }, other]);
+      sweep([
+        { ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: after },
+        other,
+      ]);
 
       expect(swept).toEqual([mockRemoteHostEntry.hostId]);
     },

@@ -246,7 +246,11 @@ export async function openTaskPlacement(
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
     hostPqPublicKey: entry.pqPublicKey,
-    onHostPqKeyDigest: holdHostPqKeyDigest.bind(null, entry.hostId, entry.publicKey),
+    onHostPqKeyDigest: holdHostPqKeyDigest.bind(
+      null,
+      entry.hostId,
+      entry.publicKey,
+    ),
     bearer: () => (hasSignIn() ? signIn.lease : null),
     cloudAuthorized: hasSignIn,
     hostTokens: signIn.tokens.remoteSource,

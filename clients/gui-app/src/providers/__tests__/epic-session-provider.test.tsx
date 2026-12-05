@@ -1,3 +1,4 @@
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { use, useEffect } from "react";
 import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -839,7 +840,7 @@ function ownerIdentityRemoteTarget(
     transportDialability: "dialable",
     publicKey,
     owner: null,
-    pqPublicKey: null,
+    pqPublicKey: pqKeyWire("epic-session-provider"),
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

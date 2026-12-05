@@ -237,6 +237,10 @@ function harness() {
       sandbox = remoteEntry("sandbox-a", "key-2");
       return sandbox;
     },
+    rekeySandboxPq: (pqPublicKey: string | null) => {
+      sandbox = { ...sandbox, pqPublicKey };
+      return sandbox;
+    },
     physicalHost: () => physicalHost,
     transferPhysicalHostToTeam: () => {
       physicalHost = Object.assign(remoteEntry("physical-team", "key-team"), {
@@ -325,6 +329,22 @@ describe("RuntimeHostMessenger binding map", () => {
     expect(sessionFor(h.sessions, "sandbox-a/key-1").closeCalls).toBe(1);
     expect(sessionFor(h.sessions, "sandbox-a/key-2").closeCalls).toBe(0);
     expect(sessionFor(h.sessions, "pool").closeCalls).toBe(0);
+    h.dispose();
+  });
+
+  it("rebuilds the sandbox's binding when only its K changes, and the new K reaches transport construction with the same S", async () => {
+    const h = harness();
+    await h.request(h.sandbox());
+    expect(h.opened.at(0)?.hostPqPublicKey).toBe("pq-k");
+
+    const rekeyed = h.rekeySandboxPq("pq-k2");
+    await h.request(rekeyed);
+
+    expect(h.opened).toHaveLength(2);
+    expect(h.opened.at(1)?.hostPublicKey).toBe(h.opened.at(0)?.hostPublicKey);
+    expect(h.opened.at(1)?.hostPqPublicKey).toBe("pq-k2");
+    expect(h.sessions[0]?.closeCalls).toBe(1);
+    expect(h.sessions[1]?.closeCalls).toBe(0);
     h.dispose();
   });
 

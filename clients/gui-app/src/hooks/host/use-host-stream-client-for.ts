@@ -122,6 +122,12 @@ function remotePublicKeyOf(target: HostDirectoryEntry | null): string | null {
     : null;
 }
 
+function remotePqPublicKeyOf(target: HostDirectoryEntry | null): string | null {
+  return target !== null && isRemoteHostDirectoryEntry(target)
+    ? target.pqPublicKey
+    : null;
+}
+
 export interface HostStreamClientBinding {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
   /**
@@ -350,7 +356,11 @@ export function buildHostStreamClient(params: {
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
       hostPqPublicKey: params.target.pqPublicKey,
-      onHostPqKeyDigest: holdHostPqKeyDigest.bind(null, params.target.hostId, params.target.publicKey),
+      onHostPqKeyDigest: holdHostPqKeyDigest.bind(
+        null,
+        params.target.hostId,
+        params.target.publicKey,
+      ),
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: liveOpensReleasedWay(
@@ -553,7 +563,7 @@ export function useHostStreamClientBindingFor(
   const endpointKind = target?.kind ?? null;
   const endpointVersion = target?.version ?? null;
   const endpointPublicKey = remotePublicKeyOf(target);
-  const endpointPqPublicKey = target !== null && isRemoteHostDirectoryEntry(target) ? target.pqPublicKey : null;
+  const endpointPqPublicKey = remotePqPublicKeyOf(target);
   // Null while nothing can be dialed; otherwise the user, the host, its address
   // and its owner.
   const dialKey = hostStreamTransportKeyFor(target, userId);

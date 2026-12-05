@@ -2,18 +2,21 @@ import { describe, expect, it, vi } from "vitest";
 
 // The build constant decides the keyless case; each case sets it explicitly.
 const floor = vi.hoisted(() => ({ value: true }));
-vi.mock("@traycer/protocol/host/minimum-host-version", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@traycer/protocol/host/minimum-host-version")
-    >();
-  return {
-    ...actual,
-    get APP_BUILD_PQ_FLOOR(): boolean {
-      return floor.value;
-    },
-  };
-});
+vi.mock(
+  "@traycer/protocol/host/minimum-host-version",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer/protocol/host/minimum-host-version")
+      >();
+    return {
+      ...actual,
+      get APP_BUILD_PQ_FLOOR(): boolean {
+        return floor.value;
+      },
+    };
+  },
+);
 import type { HostDirectoryEntry } from "../host-directory";
 import type { RemoteHostDirectoryEntry } from "../remote-fetcher";
 import { localEntry, remoteEntry } from "./routing-entry-fixtures";
@@ -107,19 +110,17 @@ describe("hostDirectoryEntryNeedsUpdate and the post-quantum key floor", () => {
     floor.value = true;
     expect(hostDirectoryEntryNeedsUpdate(keyless("2.0.0"), FLOOR)).toBe(true);
     expect(hostDirectoryEntryNeedsUpdate(keyless(null), FLOOR)).toBe(true);
-    expect(hostDirectoryEntryNeedsUpdate(keyless("9.9.9"), "0.0.0")).toBe(
-      true,
-    );
+    expect(hostDirectoryEntryNeedsUpdate(keyless("9.9.9"), "0.0.0")).toBe(true);
   });
 
   it("with the floor on, admits a remote computer that has a key unless it is below the version floor", () => {
     floor.value = true;
-    expect(hostDirectoryEntryNeedsUpdate(remoteAt("2.0.0", "2.0.0"), FLOOR)).toBe(
-      false,
-    );
-    expect(hostDirectoryEntryNeedsUpdate(remoteAt("1.5.4", "2.0.0"), FLOOR)).toBe(
-      true,
-    );
+    expect(
+      hostDirectoryEntryNeedsUpdate(remoteAt("2.0.0", "2.0.0"), FLOOR),
+    ).toBe(false);
+    expect(
+      hostDirectoryEntryNeedsUpdate(remoteAt("1.5.4", "2.0.0"), FLOOR),
+    ).toBe(true);
   });
 
   it("with the floor on, never asks a local computer for a key", () => {

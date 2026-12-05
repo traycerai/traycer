@@ -12,6 +12,10 @@ import {
   type HostKind,
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -38,7 +42,10 @@ const remote = vi.hoisted(() => {
     start,
     close,
     createRemoteHostTransport: vi.fn(
-      (_options: { readonly opensReleasedWay: () => boolean }) => ({
+      (_options: {
+        readonly opensReleasedWay: () => boolean;
+        readonly onHostPqKeyDigest: (digest: Uint8Array) => void;
+      }) => ({
         session: { start, close },
         streamClient: {},
       }),
@@ -174,6 +181,7 @@ const ENTRY_OF_KIND: Readonly<Record<HostKind, () => HostDirectoryEntry>> = {
 };
 
 beforeEach(() => {
+  clearHostKeyPinStore();
   wsStream.constructed.mockClear();
   wsStream.close.mockClear();
   remote.createRemoteHostTransport.mockClear();
@@ -225,6 +233,20 @@ describe("openBrowserSessionsTransport", () => {
 
     transport?.close();
     expect(remote.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a personal remote host's transport with the row's K and a digest observer that holds the digest for that host and S", () => {
+    openBrowserSessionsTransport(remoteEntry("personal", null), "user-1", DEPS);
+
+    const options = remote.createRemoteHostTransport.mock.calls.at(0)?.[0];
+    expect(options).toMatchObject({
+      hostPublicKey: "cHVibGljS2V5",
+      hostPqPublicKey: "pq-k",
+    });
+    // A digest learned from an old-handshake answer refuses a later different K for this host and S.
+    const digest = new Uint8Array(32).fill(7);
+    options?.onHostPqKeyDigest(digest);
+    expect(acceptHostPqKeyForDial("host-r", "cHVibGljS2V5", null)).toBe(false);
   });
 
   it("reads the target's row afresh for every open, so a row that left the person is sent no sign-in", () => {

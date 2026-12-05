@@ -1,3 +1,4 @@
+import { pqKeyWire } from "../../test-fixtures/pq-public-keys";
 import {
   poolHostDirectoryEntry,
   type HostDirectoryEntry,
@@ -29,7 +30,7 @@ export function remoteEntry(
     version: "2.0.0",
     transportDialability: "dialable",
     publicKey: `pubkey-${hostId}`,
-    pqPublicKey: "pq-k",
+    pqPublicKey: pqKeyWire("routing-entry"),
     relayFuseGrace: false,
     sandbox,
     owner: null,

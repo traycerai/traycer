@@ -1,5 +1,8 @@
 import { EventEmitter } from "node:events";
-import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  invalidMlKemPqKeyWire,
+  pqKeyWire,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2229,7 +2232,9 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       ["local-host", "pk-local"],
       ["remote-host", "pk-remote"],
     ]);
-    const pqPins = new Map<string, string>([["remote-host", pqKeyWire("pq-remote")]]);
+    const pqPins = new Map<string, string>([
+      ["remote-host", pqKeyWire("pq-remote")],
+    ]);
     const mismatches: HostKeyPinMismatchError[] = [];
     installHostKeyPinStore({
       store: {
@@ -2335,20 +2340,108 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       setNow(200);
       await fleet.acceptPushedRows({
         response: {
-          hosts: [{ ...buildHostListItem("remote-host"), publicKey: "pk-remote" }],
+          hosts: [
+            { ...buildHostListItem("remote-host"), publicKey: "pk-remote" },
+          ],
         },
         readAtMs: 200,
         openedAtGeneration: 0,
       });
 
       expect(mismatches).toEqual([]);
-      const last = published.at(-1)?.response.hosts.find(
-        (row) => row.hostId === "remote-host",
-      );
+      const last = published
+        .at(-1)
+        ?.response.hosts.find((row) => row.hostId === "remote-host");
       expect(last?.pqPublicKey).toBe(pqKeyWire("pq-k"));
-      expect(
-        fleet.snapshot().hosts.map((entry) => entry.hostId),
-      ).toContain("remote-host");
+      expect(fleet.snapshot().hosts.map((entry) => entry.hostId)).toContain(
+        "remote-host",
+      );
+      fleet.dispose();
+    } finally {
+      clearHostKeyPinStore();
+    }
+  });
+
+  it("C1n: a keyless 1.3 push after a push that carried an unusable K publishes the K the HTTP read validated, never the unusable one", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const pins = new Map<string, string>();
+    const pqPins = new Map<string, string>();
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => pins.get(hostId) ?? null,
+        pin: async (hostId, key) => {
+          if (!pins.has(hostId)) pins.set(hostId, key);
+          return pins.get(hostId) ?? key;
+        },
+        readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
+        pinPq: async (hostId, _publicKey, key) => {
+          if (!pqPins.has(hostId)) pqPins.set(hostId, key);
+          return pqPins.get(hostId) ?? key;
+        },
+        describeLocation: () => "/tmp/host-key-pins.json",
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    try {
+      const keyed: HostListItem = {
+        ...buildHostListItem("remote-host"),
+        publicKey: "pk-remote",
+        pqPublicKey: pqKeyWire("pq-k"),
+      };
+      const { fleet, published, setNow } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host,
+        listRegisteredHosts: async () => ({
+          kind: "ok",
+          response: { hosts: [keyed] },
+        }),
+      });
+      setNow(100);
+      await fleet.refresh();
+      expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-k"));
+
+      setNow(150);
+      await fleet.acceptPushedRows({
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem("remote-host"),
+              publicKey: "pk-remote",
+              pqPublicKey: invalidMlKemPqKeyWire(),
+            },
+          ],
+        },
+        readAtMs: 150,
+        openedAtGeneration: 0,
+      });
+
+      setNow(200);
+      await fleet.acceptPushedRows({
+        response: {
+          hosts: [
+            { ...buildHostListItem("remote-host"), publicKey: "pk-remote" },
+          ],
+        },
+        readAtMs: 200,
+        openedAtGeneration: 0,
+      });
+
+      expect(mismatches).toEqual([]);
+      const last = published
+        .at(-1)
+        ?.response.hosts.find((row) => row.hostId === "remote-host");
+      expect(last?.pqPublicKey).toBe(pqKeyWire("pq-k"));
+      expect(fleet.snapshot().hosts.map((entry) => entry.hostId)).toContain(
+        "remote-host",
+      );
       fleet.dispose();
     } finally {
       clearHostKeyPinStore();

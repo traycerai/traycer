@@ -409,12 +409,17 @@ describe("hostDirectoryEntryEquals — each field is load-bearing", () => {
   it("breaks on a K-only change, in either direction, and not on an identical K", () => {
     const hostId = freshHostId();
     const classical = remoteEntry(hostId, { pqPublicKey: null });
-    const keyed = { ...classical, pqPublicKey: "pq-k" };
+    const keyed: RemoteHostDirectoryEntry = {
+      ...classical,
+      pqPublicKey: "pq-k",
+    };
     expect(hostDirectoryEntryEquals(classical, keyed)).toBe(false);
     expect(hostDirectoryEntryEquals(keyed, classical)).toBe(false);
-    expect(
-      hostDirectoryEntryEquals(keyed, { ...keyed, pqPublicKey: "pq-k2" }),
-    ).toBe(false);
+    const rekeyed: RemoteHostDirectoryEntry = {
+      ...keyed,
+      pqPublicKey: "pq-k2",
+    };
+    expect(hostDirectoryEntryEquals(keyed, rekeyed)).toBe(false);
     expect(hostDirectoryEntryEquals(keyed, { ...keyed })).toBe(true);
   });
 

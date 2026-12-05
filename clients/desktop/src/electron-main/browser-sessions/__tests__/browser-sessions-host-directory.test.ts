@@ -1,10 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   confirmRowWithin,
   ROW_CONFIRM_CEILING_MS,
 } from "@traycer-clients/shared/host-transport/row-confirmation";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { createBrowserSessionsHostDirectory } from "../browser-sessions-transport";
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
 
@@ -51,6 +56,10 @@ function remoteResponse(hostId: string): HostListFetchResult {
 }
 
 let now = 0;
+
+afterEach(() => {
+  clearHostKeyPinStore();
+});
 
 describe("main resolves the browser.sessions host itself", () => {
   beforeEach(() => {
@@ -227,6 +236,35 @@ describe("main resolves the browser.sessions host itself", () => {
       "https://authn.test",
       "bearer",
     );
+  });
+
+  it("serves a cached keyless row with the K another main read has since validated for that host and S, with no further registry read", async () => {
+    const listRegisteredHosts = vi.fn(() =>
+      Promise.resolve(remoteResponse("host-held-k")),
+    );
+    const directory = createBrowserSessionsHostDirectory({
+      authnBaseUrl: () => "https://authn.test",
+      relayBaseUrl: "wss://relay.test/attach",
+      localHost: () => null,
+      bearerToken: () => "bearer",
+      listRegisteredHosts,
+      now: () => now,
+    });
+    const keyless = await directory.resolve("host-held-k");
+    expect(keyless).toMatchObject({ kind: "remote", pqPublicKey: null });
+
+    const learned = pqKeyWire("held-by-another-read");
+    expect(acceptHostPqKeyForDial("host-held-k", "cHVibGljS2V5", learned)).toBe(
+      true,
+    );
+
+    expect(directory.peek("host-held-k")).toMatchObject({
+      pqPublicKey: learned,
+    });
+    expect(await directory.resolve("host-held-k")).toMatchObject({
+      pqPublicKey: learned,
+    });
+    expect(listRegisteredHosts).toHaveBeenCalledTimes(1);
   });
 
   it("publishes a refreshed owner through the trusted directory snapshot", async () => {

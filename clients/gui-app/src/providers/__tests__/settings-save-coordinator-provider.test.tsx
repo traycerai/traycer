@@ -1,3 +1,5 @@
+import { NOISE_SUITE_V2 } from "@traycer/protocol/crypto/noise";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import "../../../__tests__/test-browser-apis";
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -362,7 +364,7 @@ const REMOTE_IDENTITY: RemoteSessionIdentity = {
   hostId: HOST_ID,
   userId: ACCOUNT_A,
   hostPublicKey: "host-public-key",
-  hostPqPublicKey: null,
+  hostPqPublicKey: pqKeyWire("remote-host-fixture"),
   relayAttachUrl: "wss://relay.test/attach",
   authRecovery: "revalidate",
   authEpoch: "lease-1",
@@ -491,7 +493,8 @@ function readySession(): HeldSession {
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,
-    noiseSuite: () => null,
+    // The fake models the suite a keyed identity negotiates.
+    noiseSuite: () => NOISE_SUITE_V2,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;

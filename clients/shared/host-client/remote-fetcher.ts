@@ -95,7 +95,11 @@ export async function fetchRegisteredHostsUnpinned(
   // iOS WebView lacks AbortSignal.timeout.
   const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
   try {
-    return await fetchRegisteredHostsWithSignal(authnBaseUrl, bearerToken, abort.signal);
+    return await fetchRegisteredHostsWithSignal(
+      authnBaseUrl,
+      bearerToken,
+      abort.signal,
+    );
   } finally {
     abort.clear();
   }

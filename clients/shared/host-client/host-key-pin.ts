@@ -1,6 +1,10 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
-import { decodeHostPqPublicKey, PQ_KEY_DIGEST_LABEL } from "@traycer/protocol/host-transport/remote/noise-channel";
+import {
+  decodeHostPublicKey,
+  decodeHostPqPublicKey,
+  PQ_KEY_DIGEST_LABEL,
+} from "@traycer/protocol/host-transport/remote/noise-channel";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 
 /**
@@ -46,7 +50,11 @@ export interface HostKeyPinStore {
   pin(hostId: string, publicKey: string): Promise<string>;
   /** PQ pin access follows the same atomic first-write rule as the static pin. */
   readPq(hostId: string, publicKey: string): Promise<string | null>;
-  pinPq(hostId: string, publicKey: string, pqPublicKey: string): Promise<string>;
+  pinPq(
+    hostId: string,
+    publicKey: string,
+    pqPublicKey: string,
+  ): Promise<string>;
   /**
    * Where the pins live, for the recovery instruction. There is no UI for
    * un-pinning a host and this deliberately does not invent one: a key change
@@ -100,30 +108,100 @@ interface InstalledPinning {
 let installed: InstalledPinning | null = null;
 const heldPqKeys = new Map<string, string>();
 const heldPqDigests = new Map<string, Uint8Array>();
+const keyObservers = new Set<(hostId: string, publicKey: string) => void>();
 
-export function holdHostPqKeyDigest(hostId: string, publicKey: string, digest: Uint8Array): void {
-  heldPqDigests.set(JSON.stringify([hostId, publicKey]), digest.slice());
+function identityKey(hostId: string, publicKey: string): string {
+  try {
+    return JSON.stringify([
+      hostId,
+      "decoded",
+      bytesToHex(decodeHostPublicKey(publicKey)),
+    ]);
+  } catch {
+    return JSON.stringify([hostId, "invalid", publicKey]);
+  }
+}
+
+export function sameHostStaticKey(
+  hostId: string,
+  first: string,
+  second: string,
+): boolean {
+  return identityKey(hostId, first) === identityKey(hostId, second);
+}
+
+export function observeHostPqKey(
+  listener: (hostId: string, publicKey: string) => void,
+): () => void {
+  keyObservers.add(listener);
+  return () => {
+    keyObservers.delete(listener);
+  };
+}
+
+function holdPqKey(hostId: string, publicKey: string, key: string): void {
+  const identity = identityKey(hostId, publicKey);
+  const first = !heldPqKeys.has(identity);
+  heldPqKeys.set(identity, key);
+  if (first)
+    for (const observer of keyObservers) {
+      try {
+        observer(hostId, publicKey);
+      } catch (error) {
+        console.error("[host-key-pin] key observer failed", error);
+      }
+    }
+}
+
+export function resolveHeldHostPqKey(
+  hostId: string,
+  publicKey: string,
+  offered: string | null,
+): string | null {
+  return offered ?? heldPqKeys.get(identityKey(hostId, publicKey)) ?? null;
+}
+
+export function holdHostPqKeyDigest(
+  hostId: string,
+  publicKey: string,
+  digest: Uint8Array,
+): void {
+  heldPqDigests.set(identityKey(hostId, publicKey), digest.slice());
 }
 
 function pqDigest(key: string): Uint8Array {
-  return sha256(concatBytes(utf8ToBytes(PQ_KEY_DIGEST_LABEL), decodeHostPqPublicKey(key)));
+  return sha256(
+    concatBytes(utf8ToBytes(PQ_KEY_DIGEST_LABEL), decodeHostPqPublicKey(key)),
+  );
 }
 
 function matchesDigest(key: string, expected: Uint8Array): boolean {
   const actual = pqDigest(key);
-  return actual.length === expected.length && actual.every((byte, index) => byte === expected[index]);
+  return (
+    actual.length === expected.length &&
+    actual.every((byte, index) => byte === expected[index])
+  );
 }
 
 /** The caller validates K before passing it here. */
-export function acceptHostPqKeyForDial(hostId: string, publicKey: string, pqPublicKey: string | null): boolean {
-  const identity = JSON.stringify([hostId, publicKey]);
+export function acceptHostPqKeyForDial(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+): boolean {
+  const identity = identityKey(hostId, publicKey);
   const held = heldPqKeys.get(identity);
-  if (pqPublicKey === null) return held === undefined && !heldPqDigests.has(identity);
-  try { decodeHostPqPublicKey(pqPublicKey); } catch { return false; }
+  if (pqPublicKey === null)
+    return held === undefined && !heldPqDigests.has(identity);
+  try {
+    decodeHostPqPublicKey(pqPublicKey);
+  } catch {
+    return false;
+  }
   const digest = heldPqDigests.get(identity);
   if (digest !== undefined && !matchesDigest(pqPublicKey, digest)) return false;
   if (held !== undefined && held !== pqPublicKey) return false;
-  heldPqKeys.set(identity, pqPublicKey);
+  holdPqKey(hostId, publicKey, pqPublicKey);
   return true;
 }
 /**
@@ -166,41 +244,72 @@ export async function applyHostKeyPinsDeferred(
   const admitted: HostListItem[] = [];
   for (const host of hosts) {
     const offered = host.pqPublicKey ?? null;
-    const identity = JSON.stringify([host.hostId, host.publicKey]);
+    const identity = identityKey(host.hostId, host.publicKey);
+    let staticPinEstablished = false;
     const report = (pinnedKey: string, offeredKey: string): void => {
       if (pinning === null) {
-        console.warn(`[host-key-pin] refusing changed key for host ${host.hostId}`);
+        console.warn(
+          `[host-key-pin] refusing changed key for host ${host.hostId}`,
+        );
         return;
       }
-      const mismatch = new HostKeyPinMismatchError({ hostId: host.hostId, pinnedKey, offeredKey, pinLocation: pinning.store.describeLocation() });
+      const mismatch = new HostKeyPinMismatchError({
+        hostId: host.hostId,
+        pinnedKey,
+        offeredKey,
+        pinLocation: pinning.store.describeLocation(),
+      });
       notices.push(() => pinning.onMismatch(mismatch));
     };
     if (pinning !== null) {
       let classical: string | null;
       // An unreadable pin cannot prove this host is safe to admit.
-      try { classical = await pinning.store.read(host.hostId); }
-      catch (cause) { notices.push(() => pinning.onPinWriteFailed(host.hostId, cause)); continue; }
+      try {
+        classical = await pinning.store.read(host.hostId);
+      } catch (cause) {
+        notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        continue;
+      }
       if (classical === null) {
         // A failed first write is reported and retried; nothing was pinned.
-        try { classical = await pinning.store.pin(host.hostId, host.publicKey); }
-        catch (cause) { notices.push(() => pinning.onPinWriteFailed(host.hostId, cause)); }
+        try {
+          classical = await pinning.store.pin(host.hostId, host.publicKey);
+        } catch (cause) {
+          notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        }
       }
       if (classical !== null && classical !== host.publicKey) {
         report(classical, host.publicKey);
         continue;
       }
+      staticPinEstablished = classical === host.publicKey;
     }
     if (offered !== null) {
-      try { decodeHostPqPublicKey(offered); }
-      catch { admitted.push(host); continue; }
+      try {
+        decodeHostPqPublicKey(offered);
+      } catch {
+        admitted.push(host);
+        continue;
+      }
     }
     let durable: string | null = null;
     if (pinning !== null) {
-      try { durable = await pinning.store.readPq(host.hostId, host.publicKey); }
-      catch (cause) { notices.push(() => pinning.onPinWriteFailed(host.hostId, cause)); continue; }
+      try {
+        durable = await pinning.store.readPq(host.hostId, host.publicKey);
+      } catch (cause) {
+        notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        continue;
+      }
       if (durable !== null) {
-        try { decodeHostPqPublicKey(durable); }
-        catch { report("invalid", offered === null ? "" : bytesToHex(pqDigest(offered))); continue; }
+        try {
+          decodeHostPqPublicKey(durable);
+        } catch {
+          report(
+            "invalid",
+            offered === null ? "" : bytesToHex(pqDigest(offered)),
+          );
+          continue;
+        }
       }
     }
     // Re-read after the store awaits, then claim synchronously: a concurrent
@@ -212,31 +321,52 @@ export async function applyHostKeyPinsDeferred(
     }
     const expected = heldPqDigests.get(identity);
     const candidate = offered ?? held;
-    if (candidate !== null && expected !== undefined && !matchesDigest(candidate, expected)) {
+    if (
+      candidate !== null &&
+      expected !== undefined &&
+      !matchesDigest(candidate, expected)
+    ) {
       // Keep the row visible; the dialing process refuses this key.
       admitted.push(host);
       continue;
     }
     held ??= offered;
-    if (held === null) { admitted.push(host); continue; }
-    heldPqKeys.set(identity, held);
-    if (pinning !== null && offered !== null) {
+    if (held === null) {
+      admitted.push(host);
+      continue;
+    }
+    holdPqKey(host.hostId, host.publicKey, held);
+    if (pinning !== null && staticPinEstablished && durable === null) {
       let effective: string;
-      try { effective = await pinning.store.pinPq(host.hostId, host.publicKey, held); }
-      catch (cause) {
+      try {
+        effective = await pinning.store.pinPq(
+          host.hostId,
+          host.publicKey,
+          held,
+        );
+      } catch (cause) {
         // The validated key stays held even when the durable write failed.
         notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
         admitted.push({ ...host, pqPublicKey: held });
         continue;
       }
       if (effective !== held) {
-        try { decodeHostPqPublicKey(effective); }
-        catch { report("invalid", bytesToHex(pqDigest(held))); continue; }
+        try {
+          decodeHostPqPublicKey(effective);
+        } catch {
+          report("invalid", bytesToHex(pqDigest(held)));
+          continue;
+        }
         report(bytesToHex(pqDigest(effective)), bytesToHex(pqDigest(held)));
         continue;
       }
     }
     admitted.push({ ...host, pqPublicKey: held });
   }
-  return { hosts: admitted, notify: () => { for (const notice of notices) notice(); } };
+  return {
+    hosts: admitted,
+    notify: () => {
+      for (const notice of notices) notice();
+    },
+  };
 }

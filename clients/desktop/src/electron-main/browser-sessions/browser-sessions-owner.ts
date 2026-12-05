@@ -47,7 +47,10 @@ import type {
   BrowserSessionsHostDirectory,
   BrowserSessionsHostTransport,
 } from "./browser-sessions-transport";
-import { browserSessionsOwnerKey, browserSessionsTransportKey } from "./browser-sessions-transport";
+import {
+  browserSessionsOwnerKey,
+  browserSessionsTransportKey,
+} from "./browser-sessions-transport";
 
 /**
  * Bound on one final capture at a window's close or at quit, end to end: the

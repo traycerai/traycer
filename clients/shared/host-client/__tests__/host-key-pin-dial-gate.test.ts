@@ -1,10 +1,6 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { sha256 } from "@noble/hashes/sha2.js";
-import {
-  bytesToHex,
-  concatBytes,
-  utf8ToBytes,
-} from "@noble/hashes/utils.js";
+import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { hostPqKeyDigest } from "@traycer/protocol/host-transport/remote/noise-channel";
 import {
@@ -16,14 +12,17 @@ import {
   installHostKeyPinStore,
   type HostKeyPinStore,
 } from "../host-key-pin";
-import { MALFORMED_PQ_KEYS, pqKeyWire } from "../../test-fixtures/pq-public-keys";
+import {
+  MALFORMED_PQ_KEYS,
+  pqKeyWire,
+} from "../../test-fixtures/pq-public-keys";
 
 const HOST = "host-1";
 const S = "pk-1";
 
 function row(
   pqPublicKey: string | null | undefined,
-  publicKey: string = S,
+  publicKey: string,
 ): HostListItem {
   return {
     hostId: HOST,
@@ -62,14 +61,20 @@ type PinPqMock = Mock<
   (hostId: string, publicKey: string, pqPublicKey: string) => Promise<string>
 >;
 
-function memoryStore(options: {
-  readonly failPinPq: boolean;
-}): { readonly store: HostKeyPinStore; readonly pinPq: PinPqMock } {
+function memoryStore(options: { readonly failPinPq: boolean }): {
+  readonly store: HostKeyPinStore;
+  readonly pinPq: PinPqMock;
+} {
   const pins = new Map<string, string>([[HOST, S]]);
   const pqPins = new Map<string, string>();
   const pinPq: PinPqMock = vi.fn(
-    (hostId: string, _publicKey: string, pqPublicKey: string): Promise<string> => {
-      if (options.failPinPq) return Promise.reject(new Error("read-only userData"));
+    (
+      hostId: string,
+      _publicKey: string,
+      pqPublicKey: string,
+    ): Promise<string> => {
+      if (options.failPinPq)
+        return Promise.reject(new Error("read-only userData"));
       if (!pqPins.has(hostId)) pqPins.set(hostId, pqPublicKey);
       return Promise.resolve(pqPins.get(hostId) ?? pqPublicKey);
     },
@@ -118,7 +123,7 @@ describe("a host held as having a key by its digest", () => {
     install(memoryStore({ failPinPq: false }).store);
     holdHostPqKeyDigest(HOST, S, independentDigest(pqKeyWire("pq-1")));
 
-    const kept = await applyHostKeyPins([row(undefined)]);
+    const kept = await applyHostKeyPins([row(undefined, S)]);
 
     expect(kept.map((host) => host.hostId)).toEqual([HOST]);
     expect(acceptHostPqKeyForDial(HOST, S, null)).toBe(false);
@@ -129,7 +134,7 @@ describe("a host held as having a key by its digest", () => {
     const key = pqKeyWire("pq-1");
     holdHostPqKeyDigest(HOST, S, independentDigest(key));
 
-    const kept = await applyHostKeyPins([row(key)]);
+    const kept = await applyHostKeyPins([row(key, S)]);
 
     expect(kept[0]?.pqPublicKey).toBe(key);
     expect(acceptHostPqKeyForDial(HOST, S, key)).toBe(true);
@@ -141,7 +146,7 @@ describe("a host held as having a key by its digest", () => {
     const offered = pqKeyWire("pq-2");
     holdHostPqKeyDigest(HOST, S, independentDigest(held));
 
-    const kept = await applyHostKeyPins([row(offered)]);
+    const kept = await applyHostKeyPins([row(offered, S)]);
 
     expect(kept.map((host) => host.hostId)).toEqual([HOST]);
     expect(acceptHostPqKeyForDial(HOST, S, offered)).toBe(false);
@@ -155,14 +160,56 @@ describe("a host held as having a key by its digest", () => {
   });
 });
 
+describe("the same 32-byte S spelled two ways (hex, base64, base64url)", () => {
+  const S_BYTES = Uint8Array.from({ length: 32 }, (_, index) => 0xf0 - index);
+  const S_HEX = bytesToHex(S_BYTES);
+  const S_BASE64 = Buffer.from(S_BYTES).toString("base64");
+  const S_BASE64_URL = S_BASE64.replace(/\+/gu, "-").replace(/\//gu, "_");
+
+  it("a K held under one spelling is held under every spelling: a keyless dial is refused for none and a different K for none", () => {
+    const held = pqKeyWire("pq-1");
+    expect(acceptHostPqKeyForDial(HOST, S_HEX, held)).toBe(true);
+
+    for (const spelling of [S_HEX, S_BASE64, S_BASE64_URL]) {
+      expect(acceptHostPqKeyForDial(HOST, spelling, held)).toBe(true);
+      expect(acceptHostPqKeyForDial(HOST, spelling, pqKeyWire("pq-2"))).toBe(
+        false,
+      );
+    }
+  });
+
+  it("a digest held under one spelling refuses a keyless dial and a different K under every spelling", () => {
+    holdHostPqKeyDigest(HOST, S_HEX, independentDigest(pqKeyWire("pq-1")));
+
+    for (const spelling of [S_HEX, S_BASE64, S_BASE64_URL]) {
+      expect(acceptHostPqKeyForDial(HOST, spelling, null)).toBe(false);
+      expect(acceptHostPqKeyForDial(HOST, spelling, pqKeyWire("pq-2"))).toBe(
+        false,
+      );
+    }
+    expect(acceptHostPqKeyForDial(HOST, S_BASE64, pqKeyWire("pq-1"))).toBe(
+      true,
+    );
+  });
+
+  it("a keyless row under another spelling of a held S keeps the held K", async () => {
+    const held = pqKeyWire("pq-1");
+    expect(acceptHostPqKeyForDial(HOST, S_HEX, held)).toBe(true);
+
+    const kept = await applyHostKeyPins([row(undefined, S_BASE64)]);
+
+    expect(kept.map((host) => host.pqPublicKey)).toEqual([held]);
+  });
+});
+
 describe("a different valid K against a K already held or pinned", () => {
   it("is the existing changed-key report: the host is refused and the report carries the two digests and neither key", async () => {
     const mismatches = install(memoryStore({ failPinPq: false }).store);
     const first = pqKeyWire("pq-1");
     const other = pqKeyWire("pq-2");
-    await applyHostKeyPins([row(first)]);
+    await applyHostKeyPins([row(first, S)]);
 
-    const kept = await applyHostKeyPins([row(other)]);
+    const kept = await applyHostKeyPins([row(other, S)]);
 
     expect(kept).toEqual([]);
     expect(mismatches).toHaveLength(1);
@@ -183,17 +230,19 @@ describe("the order of the checks", () => {
     const other = pqKeyWire("pq-2");
     holdHostPqKeyDigest(HOST, S, independentDigest(first));
 
-    const accepted = await applyHostKeyPins([row(first)]);
+    const accepted = await applyHostKeyPins([row(first, S)]);
     expect(accepted.map((host) => host.pqPublicKey)).toEqual([first]);
     expect(pinPq).toHaveBeenCalledTimes(1);
     expect(mismatches).toEqual([]);
 
-    const refused = await applyHostKeyPins([row(other)]);
+    const refused = await applyHostKeyPins([row(other, S)]);
 
     expect(refused).toEqual([]);
     expect(mismatches).toHaveLength(1);
     expect(mismatches[0]?.pinnedKey).toBe(bytesToHex(independentDigest(first)));
-    expect(mismatches[0]?.offeredKey).toBe(bytesToHex(independentDigest(other)));
+    expect(mismatches[0]?.offeredKey).toBe(
+      bytesToHex(independentDigest(other)),
+    );
     expect(mismatches[0]?.message).not.toContain(first);
     expect(mismatches[0]?.message).not.toContain(other);
   });
@@ -219,7 +268,7 @@ describe.each(MALFORMED_PQ_KEYS.map((key) => [key.length, key] as const))(
       const { store, pinPq } = memoryStore({ failPinPq: false });
       const mismatches = install(store);
 
-      const kept = await applyHostKeyPins([row(malformed)]);
+      const kept = await applyHostKeyPins([row(malformed, S)]);
 
       expect(kept.map((host) => host.hostId)).toEqual([HOST]);
       expect(kept[0]?.pqPublicKey).toBe(malformed);
@@ -237,8 +286,8 @@ describe("two first sights while the durable write fails", () => {
     const second = pqKeyWire("pq-2");
 
     const [a, b] = await Promise.all([
-      applyHostKeyPins([row(first)]),
-      applyHostKeyPins([row(second)]),
+      applyHostKeyPins([row(first, S)]),
+      applyHostKeyPins([row(second, S)]),
     ]);
 
     const admitted = [...a, ...b];
@@ -247,7 +296,7 @@ describe("two first sights while the durable write fails", () => {
     expect([first, second]).toContain(winner);
     expect(mismatches).toHaveLength(1);
 
-    const keyless = await applyHostKeyPins([row(undefined)]);
+    const keyless = await applyHostKeyPins([row(undefined, S)]);
     expect(keyless[0]?.pqPublicKey).toBe(winner);
     expect(acceptHostPqKeyForDial(HOST, S, winner ?? null)).toBe(true);
   });
