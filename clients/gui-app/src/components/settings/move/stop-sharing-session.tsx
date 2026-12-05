@@ -117,7 +117,7 @@ function PendingLeaveSignIn(props: {
     });
     const follow = async (): Promise<void> => {
       let count: number | null = null;
-      let admissionId = entry.admissionId;
+      let admissionId = entry.row.profileId;
       try {
         while (!cancelled()) {
           const answer = await wait({
@@ -146,6 +146,7 @@ function PendingLeaveSignIn(props: {
               `${entry.row.label}: ${profileAuthStatusText(providerProfileSchema.parse(profile))}`,
               {
                 id,
+                duration: 4000,
               },
             );
           else toast.dismiss(id);
