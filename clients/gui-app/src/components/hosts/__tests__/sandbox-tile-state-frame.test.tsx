@@ -38,7 +38,6 @@ import {
   sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   fatalDoorRefusal,
@@ -670,7 +669,7 @@ describe("<SandboxTileStateFrame />", () => {
     });
   });
 
-  it("shows Resume pending from the already-read state and restores it if that state becomes asleep", async () => {
+  it("keeps tile Resume pending from directory facts despite an awake list row", async () => {
     setSandboxEntry("suspended", false);
     mocks.useRealList = true;
     const binding = mocks.binding;
@@ -683,7 +682,7 @@ describe("<SandboxTileStateFrame />", () => {
             sandboxSummaryFixture({
               id: "sbx_1",
               hostId: HOST_ID,
-              state: "suspended",
+              state: "awake",
             }),
           ],
         },
@@ -697,7 +696,7 @@ describe("<SandboxTileStateFrame />", () => {
           finishResume = resolve;
         }),
     );
-    const { queryClient, rerenderFrame } = renderFrame(false);
+    const { rerenderFrame } = renderFrame(false);
     await waitFor(() =>
       expect(mocks.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1),
     );
@@ -715,47 +714,16 @@ describe("<SandboxTileStateFrame />", () => {
     expect(wake.querySelector('[aria-hidden="true"]')).not.toBeNull();
     fireEvent.click(wake);
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
-    act(() => {
-      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
-        sandboxes: [
-          sandboxSummaryFixture({
-            id: "sbx_1",
-            hostId: HOST_ID,
-            state: "awake",
-          }),
-        ],
-      });
-    });
+    setSandboxEntry("awake", false);
     rerenderFrame();
     await waitFor(() =>
-      expect(
-        screen
-          .getByTestId("sandbox-tile-overlay-wake")
-          .querySelector('[aria-hidden="true"]'),
-      ).toBeNull(),
+      expect(screen.queryByTestId("sandbox-tile-overlay-wake")).toBeNull(),
     );
-    expect(
-      screen.getByTestId("sandbox-tile-overlay-wake").hasAttribute("disabled"),
-    ).toBe(true);
-    act(() => {
-      queryClient.setQueryData(sandboxQueryKeys.list(binding.auth, "u1"), {
-        sandboxes: [
-          sandboxSummaryFixture({
-            id: "sbx_1",
-            hostId: HOST_ID,
-            state: "suspended",
-          }),
-        ],
-      });
-    });
+    setSandboxEntry("suspended", false);
     rerenderFrame();
-    await waitFor(() =>
-      expect(
-        screen
-          .getByTestId("sandbox-tile-overlay-wake")
-          .querySelector('[aria-hidden="true"]'),
-      ).not.toBeNull(),
-    );
+    const wakeAgain = screen.getByTestId("sandbox-tile-overlay-wake");
+    expect((wakeAgain as HTMLButtonElement).disabled).toBe(true);
+    expect(wakeAgain.querySelector('[aria-hidden="true"]')).not.toBeNull();
     mocks.binding?.auth.runSandboxVerb.mockResolvedValueOnce({
       kind: "ok",
       settled: true,

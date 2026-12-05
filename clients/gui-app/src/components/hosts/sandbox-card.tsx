@@ -54,7 +54,7 @@ import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-wa
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   sandboxOperationShown,
-  visibleSandboxPendingVerb,
+  type SandboxRowVerb,
   useSandboxOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
@@ -1127,6 +1127,15 @@ export function SandboxHeaderActions(props: {
   );
 }
 
+function headerPendingVerb(
+  pendingVerb: SandboxRowVerb | null,
+  actions: readonly SandboxCardAction[],
+): SandboxRowVerb | null {
+  return pendingVerb === "resume" && !actions.includes("resume")
+    ? null
+    : pendingVerb;
+}
+
 function SandboxHeaderActionSet(props: {
   readonly summary: SandboxSummary;
   readonly sandbox: HostScopeSandbox;
@@ -1148,10 +1157,7 @@ function SandboxHeaderActionSet(props: {
     (action) => actions.includes(action),
   );
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
-  const visiblePendingVerb = visibleSandboxPendingVerb(
-    pendingVerb,
-    sandbox.state,
-  );
+  const visiblePendingVerb = headerPendingVerb(pendingVerb, actions);
   const verb = useSandboxVerb(summary.id);
   const destroy = useSandboxDestroy(summary);
   const [confirmOpen, setConfirmOpen] = useState(false);

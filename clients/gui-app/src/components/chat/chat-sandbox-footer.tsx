@@ -63,8 +63,9 @@ function FrozenSandboxFooter(props: {
   const verb = useSandboxVerb(sandbox.id);
   const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
+  const wakeVerb = sandbox.state === "stopped" ? "start" : "resume";
   const showPending =
-    pending && (operation.verb !== "resume" || sandbox.state !== "awake");
+    pending && (operation.verb !== "resume" || wakeVerb === "resume");
   const retryVerb =
     configuration.kind === "team" &&
     operation?.kind === "failed" &&
@@ -95,9 +96,7 @@ function FrozenSandboxFooter(props: {
           size="sm"
           variant="ghost"
           disabled={pending}
-          onClick={() =>
-            verb.mutate(sandbox.state === "stopped" ? "start" : "resume")
-          }
+          onClick={() => verb.mutate(wakeVerb)}
         >
           {showPending ? (
             <AgentSpinningDots

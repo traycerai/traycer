@@ -38,7 +38,6 @@ import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-hos
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import {
   sandboxOperationShown,
-  visibleSandboxPendingVerb,
   useSandboxOperation,
   type SandboxRowVerb,
 } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -158,10 +157,6 @@ function SandboxLifecycleRowActions(
   const destroy = useSandboxDestroy(summary);
   const operation = useSandboxOperation(summary.id);
   const pendingVerb = operation?.kind === "pending" ? operation.verb : null;
-  const visiblePendingVerb = visibleSandboxPendingVerb(
-    pendingVerb,
-    summary.state,
-  );
   const patch = useSandboxPatch(summary.id);
   const repair = useSandboxRepairGuestConfigurationOnHost(summary.hostId);
   const repairGuestSetup = useSandboxRepairGuestSetupOnHost(summary.hostId);
@@ -294,9 +289,9 @@ function SandboxLifecycleRowActions(
       )}
       <SandboxRowPrimaryAction
         primary={primary}
-        pendingVerb={visiblePendingVerb}
+        pendingVerb={pendingVerb}
         busy={busy}
-        hideResumePending={pendingVerb !== visiblePendingVerb}
+        resumeOffered={offered("resume")}
         dialogOpen={dialog !== null}
         run={run}
       />
@@ -487,10 +482,14 @@ function SandboxRowPrimaryAction(props: {
   readonly pendingVerb: SandboxRowVerb | null;
   readonly busy: boolean;
   readonly dialogOpen: boolean;
-  readonly hideResumePending: boolean;
+  readonly resumeOffered: boolean;
   readonly run: (action: SandboxRowAction) => void;
 }): ReactNode {
-  const { primary, pendingVerb } = props;
+  const { primary } = props;
+  const pendingVerb =
+    props.pendingVerb === "resume" && !props.resumeOffered
+      ? null
+      : props.pendingVerb;
   if (pendingVerb !== null) {
     return (
       <Button type="button" variant="outline" size="sm" disabled>
@@ -513,7 +512,9 @@ function SandboxRowPrimaryAction(props: {
       data-testid={`sandbox-row-${primary}`}
       onClick={() => props.run(primary)}
     >
-      {props.busy && !props.dialogOpen && !props.hideResumePending ? (
+      {props.busy &&
+      !props.dialogOpen &&
+      !(props.pendingVerb === "resume" && !props.resumeOffered) ? (
         <AgentSpinningDots
           className={undefined}
           testId={undefined}

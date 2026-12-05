@@ -109,13 +109,6 @@ export function useSandboxOperation(
   };
 }
 
-export function visibleSandboxPendingVerb(
-  pendingVerb: SandboxRowVerb | null,
-  state: string | null,
-): SandboxRowVerb | null {
-  return pendingVerb === "resume" && state === "awake" ? null : pendingVerb;
-}
-
 /**
  * The operation a surface shows, by what it offers now. A transition refused
  * as a conflict only says the sandbox moved; once the surface no longer

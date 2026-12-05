@@ -290,7 +290,7 @@ function SandboxTileWakeButton(props: {
   const operation = useSandboxOperation(props.summary.id);
   const pending = operation?.kind === "pending";
   const showPending =
-    pending && (operation.verb !== "resume" || props.summary.state !== "awake");
+    pending && (operation.verb !== "resume" || props.verb === "resume");
   return (
     <>
       <Button
