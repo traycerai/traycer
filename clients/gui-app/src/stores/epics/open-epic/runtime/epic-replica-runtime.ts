@@ -792,6 +792,7 @@ export function createEpicReplicaRuntime(
 
   const rooms = createEpicRoomsReplica({
     environment,
+    retainBodySyncOnSeed: onPool,
     session: control.facts,
     tier,
     sink: roomsSink,

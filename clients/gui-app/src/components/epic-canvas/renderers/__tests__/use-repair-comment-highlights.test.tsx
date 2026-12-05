@@ -95,6 +95,7 @@ const bodyFixture = vi.hoisted(() => ({
   fragment: null as import("yjs").XmlFragment | null,
   awareness: null as import("y-protocols/awareness").Awareness | null,
   threads: null as CommentThreadWire[] | null,
+  syncing: false,
   store: null as import("zustand/vanilla").StoreApi<BodyStoreState> | null,
   editor: null as import("@tiptap/core").Editor | null,
   residentStore: null as OpenEpicStoreHandle | null,
@@ -134,7 +135,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicArtifactBodyAvailability: () => "ready",
     useEpicArtifactBodyAwareness: () => bodyFixture.awareness,
     useEpicArtifactBodySubscribeAnswered: () => true,
-    useEpicArtifactBodySyncing: () => false,
+    useEpicArtifactBodySyncing: () => bodyFixture.syncing,
     useEpicArtifactFragment: () => bodyFixture.fragment,
     useEpicCommentsHaveNoUsableRoom: () => false,
     useEpicPermissionRole: () => "owner",
@@ -673,6 +674,7 @@ function mermaidCode(editor: Editor): string | undefined {
 
 afterEach(() => {
   cleanup();
+  bodyFixture.syncing = false;
   bodyFixture.laneDroppedAt = null;
   bodyFixture.query = {
     data: undefined,
@@ -693,6 +695,52 @@ afterEach(() => {
 });
 
 describe("repairing saved comment highlights", () => {
+  it("resumes comment highlight repair after the body catches up", async () => {
+    const item = thread(QUOTE, false, "thread-repair");
+    const collaboration = makeDocument([`before ${QUOTE} after`]);
+    bodyFixture.fragment = collaboration.doc.getXmlFragment("default");
+    bodyFixture.awareness = collaboration.awareness;
+    bodyFixture.threads = [item];
+    bodyFixture.syncing = true;
+    bodyFixture.store = createStore<BodyStoreState>(() => ({
+      artifactRooms: { readOnlyByArtifactId: {} },
+    }));
+    const card = render(<StoredThreadCard item={item} />);
+    const tile = (active: boolean) => (
+      <CollabTileBody
+        node={NODE}
+        viewTabId="view-sync-repair"
+        tileId="tile-sync-repair"
+        isActive={active}
+        testId="sync-repair"
+      />
+    );
+    const body = render(tile(true));
+    try {
+      const editor = bodyFixture.editor;
+      if (editor === null)
+        throw new Error("collaboration editor did not mount");
+      act(() => appendUserText(editor, " while-syncing"));
+      expect(screen.getByText("Anchor missing")).toBeTruthy();
+      bodyFixture.syncing = false;
+      body.rerender(tile(true));
+      act(() => appendUserText(editor, " after-sync"));
+      await waitFor(() =>
+        expect(screen.queryByText("Anchor missing")).toBeNull(),
+      );
+    } finally {
+      body.unmount();
+      card.unmount();
+      collaboration.awareness.destroy();
+      collaboration.doc.destroy();
+      bodyFixture.fragment = null;
+      bodyFixture.awareness = null;
+      bodyFixture.threads = null;
+      bodyFixture.store = null;
+      bodyFixture.editor = null;
+    }
+  });
+
   it("repairs only after an own text edit, then leaves the mark through undo", async () => {
     const item = thread(QUOTE, false, "thread-repair");
     const collaboration = makeDocument([`before ${QUOTE} after`]);
