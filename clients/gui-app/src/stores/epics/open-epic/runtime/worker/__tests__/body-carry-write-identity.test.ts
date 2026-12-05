@@ -974,3 +974,31 @@ it("reuses an overlapping source edit when the offered intervals carry independe
     expect(ids(hosted)).toEqual(ids(authority));
   }
 });
+it("resends a missing native prefix when a retry still contains the cut's basis", () => {
+  const author = replica(101, ["base"]);
+  const base = Y.encodeStateAsUpdate(author);
+  leaf(author, 0).insert(4, " first");
+  const prefix = Y.encodeStateAsUpdate(author);
+  leaf(author, 0).insert(10, " second");
+  const source = {
+    sourceDocGuid: history,
+    includedLocalSequence: 2,
+    baseUpdate: base,
+    localUpdate: Y.encodeStateAsUpdate(author),
+  };
+  const placement = { source, work: new OwedBodyWork() };
+  const first = stageBodyCarries(artifactId, replica(201, prefix), [placement]);
+  const firstWrite = requireWrite(first.update);
+  const retry = stageBodyCarries(artifactId, replica(202, base), [placement]);
+  expect(retry.unplacedCarries).toEqual([]);
+  const retryWrite = requireWrite(retry.update);
+  const host = replica(203, base);
+  Y.applyUpdate(host, retryWrite);
+  expect(host.store.pendingStructs).toBeNull();
+  expect(host.store.pendingDs).toBeNull();
+  expect(leaf(host, 0).toJSON()).toBe("base first second");
+  const final = Y.snapshot(author);
+  expect(Y.equalSnapshots(Y.snapshot(host), final)).toBe(true);
+  Y.applyUpdate(host, firstWrite);
+  expect(Y.equalSnapshots(Y.snapshot(host), final)).toBe(true);
+});

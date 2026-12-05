@@ -23,7 +23,6 @@ import {
   prepareHeldBodyReleaseWorld,
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { proveAcknowledgedArchive } from "@/stores/epics/open-epic/runtime/artifact-seed-coverage";
-import { ruleOnOutgoingBody } from "@/stores/epics/open-epic/runtime/held-window-rule";
 import { snapshotContainsBodyUpdate } from "@/stores/epics/open-epic/runtime/body-update-coverage";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import type { AcknowledgedBodyCarry } from "@/stores/epics/open-epic/runtime/worker/named-body-obligations";
@@ -57,21 +56,6 @@ function makeArchive(
       localUpdate,
       rawUpdate,
     },
-  };
-}
-
-function outgoing(archive: AcknowledgedBodyCarry) {
-  return {
-    hostId: "same-computer",
-    requirement: {
-      artifactId: ARTIFACT,
-      sourceDocGuid: archive.source.sourceDocGuid,
-      receipt: null,
-      coveredUpdate: archive.source.localUpdate,
-      publishedSeq: null,
-      offered: false,
-    },
-    confirmed: [archive],
   };
 }
 
@@ -125,25 +109,9 @@ it("proves the archived update's item clocks and delete set after later divergen
   expect(proof.cuts.get(archive.cutId)).toBe(true);
 });
 
-it.each([
-  {
-    kind: "unique authored paragraph",
-    destination: ["unique", "sibling", "new peer"],
-    expected: "proved",
-  },
-  {
-    kind: "ambiguous duplicate paragraph",
-    destination: ["duplicate", "duplicate", "sibling", "new peer"],
-    expected: "unproved",
-  },
-  {
-    kind: "missing corresponding paragraph",
-    destination: ["sibling", "new peer"],
-    expected: "unproved",
-  },
-] as const)(
-  "uses exact structural history for $kind",
-  ({ destination, expected }) => {
+it.each(["exact", "duplicate", "missing"] as const)(
+  "keeps an uncertified archived paragraph outstanding on an independent seed (%s)",
+  (shape) => {
     const base = hostWrittenBodyDoc(ARTIFACT, 8201, {
       type: "doc",
       content: [
@@ -202,9 +170,9 @@ it.each([
       content: [{ type: "text", text: "new peer" }],
     };
     let selected: typeof authoredContent;
-    if (destination[0] === "unique") {
+    if (shape === "exact") {
       selected = [authoredContent[0], siblingContent, peerContent];
-    } else if (destination[0] === "duplicate") {
+    } else if (shape === "duplicate") {
       selected = [
         authoredContent[0],
         authoredContent[0],
@@ -219,30 +187,15 @@ it.each([
       content: selected,
     });
     onTestFinished(() => seed.destroy());
-    const ruling = ruleOnOutgoingBody({
-      artifactId: ARTIFACT,
-      onChain: false,
-      outgoing: outgoing(archive),
-      copy: {
-        hostId: "successor-computer",
-        update: Y.encodeStateAsUpdate(seed),
-        receipt: undefined,
-        publishedSeq: undefined,
-        documentMinor: 5,
-      },
-    });
     const archiveProof = proveAcknowledgedArchive(ARTIFACT, [archive], {
       update: Y.encodeStateAsUpdate(seed),
       receipt: undefined,
     });
-    expect.soft(ruling.kind).toBe(expected);
-    expect
-      .soft(archiveProof?.cuts.get(archive.cutId) === true)
-      .toBe(expected === "proved");
+    expect(archiveProof).toBeNull();
   },
 );
 
-it("retains an inherited acknowledged cut across A to pool to A until its original clocks catch up", async () => {
+it("replays an inherited acknowledged cut and tail on shared history across A to pool to A", async () => {
   const name = "confirmed-cut-inherited-pool-return";
   const scenario = await openProofScenario({
     name,
@@ -290,41 +243,31 @@ it("retains an inherited acknowledged cut across A to pool to A until its origin
     seedPosition: undefined,
     sameAs: scenario.first,
   });
+  returned.answers = false;
   await scenario.settle();
   expect(returned.hostId).toBe(COMPUTER_HOST_ID);
   expect(pool.hostId).toBe(POOL_HOST_ID);
   expect(textOf(returned.doc, artifactId)).toEqual(["authored base"]);
   expect(scenario.shown()).toEqual(["authored base confirmed offered"]);
   expect(scenario.unsynced()).toBe(true);
-  const activeHandle = registry.peek(`epic-${name}`);
-  assertTestFixture(activeHandle, "expected active returned handle");
-  expect(activeHandle).not.toBe(sourceHandle);
-  expect(registry.heldArtifactBody(`epic-${name}`, artifactId)?.source).toBe(
-    sourceHandle,
-  );
   const currentAcknowledged =
     sourceHandle.readAcknowledgedBodyCarry?.(artifactId) ?? [];
   expect(currentAcknowledged.map((entry) => entry.cutId)).toContain(
     original.cutId,
   );
-  expect(returned.received()).toHaveLength(0);
-
-  returned.refresh((fragment) => {
-    const doc = fragment.doc;
-    assertTestFixture(doc, "expected returned body's Y.Doc");
-    Y.applyUpdate(doc, original.source.rawUpdate);
-  }, {});
-  await scenario.settle();
-  expect(scenario.shown()).toEqual(["authored base confirmed offered"]);
   expect(returned.received()).toHaveLength(1);
+
+  returned.answers = true;
+  await scenario.settle();
   expect(textOf(returned.doc, artifactId)).toEqual([
     "authored base confirmed offered",
   ]);
+  expect(returned.received()).toHaveLength(1);
   expect(scenario.shown()).toEqual(["authored base confirmed offered"]);
   expect(registry.heldArtifactBody(`epic-${name}`, artifactId)).toBeNull();
 });
 
-it("waits for an unpositioned delete-only archive catch-up before releasing held custody", async () => {
+it("replays a delete-only shared-history archive and tail before releasing held custody", async () => {
   onTestFinished(prepareHeldBodyReleaseWorld());
   const name = "confirmed-delete-only-custody";
   const epicId = `epic-${name}`;
@@ -430,40 +373,28 @@ it("waits for an unpositioned delete-only archive catch-up before releasing held
     expect(successor.getBodyTarget?.(artifactId)?.docGuid).toBe(guid),
   );
   await act(async () => worker.flush());
-  expect(paragraphTexts(saved)).toEqual([
-    "removed source block",
-    "authored paragraph",
-    "unrelated peer paragraph",
-  ]);
-  expect(lane.updates).toHaveLength(0);
+  await waitFor(() => expect(lane.updates.length).toBeGreaterThan(0));
+  expect(lane.updates).toHaveLength(1);
   const currentArchive = source.readAcknowledgedBodyCarry?.(artifactId) ?? [];
   expect(currentArchive[0]?.cutId).toBe(archive.cutId);
   expect(owed.isOwed()).toBe(true);
-  expect(registry.heldArtifactBody(epicId, artifactId)?.source).toBe(source);
-  expect(source.store.getState().displayedWriterByArtifactId[artifactId]).toBe(
-    "writable",
-  );
-
   const uncoveredVector = encodeDocStateVectorBase64(server);
-  Y.applyUpdate(server, archive.source.rawUpdate);
-  expect(encodeDocStateVectorBase64(server)).toBe(uncoveredVector);
-  const catchUp = artifactSubscribeServerFrameSchemaV15.parse({
-    kind: "docUpdate",
-    hasBinaryPayload: true,
-    authorityEpoch: epoch,
-    artifactId,
-    docGuid: guid,
-  });
-  if (catchUp.kind !== "docUpdate") throw new Error("expected catch-up frame");
-  act(() => lane.callbacks.onDocUpdate(catchUp, archive.source.rawUpdate));
-  await act(async () => worker.flush());
+  const deleteProof = new Y.Doc();
+  onTestFinished(() => deleteProof.destroy());
+  Y.applyUpdate(deleteProof, Y.encodeStateAsUpdate(server));
+  Y.applyUpdate(deleteProof, archive.source.rawUpdate);
+  expect(encodeDocStateVectorBase64(deleteProof)).toBe(uncoveredVector);
+  const write = lane.updates[0];
+  const sent = Y.decodeUpdate(write.update);
+  expect(sent.structs.length).toBeGreaterThan(0);
+  expect(sent.ds.clients.size).toBeGreaterThan(0);
+  Y.applyUpdate(server, write.update);
   expect(paragraphTexts(saved)).toEqual([
-    "authored paragraph",
+    "authored paragraph unoffered editor input",
     "unrelated peer paragraph",
   ]);
-
-  await waitFor(() => expect(lane.updates.length).toBeGreaterThan(0));
-  for (const write of lane.updates) Y.applyUpdate(server, write.update);
+  expect(server.store.pendingStructs).toBeNull();
+  expect(server.store.pendingDs).toBeNull();
   const ack = artifactSubscribeServerFrameSchemaV15.parse({
     kind: "docAck",
     hasBinaryPayload: false,

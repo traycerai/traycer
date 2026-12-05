@@ -305,13 +305,12 @@ export class OwedBodyWork {
     const prior = [...(owner?.writes ?? []), ...pending].filter((write) => {
       if (write.sourceGuid !== source.sourceDocGuid) return false;
       const available = pending.includes(write) ? seed : authority;
+      if (available === null) return false;
+      if (write.native)
+        return snapshotContainsSnapshot(available, write.before);
       return (
-        available !== null &&
-        (snapshotContainsBodyProof(available, write.proof) ||
-          snapshotContainsSnapshot(
-            available,
-            write.native ? write.before : write.destination,
-          ))
+        snapshotContainsBodyProof(available, write.proof) ||
+        snapshotContainsSnapshot(available, write.destination)
       );
     });
     const account = (bytes: Uint8Array, proof: BodyBatchProof) => {
@@ -320,7 +319,17 @@ export class OwedBodyWork {
       else updates.push(bytes);
     };
     const reuse = (write: BodyWrite): boolean => {
-      const { bytes, proof } = write;
+      // A native offer may have omitted a prefix already present on its
+      // former authority. This seed can contain the held basis but lack that
+      // prefix. Send the original authored IDs that this authority lacks.
+      const needsPrefix =
+        write.native &&
+        authority !== null &&
+        !snapshotContainsSnapshot(authority, write.destination);
+      const bytes = needsPrefix
+        ? Y.diffUpdate(write.endpoint, Y.encodeStateVector(authority.sv))
+        : write.bytes;
+      const proof = needsPrefix ? readBodyBatchProof(bytes) : write.proof;
       if (!snapshotContainsBodyProof(Y.snapshot(doc), proof)) {
         Y.applyUpdate(doc, bytes);
         // This detached candidate is discarded if the write lacks a dependency.

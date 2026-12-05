@@ -194,8 +194,9 @@ export interface ArtifactRoomReplicaEntry {
   coveredDoc: Y.Doc | null;
   lastLocalSequence: number;
   localWriteRevision: number;
-  /** Authority basis before the first outstanding local edit or placement. */
-  outgoingBasis: Y.Snapshot | null;
+  /** Authority observed by the most recent outstanding edit. Materialize the
+   * snapshot only when that authority is about to advance. */
+  outgoingBasis: Y.Doc | Y.Snapshot | null;
   readonly lineageId: string;
   sourceAttachment: AttachmentId | null;
   /** A refused ordinary update still belongs to this offered attachment. */
@@ -995,12 +996,14 @@ export function createArtifactRoomTier(
   function fullSeedNeedsPlacement(input: ArtifactRoomSnapshotInput): boolean {
     if (input.seed !== "full" || input.docGuid === null) return false;
     const entry = replicas.get(input.artifactRoomId);
-    if (entry === undefined || entry.outgoingBasis === null) return false;
+    if (entry === undefined) return false;
+    const basis = freezeOutgoingBasis(entry);
+    if (basis === null) return false;
     const incoming = Y.createSnapshot(
       Y.decodeUpdate(input.snapshotBytes).ds,
       Y.decodeStateVector(Y.encodeStateVectorFromUpdate(input.snapshotBytes)),
     );
-    return !snapshotContainsSnapshot(incoming, entry.outgoingBasis);
+    return !snapshotContainsSnapshot(incoming, basis);
   }
 
   /**
@@ -1051,6 +1054,7 @@ export function createArtifactRoomTier(
     if (docGuidByRoom.has(artifactRoomId)) {
       // A full seed is the server's current copy even when its GUID survives
       // a rollback. Keep the editable replica alive for reconciliation.
+      freezeOutgoingBasis(entry);
       const previous = entry.coveredDoc;
       const covered =
         mode === "incremental" && previous !== null ? previous : new Y.Doc();
@@ -1168,8 +1172,15 @@ export function createArtifactRoomTier(
   }
 
   function rememberOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
-    if (entry.outgoingBasis === null && entry.coveredDoc !== null)
-      entry.outgoingBasis = Y.snapshot(entry.coveredDoc);
+    if (entry.coveredDoc !== null) entry.outgoingBasis = entry.coveredDoc;
+  }
+
+  function freezeOutgoingBasis(
+    entry: ArtifactRoomReplicaEntry,
+  ): Y.Snapshot | null {
+    if (entry.outgoingBasis instanceof Y.Doc)
+      entry.outgoingBasis = Y.snapshot(entry.outgoingBasis);
+    return entry.outgoingBasis;
   }
 
   function forgetSettledOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
@@ -3718,6 +3729,7 @@ export function createArtifactRoomTier(
           if ((covered.get(client) ?? 0) < clock) return;
         }
         if (entry.coveredDoc !== null) {
+          freezeOutgoingBasis(entry);
           Y.applyUpdate(entry.coveredDoc, batch);
           retireCoveredOffer(entry, entry.coveredDoc);
           if (entry.carryBaseline !== null)
