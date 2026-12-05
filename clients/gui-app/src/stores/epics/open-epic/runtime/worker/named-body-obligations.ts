@@ -1058,6 +1058,7 @@ export function createNamedBodyObligations(options: Options) {
           ...rendererTail
             .filter(
               (edit) =>
+                edit.cut !== undefined ||
                 edit.source.attachment === target.attachment ||
                 sourceAttachments.has(edit.source.attachment),
             )

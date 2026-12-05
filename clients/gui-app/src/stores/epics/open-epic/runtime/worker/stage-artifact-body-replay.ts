@@ -153,25 +153,26 @@ function groupRendererEdits(
       .map((source) => [source.sourceDocGuid, source.cutId]),
   );
   const tailByCut = new Map<CutId, OwedRendererEdit[]>();
-  const native: OwedRendererEdit[] = [];
+  const standalone: OwedRendererEdit[] = [];
   for (const edit of edits) {
     if (edit.source.attachment === target.attachment) {
-      native.push(edit);
+      standalone.push(edit);
       continue;
     }
     const cut =
       cutByAttachment.get(edit.source.attachment) ??
       legacyCuts.get(edit.source.docGuid);
     if (cut === undefined) {
-      throw new Error(
-        "The worker did not retain the body basis for a local edit",
-      );
+      if (edit.cut === undefined)
+        throw new Error("No captured body basis for this local edit");
+      standalone.push(edit);
+      continue;
     }
     const tail = tailByCut.get(cut) ?? [];
     tail.push(edit);
     tailByCut.set(cut, tail);
   }
-  return { tailByCut, native };
+  return { tailByCut, standalone };
 }
 
 /** Renderer tail frames can depend on a translated item installed in their source attachment. */
@@ -274,7 +275,7 @@ function stageOriginalBodyCuts(
   };
 }
 
-function stageCurrentAttachmentEdits(
+function stageRendererEdits(
   doc: Y.Doc,
   edits: readonly OwedRendererEdit[],
   {
@@ -299,7 +300,7 @@ function stageCurrentAttachmentEdits(
     }
     const capture = cut.capture();
     if (work === null || capture === null)
-      throw new Error("The current attachment's body edit is no longer owed");
+      throw new Error("The renderer's body edit is no longer owed");
     const placed = work.place(
       doc,
       capture,
@@ -315,7 +316,7 @@ function stageCurrentAttachmentEdits(
       },
     );
     if (placed.kind === "unplaced")
-      throw new Error("Could not place the current attachment's body edit");
+      throw new Error("Could not place the renderer's body edit");
     if (placed.update !== null) updates.push(placed.update);
     else if (placed.evidence !== undefined) evidence.push(placed.evidence);
   }
@@ -336,8 +337,8 @@ export function stageBodyObligation(input: {
 }): StagedBodySettlement | null {
   const { key, fresh, target, sources, edits, previous } = input;
   assertCompleteReplayHistory(fresh);
-  const { tailByCut, native } = groupRendererEdits(target, sources, edits);
-  if (sources.length === 0 && native.length === 0) return null;
+  const { tailByCut, standalone } = groupRendererEdits(target, sources, edits);
+  if (sources.length === 0 && standalone.length === 0) return null;
   const authority =
     input.authority === undefined ? Y.snapshot(fresh) : input.authority;
   const {
@@ -352,7 +353,7 @@ export function stageBodyObligation(input: {
     work: input.work,
     authority,
   });
-  const current = stageCurrentAttachmentEdits(fresh, native, {
+  const current = stageRendererEdits(fresh, standalone, {
     work: input.work,
     target,
     authority,
@@ -378,7 +379,7 @@ export function stageBodyObligation(input: {
     })),
     rendererSequences: [
       ...rendererUpdates.flatMap(({ sequences }) => sequences),
-      ...native.map(({ sequence }) => sequence),
+      ...standalone.map(({ sequence }) => sequence),
     ],
     rendererUpdates,
     placement:
@@ -387,7 +388,10 @@ export function stageBodyObligation(input: {
             kind: "equal",
             comparedViewSnapshot: Y.encodeSnapshot(Y.snapshot(fresh)),
           }
-        : { kind: "write", ...(native.length === 0 ? {} : { carriedUpdate }) },
+        : {
+            kind: "write",
+            ...(standalone.length === 0 ? {} : { carriedUpdate }),
+          },
   };
   return { update, completion };
 }
