@@ -220,6 +220,54 @@ function reviveHost(
   });
 }
 
+const relayRegistry = defineVersionedRpcRegistry({});
+
+function makeReturnRelay(kernel: SelectionEvidenceKernel): {
+  relay: FakeRelayHost;
+  session: RemoteSession<typeof relayRegistry, typeof emptyStreamRegistry>;
+} {
+  const relay = new FakeRelayHost();
+  let nextId = 0;
+  const evidence: TransportEvidenceReporter = {
+    reportDialSuccess: (...args) => kernel.reportDialSuccess(...args),
+    sessionEstablished: (...args) => kernel.sessionEstablished(...args),
+    sessionLost: (...args) => kernel.sessionLost(...args),
+    reportDialRefusal: (...args) => kernel.reportDialRefusal(...args),
+    reportDialHostAbsent: (...args) => kernel.reportDialHostAbsent(...args),
+    reportHostAbsenceEnded: (...args) => kernel.reportHostAbsenceEnded(...args),
+    reportDialTimeout: (...args) => kernel.reportDialTimeout(...args),
+    reportDialIndeterminate: (...args) =>
+      kernel.reportDialIndeterminate(...args),
+    reportCompatVerdict: (input) => kernel.reportCompatVerdict(input),
+    reportRestartIntent: (...args) => kernel.reportRestartIntent(...args),
+    reportFinalStop: (...args) => kernel.reportFinalStop(...args),
+  };
+  const session = new RemoteSession({
+    hostId: "host-1",
+    attachBaseUrl: "wss://relay.test/attach",
+    hostStaticPublicKey: relay.hostStaticPublicKey,
+    grantProvider: () =>
+      Promise.resolve({
+        kind: "ok",
+        grant: { grant: "fake-grant", expiresInSeconds: 300 },
+      }),
+    releasedSignOn: null,
+    hostToken: () => "fake-host-token",
+    auth: null,
+    door: null,
+    showsNobodySignedIn: false,
+    clock: null,
+    rpcRegistry: relayRegistry,
+    streamRegistry: emptyStreamRegistry,
+    webSocketFactory: relay.factory,
+    requestId: () => `request-${++nextId}`,
+    clientIdentity: TEST_CLIENT_IDENTITY,
+    livenessProbe: null,
+    evidence,
+  });
+  return { relay, session };
+}
+
 beforeEach(() => {
   useSelectionAuthorityStore.getState().reset();
 });
@@ -230,6 +278,73 @@ afterEach(() => {
 });
 
 describe("mountSelectionAuthorityBridge", () => {
+  it("keeps implicit ready local priority after a relay return", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      identityKey: "acct-real-relay-local-priority",
+      poolConfigured: true,
+    });
+    const kernel = await startKernel(authority.client);
+    const bridge = mountBridge({ client: authority.client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    const { relay, session } = makeReturnRelay(kernel);
+    try {
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        session.start();
+      });
+      expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
+        "host-1",
+      );
+      relay.sendHostAttachment("host_detached");
+      authority.clock.advance(90_000);
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      authority.fleet.publish(0, "local-1", [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+        { hostId: "local-1", kind: "local", teamOwned: false, route: "direct" },
+      ]);
+      kernel.sessionEstablished(
+        "local-1",
+        "local-ready",
+        "remote-relay",
+        undefined,
+      );
+      authority.clock.advance(5_000);
+      expect(useSelectionAuthorityStore.getState()).toMatchObject({
+        preferredHostId: null,
+        effectiveHostId: "local-1",
+        servingPeer: { kind: "computer", hostId: "local-1" },
+      });
+      toastSpy.mockClear();
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        relay.sendHostAttachment("host_attached");
+      });
+      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      expect(useSelectionAuthorityStore.getState()).toMatchObject({
+        preferredHostId: null,
+        effectiveHostId: "local-1",
+        servingPeer: { kind: "computer", hostId: "local-1" },
+      });
+      expect(toastSpy).not.toHaveBeenCalled();
+    } finally {
+      session.close();
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    }
+  });
+
   it("keeps a desktop-v1.5.4 attach and event usable by the serving decision", async () => {
     const selectionListeners: Array<
       (event: SelectionRevisioned<SelectionChange>) => void
