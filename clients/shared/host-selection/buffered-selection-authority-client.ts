@@ -505,6 +505,16 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
       const host = entry.event.change.effectiveHostId;
       if (
         entry.event.change.returnedToLeftHost === true &&
+        ordered.some(
+          (later) =>
+            later.kind === "reattach" && later.revision > entry.revision,
+        )
+      ) {
+        skipped = true;
+        return [];
+      }
+      if (
+        entry.event.change.returnedToLeftHost === true &&
         host !== null &&
         (this.revocations.some(
           (item) => item.hostId === host && item.revision > entry.revision,
@@ -533,6 +543,7 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
         if (
           entry.revision > snapshot.revision &&
           !laterActivate &&
+          laterSelection === undefined &&
           finalHost === host
         ) {
           previous = host;

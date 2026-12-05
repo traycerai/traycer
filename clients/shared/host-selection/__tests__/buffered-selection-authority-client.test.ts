@@ -678,6 +678,117 @@ describe("BufferedSelectionAuthorityClient - B1: quiescent drain with a listener
 });
 
 describe("BufferedSelectionAuthorityClient - B2/B3: deferred evidence while attach is in flight", () => {
+  it("does not deliver an outgoing return before an already-buffered identity rotation", async () => {
+    const transport = new FakeTransport([1]);
+    const client = new BufferedSelectionAuthorityClient(
+      transport,
+      silentAuthorityLog,
+    );
+    const selections: SelectionChange[] = [];
+    client.onSelectionChanged(({ change }) => selections.push(change));
+    client.onReattachRequired(() => client.dispose());
+    const attached = client.attach(SELECTION_AUTHORITY_CONTRACT_VERSION, []);
+    transport.emitSelection({
+      revision: 9,
+      change: {
+        ...selectionChangeStub(),
+        previousEffectiveHostId: "b",
+        effectiveHostId: "a",
+        cause: "recovery",
+        returnedToLeftHost: true,
+      },
+    });
+    transport.emitLeases({ revision: 10, change: [] });
+    transport.emitReattach({ revision: 11 });
+    transport.resolveLastAttach({
+      ok: true,
+      incarnationId: "inc",
+      snapshot: { ...snapshotAt(8), effectiveHostId: "b" },
+    });
+    expect(await attached).toEqual({ ok: false, kind: "superseded" });
+    expect(selections).toEqual([]);
+  });
+
+  it("suppresses a revoked return even when a later proof returns to the same host", async () => {
+    const transport = new FakeTransport([1]);
+    const dead = [
+      {
+        hostId: "a",
+        status: "dead" as const,
+        dead: { reason: "offline" as const },
+      },
+    ];
+    transport.reportEvidenceImpl = async () => ({
+      kind: "lifecycle-result",
+      revokedAtLeaseRevision: 11,
+      events: [{ kind: "leases", event: { revision: 11, change: dead } }],
+    });
+    const client = new BufferedSelectionAuthorityClient(
+      transport,
+      silentAuthorityLog,
+    );
+    const selections: SelectionRevisioned<SelectionChange>[] = [];
+    client.onSelectionChanged((event) => selections.push(event));
+    const attached = client.attach(SELECTION_AUTHORITY_CONTRACT_VERSION, []);
+    transport.emitSelection({
+      revision: 9,
+      change: {
+        ...selectionChangeStub(),
+        previousEffectiveHostId: "b",
+        effectiveHostId: "a",
+        cause: "recovery",
+        returnedToLeftHost: true,
+      },
+    });
+    transport.emitSelection({
+      revision: 10,
+      change: {
+        ...selectionChangeStub(),
+        previousEffectiveHostId: "a",
+        effectiveHostId: "b",
+        cause: "failover",
+      },
+    });
+    transport.emitLeases({ revision: 11, change: dead });
+    transport.emitLeases({
+      revision: 12,
+      change: [{ hostId: "a", status: "ready", dead: null }],
+    });
+    transport.emitSelection({
+      revision: 13,
+      change: {
+        ...selectionChangeStub(),
+        previousEffectiveHostId: "b",
+        effectiveHostId: "a",
+        cause: "recovery",
+        returnedToLeftHost: true,
+      },
+    });
+    void client.reportEvidence({
+      kind: "final-stop",
+      hostId: "a",
+      hostInstanceId: "a2",
+      at: 0,
+    });
+    transport.resolveLastAttach({
+      ok: true,
+      incarnationId: "inc",
+      snapshot: { ...snapshotAt(8), effectiveHostId: "b" },
+    });
+    expect((await attached).ok).toBe(true);
+    expect(
+      selections.map(({ revision, change }) => [
+        revision,
+        change.previousEffectiveHostId,
+        change.effectiveHostId,
+        change.returnedToLeftHost,
+      ]),
+    ).toEqual([
+      [10, "b", "b", undefined],
+      [13, "b", "a", true],
+    ]);
+    client.dispose();
+  });
   it("waits for the receipt's lease frame without skipping an earlier Activate", async () => {
     const transport = new FakeTransport([1]);
     const sent = createDeferred<void>();
