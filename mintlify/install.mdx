@@ -4,7 +4,7 @@ description: "Get Traycer Desktop running on your machine, keep it updated, and 
 keywords: ["install traycer", "download traycer", "macos", "windows", "linux", "wsl", "update", "uninstall", "mobile", "iphone", "ipad", "android", "tablet", "app store", "google play"]
 ---
 
-Download the Traycer Desktop app for your operating system. Links always point to the latest release.
+Download the Traycer Desktop app for your operating system.
 
 | Platform                  | Download                                                                                                                  | Notes                                            |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
@@ -13,7 +13,7 @@ Download the Traycer Desktop app for your operating system. Links always point t
 | **Linux** (AppImage)      | [Download .AppImage](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.AppImage) | Portable; `chmod +x` then run.                   |
 | **Linux** (Debian/Ubuntu) | [Download .deb](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-amd64.deb)            | `sudo apt install ./traycer-desktop-linux-amd64.deb` |
 | **Linux** (Fedora/RHEL)   | [Download .rpm](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.rpm)           | `sudo dnf install ./traycer-desktop-linux-x86_64.rpm` |
-| **Arch Linux**           | [Find the Arch package](https://github.com/traycerai/traycer/releases) | `sudo pacman -U ./traycer-desktop-linux-x86_64.pkg.tar.zst` |
+| **Arch Linux**           | [GitHub Releases](https://github.com/traycerai/traycer/releases) | When a stable release includes the Arch package, run `sudo pacman -U ./traycer-desktop-linux-x86_64.pkg.tar.zst`. |
 | **Windows** (x64)         | [Download .exe](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-windows-x64.exe)            | Native installer for 64-bit Windows.             |
 | **Windows** (x64, MSI)    | [Download .msi](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-windows-x64.msi)            | Windows Installer package.                       |
 | **Windows** (via WSL)     | [Install via WSL](#windows-via-wsl)                                                                                       | Run the Linux desktop app through WSL with WSLg. |
@@ -157,7 +157,7 @@ For an existing installation, quit Desktop and use `traycer data migrate` rather
 
 ### The App
 
-On Arch Linux, update the app manually, including when a host requires a newer version. Download the new `.pkg.tar.zst` from [GitHub Releases](https://github.com/traycerai/traycer/releases) and install it with `pacman -U`.
+On Arch Linux, you can download the `.pkg.tar.zst` from [GitHub Releases](https://github.com/traycerai/traycer/releases) only once it is attached to a stable release. Install it with `pacman -U`. Arch packages are unavailable for release candidates, including when a host requires one.
 
 On macOS, Windows, and Linux AppImage, `.deb`, and `.rpm` installs, Traycer checks for new versions in the background. You choose when to download them.
 
