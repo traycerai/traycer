@@ -495,6 +495,17 @@ type ChatTimelineFollowGrantCause =
   | "reader-momentum-arrival"
   | "reader-end-reached-before-settle";
 
+// Programmatic navigation is the one gesture that does not freeze, and it is
+// not the reader's input.
+function noteReaderInputTime(
+  lastReaderInputAt: { current: number | null },
+  intent: ChatTimelineReaderGestureIntent,
+): void {
+  if (intent.freezeInFlightScroll) {
+    lastReaderInputAt.current = performance.now();
+  }
+}
+
 function readScrollGeometry(node: HTMLElement): ChatTimelineScrollGeometry {
   return {
     scrollTop: node.scrollTop,
@@ -1482,7 +1493,7 @@ export function useChatTimelineFollowLatch(
   const onReaderGestureRef = useRef(onReaderGesture);
   const correctionGenerationRef = useRef(0);
   const readerGestureGenerationRef = useRef(0);
-  const lastReaderGestureAtRef = useRef<number | null>(null);
+  const lastReaderInputAtRef = useRef<number | null>(null);
   // Where a reader's own departure stands, until it ends: they follow again,
   // arrive at the end, gesture toward it, or the turn's rest finds them at
   // the strict bottom with no report of theirs owed. Each report of theirs off the strict bottom moves it
@@ -1828,16 +1839,16 @@ export function useChatTimelineFollowLatch(
     (cause: ChatTimelineFollowGrantCause): void => {
       if (!permissionRef.current) {
         const node = listRef.current?.getScrollableNode();
-        const lastReaderGestureAt = lastReaderGestureAtRef.current;
+        const lastReaderInputAt = lastReaderInputAtRef.current;
         appLogger.info("[transcript] follow granted", {
           cause,
           scrollTop: node?.scrollTop ?? null,
           scrollHeight: node?.scrollHeight ?? null,
           clientHeight: node?.clientHeight ?? null,
-          msSinceReaderGesture:
-            lastReaderGestureAt === null
+          msSinceReaderInput:
+            lastReaderInputAt === null
               ? null
-              : Math.round(performance.now() - lastReaderGestureAt),
+              : Math.round(performance.now() - lastReaderInputAt),
           reattachSuppressed: isReattachSuppressed?.() === true,
           correctionSuppressed: isCorrectionSuppressed?.() === true,
           layoutHeld: isLayoutHeld(),
@@ -1898,7 +1909,7 @@ export function useChatTimelineFollowLatch(
   const noteReaderGesture = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
       readerGestureGenerationRef.current += 1;
-      lastReaderGestureAtRef.current = performance.now();
+      noteReaderInputTime(lastReaderInputAtRef, intent);
       readerMomentumEndRef.current = null;
       expectedScrollTopRef.current = null;
       retireEndWrites();
@@ -3312,7 +3323,7 @@ export function useChatTimelineFollowLatch(
       // told at the first report that moved the view, not here - a tap
       // publishes no reading position.
       readerGestureGenerationRef.current += 1;
-      lastReaderGestureAtRef.current = performance.now();
+      lastReaderInputAtRef.current = performance.now();
       ownsFreeNavigationRef.current = false;
       cancelActiveCorrection();
       readerEndCandidateRef.current = null;
