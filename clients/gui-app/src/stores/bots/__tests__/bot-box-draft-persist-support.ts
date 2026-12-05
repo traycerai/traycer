@@ -48,6 +48,11 @@ export interface App {
 
 let running: App | null = null;
 
+export function stopRunningApp(): void {
+  running?.close();
+  running = null;
+}
+
 /**
  * The app starts over what is stored, with modules of its own; the previous
  * run, if any, has ended, and the account {@link TEST_USER_ID} is signed in.
@@ -65,7 +70,7 @@ export async function startApp(): Promise<App> {
  * signed in: the store reads nothing until an account signs in.
  */
 export async function startSignedOutApp(): Promise<App> {
-  running?.close();
+  stopRunningApp();
   const app = await loadApp();
   running = app;
   return app;
@@ -152,7 +157,7 @@ export async function hydrationAfter(
 
 /** The first start of the app on a device holding nothing. */
 export async function startFresh(): Promise<App> {
-  running?.close();
+  stopRunningApp();
   localStorage.clear();
   installFreshIndexedDb();
   return hydrated(await startApp());

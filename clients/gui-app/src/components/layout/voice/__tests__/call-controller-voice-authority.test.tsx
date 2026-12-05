@@ -7,7 +7,7 @@
  *
  * Harness copied from `call-controller.test.tsx`: the hook mocks that give the
  * controller its bot, host and chat (`vi.mock` list), the fake engine, and the
- * `dial` / `settle` helpers. Copied from `auth-service.test.ts`: the
+ * `dial` / `settle` helpers. Copied from `auth-service-lifecycle.fixture.ts`: the
  * identity-route response and the `ExternalSession` fixture.
  */
 import {
