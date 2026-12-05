@@ -187,6 +187,8 @@ describe("Stop sharing staged sign-ins", () => {
         return successful(
           staged(startedCount === 1 ? "folder-one" : "folder-two"),
         );
+      if (method === "providers.cancelLogin")
+        return successful({ cancelled: false });
       if (method === "environment.move.stop") {
         stopCount += 1;
         if (stopCount > 1)
