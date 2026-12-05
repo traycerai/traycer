@@ -3758,7 +3758,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         continue;
       }
       const since =
-        lease?.status === "ready" && this.hasMatchingLiveSession(id, true)
+        lease?.status === "ready" && this.hasLiveSession(id)
           ? (previous ?? now)
           : null;
       this.departures.set(id, since);
