@@ -1295,8 +1295,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     // Deliberately NOT refused: a registered host that is merely offline.
     // Preferred is intent, not liveness (D1/D5).
-    const clearDepartures =
-      this.departures.size > 0 && lease?.status === "ready";
+    const clearDepartures = this.departures.size > 0;
     if (this.preferredHostId !== hostId) {
       // PERSIST FIRST, and only then touch state or emit. The contract
       // promises `ok: true` only after validate, persist AND re-derivation -
@@ -1319,10 +1318,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (!clearDepartures) return Promise.resolve({ ok: true });
     }
 
-    if (clearDepartures) {
-      this.departures.clear();
-      this.poolAfterLoss = false;
-    }
+    if (clearDepartures) this.departures.clear();
     const evidence = this.evidence.get(hostId);
     if (evidence?.silenceDead === true) {
       evidence.explicitSilenceRetry = true;

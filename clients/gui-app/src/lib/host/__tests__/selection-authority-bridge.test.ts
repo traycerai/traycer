@@ -38,6 +38,7 @@ import {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
+  FAILOVER_CANDIDATE_STABILITY_MS,
   RETURN_TO_TARGET_STABILITY_MS,
   SelectionAuthorityEngineImpl,
   createIncrementingIncarnationIds,
@@ -1192,10 +1193,12 @@ describe("mountSelectionAuthorityBridge", () => {
       expect(authority.engine.snapshot()).toMatchObject({
         preferredHostId: "host-1",
         effectiveHostId: "host-1",
-        servingPeer: { kind: "computer", hostId: "host-1" },
+        servingPeer: { kind: "pool" },
       });
       expect(toastSpy).not.toHaveBeenCalled();
-      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+      authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+      expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      authority.clock.advance(1);
       expect(authority.engine.snapshot()).toMatchObject({
         preferredHostId: "host-1",
         effectiveHostId: "host-1",
