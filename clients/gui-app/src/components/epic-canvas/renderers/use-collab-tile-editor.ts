@@ -9,10 +9,7 @@ import {
 import { Extension } from "@tiptap/core";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
 import * as Y from "yjs";
-import {
-  absolutePositionToRelativePosition,
-  ySyncPluginKey,
-} from "@tiptap/y-tiptap";
+import { absolutePositionToRelativePosition } from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
 import {
   buildArtifactExtensions,
@@ -315,26 +312,6 @@ export function useCollabTileEditor(
           titlePlaceholderText: latest.titlePlaceholder,
         }),
         ArtifactHandoffGuard,
-        Extension.create({
-          name: "artifactBodyWriteSeal",
-          addProseMirrorPlugins() {
-            return [
-              new Plugin({
-                filterTransaction(transaction) {
-                  if (!transaction.docChanged || !latest.isWriteSealed())
-                    return true;
-                  const sync: unknown = transaction.getMeta(ySyncPluginKey);
-                  return (
-                    typeof sync === "object" &&
-                    sync !== null &&
-                    "isChangeOrigin" in sync &&
-                    sync.isChangeOrigin === true
-                  );
-                },
-              }),
-            ];
-          },
-        }),
         ...(anchorScope === null
           ? []
           : [
@@ -368,7 +345,7 @@ export function useCollabTileEditor(
 
   useLayoutEffect(() => {
     if (editor === null || editor.isDestroyed) return;
-    const nextEditable = editable && !latest.isWriteSealed();
+    const nextEditable = editable;
     if (editor.isEditable === nextEditable) return;
     const selection = editor.view.hasFocus()
       ? readEditorSelection(editor.view)
