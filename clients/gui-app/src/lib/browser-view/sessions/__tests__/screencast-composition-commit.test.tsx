@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent } from "@testing-library/react";
+import type { BrowserScreencastClientFrame } from "@traycer/protocol/host/browser/contracts";
 import type { ScreencastController } from "@/lib/browser-view/sessions/screencast-controller";
 import {
   FRAME_METADATA,
+  aimedAt,
   armRequests,
   armViaGesture,
   mountController,
@@ -77,6 +79,564 @@ function endCompositionOnBlur(
     { once: true },
   );
 }
+
+function advertiseCompositionTarget(controller: ScreencastController): void {
+  controller.notePresentedFrame(presentedAt(7));
+  controller.noteCompositionCapability({
+    kind: "compositionCapability",
+    hasBinaryPayload: false,
+    supported: true,
+    target: {
+      targetToken: "editable-original",
+      aim: { kind: "jpeg", castSequence: 7 },
+    },
+  });
+}
+
+function mirroredInput(
+  sent: readonly BrowserScreencastClientFrame[],
+): string[] {
+  return sent.flatMap((frame) => {
+    if (frame.kind === "composition") {
+      const operation = frame.operation;
+      return [
+        operation.kind === "cancel"
+          ? "cancel"
+          : `${operation.kind} ${operation.text}`,
+      ];
+    }
+    return pageInput([frame]);
+  });
+}
+
+describe("marked text on an authorized route", () => {
+  it("ignores a confirming input and commits once before the ordinary tap", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    advertiseCompositionTarget(controller);
+    compose(imeInput, "cat");
+    fireEvent(
+      imeInput,
+      new InputEvent("input", {
+        bubbles: true,
+        inputType: "insertFromComposition",
+        data: "cat",
+      }),
+    );
+    press(overlay, "touch");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    expect(mirroredInput(sent)).toEqual([
+      "update cat",
+      "commit cat",
+      "down",
+      "up",
+    ]);
+  });
+
+  it.each([true, false])(
+    "hands off the IME after a press final with a prior snapshot: %s",
+    (hasSnapshot) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      imeInput.focus();
+      advertiseCompositionTarget(controller);
+      if (hasSnapshot) compose(imeInput, "cat");
+      else {
+        fireEvent.compositionStart(imeInput);
+        imeInput.value = "cat";
+      }
+      endCompositionOnBlur(imeInput, "cat");
+
+      press(overlay, "touch");
+      expect(document.activeElement).toBe(imeSpareInput);
+      typeText(imeInput, "cat");
+      typeText(imeSpareInput, "cat");
+
+      expect(mirroredInput(sent)).toEqual([
+        "update cat",
+        "commit cat",
+        "down",
+        "up",
+        "insertText cat",
+      ]);
+    },
+  );
+
+  it.each(PRESS_PATHS)(
+    "restores IME focus after a %s press ends an already blurred word",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      imeInput.focus();
+      advertiseCompositionTarget(controller);
+      compose(imeInput, "cat");
+      imeInput.blur();
+      expect(document.activeElement).toBe(document.body);
+
+      press(overlay, pointerType);
+
+      expect(document.activeElement).toBe(imeSpareInput);
+      typeText(imeInput, "cat");
+      typeText(imeSpareInput, "cat");
+      expect(mirroredInput(sent)).toEqual([
+        "update cat",
+        "commit cat",
+        "down",
+        "up",
+        "insertText cat",
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps the IME blurred when a press misses the frame (host judges aim: %s)",
+    (hostJudgesAim) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent } = mounted;
+      mounted.setHostJudgesStalePress(hostJudgesAim);
+      armViaGesture(mounted, 1);
+      imeInput.focus();
+      advertiseCompositionTarget(controller);
+      compose(imeInput, "cat");
+      imeInput.blur();
+
+      fireEvent.pointerDown(overlay, {
+        pointerId: 2,
+        pointerType: "mouse",
+        clientX: -10,
+        clientY: PRESS_POINT.clientY,
+        button: 0,
+        buttons: 1,
+      });
+
+      expect(document.activeElement).toBe(document.body);
+      expect(aimedAt(sent)).toEqual(
+        hostJudgesAim ? [["down", null, null]] : [],
+      );
+    },
+  );
+
+  it.each(PRESS_PATHS)(
+    "does not pull focus back when a %s handoff callback leaves the IME",
+    (pointerType) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      imeInput.focus();
+      advertiseCompositionTarget(controller);
+      compose(imeInput, "cat");
+      imeSpareInput.addEventListener("focus", () => imeSpareInput.blur(), {
+        once: true,
+      });
+
+      press(overlay, pointerType);
+
+      expect(document.activeElement).toBe(document.body);
+      expect(mirroredInput(sent)).toEqual([
+        "update cat",
+        "commit cat",
+        "down",
+        "up",
+      ]);
+    },
+  );
+
+  it("keeps the IME blurred when a mouse press names a stale JPEG", () => {
+    const mounted = mountController(undefined);
+    const { controller, overlay, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    imeInput.focus();
+    advertiseCompositionTarget(controller);
+    const run = controller.noteFrameArrived(7, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 7, run });
+    compose(imeInput, "cat");
+    imeInput.blur();
+    controller.noteFrameArrived(8, { ...FRAME_METADATA, scrollOffsetY: 40 });
+
+    fireEvent.pointerDown(overlay, {
+      pointerId: 2,
+      pointerType: "mouse",
+      ...PRESS_POINT,
+      button: 0,
+      buttons: 1,
+    });
+
+    expect(document.activeElement).toBe(document.body);
+    expect(aimedAt(sent)).toEqual([["down", 7, null]]);
+  });
+
+  it.each(["native", "press"] as const)(
+    "cancels an empty mark on %s with a handoff only for the press",
+    (ending) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+      armViaGesture(mounted, 1);
+      imeInput.focus();
+      advertiseCompositionTarget(controller);
+      compose(imeInput, "cat");
+      composeTo(imeInput, "");
+      expect(document.activeElement).toBe(imeInput);
+
+      if (ending === "press") {
+        press(overlay, "touch");
+        expect(document.activeElement).toBe(imeSpareInput);
+        expect(mirroredInput(sent)).toEqual([
+          "update cat",
+          "update ",
+          "cancel",
+          "down",
+          "up",
+        ]);
+      } else {
+        fireEvent.compositionEnd(imeInput, { data: "" });
+        expect(document.activeElement).toBe(imeInput);
+        expect(mirroredInput(sent)).toEqual([
+          "update cat",
+          "update ",
+          "cancel",
+        ]);
+      }
+    },
+  );
+
+  it("uses the replacement offer if the spare starts a word during handoff", () => {
+    const mounted = mountController(undefined);
+    const { controller, imeInput, imeSpareInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    imeInput.focus();
+    advertiseCompositionTarget(controller);
+    compose(imeInput, "old");
+    imeSpareInput.addEventListener(
+      "focus",
+      () => compose(imeSpareInput, "next"),
+      { once: true },
+    );
+
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: true,
+      target: {
+        targetToken: "editable-next",
+        aim: { kind: "jpeg", castSequence: 7 },
+      },
+    });
+    fireEvent.compositionEnd(imeInput, { data: "old" });
+    fireEvent.compositionEnd(imeSpareInput, { data: "next" });
+
+    expect(document.activeElement).toBe(imeSpareInput);
+    expect(mirroredInput(sent)).toEqual([
+      "update old",
+      "update next",
+      "commit next",
+    ]);
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "composition" ? [frame.targetToken] : [],
+      ),
+    ).toEqual(["editable-original", "editable-next", "editable-next"]);
+  });
+
+  it.each([
+    {
+      from: "jpeg",
+      to: "video",
+      held: true,
+      initialAim: { kind: "jpeg", castSequence: 7 },
+      nextAim: { kind: "video", viewportEpoch: 4 },
+    },
+    {
+      from: "video",
+      to: "jpeg",
+      held: false,
+      initialAim: { kind: "video", viewportEpoch: 4 },
+      nextAim: { kind: "jpeg", castSequence: 8 },
+    },
+  ] as const)(
+    "keeps the original composition and finishes before the tap across $from to $to",
+    ({ from, to, held, initialAim, nextAim }) => {
+      const mounted = mountController(undefined);
+      const { controller, overlay, imeInput, sent, setVideoPainting } = mounted;
+      if (held) fireEvent.focus(imeInput);
+      else armViaGesture(mounted, 1);
+      controller.setCaptureMode(from);
+      if (from === "video") {
+        controller.noteViewportEpoch(4);
+        setVideoPainting(true);
+      } else {
+        controller.notePresentedFrame(presentedAt(7));
+      }
+      const capability = {
+        kind: "compositionCapability",
+        hasBinaryPayload: false,
+        supported: true,
+        target: { targetToken: "editable-original", aim: initialAim },
+      } as const;
+      controller.noteCompositionCapability(capability);
+      compose(imeInput, "c");
+
+      setVideoPainting(false);
+      controller.setCaptureMode(to);
+      composeTo(imeInput, "ca");
+      if (to === "video") {
+        controller.noteViewportEpoch(4);
+        setVideoPainting(true);
+      } else {
+        const run = controller.noteFrameArrived(8, FRAME_METADATA);
+        controller.notePresentedFrame({ sequence: 8, run });
+      }
+      controller.noteCompositionCapability({
+        ...capability,
+        target: { ...capability.target, aim: nextAim },
+      });
+      press(overlay, "touch");
+      fireEvent.compositionEnd(imeInput, { data: "ca" });
+      if (held) {
+        expect(mirroredInput(sent)).toEqual([]);
+        controller.noteArmed(1);
+      }
+
+      expect(mirroredInput(sent)).toEqual([
+        "update c",
+        "update ca",
+        "commit ca",
+        "down",
+        "up",
+      ]);
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "composition"
+            ? [
+                [
+                  frame.armEpoch,
+                  frame.compositionId,
+                  frame.targetToken,
+                  frame.aim,
+                ],
+              ]
+            : [],
+        ),
+      ).toEqual([
+        [1, 1, "editable-original", initialAim],
+        [1, 1, "editable-original", initialAim],
+        [1, 1, "editable-original", initialAim],
+      ]);
+    },
+  );
+
+  it("starts a word from the advertised target before the new plane paints", () => {
+    const mounted = mountController(undefined);
+    const { controller, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    advertiseCompositionTarget(controller);
+    controller.setCaptureMode("video");
+
+    compose(imeInput, "cat");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+
+    expect(mirroredInput(sent)).toEqual(["update cat", "commit cat"]);
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "composition" ? [frame.aim] : [],
+      ),
+    ).toEqual([
+      { kind: "jpeg", castSequence: 7 },
+      { kind: "jpeg", castSequence: 7 },
+    ]);
+  });
+
+  it("discards a held word on target withdrawal after a plane switch", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    compose(imeInput, "cat");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    controller.setCaptureMode("video");
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: true,
+      target: null,
+    });
+    controller.noteArmed(1);
+
+    expect(mirroredInput(sent)).toEqual([]);
+  });
+
+  it("commits the whole marked word once through same-document URL changes", () => {
+    const mounted = mountController(undefined);
+    const { controller, imeInput, sent } = mounted;
+    armViaGesture(mounted, 1);
+    advertiseCompositionTarget(controller);
+    controller.noteNavState("https://first.test/search", false);
+
+    compose(imeInput, "c");
+    controller.noteNavState("https://first.test/search?q=c", false);
+    composeTo(imeInput, "ca");
+    controller.noteNavState(
+      "https://first.test/search?q=ca#suggestions",
+      false,
+    );
+    composeTo(imeInput, "cat");
+    controller.noteNavState("https://first.test/search?q=c", false);
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+
+    expect(mirroredInput(sent)).toEqual([
+      "update c",
+      "update ca",
+      "update cat",
+      "commit cat",
+    ]);
+  });
+
+  it("keeps held composition frames in order across an interrupted reload", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    controller.noteNavState("https://first.test", false);
+
+    compose(imeInput, "c");
+    controller.requestNav({ kind: "reload" });
+    composeTo(imeInput, "cat");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    controller.noteNavState("https://first.test", true);
+    controller.noteNavState("https://first.test", false);
+    controller.noteArmed(1);
+
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "reload" ? ["reload"] : mirroredInput([frame]),
+      ),
+    ).toEqual(["update c", "reload", "update cat", "commit cat"]);
+  });
+
+  it("finishes an open word and starts another while the same target is loading", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    controller.noteNavState("https://first.test", false);
+
+    compose(imeInput, "c");
+    controller.noteNavState("https://first.test", true);
+    controller.noteArmed(1);
+    composeTo(imeInput, "cat");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    compose(imeInput, "next");
+    fireEvent.compositionEnd(imeInput, { data: "next" });
+    controller.noteNavState("https://first.test", false);
+
+    expect(mirroredInput(sent)).toEqual([
+      "update c",
+      "update cat",
+      "commit cat",
+      "update next",
+      "commit next",
+    ]);
+  });
+
+  it("drops queued and open words on a document cut and uses the next target", () => {
+    const { controller, imeInput, imeSpareInput, sent } =
+      mountController(undefined);
+    imeInput.focus();
+    advertiseCompositionTarget(controller);
+    controller.noteNavState("https://first.test", false);
+    compose(imeInput, "queued");
+    fireEvent.compositionEnd(imeInput, { data: "queued" });
+    compose(imeInput, "open");
+
+    controller.noteNavState("https://first.test", true);
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: false,
+      target: null,
+    });
+    expect(document.activeElement).toBe(imeSpareInput);
+    controller.noteNavState("https://second.test", false);
+    const run = controller.noteFrameArrived(8, FRAME_METADATA);
+    controller.notePresentedFrame({ sequence: 8, run });
+    controller.noteCompositionCapability({
+      kind: "compositionCapability",
+      hasBinaryPayload: false,
+      supported: true,
+      target: {
+        targetToken: "editable-next",
+        aim: { kind: "jpeg", castSequence: 8 },
+      },
+    });
+    composeTo(imeInput, "old word");
+    fireEvent.compositionEnd(imeInput, { data: "old word" });
+    controller.noteArmed(1);
+    compose(imeSpareInput, "next");
+    fireEvent.compositionEnd(imeSpareInput, { data: "next" });
+
+    expect(mirroredInput(sent)).toEqual(["update next", "commit next"]);
+    expect(
+      sent.flatMap((frame) =>
+        frame.kind === "composition" ? [frame.targetToken] : [],
+      ),
+    ).toEqual(["editable-next", "editable-next"]);
+  });
+
+  it("keeps distinct held snapshots, a nonterminal empty update, and the final", () => {
+    const { controller, imeInput, sent } = mountController(undefined);
+    fireEvent.focus(imeInput);
+    advertiseCompositionTarget(controller);
+    compose(imeInput, "c");
+    composeTo(imeInput, "ca");
+    composeTo(imeInput, "ca");
+    composeTo(imeInput, "cat");
+    composeTo(imeInput, "");
+    fireEvent.compositionEnd(imeInput, { data: "cat" });
+    controller.noteArmed(1);
+    expect(mirroredInput(sent)).toEqual([
+      "update c",
+      "update ca",
+      "update cat",
+      "update ",
+      "commit cat",
+    ]);
+  });
+
+  it.each([
+    ["text budget", ["a".repeat(2048), "b".repeat(2049)]],
+    ["frame budget", Array.from({ length: 129 }, (_, index) => String(index))],
+  ])(
+    "discards and resets only the over-limit held word under the %s",
+    (_budget, values) => {
+      const { controller, imeInput, imeSpareInput, sent } =
+        mountController(undefined);
+      imeInput.focus();
+      advertiseCompositionTarget(controller);
+      fireEvent.keyDown(imeInput, { key: "Enter", code: "Enter" });
+      compose(imeInput, "keep");
+      fireEvent.compositionEnd(imeInput, { data: "keep" });
+      fireEvent.compositionStart(imeInput);
+      for (const value of values) composeTo(imeInput, value);
+
+      expect(document.activeElement).toBe(imeSpareInput);
+      compose(imeSpareInput, "next");
+      controller.noteArmed(1);
+      fireEvent.compositionEnd(imeSpareInput, { data: "next" });
+      fireEvent.keyUp(imeSpareInput, { key: "Enter", code: "Enter" });
+      expect(
+        sent.flatMap((frame) =>
+          frame.kind === "keyboard" ? [frame.type] : mirroredInput([frame]),
+        ),
+      ).toEqual([
+        "rawKeyDown",
+        "update keep",
+        "commit keep",
+        "update next",
+        "commit next",
+        "keyUp",
+      ]);
+    },
+  );
+});
 
 describe("a press while the keyboard composes", () => {
   it.each(PRESS_TYPES)(

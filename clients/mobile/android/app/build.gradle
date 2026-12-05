@@ -48,6 +48,8 @@ dependencies {
     testImplementation "junit:junit:$junitVersion"
     // JVM tests run the real org.json (android.jar only stubs it). Public Domain; test scope only.
     testImplementation "org.json:json:20251224"
+    // JVM tests need real Uri, WebResourceResponse and android.util.Base64; android.jar only stubs them. MIT; test scope only.
+    testImplementation "org.robolectric:robolectric:4.16.1"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')

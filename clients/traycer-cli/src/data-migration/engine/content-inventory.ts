@@ -23,11 +23,23 @@ import {
   newTempNonce,
   recordOwnedTempNonce,
 } from "./byte-evidence";
-import { EngineStop, engineBlocker, type EngineBlocker } from "./engine-types";
+import {
+  assertRecreatableLink,
+  linkFactsSchema,
+  readLinkFacts,
+} from "./content-link";
+import { skeletonAliasBlocker } from "./semantic-path";
+import {
+  EngineStop,
+  engineBlocker,
+  stopWith,
+  type EngineBlocker,
+} from "./engine-types";
 
 /**
- * The frozen CONTENT inventory of a quiesced source root: every folder and
- * regular file with its metadata and SHA-256, taken after quiescence and
+ * The frozen CONTENT inventory of a quiesced source root: folders, regular
+ * files with their metadata and SHA-256, and links with their stored targets
+ * and metadata, taken after quiescence and
  * before the first byte is copied.
  *
  * It is a different thing from the journal's `inventoryDigest`, which is the
@@ -38,14 +50,13 @@ import { EngineStop, engineBlocker, type EngineBlocker } from "./engine-types";
  * SHA-256 is pinned in `journal.copyManifest.digest`; a load that does not
  * reproduce the digest is refused.
  *
- * The walk never follows a link: a symbolic link, junction or any other
- * non-regular, non-folder entry is a named blocker (the design forbids
- * silently omitting or following them). Paths are root-relative with `/`.
+ * The walk treats links as leaves. Special files are named blockers.
+ * Paths are root-relative with `/`.
  */
 
 export const RELOCATION_EVIDENCE_DIRNAME = ".traycer-relocation";
 const INVENTORY_FILENAME = "content-inventory.jsonl";
-const INVENTORY_VERSION = 1;
+const LINK_INVENTORY_VERSION = 2;
 
 const fileEntrySchema = z.strictObject({
   kind: z.literal("file"),
@@ -63,17 +74,29 @@ const dirEntrySchema = z.strictObject({
   path: z.string().min(1),
   mode: z.number().int().nonnegative(),
 });
-const entrySchema = z.discriminatedUnion("kind", [
+const legacyEntrySchema = z.discriminatedUnion("kind", [
   fileEntrySchema,
   dirEntrySchema,
 ]);
+const linkEntrySchema = z.strictObject({
+  kind: z.literal("link"),
+  path: z.string().min(1),
+  ...fileEntrySchema.omit({ kind: true, path: true, sha256: true }).shape,
+  ...linkFactsSchema.shape,
+});
+const entrySchema = z.discriminatedUnion("kind", [
+  fileEntrySchema,
+  dirEntrySchema,
+  linkEntrySchema,
+]);
 export type ContentFileEntry = z.infer<typeof fileEntrySchema>;
 export type ContentDirEntry = z.infer<typeof dirEntrySchema>;
+export type ContentLinkEntry = z.infer<typeof linkEntrySchema>;
 export type ContentEntry = z.infer<typeof entrySchema>;
 
 const headerSchema = z.strictObject({
   format: z.literal("traycer-content-inventory"),
-  version: z.literal(INVENTORY_VERSION),
+  version: z.literal([1, LINK_INVENTORY_VERSION]),
   migrationId: migrationIdSchema,
   /**
    * Root-relative folders holding provider-native bytes (managed provider
@@ -142,6 +165,33 @@ export function underRoot(root: string, relative: string): string {
   return join(root, ...relative.split("/"));
 }
 
+/** Refuse a parent swapped for an alias before reaching an inventory leaf. */
+export async function assertPlainParents(
+  root: string,
+  relative: string,
+  side: "source" | "destination",
+): Promise<void> {
+  let parent = "";
+  for (const component of relative.split("/").slice(0, -1)) {
+    parent = parent.length === 0 ? component : `${parent}/${component}`;
+    try {
+      const stats = await lstat(underRoot(root, parent));
+      if (stats.isDirectory()) continue;
+    } catch (error) {
+      if (isErrnoException(error) && error.code === "ENOENT") return;
+      throw error;
+    }
+    throw stopWith(
+      "conflict",
+      side === "source" ? "source-type-changed" : "destination-modified",
+      parent,
+      side === "source"
+        ? SOURCE_CHANGED_GUIDANCE
+        : "a folder in the destination was replaced",
+    );
+  }
+}
+
 export async function sha256File(path: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) {
@@ -180,7 +230,7 @@ function sameFacts(
 type WalkVisit =
   | { readonly kind: "dir"; readonly path: string; readonly stats: BigIntStats }
   | {
-      readonly kind: "file";
+      readonly kind: "file" | "link";
       readonly path: string;
       readonly stats: BigIntStats;
     }
@@ -202,9 +252,19 @@ async function walk(
   const stack: string[] = [""];
   while (stack.length > 0) {
     const relative = stack.pop() ?? "";
-    const names = (
-      await readdir(relative.length === 0 ? root : underRoot(root, relative))
-    ).sort();
+    const dir = relative.length === 0 ? root : underRoot(root, relative);
+    if (relative.length > 0) {
+      await assertPlainParents(root, relative, "source");
+      const stats = await lstat(dir);
+      if (!stats.isDirectory())
+        throw stopWith(
+          "conflict",
+          "source-type-changed",
+          relative,
+          SOURCE_CHANGED_GUIDANCE,
+        );
+    }
+    const names = (await readdir(dir)).sort();
     const childDirs: string[] = [];
     for (const name of names) {
       if (signal.aborted) throw cancelled();
@@ -214,11 +274,7 @@ async function walk(
         bigint: true,
       });
       if (stats.isSymbolicLink()) {
-        await visit({
-          kind: "unsupported",
-          path: childRelative,
-          what: "a symbolic link or junction",
-        });
+        await visit({ kind: "link", path: childRelative, stats });
       } else if (stats.isDirectory()) {
         await visit({ kind: "dir", path: childRelative, stats });
         childDirs.push(childRelative);
@@ -260,6 +316,7 @@ export async function freezeContentInventory(input: {
   let byteCount = 0;
   let fileCount = 0;
   let dirCount = 0;
+  let version: ContentInventoryHeader["version"] = 1;
   await walk(
     input.sourceRoot,
     async (visit) => {
@@ -284,6 +341,33 @@ export async function freezeContentInventory(input: {
       }
       const absolute = underRoot(input.sourceRoot, visit.path);
       const before = fileFacts(visit.stats);
+      if (visit.kind === "link") {
+        const structural = skeletonAliasBlocker(visit.path, absolute);
+        if (structural !== null) {
+          blockers.push(structural);
+          return;
+        }
+        const link = await readLinkFacts(absolute, visit.path, visit.stats);
+        if (link === null) {
+          blockers.push(
+            engineBlocker(
+              "source-changing",
+              visit.path,
+              "a link in the data folder changed while it was being read",
+            ),
+          );
+          return;
+        }
+        assertRecreatableLink(link, visit.path);
+        entries.push({
+          kind: "link",
+          path: visit.path,
+          ...before,
+          ...link,
+        });
+        version = LINK_INVENTORY_VERSION;
+        return;
+      }
       const sha256 = await sha256File(absolute);
       const after = fileFacts(await lstat(absolute, { bigint: true }));
       if (!sameFacts(before, after)) {
@@ -306,7 +390,7 @@ export async function freezeContentInventory(input: {
   return {
     header: {
       format: "traycer-content-inventory",
-      version: INVENTORY_VERSION,
+      version,
       migrationId: input.migrationId,
       providerRoots: [...input.providerRoots].sort(),
       fileCount,
@@ -351,8 +435,10 @@ export async function measureSource(input: {
 
 function encodeInventory(inventory: ContentInventory): Buffer {
   const lines = [JSON.stringify(headerSchema.parse(inventory.header))];
+  const schema =
+    inventory.header.version === 1 ? legacyEntrySchema : entrySchema;
   for (const entry of inventory.entries)
-    lines.push(JSON.stringify(entrySchema.parse(entry)));
+    lines.push(JSON.stringify(schema.parse(entry)));
   return Buffer.from(`${lines.join("\n")}\n`, "utf8");
 }
 
@@ -465,9 +551,8 @@ export async function loadContentInventory(input: {
       null,
     );
   }
-  const entries = lines
-    .slice(1)
-    .map((line) => entrySchema.parse(JSON.parse(line)));
+  const schema = header.version === 1 ? legacyEntrySchema : entrySchema;
+  const entries = lines.slice(1).map((line) => schema.parse(JSON.parse(line)));
   return { header, entries, digest: input.digest };
 }
 
@@ -492,6 +577,17 @@ export type SourceDifference = {
   readonly change: "added" | "removed" | "modified" | "type-changed";
 };
 
+export async function matchesSourceLink(
+  path: string,
+  stats: BigIntStats,
+  entry: ContentLinkEntry,
+): Promise<boolean> {
+  if (!stats.isSymbolicLink() || !sameFacts(fileFacts(stats), entry))
+    return false;
+  const link = await readLinkFacts(path, entry.path, stats);
+  return link?.linkType === entry.linkType && link.target === entry.target;
+}
+
 /**
  * Re-walk the source and compare it with the frozen inventory by metadata
  * (size, mode, mtime and ctime in nanoseconds, device, inode). Any write,
@@ -513,7 +609,7 @@ export async function diffSourceAgainstInventory(input: {
   };
   await walk(
     input.sourceRoot,
-    (visit) => {
+    async (visit) => {
       seen.add(visit.path);
       const frozen = expected.get(visit.path);
       if (frozen === undefined) {
@@ -525,8 +621,15 @@ export async function diffSourceAgainstInventory(input: {
         return;
       }
       if (visit.kind === "dir" || frozen.kind === "dir") return;
-      if (!sameFacts(fileFacts(visit.stats), frozen))
-        note({ path: visit.path, change: "modified" });
+      const matches =
+        frozen.kind === "link"
+          ? await matchesSourceLink(
+              underRoot(input.sourceRoot, frozen.path),
+              visit.stats,
+              frozen,
+            )
+          : sameFacts(fileFacts(visit.stats), frozen);
+      if (!matches) note({ path: visit.path, change: "modified" });
     },
     input.signal,
   );

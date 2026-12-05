@@ -89,6 +89,7 @@ import {
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
+import type { SchemaVersion } from "@traycer/protocol/framework/index";
 
 /**
  * StubWebSocket - fully scriptable `StreamWebSocketLike` mirror of the
@@ -1490,6 +1491,94 @@ describe("WsStreamClient", () => {
     const emittedFrame = parseText(emitted);
     expect(emittedFrame.kind).toBe("fatalError");
     expect(observedCode).toBe("INCOMPATIBLE");
+  });
+
+  describe("subscribeWithParamsProviderAtVersion", () => {
+    const PINNED = { major: 1, minor: 49 } as const;
+
+    const CHAT_PARAMS = {
+      epicId: "epic-1",
+      chatId: "chat-1",
+      resume: null,
+      expected: { ownerUserId: "owner-key-1", publicId: "agt-public-1" },
+    };
+    const chatParams = (_version: SchemaVersion | null) => CHAT_PARAMS;
+
+    it("refuses a host whose line is below the pinned minor before any subscribe frame, and closes fatally", async () => {
+      const provider = vi.fn(chatParams);
+      const { factory, sockets } = makeFactory();
+      const client = makeClient({
+        factory,
+        authToken: "token-abc",
+        pingIntervalMs: 25_000,
+        pongTimeoutMs: 50_000,
+        initialBackoffMs: 10,
+        maxBackoffMs: 1_000,
+      });
+      const session = client.subscribeWithParamsProviderAtVersion(
+        "chat.subscribe",
+        PINNED,
+        provider,
+      );
+      let closedCode: string | null = null;
+      session.onStatusChange((status, reason) => {
+        if (
+          status === "closed" &&
+          reason !== null &&
+          reason.kind === "fatalError"
+        ) {
+          closedCode = reason.details.code;
+        }
+      });
+
+      await flush();
+      const socket = sockets[0]?.socket;
+      if (socket === undefined) throw new Error("expected the socket");
+      completeHandshakeWithMethodOverride(socket, "chat.subscribe", {
+        major: 1,
+        minor: 47,
+      });
+
+      const sent = socket.textSent.map(parseText);
+      expect(sent.some((frame) => frame.kind === "subscribe")).toBe(false);
+      expect(sent[sent.length - 1]?.kind).toBe("fatalError");
+      expect(provider).not.toHaveBeenCalled();
+      expect(closedCode).toBe("INCOMPATIBLE");
+      expect(socket.closed).not.toBeNull();
+      client.close("pinned refusal test complete");
+    });
+
+    it("subscribes a host at the pinned minor, reading the provider with the negotiated version", async () => {
+      const provider = vi.fn(chatParams);
+      const { factory, sockets } = makeFactory();
+      const client = makeClient({
+        factory,
+        authToken: "token-abc",
+        pingIntervalMs: 25_000,
+        pongTimeoutMs: 50_000,
+        initialBackoffMs: 10,
+        maxBackoffMs: 1_000,
+      });
+      client.subscribeWithParamsProviderAtVersion(
+        "chat.subscribe",
+        PINNED,
+        provider,
+      );
+
+      await flush();
+      const socket = sockets[0]?.socket;
+      if (socket === undefined) throw new Error("expected the socket");
+      completeHandshakeWithMethodOverride(socket, "chat.subscribe", PINNED);
+
+      expect(socket.textSent.map(parseText)).toContainEqual({
+        kind: "subscribe",
+        method: "chat.subscribe",
+        schemaVersion: PINNED,
+        params: CHAT_PARAMS,
+      });
+      expect(provider).toHaveBeenCalledWith(PINNED);
+      client.close("pinned subscribe test complete");
+    });
   });
 
   describe("live-session evidence (invariant 5)", () => {

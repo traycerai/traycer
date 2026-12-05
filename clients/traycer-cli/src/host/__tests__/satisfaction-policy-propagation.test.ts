@@ -11,7 +11,8 @@ vi.mock("../provision", () => ({
   provisionHost: mocks.provisionHostMock,
 }));
 
-vi.mock("../../installer/bundled-host", () => ({
+vi.mock("../../installer/bundled-host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../installer/bundled-host")>()),
   resolveBundledHostArchive: mocks.resolveBundledHostArchiveMock,
 }));
 
