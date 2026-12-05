@@ -8,6 +8,7 @@ import {
   hostTokenSessionKey,
   type HostTokenTable,
 } from "@traycer-clients/shared/auth/host-token-store";
+import type { IWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-factory";
 import type { StreamWebSocketMessageEvent } from "@traycer/protocol/host-transport/stream-websocket";
 import type {
   WebSocketCloseEvent,
@@ -156,6 +157,7 @@ const harness = vi.hoisted(() => {
   }
 
   const sockets: ScriptSocket[] = [];
+  const localSockets = new Set<object>();
   const state: {
     mode: ClaimMode;
     released: boolean;
@@ -221,6 +223,7 @@ const harness = vi.hoisted(() => {
   return {
     ScriptSocket,
     sockets,
+    localSockets,
     state,
     respond(socket: ScriptSocket, frame: Record<string, unknown>): void {
       if (frame.kind === "open") {
@@ -429,6 +432,28 @@ vi.mock(
     };
   },
 );
+
+vi.mock("../../internal/cli-websocket", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/cli-websocket")>();
+  const { scriptedLocalWebSocketFactories } =
+    await import("../../__tests__/support/scripted-local-websocket-factories");
+  return {
+    ...actual,
+    ...scriptedLocalWebSocketFactories,
+    createCliWebSocketFactory: (): IWebSocketFactory => {
+      const scripted =
+        scriptedLocalWebSocketFactories.createCliWebSocketFactory();
+      return {
+        create: (url, priority) => {
+          const socket = scripted.create(url, priority);
+          harness.localSockets.add(socket);
+          return socket;
+        },
+      };
+    },
+  };
+});
 
 function doorRefusal(
   doorReason: "owner_sign_in" | "not_admitted",
@@ -711,6 +736,7 @@ beforeEach(async () => {
   vi.stubEnv("TRAYCER_AGENT_ID", "");
   const person = nextCasePerson();
   harness.sockets.splice(0);
+  harness.localSockets.clear();
   harness.state.mode = "confirmed";
   harness.state.released = false;
   harness.state.offline = false;
@@ -818,6 +844,15 @@ describe("buildHostClaimCommand saved host pass", () => {
     );
     expect(ownerProbes).toHaveLength(2);
     expect(outgoingWake).toHaveLength(1);
+    const wakeSocket = harness.sockets.find(
+      (socket) =>
+        socket.kind === "unary" &&
+        socket.websocketUrl === HOST_URL &&
+        socket.openToken === NO_HOST_TOKEN_PROBE,
+    );
+    if (wakeSocket === undefined)
+      throw new Error("claim wake was not captured");
+    expect(harness.localSockets.has(wakeSocket)).toBe(true);
     expect(replacementProbe).toHaveLength(1);
     expect(outgoingWake[0]).toMatchObject({
       kind: "unary",

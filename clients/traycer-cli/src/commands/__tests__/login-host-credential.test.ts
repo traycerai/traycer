@@ -215,12 +215,12 @@ vi.mock("../../../../shared/host-transport/whatwg-stream-ws-factory", () => ({
 vi.mock("../../internal/cli-websocket", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../internal/cli-websocket")>();
-  const scripted =
-    await import("../../../../shared/host-transport/whatwg-stream-ws-factory");
+  const { scriptedLocalWebSocketFactories } =
+    await import("../../__tests__/support/scripted-local-websocket-factories");
   return {
     ...actual,
     createCliLocalStreamWebSocketFactory:
-      scripted.createWhatwgStreamWebSocketFactory,
+      scriptedLocalWebSocketFactories.createCliLocalStreamWebSocketFactory,
   };
 });
 
