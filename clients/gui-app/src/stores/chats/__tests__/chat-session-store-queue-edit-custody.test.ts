@@ -74,7 +74,7 @@ vi.mock("@/lib/composer/landing-image-store", () => ({
     Promise.resolve(
       hash === "d".repeat(64) ? new Uint8Array([1, 2, 3, 4]) : undefined,
     ),
-  putImageBytesAtHash: () => Promise.resolve(true),
+  startImageRestore: () => ({ putAtHash: () => Promise.resolve(true) }),
   ensureMeasuredImageSizes: () => Promise.resolve(),
 }));
 

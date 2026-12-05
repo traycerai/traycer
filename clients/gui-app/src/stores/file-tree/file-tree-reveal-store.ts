@@ -1,4 +1,8 @@
 import { create } from "zustand";
+import {
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 
 /**
  * A transient "show THIS file in the Files panel" request - what "Reveal in
@@ -24,6 +28,7 @@ export interface FileTreeRevealRequest {
   readonly filePath: string;
   /** Bumped on every `requestFileTreeReveal` for the same view tab. */
   readonly nonce: number;
+  readonly lifetime: AccountWriteLifetime;
 }
 
 export interface FileTreeRevealTarget {
@@ -52,13 +57,14 @@ export function requestFileTreeReveal(
   viewTabId: string,
   target: FileTreeRevealTarget,
 ): void {
+  const lifetime = captureAccountWriteLifetime();
   useFileTreeRevealStore.setState((state) => {
     const previous = state.requestsByViewTabId[viewTabId];
     const nonce = previous === undefined ? 1 : previous.nonce + 1;
     return {
       requestsByViewTabId: {
         ...state.requestsByViewTabId,
-        [viewTabId]: { ...target, nonce },
+        [viewTabId]: { ...target, nonce, lifetime },
       },
     };
   });

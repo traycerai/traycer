@@ -648,7 +648,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
                         : {}),
                     }),
                   );
-                  useThemeLibraryStore.getState().saveThemes(themes);
+                  void useThemeLibraryStore.getState().saveThemes(themes);
                 }}
               >
                 Save theme

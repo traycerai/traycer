@@ -44,7 +44,9 @@ vi.mock("@/lib/composer/landing-image-store", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/composer/landing-image-store")>();
   return {
     ...actual,
-    putImage: vi.fn(() => Promise.resolve("paste-core-hash")),
+    startImageWrite: () => ({
+      put: vi.fn(() => Promise.resolve("paste-core-hash")),
+    }),
   };
 });
 
@@ -66,7 +68,7 @@ const EMPTY_EDITOR_DOC = { type: "doc", content: [] };
  * identical under any ingest. This fixture lets a case drive that base with its
  * own callbacks while the real hook runs underneath.
  *
- * `putImage` is doubled: these are not image-store pins, and the hash the job
+ * `LandingImageWrite.put` is doubled: these are not image-store pins, and the hash the job
  * lands is never asserted.
  */
 function useAdapterUnderTest(

@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import type { AnalyticsSource } from "@/lib/analytics";
 import {
   EMPTY_LAYOUT_HISTORY,
@@ -19,6 +20,7 @@ import {
   getLayoutSnapshot,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Everything that is true only while the editor is open, and nothing else
@@ -315,7 +317,7 @@ const SESSION_DEFAULTS = {
 } as const;
 
 export const useLayoutEditorStore = create<LayoutEditorState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       ...SESSION_DEFAULTS,
       surfaceNodes: new Map<PlacementSurfaceId, HTMLElement>(),
@@ -601,7 +603,7 @@ export const useLayoutEditorStore = create<LayoutEditorState>()(
     }),
     {
       ...basePersistOptions(persistKey(STORE_KEYS.layoutEditorDock)),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       // The dock is a preference about the instrument panel; everything else
       // in this store describes one session and dies with it.
       partialize: (state) => ({

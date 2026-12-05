@@ -368,11 +368,7 @@ function signInAs(userId: string): void {
 
 function signOut(): void {
   act(() => {
-    useAuthStore.setState({
-      status: "signed-out",
-      profile: null,
-      contextMetadata: null,
-    });
+    useAuthStore.getState().setSignedOut();
   });
 }
 

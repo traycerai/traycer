@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import type { SimulatorStatusResponse } from "@traycer/protocol/host/simulator/schemas";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
-import { mintDraftId } from "@/lib/drafts/draft-ids";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { simulatorSetupPromptContent } from "@/lib/simulator-view/simulator-setup-agent";
 import { activateTabIntent, draftTabIntent } from "@/lib/tab-navigation";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
@@ -57,7 +57,7 @@ export function useStartSimulatorSetupAgent(hostId: string | null): {
       ) {
         return;
       }
-      const draftId = mintDraftId();
+      const draftId = allocateLandingDraftId();
       const drafts = useLandingDraftStore.getState();
       try {
         drafts.installLandingDraft({

@@ -45,7 +45,7 @@ vi.mock("@/lib/composer/landing-image-gc", async (importActual) => {
   };
 });
 
-// In-memory stand-in for idb-keyval so `putImage` can persist + read back bytes
+// In-memory stand-in for idb-keyval so `LandingImageWrite.put` can persist + read back bytes
 // without a real IndexedDB. Mirrors the landing-image-store unit test.
 const idbData = vi.hoisted(() => new Map<string, unknown>());
 
@@ -235,7 +235,7 @@ describe("useLandingComposerPaste", () => {
       }),
     );
 
-    // Force `putImage` (its `sha256Hex`) to reject so the whole ingest rejects -
+    // Force `LandingImageWrite.put` (its `sha256Hex`) to reject so the whole ingest rejects -
     // the partial-paste failure path. The `.catch` must surface a toast (and
     // schedule a reclaim) instead of an unhandled rejection.
     const digestSpy = vi
@@ -262,7 +262,7 @@ describe("useLandingComposerPaste", () => {
     const { handle } = makeHandle(inserted, []);
     const editorRef = { current: handle };
 
-    // Hold `putImage`'s hash step open so bytes can be aborted-away between
+    // Hold `LandingImageWrite.put`'s hash step open so bytes can be aborted-away between
     // the (already-persisted) hash write and the node insertion - mirrors
     // unmounting/navigating away while a paste is still in flight.
     let resolveDigest: (() => void) | null = null;
