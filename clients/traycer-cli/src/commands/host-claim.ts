@@ -1,5 +1,5 @@
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
-import { createWhatwgWebSocketFactory } from "../../../shared/host-transport/whatwg-ws-factory";
+import { createCliWebSocketFactory } from "../internal/cli-websocket";
 import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { createInterface } from "node:readline/promises";
 import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/host-ownership";
@@ -240,7 +240,7 @@ function claimRefused(code: CliErrorCode, message: string) {
 async function wakeOutgoingHost(websocketUrl: string | null): Promise<void> {
   if (websocketUrl === null) return;
   try {
-    const socket = createWhatwgWebSocketFactory().create(
+    const socket = createCliWebSocketFactory().create(
       websocketUrl,
       "interactive",
     );
