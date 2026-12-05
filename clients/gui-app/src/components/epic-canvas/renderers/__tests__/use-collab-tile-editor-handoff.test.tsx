@@ -329,11 +329,8 @@ describe("collaborative tile editor handoff", () => {
         new CompositionEvent("compositionend", { bubbles: true, data: "x" }),
       );
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await waitFor(() => expect(answers.at(-1)).toBe(true));
     expect(active.drain()).toBe(true);
-    expect(answers.at(-1)).toBe(true);
     act(() => {
       editor.view.dom.dispatchEvent(
         new InputEvent("beforeinput", {
@@ -348,13 +345,13 @@ describe("collaborative tile editor handoff", () => {
         }),
       );
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
     expect(active.drain()).toBe(true);
-    expect(answers.at(-1)).toBe(true);
+    const answersBeforeTyping = answers.length;
     act(() => editor.view.dispatch(editor.view.state.tr.insertText("y", 3)));
-    await waitFor(() => expect(answers.at(-1)).toBe(true));
+    await waitFor(() => {
+      expect(answers.length).toBeGreaterThan(answersBeforeTyping);
+      expect(answers.at(-1)).toBe(true);
+    });
     expect(first.fragment.toJSON()).toContain("xy");
     stop();
     hook.unmount();
@@ -409,10 +406,7 @@ describe("collaborative tile editor handoff", () => {
       );
     });
     expect(activeHandoff.drain()).toBe(true);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(answers.at(-1)).toBe(true);
+    await waitFor(() => expect(answers.at(-1)).toBe(true));
     const remote = new Y.Doc();
     Y.applyUpdate(remote, Y.encodeStateAsUpdate(first.doc));
     const basis = Y.encodeStateVector(first.doc);
@@ -423,6 +417,7 @@ describe("collaborative tile editor handoff", () => {
     if (!(remoteText instanceof Y.XmlText))
       throw new Error("Expected remote text");
     remoteText.insert(remoteText.length, " remote");
+    const answersBeforeRemoteUpdate = answers.length;
     act(() => {
       editor.view.dom.dispatchEvent(
         new InputEvent("beforeinput", {
@@ -436,12 +431,16 @@ describe("collaborative tile editor handoff", () => {
       );
     });
     expect(activeHandoff.drain()).toBe(true);
-    await act(async () => {
-      await Promise.resolve();
+    await waitFor(() => {
+      expect(answers.length).toBeGreaterThan(answersBeforeRemoteUpdate);
+      expect(answers.at(-1)).toBe(true);
     });
-    expect(answers.at(-1)).toBe(true);
+    const answersBeforeTyping = answers.length;
     act(() => editor.view.dispatch(editor.view.state.tr.insertText("!", 3)));
-    await waitFor(() => expect(answers.at(-1)).toBe(true));
+    await waitFor(() => {
+      expect(answers.length).toBeGreaterThan(answersBeforeTyping);
+      expect(answers.at(-1)).toBe(true);
+    });
     expect(activeHandoff.drain()).toBe(true);
     expect(JSON.stringify(first.fragment.toJSON())).toContain("Al!pha");
     unsubscribe();

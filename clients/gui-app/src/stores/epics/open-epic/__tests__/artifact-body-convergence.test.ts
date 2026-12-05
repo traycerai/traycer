@@ -257,7 +257,7 @@ describe("artifact body convergence", () => {
     expect(destination.placeCalls[1]?.proof).toBe(destination.proof);
   });
 
-  it("reports a synchronous place throw and retries on a later host frame", async () => {
+  it("reports a synchronous place throw and retries on a later host frame", () => {
     const { registry, failures } = createRegistry();
     const destination = new FakeDestination();
     const failure = new Error("stage failed");
@@ -267,8 +267,6 @@ describe("artifact body convergence", () => {
     };
     registry.add({ id: "throwing-cut" });
     registry.repoint(destination);
-    await Promise.resolve();
-    await Promise.resolve();
 
     expect(failures).toEqual([failure]);
     destination.emit("capture");
