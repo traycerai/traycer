@@ -224,7 +224,8 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           checked.kind === "ok" &&
           checked.host.owner.kind === "user" &&
           checked.host.owner.id === auth.userId &&
-          generationsAgree(checked.host.sharingGeneration, claimedGeneration)
+          claimedGeneration !== null &&
+          checked.host.sharingGeneration === claimedGeneration
         )
           break;
         if (checked.kind === "network-error") throw ownershipUnconfirmed();
@@ -261,7 +262,8 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
         if (
           checked.host.owner.kind !== "user" ||
           checked.host.owner.id !== auth.userId ||
-          !generationsAgree(checked.host.sharingGeneration, claimedGeneration)
+          claimedGeneration === null ||
+          checked.host.sharingGeneration !== claimedGeneration
         )
           throw ownershipUnconfirmed();
         break;

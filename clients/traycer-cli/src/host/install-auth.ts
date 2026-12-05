@@ -979,9 +979,7 @@ export async function useInstalledHostTeam(
           current.host.owner.kind !== "team" ||
           current.host.owner.id !== target.ownerId ||
           current.host.sharingGeneration !== expectedGeneration ||
-          (expectedGeneration !== null &&
-            binding.sharingGeneration !== null &&
-            binding.sharingGeneration !== expectedGeneration)
+          !generationsAgree(binding.sharingGeneration, expectedGeneration)
         )
           throw teamTransferNotConfirmed();
         return binding;
