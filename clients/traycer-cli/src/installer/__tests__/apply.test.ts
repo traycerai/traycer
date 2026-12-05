@@ -520,6 +520,44 @@ describe("applyHost", () => {
     },
   );
 
+  // chmod cannot make a file unreadable to root, nor on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "does not apply a stage whose countersignature evidence cannot be read",
+    async () => {
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      try {
+        await writeInstall("1.0.0", {});
+        const record = await writeStaged("2.0.0", {});
+        const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+        writeFileSync(
+          evidencePath,
+          JSON.stringify({
+            stageId: record.stageId,
+            archiveSha256: record.archiveSha256,
+          }),
+          { mode: 0o000 },
+        );
+
+        const result = await applyHost({
+          environment: ENV,
+          command: "host apply",
+          force: false,
+          noService: false,
+          expectedStageFingerprint: null,
+          onProgress: () => {},
+        });
+
+        expect(result.outcome).toBe("no-op");
+        expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+        expect(mocks.lifecycleCalls).toHaveLength(0);
+        expect(existsSync(evidencePath)).toBe(true);
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
+
   it("consults the store-format floor BEFORE the busy check, and refuses without ever probing busy when the floor refuses - even with force: true", async () => {
     await writeInstall("1.0.0", {});
     await writeStaged("1.2.0", {});

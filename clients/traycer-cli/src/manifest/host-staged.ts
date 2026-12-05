@@ -1,4 +1,11 @@
-import { lstat, readFile, rename, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+  type FileHandle,
+  lstat,
+  open,
+  rename,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import type { HostStagedRecord as SharedHostStagedRecord } from "@traycer/protocol/config/installation";
 import {
@@ -42,22 +49,25 @@ export async function readHostStagedRecordAt(
 // The stage every update decision may act on. A registry stage that a build
 // requiring the ML-DSA countersignature cannot show passed it reads as no
 // stage at all, so each planner takes its nothing-staged path and downloads
-// the host again through both checks; reconcile deletes the tree itself.
+// the host again through both checks; reconcile deletes the tree itself
+// when its evidence is known to be absent or wrong.
 export async function readHostStagedRecord(
   environment: Environment,
 ): Promise<HostStagedRecord | null> {
   const logger = createCliLogger(environment);
   const stagedDir = hostStagedDir(environment);
   const record = await readHostStagedRecordAt(stagedDir);
-  const lacksCountersignature =
-    record !== null && (await stageLacksCountersignature(stagedDir, record));
+  const countersignature =
+    record === null
+      ? null
+      : await stageCountersignatureEligibility(stagedDir, record);
   logger.debug("Host staged record read completed", {
     environment,
     found: record !== null,
-    lacksCountersignature,
+    countersignature,
     version: record?.version ?? null,
   });
-  return lacksCountersignature ? null : record;
+  return countersignature === "eligible" ? record : null;
 }
 
 // A build that requires the ML-DSA countersignature stages a registry host
@@ -91,31 +101,80 @@ export async function writeStageCountersignatureEvidence(
   }
 }
 
-export async function stageLacksCountersignature(
+// `ineligible`: the evidence is known to be absent or wrong, so the stage may
+// never be applied. `unreadable`: reading it failed, which proves nothing
+// either way; the stage is not applied, but nor is it discarded for that.
+type StageCountersignatureEligibility =
+  | "eligible"
+  | "ineligible"
+  | "unreadable";
+
+export async function stageCountersignatureEligibility(
   stagedDirPath: string,
   record: HostStagedRecord,
-): Promise<boolean> {
+): Promise<StageCountersignatureEligibility> {
   if (!mldsaCountersignatureRequired() || record.source.kind !== "registry") {
-    return false;
+    return "eligible";
   }
-  if (record.stageId === null) return true;
-  const evidencePath = join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME);
+  if (record.stageId === null) return "ineligible";
+  const text = await readStageEvidence(
+    join(stagedDirPath, COUNTERSIGNATURE_EVIDENCE_FILENAME),
+  );
+  if (text === "unreadable") return "unreadable";
+  if (text === null) return "ineligible";
   let evidence: unknown;
   try {
-    if (!(await lstat(evidencePath)).isFile()) return true;
-    evidence = JSON.parse(await readFile(evidencePath, "utf8"));
+    evidence = JSON.parse(text);
   } catch {
-    return true;
+    return "ineligible";
   }
-  return !(
+  const matches =
     evidence !== null &&
     typeof evidence === "object" &&
     Object.keys(evidence).sort().join() === EVIDENCE_KEYS.join() &&
     "stageId" in evidence &&
     evidence.stageId === record.stageId &&
     "archiveSha256" in evidence &&
-    evidence.archiveSha256 === record.archiveSha256
-  );
+    evidence.archiveSha256 === record.archiveSha256;
+  return matches ? "eligible" : "ineligible";
+}
+
+// Real evidence is about 120 bytes.
+const EVIDENCE_MAX_BYTES = 1024;
+const EVIDENCE_OPEN_FLAGS =
+  constants.O_RDONLY |
+  (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0) |
+  (typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0);
+
+// The entry's text; null when no regular file of evidence size stands at the
+// name (nothing there, a link, a FIFO, an oversized file).
+async function readStageEvidence(
+  path: string,
+): Promise<string | null | "unreadable"> {
+  let handle: FileHandle;
+  try {
+    handle = await open(path, EVIDENCE_OPEN_FLAGS);
+  } catch (err) {
+    // ELOOP is O_NOFOLLOW refusing a link at the name.
+    const code = isErrnoException(err) ? err.code : null;
+    return code === "ENOENT" || code === "ELOOP" ? null : "unreadable";
+  }
+  try {
+    // Where `open` cannot refuse links (Windows) the entry itself must be the
+    // regular file, not only what it leads to.
+    if (!(await handle.stat()).isFile() || !(await lstat(path)).isFile()) {
+      return null;
+    }
+    const buffer = Buffer.alloc(EVIDENCE_MAX_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return bytesRead > EVIDENCE_MAX_BYTES
+      ? null
+      : buffer.subarray(0, bytesRead).toString("utf8");
+  } catch {
+    return "unreadable";
+  } finally {
+    await handle.close();
+  }
 }
 
 // Writes the sidecar atomically at an explicit directory - used both to

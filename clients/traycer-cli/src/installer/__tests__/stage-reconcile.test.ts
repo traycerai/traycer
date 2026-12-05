@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -141,6 +143,7 @@ import {
 } from "../../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecord,
   writeHostStagedRecordAt,
   writeStageCountersignatureEvidence,
   type HostStagedRecord,
@@ -692,6 +695,55 @@ describe("reconcileHostStage countersignature evidence", () => {
       JSON.parse(readFileSync(join(stagedDir, "staged.mldsa.json"), "utf8")),
     ).toMatchObject({ stageId: "older" });
   });
+
+  // chmod cannot make a file unreadable to root, nor on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps a stage whose evidence cannot be read, and trusts it once it can",
+    async () => {
+      const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+      writeEvidence("test-stage-id", record.archiveSha256);
+      const evidencePath = join(stagedDirFor(ENV), "staged.mldsa.json");
+      chmodSync(evidencePath, 0o000);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stageDeletedReason).toBeNull();
+      expect(existsSync(join(stagedDirFor(ENV), "staged.json"))).toBe(true);
+      expect(existsSync(evidencePath)).toBe(true);
+      expect(await readHostStagedRecord(ENV)).toBeNull();
+
+      chmodSync(evidencePath, 0o600);
+      expect((await reconcileHostStage(ENV)).stageDeletedReason).toBeNull();
+      expect((await readHostStagedRecord(ENV))?.stageId).toBe("test-stage-id");
+    },
+  );
+
+  it("deletes a stage whose correct evidence is padded past 1024 bytes", async () => {
+    const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+    writeFileSync(
+      join(stagedDirFor(ENV), "staged.mldsa.json"),
+      `${JSON.stringify({
+        stageId: record.stageId,
+        archiveSha256: record.archiveSha256,
+      })}${" ".repeat(1024)}`,
+    );
+
+    const result = await reconcileHostStage(ENV);
+
+    expect(result.stageDeletedReason).toBe("missing-countersignature");
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "deletes a stage with a FIFO at the evidence name without waiting on it",
+    async () => {
+      await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+      execFileSync("mkfifo", [join(stagedDirFor(ENV), "staged.mldsa.json")]);
+
+      const result = await reconcileHostStage(ENV);
+
+      expect(result.stageDeletedReason).toBe("missing-countersignature");
+    },
+  );
 
   it("keeps a stage whose evidence matches its record", async () => {
     const record = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});

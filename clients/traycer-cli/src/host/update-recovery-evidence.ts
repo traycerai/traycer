@@ -21,7 +21,7 @@ import { isRefusalAfterRejectedSignIn } from "../internal/sign-in-rejection";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
   readHostStagedRecordAt,
-  stageLacksCountersignature,
+  stageCountersignatureEligibility,
 } from "../manifest/host-staged";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { Environment } from "../runner/environment";
@@ -391,11 +391,14 @@ async function readStagedObservation(
     );
   }
   const stagedDir = hostStagedDir(environment);
-  // A stage this build cannot show passed the ML-DSA check holds no usable
-  // bytes, the reading `resolveUpdatePlan` takes too. It is known, not
-  // unreadable, so recovery goes on to the installed leg or a fresh transfer
-  // instead of refusing on it.
-  if (await stageLacksCountersignature(stagedDir, record)) {
+  const countersignature = await stageCountersignatureEligibility(
+    stagedDir,
+    record,
+  );
+  // A stage this build knows did not pass the ML-DSA check holds no usable
+  // bytes, the reading `resolveUpdatePlan` takes too, so recovery goes on to
+  // the installed leg or a fresh transfer instead of refusing on it.
+  if (countersignature === "ineligible") {
     return withoutStageFingerprint(absentArtifact());
   }
   // As on the install side: the stage's identity comes off the record as
@@ -405,6 +408,9 @@ async function readStagedObservation(
     ...observation,
     stageFingerprint,
   });
+  if (countersignature === "unreadable") {
+    return identified(unreadableArtifact());
+  }
   const executablePath = join(stagedDir, record.executablePath);
   if (!containedPath(stagedDir, executablePath)) {
     return identified(unreadableArtifact());

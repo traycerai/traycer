@@ -1348,6 +1348,7 @@ describe("runAttemptExecutorSegment - recovery path runs the injected reader und
   async function recoverOverOlderStage(
     requestedTarget: string,
     baked: boolean,
+    evidenceState: "absent" | "unreadable",
   ) {
     mockCohortEligible("linux");
     const hostHomeDir = await freshHome();
@@ -1386,6 +1387,17 @@ describe("runAttemptExecutorSegment - recovery path runs the injected reader und
       source: { kind: "registry", value: "1.2.3" },
       executablePath: "traycer-host",
     });
+    if (evidenceState === "unreadable") {
+      // Correct evidence that this process is not allowed to open.
+      writeFileSync(
+        join(stagedDir, "staged.mldsa.json"),
+        JSON.stringify({
+          stageId: "stage-1",
+          archiveSha256: common.archiveSha256,
+        }),
+        { mode: 0o000 },
+      );
+    }
     const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
     config.hostTrustedMldsaPubkeys = baked
       ? [makeMldsaKey().publicKeyText]
@@ -1429,6 +1441,7 @@ describe("runAttemptExecutorSegment - recovery path runs the injected reader und
     const { staged, outcome, record } = await recoverOverOlderStage(
       "1.2.3",
       true,
+      "absent",
     );
 
     expect(staged).toEqual({ kind: "absent" });
@@ -1440,7 +1453,7 @@ describe("runAttemptExecutorSegment - recovery path runs the injected reader und
   });
 
   it("supersedes that attempt for another requested target", async () => {
-    const { outcome } = await recoverOverOlderStage("1.3.0", true);
+    const { outcome } = await recoverOverOlderStage("1.3.0", true, "absent");
 
     // The replacement claim exists only once the old attempt is superseded.
     expect(outcome).toMatchObject({
@@ -1450,10 +1463,32 @@ describe("runAttemptExecutorSegment - recovery path runs the injected reader und
   });
 
   it("still reads that stage as verified in a build that bakes no key", async () => {
-    const { staged } = await recoverOverOlderStage("1.2.3", false);
+    const { staged } = await recoverOverOlderStage("1.2.3", false, "absent");
 
     expect(staged).toEqual({ kind: "verified", version: "1.2.3" });
   });
+
+  // chmod cannot make a file unreadable to root, nor on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses to recover while the stage's evidence cannot be read",
+    async () => {
+      const { staged, outcome, record } = await recoverOverOlderStage(
+        "1.2.3",
+        true,
+        "unreadable",
+      );
+
+      expect(staged).toEqual({ kind: "unreadable" });
+      expect(outcome).toMatchObject({
+        kind: "rejected",
+        reason: "evidence-unreadable",
+      });
+      expect(record).toMatchObject({
+        kind: "valid",
+        value: { attemptId: "attempt-1", execution: "active" },
+      });
+    },
+  );
 
   it("terminalizes (rather than claims) when recovery evidence proves the interrupted attempt already completed", async () => {
     mockCohortEligible("linux");

@@ -8,7 +8,7 @@ import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
   readHostStagedRecordAt,
-  stageLacksCountersignature,
+  stageCountersignatureEligibility,
 } from "../manifest/host-staged";
 import { hostInstallDir, hostStagedDir } from "../store/paths";
 import { sweepOwnedTempDirsWithVerifier } from "../store/owned-temp";
@@ -203,7 +203,11 @@ async function evaluateStageForDeletion(
   if (cmp.comparable && cmp.ordering !== "greater") {
     return "stale-or-equal-version";
   }
-  if (await stageLacksCountersignature(stagedDir, record)) {
+  // Unreadable evidence proves nothing either way: the stage stays on disk,
+  // and `readHostStagedRecord` keeps it from being applied meanwhile.
+  if (
+    (await stageCountersignatureEligibility(stagedDir, record)) === "ineligible"
+  ) {
     return "missing-countersignature";
   }
   return null;
@@ -239,7 +243,12 @@ async function reconcileStagedAside(
       }
       // The re-evaluation after a restore would delete this one; an older
       // aside that carries the evidence is the one to restore.
-      if (await stageLacksCountersignature(candidate, record)) continue;
+      if (
+        (await stageCountersignatureEligibility(candidate, record)) !==
+        "eligible"
+      ) {
+        continue;
+      }
       await renameWithRetry(candidate, stagedDir, verifyMutationCapability);
       logger.info("Stage reconcile restored staged/ from an aside copy", {
         environment,
