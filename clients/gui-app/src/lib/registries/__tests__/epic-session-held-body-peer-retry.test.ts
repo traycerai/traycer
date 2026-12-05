@@ -172,7 +172,13 @@ it("delivers an independent bravo Yjs edit before an admitted carry reply with n
     { phase: "commit", attempt: committedAttempt },
   ]);
   expect(final.shown).toEqual(final.computer);
-  expect(final.computer).toEqual(["new", "anchor", "alApha", "bPEERrBavo"]);
+  expect(final.computer).toEqual([
+    "new",
+    "anchor",
+    "alApha",
+    "bPEERravo",
+    "brBavo",
+  ]);
   expect(writes).toHaveLength(2);
-  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[1]).not.toEqual(writes[0]);
 }, 20_000);

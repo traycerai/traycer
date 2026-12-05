@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Editor } from "@tiptap/core";
+import { EditorSelection } from "@codemirror/state";
 import { EditorContent, EditorContext } from "@tiptap/react";
 import { EditorView } from "@uiw/react-codemirror";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -108,6 +109,17 @@ async function openMermaidSources(codes: string[]) {
 }
 
 describe("Mermaid handoff drain", () => {
+  function hasAndroidKeyQueue(
+    value: unknown,
+  ): value is { delayAndroidKey(key: string, code: number): void } {
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      "delayAndroidKey" in value &&
+      typeof value.delayAndroidKey === "function"
+    );
+  }
+
   const editSourceDom = (source: EditorView) => {
     const line = source.contentDOM.querySelector(".cm-line");
     if (line === null) throw new Error("Missing source line");
@@ -315,7 +327,7 @@ describe("Mermaid handoff drain", () => {
     next.doc.destroy();
   });
 
-  it("matches the post-commit input latch when the handoff drains the timer callback", async () => {
+  it("retains the installed source through the post-commit input latch", async () => {
     const run = async () => {
       const user = { name: "Synthetic", color: "#112233" };
       const makeBody = (code: string) => {
@@ -398,14 +410,14 @@ describe("Mermaid handoff drain", () => {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(201);
         });
-        expect(source.state.doc.toString()).toBe("graph TD!?");
+        expect(source.state.doc.toString()).toBe(`${incoming}?`);
         await act(async () => {
           await vi.advanceTimersByTimeAsync(350);
         });
         const resultNode = successor.fragment.get(0);
         if (!(resultNode instanceof Y.XmlElement))
           throw new Error("Expected persisted diagram");
-        expect(String(resultNode.getAttribute("code"))).toBe("graph TD!?");
+        expect(String(resultNode.getAttribute("code"))).toBe(`${incoming}?`);
         return source.state.doc.toString();
       } finally {
         vi.useRealTimers();
@@ -418,7 +430,7 @@ describe("Mermaid handoff drain", () => {
       }
     };
 
-    expect(await run()).toBe("graph TD!?");
+    expect(await run()).toBe("graph TD!\nA-->B?");
   });
 
   it("waits for the scheduled commit after a pre-effect drain and settles a reverted draft", async () => {
@@ -885,7 +897,7 @@ describe("Mermaid handoff drain", () => {
   );
 
   it.each(["changed", "equal"] as const)(
-    "matches ordinary remote CodeMirror undo for %s source and accepts an immediate key",
+    "accepts the immediate key and restarts undo only after rebasing the %s source",
     async (sourceMode) => {
       const run = async (mode: "ordinary" | "handoff") => {
         const user = { name: "Synthetic", color: "#112233" };
@@ -996,7 +1008,9 @@ describe("Mermaid handoff drain", () => {
               throw new Error("Missing Mermaid block");
             return String(block.getAttribute("code"));
           };
-          expect(getCode(currentTarget)).toBe(`${localCode}?`);
+          expect(getCode(currentTarget)).toBe(
+            `${mode === "handoff" ? incoming : localCode}?`,
+          );
           if (mode === "handoff") {
             expect(targetWrites).toBe(1);
             expect(outgoingWrites).toBe(0);
@@ -1034,7 +1048,132 @@ describe("Mermaid handoff drain", () => {
       };
       const ordinary = await run("ordinary");
       const handoff = await run("handoff");
-      expect(handoff).toEqual(ordinary);
+      expect(ordinary.afterSecondUndo).toBe("graph TD\nA-->B");
+      if (sourceMode === "equal") {
+        expect(handoff).toEqual(ordinary);
+      } else {
+        const incoming = "graph TD\nA-->B!\nB-->C";
+        expect(handoff).toEqual({
+          afterImmediateUndo: incoming,
+          afterSecondUndo: incoming,
+        });
+      }
+    },
+  );
+
+  it.each(["equal", "changed"] as const)(
+    "keeps selection and types into the installed %s clean source",
+    async (mode) => {
+      const { fragment, editor, handoff, sources, destroy } =
+        await openMermaidSources(["graph TD\nA-->B"]);
+      const source = sources.at(0);
+      if (source === undefined) throw new Error("Expected source editor");
+      const successorDoc = new Y.Doc();
+      const successorFragment = successorDoc.getXmlFragment("default");
+      const block = new Y.XmlElement("mermaidBlock");
+      const incoming =
+        mode === "changed" ? "graph TD\nA-->B\nB-->C" : "graph TD\nA-->B";
+      block.setAttribute("code", incoming);
+      successorFragment.insert(0, [block]);
+      const successorAwareness = new Awareness(successorDoc);
+      try {
+        const selection = EditorSelection.create(
+          [EditorSelection.range(2, 4), EditorSelection.range(8, 10)],
+          1,
+        );
+        act(() => {
+          source.focus();
+          source.dispatch({ selection });
+        });
+        const prepared = handoff.prepareInstall({
+          doc: successorDoc,
+          fragment: successorFragment,
+          awareness: successorAwareness,
+        });
+        if (prepared === null) throw new Error("Expected prepared successor");
+        act(() => prepared.install());
+        expect(EditorView.findFromDOM(source.contentDOM)).toBe(source);
+        expect(source.hasFocus).toBe(true);
+        expect(source.state.selection.eq(selection)).toBe(true);
+        expect(source.state.doc.toString()).toBe(incoming);
+        act(() =>
+          source.dispatch({
+            changes: { from: source.state.doc.length, insert: "!" },
+          }),
+        );
+        act(() => expect(drainEditorInput(editor)).toBe(true));
+        const installedBlock = successorFragment.get(0);
+        if (!(installedBlock instanceof Y.XmlElement))
+          throw new Error("Expected successor Mermaid block");
+        expect(installedBlock.getAttribute("code")).toBe(`${incoming}!`);
+        const outgoingBlock = fragment.get(0);
+        if (!(outgoingBlock instanceof Y.XmlElement))
+          throw new Error("Expected outgoing Mermaid block");
+        expect(outgoingBlock.getAttribute("code")).toBe("graph TD\nA-->B");
+      } finally {
+        successorAwareness.destroy();
+        successorDoc.destroy();
+        destroy();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "waits for delayed Android input before drain (changed=%s)",
+    async (changed) => {
+      const { editor, handoff, sources, destroy } = await openMermaidSources([
+        "graph TD",
+      ]);
+      const source = sources.at(0);
+      if (source === undefined) throw new Error("Expected source editor");
+      try {
+        vi.useFakeTimers();
+        const observer: unknown = "observer" in source ? source.observer : null;
+        if (!hasAndroidKeyQueue(observer))
+          throw new Error("Missing CodeMirror Android key delay");
+        act(() => {
+          source.focus();
+          source.dispatch({
+            selection: { anchor: changed ? source.state.doc.length : 0 },
+          });
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(32);
+        });
+        const wake = vi.fn();
+        const stop = handoff.onInputSettled(wake);
+        observer.delayAndroidKey("Backspace", 8);
+        expect(handoff.drain()).toBe(false);
+        if (changed) {
+          const line = source.contentDOM.querySelector(".cm-line");
+          if (!(line instanceof HTMLElement))
+            throw new Error("Missing source line");
+          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          let last = walker.nextNode();
+          for (let next = walker.nextNode(); next; next = walker.nextNode())
+            last = next;
+          if (!(last instanceof Text)) throw new Error("Missing source text");
+          last.deleteData(last.length - 1, 1);
+          window
+            .getSelection()
+            ?.setBaseAndExtent(last, last.length, last, last.length);
+        }
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(40);
+        });
+        expect(wake).toHaveBeenCalled();
+        stop();
+        expect(source.state.doc.toString()).toBe(
+          changed ? "graph T" : "graph TD",
+        );
+        act(() => expect(handoff.drain()).toBe(true));
+        expect(editor.state.doc.firstChild?.attrs.code).toBe(
+          changed ? "graph T" : "graph TD",
+        );
+      } finally {
+        vi.useRealTimers();
+        destroy();
+      }
     },
   );
 });

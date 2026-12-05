@@ -113,7 +113,7 @@ it("accepts removal of an idle diagram whose source is open with no outgoing edi
   }
 });
 
-it("matches the integration baseline's ordinary remote prepend behavior", async () => {
+it("edits the newly installed first diagram through the retained source", async () => {
   const first = body(["graph OLD"]);
   const next = body(["graph NEW", "graph OLD"]);
   const { hook, source, editor, handoff } = await open(first);
@@ -122,30 +122,26 @@ it("matches the integration baseline's ordinary remote prepend behavior", async 
     const proposal = handoff.prepareInstall(next);
     if (proposal === null) throw new Error("Expected a prepared handoff");
     act(() => proposal.install());
-    const retained = source.contentDOM.isConnected;
-    if (retained) {
-      vi.useFakeTimers();
-      act(() =>
-        source.dispatch({
-          changes: { from: source.state.doc.length, insert: "!" },
-        }),
-      );
-      act(() => {
-        vi.advanceTimersByTime(400);
-      });
-      vi.useRealTimers();
-    }
+    expect(source.contentDOM.isConnected).toBe(true);
+    expect(EditorView.findFromDOM(source.contentDOM)).toBe(source);
+    expect(editor.state.doc.firstChild?.attrs.code).toBe("graph NEW");
+    expect(source.state.doc.toString()).toBe("graph NEW");
+    vi.useFakeTimers();
+    act(() =>
+      source.dispatch({
+        changes: { from: source.state.doc.length, insert: "!" },
+      }),
+    );
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    vi.useRealTimers();
     const codes: string[] = [];
     editor.state.doc.descendants((node) => {
       if (node.type.name === "mermaidBlock")
         codes.push(String(node.attrs.code));
     });
-    // Measured with the same synthetic input on the integration base as a
-    // remote Yjs update; see found-outside-T1.md in this lane.
-    expect({ retained, codes }).toEqual({
-      retained: true,
-      codes: ["graph OLD!", "graph OLD"],
-    });
+    expect(codes).toEqual(["graph NEW!", "graph OLD"]);
   } finally {
     vi.useRealTimers();
     hook.unmount();
