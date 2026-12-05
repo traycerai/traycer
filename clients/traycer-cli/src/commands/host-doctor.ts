@@ -1,3 +1,4 @@
+import { previousAccountHoldMayBePresent } from "../host/previous-account-probe";
 import {
   hostDoctorResponseSchema,
   type HostDoctorIssue,
@@ -190,7 +191,9 @@ async function readRunningHostIssues(): Promise<
         errorName: errorFromUnknown(err).name,
       },
     );
-    const hold = await readPreviousAccount().catch(() => null);
+    const hold = (await previousAccountHoldMayBePresent(config.environment))
+      ? await readPreviousAccount().catch(() => null)
+      : null;
     return hold?.held === true
       ? {
           kind: "held",
