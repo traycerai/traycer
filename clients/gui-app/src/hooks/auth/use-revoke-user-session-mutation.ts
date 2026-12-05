@@ -14,6 +14,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 export interface RevokeUserSessionInput {
   readonly familyId: string;
   readonly useStepUpCredential: boolean;
+  readonly isCurrent: () => boolean;
 }
 
 interface RevokeUserSessionMutationContext {
@@ -59,7 +60,7 @@ export function useAuthRevokeUserSession(
     mutationFn: async (
       input: RevokeUserSessionInput,
     ): Promise<RevokeUserSessionResponse> => {
-      if (binding === null) {
+      if (binding === null || !input.isCurrent()) {
         throw new Error("Sign in to manage sessions.");
       }
       const result = await binding.auth.revokeUserSession(

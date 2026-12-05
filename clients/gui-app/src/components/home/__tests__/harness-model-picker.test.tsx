@@ -785,6 +785,17 @@ import {
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
+import {
+  bindAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+} from "@/lib/persist/preference-storage";
+import {
+  DesktopStateTestMain,
+  freshAccountRecords,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -1336,6 +1347,51 @@ async function openPickerByTriggerName(
   // The search label is scope-aware ("Search Codex models"), so match the stem.
   const input = await screen.findByRole("textbox", { name: /^Search/ });
   return input as HTMLInputElement;
+}
+
+function claudeProfilesForDropdown(): ProviderCliState["profiles"] {
+  return [
+    {
+      profileId: "ambient",
+      enabled: true,
+      kind: "ambient",
+      authType: "oauth",
+      label: "Terminal account",
+      auth: {
+        status: "authenticated",
+        badgeText: null,
+        label: null,
+        detail: null,
+      },
+      identity: null,
+      usageUpdatedAt: null,
+      rateLimitStatus: "unknown",
+      rateLimitLimitedScopes: null,
+      duplicateOfProfileId: null,
+      accentColor: null,
+      ambientDriftNotice: null,
+    },
+    {
+      profileId: "work-profile",
+      enabled: true,
+      kind: "managed",
+      authType: "oauth",
+      label: "Work",
+      auth: {
+        status: "authenticated",
+        badgeText: null,
+        label: null,
+        detail: null,
+      },
+      identity: null,
+      usageUpdatedAt: null,
+      rateLimitStatus: "unknown",
+      rateLimitLimitedScopes: null,
+      duplicateOfProfileId: null,
+      accentColor: null,
+      ambientDriftNotice: null,
+    },
+  ];
 }
 
 describe("<HarnessModelPicker />", () => {
@@ -3821,51 +3877,6 @@ describe("<HarnessModelPicker />", () => {
   // dropdown always renders (`profilesByHarnessId`, which the strip's profile
   // list draws from, deliberately stays default-host-scoped) - only the
   // capability data feeding the create-profile gate differs per host.
-  function claudeProfilesForDropdown(): ProviderCliState["profiles"] {
-    return [
-      {
-        profileId: "ambient",
-        enabled: true,
-        kind: "ambient",
-        authType: "oauth",
-        label: "Terminal account",
-        auth: {
-          status: "authenticated",
-          badgeText: null,
-          label: null,
-          detail: null,
-        },
-        identity: null,
-        usageUpdatedAt: null,
-        rateLimitStatus: "unknown",
-        rateLimitLimitedScopes: null,
-        duplicateOfProfileId: null,
-        accentColor: null,
-        ambientDriftNotice: null,
-      },
-      {
-        profileId: "work-profile",
-        enabled: true,
-        kind: "managed",
-        authType: "oauth",
-        label: "Work",
-        auth: {
-          status: "authenticated",
-          badgeText: null,
-          label: null,
-          detail: null,
-        },
-        identity: null,
-        usageUpdatedAt: null,
-        rateLimitStatus: "unknown",
-        rateLimitLimitedScopes: null,
-        duplicateOfProfileId: null,
-        accentColor: null,
-        ambientDriftNotice: null,
-      },
-    ];
-  }
-
   it("enables the create-new-profile row from the target host's capability even when the default host lacks it (S8)", async () => {
     // Default host: no OAuth login capability - if the gate read this (the
     // pre-fix bug) the row would be wrongly disabled.
@@ -6584,6 +6595,132 @@ describe("<HarnessModelPicker />", () => {
       expect(screen.queryByRole("textbox", { name: /^Search/ })).toBeNull();
     });
   });
+});
+
+describe("a profile created from the picker on the desktop", () => {
+  const HARNESS_MEMORY_KEY = "traycer-gui-app:composer-harness-memory";
+
+  function selectAccount(main: DesktopStateTestMain, userId: string): void {
+    const email = `${userId}@example.com`;
+    main.setSignedIn(userId, email);
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId, userName: userId, email },
+      contextMetadata: { userId, username: userId },
+    });
+  }
+
+  async function savedHarnessMemory(
+    main: DesktopStateTestMain,
+    accountId: string,
+  ): Promise<unknown> {
+    await main.flush();
+    const loaded = await freshAccountRecords(main, accountId);
+    if (loaded === null) throw new Error("the load was refused");
+    return loaded.records[HARNESS_MEMORY_KEY]?.value ?? null;
+  }
+
+  beforeEach(() => {
+    installCatalog();
+    queryMock.providerStates = [
+      providerCliStateWithProfiles({
+        providerId: "claude-code",
+        profiles: claudeProfilesForDropdown(),
+      }),
+    ];
+    useComposerHarnessMemoryStore.getState().resetForTests();
+    useProviderProfileAddFlowStore.getState().close();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetNegotiatedManifests();
+    resetActiveModelPickerForTests();
+    resetPaneActivationFocusIntentsForTests();
+    bindAccountPreferences(null);
+    useAuthStore.setState({
+      status: "signed-out",
+      profile: null,
+      contextMetadata: null,
+    });
+    useProviderProfileAddFlowStore.getState().close();
+    localStorage.clear();
+  });
+
+  it.each([
+    { edge: "Clear in another window", shown: "claude" },
+    { edge: "Clear in another window", shown: "codex" },
+    { edge: "switch to another account", shown: "claude" },
+    { edge: "no edge", shown: "claude" },
+  ] as const)(
+    "$edge while its sign-in is open, with $shown selected",
+    async ({ edge, shown }) => {
+      const main = await DesktopStateTestMain.create();
+      try {
+        await openDesktopPreferences(main.bridge);
+        selectAccount(main, "alice");
+        const harness = pickerHarness(undefined);
+        render(
+          <AccountPreferencesGate>
+            {harness.element(false, undefined)}
+          </AccountPreferencesGate>,
+        );
+        await waitFor(() =>
+          expect(installedAccountPreferences()).toBe("alice"),
+        );
+        await openPicker();
+        fireEvent.click(screen.getByRole("tab", { name: "Claude" }));
+        fireEvent.click(
+          screen.getByRole("menuitem", { name: "Add a profile" }),
+        );
+        const created =
+          useProviderProfileAddFlowStore.getState().onProfileCreated;
+        if (created === null) throw new Error("the add-profile flow is closed");
+        act(() =>
+          harness.store.getState().setSelection({
+            harnessId: shown,
+            modelSlug: shown === "claude" ? "claude-opus-4-7" : "gpt-5.5",
+            profileId: null,
+          }),
+        );
+
+        if (edge === "Clear in another window") {
+          const other = main.openWindow("window-2");
+          await act(() => other.clear({ requestId: "clear-during-sign-in" }));
+          await waitFor(() =>
+            expect(installedAccountPreferences()).toBe("alice"),
+          );
+        } else if (edge === "switch to another account") {
+          act(() => selectAccount(main, "bob"));
+          await waitFor(() =>
+            expect(installedAccountPreferences()).toBe("bob"),
+          );
+        }
+        const before = harness.store.getState().selection;
+        const owner = edge === "switch to another account" ? "bob" : "alice";
+        act(() => created("new-profile"));
+
+        const memory = useComposerHarnessMemoryStore.getState();
+        if (edge === "no edge") {
+          expect(memory.lastExplicitProfileByHarness).toEqual({
+            claude: "new-profile",
+          });
+          expect(await savedHarnessMemory(main, owner)).toMatchObject({
+            state: { lastExplicitProfileByHarness: { claude: "new-profile" } },
+          });
+          return;
+        }
+        expect(harness.store.getState().selection).toEqual(before);
+        expect(memory.lastExplicitProfileByHarness).toEqual({});
+        expect(memory.byHost).toEqual({});
+        expect(await savedHarnessMemory(main, owner)).toBeNull();
+      } finally {
+        cleanup();
+        bindAccountPreferences(null);
+        await main.close();
+      }
+    },
+  );
 });
 
 // Fire a leader digit straight through the scope stack (the picker registers

@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { app } from "electron";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,7 +83,7 @@ export function loadInitialWindowGeometrySync(): WindowGeometryState {
     return parseWindowGeometryState(JSON.parse(raw));
   } catch (err) {
     if (!hasErrorCode(err, "ENOENT")) {
-      log.warn("[window-geometry] load failed", { filePath: storePath(), err });
+      log.warn("[window-geometry] load failed", { error: loggableError(err) });
     }
     return EMPTY_GEOMETRY_STATE;
   }

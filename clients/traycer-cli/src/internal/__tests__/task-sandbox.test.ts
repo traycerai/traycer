@@ -20,10 +20,11 @@ import {
   ensureSandboxAwake,
   fetchSandboxCatalogueViaHttp,
   fetchTraycerModelsViaHttp,
-  listSandboxesViaHttp,
-  runSandboxVerbViaHttp,
+  listSandboxesViaHttpWithSignal,
+  runSandboxVerbViaHttpWithSignal,
   SANDBOX_WAKE_TIMEOUT_DETAIL,
   type SandboxCreateFetchResult,
+  type SandboxLifecycleVerbFetchResult,
 } from "../../../../shared/host-client/sandbox-control";
 import { fetchTeamEnvironmentViaHttp } from "../../../../shared/host-client/sandbox-secrets";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
@@ -43,6 +44,7 @@ import {
   SANDBOX_SELECTION,
   TASK_CLOUD_EMAIL,
   taskCloud,
+  taskCloudWithState,
 } from "./task-cloud-test-support";
 
 vi.mock("../iap-proxy-token", () => ({
@@ -71,8 +73,8 @@ vi.mock(
       fetchSandboxCatalogueViaHttp: vi.fn(),
       fetchTraycerModelsViaHttp: vi.fn(),
       createSandboxViaHttp: vi.fn(),
-      listSandboxesViaHttp: vi.fn(),
-      runSandboxVerbViaHttp: vi.fn(),
+      listSandboxesViaHttpWithSignal: vi.fn(),
+      runSandboxVerbViaHttpWithSignal: vi.fn(),
       ensureSandboxAwake: vi.fn((deps) => actual.ensureSandboxAwake(deps)),
     };
   },
@@ -92,8 +94,8 @@ vi.mock(
 const catalogueMock = vi.mocked(fetchSandboxCatalogueViaHttp);
 const modelsMock = vi.mocked(fetchTraycerModelsViaHttp);
 const createMock = vi.mocked(createSandboxViaHttp);
-const listMock = vi.mocked(listSandboxesViaHttp);
-const verbMock = vi.mocked(runSandboxVerbViaHttp);
+const listMock = vi.mocked(listSandboxesViaHttpWithSignal);
+const verbMock = vi.mocked(runSandboxVerbViaHttpWithSignal);
 const awakeMock = vi.mocked(ensureSandboxAwake);
 const teamEnvMock = vi.mocked(fetchTeamEnvironmentViaHttp);
 const waitMock = vi.mocked(waitForTaskHost);
@@ -259,6 +261,7 @@ function refusedAnswer(fields: {
 }
 
 beforeEach(() => {
+  listMock.mockReset();
   catalogueMock.mockResolvedValue({ kind: "ok", catalogue: catalogue() });
   teamEnvMock.mockResolvedValue({
     kind: "ok",
@@ -281,7 +284,68 @@ async function rejection(run: () => unknown): Promise<CliError> {
   throw new Error("expected a CliError");
 }
 
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolve = (_value: T): void => undefined;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 describe("planTaskSandbox", () => {
+  it("uses the adopted same-family bearer for both catalogue and team environment reads", async () => {
+    let syncReads = 0;
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => (syncReads < 2 ? "bearer-A" : "bearer-B"),
+      async () => {
+        syncReads += 1;
+        return "valid";
+      },
+      () => undefined,
+      undefined,
+    );
+
+    await planTaskSandbox(cloud, "acme", SANDBOX_SELECTION);
+
+    expect(catalogueMock).toHaveBeenCalledWith(
+      "https://server.traycer.ai",
+      "bearer-B",
+      "iap-token-fixture",
+      null,
+    );
+    expect(teamEnvMock).toHaveBeenCalledWith(
+      "https://authn.test",
+      "bearer-B",
+      "team-acme",
+    );
+  });
+
+  it("does not start catalogue work when the second credential read finds a different family", async () => {
+    let reads = 0;
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => "tok",
+      async () => {
+        reads += 1;
+        return reads === 1 ? "valid" : "lost";
+      },
+      () => undefined,
+      undefined,
+    );
+
+    const error = await rejection(() =>
+      planTaskSandbox(cloud, "acme", SANDBOX_SELECTION),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(reads).toBe(2);
+    expect(catalogueMock).not.toHaveBeenCalled();
+  });
+
   it("quotes the default Linux size for a personal sandbox", async () => {
     const plan = await planTaskSandbox(
       taskCloud(TASK_CLOUD_EMAIL),
@@ -485,6 +549,76 @@ describe("createTaskSandbox", () => {
 });
 
 describe("readyTaskSandbox", () => {
+  it("aborts an in-flight wake verb when the wake budget expires", async () => {
+    vi.useFakeTimers();
+    const wakeStarted = deferred<void>();
+    const wakeResult = deferred<SandboxLifecycleVerbFetchResult>();
+    const wakeSignal: { value: AbortSignal | null } = { value: null };
+    verbMock.mockImplementation(
+      (_base, _bearer, _proxy, _id, _verb, _gesture, _timeout, signal) => {
+        wakeSignal.value = signal;
+        wakeStarted.resolve(undefined);
+        return wakeResult.promise;
+      },
+    );
+
+    try {
+      const pending = rejection(() =>
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          summary({ state: "suspended", hostId: "host-sbx-1" }),
+          null,
+        ),
+      );
+      await wakeStarted.promise;
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      const error = await pending;
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+      expect(wakeSignal.value?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts an in-flight sandbox list poll when the wake budget expires", async () => {
+    vi.useFakeTimers();
+    const pollStarted = deferred<void>();
+    let pollSignal: AbortSignal | null | undefined;
+    listMock.mockImplementation((_url, _bearer, _proxy, signal) => {
+      pollSignal = signal;
+      return new Promise((resolve) => {
+        if (signal === null) throw new Error("poll signal was not provided");
+        signal.addEventListener(
+          "abort",
+          () => resolve({ kind: "unavailable", reason: "poll aborted" }),
+          { once: true },
+        );
+        pollStarted.resolve(undefined);
+      });
+    });
+
+    try {
+      const pending = rejection(() =>
+        readyTaskSandbox(
+          taskCloud(TASK_CLOUD_EMAIL),
+          "host-sbx-1",
+          summary({ state: "resuming", hostId: "host-sbx-1" }),
+          SANDBOX_SELECTION,
+        ),
+      );
+      await pollStarted.promise;
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      const error = await pending;
+      expect(error.code).toBe(CLI_ERROR_CODES.HOST_BUSY);
+      expect(pollSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not send a wake verb for an already awake sandbox", async () => {
     const accepted = summary({ state: "awake", hostId: "host-sbx-1" });
     expect(

@@ -1,3 +1,4 @@
+import { teamSandboxOwnerIdentity } from "@/lib/chats/team-sandbox-owner-identity";
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import {
   use,
@@ -1102,7 +1103,20 @@ function landingTileRef(
         sessionHostId: POOL_HOST_ID,
       });
     }
-    return { ...record, instanceId: uuidv4() };
+    const projected = Object.hasOwn(session.chats.byId, record.id)
+      ? session.chats.byId[record.id]
+      : null;
+    const sandboxOwner =
+      record.type === "chat" &&
+      projected !== null &&
+      projected.hostId === record.hostId
+        ? teamSandboxOwnerIdentity(record.hostId, projected.userId)
+        : undefined;
+    return {
+      ...record,
+      instanceId: uuidv4(),
+      ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),
+    };
   }
   const { chat } = landing;
   return makeCloudChatOpenTileRef({

@@ -1,3 +1,6 @@
+import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import { createCliWebSocketFactory } from "../internal/cli-websocket";
+import { CLI_CLIENT_IDENTITY } from "../cli-version";
 import { createInterface } from "node:readline/promises";
 import { readHostOwnershipViaHttp } from "@traycer-clients/shared/host-client/host-ownership";
 import { releaseTeamComputerViaHttp } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -13,7 +16,10 @@ import {
   confirmClaimedHostCredential,
   formatCredentialProvisionNote,
 } from "../host/install-auth";
-import { readHostPidMetadata } from "../host/pid-metadata";
+import {
+  isValidLocalHostWebsocketUrl,
+  readHostPidMetadata,
+} from "../host/pid-metadata";
 import {
   readRunningChatCount,
   runningChatsLine,
@@ -147,6 +153,12 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       case "network-error":
         throw claimRefused(CLI_ERROR_CODES.AUTH_NETWORK, CLAIM_WORDS.failed);
     }
+    await wakeOutgoingHost(
+      metadata?.hostId === endpoint.hostId &&
+        isValidLocalHostWebsocketUrl(metadata.websocketUrl)
+        ? metadata.websocketUrl
+        : endpoint.websocketUrl,
+    );
     const credentialProvision = await confirmClaimedHostCredential(ctx, {
       endpoint,
       beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
@@ -222,4 +234,49 @@ async function confirmClaim(ctx: CommandContext): Promise<boolean> {
 
 function claimRefused(code: CliErrorCode, message: string) {
   return cliError({ code, message, details: null, exitCode: 1 });
+}
+
+// Best effort: an older host can refuse this open without affecting the claim.
+async function wakeOutgoingHost(websocketUrl: string | null): Promise<void> {
+  if (websocketUrl === null) return;
+  try {
+    const socket = createCliWebSocketFactory().create(
+      websocketUrl,
+      "interactive",
+    );
+    await new Promise<void>((resolve) => {
+      let finished = false;
+      const timeout = setTimeout(finish, 1_000);
+      function finish(): void {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timeout);
+        try {
+          socket.close(1000, "claim-wake-complete");
+        } catch {
+          // The wake is advisory even if the socket cannot be closed.
+        }
+        resolve();
+      }
+      socket.onopen = () => {
+        try {
+          socket.send(
+            JSON.stringify({
+              kind: "open",
+              token: NO_HOST_TOKEN_PROBE,
+              manifest: {},
+              clientIdentity: CLI_CLIENT_IDENTITY,
+            }),
+          );
+        } catch {
+          finish();
+        }
+      };
+      socket.onmessage = finish;
+      socket.onerror = finish;
+      socket.onclose = finish;
+    });
+  } catch {
+    // The release already succeeded; confirmation proceeds independently.
+  }
 }

@@ -44,7 +44,7 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
-  createDebouncedDesktopPerWindowProjectionBridge,
+  createDesktopPerWindowProjectionBridge,
   setActiveDesktopPerWindowProjectionBridge,
 } from "@/lib/windows/per-window-projection-debounce";
 import { SPEC_A } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
@@ -192,8 +192,14 @@ function createControllableWindowsBridge(): ControllableWindowsBridge {
     },
     authSession: {
       get: () =>
-        Promise.resolve({ status: "signed-out", token: null, profile: null }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+        Promise.resolve({
+          status: "signed-out",
+          token: null,
+          profile: null,
+          credentialVersion: 0,
+        }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };
@@ -372,17 +378,14 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     const projectionWrite: { resolve: (() => void) | null } = {
       resolve: null,
     };
-    const projection = createDebouncedDesktopPerWindowProjectionBridge(
-      {
-        update: (patch) => {
-          expect(patch.canvasByTabId?.[MOVING.id]).toBeDefined();
-          return new Promise<void>((resolve) => {
-            projectionWrite.resolve = resolve;
-          });
-        },
+    const projection = createDesktopPerWindowProjectionBridge({
+      update: (patch) => {
+        expect(patch.canvasByTabId?.[MOVING.id]).toBeDefined();
+        return new Promise<{ readonly revision: number }>((resolve) => {
+          projectionWrite.resolve = () => resolve({ revision: 1 });
+        });
       },
-      60_000,
-    );
+    });
     setActiveDesktopPerWindowProjectionBridge(projection);
     setEpicCanvasDesktopProjectionBridge(projection);
     useEpicCanvasStore.getState().openTileInTab(MOVING.id, SPEC_A);

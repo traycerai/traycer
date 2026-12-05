@@ -34,6 +34,10 @@ export const epicAccessToast = scopedToastChannel("epic-access");
 export const authSessionExpiredToast =
   scopedToastChannel("auth-session")("expired");
 
+/** An interactive attempt failed while the saved session stayed open. */
+export const authSignInFailureToast =
+  scopedToastChannel("auth-session")("sign-in-failed");
+
 /**
  * A link-login QR opened while this phone is already signed in. Repeated scans
  * replace rather than stack: the answer is the same every time, and the second

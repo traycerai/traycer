@@ -1,7 +1,19 @@
+import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import { platform as osPlatform } from "node:os";
 import { config } from "../config";
+import { decideUnattendedStart } from "../host/lifecycle-admission";
+import {
+  effectiveModeOf,
+  probeDesktopPresenceLiveness,
+  readDesktopPresence,
+  readHostLifecyclePolicy,
+} from "../host/lifecycle-files";
 import { createCliLogger } from "../logger";
+import {
+  verifyServiceMutationAuthority,
+  withServiceMutationAuthority,
+} from "./mutation-authority";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CliInvocation } from "./cli-binary";
 import type { ServiceLabel } from "./label";
@@ -24,6 +36,12 @@ import {
 } from "./platforms/windows";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
+  OS_HOME_PROBE,
+  runsAnotherHome,
+  serviceManagerRunsThisHome,
+  stopForAnotherHome,
+} from "./home-binding";
+import {
   clearStopIntent,
   isSameStopIntent,
   readStopIntent,
@@ -33,7 +51,11 @@ import {
   type StopIntentIdentity,
 } from "../host/stop-intent";
 import { findLiveIncumbentHost } from "../host/incumbent-check";
-import type { SpawnEvidenceBaseline } from "../host/spawn-evidence";
+import {
+  captureSpawnEvidenceBaseline,
+  collectSpawnEvidence,
+  type SpawnEvidenceBaseline,
+} from "../host/spawn-evidence";
 import type { ForegroundHostRun } from "../host/foreground-host-run";
 import { hostHomeDir } from "../store/paths";
 import { guardedHostStop } from "./guarded-host-stop";
@@ -278,7 +300,8 @@ export interface ServiceController {
   uninstall(options: UninstallServiceOptions): Promise<void>;
   status(label: ServiceLabel): Promise<ServiceStatus>;
   stop(label: ServiceLabel, options: StopServiceOptions): Promise<void>;
-  start(label: ServiceLabel): Promise<void>;
+  /** Windows uses dataRoot to recognize the task and verify the start. */
+  start(label: ServiceLabel, dataRoot: string): Promise<void>;
   restart(label: ServiceLabel): Promise<void>;
   /**
    * The identity that the OS service manager will actually launch for this
@@ -756,6 +779,110 @@ export function withStopIntent(
 }
 
 /**
+ * Outermost: the routes that write, remove, replace or launch through the
+ * service, refused (or, for a removal, skipped) for a home the service does
+ * not run before anything is written - no invocation record, no stop intent,
+ * no registration.
+ *
+ * A launch (`start`, `restart`, the restart halves) would start or restart the
+ * other home's host, and stopping this home's host for a restart that cannot
+ * relaunch it would leave it down; so they are refused with the same sentence
+ * as a registration. `retireCompetingRegistration` keeps
+ * its never-throws contract and answers `not-applicable`: from this home there
+ * is no registration of its own to repair.
+ *
+ * `relaunchRegistration` answers the backend's registration for this home
+ * too. Its callers ask it before a launch, or after a launch went through,
+ * and the launch is what this decorator refuses, so a second home's update,
+ * provision or restart ends in that refusal. Answering `none` would end it
+ * instead in the callers' own answers for a missing registration ("restart
+ * required", or a yielded provision), which tell this home to repair a
+ * registration that is not its own.
+ */
+function withHomeBoundRegistration(
+  controller: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return {
+    ...controller,
+    install: async (options) => {
+      if (!runsThisHome())
+        throw runsAnotherHome("service install", options.label);
+      return controller.install(options);
+    },
+    takeoverDesktopRegistration: async (label) => {
+      if (!runsThisHome()) {
+        throw runsAnotherHome("service install --takeover", label);
+      }
+      return controller.takeoverDesktopRegistration(label);
+    },
+    // Nothing to remove: the registration under the label is the other
+    // home's. Skipped here, before the stop intent and the record
+    // transaction, so a removal that touches nothing writes nothing either.
+    uninstall: async (options) => {
+      if (runsThisHome()) return controller.uninstall(options);
+    },
+    retireCompetingRegistration: async (label) => {
+      if (!runsThisHome()) return { kind: "not-applicable" };
+      return controller.retireCompetingRegistration(label);
+    },
+    start: async (label, dataRoot) => {
+      if (!runsThisHome()) throw runsAnotherHome("service start", label);
+      return controller.start(label, dataRoot);
+    },
+    restart: async (label) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.restart(label);
+    },
+    stopForRestart: async (label, options) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.stopForRestart(label, options);
+    },
+    relaunchAfterRestart: async (label, stop) => {
+      if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+      return controller.relaunchAfterRestart(label, stop);
+    },
+  };
+}
+
+/**
+ * Innermost, beneath the stop intent: a stop for a home the service does not
+ * run never reaches the service manager (`stopForAnotherHome`).
+ */
+function withHomeBoundStop(
+  controller: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return {
+    ...controller,
+    stop: async (label, options) => {
+      if (runsThisHome()) return controller.stop(label, options);
+      return stopForAnotherHome(label, options);
+    },
+  };
+}
+
+/**
+ * The production stack around a platform backend. The home binding sits at
+ * both ends: outermost, so a registration, removal or launch from a home the
+ * service does not run is refused or skipped before any record or stop intent
+ * is written; and innermost, so a stop from such a home still announces the
+ * intent its own supervisor reads but never reaches the service manager. See
+ * `home-binding.ts`.
+ */
+export function withServiceHomeBinding(
+  backend: ServiceController,
+  runsThisHome: () => boolean,
+): ServiceController {
+  return withHomeBoundRegistration(
+    withCliInvocationRecord(
+      withStopIntent(withHomeBoundStop(backend, runsThisHome)),
+    ),
+    runsThisHome,
+  );
+}
+
+/**
  * Decorator order is load-bearing: the invocation-record decorator is the
  * OUTER one. Its uninstall first validates the state directory and acquires
  * the record transaction, and either can fail before the OS backend is ever
@@ -774,6 +901,7 @@ export function createServiceController():
   | ServiceController
   | WindowsServiceController {
   const platform = osPlatform();
+  const runsThisHome = (): boolean => serviceManagerRunsThisHome(OS_HOME_PROBE);
   const logger = createCliLogger(config.environment);
   logger.debug("Service controller resolving platform backend", {
     environment: config.environment,
@@ -783,23 +911,32 @@ export function createServiceController():
     logger.debug("Service controller selected macOS backend", {
       environment: config.environment,
     });
-    return withCliInvocationRecord(withStopIntent(createMacosController(null)));
+    return withServiceHomeBinding(createMacosController(null), runsThisHome);
   }
   if (platform === "linux") {
     logger.debug("Service controller selected Linux backend", {
       environment: config.environment,
     });
-    return withCliInvocationRecord(withStopIntent(createLinuxController(null)));
+    return withServiceHomeBinding(createLinuxController(null), runsThisHome);
   }
   if (platform === "win32") {
     logger.debug("Service controller selected Windows backend", {
       environment: config.environment,
     });
     const windows = createWindowsController(null, { now: epochMicrosNow });
+    // The two Windows-only routes write, run or start the same Scheduled
+    // Task, so a home the task does not run is refused before either touches
+    // it, as `withHomeBoundRegistration` refuses a restart or a start.
     return {
-      ...withCliInvocationRecord(withStopIntent(windows)),
-      prepareUnattendedHostSwap: windows.prepareUnattendedHostSwap,
-      startForWindowsRecovery: windows.startForWindowsRecovery,
+      ...withServiceHomeBinding(windows, runsThisHome),
+      prepareUnattendedHostSwap: async (label) => {
+        if (!runsThisHome()) throw runsAnotherHome("service restart", label);
+        return windows.prepareUnattendedHostSwap(label);
+      },
+      startForWindowsRecovery: async (label, canRun) => {
+        if (!runsThisHome()) throw runsAnotherHome("service start", label);
+        return windows.startForWindowsRecovery(label, canRun);
+      },
     };
   }
   logger.error(
@@ -816,6 +953,60 @@ export function createServiceController():
     details: { platform },
     exitCode: 1,
   });
+}
+
+/** Demand an unattended start while the migration owns the verified data location. */
+export async function startRelocatedHost(
+  label: ServiceLabel,
+  dataRoot: string,
+  verify: () => void,
+): Promise<boolean> {
+  return withDataRootPaths(dataRoot, () =>
+    withServiceMutationAuthority(
+      () => {
+        verify();
+        return Promise.resolve();
+      },
+      async () => {
+        const controller = createServiceController();
+        const status = await controller.status(label).catch(() => null);
+        await verifyServiceMutationAuthority();
+        if (status?.state === "running") return true;
+        const mode = effectiveModeOf(
+          await readHostLifecyclePolicy(label.environment),
+        );
+        const presence =
+          mode === "background"
+            ? null
+            : await readDesktopPresence(label.environment);
+        const liveness =
+          presence?.kind === "valid"
+            ? await probeDesktopPresenceLiveness(presence.record)
+            : null;
+        if (decideUnattendedStart(mode, liveness) === "park") {
+          await verifyServiceMutationAuthority();
+          return false;
+        }
+        const baseline =
+          osPlatform() === "win32"
+            ? await captureSpawnEvidenceBaseline(label.environment)
+            : null;
+        await controller.start(label, dataRoot);
+        const started = await controller.status(label).catch(() => null);
+        if (started === null) return false;
+        if (started.state === "running") return true;
+        const evidence =
+          baseline === null
+            ? null
+            : await collectSpawnEvidence(baseline, label.environment).catch(
+                () => null,
+              );
+        if (evidence?.kind === "terminal-marker")
+          throw new Error("The relocated host failed to start");
+        return false;
+      },
+    ),
+  );
 }
 
 /**

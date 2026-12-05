@@ -3703,8 +3703,10 @@ function createTestDesktopBridge(
           status: "signed-out" as const,
           token: null,
           profile: null,
+          credentialVersion: 0,
         }),
-      set: () => Promise.resolve({ outcome: "accepted" as const }),
+      set: () =>
+        Promise.resolve({ outcome: "accepted" as const, credentialVersion: 0 }),
       onChange: () => ({ dispose: () => undefined }),
     },
   };
@@ -7625,6 +7627,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       const TAB_ID = `tab-${host}-body-${String(dirty)}-${nextGuid}`;
       const ARTIFACT_ID = "spec-pool-body";
       const EPOCH = "body-epoch-1";
+      resetAuth("signed-in", "synthetic-user");
       const controller = getEpicSessionController();
       const registry = __getOpenEpicRegistryForTests();
       const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
@@ -7657,6 +7660,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       });
       const originalHandle = registry.peek(EPIC_ID);
       assertTestFixture(originalHandle, "expected pool task handle");
+      expect(originalHandle.userId).toBe("synthetic-user");
       const releaseBody = originalHandle.store
         .getState()
         .acquireArtifactBodyLease(ARTIFACT_ID);
@@ -9677,15 +9681,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     },
   );
 
-  // Held from the swap with no seed served, the display retries a terminally
-  // unavailable successor body only on editor remount. Until the accepted seed
-  // arrives it is held; then a word typed into it is carried once, and a clean
-  // display is released at once with nothing to carry.
+  // A held editor gets one automatic retry after the first terminal refusal,
+  // then parks through unmount until a genuine remount. At the accepted seed,
+  // a typed word is carried once and a clean display is released without carry.
   it.each([
     { caseName: "a word typed into the held body", typeWord: true },
     { caseName: "nothing typed", typeWord: false },
   ])(
-    "retries a terminally unavailable held body only on editor remount, then carries or releases it at the accepted seed ($caseName)",
+    "allows one automatic retry, then parks until remount and carries or releases at the accepted seed ($caseName)",
     async ({ typeWord }) => {
       const EPIC_ID = "epic-held-terminal-body-retry";
       const TAB_ID = "tab-held-terminal-body-retry";
@@ -9766,7 +9769,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getState()
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(outgoingFragment, "expected outgoing editor body");
-      const handoff = registerRecordingBodyEditorHandoff(
+      let handoff = registerRecordingBodyEditorHandoff(
         sourceHandle,
         ARTIFACT_ID,
         () => true,
@@ -9862,28 +9865,16 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           ],
         ).toBe("unavailable"),
       );
-      expect(registry.heldArtifactBody(EPIC_ID, ARTIFACT_ID)).not.toBeNull();
-      expect(outgoingFragment.toJSON()).toContain("host revision");
-      expect(outgoingFragment.toJSON().includes("post-hold edit")).toBe(
-        typeWord,
-      );
-      expect(observerStop).toBeDefined();
-      const firstMountedStop = observerStop;
-      assertTestFixture(firstMountedStop, "expected mounted observer cleanup");
-      firstMountedStop();
-      observerStop = undefined;
-      expect(successorSession.bodyLanes).toHaveLength(1);
-
-      observerStop = observeArtifactBodyEditorMount(
-        ARTIFACT_ID,
-        successorHandle,
-        sourceHandle,
-      );
-      assertTestFixture(observerStop, "expected remounted body observer");
       await waitFor(() => expect(successorSession.bodyLanes).toHaveLength(2));
       const secondLane = successorSession.bodyLanes.at(1);
-      assertTestFixture(secondLane, "expected the one remount retry lane");
+      assertTestFixture(
+        secondLane,
+        "expected the held editor's automatic retry lane",
+      );
       reportTerminalBodyUnavailable(secondLane, SUCCESSOR_EPOCH);
+      await act(async () => {
+        await successorWorker.flush();
+      });
       await waitFor(() =>
         expect(
           successorHandle.store.getState().artifactRooms.stateByArtifactId[
@@ -9897,10 +9888,18 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         typeWord,
       );
       expect(tabRequiresCloseConfirm(closeTab)).toBe(true);
-      const secondMountedStop = observerStop;
-      assertTestFixture(secondMountedStop, "expected second observer cleanup");
-      secondMountedStop();
+      expect(successorSession.bodyLanes).toHaveLength(2);
+      expect(observerStop).toBeDefined();
+      const firstMountedStop = observerStop;
+      assertTestFixture(firstMountedStop, "expected mounted observer cleanup");
+      firstMountedStop();
       observerStop = undefined;
+      handoff.unregister();
+      await act(async () => {
+        await sourceWorker.flush();
+        await successorWorker.flush();
+      });
+      expect(sourceHandle.mountedBodyIds?.()).not.toContain(ARTIFACT_ID);
       expect(successorSession.bodyLanes).toHaveLength(2);
 
       observerStop = observeArtifactBodyEditorMount(
@@ -9908,10 +9907,20 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         successorHandle,
         sourceHandle,
       );
-      assertTestFixture(observerStop, "expected observer after second refusal");
+      assertTestFixture(observerStop, "expected remounted body observer");
+      handoff = registerRecordingBodyEditorHandoff(
+        sourceHandle,
+        ARTIFACT_ID,
+        () => true,
+      );
       await waitFor(() => expect(successorSession.bodyLanes).toHaveLength(3));
       const acceptedLane = successorSession.bodyLanes.at(2);
-      assertTestFixture(acceptedLane, "expected accepted-seed body lane");
+      assertTestFixture(acceptedLane, "expected the remount retry lane");
+      const secondMountedStop = observerStop;
+      assertTestFixture(secondMountedStop, "expected second observer cleanup");
+      secondMountedStop();
+      observerStop = undefined;
+      expect(successorSession.bodyLanes).toHaveLength(3);
       const acceptedSeed = new Y.Doc();
       docs.push(acceptedSeed);
       Y.applyUpdate(acceptedSeed, Y.encodeStateAsUpdate(sourceSeed));
@@ -21908,6 +21917,115 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       });
     }
 
+    function paragraphIdentity(
+      doc: Y.Doc,
+      artifactId: string,
+      text: string,
+    ): {
+      readonly paragraph: { readonly client: number; readonly clock: number };
+      readonly textType: { readonly client: number; readonly clock: number };
+      readonly textItems: readonly {
+        readonly client: number;
+        readonly clock: number;
+        readonly content: string;
+      }[];
+    } {
+      const paragraph = doc
+        .getXmlFragment(artifactBodyFragmentName(artifactId))
+        .toArray()
+        .find(
+          (node) =>
+            node instanceof Y.XmlElement &&
+            node.get(0) instanceof Y.XmlText &&
+            node.get(0).toJSON() === text,
+        );
+      if (!(paragraph instanceof Y.XmlElement) || paragraph._item === null) {
+        throw new Error(`expected an identified paragraph containing ${text}`);
+      }
+      const textType = paragraph.get(0);
+      if (!(textType instanceof Y.XmlText) || textType._item === null) {
+        throw new Error(`expected identified text in paragraph ${text}`);
+      }
+      const textItems: {
+        client: number;
+        clock: number;
+        content: string;
+      }[] = [];
+      for (let item = textType._start; item !== null; item = item.right) {
+        if ("str" in item.content && typeof item.content.str === "string") {
+          textItems.push({
+            client: item.id.client,
+            clock: item.id.clock,
+            content: item.content.str,
+          });
+        }
+      }
+      return {
+        paragraph: {
+          client: paragraph._item.id.client,
+          clock: paragraph._item.id.clock,
+        },
+        textType: {
+          client: textType._item.id.client,
+          clock: textType._item.id.clock,
+        },
+        textItems,
+      };
+    }
+
+    function expectTranslatedOrderAndIdentity(
+      rig: DirtyComputerBodyRig,
+      served: {
+        readonly pool: PoolCarrySuccessorRig;
+        readonly guid: string;
+        readonly seed: Y.Doc;
+      },
+      expectedBody: readonly string[],
+    ): void {
+      const { pool, guid, seed } = served;
+      const writes = pool.firstLane.updates;
+      expect(writes).toHaveLength(1);
+      const replay = writes.at(0);
+      assertTestFixture(replay, "expected one translated body frame");
+      expect(replay.docGuid).toBe(guid);
+      const peerIdentity = paragraphIdentity(
+        seed,
+        rig.artifactId,
+        "other window",
+      );
+      const seedUpdate = Y.encodeStateAsUpdate(seed);
+      const arrivalOrders = [
+        [seedUpdate, replay.update],
+        [replay.update, seedUpdate],
+      ] as const;
+      const mergedDocs = arrivalOrders.map((updates) => {
+        const merged = new Y.Doc();
+        onTestFinished(() => merged.destroy());
+        for (const update of updates) Y.applyUpdate(merged, update);
+        return merged;
+      });
+      const mergedBodies = mergedDocs.map((doc) =>
+        artifactParagraphTexts(
+          doc.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
+        ),
+      );
+      expect(mergedBodies[0]).toEqual(mergedBodies[1]);
+      expect(mergedBodies[0]).toEqual(expectedBody);
+      expect(shownBy(pool.handle, rig.artifactId)).toEqual(mergedBodies[0]);
+      for (const body of mergedBodies) {
+        for (const text of expectedBody) {
+          expect(body.filter((candidate) => candidate === text)).toHaveLength(
+            1,
+          );
+        }
+      }
+      for (const doc of mergedDocs) {
+        expect(paragraphIdentity(doc, rig.artifactId, "other window")).toEqual(
+          peerIdentity,
+        );
+      }
+    }
+
     function shownBy(
       handle: { store: PoolCarrySuccessorRig["handle"]["store"] },
       artifactId: string,
@@ -22001,10 +22119,13 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         publishedSeq: 6,
       });
       const saved = await expectCarriedOnce(rig, served, "tk2");
-      expect(served.pool.firstLane.updates).toHaveLength(1);
-      const body = [PUBLISHED, "tk1", "other window", "tk2"];
-      expect(shownBy(served.pool.handle, rig.artifactId)).toEqual(body);
-      expect(saved).toEqual(body);
+      expect(saved).toContain("tk2");
+      expectTranslatedOrderAndIdentity(rig, served, [
+        PUBLISHED,
+        "tk1",
+        "tk2",
+        "other window",
+      ]);
     });
 
     /**
@@ -22150,11 +22271,11 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         });
         expect(writer.suspensions).not.toContain(true);
         await expectCarriedOnce(rig, served, word);
-        expect(shownBy(served.pool.handle, rig.artifactId)).toEqual([
+        expectTranslatedOrderAndIdentity(rig, served, [
           PUBLISHED,
           "tk1",
-          "other window",
           word,
+          "other window",
         ]);
       },
     );

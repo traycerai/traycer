@@ -15,6 +15,17 @@ import {
   vi,
 } from "vitest";
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
+import { SERVICE_RUNS_ANOTHER_HOME } from "../../service/home-binding";
+import type { stopHostForRestartWithAttempt } from "../update-mutation";
+import type {
+  CompetingRegistrationRetirement,
+  InstallServiceOptions,
+  RestartStop,
+  ServiceController,
+  ServiceLabel,
+  StopServiceOptions,
+  UninstallServiceOptions,
+} from "../../service";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it: the
 // `store/paths` mock below overrides `hostHomeDir`/`hostInstallDir`/
@@ -153,6 +164,7 @@ const mocks = vi.hoisted(() => ({
   assertHostNotBusy: vi.fn(),
   serviceStatus: vi.fn(),
   relaunchRegistration: vi.fn(),
+  serviceControllerFactory: null as (() => unknown) | null,
   applyHostWithAttempt: vi.fn(),
   stopHostForRestartWithAttempt: vi.fn(),
   relaunchHostAfterRestartWithAttempt: vi.fn(),
@@ -471,10 +483,11 @@ vi.mock("../busy-check", () => ({
 vi.mock("../../service", () => ({
   // A machine whose service is registered for this home: the activation arm
   // reads it before any stop (`HOST_UPDATE_RESTART_REQUIRED` otherwise).
-  createServiceController: () => ({
-    status: mocks.serviceStatus,
-    relaunchRegistration: mocks.relaunchRegistration,
-  }),
+  createServiceController: () =>
+    mocks.serviceControllerFactory?.() ?? {
+      status: mocks.serviceStatus,
+      relaunchRegistration: mocks.relaunchRegistration,
+    },
   serviceLabelFor: (environment: string) => ({
     id: `ai.traycer.host.${environment}`,
     displayName: "Traycer Host",
@@ -1170,6 +1183,7 @@ const progress = (stage: string, percent: number | null): ProgressInfo => ({
  * still overrides an individual mock on top of this wiring.
  */
 function armWorld(): void {
+  mocks.serviceControllerFactory = null;
   mocks.disk.current = null;
   mocks.deadWriterIds = new Set<string>();
   mocks.writes.length = 0;
@@ -7116,6 +7130,95 @@ describe("acceptance: cells with no legacy ancestor", () => {
     expect(record.error).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
       message: expect.stringContaining("no Traycer host service is registered"),
+    });
+  });
+
+  it("a second-home activation with a registered service refuses before stopping and never reports restart required", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const crashed = await crashAtRestarting("2.0.0");
+    await editRecordOnDisk((parsed) => {
+      parsed.continuation = "activate";
+    });
+    await requireRecord();
+
+    const service =
+      await vi.importActual<typeof import("../../service")>("../../service");
+    const label: ServiceLabel = service.serviceLabelFor(ENVIRONMENT);
+    const backendCalls: string[] = [];
+    const backend: ServiceController = {
+      install: async (_options: InstallServiceOptions) => {
+        backendCalls.push("install");
+      },
+      uninstall: async (_options: UninstallServiceOptions) => {
+        backendCalls.push("uninstall");
+      },
+      status: async () => {
+        backendCalls.push("status");
+        return {
+          state: "not-installed",
+          version: null,
+          listenUrl: null,
+          pid: null,
+        };
+      },
+      stop: async (
+        _serviceLabel: ServiceLabel,
+        _options: StopServiceOptions,
+      ) => {
+        backendCalls.push("stop");
+      },
+      start: async () => {
+        backendCalls.push("start");
+      },
+      restart: async () => {
+        backendCalls.push("restart");
+      },
+      stopForRestart: async (): Promise<RestartStop> => {
+        backendCalls.push("stopForRestart");
+        return { forcedRecycle: false };
+      },
+      relaunchAfterRestart: async () => {
+        backendCalls.push("relaunchAfterRestart");
+      },
+      relaunchRegistration: async () => {
+        backendCalls.push("relaunchRegistration");
+        return { kind: "registered" };
+      },
+      hostStartAdoptionLabel: async () => label.id,
+      takeoverDesktopRegistration: async () => ({ kind: "not-applicable" }),
+      retireCompetingRegistration:
+        async (): Promise<CompetingRegistrationRetirement> => ({
+          kind: "not-applicable",
+        }),
+    };
+    const boundController = service.withServiceHomeBinding(
+      backend,
+      () => false,
+    );
+    mocks.serviceControllerFactory = () => boundController;
+    mocks.stopHostForRestartWithAttempt.mockImplementationOnce(
+      async (
+        _capability: Parameters<typeof stopHostForRestartWithAttempt>[0],
+        _contenderOptions: Parameters<typeof stopHostForRestartWithAttempt>[1],
+        controller: Parameters<typeof stopHostForRestartWithAttempt>[2],
+        serviceLabel: Parameters<typeof stopHostForRestartWithAttempt>[3],
+        options: Parameters<typeof stopHostForRestartWithAttempt>[4],
+      ) => controller.stopForRestart(serviceLabel, options),
+    );
+
+    await expect(runUpdate({})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
+      message: `service restart: ${SERVICE_RUNS_ANOTHER_HOME}`,
+    });
+
+    expect(backendCalls).toEqual(["relaunchRegistration"]);
+    expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
+    const record = await requireRecord();
+    expect(record.attemptId).toBe(crashed.attemptId);
+    expect(record.phase).toBe("failed");
+    expect(record.error).toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
     });
   });
 

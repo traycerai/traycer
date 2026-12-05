@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   releasedHostUpdateShutdown,
   updateShutdownDeferred,
@@ -48,6 +49,11 @@ import {
   type ServiceRegistrationWarning,
 } from "./registration-owner";
 import { withServiceInstallReport } from "./registration-repair";
+import {
+  OS_HOME_PROBE,
+  runsAnotherHome,
+  serviceManagerRunsThisHome,
+} from "./home-binding";
 
 // Windows only: the pre-swap stop kills every process the slot scan can
 // see, but a handle it cannot (an orphaned child whose CWD is inside
@@ -157,6 +163,12 @@ export interface BootstrapServiceOptions {
 
 export interface CreateServiceInstallLifecycleOptions {
   readonly environment: Environment;
+  /** The command a home the service does not run is refused as. */
+  readonly command:
+    | "host install"
+    | "host update"
+    | "host apply"
+    | "host ensure";
   // When non-null, the lifecycle will register and start the OS
   // service after a successful swap if `priorState === "not-installed"`.
   // When null, the lifecycle leaves an unregistered service alone
@@ -257,6 +269,13 @@ export function createServiceInstallLifecycle(
     // The stop below either resolved or threw; a denial never reaches this.
     beforeSwapCommit: () => options.hooks.beforeSwapCommit(),
     beforeSwap: async () => {
+      // Before the service's status is read: for a home the service does not
+      // run, that status is the other home's host. Every way on from here
+      // stops a host for a swap and then starts it through the service, which
+      // would refuse after this home's host was already down.
+      if (!serviceManagerRunsThisHome(OS_HOME_PROBE)) {
+        throw runsAnotherHome(options.command, label);
+      }
       const status = await controller.status(label);
       state.priorState = status.state;
       const shutdown = options.force
@@ -637,7 +656,7 @@ export function createServiceInstallLifecycle(
                         ? controller.relaunchAfterRestart(label, {
                             forcedRecycle: true,
                           })
-                        : controller.start(label),
+                        : controller.start(label, traycerDataRoot()),
                   );
                 })(),
               );
@@ -882,7 +901,11 @@ export function createBytesOnlyInstallLifecycle(
       await withServiceMutationAuthority(verifyMutationCapability, () =>
         controller.stop(label, { force: false, ...shutdown }),
       );
-      hostWasRunning = hostWasRunningBefore(status.state);
+      // A service that runs another home reports that home's host; its
+      // start would be refused, so there is nothing of ours to put back.
+      hostWasRunning =
+        serviceManagerRunsThisHome(OS_HOME_PROBE) &&
+        hostWasRunningBefore(status.state);
     },
     // Only Windows ever stopped anything here, so only Windows has anything
     // to put back - and only when a host was actually RUNNING to begin with.
@@ -899,7 +922,7 @@ export function createBytesOnlyInstallLifecycle(
           publishHostStartAdoption,
           controller,
           label,
-          () => controller.start(label),
+          () => controller.start(label, traycerDataRoot()),
         ),
       ).catch((cause: unknown) => {
         throw reportRelaunchRefusedAfterInstallStop(label, cause);

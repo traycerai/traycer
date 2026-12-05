@@ -25,10 +25,14 @@ import { runDeviceAuthFlow } from "../../auth/login-flow";
 import { buildLoginCommand, loginCommand } from "../login";
 import { logoutCommand } from "../logout";
 import * as cliHostTokens from "../../internal/cli-host-tokens";
+import { createCliCredentialsStore } from "../../store/credentials-store";
 import { runHostStart } from "../host-start";
 import { runHostStartCommand } from "../host-start-command";
 import { config } from "../../config";
-import type { HostCredentialProvisionOutcome } from "../../host/credential-provisioning";
+import type {
+  HostCredentialProvisionOutcome,
+  ProvisionHostCredentialOptions,
+} from "../../host/credential-provisioning";
 import { noopLogger } from "../../logger";
 import type { CommandContext, CommandResult } from "../../runner/runner";
 import type { RuntimeContext } from "../../runner/runtime";
@@ -38,18 +42,28 @@ import {
   createHostTokenFilePersistence,
   hostTokensPath,
 } from "@traycer-clients/shared/auth/host-token-file";
-import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
+import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
+import { hostTokenSessionKey } from "@traycer-clients/shared/auth/host-token-store";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { readCredentialsFile } from "@traycer/protocol/config/credentials";
+import { quarantinePath } from "@traycer/protocol/config/credentials-mutation";
+import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
+import type { StreamWebSocketMessageEvent } from "@traycer/protocol/host-transport/stream-websocket";
+import type {
+  WebSocketCloseEvent,
+  WebSocketErrorEvent,
+  WebSocketMessageEvent,
+  WebSocketOpenEvent,
+} from "@traycer/protocol/host-transport/websocket";
 
 // `traycer login` persists the sign-in, then hands a host that is already
 // running its credential. The device poll, the access-token probe, and the
 // browser open are stubbed (they leave the machine). The credentials store
 // and the pid-metadata read stay real, so a pid.json in this file's temp
 // home is what decides whether anything is dialed. The dial itself is
-// `provisionInstalledHostCredential`; its ack/mint loop has its own suite
-// and a 30s budget, so this file stubs that one function and asserts what
-// login does with the outcome and whether login invoked it.
+// `provisionInstalledHostCredential`; most cases stub that function to focus
+// on login wiring, while the recovery cases below drive the real stream client
+// and provisioning loop over a scripted socket.
 
 const mocks = vi.hoisted(() => ({
   provisionInstalledHostCredential: vi.fn(),
@@ -58,6 +72,21 @@ const mocks = vi.hoisted(() => ({
   rejectNextCredentialsRead: false,
   refuseSidecarFinalize: "",
   refuseCacheRemoval: "",
+  useActualProvisioning: false,
+  skipFinalHostPassMint: false,
+  hostCredentialProvisioned: false,
+  hostCredentialCapability: true,
+  hostCredentialAckCount: 0,
+  hostCredentialActiveAfterAcks: Number.POSITIVE_INFINITY,
+  stateCarryingIncompatibleManifest: false,
+  streamSockets: [] as Array<{
+    onopen: ((event: WebSocketOpenEvent) => void) | null;
+    onmessage: ((event: StreamWebSocketMessageEvent) => void) | null;
+    onerror: ((event: WebSocketErrorEvent) => void) | null;
+    onclose: ((event: WebSocketCloseEvent) => void) | null;
+    send: (data: string | Uint8Array) => void;
+    close: (_code: number, _reason: string) => void;
+  }>,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -93,16 +122,142 @@ vi.mock("../host-start", async (importOriginal) => {
   return { ...actual, runHostStart: vi.fn() };
 });
 
-vi.mock("../../host/credential-provisioning", () => ({
-  provisionInstalledHostCredential: (options: {
-    readonly environment: string;
-    readonly auth: {
-      readonly token: string;
-      readonly authnBaseUrl: string;
-      readonly userId: string;
-    };
-  }): Promise<HostCredentialProvisionOutcome> =>
-    mocks.provisionInstalledHostCredential(options),
+vi.mock("../../host/credential-provisioning", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/credential-provisioning")>();
+  return {
+    ...actual,
+    provisionInstalledHostCredential: (
+      options: ProvisionHostCredentialOptions,
+    ): Promise<HostCredentialProvisionOutcome> =>
+      mocks.useActualProvisioning
+        ? actual.provisionInstalledHostCredential(options)
+        : mocks.provisionInstalledHostCredential(options),
+  };
+});
+
+vi.mock("../../internal/cli-host-tokens", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/cli-host-tokens")>();
+  return {
+    ...actual,
+    openCliHostSession: (
+      auth: Parameters<typeof actual.openCliHostSession>[0],
+      hostId: string,
+      fresh: boolean,
+      signal: AbortSignal | null,
+    ) =>
+      mocks.skipFinalHostPassMint && fresh
+        ? Promise.resolve({
+            kind: "failed" as const,
+            failure: {
+              kind: "unavailable" as const,
+              detail: "post-login pass mint is outside this handshake test",
+            },
+          })
+        : actual.openCliHostSession(auth, hostId, fresh, signal),
+  };
+});
+
+vi.mock("../../../../shared/host-transport/whatwg-stream-ws-factory", () => ({
+  createWhatwgStreamWebSocketFactory: () => ({
+    create: () => {
+      const socket = {
+        onopen: null as ((event: WebSocketOpenEvent) => void) | null,
+        onmessage: null as
+          | ((event: StreamWebSocketMessageEvent) => void)
+          | null,
+        onerror: null as ((event: WebSocketErrorEvent) => void) | null,
+        onclose: null as ((event: WebSocketCloseEvent) => void) | null,
+        send(data: string | Uint8Array): void {
+          if (typeof data !== "string") return;
+          const frame: unknown = JSON.parse(data);
+          if (typeof frame !== "object" || frame === null) return;
+          if (Reflect.get(frame, "kind") === "hostCredentialProvision") {
+            mocks.hostCredentialProvisioned = true;
+            return;
+          }
+          if (Reflect.get(frame, "kind") !== "open") return;
+          const manifest = Reflect.get(frame, "manifest");
+          const optionalManifest = Reflect.get(frame, "optionalManifest");
+          mocks.hostCredentialAckCount += 1;
+          queueMicrotask(() => {
+            socket.onmessage?.({
+              type: "text",
+              data: JSON.stringify({
+                kind: "openAck",
+                manifest: mocks.stateCarryingIncompatibleManifest
+                  ? {}
+                  : manifest,
+                optionalManifest,
+                capabilities: mocks.hostCredentialCapability
+                  ? ["hostCredentialProvision"]
+                  : [],
+                hostCredentialState:
+                  mocks.hostCredentialProvisioned ||
+                  mocks.hostCredentialAckCount >=
+                    mocks.hostCredentialActiveAfterAcks
+                    ? "active"
+                    : "missing",
+              }),
+            });
+          });
+        },
+        close(_code: number, _reason: string): void {},
+      };
+      mocks.streamSockets.push(socket);
+      queueMicrotask(() => socket.onopen?.({ type: "open" }));
+      return socket;
+    },
+  }),
+}));
+
+vi.mock("../../internal/cli-websocket", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/cli-websocket")>();
+  const { scriptedLocalWebSocketFactories } =
+    await import("../../__tests__/support/scripted-local-websocket-factories");
+  return {
+    ...actual,
+    createCliLocalStreamWebSocketFactory:
+      scriptedLocalWebSocketFactories.createCliLocalStreamWebSocketFactory,
+  };
+});
+
+vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => ({
+  createWhatwgWebSocketFactory: () => ({
+    create: () => {
+      const socket = {
+        onopen: null as ((event: WebSocketOpenEvent) => void) | null,
+        onmessage: null as ((event: WebSocketMessageEvent) => void) | null,
+        onerror: null as ((event: WebSocketErrorEvent) => void) | null,
+        onclose: null as ((event: WebSocketCloseEvent) => void) | null,
+        send(data: string | Uint8Array): void {
+          if (typeof data !== "string") return;
+          const frame: unknown = JSON.parse(data);
+          if (
+            typeof frame !== "object" ||
+            frame === null ||
+            Reflect.get(frame, "kind") !== "open"
+          )
+            return;
+          queueMicrotask(() => {
+            socket.onmessage?.({
+              data: JSON.stringify({
+                kind: "openAck",
+                manifest: Reflect.get(frame, "manifest"),
+                optionalManifest: Reflect.get(frame, "optionalManifest"),
+                capabilities: [],
+              }),
+            });
+          });
+        },
+        close(_code: number, _reason: string): void {},
+      };
+      queueMicrotask(() => socket.onopen?.({ type: "open" }));
+      return socket;
+    },
+  }),
 }));
 
 vi.mock("../../../../shared/auth/device-auth", async (importOriginal) => {
@@ -175,9 +330,31 @@ const PROVISIONED_LINE = `${SIGNED_IN_LINE} Host authorized.`;
 const UNREACHABLE_LINE =
   SIGNED_IN_LINE +
   " Host authorization not confirmed (the host did not respond in time) - run `traycer host doctor` to see how to fix it.";
-const DEVICE_TOKEN = "minted-bearer";
+function familyBearer(familyId: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none" })).toString(
+    "base64url",
+  );
+  const payload = Buffer.from(JSON.stringify({ familyId })).toString(
+    "base64url",
+  );
+  return `${header}.${payload}.`;
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+} {
+  let resolvePromise: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    resolvePromise = resolve;
+  });
+  return { promise, resolve: (value) => resolvePromise(value) };
+}
+
+const DEVICE_TOKEN = familyBearer("login-family");
 const TOKEN_LOGIN_BEARER = "captured-bearer";
 const RUNNING_HOST_URL = "ws://127.0.0.1:7100/rpc";
+const RECOVERING_HOST_ID = "44444444-4444-4444-8444-444444444444";
 
 const authorizedDevice: DeviceAuthorizationResult = {
   kind: "started",
@@ -257,15 +434,19 @@ async function removeHostPid(): Promise<void> {
   await rm(pidPath(), { force: true });
 }
 
-async function writeHostPid(pid: number): Promise<void> {
+async function writeHostPid(
+  pid: number,
+  hostId: string,
+  version: string,
+): Promise<void> {
   const path = pidPath();
   await mkdir(dirname(path), { recursive: true });
   await writeFile(
     path,
     JSON.stringify({
       pid,
-      hostId: "host-1",
-      version: "1.0.0",
+      hostId,
+      version,
       websocketUrl: RUNNING_HOST_URL,
       startedAt: "2026-10-30T00:00:00.000Z",
     }),
@@ -338,6 +519,30 @@ async function seedCacheResidue(): Promise<void> {
   await writeFile(join(prefix, "a".repeat(64)), "cached chat part");
 }
 
+async function mintSavedPass(
+  userId: string,
+  bearer: string,
+  token: string,
+): Promise<void> {
+  const source = createHostTokenSource({
+    persistence: createHostTokenFilePersistence({
+      environment: config.environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    }),
+    mint: () =>
+      Promise.resolve({
+        kind: "ok",
+        token: { token, expiresAtMs: Date.now() + 60_000 },
+      }),
+    signIn: () => bearer,
+    now: () => Date.now(),
+  });
+  await expect(
+    source.obtain(userId, "host-1", false, { signal: null, owner: null }),
+  ).resolves.toMatchObject({ kind: "ok", token: { token } });
+}
+
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.rejectNextCredentialsRead = false;
@@ -357,6 +562,14 @@ beforeEach(async () => {
   provisionMock.mockReset();
   runHostStartMock.mockReset();
   provisionMock.mockResolvedValue({ kind: "active", minted: true });
+  mocks.useActualProvisioning = false;
+  mocks.skipFinalHostPassMint = false;
+  mocks.hostCredentialProvisioned = false;
+  mocks.hostCredentialCapability = true;
+  mocks.hostCredentialAckCount = 0;
+  mocks.hostCredentialActiveAfterAcks = Number.POSITIVE_INFINITY;
+  mocks.stateCarryingIncompatibleManifest = false;
+  mocks.streamSockets.splice(0);
   startAuthMock.mockReset();
   startAuthMock.mockResolvedValue(authorizedDevice);
   pollMock.mockReset();
@@ -400,6 +613,88 @@ afterEach(async () => {
 }, 15_000);
 
 describe("traycer login credentials a host already running", () => {
+  async function seedRecoveringHost(): Promise<void> {
+    await writeHostPid(process.pid, RECOVERING_HOST_ID, MINIMUM_HOST_VERSION);
+    await createHostTokenFilePersistence({
+      environment: config.environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    }).update((latest) => {
+      const session = hostTokenSessionKey(signedInIdentity.id, "login-family");
+      const hosts = new Map(latest.get(session) ?? []);
+      hosts.set(RECOVERING_HOST_ID, {
+        token: "stale-personal-pass",
+        expiresAtMs: Date.now() + 60_000,
+      });
+      return new Map(latest).set(session, hosts);
+    });
+  }
+
+  it("keeps compatible recovery pending through bounded rechecks", async () => {
+    await seedRecoveringHost();
+    mocks.useActualProvisioning = true;
+    mocks.skipFinalHostPassMint = true;
+    mocks.hostCredentialCapability = false;
+
+    const { result } = await runDeviceLogin();
+
+    expect(result.exitCode).toBe(0);
+    expect(mocks.streamSockets.length).toBeGreaterThan(1);
+    expect(result.data).toMatchObject({
+      credentialProvision: { kind: "recovery-pending" },
+    });
+    expect(result.human).toBe(
+      `${SIGNED_IN_LINE} Host authorization not confirmed (the host is still recovering) - run \`traycer host doctor\` to see how to fix it.`,
+    );
+    expect(result.human).not.toContain("update the Traycer CLI");
+    expect(
+      await readFile(hostTokensPath(config.environment), "utf8"),
+    ).toContain("stale-personal-pass");
+    expect(mocks.hostCredentialProvisioned).toBe(false);
+  }, 40_000);
+
+  it("reports unsupported for a state-carrying incompatible manifest", async () => {
+    await seedRecoveringHost();
+    mocks.useActualProvisioning = true;
+    mocks.skipFinalHostPassMint = true;
+    mocks.hostCredentialCapability = false;
+    mocks.stateCarryingIncompatibleManifest = true;
+
+    const { result } = await runDeviceLogin();
+
+    expect(result.exitCode).toBe(0);
+    expect(mocks.streamSockets.length).toBeGreaterThan(0);
+    expect(result.data).toMatchObject({
+      credentialProvision: { kind: "unsupported" },
+    });
+    expect(result.human).toBe(
+      `${SIGNED_IN_LINE} Host authorization not confirmed - update the Traycer CLI using your install method, run \`traycer host update\`, then \`traycer login\`.`,
+    );
+  });
+
+  it("confirms host-owned recovery on a later ack without delegated mint", async () => {
+    await writeHostPid(process.pid, RECOVERING_HOST_ID, MINIMUM_HOST_VERSION);
+    mocks.useActualProvisioning = true;
+    mocks.skipFinalHostPassMint = true;
+    mocks.hostCredentialCapability = false;
+    mocks.hostCredentialActiveAfterAcks = 2;
+
+    const { result } = await runDeviceLogin();
+
+    expect(result.exitCode).toBe(0);
+    expect(result.human).toBe(SIGNED_IN_LINE);
+    expect(result.data).toMatchObject({
+      credentialProvision: { kind: "active", minted: false },
+    });
+    expect(mocks.hostCredentialProvisioned).toBe(false);
+    expect(
+      mocks.fetch.mock.calls.some(([input]) =>
+        String(input).includes("/api/v3/hosts/token"),
+      ),
+    ).toBe(false);
+    expect(mocks.streamSockets.length).toBeGreaterThanOrEqual(2);
+  });
+
   it("does not expose the account id when the identity has no email or name", async () => {
     identityMock.mockResolvedValue({
       kind: "valid",
@@ -412,7 +707,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("provisions a credential when the running host reports missing", async () => {
-    await writeHostPid(process.pid);
+    await writeHostPid(process.pid, "host-1", "1.0.0");
 
     const { ctx, result } = await runDeviceLogin();
 
@@ -433,14 +728,14 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("removes the prior account's host tokens when login switches accounts", async () => {
-    await writeHostPid(process.pid);
+    await writeHostPid(process.pid, "host-1", "1.0.0");
     identityMock.mockResolvedValue({
       kind: "valid",
       user: userWith("old-user", "old@traycer.ai", "Old"),
     });
     pollMock.mockResolvedValue({
       kind: "authorized",
-      token: "old-sign-in-token",
+      token: familyBearer("old-account-family"),
       refreshToken: "old-refresh-token",
     });
     await loginCommand(makeCtx());
@@ -451,7 +746,7 @@ describe("traycer login credentials a host already running", () => {
     });
     pollMock.mockResolvedValue({
       kind: "authorized",
-      token: "new-sign-in-token",
+      token: familyBearer("new-account-family"),
       refreshToken: "new-refresh-token",
     });
     await loginCommand(makeCtx());
@@ -459,71 +754,16 @@ describe("traycer login credentials a host already running", () => {
     const tokens = JSON.parse(
       await readFile(hostTokensPath(config.environment), "utf8"),
     );
-    expect(tokens).not.toHaveProperty("users.old-user");
-    expect(tokens).toHaveProperty(
-      "users.new-user.host-1.token",
-      "login-host-token",
+    expect(tokens.sessions).not.toHaveProperty(
+      hostTokenSessionKey("old-user", "old-account-family"),
     );
-  });
-
-  it("retires every old persisted token partition when there is no prior sign-in", async () => {
-    await writeHostPid(process.pid);
-    const persistence = createHostTokenFilePersistence({
-      environment: config.environment,
-      lockWaitMs: 1_000,
-      lockPollIntervalMs: 25,
-    });
-    const oldPartitions: HostTokenTable = new Map([
-      [
-        "old-user",
-        new Map([
-          ["host-old", { token: "old-host-token", expiresAtMs: 9_000 }],
-        ]),
-      ],
-      [
-        "another-old-user",
-        new Map([
-          ["host-old", { token: "another-old-host-token", expiresAtMs: 9_000 }],
-        ]),
-      ],
-    ]);
-    await persistence.update(() => oldPartitions);
-    identityMock.mockResolvedValue({
-      kind: "valid",
-      user: userWith("new-user", "new@traycer.ai", "New"),
-    });
-
-    await runDeviceLogin();
-
-    const stored = JSON.parse(
-      await readFile(hostTokensPath(config.environment), "utf8"),
+    expect(tokens.sessions).toEqual(
+      expect.objectContaining({
+        [hostTokenSessionKey("new-user", "new-account-family")]: {
+          "host-1": expect.objectContaining({ token: "login-host-token" }),
+        },
+      }),
     );
-    expect(stored).toHaveProperty(
-      "users.new-user.host-1.token",
-      "login-host-token",
-    );
-    expect(stored).not.toHaveProperty("users.old-user");
-    expect(stored).not.toHaveProperty("users.another-old-user");
-  });
-
-  it("retires the previous account's disk state without a standalone credential read during host setup", async () => {
-    await writeHostPid(process.pid);
-    await runDeviceLogin();
-    await seedCacheResidue();
-    identityMock.mockResolvedValue({
-      kind: "valid",
-      user: userWith("new-user", "new@traycer.ai", "New"),
-    });
-    mocks.rejectNextCredentialsRead = true;
-
-    const login = await runDeviceAuthFlow(makeCtx());
-
-    expect(login.user.id).toBe("new-user");
-    const stored = JSON.parse(
-      await readFile(hostTokensPath(config.environment), "utf8"),
-    );
-    expect.soft(stored).not.toHaveProperty(["users", signedInIdentity.id]);
-    expect(existsSync(cliChatPartCacheDir())).toBe(false);
   });
 
   it.each([
@@ -595,8 +835,9 @@ describe("traycer login credentials a host already running", () => {
     expect(existsSync(cliChatPartCacheDir())).toBe(false);
   });
 
-  it("removes the whole cache root when signing out", async () => {
+  it("removes the whole cache root and the departing pass when signing out", async () => {
     await runDeviceLogin();
+    await mintSavedPass(signedInIdentity.id, DEVICE_TOKEN, "logout-pass");
     await seedCacheResidue();
 
     const result = await logoutCommand(makeCtx());
@@ -606,57 +847,182 @@ describe("traycer login credentials a host already running", () => {
       await readCredentialsFile(cliCredentialsPath(config.environment)),
     ).toBeNull();
     expect(existsSync(cliChatPartCacheDir())).toBe(false);
+    expect(
+      (
+        await createHostTokenFilePersistence({
+          environment: config.environment,
+          lockWaitMs: 1_000,
+          lockPollIntervalMs: 25,
+        }).load()
+      ).has(hostTokenSessionKey(signedInIdentity.id, "login-family")),
+    ).toBe(false);
   });
 
-  it("retries obsolete-token cleanup on same-account login", async () => {
-    await writeHostPid(process.pid);
-    identityMock.mockResolvedValue({
-      kind: "valid",
-      user: userWith("user-a", "a@traycer.ai", "A"),
-    });
+  it("passes the departing family to late logout cleanup and preserves the returned family's pass", async () => {
+    const oldFamily = "logout-family-old";
+    const freshFamily = "logout-family-returned";
+    const oldBearer = familyBearer(oldFamily);
+    const freshBearer = familyBearer(freshFamily);
     pollMock.mockResolvedValue({
       kind: "authorized",
-      token: "user-a-sign-in-token",
-      refreshToken: "user-a-refresh-token",
+      token: oldBearer,
+      refreshToken: "old-refresh-token",
     });
     await runDeviceLogin();
+    await mintSavedPass(signedInIdentity.id, oldBearer, "old-logout-pass");
 
-    identityMock.mockResolvedValue({
-      kind: "valid",
-      user: userWith("user-b", "b@traycer.ai", "B"),
-    });
-    pollMock.mockResolvedValue({
-      kind: "authorized",
-      token: "user-b-sign-in-token",
-      refreshToken: "user-b-refresh-token",
-    });
-    const realSweep = cliHostTokens.forgetOtherCliHostTokens;
-    const sweep = vi
-      .spyOn(cliHostTokens, "forgetOtherCliHostTokens")
-      .mockImplementationOnce(() =>
-        Promise.reject(new Error("first token sweep failed")),
-      )
-      .mockImplementation((currentUserId) => realSweep(currentUserId));
-    onTestFinished(() => sweep.mockRestore());
+    const originalForget = cliHostTokens.forgetCliHostTokens;
+    const forget = vi
+      .spyOn(cliHostTokens, "forgetCliHostTokens")
+      .mockImplementation(async (userId, familyId) => {
+        pollMock.mockResolvedValue({
+          kind: "authorized",
+          token: freshBearer,
+          refreshToken: "fresh-refresh-token",
+        });
+        await runDeviceLogin();
+        await mintSavedPass(
+          signedInIdentity.id,
+          freshBearer,
+          "fresh-logout-pass",
+        );
 
-    await runDeviceLogin();
+        const beforeCleanup = JSON.parse(
+          await readFile(hostTokensPath(config.environment), "utf8"),
+        );
+        expect(beforeCleanup.sessions).toHaveProperty(
+          hostTokenSessionKey(signedInIdentity.id, oldFamily),
+        );
+        expect(beforeCleanup.sessions).toHaveProperty(
+          hostTokenSessionKey(signedInIdentity.id, freshFamily),
+        );
+        await originalForget(userId, familyId);
+      });
+    onTestFinished(() => forget.mockRestore());
 
-    expect(sweep).toHaveBeenCalledTimes(1);
-    await runDeviceLogin();
+    const result = await logoutCommand(makeCtx());
 
-    expect(sweep).toHaveBeenCalledTimes(2);
+    expect(result.exitCode).toBe(0);
+    expect(forget).toHaveBeenCalledWith(signedInIdentity.id, oldFamily);
     const stored = JSON.parse(
       await readFile(hostTokensPath(config.environment), "utf8"),
     );
-    expect(stored).not.toHaveProperty("users.user-a");
-    expect(stored).toHaveProperty(
-      "users.user-b.host-1.token",
-      "login-host-token",
+    expect(stored.sessions).toEqual({
+      [hostTokenSessionKey(signedInIdentity.id, freshFamily)]: {
+        "host-1": expect.objectContaining({ token: "fresh-logout-pass" }),
+      },
+    });
+  });
+
+  it("retires only the captured pass when logout overlaps a replacement sign-in", async () => {
+    const oldFamily = "logout-race-old-family";
+    const replacementFamily = "logout-race-replacement-family";
+    const oldBearer = familyBearer(oldFamily);
+    const replacementBearer = familyBearer(replacementFamily);
+    pollMock.mockResolvedValue({
+      kind: "authorized",
+      token: oldBearer,
+      refreshToken: "old-logout-race-refresh",
+    });
+    await runDeviceLogin();
+    await mintSavedPass(signedInIdentity.id, oldBearer, "old-race-pass");
+
+    const revocationStarted = deferred<void>();
+    const finishRevocation = deferred<Response>();
+    let revocationBody: string | null = null;
+    mocks.fetch.mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/api/v3/auth/sign-out")) {
+        if (typeof init?.body === "string") revocationBody = init.body;
+        revocationStarted.resolve();
+        return finishRevocation.promise;
+      }
+      return new Response(null, { status: 204 });
+    });
+    onTestFinished(() => {
+      finishRevocation.resolve(new Response(null, { status: 204 }));
+    });
+
+    const logout = logoutCommand(makeCtx()).then(
+      (result) => ({ kind: "resolved" as const, result }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
     );
+    expect(
+      await Promise.race([
+        revocationStarted.promise.then(() => "started" as const),
+        logout.then(() => "completed" as const),
+      ]),
+    ).toBe("started");
+
+    const replacementStore = createCliCredentialsStore();
+    try {
+      const replacement = await replacementStore.signIn(
+        {
+          token: replacementBearer,
+          refreshToken: "replacement-logout-race-refresh",
+          savedAt: new Date().toISOString(),
+          user: {
+            id: signedInIdentity.id,
+            email: signedInIdentity.email,
+            name: signedInIdentity.name,
+          },
+        },
+        false,
+        null,
+      );
+      expect(replacement.outcome).toBe("applied");
+    } finally {
+      replacementStore.dispose();
+    }
+    await mintSavedPass(
+      signedInIdentity.id,
+      replacementBearer,
+      "replacement-race-pass",
+    );
+    const persistence = createHostTokenFilePersistence({
+      environment: config.environment,
+      lockWaitMs: 1_000,
+      lockPollIntervalMs: 25,
+    });
+    const savedBeforeLogout = await persistence.load();
+    expect(
+      savedBeforeLogout
+        .get(hostTokenSessionKey(signedInIdentity.id, oldFamily))
+        ?.get("host-1"),
+    ).toMatchObject({ token: "old-race-pass" });
+    expect(
+      savedBeforeLogout
+        .get(hostTokenSessionKey(signedInIdentity.id, replacementFamily))
+        ?.get("host-1"),
+    ).toMatchObject({ token: "replacement-race-pass" });
+    finishRevocation.resolve(new Response(null, { status: 204 }));
+
+    await expect(logout).resolves.toMatchObject({
+      kind: "resolved",
+      result: { exitCode: 0, data: { loggedOut: true } },
+    });
+    expect(JSON.parse(revocationBody ?? "null")).toEqual({
+      refreshToken: "old-logout-race-refresh",
+    });
+    expect(
+      (await readCredentialsFile(cliCredentialsPath(config.environment)))
+        ?.token,
+    ).toBe(replacementBearer);
+    const savedAfterLogout = await persistence.load();
+    expect(
+      savedAfterLogout.has(hostTokenSessionKey(signedInIdentity.id, oldFamily)),
+    ).toBe(false);
+    expect(
+      savedAfterLogout
+        .get(hostTokenSessionKey(signedInIdentity.id, replacementFamily))
+        ?.get("host-1"),
+    ).toMatchObject({ token: "replacement-race-pass" });
+    expect(
+      existsSync(quarantinePath(cliCredentialsPath(config.environment))),
+    ).toBe(false);
   });
 
   it("stays quiet when the running host already holds a credential", async () => {
-    await writeHostPid(process.pid);
+    await writeHostPid(process.pid, "host-1", "1.0.0");
     provisionMock.mockResolvedValue({ kind: "active", minted: false });
 
     const result = await loginCommand(makeCtx());
@@ -677,7 +1043,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("dials nothing when the published pid is dead", async () => {
-    await writeHostPid(findDeadPid());
+    await writeHostPid(findDeadPid(), "host-1", "1.0.0");
 
     const result = await loginCommand(makeCtx());
 
@@ -687,7 +1053,7 @@ describe("traycer login credentials a host already running", () => {
 
   it("keeps exit 0 and names traycer host doctor when the running host is unreachable", async () => {
     const startedAt = performance.now();
-    await writeHostPid(process.pid);
+    await writeHostPid(process.pid, "host-1", "1.0.0");
     provisionMock.mockResolvedValue({ kind: "unreachable" });
 
     const result = await loginCommand(makeCtx());
@@ -702,7 +1068,7 @@ describe("traycer login credentials a host already running", () => {
   });
 
   it("token login provisions a credential when the running host reports missing", async () => {
-    await writeHostPid(process.pid);
+    await writeHostPid(process.pid, "host-1", "1.0.0");
 
     const result = await runTokenLogin();
 

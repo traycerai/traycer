@@ -21,6 +21,10 @@ import { buildMenuBridge } from "./menu-bridge";
 import { buildSupportBridge } from "./support-bridge";
 import { buildAppUpdateBridge } from "./app-update-bridge";
 import { buildGlobalShortcutsBridge } from "./global-shortcuts-bridge";
+import { buildLandingSendsBridge } from "./landing-sends-bridge";
+import { buildUndeliveredSendsBridge } from "./undelivered-sends-bridge";
+import { buildDesktopStateBridge } from "./desktop-state-bridge";
+import { buildDraftImagesBridge } from "./draft-images-bridge";
 import { buildLifecycleBridge } from "./lifecycle-bridge";
 import { buildMigrationBridge } from "./migration-bridge";
 import { buildServiceBridge } from "./service-bridge";
@@ -47,8 +51,8 @@ import { readSyncBoolean, readSyncString } from "./sync-bootstrap";
 
 /**
  * Preload script exposing an `IRunnerHost`-shaped bridge through
- * `contextBridge.exposeInMainWorld('runnerHost', …)`. The renderer entry
- * (`src/renderer-shell/main.tsx`) wraps this bridge into a `DesktopRunnerHost`
+ * `contextBridge.exposeInMainWorld('runnerHostTransport', …)`. The renderer
+ * installs its `runnerHost` API before bootstrapping the `DesktopRunnerHost`
  * that implements the shared
  * `@traycer-clients/shared/platform/runner-host` interface.
  *
@@ -68,7 +72,7 @@ const menuBridge = buildMenuBridge();
 
 window.addEventListener("paste", nativeClipboardReadGate.observePaste, true);
 
-contextBridge.exposeInMainWorld("runnerHost", {
+contextBridge.exposeInMainWorld("runnerHostTransport", {
   authnBaseUrl: config.authnBaseUrl,
   relayBaseUrl: config.relayBaseUrl,
   poolBaseUrl: config.poolBaseUrl,
@@ -89,6 +93,10 @@ contextBridge.exposeInMainWorld("runnerHost", {
   ...buildSupportBridge(menuBridge.menu.platform),
   ...buildAppUpdateBridge(),
   ...buildGlobalShortcutsBridge(),
+  desktopState: buildDesktopStateBridge(),
+  draftImages: buildDraftImagesBridge(),
+  undeliveredSends: buildUndeliveredSendsBridge(),
+  landingSends: buildLandingSendsBridge(),
   ...buildLifecycleBridge(),
   fileDrops: buildFileDropsBridge(nativeClipboardReadGate),
   service: buildServiceBridge(),

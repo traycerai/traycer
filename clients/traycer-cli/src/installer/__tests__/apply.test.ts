@@ -473,6 +473,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -495,6 +496,7 @@ describe("applyHost", () => {
     await expect(
       applyHost({
         environment: ENV,
+        command: "host apply",
         force: true,
         noService: false,
         expectedStageFingerprint: null,
@@ -545,6 +547,7 @@ describe("applyHost", () => {
       await expect(
         applyHost({
           environment: ENV,
+          command: "host apply",
           force: false,
           noService: false,
           expectedStageFingerprint: null,
@@ -571,6 +574,7 @@ describe("applyHost", () => {
       await expect(
         applyHost({
           environment: ENV,
+          command: "host apply",
           force: false,
           noService: false,
           expectedStageFingerprint: null,
@@ -594,6 +598,7 @@ describe("applyHost", () => {
       await expect(
         applyHost({
           environment: ENV,
+          command: "host apply",
           force: false,
           noService: false,
           expectedStageFingerprint: null,
@@ -617,6 +622,7 @@ describe("applyHost", () => {
       await expect(
         applyHost({
           environment: ENV,
+          command: "host apply",
           force: false,
           noService: false,
           expectedStageFingerprint: null,
@@ -640,6 +646,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -656,6 +663,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -679,6 +687,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -718,6 +727,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -741,6 +751,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: "stage-b",
@@ -769,6 +780,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: "stage-a",
@@ -796,6 +808,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: "stage-a",
@@ -819,6 +832,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -838,6 +852,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -851,6 +866,7 @@ describe("applyHost", () => {
     await expect(
       applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -867,6 +883,7 @@ describe("applyHost", () => {
     await expect(
       applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -892,6 +909,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -918,6 +936,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -936,6 +955,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: "stage-b",
@@ -956,6 +976,7 @@ describe("applyHost", () => {
       await expect(
         applyHost({
           environment: ENV,
+          command: "host apply",
           force: false,
           noService: false,
           expectedStageFingerprint: null,
@@ -975,6 +996,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: true,
       noService: false,
       expectedStageFingerprint: null,
@@ -1007,6 +1029,7 @@ describe("applyHost", () => {
     await expect(
       applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1035,6 +1058,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: true,
       expectedStageFingerprint: null,
@@ -1060,6 +1084,7 @@ describe("applyHost", () => {
     await expect(
       applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: true,
         expectedStageFingerprint: null,
@@ -1076,6 +1101,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -1099,6 +1125,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -1126,6 +1153,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -1155,6 +1183,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       shutdown: { shutdownMode: "require-cooperative" },
@@ -1188,6 +1217,7 @@ describe("applyHost", () => {
     await expect(
       applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1207,6 +1237,7 @@ describe("applyHost", () => {
 
     await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -1238,6 +1269,7 @@ describe("applyHost", () => {
 
     const result = await applyHost({
       environment: ENV,
+      command: "host apply",
       force: false,
       noService: false,
       expectedStageFingerprint: null,
@@ -1274,6 +1306,7 @@ describe("applyHost", () => {
     await expect(
       applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1298,6 +1331,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1324,6 +1358,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1349,6 +1384,7 @@ describe("applyHost", () => {
       await expect(
         applyHost({
           environment: ENV,
+          command: "host apply",
           force: false,
           noService: false,
           expectedStageFingerprint: null,
@@ -1372,6 +1408,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1387,6 +1424,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1419,6 +1457,7 @@ describe("applyHost", () => {
 
       const result = await applyHost({
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1449,6 +1488,7 @@ describe("applyHost", () => {
       await expect(
         applyHost({
           environment: ENV,
+          command: "host apply",
           force: false,
           noService: false,
           expectedStageFingerprint: null,
@@ -1529,6 +1569,7 @@ describe("applyHostWithAttempt (through the real host/update-mutation wrapper)",
       "terminal",
       {
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,
@@ -1595,6 +1636,7 @@ describe("applyHostWithAttempt (through the real host/update-mutation wrapper)",
     await expect(
       applyHostWithAttempt(fakeCapability, fakeContenderOptions, "terminal", {
         environment: ENV,
+        command: "host apply",
         force: false,
         noService: false,
         expectedStageFingerprint: null,

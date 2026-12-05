@@ -22,8 +22,9 @@ import type {
   SystemSuspendCause,
   TokenStoreChange,
 } from "@traycer-clients/shared/platform/runner-host";
-import { MobileRunnerHost, type FleetHostRow } from "../src/mobile-runner-host";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { AuthService } from "@/lib/auth/auth-service";
+import { MobileRunnerHost, type FleetHostRow } from "../src/mobile-runner-host";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -962,6 +963,50 @@ describe("MobileRunnerHost", () => {
     vi.unstubAllGlobals();
   });
 
+  it("signs out from phone storage without a desktop acknowledgment", async () => {
+    const host = runner(null);
+    const service = new AuthService({ runnerHost: host });
+    const user = createAuthenticatedUserFixture(undefined);
+    const { id, email, name } = user.user;
+    if (email === null || name === null) {
+      throw new Error("The sign-out fixture requires a name and email.");
+    }
+    try {
+      await host.tokenStore.signIn(
+        { token: "mobile-a-token", refreshToken: "mobile-a-refresh" },
+        { id, email, name },
+      );
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(() =>
+          Promise.resolve(
+            new Response(JSON.stringify(user), {
+              status: 200,
+              headers: {
+                "x-traycer-user-record-version": "2.0",
+              },
+            }),
+          ),
+        ),
+      );
+      await service.start();
+
+      expect(service.getCurrentSessionSnapshot().token).toBe("mobile-a-token");
+      await expect(service.signOut()).resolves.toBe(true);
+      expect(service.getCurrentSessionSnapshot()).toMatchObject({
+        status: "signed-out",
+        token: null,
+      });
+      expect(await host.tokenStore.get()).toBeNull();
+      expect(nativeMocks.storage.has("traycer.credentials")).toBe(false);
+      expect(nativeMocks.storageRemove).toHaveBeenCalledWith({
+        key: "traycer.credentials",
+      });
+    } finally {
+      service.dispose();
+    }
+  });
+
   it("sends each bot setup write through native HTTP with redirects disabled", async () => {
     const fetchMock = vi.fn<typeof fetch>(() => {
       throw new Error("the patched fetch must not carry bot setup writes");
@@ -1177,7 +1222,7 @@ describe("MobileRunnerHost", () => {
     expect(closed).toBe(0);
 
     const signedOut = notifyWhen(host, false);
-    await host.tokenStore.delete();
+    await host.tokenStore.delete(undefined);
     await signedOut;
     expect(closed).toBe(1);
   });

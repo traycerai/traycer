@@ -234,6 +234,31 @@ describe("inspectLinuxServiceDefinition: stale fixtures", () => {
 });
 
 describe("refreshLinuxServiceDefinition: stale fixtures rewrite to the current unit via daemon-reload only", () => {
+  it("adds the HOME pin to a unit registered before it existed using daemon-reload only", async () => {
+    const label = labelFor("refresh-home-pin-upgrade");
+    const currentText = buildSystemdUnit({ label, cli: CLI });
+    const oldText = currentText.replace(/^Environment=\"HOME=.*\"\n/m, "");
+    expect(oldText).not.toBe(currentText);
+    await writeUnit(label, oldText, 0o644);
+    const calls: RecordedCall[] = [];
+
+    const result = await refreshLinuxServiceDefinition(
+      label,
+      recordingRunner(calls),
+    );
+
+    expect(result).toEqual({
+      kind: "refreshed",
+      form: "inline-script",
+      appliesAt: "next-start",
+    });
+    expect(await readFile(manifestPath(label), "utf8")).toBe(currentText);
+    expect(calls).toEqual([
+      { command: "systemctl", args: ["--user", "daemon-reload"] },
+    ]);
+    assertNoForbiddenVerb(calls);
+  });
+
   it.each(STALE_FIXTURES)(
     "$name -> unit text === buildSystemdUnit's current output, mode preserved, runner calls === exactly [[systemctl, --user daemon-reload]], no start|restart|stop|enable|disable|kill|reset-failed",
     async ({ id, tokens, form }) => {

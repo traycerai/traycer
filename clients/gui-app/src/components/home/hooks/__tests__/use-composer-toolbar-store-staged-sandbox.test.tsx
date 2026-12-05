@@ -192,6 +192,13 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 
+import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
+import {
+  bindAccountPreferences,
+  installedAccountPreferences,
+  openDesktopPreferences,
+} from "@/lib/persist/preference-storage";
+
 const HOST_ID = "laptop-host";
 const SURFACE = "landing:window-1";
 
@@ -727,6 +734,56 @@ describe("a stage arriving on a sandbox host that already keeps picks", () => {
 });
 
 describe("a kept pick's draft write while the presented harness has no model", () => {
+  it("drops a kept pick still awaiting its catalog after the same account's clear", async () => {
+    const main = await DesktopStateTestMain.create();
+    try {
+      await openDesktopPreferences(main.bridge);
+      main.setSignedIn("alice", "alice@example.com");
+      bindAccountPreferences({
+        accountId: "alice",
+        legacyEmail: "alice@example.com",
+      });
+      await waitFor(() => expect(installedAccountPreferences()).toBe("alice"));
+      host.harnesses = host.available(false, false);
+      host.traycerHostLoaded = false;
+      const { result, rerender } = renderLandingToolbar(null, {
+        ...PICK,
+        harnessId: "claude",
+        model: "sonnet-5.5",
+      });
+      const store = result.current;
+      const kept = vi.fn<(settings: ChatRunSettings) => void>();
+      store.setState({ onShownPickKept: kept });
+      await waitFor(() =>
+        expect(store.getState().selection.harnessId).toBe("traycer"),
+      );
+      act(() => {
+        useStagedSandboxStore.getState().stage(SURFACE, newTarget("linux", 2));
+      });
+      await waitFor(() =>
+        expect(store.getState().keptPickUnwritten).toBe(true),
+      );
+
+      await act(async () => {
+        await main.bridge.clear({ requestId: "toolbar-clear" });
+      });
+      await waitFor(() => expect(installedAccountPreferences()).toBe("alice"));
+      host.cloudTraycer = [
+        { slug: "traycer-saved" },
+        { slug: "traycer-default" },
+      ];
+      rerender();
+      await waitFor(() =>
+        expect(store.getState().catalog.modelsLoaded).toBe(true),
+      );
+      expect(kept).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      bindAccountPreferences(null);
+      await main.close();
+    }
+  });
+
   it("adopts the reroute and writes nothing while Traycer has no model", async () => {
     // Claude is unavailable, so the host reroutes to Traycer, whose model
     // has not resolved.

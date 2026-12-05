@@ -1,3 +1,4 @@
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { protocol, net } from "electron";
 import { pathToFileURL } from "node:url";
 import { isAbsolute, join, normalize, relative, resolve } from "node:path";
@@ -68,7 +69,7 @@ export function installAppProtocolHandler(): void {
       return new Response("bad request", { status: 400 });
     }
     if (url.host !== APP_HOST) {
-      log.warn("[app-protocol] unknown host", { url: request.url });
+      log.warn("[app-protocol] unknown host");
       return new Response("not found", { status: 404 });
     }
     const requestedPath = decodeURIComponent(url.pathname);
@@ -80,9 +81,7 @@ export function installAppProtocolHandler(): void {
     // which prefix-match the renderer root string without being inside it.
     const rel = relative(rendererRoot, resolved);
     if (rel.startsWith("..") || isAbsolute(rel)) {
-      log.warn("[app-protocol] path traversal blocked", {
-        requestedPath,
-      });
+      log.warn("[app-protocol] path traversal blocked");
       return new Response("forbidden", { status: 403 });
     }
     // Do not serve index.html for arbitrary paths. Desktop app routes travel
@@ -95,11 +94,11 @@ export function installAppProtocolHandler(): void {
     try {
       return await net.fetch(pathToFileURL(finalPath).toString());
     } catch (err) {
-      log.warn("[app-protocol] fetch failed", { finalPath, err });
+      log.warn("[app-protocol] fetch failed", { error: loggableError(err) });
       return new Response("not found", { status: 404 });
     }
   });
-  log.debug("[app-protocol] handler installed", { rendererRoot });
+  log.debug("[app-protocol] handler installed");
 }
 
 export function buildAppUrl(): string {

@@ -297,7 +297,7 @@ describe("dev relay drop entry gate", () => {
     vi.resetModules();
     vi.stubGlobal("window", globalThis);
     server = await startServer();
-    Object.defineProperty(globalThis, "runnerHost", {
+    Object.defineProperty(globalThis, "runnerHostTransport", {
       configurable: true,
       value: { relayBaseUrl: `${server.origin}/relay` },
     });
@@ -310,7 +310,7 @@ describe("dev relay drop entry gate", () => {
     vi.doUnmock("../../config");
     globalThis.WebSocket = natives;
     Reflect.deleteProperty(globalThis, HOOK);
-    Reflect.deleteProperty(globalThis, "runnerHost");
+    Reflect.deleteProperty(globalThis, "runnerHostTransport");
   });
 
   async function loadEntry(dev: boolean, isDevBuild: boolean): Promise<void> {
@@ -320,6 +320,7 @@ describe("dev relay drop entry gate", () => {
   }
 
   it("installs the working hook in a dev build of the dev slot", async () => {
+    expect(Reflect.has(globalThis, "runnerHost")).toBe(false);
     await loadEntry(true, true);
 
     const socket = await dial(`${server.origin}/relay`);

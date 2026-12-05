@@ -204,15 +204,7 @@ export function signInAs(userId: string): void {
 }
 
 export function signOut(): void {
-  act(() => {
-    useAuthStore.setState({
-      status: "signed-out",
-      signedOutCause: "retired",
-      signingInAttempt: null,
-      profile: null,
-      contextMetadata: null,
-    });
-  });
+  act(() => useAuthStore.getState().setSignedOut());
 }
 
 export function surfaceTree(): ReactNode {

@@ -94,7 +94,7 @@ export const SANDBOX_VERB_FETCH_TIMEOUT_MS = 370_000;
  *                      server body.
  */
 export type SandboxControlFailure =
-  | { readonly kind: "unauthorized" }
+  | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | {
       readonly kind: "refused";
       readonly status: number;
@@ -237,6 +237,7 @@ interface CallInit {
   readonly method: string;
   readonly body: string | null;
   readonly timeoutMs: number;
+  readonly signal?: AbortSignal | null;
 }
 
 /**
@@ -254,7 +255,7 @@ async function call(
   // Not `AbortSignal.timeout`, which the iOS WebView floor does not have; see
   // `request-abort.ts`. Cleared once the body is read, which the timeout also
   // bounds.
-  const abort = composeRequestAbort(null, init.timeoutMs);
+  const abort = composeRequestAbort(init.signal ?? null, init.timeoutMs);
   // A request without a payload must not leave its content type to the
   // platform: on the Android phone such a request is refused with 415 before
   // the route runs.
@@ -343,7 +344,7 @@ function neverCompleted(error: unknown): RawCall {
 /** Classifies a non-2xx answer. */
 function failureOf(status: number, body: unknown): SandboxControlFailure {
   if (status === 401) {
-    return { kind: "unauthorized" };
+    return { kind: "unauthorized", status: 401 };
   }
   const refusal = sandboxRefusalBodySchema.safeParse(body);
   if (
@@ -386,9 +387,28 @@ export async function listSandboxesViaHttp(
   bearerToken: string,
   proxyToken: string | null,
 ): Promise<SandboxListFetchResult> {
+  return listSandboxesViaHttpWithSignal(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    null,
+  );
+}
+
+export async function listSandboxesViaHttpWithSignal(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  signal: AbortSignal | null,
+): Promise<SandboxListFetchResult> {
   const raw = await call(
     sandboxesUrl(serverBaseUrl, ""),
-    { method: "GET", body: null, timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS },
+    {
+      method: "GET",
+      body: null,
+      timeoutMs: SANDBOX_CONTROL_FETCH_TIMEOUT_MS,
+      signal,
+    },
     bearerToken,
     proxyToken,
   );
@@ -932,12 +952,35 @@ export async function runSandboxVerbViaHttp(
   gesture: SandboxVerbGesture | null,
   timeoutMs: number,
 ): Promise<SandboxLifecycleVerbFetchResult> {
+  return runSandboxVerbViaHttpWithSignal(
+    serverBaseUrl,
+    bearerToken,
+    proxyToken,
+    sandboxId,
+    verb,
+    gesture,
+    timeoutMs,
+    null,
+  );
+}
+
+export async function runSandboxVerbViaHttpWithSignal(
+  serverBaseUrl: string,
+  bearerToken: string,
+  proxyToken: string | null,
+  sandboxId: string,
+  verb: SandboxLifecycleVerb,
+  gesture: SandboxVerbGesture | null,
+  timeoutMs: number,
+  signal: AbortSignal | null,
+): Promise<SandboxLifecycleVerbFetchResult> {
   if (!SANDBOX_ID_PATTERN.test(sandboxId)) return INVALID_SANDBOX_ID;
   const raw = await call(
     sandboxesUrl(serverBaseUrl, `/${sandboxId}/${verb}`),
     {
       method: "POST",
       body: gesture === null ? null : JSON.stringify({ gesture }),
+      signal,
       timeoutMs: Math.min(
         Math.max(timeoutMs, 0),
         SANDBOX_VERB_FETCH_TIMEOUT_MS,

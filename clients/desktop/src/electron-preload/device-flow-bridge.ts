@@ -1,3 +1,4 @@
+import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
   RunnerHostEvent,
@@ -150,7 +151,7 @@ export function buildDeviceFlowBridge(): DeviceFlowBridgeSurface {
       // rejecting `start()`.
       let response: unknown;
       try {
-        response = await ipcRenderer.invoke(RunnerHostInvoke.deviceFlowStart);
+        response = await invokeRunnerHost(RunnerHostInvoke.deviceFlowStart);
       } catch {
         return null;
       }
@@ -165,9 +166,10 @@ export function buildDeviceFlowBridge(): DeviceFlowBridgeSurface {
         pollNow: () => {
           // Best-effort nudge: a rejection (handler threw, or the channel is
           // gone during shutdown) must not become an unhandled rejection.
-          void ipcRenderer
-            .invoke(RunnerHostInvoke.deviceFlowPollNow, attemptId)
-            .catch(() => undefined);
+          void invokeRunnerHost(
+            RunnerHostInvoke.deviceFlowPollNow,
+            attemptId,
+          ).catch(() => undefined);
         },
         onResult: (handler) => {
           const cached = cachedResults.get(attemptId);
@@ -197,9 +199,10 @@ export function buildDeviceFlowBridge(): DeviceFlowBridgeSurface {
           cachedResults.delete(attemptId);
           // Best-effort cancel: swallow a rejected invoke for the same reason
           // as `pollNow`.
-          void ipcRenderer
-            .invoke(RunnerHostInvoke.deviceFlowCancel, attemptId)
-            .catch(() => undefined);
+          void invokeRunnerHost(
+            RunnerHostInvoke.deviceFlowCancel,
+            attemptId,
+          ).catch(() => undefined);
         },
       };
     },

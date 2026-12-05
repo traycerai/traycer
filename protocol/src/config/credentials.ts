@@ -78,20 +78,35 @@ export function serializeCredentials(credentials: StoredCredentials): string {
 export async function readCredentialsFile(
   path: string,
 ): Promise<StoredCredentials | null> {
+  const file = await inspectCredentialsFile(path);
+  return file.kind === "present" ? file.credentials : null;
+}
+
+export type CredentialsFileContents =
+  | { readonly kind: "absent" | "malformed" }
+  | { readonly kind: "present"; readonly credentials: StoredCredentials };
+
+/** A single file read that keeps an absent path distinct from invalid bytes. */
+export async function inspectCredentialsFile(
+  path: string,
+): Promise<CredentialsFileContents> {
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch (err) {
-    if (errorCode(err) === "ENOENT") return null;
+    if (errorCode(err) === "ENOENT") return { kind: "absent" };
     throw err;
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return null;
+    return { kind: "malformed" };
   }
-  return parseStoredCredentials(parsed);
+  const credentials = parseStoredCredentials(parsed);
+  return credentials === null
+    ? { kind: "malformed" }
+    : { kind: "present", credentials };
 }
 
 /**

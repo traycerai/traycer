@@ -1,6 +1,16 @@
+import {
+  HOST_MAINTENANCE_TARGET_CHANGED,
+  HOST_MAINTENANCE_TARGET_UNVERIFIED,
+} from "@traycer-clients/shared/platform/runner-host";
+import { projectHostControllerStatus } from "./host-controller-status-broadcast";
+import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
+import {
+  deepScrubSupportValue,
+  scrubSupportText,
+} from "@traycer/protocol/utils/text/support-scrub";
 import { randomUUID } from "node:crypto";
 import { readFile, stat, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { log } from "../app/logger";
 import {
@@ -12,6 +22,7 @@ import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type {
   HostAvailableSnapshot,
   HostAvailableVersionEntry,
+  HostDoctorIssue,
   HostDoctorReport,
   HostGetInstallationInfoResponse,
   HostInstalledRecord,
@@ -330,6 +341,14 @@ function admissionBlockIsUpdateWork(block: LifecycleAdmissionBlock): boolean {
   return block.lane.kind === "install" || block.lane.kind === "apply";
 }
 
+function projectMutationOutcome<
+  T extends { readonly kind: string; readonly message?: string },
+>(outcome: T): T {
+  return outcome.message === undefined
+    ? outcome
+    : { ...outcome, message: scrubSupportText(outcome.message) };
+}
+
 /**
  * Every non-"ok" outcome rejects the IPC invoke - matches the legacy
  * CLI-throw contract for the handlers that never had a "keep the old
@@ -341,7 +360,15 @@ function admissionBlockIsUpdateWork(block: LifecycleAdmissionBlock): boolean {
  */
 function okOrThrow<TOk>(outcome: GuardedMutationOutcome<TOk>): TOk {
   if (outcome.kind !== "ok") {
-    throw new Error(outcome.message);
+    const code =
+      outcome.kind === "failed"
+        ? outcome.errorCode
+        : outcome.message === HOST_MAINTENANCE_TARGET_CHANGED.message
+          ? HOST_MAINTENANCE_TARGET_CHANGED.code
+          : outcome.message === HOST_MAINTENANCE_TARGET_UNVERIFIED.message
+            ? HOST_MAINTENANCE_TARGET_UNVERIFIED.code
+            : null;
+    throw Object.assign(new Error(outcome.message), { code });
   }
   return outcome.value;
 }
@@ -359,7 +386,7 @@ function okOrDeclined<TOk>(
   | { readonly kind: "ok"; readonly value: TOk }
   | { readonly kind: "declined"; readonly message: string } {
   if (outcome.kind === "deferred") {
-    return { kind: "declined", message: outcome.message };
+    return { kind: "declined", message: scrubSupportText(outcome.message) };
   }
   return { kind: "ok", value: okOrThrow(outcome) };
 }
@@ -379,9 +406,9 @@ function queuedDoctorRepairResultOf<TOk>(
 ): QueuedDoctorRepairResult {
   if (outcome.kind === "ok") return { kind: "applied" };
   if (outcome.kind === "abandoned" || outcome.kind === "deferred") {
-    return { kind: "declined", message: outcome.message };
+    return { kind: "declined", message: scrubSupportText(outcome.message) };
   }
-  throw new Error(outcome.message);
+  return okOrThrow(outcome);
 }
 
 /**
@@ -462,6 +489,39 @@ function projectAvailableSnapshot(raw: unknown): HostAvailableSnapshot {
   };
 }
 
+function projectDoctorIssue(issue: HostDoctorIssue): HostDoctorIssue {
+  // The CLI can start its copy with an absolute value from its diagnostic
+  // fields. Strip the known paths first so the surrounding guidance survives.
+  const paths = [
+    ...new Set(
+      Object.values(issue.details ?? {}).filter(
+        (value): value is string =>
+          typeof value === "string" &&
+          (posix.isAbsolute(value) || win32.isAbsolute(value)),
+      ),
+    ),
+  ].sort((first, second) => second.length - first.length);
+  const safeCopy = (copy: string): string =>
+    scrubSupportText(
+      paths.reduce(
+        (text, path, index) => text.replaceAll(path, `<path-${index + 1}>`),
+        copy,
+      ),
+    );
+  // This fixed ACL phrase describes a credential without containing one.
+  const aclPhrase = "can read the bearer token.";
+  const message =
+    issue.code === "WINDOWS_CREDENTIALS_ACL_PERMISSIVE"
+      ? issue.message.split(aclPhrase).map(safeCopy).join(aclPhrase)
+      : safeCopy(issue.message);
+  return {
+    ...issue,
+    title: safeCopy(issue.title),
+    message,
+    details: deepScrubSupportValue(issue.details),
+  };
+}
+
 export function projectDoctorReport(raw: unknown): HostDoctorReport {
   const ranAt = new Date().toISOString();
   if (!isPlainObject(raw) || !Array.isArray(raw.issues)) {
@@ -469,24 +529,26 @@ export function projectDoctorReport(raw: unknown): HostDoctorReport {
   }
   return {
     ranAt,
-    issues: raw.issues.filter(isPlainObject).map((issue) => ({
-      code: typeof issue.code === "string" ? issue.code : "UNKNOWN",
-      severity:
-        issue.severity === "info" ||
-        issue.severity === "warning" ||
-        issue.severity === "error" ||
-        issue.severity === "fatal"
-          ? issue.severity
-          : "warning",
-      title: typeof issue.title === "string" ? issue.title : "",
-      message: typeof issue.message === "string" ? issue.message : "",
-      fixAction: typeof issue.fixAction === "string" ? issue.fixAction : null,
-      terminalCommand:
-        typeof issue.terminalCommand === "string"
-          ? issue.terminalCommand
-          : null,
-      details: isPlainObject(issue.details) ? issue.details : null,
-    })),
+    issues: raw.issues.filter(isPlainObject).map((issue) =>
+      projectDoctorIssue({
+        code: typeof issue.code === "string" ? issue.code : "UNKNOWN",
+        severity:
+          issue.severity === "info" ||
+          issue.severity === "warning" ||
+          issue.severity === "error" ||
+          issue.severity === "fatal"
+            ? issue.severity
+            : "warning",
+        title: typeof issue.title === "string" ? issue.title : "",
+        message: typeof issue.message === "string" ? issue.message : "",
+        fixAction: typeof issue.fixAction === "string" ? issue.fixAction : null,
+        terminalCommand:
+          typeof issue.terminalCommand === "string"
+            ? issue.terminalCommand
+            : null,
+        details: isPlainObject(issue.details) ? issue.details : null,
+      }),
+    ),
   };
 }
 
@@ -629,11 +691,11 @@ async function readRegistryCache(): Promise<RegistryUpdateCacheFile | null> {
   try {
     const parsed: unknown = JSON.parse(text);
     if (!isPlainObject(parsed)) {
-      log.warn("[host-management] registry cache has invalid shape", { path });
+      log.warn("[host-management] registry cache has invalid shape");
       return null;
     }
     if (typeof parsed.checkedAt !== "string") {
-      log.warn("[host-management] registry cache missing checkedAt", { path });
+      log.warn("[host-management] registry cache missing checkedAt");
       return null;
     }
     // Defence-in-depth: even though the filename is environment-scoped, also
@@ -647,7 +709,6 @@ async function readRegistryCache(): Promise<RegistryUpdateCacheFile | null> {
       log.debug(
         "[host-management] ignored registry cache for other environment",
         {
-          path,
           cacheEnvironment: parsed.environment,
           activeEnvironment,
         },
@@ -706,7 +767,8 @@ function buildUpdateState(
     installedVersion: cache.installedVersion,
     updateAvailable: updateReady,
     reachable: cache.reachable,
-    errorMessage: cache.errorMessage,
+    errorMessage:
+      cache.errorMessage === null ? null : scrubSupportText(cache.errorMessage),
   };
 }
 
@@ -728,7 +790,7 @@ function isVerifyDisabledForBuild(err: unknown): boolean {
   if (activeEnvironment !== "dev") {
     log.warn(
       "[host-management] registry probe rejected with E_HOST_VERIFY_FAILED on a build that should carry trusted pubkeys - normalising as 'no updates available' in the UI, but release engineering should investigate",
-      { environment: activeEnvironment, message: err.message },
+      { environment: activeEnvironment, error: loggableError(err) },
     );
   }
   return true;
@@ -767,7 +829,11 @@ async function checkLocalHostIsStill(
   bridge: RunnerIpcBridge,
   expectedHostId: string,
 ): Promise<
-  { readonly ok: true } | { readonly ok: false; readonly message: string }
+  | { readonly ok: true }
+  | ({ readonly ok: false } & (
+      | typeof HOST_MAINTENANCE_TARGET_CHANGED
+      | typeof HOST_MAINTENANCE_TARGET_UNVERIFIED
+    ))
 > {
   const live = await classifyLocalHostIdentity({
     identityEnrollmentFile: bridge.options.host.identityEnrollmentFile,
@@ -777,9 +843,9 @@ async function checkLocalHostIsStill(
     case "named":
       return live.hostId === expectedHostId
         ? { ok: true }
-        : { ok: false, message: HOST_CHANGED_MESSAGE };
+        : { ok: false, ...HOST_MAINTENANCE_TARGET_CHANGED };
     case "unverifiable":
-      return { ok: false, message: HOST_UNVERIFIED_MESSAGE };
+      return { ok: false, ...HOST_MAINTENANCE_TARGET_UNVERIFIED };
     case "unenrolled":
       return { ok: true };
   }
@@ -807,12 +873,12 @@ async function fencedLocalHostRead<T>(
 ): Promise<T> {
   const before = await checkLocalHostIsStill(bridge, expectedHostId);
   if (!before.ok) {
-    throw new Error(before.message);
+    throw Object.assign(new Error(before.message), { code: before.code });
   }
   const value = await read();
   const after = await checkLocalHostIsStill(bridge, expectedHostId);
   if (!after.ok) {
-    throw new Error(after.message);
+    throw Object.assign(new Error(after.message), { code: after.code });
   }
   return value;
 }
@@ -902,12 +968,6 @@ async function respawnWatchedLocalHost(
     ),
   };
 }
-
-const HOST_CHANGED_MESSAGE =
-  "This computer's host changed while that was open. Reopen Settings and try again.";
-
-const HOST_UNVERIFIED_MESSAGE =
-  "This computer's host can't confirm its identity right now. Try again in a moment.";
 
 /**
  * Why a watched restart was refused, in the words of whatever holds the lane.
@@ -1021,7 +1081,7 @@ async function probeRegistry(): Promise<RegistryUpdateCacheFile> {
       latestVersion: null,
       installedVersion,
       reachable: false,
-      errorMessage: message,
+      errorMessage: scrubSupportText(message),
     };
   }
 }
@@ -1177,9 +1237,11 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     async () => {
       const status = await bridge.options.hostController.getStatus();
       const generation = bridge.readActivationPollGeneration?.(status) ?? null;
-      return generation === null
-        ? status
-        : { ...status, activationPollGeneration: generation };
+      return projectHostControllerStatus(
+        generation === null
+          ? status
+          : { ...status, activationPollGeneration: generation },
+      );
     },
   );
 
@@ -1195,11 +1257,13 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // repairs that DO mean "give me the host back" pass `user-repair`.
       // Narrowed before crossing IPC: the renderer's contract is plain
       // `MutationOutcome`, and a guardless intent cannot be abandoned.
-      return backgroundMutationOutcome(
-        await bridge.options.hostController.convergeReady(
-          force,
-          { kind: "background" },
-          "keep-installed",
+      return projectMutationOutcome(
+        backgroundMutationOutcome(
+          await bridge.options.hostController.convergeReady(
+            force,
+            { kind: "background" },
+            "keep-installed",
+          ),
         ),
       );
     },
@@ -1236,7 +1300,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
           });
         });
       }
-      return outcome;
+      return projectMutationOutcome(outcome);
     },
   );
 
@@ -1255,25 +1319,32 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // attempt now and keeps making it while the host stays busy. Force
       // takes priority when the same request carries both flags.
       if (!force && optionalBoolean(raw, "retryWhenIdle")) {
-        if (target !== null) return activationIdleMonitor.armExisting(target);
-        return activationIdleMonitor.arm(() =>
-          bridge.options.hostController.armIdleActivation?.(),
+        if (target !== null)
+          return projectMutationOutcome(
+            await activationIdleMonitor.armExisting(target),
+          );
+        return projectMutationOutcome(
+          await activationIdleMonitor.arm(() =>
+            bridge.options.hostController.armIdleActivation?.(),
+          ),
         );
       }
       if (force) activationIdleMonitor.disarm();
       if (target !== null) {
-        return (
+        return projectMutationOutcome(
           (await bridge.options.hostController.activateIdleHandoff?.(
             target,
             force,
-          )) ?? { kind: "ok", value: { activated: false } }
+          )) ?? { kind: "ok", value: { activated: false } },
         );
       }
       // Explicit user activate/Update: keep the "ready update supersedes
       // activation debt" promotion (`promoteReadyStage: true`). Only the
       // implicit launch reconcile suppresses promotion, and it does so for
       // every launch activation.
-      return bridge.options.hostController.activateInstalled(force, true);
+      return projectMutationOutcome(
+        await bridge.options.hostController.activateInstalled(force, true),
+      );
     },
   );
 
@@ -1323,7 +1394,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
           );
         });
       }
-      return outcome;
+      return projectMutationOutcome(outcome);
     },
   );
 
@@ -1413,7 +1484,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // and the fallback confirm.
       const run = await respawnWatchedLocalHost(bridge, raw, "force");
       return run.kind === "refused"
-        ? { kind: "declined", message: run.message }
+        ? { kind: "declined", message: scrubSupportText(run.message) }
         : restartRequestResultFromOutcome(run.outcome);
     },
   );
@@ -1425,7 +1496,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // refusing admission, with the host's busy veto left standing.
       const run = await respawnWatchedLocalHost(bridge, raw, "if-idle");
       return run.kind === "refused"
-        ? { kind: "declined", message: run.message }
+        ? { kind: "declined", message: scrubSupportText(run.message) }
         : serviceRestartResultFromOutcome(run.outcome);
     },
   );
@@ -1609,7 +1680,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
           });
           return { status: "invalid-output" };
         }
-        return { status: "ok", issues: issues.data };
+        return {
+          status: "ok",
+          issues: issues.data.map(projectDoctorIssue),
+        };
       });
     },
   );
@@ -1651,7 +1725,9 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // BEFORE the lane test, never between it and the submission.
       const identity = await checkLocalHostIsStill(bridge, expectedHostId);
       if (!identity.ok) {
-        throw new Error(identity.message);
+        throw Object.assign(new Error(identity.message), {
+          code: identity.code,
+        });
       }
       // ATOMIC test-and-submit, and the reason this is a separate channel from
       // `traycerHostInstallVersion`. The lane is exclusive but it does not
@@ -1703,7 +1779,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
           );
         });
       }
-      return { kind: "dispatched", outcome };
+      return { kind: "dispatched", outcome: projectMutationOutcome(outcome) };
     },
   );
 
@@ -1729,7 +1805,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
       const identity = await checkLocalHostIsStill(bridge, expectedHostId);
       if (!identity.ok) {
-        return { kind: "declined", message: identity.message };
+        return {
+          kind: "declined",
+          message: scrubSupportText(identity.message),
+        };
       }
       if (repair === "refresh-service") {
         // "Update service": the same `host service refresh` lane call a
@@ -1760,7 +1839,7 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
           ),
         );
         return result.kind === "declined"
-          ? { kind: "declined", message: result.message }
+          ? { kind: "declined", message: scrubSupportText(result.message) }
           : { kind: "applied" };
       }
       // Clicking Install host or Register service on a Doctor report IS an
@@ -1817,7 +1896,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       }
       const identity = await checkLocalHostIsStill(bridge, expectedHostId);
       if (!identity.ok) {
-        return { kind: "host-changed", message: identity.message };
+        return {
+          kind: "host-changed",
+          message: scrubSupportText(identity.message),
+        };
       }
       // The Doctor sheet's LIFECYCLE repairs, refused rather than queued for
       // the same reason a watched restart is: `converge-latest` converges to
@@ -1856,11 +1938,17 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // already has for one caught before submission - and it rides the
       // SHARED outcome, so a coalesced waiter classifies it identically.
       if (outcome.kind === "abandoned") {
-        return { kind: "host-changed", message: outcome.message };
+        return {
+          kind: "host-changed",
+          message: scrubSupportText(outcome.message),
+        };
       }
       return {
         kind: "dispatched",
-        outcome: outcome.kind === "ok" ? { kind: "ok", value: null } : outcome,
+        outcome:
+          outcome.kind === "ok"
+            ? { kind: "ok", value: null }
+            : projectMutationOutcome(outcome),
       };
     },
   );
@@ -1877,10 +1965,12 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     // an unfenced legacy route this PR does not otherwise touch.
     // Narrowed before crossing IPC: the renderer's contract is plain
     // `MutationOutcome`, and a guardless intent cannot be abandoned.
-    return backgroundMutationOutcome(
-      await bridge.options.hostController.registerService({
-        kind: "background",
-      }),
+    return projectMutationOutcome(
+      backgroundMutationOutcome(
+        await bridge.options.hostController.registerService({
+          kind: "background",
+        }),
+      ),
     );
   });
 
@@ -1921,7 +2011,9 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
       const identity = await checkLocalHostIsStill(bridge, expectedHostId);
       if (!identity.ok) {
-        throw new Error(identity.message);
+        throw Object.assign(new Error(identity.message), {
+          code: identity.code,
+        });
       }
       log.info("[host-management] free-port restart confirmed", {
         port,
@@ -1963,7 +2055,10 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
       const identity = await checkLocalHostIsStill(bridge, expectedHostId);
       if (!identity.ok) {
-        return { kind: "host-changed", message: identity.message };
+        return {
+          kind: "host-changed",
+          message: scrubSupportText(identity.message),
+        };
       }
       const port = optionalNumber(raw, "port");
       const pid = optionalNumber(raw, "pid");
@@ -2002,11 +2097,17 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // THROWS, and `okOrThrow` throws the late `abandoned` too, so early
       // and late refusals already look alike there.
       if (outcome.kind === "abandoned") {
-        return { kind: "host-changed", message: outcome.message };
+        return {
+          kind: "host-changed",
+          message: scrubSupportText(outcome.message),
+        };
       }
       return {
         kind: "dispatched",
-        outcome: outcome.kind === "ok" ? { kind: "ok", value: null } : outcome,
+        outcome:
+          outcome.kind === "ok"
+            ? { kind: "ok", value: null }
+            : projectMutationOutcome(outcome),
       };
     },
   );
@@ -2127,7 +2228,7 @@ async function readSystemSourceMarker(): Promise<SystemMarkerSnapshot | null> {
       parsed = JSON.parse(raw);
     } catch {
       log.warn("[host-management] system source marker is not valid JSON", {
-        path,
+        source,
       });
       continue;
     }

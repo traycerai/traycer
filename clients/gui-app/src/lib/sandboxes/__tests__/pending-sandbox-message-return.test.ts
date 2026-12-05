@@ -276,6 +276,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
 
     outcome.resolve({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      complete: true,
       readsSettled: reads.promise,
     });
     await Promise.resolve();
@@ -300,6 +301,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     });
     handoff.mockResolvedValue({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      complete: true,
       readsSettled: Promise.resolve(),
     });
 
@@ -331,6 +333,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     expect(handoff).toHaveBeenCalledTimes(1);
     outcome.resolve({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      complete: true,
       readsSettled: Promise.resolve(),
     });
     await first;
@@ -356,6 +359,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     // case that reuses this send id.
     outcome.resolve({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      complete: true,
       readsSettled: Promise.resolve(),
     });
     await returning;
@@ -379,6 +383,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     useComposerDraftStore.getState().replaceDraft(ADDRESS, OCCUPIED_DOC, null);
     handoff.mockResolvedValue({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      complete: true,
       readsSettled: Promise.resolve(),
     });
 
@@ -407,6 +412,7 @@ describe("returnPendingSandboxMessage through the unrecorded-prompt handoff", ()
     }));
     handoff.mockResolvedValue({
       draftId: pendingSandboxRecoveryDraftId(SEND_ID),
+      complete: true,
       readsSettled: Promise.resolve(),
     });
 
