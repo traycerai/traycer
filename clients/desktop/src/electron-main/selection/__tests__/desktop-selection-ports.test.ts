@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,11 @@ import type {
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  clearHostKeyPinStore,
+  installHostKeyPinStore,
+  type HostKeyPinMismatchError,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import type {
   HostConnectivity,
   HostListItem,
@@ -1014,11 +1020,14 @@ describe("DesktopHostFleetSource", () => {
     await registry.started(1);
 
     // Resolve B's fetch FIRST...
+    const bAdopted = nextSnapshotWhere(fleet, (snapshot) =>
+      snapshot.hosts.some((entry) => entry.hostId === "host-b"),
+    );
     registry.calls[1]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-b")] },
     });
-    await Promise.resolve();
+    await bAdopted;
     // B's own refresh reads the local id BEFORE the enrollment file is
     // rewritten below, so it still synthesizes "local-a" as local here - the
     // point of this assertion is only that host-b's row landed.
@@ -2208,6 +2217,368 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     fleet.dispose();
   });
 
+  it("C1p: pushed rows pass the same key pin as the HTTP read - a host whose K changed is refused and never published, an unkeyed one still is", async () => {
+    const dir = await makeTempDir();
+    const enrollmentFile = await writeEnrollment(dir, "local-host");
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = enrollmentFile;
+    const pins = new Map<string, string>([
+      ["local-host", "pk-local"],
+      ["remote-host", "pk-remote"],
+    ]);
+    const pqPins = new Map<string, string>([["remote-host", pqKeyWire("pq-remote")]]);
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => pins.get(hostId) ?? null,
+        pin: async (hostId, key) => {
+          if (!pins.has(hostId)) pins.set(hostId, key);
+          return pins.get(hostId) ?? key;
+        },
+        readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
+        pinPq: async (hostId, _publicKey, key) => {
+          if (!pqPins.has(hostId)) pqPins.set(hostId, key);
+          return pqPins.get(hostId) ?? key;
+        },
+        describeLocation: () => "/tmp/host-key-pins.json",
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    try {
+      const { fleet, published } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host,
+        listRegisteredHosts: async () => {
+          throw new Error("must not be called");
+        },
+      });
+      const keyed = (hostId: string, publicKey: string, pq: string | null) => ({
+        ...buildHostListItem(hostId),
+        publicKey,
+        pqPublicKey: pq,
+      });
+
+      await fleet.acceptPushedRows({
+        response: {
+          hosts: [
+            keyed("local-host", "pk-local", null),
+            keyed("remote-host", "pk-remote", pqKeyWire("pq-IMPOSTER")),
+          ],
+        },
+        readAtMs: 1_000,
+        openedAtGeneration: 0,
+      });
+
+      // The remote host answered another K than the pinned one: refused.
+      expect(mismatches.map((error) => error.hostId)).toEqual(["remote-host"]);
+      expect(published).toHaveLength(1);
+      expect(published[0]?.response.hosts.map((row) => row.hostId)).toEqual([
+        "local-host",
+      ]);
+      fleet.dispose();
+    } finally {
+      clearHostKeyPinStore();
+    }
+  });
+
+  it("C1m: a 1.3 push whose row has no K keeps the K the HTTP read supplied for the same host and S - the row is published with that K, with no refusal", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const pins = new Map<string, string>();
+    const pqPins = new Map<string, string>();
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => pins.get(hostId) ?? null,
+        pin: async (hostId, key) => {
+          if (!pins.has(hostId)) pins.set(hostId, key);
+          return pins.get(hostId) ?? key;
+        },
+        readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
+        pinPq: async (hostId, _publicKey, key) => {
+          if (!pqPins.has(hostId)) pqPins.set(hostId, key);
+          return pqPins.get(hostId) ?? key;
+        },
+        describeLocation: () => "/tmp/host-key-pins.json",
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    try {
+      const keyed: HostListItem = {
+        ...buildHostListItem("remote-host"),
+        publicKey: "pk-remote",
+        pqPublicKey: pqKeyWire("pq-k"),
+      };
+      const { fleet, published, setNow } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host,
+        listRegisteredHosts: async () => ({
+          kind: "ok",
+          response: { hosts: [keyed] },
+        }),
+      });
+      setNow(100);
+      await fleet.refresh();
+      expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-k"));
+
+      setNow(200);
+      await fleet.acceptPushedRows({
+        response: {
+          hosts: [{ ...buildHostListItem("remote-host"), publicKey: "pk-remote" }],
+        },
+        readAtMs: 200,
+        openedAtGeneration: 0,
+      });
+
+      expect(mismatches).toEqual([]);
+      const last = published.at(-1)?.response.hosts.find(
+        (row) => row.hostId === "remote-host",
+      );
+      expect(last?.pqPublicKey).toBe(pqKeyWire("pq-k"));
+      expect(
+        fleet.snapshot().hosts.map((entry) => entry.hostId),
+      ).toContain("remote-host");
+      fleet.dispose();
+    } finally {
+      clearHostKeyPinStore();
+    }
+  });
+
+  describe("C1s: a listing that lost the read-time race neither pins nor refuses", () => {
+    const keyed = (publicKey: string, pq: string | null): HostListItem => ({
+      ...buildHostListItem("remote-host"),
+      publicKey,
+      pqPublicKey: pq,
+    });
+
+    async function withPinsAndNewerPush(): Promise<{
+      readonly fleet: DesktopHostFleetSource;
+      readonly pins: Map<string, string>;
+      readonly pqPins: Map<string, string>;
+      readonly mismatches: HostKeyPinMismatchError[];
+      readonly setNow: (value: number) => void;
+      readonly rawPoll: { rows: HostListItem[] };
+    }> {
+      const dir = await makeTempDir();
+      const authSession = new DesktopAuthSession();
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+      const identity = new FakeIdentitySource("user-a", 0);
+      const host = new FakeHostLifecycle();
+      host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+      const pins = new Map<string, string>();
+      const pqPins = new Map<string, string>();
+      const mismatches: HostKeyPinMismatchError[] = [];
+      installHostKeyPinStore({
+        store: {
+          read: async (hostId) => pins.get(hostId) ?? null,
+          pin: async (hostId, key) => {
+            if (!pins.has(hostId)) pins.set(hostId, key);
+            return pins.get(hostId) ?? key;
+          },
+          readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
+          pinPq: async (hostId, _publicKey, key) => {
+            if (!pqPins.has(hostId)) {
+              pqPins.set(hostId, key);
+            }
+            return pqPins.get(hostId) ?? key;
+          },
+          describeLocation: () => "/tmp/host-key-pins.json",
+        },
+        onMismatch: (error) => mismatches.push(error),
+        onPinWriteFailed: () => undefined,
+      });
+      const rawPoll: { rows: HostListItem[] } = { rows: [] };
+      const { fleet, setNow } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host,
+        listRegisteredHosts: async () => ({
+          kind: "ok",
+          response: { hosts: rawPoll.rows },
+        }),
+      });
+      // The newer read: a push at 300 that first-sight pins S and K.
+      setNow(300);
+      await fleet.acceptPushedRows({
+        response: { hosts: [keyed("pk-NEW", pqKeyWire("pq-NEW"))] },
+        readAtMs: 300,
+        openedAtGeneration: 0,
+      });
+      expect(pins.get("remote-host")).toBe("pk-NEW");
+      expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
+      return { fleet, pins, pqPins, mismatches, setNow, rawPoll };
+    }
+
+    it.each([
+      ["a different S", keyed("pk-OLD", pqKeyWire("pq-NEW"))],
+      ["a different K", keyed("pk-NEW", pqKeyWire("pq-OLD"))],
+      ["no K", keyed("pk-NEW", null)],
+    ])(
+      "an older pushed listing with %s is dropped without a mismatch and leaves the pins as the newer read set them",
+      async (_name, stale) => {
+        const { fleet, pins, pqPins, mismatches } =
+          await withPinsAndNewerPush();
+        try {
+          await fleet.acceptPushedRows({
+            response: { hosts: [stale] },
+            readAtMs: 100,
+            openedAtGeneration: 0,
+          });
+
+          expect(mismatches).toEqual([]);
+          expect(pins.get("remote-host")).toBe("pk-NEW");
+          expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
+        } finally {
+          fleet.dispose();
+          clearHostKeyPinStore();
+        }
+      },
+    );
+
+    it("an older polled listing with the previous keys is dropped without a mismatch and changes no pin", async () => {
+      const { fleet, pins, pqPins, mismatches, setNow, rawPoll } =
+        await withPinsAndNewerPush();
+      try {
+        rawPoll.rows = [keyed("pk-OLD", pqKeyWire("pq-OLD"))];
+        setNow(100);
+        await fleet.refresh();
+
+        expect(mismatches).toEqual([]);
+        expect(pins.get("remote-host")).toBe("pk-NEW");
+        expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
+      } finally {
+        fleet.dispose();
+        clearHostKeyPinStore();
+      }
+    });
+
+    it("a retired account's delayed fetch that resolves with a key mismatching an existing pin publishes no refused row and adopts nothing into the new account", async () => {
+      const dir = await makeTempDir();
+      const authSession = new DesktopAuthSession();
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-a"));
+      const identity = new FakeIdentitySource("user-a", 0);
+      const host = new FakeHostLifecycle();
+      const enrollmentFile = await writeEnrollment(dir, "local-host");
+      host.identityEnrollmentFile = enrollmentFile;
+      const pins = new Map([["remote-host", "pk-1"]]);
+      const pqPins = new Map([["remote-host", pqKeyWire("pq-1")]]);
+      const mismatches: HostKeyPinMismatchError[] = [];
+      installHostKeyPinStore({
+        store: {
+          read: async (hostId) => pins.get(hostId) ?? null,
+          pin: async (hostId, key) => pins.get(hostId) ?? key,
+          readPq: async (hostId, _publicKey) => pqPins.get(hostId) ?? null,
+          pinPq: async (hostId, _publicKey, key) => pqPins.get(hostId) ?? key,
+          describeLocation: () => "/tmp/host-key-pins.json",
+        },
+        onMismatch: (error) => mismatches.push(error),
+        onPinWriteFailed: () => undefined,
+      });
+      const registry = recordingRegistryFetch();
+      const { fleet, published } = buildFleetSourceWithPublisher({
+        identity,
+        authSession,
+        host,
+        listRegisteredHosts: registry.fetch,
+      });
+      try {
+        const inFlightA = fleet.refresh();
+        await registry.started(0);
+        identity.set("user-b", 1);
+        await registry.started(1);
+
+        const bAdopted = nextSnapshotWhere(fleet, (snapshot) =>
+          snapshot.hosts.some((entry) => entry.hostId === "host-b"),
+        );
+        registry.calls[1]?.resolve({
+          kind: "ok",
+          response: { hosts: [buildHostListItem("host-b")] },
+        });
+        await bAdopted;
+
+        // A's delayed answer: the pinned host now presents another K.
+        registry.calls[0]?.resolve({
+          kind: "ok",
+          response: {
+            hosts: [
+              buildHostListItem("host-a"),
+              keyed("pk-1", pqKeyWire("pq-IMPOSTER")),
+            ],
+          },
+        });
+        await inFlightA;
+
+        const publishedForA = published.filter(
+          (entry) => entry.identityKey === "user-a",
+        );
+        for (const entry of publishedForA) {
+          expect(entry.response.hosts.map((row) => row.hostId)).not.toContain(
+            "remote-host",
+          );
+        }
+        // A's late answer is published stamped with the retired generation, so
+        // the engine can drop it, and without the refused row.
+        const retired = fleet.snapshot();
+        expect(retired.identityGeneration).toBe(0);
+        expect(retired.hosts.map((entry) => entry.hostId)).not.toContain(
+          "remote-host",
+        );
+
+        // Not adopted: the next current-generation republish carries B's
+        // rows alone.
+        await writeFile(
+          enrollmentFile,
+          JSON.stringify({ hostId: "local-b" }),
+          "utf8",
+        );
+        const republished = nextSnapshotWhere(
+          fleet,
+          (snapshot) => snapshot.identityGeneration === 1,
+        );
+        host.emitChange();
+        const current = await republished;
+        const ids = current.hosts.map((entry) => entry.hostId);
+        expect(ids).toContain("host-b");
+        expect(ids).not.toContain("host-a");
+        expect(ids).not.toContain("remote-host");
+        expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-1"));
+      } finally {
+        fleet.dispose();
+        clearHostKeyPinStore();
+      }
+    });
+
+    it("a newer listing that really does change K is still refused", async () => {
+      const { fleet, mismatches, pqPins } = await withPinsAndNewerPush();
+      try {
+        await fleet.acceptPushedRows({
+          response: { hosts: [keyed("pk-NEW", pqKeyWire("pq-IMPOSTER"))] },
+          readAtMs: 400,
+          openedAtGeneration: 0,
+        });
+
+        expect(mismatches.map((error) => error.hostId)).toEqual([
+          "remote-host",
+        ]);
+        expect(pqPins.get("remote-host")).toBe(pqKeyWire("pq-NEW"));
+      } finally {
+        fleet.dispose();
+        clearHostKeyPinStore();
+      }
+    });
+  });
+
   describe("C1w: the real local-host inventory subscription feeding the real fleet source, wired as selection-authority-ipc wires them", () => {
     async function wired() {
       const dir = await makeTempDir();
@@ -2298,11 +2669,11 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       fleet.dispose();
     });
 
-    it("control: the same personal-only snapshot on @1.1 IS adopted, so the wiring above is live", async () => {
+    it("control: the same personal-only snapshot on @1.3 IS adopted, so the wiring above is live", async () => {
       const { fleet, published, hostIds, subscription, session, coverage } =
         await wired();
       const publishedBefore = published.length;
-      session.negotiatedSchemaVersion = { major: 1, minor: 1 };
+      session.negotiatedSchemaVersion = { major: 1, minor: 3 };
 
       session.emit(
         {
@@ -2806,7 +3177,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     registerRegisteredHostsBroadcast(bridge, fleet);
     const session = streamClient.sessions[0];
     if (session === undefined) throw new Error("no session opened");
-    session.negotiatedSchemaVersion = { major: 1, minor: 1 };
+    session.negotiatedSchemaVersion = { major: 1, minor: 3 };
 
     return {
       fleet,

@@ -44,6 +44,9 @@ import {
   type HostToken,
 } from "@traycer-clients/shared/auth/host-token-store";
 import { decodeHostPublicKey } from "./noise-channel";
+import { decodeHostPqPublicKey } from "@traycer/protocol/host-transport/remote/noise-channel";
+import { APP_BUILD_PQ_FLOOR } from "@traycer/protocol/host/minimum-host-version";
+import { acceptHostPqKeyForDial, holdHostPqKeyDigest } from "../../host-client/host-key-pin";
 import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
@@ -85,6 +88,8 @@ export interface CreateRemoteTransportOptions<
   readonly authnBaseUrl: string;
   /** The host's registry-published static public key (DTO string form). */
   readonly hostPublicKey: string;
+  readonly hostPqPublicKey: string | null;
+  readonly onHostPqKeyDigest: (keyDigest: Uint8Array) => void;
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   /**
@@ -246,12 +251,16 @@ export function createRemoteHostTransport<
 >(
   options: CreateRemoteTransportOptions<RpcRegistry, StreamRegistry>,
 ): RemoteHostTransport<RpcRegistry, StreamRegistry> | null {
+  if (options.hostPqPublicKey === null && APP_BUILD_PQ_FLOOR) return null;
   let hostStaticPublicKey: Uint8Array;
+  let hostStaticPqPublicKey: Uint8Array | null;
   try {
     hostStaticPublicKey = decodeHostPublicKey(options.hostPublicKey);
+    hostStaticPqPublicKey = options.hostPqPublicKey === null ? null : decodeHostPqPublicKey(options.hostPqPublicKey);
   } catch {
     return null;
   }
+  if (!acceptHostPqKeyForDial(options.hostId, options.hostPublicKey, options.hostPqPublicKey)) return null;
 
   // Bound to the user this session is keyed by. `options.bearer` and
   // `options.cloudAuthorized` are live reads, so after an account switch they
@@ -291,6 +300,7 @@ export function createRemoteHostTransport<
     hostId: options.hostId,
     userId: options.userId,
     hostPublicKey: options.hostPublicKey,
+    hostPqPublicKey: options.hostPqPublicKey,
     relayAttachUrl: options.relayAttachUrl,
     // Part of the identity, not a per-consumer option: on a cache hit the
     // factory below never runs, so `auth` would otherwise be silently
@@ -501,9 +511,11 @@ export function createRemoteHostTransport<
         hostId: options.hostId,
         attachBaseUrl: options.relayAttachUrl,
         hostStaticPublicKey,
-        hostStaticPqPublicKey: null,
-        // Nothing to record here yet; the session still ends before `open`.
-        onHostPqKeyDigest: () => undefined,
+        hostStaticPqPublicKey,
+        onHostPqKeyDigest: (digest) => {
+          holdHostPqKeyDigest(options.hostId, options.hostPublicKey, digest);
+          options.onHostPqKeyDigest(digest);
+        },
         grantProvider,
         takeOpenHostToken: (grant) => {
           const opening = openingTokens.get(grant) ?? null;
@@ -721,6 +733,7 @@ function poolSessionIdentity(input: {
     hostId: input.hostId,
     userId: input.userId,
     hostPublicKey: "",
+    hostPqPublicKey: null,
     relayAttachUrl: input.poolUrl,
     authRecovery: input.authRecovery,
     authEpoch: input.authEpoch,

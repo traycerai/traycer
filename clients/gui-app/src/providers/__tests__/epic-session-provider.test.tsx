@@ -839,6 +839,7 @@ function ownerIdentityRemoteTarget(
     transportDialability: "dialable",
     publicKey,
     owner: null,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

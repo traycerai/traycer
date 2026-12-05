@@ -373,6 +373,7 @@ describe("host-token refusal recovery", () => {
       relayAttachUrl: "wss://relay.test/attach",
       authnBaseUrl: "https://authn.test",
       hostPublicKey: relayPeer.hostPublicKey,
+      hostPqPublicKey: null,
       bearer: () => new MutableBearerLease("signed-in", USER_ID),
       hostTokens: tokens,
       door: null,

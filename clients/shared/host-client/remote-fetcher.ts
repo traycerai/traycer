@@ -10,7 +10,7 @@ import {
 import type { CloudBearerSource } from "../auth/bearer-source";
 import { composeRequestAbort } from "../auth/request-abort";
 import type { AuthEra } from "../auth/request-context-provider";
-import { applyHostKeyPins } from "./host-key-pin";
+import { applyHostKeyPinsDeferred } from "./host-key-pin";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
@@ -67,7 +67,7 @@ function hostsApiUrl(authnBaseUrl: string): string {
     "api/v3/hosts",
     authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
   );
-  url.searchParams.set("include", "sandboxState,owner");
+  url.searchParams.set("include", "sandboxState,owner,pqKey");
   return url.toString();
 }
 
@@ -80,16 +80,22 @@ export async function fetchRegisteredHostsViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
 ): Promise<HostListFetchResult> {
-  // Not `AbortSignal.timeout`, which the iOS WebView floor lacks; see
-  // `request-abort.ts`. Cleared once the body is read, which the timeout also
-  // bounds.
+  const result = await fetchRegisteredHostsUnpinned(authnBaseUrl, bearerToken);
+  if (result.kind !== "ok") return result;
+  const pinned = await applyHostKeyPinsDeferred(result.response.hosts);
+  pinned.notify();
+  return { kind: "ok", response: { ...result.response, hosts: pinned.hosts } };
+}
+
+/** The caller must apply host key pins before publishing or using these rows. */
+export async function fetchRegisteredHostsUnpinned(
+  authnBaseUrl: string,
+  bearerToken: string,
+): Promise<HostListFetchResult> {
+  // iOS WebView lacks AbortSignal.timeout.
   const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
   try {
-    return await fetchRegisteredHostsWithSignal(
-      authnBaseUrl,
-      bearerToken,
-      abort.signal,
-    );
+    return await fetchRegisteredHostsWithSignal(authnBaseUrl, bearerToken, abort.signal);
   } finally {
     abort.clear();
   }
@@ -138,16 +144,7 @@ async function fetchRegisteredHostsWithSignal(
     // fails closed (see `host-status.ts`).
     return { kind: "network-error" };
   }
-  // The one place a host's Noise static key enters this client, so the one
-  // place trust-on-first-use can gate it (H11). A host whose key changed is
-  // dropped here and never reaches a surface that could offer to dial it.
-  return {
-    kind: "ok",
-    response: {
-      ...parsed.data,
-      hosts: await applyHostKeyPins(parsed.data.hosts),
-    },
-  };
+  return { kind: "ok", response: parsed.data };
 }
 
 /**
@@ -165,6 +162,7 @@ export type RemoteHostDirectoryEntry = HostDirectoryEntry & {
   readonly owner: HostOwnerPrincipal | null;
   readonly remoteStatus: HostStatusDTO;
   readonly publicKey: string;
+  readonly pqPublicKey: string | null;
   /**
    * The fuse-vs-lease RECOVERY-DIAL window (F7, narrowed by the cold review's
    * P1): `true` when the cloud says `offline` but the host was seen recently
@@ -557,6 +555,7 @@ export function hostListItemToDirectoryEntry(
     remoteStatus: item.status,
     owner: item.owner ?? null,
     publicKey: item.publicKey,
+    pqPublicKey: item.pqPublicKey ?? null,
     // Reconciled once here (fetch time, not render) so the render-time
     // dialability/death gates stay pure - see isWithinRelayFuseGrace.
     relayFuseGrace: isWithinRelayFuseGrace(item.status, nowMs),

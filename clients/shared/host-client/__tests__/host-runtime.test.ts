@@ -1240,6 +1240,7 @@ describe("HostRuntime host-token renewal across a sign-in rotation", () => {
       relayAttachUrl: "wss://relay.test/attach",
       authnBaseUrl: AUTHN,
       hostPublicKey: relayPeer.hostPublicKey,
+      hostPqPublicKey: null,
       bearer: () => provider.current()?.credentials ?? null,
       hostTokens: tokens,
       door: null,

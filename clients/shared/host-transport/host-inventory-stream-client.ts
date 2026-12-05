@@ -48,6 +48,7 @@ export interface HostInventorySnapshot {
    * as a cue to re-read the registry itself, never as the fleet.
    */
   readonly includesSandboxRows: boolean;
+  readonly includesPqKeys: boolean;
 }
 
 export interface HostInventoryStreamCallbacks {
@@ -169,6 +170,7 @@ export class HostInventoryStreamClient {
       // Only an arm that admits sandbox rows can carry all of them; @1.0 and
       // the pre-handshake parse cannot.
       includesSandboxRows: negotiated !== null && negotiated.minor >= 1,
+      includesPqKeys: negotiated !== null && negotiated.minor >= 3,
     });
   }
 }

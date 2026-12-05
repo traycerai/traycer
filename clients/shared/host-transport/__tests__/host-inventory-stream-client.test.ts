@@ -173,7 +173,7 @@ describe("HostInventoryStreamClient", () => {
 
     // Nothing negotiated yet: the rows cannot be called the whole registry.
     expect(h.snapshots).toEqual([
-      { hosts, fetchedAtMs: 1_000, stale: false, includesSandboxRows: false },
+      { hosts, fetchedAtMs: 1_000, stale: false, includesSandboxRows: false, includesPqKeys: false },
     ]);
     h.client.close();
   });
@@ -211,7 +211,7 @@ describe("HostInventoryStreamClient", () => {
       });
 
       expect(h.snapshots).toEqual([
-        { hosts, fetchedAtMs: 2_000, stale: false, includesSandboxRows: true },
+        { hosts, fetchedAtMs: 2_000, stale: false, includesSandboxRows: true, includesPqKeys: true },
       ]);
       h.client.close();
     });
@@ -232,7 +232,7 @@ describe("HostInventoryStreamClient", () => {
       });
 
       expect(h.snapshots).toEqual([
-        { hosts, fetchedAtMs: 3_000, stale: true, includesSandboxRows: false },
+        { hosts, fetchedAtMs: 3_000, stale: true, includesSandboxRows: false, includesPqKeys: false },
       ]);
       h.client.close();
     });
@@ -326,7 +326,7 @@ describe("the 1.1 arm carries sandbox rows, the 1.0 arm refuses them", () => {
     emitSnapshot(h, hosts);
 
     expect(h.snapshots).toEqual([
-      { hosts, fetchedAtMs: 6_000, stale: false, includesSandboxRows: true },
+      { hosts, fetchedAtMs: 6_000, stale: false, includesSandboxRows: true, includesPqKeys: false },
     ]);
     h.client.close();
   });
@@ -359,7 +359,7 @@ describe("the 1.1 arm carries sandbox rows, the 1.0 arm refuses them", () => {
     const hosts = [buildRow("host-1")];
     emitSnapshot(h, hosts);
     expect(h.snapshots).toEqual([
-      { hosts, fetchedAtMs: 6_000, stale: false, includesSandboxRows: true },
+      { hosts, fetchedAtMs: 6_000, stale: false, includesSandboxRows: true, includesPqKeys: false },
     ]);
     h.client.close();
   });
@@ -420,7 +420,7 @@ describe("the 1.2 arm carries a team's own computer, the 1.1 arm refuses it", ()
     emitSnapshot(h, hosts);
 
     expect(h.snapshots).toEqual([
-      { hosts, fetchedAtMs: 8_000, stale: false, includesSandboxRows: true },
+      { hosts, fetchedAtMs: 8_000, stale: false, includesSandboxRows: true, includesPqKeys: false },
     ]);
     h.client.close();
   });
@@ -436,7 +436,7 @@ describe("the 1.2 arm carries a team's own computer, the 1.1 arm refuses it", ()
     const hosts = [buildRow("host-1")];
     emitSnapshot(h, hosts);
     expect(h.snapshots).toEqual([
-      { hosts, fetchedAtMs: 8_000, stale: false, includesSandboxRows: true },
+      { hosts, fetchedAtMs: 8_000, stale: false, includesSandboxRows: true, includesPqKeys: false },
     ]);
     h.client.close();
   });
@@ -457,7 +457,7 @@ describe("the 1.3 arm carries a host's post-quantum key, the 1.2 arm refuses it"
     });
   }
 
-  it("delivers a keyed row verbatim beside an unkeyed one on 1.3", () => {
+  it("delivers a keyed row verbatim, beside an unkeyed one, and says the snapshot carries keys, on 1.3", () => {
     const h = harness();
     h.session.negotiatedSchemaVersion = { major: 1, minor: 3 };
     const hosts = [buildRow("host-1"), keyedRow("host-2")];
@@ -469,6 +469,7 @@ describe("the 1.3 arm carries a host's post-quantum key, the 1.2 arm refuses it"
         fetchedAtMs: 9_000,
         stale: false,
         includesSandboxRows: true,
+        includesPqKeys: true,
       },
     ]);
     h.client.close();
@@ -479,6 +480,25 @@ describe("the 1.3 arm carries a host's post-quantum key, the 1.2 arm refuses it"
     h.session.negotiatedSchemaVersion = { major: 1, minor: 2 };
     emitSnapshot(h, [keyedRow("host-2")]);
     expect(h.snapshots).toEqual([]);
+    h.client.close();
+  });
+
+  it.each([
+    [1, 0],
+    [1, 1],
+    [1, 2],
+  ])("reports includesPqKeys false on %i.%i, whose rows cannot carry a key", (major, minor) => {
+    const h = harness();
+    h.session.negotiatedSchemaVersion = { major, minor };
+    emitSnapshot(h, [buildRow("host-1")]);
+    expect(h.snapshots[0]?.includesPqKeys).toBe(false);
+    h.client.close();
+  });
+
+  it("reports includesPqKeys false before the handshake settles", () => {
+    const h = harness();
+    emitSnapshot(h, [buildRow("host-1")]);
+    expect(h.snapshots[0]?.includesPqKeys).toBe(false);
     h.client.close();
   });
 });

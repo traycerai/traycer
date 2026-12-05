@@ -227,10 +227,12 @@ describe("subscribeRemoteSessionReadiness — which transitions notify", () => {
     const identityKeyA: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: "pubkey-a",
+      hostPqPublicKey: null,
     };
     const identityKeyB: RemoteSessionIdentity = {
       ...base,
       hostPublicKey: "pubkey-b",
+      hostPqPublicKey: null,
     };
     const staleSession = fakeSession();
     acquireRemoteSession(

@@ -1,4 +1,4 @@
-import { isHostVersionBelow } from "@traycer/protocol/host/minimum-host-version";
+import { APP_BUILD_PQ_FLOOR, isHostVersionBelow } from "@traycer/protocol/host/minimum-host-version";
 import type { HostDirectoryEntry } from "./host-directory";
 import { isRemoteHostDirectoryEntry } from "./remote-fetcher";
 
@@ -18,6 +18,7 @@ export function hostDirectoryEntryNeedsUpdate(
   entry: HostDirectoryEntry,
   minimumHostVersion: string,
 ): boolean {
+  if (APP_BUILD_PQ_FLOOR && isRemoteHostDirectoryEntry(entry) && entry.pqPublicKey === null) return true;
   return hostVersionNeedsUpdate(
     isRemoteHostDirectoryEntry(entry)
       ? entry.remoteStatus.appVersion

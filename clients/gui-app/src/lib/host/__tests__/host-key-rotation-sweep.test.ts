@@ -37,6 +37,7 @@ function remoteEntry(overrides: {
     ...mockRemoteHostEntry,
     hostId: overrides.hostId ?? mockRemoteHostEntry.hostId,
     publicKey: overrides.publicKey,
+    pqPublicKey: null,
     relayFuseGrace: false,
     sandbox: null,
     owner: null,
@@ -79,6 +80,33 @@ describe("buildHostKeyRotationSweep", () => {
     sweep([remoteEntry({ publicKey: "pk-b" }), other]);
 
     expect(swept).toEqual([mockRemoteHostEntry.hostId]);
+  });
+
+  it.each([
+    ["gains a K", null, "pq-1"],
+    ["changes K", "pq-1", "pq-2"],
+    ["loses its K", "pq-1", null],
+  ])(
+    "sweeps a host that %s while S is unchanged, and only that host",
+    (_name, before, after) => {
+      const { sweep, swept } = buildSweepRecorder();
+      const other = remoteEntry({ hostId: "other-host", publicKey: "pk-other" });
+      sweep([{ ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: before }, other]);
+      expect(swept).toEqual([]);
+
+      sweep([{ ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: after }, other]);
+
+      expect(swept).toEqual([mockRemoteHostEntry.hostId]);
+    },
+  );
+
+  it("does not sweep when S and K both repeat", () => {
+    const { sweep, swept } = buildSweepRecorder();
+    const row = { ...remoteEntry({ publicKey: "pk-a" }), pqPublicKey: "pq-1" };
+    sweep([row]);
+    sweep([{ ...row }]);
+
+    expect(swept).toEqual([]);
   });
 
   it("does not sweep a host's FIRST sighting - an arrival is not a rotation", () => {
