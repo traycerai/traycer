@@ -144,6 +144,97 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["automatic", "activate"] as const)(
+    "clears earlier departures when the preferred connecting host becomes ready after %s selection",
+    async (how) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: "c",
+        poolConfigured: false,
+      });
+      s.refuse("c");
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      s.refuse("a");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "c",
+        attemptId: "c-proof",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.clock.advance(1);
+      s.answer("a");
+      if (how === "automatic") s.clock.advance(19_999);
+      else {
+        s.clock.elapseWithoutFiring(19_999);
+        expect(await s.engine.activate(WINDOW, s.incarnationId, "c")).toEqual({
+          ok: true,
+        });
+        s.clock.advance(0);
+      }
+      expect(s.effective()).toBe("c");
+      expect(s.engine.snapshot().awaitedHostIds).toContain("a");
+      s.answer("c");
+      expect(s.engine.snapshot().awaitedHostIds).not.toContain("a");
+      s.authority.dispose();
+    },
+  );
+  it("keeps earlier departures when an explicitly chosen connecting host fails", async () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.refuse("a");
+    s.answer("a");
+    expect(await s.engine.activate(WINDOW, s.incarnationId, "c")).toEqual({
+      ok: true,
+    });
+    expect(s.engine.snapshot().awaitedHostIds).toContain("a");
+    s.refuse("c");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("a");
+    s.authority.dispose();
+  });
+  it.each(["timer-first", "fleet-first"] as const)(
+    "keeps added hosts behind the prior-fleet return listener in %s order",
+    async (order) => {
+      const s = scene({
+        hostIds: ["a", "b"],
+        preferred: "a",
+        poolConfigured: false,
+      });
+      s.answer("a");
+      s.answer("b");
+      s.drop("a");
+      s.refuse("a");
+      s.answer("a");
+      let attempt: Promise<unknown> | null = null;
+      s.engine.onSelectionChanged(({ change }) => {
+        if (change.returnedToLeftHost)
+          attempt = s.engine.activate(WINDOW, s.incarnationId, "z");
+      });
+      if (order === "timer-first") s.clock.advance(RETURN_MS);
+      else s.clock.elapseWithoutFiring(RETURN_MS);
+      s.authority.fleet.publish(0, null, [
+        fleetHost("a", "remote"),
+        fleetHost("b", "remote"),
+        fleetHost("z", "remote"),
+      ]);
+      s.clock.advance(0);
+      expect(attempt).not.toBeNull();
+      expect(await attempt).toEqual({ ok: false, reason: "unknown-host" });
+      expect(s.effective()).toBe("a");
+      s.authority.dispose();
+    },
+  );
   it.each(["timer-first", "fleet-first"] as const)(
     "uses deadline-time leases for pool credit when a restart lapses in %s order",
     (order) => {
@@ -324,6 +415,8 @@ describe("return admission during other decisions", () => {
     ["fleet-first", "direct-park"],
     ["timer-first", "return-route"],
     ["fleet-first", "return-route"],
+    ["timer-first", "add-local"],
+    ["fleet-first", "add-local"],
   ] as const)(
     "settles due pool credit before a %s %s listener loss",
     (order, update) => {
@@ -387,7 +480,7 @@ describe("return admission during other decisions", () => {
       });
       if (order === "timer-first") s.clock.advance(1_000);
       else s.clock.elapseWithoutFiring(1_000);
-      s.authority.fleet.publish(0, null, [
+      s.authority.fleet.publish(0, update === "add-local" ? "l" : null, [
         update === "return-route"
           ? { ...fleetHost("a", "remote"), route: "relay-unconfirmed" }
           : fleetHost("a", "remote"),
@@ -396,6 +489,7 @@ describe("return admission during other decisions", () => {
         update === "direct-park"
           ? { ...fleetHost("d", "remote"), route: "direct" }
           : fleetHost("d", "remote"),
+        ...(update === "add-local" ? [fleetHost("l", "local")] : []),
       ]);
       s.clock.advance(0);
       expect(observed).toEqual([computer("b")]);
@@ -1364,6 +1458,7 @@ describe("return admission during other decisions", () => {
           (change) => change.previousEffectiveHostId !== change.effectiveHostId,
         )
         .map((change) => change.effectiveHostId);
+      // With no departure episode, preserve main's ordinary timer order.
       expect(moves).toEqual(order === "timer-first" ? ["l", "c"] : ["c"]);
       expect(engine.snapshot().effectiveHostId).toBe("c");
       expect(completions).toHaveLength(order === "timer-first" ? 1 : 0);
@@ -1737,7 +1832,7 @@ describe("return admission during other decisions", () => {
     },
   );
   it.each(["timer-first", "loss-first"] as const)(
-    "settles an ordinary target deadline before its session loss in %s order",
+    "preserves main for an ordinary target deadline and session loss in %s order",
     (order) => {
       const s = scene({
         hostIds: ["a", "b"],
@@ -1753,7 +1848,7 @@ describe("return admission during other decisions", () => {
       s.drop("a");
       s.clock.advance(0);
       s.clock.advance(CEILING_MS);
-      expect(s.effective()).toBe("b");
+      expect(s.effective()).toBe(order === "timer-first" ? "b" : "a");
       s.authority.dispose();
     },
   );

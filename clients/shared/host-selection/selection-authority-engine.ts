@@ -1589,7 +1589,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return { ok: false, kind: "superseded" };
     }
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true, this.options.clock.now(), null))
+    if (!this.settleDueDeadline(true, this.options.clock.now(), null, false))
       return { ok: false, kind: "superseded" };
     // The claim is consumed; the previous attachment is retired inside the
     // same synchronous call, and (on success) replaced before anything is
@@ -1672,7 +1672,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return false;
     }
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true, this.options.clock.now(), null))
+    if (!this.settleDueDeadline(true, this.options.clock.now(), null, false))
       return false;
     const lostSessions = [
       ...(record.attachment?.sessions.values() ?? []),
@@ -1693,7 +1693,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const record = this.reporters.get(reporterId) ?? null;
     if (record === null || record.attachment === null) return;
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true, this.options.clock.now(), null)) return;
+    if (!this.settleDueDeadline(true, this.options.clock.now(), null, false))
+      return;
     // A hard detach ends any handover in flight: there is no attachment left
     // for the ceiling to retire.
     this.clearHandoverTimer(record);
@@ -1721,7 +1722,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     const servingBefore = this.captureServingContext();
-    if (!this.settleDueDeadline(true, this.options.clock.now(), null)) return;
+    if (!this.settleDueDeadline(true, this.options.clock.now(), null, false))
+      return;
     attachment = this.reporters.get(reporterId)?.attachment ?? null;
     if (attachment === null || attachment.incarnationId !== incarnationId)
       return;
@@ -1944,7 +1946,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         // retired it in between.
         if (this.disposed || record.attachment === null) return;
         const servingBefore = this.captureServingContext();
-        if (!this.settleDueDeadline(true, this.options.clock.now(), null))
+        if (
+          !this.settleDueDeadline(true, this.options.clock.now(), null, false)
+        )
           return;
         this.options.log.warn(
           "[selection-authority] attach handover expired; retiring the held attachment",
@@ -3001,7 +3005,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const startedAt = this.localOutageStartedAt;
     if ((startedAt !== null) === inExpectedOutage) return;
     const dueContext = this.dueWindowContext();
-    if (!this.settleDueDeadline(false, this.options.clock.now(), dueContext))
+    if (
+      !this.settleDueDeadline(
+        false,
+        this.options.clock.now(),
+        dueContext,
+        false,
+      )
+    )
       return;
     if (
       this.options.localOutage.inExpectedOutage() !== inExpectedOutage ||
@@ -3606,12 +3617,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     previous: string | null,
     next: DerivedSelection,
     leases: readonly HostLeaseSnapshot[],
-    cause: SelectionChangeCause,
   ): void {
     const effective = next.effectiveHostId;
     if (
-      cause === "activate" &&
-      effective === next.targetHostId &&
+      effective !== null &&
+      effective === next.preferredHostId &&
       this.leaseFor(effective, leases)?.status === "ready"
     ) {
       this.departures.length = 0;
@@ -3868,7 +3878,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const now = this.options.clock.now();
     const expired = expiresAt !== null && now >= expiresAt;
     const dueContext = this.dueWindowContext();
-    if (!this.settleDueDeadline(false, now, dueContext)) return;
+    const localLease = this.leaseFor(token.hostId, this.leases);
+    const preserveCredit =
+      localLease?.status === "dead" &&
+      localLease.dead.reason === "incompatible" &&
+      this.canSettlePoolCreditBeforeFleet(this.fleet, now);
+    if (!this.settleDueDeadline(false, now, dueContext, preserveCredit)) return;
     if (expired && this.localEnsureToken === token) {
       // The completion is not evidence once the request's ceiling has passed.
       // A window decision may not have changed at that boundary, so commit the
@@ -4222,7 +4237,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (sameFleetFacts(this.fleet, snapshot)) return true;
     if (
       snapshot.identityGeneration !== this.fleet.identityGeneration ||
-      snapshot.localHostId !== this.fleet.localHostId
+      snapshot.localHostId !== this.fleet.localHostId ||
+      snapshot.hosts.length !== this.fleet.hosts.length
     )
       return false;
     // A real removal, ownership change, or direct-route park retirement must
@@ -4304,8 +4320,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.selection.servingPeer?.kind !== "pool" ||
       mark === null ||
       order === null ||
-      mark.since + FAILOVER_CANDIDATE_STABILITY_MS > now ||
-      snapshot.localHostId !== this.fleet.localHostId
+      mark.since + FAILOVER_CANDIDATE_STABILITY_MS > now
     )
       return false;
     const facts = this.capturePriorWindowFacts(now, false);
@@ -4321,36 +4336,36 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (snapshot.identityGeneration !== this.fleet.identityGeneration)
       return false;
     const preferred = this.preferredHostId;
-    if (
-      preferred !== null &&
-      snapshot.hosts.length > 0 &&
-      !snapshot.hosts.some(
+    const preferredRemains =
+      preferred === null ||
+      snapshot.hosts.length === 0 ||
+      snapshot.hosts.some(
         (entry) =>
           entry.hostId === preferred &&
           (!entry.teamOwned ||
             (entry.kind === "local" && entry.hostId === snapshot.localHostId)),
-      )
-    )
-      return false;
+      );
+    const target =
+      (preferredRemains ? preferred : null) ?? snapshot.localHostId;
+    const localChanged = snapshot.localHostId !== this.fleet.localHostId;
     const nextLeases = decidePriorWindow({
       ...facts,
-      leases: snapshot.hosts.map((entry) =>
-        this.captureLeaseFacts(
+      window: { ...facts.window, local: snapshot.localHostId, target },
+      leases: snapshot.hosts.map((entry) => {
+        const leaseFacts = this.captureLeaseFacts(
           entry.hostId,
           entry.kind === "local",
           now,
           "failover",
-        ),
-      ),
+        );
+        return localChanged && entry.hostId === snapshot.localHostId
+          ? { ...leaseFacts, ensureFailed: false }
+          : leaseFacts;
+      }),
     }).leases;
     return (
       decideReadyServing(
-        this.captureReadyServingFacts(
-          snapshot,
-          this.selection.targetHostId,
-          nextLeases,
-          order,
-        ),
+        this.captureReadyServingFacts(snapshot, target, nextLeases, order),
       ) === mark.hostId
     );
   }
@@ -4364,7 +4379,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     settlePoolCredit: boolean,
   ): boolean {
     const deadline = this.scheduledDeadline;
-    if (deadline === null || deadline > now) return !this.disposed;
+    if (deadline === null || deadline > now || this.departures.length === 0)
+      return !this.disposed;
     const facts = this.capturePriorWindowFacts(now, allowGone);
     const decision = decidePriorWindow(facts);
     const leases = decision.leases;
@@ -4430,9 +4446,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     deferDelivery: boolean,
     now: number,
     context: DueWindowContext | null,
+    settlePoolCredit: boolean,
   ): boolean {
     if (this.disposed) return false;
-    return this.settleDueWindow(deferDelivery, true, now, context, false);
+    return this.settleDueWindow(
+      deferDelivery,
+      true,
+      now,
+      context,
+      settlePoolCredit,
+    );
   }
 
   private armDeadlineTimer(now: number): void {
@@ -4448,9 +4471,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       Math.max(0, deadline - now),
       () => {
         this.cancelDeadlineTimer = null;
-        this.scheduledDeadline = null;
         if (this.disposed) return;
-        this.commit("failover", undefined);
+        const now = this.options.clock.now();
+        const dueContext = this.dueWindowContext();
+        if (!this.settleDueWindow(false, true, now, dueContext, true)) return;
+        this.commit("failover", this.validServingContext(dueContext));
       },
     );
   }
@@ -4599,7 +4624,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       previousEffectiveHostId !== derived.effectiveHostId &&
       previousLease?.status === "dead" &&
       previousLease.dead.reason === "offline";
-    this.trackDepartures(previousEffectiveHostId, derived, leases, cause);
+    this.trackDepartures(previousEffectiveHostId, derived, leases);
     if (
       cause === "activate" &&
       derived.effectiveHostId === derived.targetHostId
