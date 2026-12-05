@@ -67,16 +67,13 @@ export function StopSharingSession(props: StopSharingSessionProps): ReactNode {
   return <StopSharingOwner key={props.hostId} {...props} />;
 }
 
-interface PendingSignIn {
-  readonly row: EnvironmentMovePersonalProfile;
-  readonly admissionId: string;
-}
-
 function StopSharingOwner(props: StopSharingSessionProps): ReactNode {
-  const [pending, setPending] = useState<readonly PendingSignIn[]>([]);
-  const done = useCallback((admissionId: string): void => {
+  const [pending, setPending] = useState<
+    readonly EnvironmentMovePersonalProfile[]
+  >([]);
+  const done = useCallback((address: string): void => {
     setPending((current) =>
-      current.filter((entry) => entry.admissionId !== admissionId),
+      current.filter((row) => personalLeaveAddress(row) !== address),
     );
   }, []);
   return (
@@ -84,10 +81,10 @@ function StopSharingOwner(props: StopSharingSessionProps): ReactNode {
       {props.open ? (
         <OpenStopSharingSession {...props} onPending={setPending} />
       ) : null}
-      {pending.map((entry) => (
+      {pending.map((row) => (
         <PendingLeaveSignIn
-          key={entry.admissionId}
-          entry={entry}
+          key={personalLeaveAddress(row)}
+          row={row}
           client={props.client}
           hostId={props.hostId}
           onDone={done}
@@ -97,13 +94,18 @@ function StopSharingOwner(props: StopSharingSessionProps): ReactNode {
   );
 }
 
+/**
+ * Follows the install a Stop left pending for `row`'s folder. The folder, not
+ * this sheet's staged admission, names it: a Stop joined to another window's
+ * may have installed that window's admission instead.
+ */
 function PendingLeaveSignIn(props: {
-  readonly entry: PendingSignIn;
+  readonly row: EnvironmentMovePersonalProfile;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
-  readonly onDone: (admissionId: string) => void;
+  readonly onDone: (address: string) => void;
 }): ReactNode {
-  const { entry, client, hostId, onDone } = props;
+  const { row, client, hostId, onDone } = props;
   const wait = useProvidersAwaitLoginForClient({
     client,
     getCacheHostId: () => hostId,
@@ -112,18 +114,19 @@ function PendingLeaveSignIn(props: {
     const abort = new AbortController();
     const cancelled = (): boolean => abort.signal.aborted;
     let finished = false;
-    const id = toast(`${entry.row.label}: ${PERSON_NOTICE_TEXT.waiting}`, {
+    const address = personalLeaveAddress(row);
+    const id = toast(`${row.label}: ${PERSON_NOTICE_TEXT.waiting}`, {
       duration: Infinity,
     });
     const follow = async (): Promise<void> => {
       let count: number | null = null;
-      let admissionId = entry.row.profileId;
+      let target = row.profileId;
       try {
         while (!cancelled()) {
           const answer = await wait({
             request: {
-              providerId: entry.row.providerId,
-              profileId: admissionId,
+              providerId: row.providerId,
+              profileId: target,
               lastSeenReaderCount: count,
             },
             signal: abort.signal,
@@ -135,15 +138,15 @@ function PendingLeaveSignIn(props: {
             answer.installation !== undefined
           ) {
             count = answer.installation.count;
-            admissionId = answer.installation.admissionId;
+            target = answer.installation.admissionId;
             continue;
           }
           const profile = answer.state?.profiles.find(
-            (item) => item.profileId === entry.row.profileId,
+            (item) => item.profileId === row.profileId,
           );
           if (profile !== undefined)
             toast(
-              `${entry.row.label}: ${profileAuthStatusText(providerProfileSchema.parse(profile))}`,
+              `${row.label}: ${profileAuthStatusText(providerProfileSchema.parse(profile))}`,
               {
                 id,
                 duration: 4000,
@@ -151,13 +154,13 @@ function PendingLeaveSignIn(props: {
             );
           else toast.dismiss(id);
           finished = true;
-          onDone(entry.admissionId);
+          onDone(address);
           return;
         }
       } catch {
         if (!abort.signal.aborted) {
           toast.dismiss(id);
-          onDone(entry.admissionId);
+          onDone(address);
         }
       }
     };
@@ -166,13 +169,15 @@ function PendingLeaveSignIn(props: {
       abort.abort();
       if (!finished) toast.dismiss(id);
     };
-  }, [entry, onDone, wait]);
+  }, [row, onDone, wait]);
   return null;
 }
 
 function OpenStopSharingSession(
   props: StopSharingSessionProps & {
-    readonly onPending: (entries: readonly PendingSignIn[]) => void;
+    readonly onPending: (
+      rows: readonly EnvironmentMovePersonalProfile[],
+    ) => void;
   },
 ): ReactNode {
   const offersLeave = usePersonalLeaveSupport(props.client);
@@ -271,16 +276,15 @@ function OpenStopSharingSession(
           }
           announceUnkeptSignIns(data, personalProfiles ?? [], accounts.states);
           props.onPending(
-            (personalProfiles ?? []).flatMap((row) => {
+            (personalProfiles ?? []).filter((row) => {
               const address = personalLeaveAddress(row);
-              const state = accounts.states.get(address);
               const result = data.profileResults?.find(
                 (item) => personalLeaveAddress(item) === address,
               );
-              return state?.kind === "signed-in" &&
+              return (
+                accounts.states.get(address)?.kind === "signed-in" &&
                 result?.signIn === "installation-pending"
-                ? [{ row, admissionId: state.admissionId }]
-                : [];
+              );
             }),
           );
           accounts.settle(data.profileResults ?? []);
