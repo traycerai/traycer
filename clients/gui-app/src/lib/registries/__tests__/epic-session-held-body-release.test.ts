@@ -837,7 +837,7 @@ describe("guard: the same computer returns without a word it confirmed", () => {
       await rig.sameComputerAnswers();
       rig.sameComputerAway();
       await rig.type(edits.append(0, "vdb"));
-      await rig.sameComputerReturns(line(), epoch, catchUpOrder);
+      await rig.sameComputerReturns(line(), epoch, catchUpOrder, true);
 
       let writesBeforeCatchup = 0;
       if (catchUpOrder === "after-visible-wait") {

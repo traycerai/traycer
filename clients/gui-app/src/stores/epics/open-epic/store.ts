@@ -133,20 +133,8 @@ import {
   positionProvesArchive,
   proveAcknowledgedArchive,
   type AcknowledgedArchiveProof,
-  withUnansweredEdits,
-  type ArtifactSeedRequirement,
+  readReceiptedReplayBase,
 } from "./runtime/artifact-seed-coverage";
-import {
-  rebaseSavedBodyOffer,
-  ruleOnOutgoingBody,
-  type OutgoingBodyRuling,
-  type SuccessorCopy,
-} from "./runtime/held-window-rule";
-import type { ProvedBodyPlacement } from "@/lib/editor/place-uncovered-body-changes";
-import {
-  noteProvedBodySource,
-  provedBodyPlacement,
-} from "./runtime/worker/proved-body-sources";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   servesOnlyTheRoom,
@@ -1439,8 +1427,6 @@ export interface OpenEpicBodyCarryPlacement {
   readonly authored?: RendererBodyCutRef | undefined;
   readonly acknowledged?: { readonly origin: object; readonly cutId: string };
   readonly isCurrent?: () => boolean;
-  /** Set when the copy is proved to hold the text the edits were made on. */
-  readonly proved?: ProvedBodyPlacement;
   readonly covered: () => void;
 }
 
@@ -3069,9 +3055,9 @@ export function createOpenEpicStore(
     return answer.seedRequirements;
   }
 
-  /** Collapse a captured, contiguous renderer lineage before reserving it. */
+  /** Place adjacent cuts from one source as a single change from the earliest owed basis. */
   // eslint-disable-next-line complexity -- Every check preserves exact cut attribution.
-  function collapseUnprovedCarries(
+  function collapseContiguousCarries(
     carries: readonly OpenEpicBodyCarryPlacement[],
   ): OpenEpicBodyCarryPlacement[] {
     const result: OpenEpicBodyCarryPlacement[] = [];
@@ -3097,22 +3083,14 @@ export function createOpenEpicStore(
     };
     for (const carry of carries) {
       const previous = group.at(-1);
-      const firstCut = group[0]?.rendererCuts?.[0];
-      const cut = carry.rendererCuts?.[0];
-      // Attachment changes do not break authored history: replay a dependent
-      // correction once when the exact preceding source snapshot proves it.
       const contiguous =
         previous !== undefined &&
-        previous.proved === undefined &&
-        carry.proved === undefined &&
         previous.origin === carry.origin &&
-        firstCut !== undefined &&
-        cut !== undefined &&
-        carry.rendererCuts?.length === 1 &&
-        cut.binding === firstCut.binding &&
+        previous.sourceBinding !== undefined &&
+        previous.sourceBinding === carry.sourceBinding &&
         carry.source.sourceDocGuid === previous.source.sourceDocGuid &&
-        carry.source.includedLocalSequence === cut.sequence &&
-        cut.sequence > previous.source.includedLocalSequence &&
+        carry.source.includedLocalSequence >
+          previous.source.includedLocalSequence &&
         completeUpdatesEqual(
           previous.source.localUpdate,
           carry.source.baseUpdate,
@@ -3987,44 +3965,6 @@ export function createOpenEpicStore(
       };
     }
 
-    /**
-     * What `copy` allows for the edits `origin` left of one document. A proof
-     * is kept: no later copy of the same document loses what it showed.
-     */
-    function ruleOnSource(
-      origin: OpenEpicStoreHandle,
-      requirement: ArtifactSeedRequirement,
-      successorDocGuid: string,
-      copy: Pick<SuccessorCopy, "update" | "receipt" | "publishedSeq">,
-    ): OutgoingBodyRuling {
-      const ruling = ruleOnOutgoingBody({
-        artifactId,
-        onChain: bodiesOnChain().has(artifactId),
-        outgoing: {
-          hostId: origin.hostId,
-          requirement,
-          confirmed: origin.readAcknowledgedBodyCarry?.(artifactId) ?? [],
-        },
-        copy: {
-          ...copy,
-          hostId,
-          documentMinor: documentStreamMinor(artifactId),
-        },
-      });
-      const { sourceDocGuid } = requirement;
-      if (ruling.kind === "unanswered" || sourceDocGuid === null) return ruling;
-      const succession = {
-        source: origin,
-        artifactId,
-        sourceDocGuid,
-        successorDocGuid,
-      };
-      if (ruling.kind === "proved")
-        noteProvedBodySource(succession, ruling.placement);
-      const placement = provedBodyPlacement(succession);
-      return placement === null ? ruling : { kind: "proved", placement };
-    }
-
     /** The held display, when it has no acknowledged archive and owes nothing. */
     function heldDisplayToFollow(
       held: HeldArtifactBody | null,
@@ -4093,36 +4033,6 @@ export function createOpenEpicStore(
       return { kind: "wait", for: "capture" };
     }
 
-    function canExchangeNativeSeed(
-      held: HeldArtifactBody | null,
-      archived: readonly AcknowledgedSource[],
-      seed: ArtifactBodyTakeoverSeed,
-    ): boolean {
-      const authorityVector = Y.decodeStateVector(
-        Y.encodeStateVectorFromUpdate(seed.update),
-      );
-      const sharesAuthority = (vector: Uint8Array) => {
-        for (const client of Y.decodeStateVector(vector).keys())
-          if (authorityVector.has(client)) return true;
-        return false;
-      };
-      const heldDoc =
-        held?.source.store.getState().getArtifactFragment(artifactId)?.doc ??
-        null;
-      return (
-        (held !== null || archived.length > 0) &&
-        writableCarryGeneration(artifactId, seed.docGuid) === seed.generation &&
-        (held === null ||
-          (heldDoc !== null &&
-            sharesAuthority(Y.encodeStateVector(heldDoc)))) &&
-        archived.every(({ archive }) =>
-          archive.every(({ source }) =>
-            sharesAuthority(Y.encodeStateVectorFromUpdate(source.localUpdate)),
-          ),
-        )
-      );
-    }
-
     async function qualifyBodyProgressSeed(
       held: HeldArtifactBody | null,
       target: BodyTarget,
@@ -4132,12 +4042,8 @@ export function createOpenEpicStore(
       | {
           readonly kind: "ready";
           readonly seed: ArtifactBodyTakeoverSeed | null;
-          readonly archives: ReadonlyMap<
-            object,
-            AcknowledgedArchiveProof
-          > | null;
+          readonly archives: ReadonlyMap<object, AcknowledgedArchiveProof>;
           readonly isFresh: () => boolean;
-          readonly heldRuling: HeldBodyRuling | null;
         }
       | HeldBodyFollow
       | { readonly kind: "wait"; readonly for: "capture" | "proof" }
@@ -4149,13 +4055,12 @@ export function createOpenEpicStore(
       }));
       const archived = readAcknowledgedSources();
       const archives = new Map<object, AcknowledgedArchiveProof>();
-      if (held === null && archived.length === 0 && owedCuts === 0)
+      if (held === null && revisions.length === 0 && owedCuts === 0)
         return {
           kind: "ready",
           seed: null,
           archives,
           isFresh: isCurrent,
-          heldRuling: null,
         };
       const reading = (seedRead ??= readBodyProgressSeed(
         artifactId,
@@ -4211,15 +4116,6 @@ export function createOpenEpicStore(
       ]);
       if (unreadableInput !== null)
         return { kind: "unreadable", content: unreadableInput };
-      if (canExchangeNativeSeed(held, archived, seed)) {
-        return {
-          kind: "ready",
-          seed,
-          archives: null,
-          isFresh,
-          heldRuling: null,
-        };
-      }
       const byPosition = followByPosition({
         held,
         owedCuts,
@@ -4228,73 +4124,13 @@ export function createOpenEpicStore(
         isFresh,
       });
       if (byPosition !== null) return byPosition;
-      const heldRuling =
-        held === null ? null : await ruleOnHeldDisplay(held, seed, isFresh);
-      if (heldRuling !== null && heldRuling.kind !== "ruled") return heldRuling;
-      if (!proveArchivedSources(archived, seed, archives))
-        return { kind: "wait", for: "proof" };
-      return { kind: "ready", seed, archives, isFresh, heldRuling };
-    }
-
-    /** The held display's document, and what the seed allows for it. */
-    interface HeldBodyRuling {
-      readonly kind: "ruled";
-      readonly docGuid: string | null;
-      readonly ruling: OutgoingBodyRuling;
-    }
-
-    /** The ruling, or what the held display waits for before it can be taken. */
-    async function ruleOnHeldDisplay(
-      held: HeldArtifactBody,
-      seed: ArtifactBodyTakeoverSeed,
-      isFresh: () => boolean,
-    ): Promise<
-      | HeldBodyRuling
-      | { readonly kind: "wait"; readonly for: "capture" | "proof" }
-      | { readonly kind: "unreadable"; readonly content: string }
-    > {
-      const requirement = await held.readRequirement(isFresh);
-      if (!isFresh()) return { kind: "wait", for: "proof" };
-      if (requirement === null) return { kind: "wait", for: "capture" };
-      const unreadable = undeclaredBodyContentIn(artifactId, [
-        requirement.coveredUpdate,
-      ]);
-      if (unreadable !== null)
-        return { kind: "unreadable", content: unreadable };
-      const { source: origin } = held;
-      const ruling = ruleOnSource(origin, requirement, seed.docGuid, seed);
-      return ruling.kind === "unproved" ||
-        (ruling.kind === "unanswered" && !ruling.covered)
-        ? { kind: "wait", for: "proof" }
-        : {
-            kind: "ruled",
-            docGuid: requirement.sourceDocGuid,
-            ruling,
-          };
-    }
-
-    /**
-     * Proves each acknowledged archive against the seed into `archives`, false
-     * until the seed holds every acknowledged cut. A host keeps the words it
-     * acknowledged, so one is settled when a seed holds it and never replayed
-     * onto another seed: the body waits for that seed.
-     */
-    function proveArchivedSources(
-      archived: readonly AcknowledgedSource[],
-      seed: ArtifactBodyTakeoverSeed,
-      archives: Map<object, AcknowledgedArchiveProof>,
-    ): boolean {
       for (const { origin, archive } of archived) {
         const proof = proveAcknowledgedArchive(artifactId, archive, seed);
-        if (
-          proof === null ||
-          archive.some(({ cutId }) => proof.cuts.get(cutId) !== true)
-        )
-          return false;
-        archives.set(origin, proof);
+        if (proof !== null) archives.set(origin, proof);
       }
-      return true;
+      return { kind: "ready", seed, archives, isFresh };
     }
+
     return createBodyProgressDestination({
       readBinding: () =>
         storeApi?.getState().installedArm === "lanes" &&
@@ -4414,9 +4250,9 @@ export function createOpenEpicStore(
         if (qualified.kind === "follow")
           return followHeldBody(qualified, signal);
         if (qualified.kind !== "ready") return qualified;
-        const { seed, archives, isFresh, heldRuling } = qualified;
+        const { seed, archives, isFresh } = qualified;
         if (!isFresh()) return { kind: "wait", for: "proof" };
-        if (archives !== null && held !== null && seed !== null) {
+        if (held !== null && seed !== null && archives.size > 0) {
           const handedOff = await handOffProvedArchive(held, seed);
           if (handedOff !== null) return handedOff;
         }
@@ -4486,8 +4322,6 @@ export function createOpenEpicStore(
               : provedArchiveSnapshot(capture.placements);
           // The ordinary carry path stages unconfirmed work with the adoption.
           if (proved === null) return null;
-          // Acknowledged since this seed was proved: prove it again.
-          if (proved === "unproved") return { kind: "wait", for: "capture" };
           const awaitsService = () =>
             servedCarryGeneration(artifactId, heldSeed.docGuid) !==
             heldSeed.generation;
@@ -4541,10 +4375,6 @@ export function createOpenEpicStore(
             if (isCurrent()) capture.covered();
             return { settlement: { kind: "wait", for: "coverage" } };
           }
-          const readRuling =
-            archives === null ? null : await readSourceRulings(capture);
-          if (!ownsPlacement())
-            return { settlement: waitAfterRefusedAdoption(capture) };
           const unreadableCapture = undeclaredBodyContentIn(
             artifactId,
             capture.placements.flatMap(({ source }) =>
@@ -4583,21 +4413,25 @@ export function createOpenEpicStore(
             );
             if (residentRead.unreadable !== null) return null;
             const carries = capture.placements.map((carry) => {
-              const ruling = readRuling?.(carry) ?? null;
-              if (ruling === null || carry.acknowledged !== undefined)
-                return carry;
-              return {
-                ...carry,
-                source: rebaseSavedBodyOffer(artifactId, carry.source, ruling),
-                ...(ruling.kind === "proved"
-                  ? { proved: ruling.placement }
-                  : {}),
-              };
+              if (seed?.receipt === undefined) return carry;
+              const baseUpdate = readReceiptedReplayBase(
+                artifactId,
+                carry.source,
+                seed.receipt,
+                seed.update,
+              );
+              return baseUpdate === null
+                ? carry
+                : {
+                    ...carry,
+                    authored: undefined,
+                    source: { ...carry.source, baseUpdate },
+                  };
             });
             return stageHeldCarryCandidate(
               artifactId,
               resident,
-              collapseUnprovedCarries(carries),
+              collapseContiguousCarries(carries),
               {
                 docGuid: target.docGuid,
                 authority: seed === null ? null : completeSnapshot(seed.update),
@@ -4680,117 +4514,17 @@ export function createOpenEpicStore(
           };
         }
 
-        /**
-         * What this copy allows for each captured edit that no server
-         * confirmed, or null where nothing is known of its document: it is then
-         * placed as it always was. A proof already made is read from its
-         * record: it outlives the source, which closes once its editor has left.
-         */
-        async function readSourceRulings(
-          capture: ProgressCapture,
-        ): Promise<
-          (carry: OpenEpicBodyCarryPlacement) => OutgoingBodyRuling | null
-        > {
-          const rulings = new Map<object, Map<string, OutgoingBodyRuling>>();
-          const unknown = new Map<object, Set<string>>();
-          for (const carry of capture.placements) {
-            const ruling = knownRuling(carry);
-            if (carry.origin === undefined || ruling === "none") continue;
-            const { origin, source } = carry;
-            if (ruling === "unknown") {
-              const documents = unknown.get(origin) ?? new Set<string>();
-              unknown.set(origin, documents.add(source.sourceDocGuid));
-              continue;
-            }
-            const known =
-              rulings.get(origin) ?? new Map<string, OutgoingBodyRuling>();
-            rulings.set(origin, known.set(source.sourceDocGuid, ruling));
-          }
-          for (const origin of heldContext.readCarrySources()) {
-            const documents = unknown.get(origin);
-            if (documents === undefined) continue;
-            const requirements = await readOutgoingRequirements(origin);
-            if (seed === null || !isFresh()) break;
-            const known =
-              rulings.get(origin) ?? new Map<string, OutgoingBodyRuling>();
-            rulings.set(origin, known);
-            for (const docGuid of documents) {
-              const requirement = requirements.findLast(
-                ({ sourceDocGuid }) => sourceDocGuid === docGuid,
-              );
-              if (requirement === undefined) continue;
-              const outgoing = withUnansweredEdits(requirement, requirements);
-              known.set(
-                docGuid,
-                ruleOnSource(origin, outgoing, target.docGuid, seed),
-              );
-            }
-          }
-          return (carry) => {
-            const { origin, acknowledged, source } = carry;
-            if (origin === undefined || acknowledged !== undefined) return null;
-            // The displayed source can contribute its first cut during the
-            // prepare, even when only an older source was in the prefix.
-            // Its already-qualified ruling applies to that tail as well.
-            if (
-              origin === held?.source &&
-              heldRuling?.docGuid === source.sourceDocGuid
-            )
-              return heldRuling.ruling;
-            return rulings.get(origin)?.get(source.sourceDocGuid) ?? null;
-          };
-        }
-
-        function knownRuling(
-          carry: OpenEpicBodyCarryPlacement,
-        ): OutgoingBodyRuling | "unknown" | "none" {
-          if (carry.origin === undefined || carry.acknowledged !== undefined)
-            return "none";
-          if (carry.origin === held?.source)
-            return heldRuling?.docGuid === carry.source.sourceDocGuid
-              ? heldRuling.ruling
-              : "none";
-          const placement = provedBodyPlacement({
-            source: carry.origin,
-            artifactId,
-            sourceDocGuid: carry.source.sourceDocGuid,
-            successorDocGuid: target.docGuid,
-          });
-          return placement === null ? "unknown" : { kind: "proved", placement };
-        }
-
-        async function readOutgoingRequirements(
-          origin: OpenEpicStoreHandle,
-        ): Promise<readonly ArtifactSeedRequirement[]> {
-          try {
-            return (
-              (await origin.readScopedBodySeedRequirements?.(artifactId)) ?? []
-            );
-          } catch (cause: unknown) {
-            appLogger.error(
-              "[open-epic] could not read what an outgoing session confirmed",
-              { artifactId },
-              cause,
-            );
-            return [];
-          }
-        }
-
         function tryAcknowledgeArchivePrefix(
           generation: number,
           capture: ProgressCapture,
         ): PlacementSettlement | null {
-          if (archives === null) return null;
           const covered: OpenEpicBodyCarryPlacement[] = [];
           let seedSnapshot: Uint8Array | undefined;
           for (const carry of capture.placements) {
             if (carry.acknowledged === undefined) continue;
             const { origin, cutId } = carry.acknowledged;
             const proof = archives.get(origin);
-            // Acknowledged after this seed was proved: prove it again rather
-            // than replay it.
-            if (proof === undefined || proof.cuts.get(cutId) !== true)
-              return { settlement: { kind: "wait", for: "proof" } };
+            if (proof?.cuts.get(cutId) !== true) continue;
             seedSnapshot = proof.seedSnapshot;
             covered.push(carry);
           }
@@ -4849,8 +4583,6 @@ export function createOpenEpicStore(
         ): PlacementSettlement | null {
           const proved = provedArchiveSnapshot(capture.placements);
           if (proved === null) return null;
-          if (proved === "unproved")
-            return { settlement: { kind: "wait", for: "proof" } };
           const generation = servedCarryGeneration(artifactId, target.docGuid);
           const ownsCredit = () =>
             generation !== undefined &&
@@ -4884,20 +4616,14 @@ export function createOpenEpicStore(
           };
         }
 
-        /**
-         * The proved seed's snapshot when every placement is an acknowledged
-         * word this candidate's proof holds; "unproved" when one is
-         * acknowledged but not proved (acknowledged since the proof); null
-         * when any placement is not acknowledged at all.
-         */
         function provedArchiveSnapshot(
           placements: readonly OpenEpicBodyCarryPlacement[],
-        ): Uint8Array | "unproved" | null {
+        ): Uint8Array | null {
           let seedSnapshot: Uint8Array | null = null;
           for (const { acknowledged } of placements) {
             if (acknowledged === undefined) return null;
-            const proof = archives?.get(acknowledged.origin);
-            if (proof?.cuts.get(acknowledged.cutId) !== true) return "unproved";
+            const proof = archives.get(acknowledged.origin);
+            if (proof?.cuts.get(acknowledged.cutId) !== true) return null;
             seedSnapshot = proof.seedSnapshot;
           }
           return seedSnapshot;

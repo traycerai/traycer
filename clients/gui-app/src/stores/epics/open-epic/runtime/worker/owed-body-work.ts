@@ -117,6 +117,43 @@ function intersectRanges(
   return result;
 }
 
+/** A new root child can depend on several source insertions that a lagging
+ * seed has not received. Follow their Yjs insertion origins back to a sibling
+ * actually present in that seed. A deleted child needs its own identity.
+ */
+function rootEditSharesHistory(
+  items: readonly Y.Item[],
+  transaction: Y.Transaction,
+  authority: Y.Snapshot,
+): boolean {
+  const hasItem = (id: Y.ID) => (authority.sv.get(id.client) ?? 0) > id.clock;
+  const changed = items.filter(
+    ({ id }) =>
+      id.clock >= (transaction.beforeState.get(id.client) ?? 0) ||
+      Y.isDeleted(transaction.deleteSet, id),
+  );
+  return (
+    changed.length > 0 &&
+    changed.every((item) => {
+      if (hasItem(item.id)) return true;
+      if (Y.isDeleted(transaction.deleteSet, item.id)) return false;
+      const pending = [item];
+      const visited = new Set<Y.Item>();
+      for (const dependency of pending) {
+        if (visited.has(dependency)) continue;
+        visited.add(dependency);
+        for (const origin of [dependency.origin, dependency.rightOrigin]) {
+          if (origin === null) continue;
+          if (hasItem(origin)) return true;
+          const parent = Y.getItem(transaction.doc.store, origin);
+          if (parent instanceof Y.Item) pending.push(parent);
+        }
+      }
+      return false;
+    })
+  );
+}
+
 /** A causal prefix may predate the edit's own parent. On divergent branches,
  * require the types the edit changed to belong to the authority's history.
  * A common, untouched sibling says nothing about the edited paragraph.
@@ -145,9 +182,13 @@ function sharesIntervalHistory(
         transaction.changed.size > 0 &&
         [...transaction.changed.keys()].every((type) => {
           const id = type._item?.id;
-          return (
-            id !== undefined && (authority.sv.get(id.client) ?? 0) > id.clock
-          );
+          return id === undefined
+            ? rootEditSharesHistory(
+                Y.getTypeChildren(type),
+                transaction,
+                authority,
+              )
+            : (authority.sv.get(id.client) ?? 0) > id.clock;
         });
     });
     Y.applyUpdate(source, end);

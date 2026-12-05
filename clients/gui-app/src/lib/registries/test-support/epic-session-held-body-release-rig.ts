@@ -314,8 +314,21 @@ export interface ReleaseRig {
   readonly sameComputerReturns: (
     paragraphs: readonly string[],
     epoch: "same" | "new",
-    catchUpOrder: "after-visible-wait" | "before-first-proof-read",
+    catchUpOrder:
+      | "after-visible-wait"
+      | "before-first-proof-read"
+      | "seed-only",
+    answerSuccessor: boolean,
   ) => Promise<void>;
+  /** The successor's writes on its current body lane. */
+  readonly computerWriteUpdates: () => readonly Uint8Array[];
+  /** The exact older Yjs seed served on the returning computer lane. */
+  readonly computerSeedUpdate: () => Uint8Array;
+  /** The distinct update ACKed by the original computer before it left. */
+  readonly confirmedSourceUpdate: () => Uint8Array;
+  /** Reapplies the last observed write after a lost ACK, then ACKs once. */
+  readonly computerReplayLastWriteAndAcknowledge: () => Promise<void>;
+  readonly successorAcknowledgementCount: () => number;
   /** The computer sends the previously confirmed edit on its current body lane. */
   readonly sameComputerPublishesConfirmedEdit: () => Promise<void>;
   /** From now on the computer takes what it is sent and never answers. */
@@ -761,6 +774,8 @@ export async function openReleaseRig(
   const sourceDoc = served(base, initialParagraphs, undefined);
   const sourceBaseUpdate = Y.encodeStateAsUpdate(sourceDoc);
   const confirmedSourceUpdates: Uint8Array[] = [];
+  let returnedComputerSeedUpdate: Uint8Array | null = null;
+  let successorAcks = 0;
   await act(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
       position: undefined,
@@ -1103,7 +1118,12 @@ export async function openReleaseRig(
           null,
         ),
       ),
-    sameComputerReturns: async (paragraphs, epoch, catchUpOrder) => {
+    sameComputerReturns: async (
+      paragraphs,
+      epoch,
+      catchUpOrder,
+      answerSuccessor,
+    ) => {
       const nextEpoch = epoch === "new" ? `${source.epoch}-2` : source.epoch;
       const oldLane = source.session.bodyLanes.findLast(
         (lane) => lane.artifactId === artifactId && !lane.closed,
@@ -1114,6 +1134,7 @@ export async function openReleaseRig(
         paragraphs,
         makeBodyFromUpdate(sourceBaseUpdate),
       );
+      returnedComputerSeedUpdate = Y.encodeStateAsUpdate(returned);
       const returnedGuid = `${source.guid}-2`;
       if (epoch === "new") {
         act(() => {
@@ -1138,7 +1159,7 @@ export async function openReleaseRig(
       computerRef.epoch = nextEpoch;
       computerRef.guid = returnedGuid;
       computerRef.taken = 0;
-      computerRef.answers = true;
+      computerRef.answers = answerSuccessor;
       computerRef.position = undefined;
       await act(async () => {
         sendDoc(next.lane, returnedGuid, returned, {
@@ -1155,6 +1176,39 @@ export async function openReleaseRig(
       });
       await serveComputer();
     },
+    computerWriteUpdates: () => {
+      const lane = computerRef.lane;
+      assertTestFixture(lane, "the computer has no body lane");
+      return lane.updates.map(({ update }) => update.slice());
+    },
+    computerSeedUpdate: () => {
+      assertTestFixture(
+        returnedComputerSeedUpdate,
+        "the returning computer has no captured seed",
+      );
+      return returnedComputerSeedUpdate.slice();
+    },
+    confirmedSourceUpdate: () => {
+      const update = confirmedSourceUpdates.at(0);
+      assertTestFixture(update, "the original computer has no confirmed edit");
+      return update.slice();
+    },
+    computerReplayLastWriteAndAcknowledge: async () => {
+      const { doc, lane, worker } = computerRef;
+      assertTestFixture(doc, "the computer has no saved copy");
+      assertTestFixture(lane, "the computer has no body lane");
+      assertTestFixture(worker, "the computer has no worker");
+      const update = lane.updates.at(-1)?.update;
+      assertTestFixture(update, "the successor has no observed body update");
+      Y.applyUpdate(doc, update);
+      await act(async () => {
+        sendAck(lane, computerRef.guid, doc, undefined);
+        await worker.flush();
+      });
+      successorAcks += 1;
+      await serveComputer();
+    },
+    successorAcknowledgementCount: () => successorAcks,
     sameComputerPublishesConfirmedEdit: async () => {
       const update = confirmedSourceUpdates.at(0);
       assertTestFixture(update, "expected a previously confirmed edit");

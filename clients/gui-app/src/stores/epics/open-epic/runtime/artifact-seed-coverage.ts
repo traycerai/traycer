@@ -1,6 +1,5 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { containsUniqueBodyBasis } from "@/lib/editor/place-uncovered-body-changes";
-import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import type {
   ArtifactBodyCarryManifest,
   ArtifactBodyReplaySource,
@@ -202,10 +201,16 @@ export function readReceiptedReplayBase(
     if (
       local.store.pendingStructs !== null ||
       local.store.pendingDs !== null ||
-      !snapshotContainsSnapshot(Y.snapshot(local), snapshot) ||
       !snapshotContainsBodyUpdate(snapshot, source.baseUpdate)
     )
       return null;
+    const endpoint = Y.snapshot(local);
+    if (snapshotContainsSnapshot(snapshot, endpoint)) {
+      return snapshotContainsBodyUpdate(endpoint, source.baseUpdate)
+        ? source.localUpdate
+        : null;
+    }
+    if (!snapshotContainsSnapshot(endpoint, snapshot)) return null;
     Y.createDocFromSnapshot(local, snapshot, prefix);
     const base = Y.encodeStateAsUpdate(prefix);
     return Y.equalSnapshots(Y.snapshot(prefix), snapshot) &&
@@ -218,24 +223,6 @@ export function readReceiptedReplayBase(
     prefix.destroy();
     local.destroy();
   }
-}
-
-function followsArchive(
-  first: AcknowledgedBodyCarry,
-  entry: AcknowledgedBodyCarry,
-  previous: { proof: ArtifactBodyReplayProof; sequence: number } | null,
-  base: ArtifactBodyReplayProof,
-): boolean {
-  if (
-    entry.binding !== first.binding ||
-    entry.source.sourceDocGuid !== first.source.sourceDocGuid
-  )
-    return false;
-  return (
-    previous === null ||
-    (previous.sequence < entry.source.includedLocalSequence &&
-      snapshotContainsSnapshot(base.snapshot, previous.proof.snapshot))
-  );
 }
 
 /**
@@ -276,12 +263,7 @@ export type ArchiveProofSeed = Pick<
   "update" | "receipt" | "publishedSeq"
 >;
 
-/**
- * Which archived cuts `seed` holds. Where the seed and an entry's
- * acknowledgement both state a position, the positions alone decide: a seed at
- * an earlier one has not taken the entry in, whatever its receipt or content
- * shows. Otherwise the receipt, covered Yjs history or exact authored content proves it.
- */
+/** Only a certified prefix can be retired before replaying the remaining work. */
 export function proveAcknowledgedArchive(
   artifactId: string,
   archive: readonly AcknowledgedBodyCarry[],
@@ -291,18 +273,15 @@ export function proveAcknowledgedArchive(
   if (destination === null || archive.length === 0) return null;
   const receipted = receiptCoveredCuts(artifactId, archive, seed.receipt);
   const positioned = positionCoveredCuts(archive, seed.publishedSeq);
-  const structural = proveArchiveStructure(artifactId, archive, destination);
   const cuts = new Map(
-    archive.map(({ cutId, publishedSeq, source }) => [
+    archive.map(({ cutId, source }) => [
       cutId,
-      publishedSeq !== null && seed.publishedSeq !== undefined
-        ? positioned.has(cutId)
-        : receipted.has(cutId) ||
-          snapshotContainsBodyUpdate(destination.snapshot, source.rawUpdate) ||
-          structural?.get(cutId) === true,
+      positioned.has(cutId) ||
+        receipted.has(cutId) ||
+        snapshotContainsBodyUpdate(destination.snapshot, source.localUpdate),
     ]),
   );
-  if (structural === null && ![...cuts.values()].some(Boolean)) return null;
+  if (![...cuts.values()].some(Boolean)) return null;
   return { seedSnapshot: Y.encodeSnapshot(destination.snapshot), cuts };
 }
 
@@ -321,88 +300,6 @@ function containsIndependentBasis(
     seed.body !== null &&
     containsUniqueBodyBasis(needed.body, seed.body)
   );
-}
-
-/** A match among additional peer blocks cannot prove a missing deletion or a block's insertion site. */
-function editedExistingBlocks(
-  artifactId: string,
-  source: AcknowledgedBodyCarry["source"],
-): boolean {
-  const doc = new Y.Doc();
-  try {
-    Y.applyUpdate(doc, source.baseUpdate);
-    const fragment = doc.getXmlFragment(artifactBodyFragmentName(artifactId));
-    const original = fragment.toArray();
-    Y.applyUpdate(doc, source.localUpdate);
-    const edited = fragment.toArray();
-    return (
-      original.length === edited.length &&
-      original.every((block, i) => block === edited[i])
-    );
-  } finally {
-    doc.destroy();
-  }
-}
-
-/** An exact document boundary proves its preceding chain. A block match proves this edit alone. */
-function matchArchiveBoundary(
-  entry: AcknowledgedBodyCarry,
-  base: ArtifactBodyReplayProof,
-  local: ArtifactBodyReplayProof,
-  destination: ArtifactBodyReplayProof,
-): "before" | "after" | "blocks" | null {
-  if (!sharesHistory(destination.snapshot, local.snapshot)) {
-    if (sameArchiveContent(destination, local)) return "after";
-    if (
-      containsIndependentBasis(local, destination) &&
-      snapshotContainsSnapshot(local.snapshot, base.snapshot) &&
-      editedExistingBlocks(entry.artifactId, entry.source)
-    )
-      return "blocks";
-  }
-  return !sharesHistory(destination.snapshot, base.snapshot) &&
-    sameArchiveContent(destination, base)
-    ? "before"
-    : null;
-}
-
-function proveArchiveStructure(
-  artifactId: string,
-  archive: readonly AcknowledgedBodyCarry[],
-  destination: ArtifactBodyReplayProof,
-): ReadonlyMap<string, boolean> | null {
-  const first = archive.at(0);
-  if (first === undefined) return null;
-
-  const independent = new Map<string, boolean>();
-  let matchesChain = true;
-  let coveredThrough = -1;
-  let latestRequiredBoundary = 0;
-  let previous: { proof: ArtifactBodyReplayProof; sequence: number } | null =
-    null;
-  for (const [index, entry] of archive.entries()) {
-    const { source } = entry;
-    const base = decodeArchiveAuthority(artifactId, source.baseUpdate);
-    const local = decodeArchiveAuthority(artifactId, source.localUpdate);
-    if (base === null || local === null) return null;
-    const match = matchArchiveBoundary(entry, base, local, destination);
-    if (match !== null) independent.set(entry.cutId, match !== "before");
-    if (!followsArchive(first, entry, previous, base)) matchesChain = false;
-    if (previous !== null && !sameArchiveContent(previous.proof, base))
-      latestRequiredBoundary = index;
-    if (match === "before") coveredThrough = index;
-    if (match === "after") coveredThrough = index + 1;
-    previous = { proof: local, sequence: source.includedLocalSequence };
-  }
-  if (matchesChain && coveredThrough >= latestRequiredBoundary) {
-    return new Map(
-      archive.map(({ cutId }, index) => [cutId, index < coveredThrough]),
-    );
-  }
-  return independent.size === archive.length ||
-    [...independent.values()].some(Boolean)
-    ? independent
-    : null;
 }
 
 /**
