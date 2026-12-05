@@ -343,9 +343,33 @@ describe("credentials mutation store", () => {
       retirementFault.journalPath = credentialsRetirementsPath(
         fixture.credentialsPath,
       );
+      const priorReceipts = Array.from({ length: 64 }, (_, index) => ({
+        id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        accountHash: credentialAccountHash(`prior-account-${index}`),
+        epoch: index + 1,
+      }));
+      writeFileSync(
+        retirementFault.journalPath,
+        JSON.stringify({
+          receipts: priorReceipts,
+          evictedThrough: 0,
+          pending: null,
+        }),
+        { mode: 0o600 },
+      );
+      const promoted = {
+        receipts: [
+          ...priorReceipts.slice(1),
+          expect.objectContaining({
+            accountHash: credentialAccountHash(CREDS.user.id),
+          }),
+        ],
+        evictedThrough: 1,
+      };
       retirementFault.journalRenames = 0;
       retirementFault.failPromotionSync = true;
       const successor = { ...CREDS, token: "after-proved-unlink" };
+      let firstPublished: unknown;
       try {
         const signOut = await store.signOutIfAccount({
           accountId: CREDS.user.id,
@@ -358,6 +382,12 @@ describe("credentials mutation store", () => {
         expect(signOut.kind).toBe("deleted");
         expect(signOut).not.toHaveProperty("accountRetirement");
         expect(retirementFault.journalRenames).toBe(2);
+        // A directory sync failure stops promotion after its rename. Inspect
+        // that single disk image before another holder can reconcile it.
+        firstPublished = JSON.parse(
+          readFileSync(retirementFault.journalPath, "utf8"),
+        );
+        expect(firstPublished).toEqual({ ...promoted, pending: null });
         expect(await store.read()).toBeNull();
         const restarted = makeStore();
         await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
@@ -378,11 +408,8 @@ describe("credentials mutation store", () => {
       }
       const firstReader = makeStore();
       const history = await firstReader.readAccountRetirements(500);
-      expect(history.receipts).toEqual([
-        expect.objectContaining({
-          accountHash: credentialAccountHash(CREDS.user.id),
-        }),
-      ]);
+      expect(history).toEqual(promoted);
+      expect(firstPublished).toEqual({ ...history, pending: null });
       expect(await store.readAccountRetirements(500)).toEqual(history);
       expect(
         (await firstReader.observe(CREDS.token)).retirementHistory,
