@@ -164,7 +164,7 @@ function doctorResult(overrides: Partial<DoctorResult>): DoctorResult {
 
 beforeEach(() => {
   mocks.readPreviousAccountMock.mockReset();
-  mocks.readPreviousAccountMock.mockResolvedValue(null);
+  mocks.readPreviousAccountMock.mockResolvedValue({ held: false });
   vi.clearAllMocks();
   mocks.runDoctorMock.mockResolvedValue(doctorResult({}));
   mocks.readHostPidMetadataMock.mockResolvedValue(null);
@@ -353,10 +353,20 @@ describe("hostDoctorCommand asks the running host", () => {
     expect(result.human).toContain("PREVIOUS_ACCOUNT_SETTINGS");
     expect(result.human).toContain("traycer host remove-previous");
     expect(mocks.readPreviousAccountMock).toHaveBeenCalledOnce();
-    expect(mocks.callHostRpcMock).toHaveBeenCalledOnce();
-    expect(mocks.callHostRpcMock.mock.calls[0]?.[0]).toBe(
+    expect(mocks.callHostRpcMock.mock.calls.map(([method]) => method)).toEqual([
+      "host.doctor",
       "host.previousAccount.read",
-    );
+    ]);
+  });
+
+  it("does not read previous account settings when the host doctor succeeds", async () => {
+    mocks.callHostRpcMock.mockResolvedValue({
+      status: "ok",
+      issues: [],
+      triviallyGreenIssueCodes: [],
+    });
+    await hostDoctorCommand(makeCtx());
+    expect(mocks.readPreviousAccountMock).not.toHaveBeenCalled();
   });
 
   it("keeps a local managed protocol-skew finding when the host doctor RPC is incompatible", async () => {

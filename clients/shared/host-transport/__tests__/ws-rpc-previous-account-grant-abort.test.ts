@@ -15,6 +15,87 @@ describe("WsRpcClient previous-account grant retry", () => {
     resetNegotiatedManifests();
   });
 
+  it("uses a host token for a read after a ready team computer refuses the probe", async () => {
+    const { factory, nextSocket } = createLocalGrantRpcSocketFactory();
+    const signIn = new MutableBearerLease("sign-in", "person");
+    const hostBearer = new MutableBearerLease("host-token", "person");
+    const hostBearerFor = vi.fn(async () => hostBearer);
+    const client = new WsRpcClient({
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      registry: hostRpcRegistry,
+      requestId: () => "team-read",
+      webSocketFactory: factory,
+      dialTimeoutMs: 1000,
+      frameTimeoutMs: 1000,
+      hostAttestationWindowMs: 0,
+      evidence: NO_TRANSPORT_EVIDENCE,
+      previousAccountAuth: () => ({
+        authnBaseUrl: "https://authn.test",
+        bearer: signIn,
+      }),
+      hostBearerFor,
+    });
+    const pending = client.request(
+      "host.previousAccount.read",
+      {},
+      {
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+        idempotencyKey: null,
+        authority: {
+          endpoint: {
+            hostId: mockLocalHostEntry.hostId,
+            websocketUrl: mockLocalHostEntry.websocketUrl,
+          },
+          bearer: new MutableBearerLease("", "person"),
+          abortSignal: new AbortController().signal,
+        },
+      },
+    );
+    const probe = await nextSocket();
+    probe.fireOpen();
+    await probe.waitForFrame((frame) => frame.kind === "open", undefined);
+    probe.fireMessage({
+      kind: "fatalError",
+      details: {
+        code: "UNAUTHORIZED",
+        reason: "invalid grant",
+        doorReason: "not_admitted",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    const socket = await nextSocket();
+    socket.fireOpen();
+    const open = await socket.waitForFrame(
+      (frame) => frame.kind === "open",
+      undefined,
+    );
+    if (open.kind !== "open") throw new Error("expected open");
+    expect(open.token).toBe("host-token");
+    socket.fireMessage({
+      kind: "openAck",
+      manifest: open.manifest,
+      optionalManifest: open.optionalManifest,
+      capabilities: [],
+    });
+    const request = await socket.waitForFrame(
+      (frame) => frame.kind === "request",
+      undefined,
+    );
+    if (request.kind !== "request") throw new Error("expected request");
+    socket.fireMessage({
+      kind: "response",
+      requestId: request.requestId,
+      method: request.method,
+      schemaVersion: request.schemaVersion,
+      result: { held: false },
+      error: null,
+    });
+    await expect(pending).resolves.toEqual({ held: false });
+    expect(hostBearerFor).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     "sends no grant mint after cancellation (empty host bearer: %s)",
     async (emptyHostBearer) => {

@@ -17,6 +17,8 @@ const OUTCOME_LINES = {
   removed: "✓ Removed.",
   failed: `✗ Couldn't remove them. Try again: ${REMOVE_PREVIOUS_COMMAND}`,
   declined: "Nothing was removed.",
+  terminal_required:
+    "Open a terminal and run traycer host remove-previous to confirm removal.",
   not_held: "Nothing to remove.",
 } as const;
 
@@ -47,12 +49,7 @@ async function removePrevious(
   for (;;) {
     const held = await toAgentCliError(readPreviousAccount());
     if (!held.held) return "not_held";
-    if (!interactive) {
-      show(
-        "Open a terminal and run traycer host remove-previous to confirm removal.",
-      );
-      return "failed";
-    }
+    if (!interactive) return "terminal_required";
     show(previousAccountRemoveLines(held));
     const prompt = createInterface({
       input: process.stdin,

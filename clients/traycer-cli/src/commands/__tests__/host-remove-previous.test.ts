@@ -10,11 +10,11 @@ const mocks = vi.hoisted(() => ({
   question: vi.fn(),
   wait: vi.fn(),
 }));
-vi.mock("../../internal/host-rpc", () => ({
+vi.mock("../../internal/host-rpc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../internal/host-rpc")>()),
   callHostRpcWithDispatch: (...args: ReadonlyArray<unknown>) =>
     mocks.remove(...args),
   PLAIN_DISPATCH: {},
-  toAgentCliError: (promise: Promise<unknown>) => promise,
 }));
 vi.mock("../../host/previous-account", () => ({
   readPreviousAccount: () => mocks.read(),
@@ -105,6 +105,18 @@ describe("host remove-previous", () => {
     );
     expect(mocks.read).toHaveBeenCalledTimes(2);
     expect(mocks.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a terminal without claiming removal failed", async () => {
+    Object.defineProperty(process.stdin, "isTTY", {
+      configurable: true,
+      value: false,
+    });
+    const result = await hostRemovePreviousCommand(makeCtx());
+    expect(result.human).toBe(
+      "Open a terminal and run traycer host remove-previous to confirm removal.",
+    );
+    expect(mocks.remove).not.toHaveBeenCalled();
   });
 
   it("reports the read failure to the caller", async () => {

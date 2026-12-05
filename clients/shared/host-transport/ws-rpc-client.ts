@@ -1256,6 +1256,7 @@ export class WsRpcClient<
       )
         throw cause;
 
+      // A ready team computer refuses the tokenless maintenance probe; its ordinary read uses a host token.
       if (
         method === "host.previousAccount.read" &&
         cause.fatalDetails.doorReason === "not_admitted" &&

@@ -158,10 +158,8 @@ async function readRunningHostIssues(): Promise<
         waitMs: 0,
         pollIntervalMs: 0,
       },
-      async () => {
-        const hold = await readPreviousAccount().catch(() => null);
-        if (hold?.held === true) return { kind: "held" as const, hold };
-        const response = await retryWhileHostNotYet(() =>
+      () =>
+        retryWhileHostNotYet(() =>
           callHostRpcWithDispatch(
             "host.doctor",
             {},
@@ -171,28 +169,13 @@ async function readRunningHostIssues(): Promise<
               failFast: true,
             },
           ),
-        );
-        return { kind: "response" as const, response };
-      },
+        ),
     );
     if (leased.kind === "busy") return null;
-    if (leased.result.kind === "held")
-      return {
-        kind: "held",
-        issue: {
-          code: DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS,
-          severity: "error",
-          title: PREVIOUS_ACCOUNT_STILL_HERE,
-          message: previousAccountDoctorMessage(leased.result.hold),
-          terminalCommand: REMOVE_PREVIOUS_COMMAND,
-          fixAction: null,
-          details: null,
-        },
-      };
     const response = parseCanonicalHostResponse(
       "host.doctor",
       hostDoctorResponseSchema,
-      leased.result.response,
+      leased.result,
     );
     // `triviallyGreenIssueCodes` is a vantage hint for a remote viewer; this
     // command reads the host it shares a machine with and prints every issue.
@@ -207,7 +190,21 @@ async function readRunningHostIssues(): Promise<
         errorName: errorFromUnknown(err).name,
       },
     );
-    return null;
+    const hold = await readPreviousAccount().catch(() => null);
+    return hold?.held === true
+      ? {
+          kind: "held",
+          issue: {
+            code: DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS,
+            severity: "error",
+            title: PREVIOUS_ACCOUNT_STILL_HERE,
+            message: previousAccountDoctorMessage(hold),
+            terminalCommand: REMOVE_PREVIOUS_COMMAND,
+            fixAction: null,
+            details: null,
+          },
+        }
+      : null;
   }
 }
 
