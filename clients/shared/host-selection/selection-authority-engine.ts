@@ -3753,7 +3753,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           lease.status === "ready" &&
           this.allowsAutomaticFallback(lease.hostId),
       );
-    let returning: string | null = null;
+    const eligible: string[] = [];
     for (const [id, previous] of this.departures) {
       const lease = this.leaseFor(id, leases);
       if (
@@ -3769,26 +3769,24 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           : null;
       this.departures.set(id, since);
       if (
-        returning === null &&
         since !== null &&
         (!fallback || now >= since + RETURN_TO_TARGET_STABILITY_MS)
       ) {
-        returning = id;
+        eligible.push(id);
       }
     }
     const admitted = leases.filter(
       (lease) =>
         !this.departures.has(lease.hostId) ||
-        lease.hostId === returning ||
+        eligible.includes(lease.hostId) ||
         (lease.hostId === preferred &&
           this.evidence.get(preferred)?.explicitSilenceRetry),
     );
-    if (
-      returning !== null &&
-      this.firstReadyComputer(preferred, admitted, [returning]) !== returning
-    ) {
-      this.departures.delete(returning);
-      returning = null;
+    const winner = this.firstReadyComputer(preferred, admitted, eligible);
+    const returning =
+      winner !== null && eligible.includes(winner) ? winner : null;
+    if (winner !== null && returning === null && eligible[0] !== undefined) {
+      this.departures.delete(eligible[0]);
     }
     return { admitted, returning };
   }
