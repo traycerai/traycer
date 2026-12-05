@@ -680,8 +680,7 @@ export function createEpicSessionReturnWait({
     moved(): void {
       if (ended) return;
       closePause("moved");
-      for (const succession of proved)
-        noteProvedBodySource(succession, "by-word");
+      for (const succession of proved) noteProvedBodySource(succession);
       finish();
     },
   };

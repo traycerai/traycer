@@ -1,10 +1,10 @@
 import { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { buildArtifactExtensions } from "../extensions/build-artifact-extensions";
-import { prepareCollaborationTransaction } from "../prepare-collaboration-transaction";
+import { prepareCollaborationTransaction } from "../test-support/prepare-collaboration-transaction";
 import { setArtifactEditorEditable } from "../editor-editability";
 import { createArtifactEditorFindAdapter } from "@/components/epic-canvas/tile-find/artifact-editor-find-adapter";
 import {
@@ -274,7 +274,11 @@ describe("prepared collaboration state", () => {
     const first = body("alpha");
     const second = body("alpha alpha");
     const user = { name: "Synthetic", color: "#112233" };
+    const element = document.createElement("div");
+    document.body.append(element);
+    onTestFinished(() => element.remove());
     const editor = new Editor({
+      element,
       extensions: buildArtifactExtensions({
         ...first,
         user,

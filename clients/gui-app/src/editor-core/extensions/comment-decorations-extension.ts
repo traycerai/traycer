@@ -45,15 +45,6 @@ export const commentDecorationsPluginKey = new PluginKey<PluginState>(
 
 const SNAPSHOT_META_KEY = "comment-decorations:snapshot";
 
-export function setCommentDecorationSnapshot(
-  tr: Transaction,
-  snapshot: CommentDecorationSnapshot,
-): Transaction {
-  return tr.setMeta(commentDecorationsPluginKey, {
-    [SNAPSHOT_META_KEY]: snapshot,
-  });
-}
-
 interface PluginState {
   readonly snapshot: CommentDecorationSnapshot;
   readonly decorations: DecorationSet;

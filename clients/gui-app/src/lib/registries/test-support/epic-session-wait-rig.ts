@@ -58,6 +58,7 @@ import {
   type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { closeDenied } from "@/lib/registries/test-support/pool-task-tab-fixture";
+import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
 import { tapRuntimeWorkerFatals } from "@/lib/registries/test-support/runtime-worker-fatal-tap";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
@@ -605,6 +606,34 @@ export async function openWaitRig(options: {
         .getState()
         .acquireArtifactBodyLease(artifactId);
       const unmount = shownBy.observeMountedBody?.(artifactId);
+      let unregisterHandoff: (() => void) | null = null;
+      let unsubscribeForBody: (() => void) | null = null;
+      let registering = false;
+      const ensureHandoff = (): boolean => {
+        if (unregisterHandoff !== null) return true;
+        if (registering) return false;
+        if (shownBy.store.getState().getArtifactFragment(artifactId) === null)
+          return false;
+        registering = true;
+        try {
+          const registration = registerRecordingBodyEditorHandoff(
+            shownBy,
+            artifactId,
+            () => true,
+          );
+          unregisterHandoff = () => registration.unregister();
+          unsubscribeForBody?.();
+          unsubscribeForBody = null;
+          return true;
+        } finally {
+          registering = false;
+        }
+      };
+      if (!ensureHandoff()) {
+        const subscribe = shownBy.store.subscribe;
+        unsubscribeForBody = subscribe.call(shownBy.store, ensureHandoff);
+        ensureHandoff();
+      }
       const stopWriter = shownBy.registerBodyWriter?.(
         artifactId,
         () => undefined,
@@ -612,10 +641,13 @@ export async function openWaitRig(options: {
       tile.handle = shownBy;
       tile.release = () => {
         stopWriter?.();
+        unsubscribeForBody?.();
+        unregisterHandoff?.();
         unmount?.();
         releaseLease();
       };
       releasePrevious();
+      ensureHandoff();
     }
   };
   onTestFinished(() => {
@@ -636,8 +668,10 @@ export async function openWaitRig(options: {
           });
           // A round of the pipe ends on a timer, which a fake clock must be
           // moved to; a real clock would wait for it instead.
-          while (vi.isFakeTimers() && !pending.done) {
-            await vi.advanceTimersByTimeAsync(0);
+          for (let tick = 0; vi.isFakeTimers() && !pending.done; tick += 1) {
+            if (tick === 100)
+              throw new Error("the wait rig worker pipe did not settle");
+            await vi.advanceTimersByTimeAsync(1);
           }
           await flushed;
         }

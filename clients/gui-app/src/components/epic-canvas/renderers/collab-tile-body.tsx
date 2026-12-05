@@ -873,7 +873,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     editable: serverEditable,
     canDraftComment,
     hasRole: activeRole !== null,
-    hasPositiveLoss,
   });
   const preserveDraftDuringMove = isMovePending && !hasPositiveLoss;
   const openArtifactLink = useCallback<typeof openLinkFromArtifact>(

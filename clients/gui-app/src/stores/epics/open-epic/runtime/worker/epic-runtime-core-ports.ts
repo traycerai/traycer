@@ -1,4 +1,7 @@
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  SUPERSEDED_BODY_GRANT,
+  type ConfirmedChatMutation,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * {@link EpicRuntimeCorePorts} over a composed {@link EpicReplicaRuntime}.
  *
@@ -543,7 +546,7 @@ export function buildEpicRuntimeCorePorts(
         ? !matchesLocalEdit(input)
         : !matchesBodyTarget(docKey, expected, completion.target)
     ) {
-      return refuseUpdate("artifact body grant was superseded");
+      return refuseUpdate(SUPERSEDED_BODY_GRANT);
     }
     const receipts = namedHolds.get(docKey)?.receipts;
     const claim =

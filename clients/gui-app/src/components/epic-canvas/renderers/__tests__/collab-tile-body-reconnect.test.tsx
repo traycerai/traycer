@@ -151,6 +151,7 @@ import type { EditorHandoff } from "../use-collab-tile-editor";
 
 const TEST_ID = "collab-tile";
 const EPOCH = "epoch-1";
+const TEST_USER_ID = "handover-test-user";
 const EPIC_ID = "epic-collab-tile-reconnect";
 const fixture = vi.hoisted(() => ({
   mountDraftPopover: false,
@@ -217,7 +218,6 @@ vi.mock("@tiptap/react", async (importOriginal) => {
           editor={editor}
           data-testid={isComposer ? undefined : "editor-content"}
           data-editor-ready="true"
-          data-editable={editor.isEditable ? "true" : "false"}
         />
       );
     },
@@ -471,7 +471,10 @@ interface HostBodySeed {
   readonly stateVectorBase64: string;
 }
 
-function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
+function createBodyRig(
+  hostSeeds: Map<string, HostBodySeed>,
+  userId: string | null,
+): BodyRig {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
   let stateCallbacks: EpicStateStreamCallbacks | null = null;
   // Captured PER ARTIFACT ID: a tile that switches artifacts opens a SECOND
@@ -527,7 +530,7 @@ function createBodyRig(hostSeeds: Map<string, HostBodySeed>): BodyRig {
 
   const handle = openStoreForTest({
     epicId: EPIC_ID,
-    userId: null,
+    userId,
     factories: {
       streamClientFactory: () => {
         throw new Error("the legacy stream must not open on the lane arm");
@@ -1261,11 +1264,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   beforeEach(() => {
     useAuthStore.getState().setSignedIn(
       {
-        userId: "handover-test-user",
+        userId: TEST_USER_ID,
         userName: "Handover Test",
         email: "handover@example.test",
       },
-      { userId: "handover-test-user", username: "handover-test-user" },
+      { userId: TEST_USER_ID, username: TEST_USER_ID },
       [],
     );
   });
@@ -1277,7 +1280,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
   function rigUnderTestWithSeeds(
     hostSeeds: Map<string, HostBodySeed>,
   ): BodyRig {
-    const rig = createBodyRig(hostSeeds);
+    const rig = createBodyRig(hostSeeds, null);
     opened.push(rig.handle);
     return rig;
   }
@@ -1599,7 +1602,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     }
   });
 
-  it("review fallback never reanchors a deleted duplicate quote onto the other occurrence", async () => {
+  it("fallback never reanchors a deleted duplicate quote onto the other occurrence", async () => {
     const args = await prepareBoundDraft("quoted words, then quoted words");
     const seed = makeBodySeed(
       "synthetic-successor",
@@ -2453,15 +2456,23 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     expect(screen.queryByText(/reconnect/i)).toBeNull();
   });
 
-  it("holds same-guid local edits queued before the marked seed and reconciles once when writable", async () => {
-    const rig = rigUnderTest();
+  it("replays same-GUID edits queued while read-only once the body becomes writable", async () => {
+    const rig = createBodyRig(new Map(), TEST_USER_ID);
+    opened.push(rig.handle);
+    const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
+    registries.push(registry);
+    registry.acquireMounted(EPIC_ID, () => rig.handle);
     await rig.announceEpoch("editor");
     await mountTile(rig.handle, NODE_A);
     await rig.seedDoc(NODE_A.id, "guid-1", false);
 
     const editorContent = screen.getByTestId("editor-content");
     expect(editorContent.dataset.editorReady).toBe("true");
-    expect(editorContent.dataset.editable).toBe("true");
+    expect(
+      editorContent
+        .querySelector("[data-artifact-editor]")
+        ?.getAttribute("contenteditable"),
+    ).toBe("true");
 
     const body = rig.handle.store.getState().getArtifactFragment(NODE_A.id);
     if (body === null) throw new Error("the seeded body should be resident");
@@ -2575,7 +2586,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     const editorContent = screen.getByTestId("editor-content");
     expect(editorContent.dataset.editorReady).toBe("true");
-    expect(editorContent.dataset.editable).toBe("true");
+    expect(
+      editorContent
+        .querySelector("[data-artifact-editor]")
+        ?.getAttribute("contenteditable"),
+    ).toBe("true");
 
     await rig.seedDoc(NODE_A.id, "guid-viewer", true);
     expect(latestBodyEditor()?.isEditable).toBe(false);
@@ -2598,8 +2613,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
   it("does not change a retained outgoing queue when a repointed handle accepts a marked same-guid seed", async () => {
     const sharedSeeds = new Map<string, HostBodySeed>();
-    const outgoing = createBodyRig(sharedSeeds);
-    const incoming = createBodyRig(sharedSeeds);
+    const outgoing = createBodyRig(sharedSeeds, null);
+    const incoming = createBodyRig(sharedSeeds, null);
     opened.push(outgoing.handle, incoming.handle);
     const registry = new OpenEpicSessionRegistry({ maxLive: 5 });
     registries.push(registry);
@@ -2647,7 +2662,11 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
 
     const incomingEditor = screen.getByTestId("editor-content");
     expect(incomingEditor.dataset.editorReady).toBe("true");
-    expect(incomingEditor.dataset.editable).toBe("false");
+    expect(
+      incomingEditor
+        .querySelector("[data-artifact-editor]")
+        ?.getAttribute("contenteditable"),
+    ).toBe("false");
     expect(incoming.outboundWrites).toHaveLength(0);
     expect(outgoing.outboundWrites).toHaveLength(outgoingWritesAtRepoint);
     expect(registry.retainedQueueSizesForTests(EPIC_ID)).toEqual([

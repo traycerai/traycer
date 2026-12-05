@@ -38,7 +38,6 @@ describe("action admission on an authoritative deletion", () => {
         editable: true,
         canDraftComment: true,
         hasRole: true,
-        hasPositiveLoss: false,
       }),
     );
     expect(hook.result.current.canWriteNow()).toBe(true);
@@ -86,7 +85,6 @@ describe("action admission on an authoritative deletion", () => {
         editable: true,
         canDraftComment: true,
         hasRole: true,
-        hasPositiveLoss: false,
       }),
     );
     expect(hook.result.current.canWriteNow()).toBe(true);
@@ -124,7 +122,6 @@ describe("useArtifactServerActions", () => {
           editable: true,
           canDraftComment: true,
           hasRole: true,
-          hasPositiveLoss: false,
         }),
       {
         wrapper: ({ children }) => (
