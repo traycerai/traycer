@@ -16,7 +16,17 @@ import { SERVICE_SETTLE_TIMEOUT_MS } from "../../host/swap-quiescence";
 import { buildProgram } from "../../index";
 import { makeKey, signBytes } from "../../installer/__tests__/minisign-fixture";
 import { readHostInstallRecord } from "../../manifest/host-install";
+import {
+  makeMldsaKey,
+  mldsaSidecar,
+  type MldsaKey,
+} from "../../registry/__tests__/mldsa-test-helpers";
+import { parseMldsaPublicKey } from "../../registry/mldsa";
 import { currentHostPlatformKey } from "../../registry/platform-key";
+import type {
+  loadTrustedKeys,
+  TrustedKeySet,
+} from "../../registry/trusted-keys";
 import type { HostPlatformAsset, RegistryClient } from "../../registry/types";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import type { CommandFn } from "../../runner/runner";
@@ -28,7 +38,7 @@ const fake = vi.hoisted(() => ({
   createServiceInstallLifecycle: vi.fn(() => {
     throw new Error("The bytes-only install reached service registration");
   }),
-  loadTrustedKeys: vi.fn(),
+  loadTrustedKeys: vi.fn<typeof loadTrustedKeys>(),
   registryClient:
     vi.fn<() => Pick<RegistryClient, "resolveAsset" | "downloadAndVerify">>(),
   serviceManagerUnreachable: vi.fn<() => Promise<boolean>>(),
@@ -151,15 +161,23 @@ function writeBundleArchive(): void {
   expect(tar.status, tar.stderr).toBe(0);
 }
 
-function writeSignedBundle(version: string): string {
+interface SignedBundle {
+  readonly sha256: string;
+  readonly trusted: TrustedKeySet;
+}
+
+// Minisign alone: the key set of a build that bakes no ML-DSA key.
+function writeSignedBundle(version: string): SignedBundle {
   writeBundleArchive();
   const key = makeKey();
   const bytes = readFileSync(archive);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  fake.loadTrustedKeys.mockResolvedValue({
+  const trusted: TrustedKeySet = {
     keys: [key.trusted],
     sources: ["fixture"],
-  });
+    mldsaKeys: null,
+  };
+  fake.loadTrustedKeys.mockResolvedValue(trusted);
   writeFileSync(
     descriptor,
     JSON.stringify({
@@ -176,6 +194,27 @@ function writeSignedBundle(version: string): string {
   );
   writeFileSync(`${descriptor}.minisig`, signBytes(descriptor, key));
   writeFileSync(`${archive}.minisig`, signBytes(archive, key));
+  return { sha256, trusted };
+}
+
+function countersign(path: string, key: MldsaKey): void {
+  writeFileSync(
+    `${path}.minisig.mldsa`,
+    mldsaSidecar(readFileSync(path), readFileSync(`${path}.minisig`), key),
+  );
+}
+
+// The same bundle for a build that lists an ML-DSA key, both files
+// countersigned by it.
+function writeCountersignedBundle(): string {
+  const { sha256, trusted } = writeSignedBundle(VERSION);
+  const key = makeMldsaKey();
+  fake.loadTrustedKeys.mockResolvedValue({
+    ...trusted,
+    mldsaKeys: [parseMldsaPublicKey(key.publicKeyText, "fixture")],
+  });
+  countersign(descriptor, key);
+  countersign(archive, key);
   return sha256;
 }
 
@@ -188,19 +227,53 @@ async function install(sourceArgs: string[]): Promise<void> {
   );
 }
 
+async function expectSignedRecord(sha256: string): Promise<void> {
+  await expect(readHostInstallRecord("production")).resolves.toMatchObject({
+    version: VERSION,
+    runtimeVersion: VERSION,
+    source: { kind: "registry", value: VERSION },
+    archiveSha256: sha256,
+  });
+  expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
+}
+
 describe("host install --bundled", () => {
   it("records the signed release in an empty slot without a service manager", async () => {
-    const sha256 = writeSignedBundle(VERSION);
+    const { sha256 } = writeSignedBundle(VERSION);
 
     await install(["--bundled", archive]);
 
-    await expect(readHostInstallRecord("production")).resolves.toMatchObject({
-      version: VERSION,
-      runtimeVersion: VERSION,
-      source: { kind: "registry", value: VERSION },
-      archiveSha256: sha256,
+    await expectSignedRecord(sha256);
+  });
+
+  it("records a countersigned release under a listed ML-DSA key", async () => {
+    const sha256 = writeCountersignedBundle();
+
+    await install(["--bundled", archive]);
+
+    await expectSignedRecord(sha256);
+  });
+
+  it("refuses a bundle whose descriptor has no countersignature", async () => {
+    writeCountersignedBundle();
+    rmSync(`${descriptor}.minisig.mldsa`);
+
+    await expect(install(["--bundled", archive])).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: expect.stringContaining(`${descriptor}.minisig.mldsa`),
     });
-    expect(fake.createServiceInstallLifecycle).not.toHaveBeenCalled();
+    expect(existsSync(hostInstallDir("production"))).toBe(false);
+  });
+
+  it("refuses an archive countersigned by an unlisted key", async () => {
+    writeCountersignedBundle();
+    countersign(archive, makeMldsaKey());
+
+    await expect(install(["--bundled", archive])).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: expect.stringContaining(`${archive}.minisig.mldsa`),
+    });
+    expect(existsSync(hostInstallDir("production"))).toBe(false);
   });
 
   it("uses a local-file record for an unpinned CLI", async () => {
