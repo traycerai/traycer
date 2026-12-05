@@ -2,7 +2,11 @@ import type { Schema } from "@tiptap/pm/model";
 import { readArtifactMark } from "@/editor-core/read-artifact-document";
 import * as Y from "yjs";
 import { canonicalJsonStringify } from "@traycer/protocol/persistence/chat-sync/json";
-import type { ChildPlacement } from "@/lib/editor/place-uncovered-body-changes";
+import {
+  bodyChildIdentity,
+  type BodyBlockTarget,
+  type ChildPlacement,
+} from "@/lib/editor/place-uncovered-body-changes";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
 type TextOperation =
@@ -163,12 +167,49 @@ function writeAttributes(
   }
 }
 
+function recordClone(
+  source: Y.XmlElement | Y.XmlText,
+  clone: Y.XmlElement | Y.XmlText,
+  translated: Map<string, BodyBlockTarget> | undefined,
+): void {
+  if (
+    translated === undefined ||
+    !(source instanceof Y.XmlElement) ||
+    !(clone instanceof Y.XmlElement)
+  )
+    return;
+  translated.set(bodyChildIdentity(source), {
+    id: bodyChildIdentity(clone),
+    kind: "write",
+  });
+  for (const [i, child] of source.toArray().entries()) {
+    const inserted = clone.get(i);
+    if (child instanceof Y.XmlElement && inserted instanceof Y.XmlElement)
+      recordClone(child, inserted, translated);
+  }
+}
+
+function recordPeerMatch(
+  part: Extract<ChildPlacement, { kind: "keep" }>,
+  translated: Map<string, BodyBlockTarget> | undefined,
+): void {
+  if (
+    part.coalesced instanceof Y.XmlElement &&
+    part.seed instanceof Y.XmlElement
+  )
+    translated?.set(bodyChildIdentity(part.coalesced), {
+      id: bodyChildIdentity(part.seed),
+      kind: "peer-match",
+    });
+}
+
 /** The planner emits survivors in seed order; a Yjs move is a deletion
  * followed by insertion of a fresh type. No writer-side alignment is needed. */
 export function writeBodyChildren(
   schema: Schema,
   parent: Y.XmlFragment,
   plan: readonly ChildPlacement[],
+  translated: Map<string, BodyBlockTarget> | undefined,
 ): void {
   const retained = new Set(
     plan.flatMap((part) => (part.kind === "insert" ? [] : [part.seed])),
@@ -184,12 +225,19 @@ export function writeBodyChildren(
   }
   for (const [index, part] of plan.entries()) {
     switch (part.kind) {
-      case "insert":
-        parent.insert(index, [part.local.clone()]);
+      case "insert": {
+        const clone = part.local.clone();
+        parent.insert(index, [clone]);
+        recordClone(part.local, clone, translated);
         break;
+      }
       case "element":
         writeAttributes(part.base, part.local, part.seed);
-        writeBodyChildren(schema, part.seed, part.children);
+        writeBodyChildren(schema, part.seed, part.children, translated);
+        translated?.set(bodyChildIdentity(part.local), {
+          id: bodyChildIdentity(part.seed),
+          kind: "write",
+        });
         break;
       case "text":
         writeText(schema, [part.base], [part.local], [part.seed]);
@@ -198,6 +246,7 @@ export function writeBodyChildren(
         writeText(schema, part.base, part.local, part.leaves);
         break;
       case "keep":
+        recordPeerMatch(part, translated);
         break;
     }
   }
