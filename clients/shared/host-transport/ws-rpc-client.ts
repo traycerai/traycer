@@ -1,4 +1,4 @@
-import { createLocalOpenAuth } from "./create-local-open-auth";
+import { mintLocalSessionGrant } from "./create-local-open-auth";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
   HOST_RESTARTING_FATAL_CODE,
@@ -13,6 +13,7 @@ import {
   SESSION_GRANT_REQUIRED,
   isLocalAdmissionFatal,
   teamMembershipUnavailable,
+  type LocalSessionGrantProvision,
 } from "./local-open-auth";
 import type {
   MethodVersionRegistry,
@@ -1258,24 +1259,40 @@ export class WsRpcClient<
       const invitation = this.releasedHosts.invitationHeard(instance);
       let token: string | null = null;
       if (cause.fatalDetails.code === SESSION_GRANT_REQUIRED) {
-        const mint = await createLocalOpenAuth({
-          authnBaseUrl: auth.authnBaseUrl,
-          cloudAuthorized: () => authority.cloudAuthorized?.() ?? true,
-        }).mint(authority.endpoint.hostId, auth.bearer, authority.abortSignal);
-        if (mint.kind !== "ok")
+        const signal = authority.abortSignal;
+        const mint = await raceRequestAbort(
+          mintLocalSessionGrant(
+            {
+              authnBaseUrl: auth.authnBaseUrl,
+              cloudAuthorized: () => authority.cloudAuthorized?.() ?? true,
+            },
+            authority.endpoint.hostId,
+            auth.bearer,
+            signal,
+          ),
+          signal,
+        ).catch((error: unknown): LocalSessionGrantProvision => {
+          if (signal.aborted) throw error;
+          return { kind: "unavailable" };
+        });
+        if (mint.kind === "ok" && mint.token.length > 0) {
+          token = mint.token;
+        } else {
           throw hostFatalError(
             {
               kind: "fatalError",
               details:
                 mint.kind === "refused"
                   ? mint.fatal
-                  : (mint.retryCause ?? teamMembershipUnavailable()),
+                  : ((mint.kind === "unavailable"
+                      ? mint.retryCause
+                      : undefined) ?? teamMembershipUnavailable()),
             },
             requestId,
             method,
             "beforeRequest",
           );
-        token = mint.token;
+        }
       } else if (cause.fatalDetails.doorReason !== "owner_sign_in") {
         throw cause;
       }
