@@ -384,6 +384,8 @@ export async function commitMutation(args: {
  *
  *   - pending signOut       -> complete the delete (ENOENT-tolerant), finalize
  *                              the tombstone including the floor candidate.
+ *                              A finalize that fails after the delete returns
+ *                              the tombstone unwritten; the next write lands it.
  *   - pending write + F     -> if F matches the target digest, the apply landed:
  *     matches digest           replay the mtime bump and finalize.
  *   - pending write + F      -> the apply never landed: roll back (clear pending,
@@ -404,7 +406,7 @@ async function recoverPendingCore(args: {
       pending.nextEpoch,
       nextEpochFor(pending.op, state.epoch),
     );
-    return finalizeSignOut(paths, {
+    const signedOut: SidecarState = {
       epoch,
       lastMutation: "signOut",
       mtimeFloorMs: pending.floorCandidate,
@@ -412,7 +414,17 @@ async function recoverPendingCore(args: {
       ...(pending.undoTokenDigest === undefined
         ? {}
         : { undoTokenDigest: pending.undoTokenDigest }),
-    });
+    };
+    try {
+      return await finalizeSignOut(paths, signedOut);
+    } catch (error) {
+      if (errorCode(error) === null) throw error;
+      // The unlink landed and the pending record on disk still commits the
+      // removal. The next write builds its prepare on this committed form,
+      // which lands the finalize with it.
+      await recordCredentialsSignOut(paths.credentialsPath);
+      return signedOut;
+    }
   }
 
   const raw = await readFileRaw(paths.credentialsPath);

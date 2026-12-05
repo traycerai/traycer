@@ -33,7 +33,10 @@ const retirementFault = vi.hoisted(() => ({
     | "unlink"
     | "finalize"
     | "promotion"
-    | "after-unlink",
+    | "after-unlink"
+    | "finalize-once"
+    | "finalize-eio"
+    | "quarantine",
   credentialsPath: "",
   metaPath: "",
   journalPath: "",
@@ -265,6 +268,27 @@ vi.mock("node:fs/promises", async (importOriginal) => {
             code: "EIO",
           }),
         );
+      const coreFinalize =
+        dst === retirementFault.metaPath && !src.includes(".retirement-");
+      if (retirementFault.phase === "finalize-eio" && coreFinalize)
+        return Promise.reject(
+          Object.assign(new Error("test core finalize fault"), {
+            code: "EIO",
+          }),
+        );
+      if (
+        (retirementFault.phase === "finalize-once" && coreFinalize) ||
+        (retirementFault.phase === "quarantine" &&
+          dst === `${retirementFault.credentialsPath}.quarantine.json`)
+      ) {
+        if (retirementFault.phase === "finalize-once")
+          retirementFault.phase = "";
+        return Promise.reject(
+          Object.assign(new Error("test retirement write fault"), {
+            code: "ENOSPC",
+          }),
+        );
+      }
       if (
         (retirementFault.phase === "prepare" &&
           dst === retirementFault.metaPath) ||

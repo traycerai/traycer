@@ -145,6 +145,7 @@ const diskWriteFault = vi.hoisted(() => ({
   blockedWalPrefix: null as string | null,
   beforeRead: null as ((path: string) => void) | null,
   beforeRename: null as ((target: string) => void) | null,
+  beforeUnlink: null as ((path: string) => void) | null,
   afterUnlink: null as ((path: string) => Promise<void>) | null,
   afterReadError: null as
     | ((path: string, error: unknown) => Promise<void>)
@@ -165,6 +166,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
     }),
     unlink: vi.fn(async (path: Parameters<typeof actual.unlink>[0]) => {
+      diskWriteFault.beforeUnlink?.(String(path));
       await actual.unlink(path);
       await diskWriteFault.afterUnlink?.(String(path));
     }),
@@ -715,6 +717,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     diskWriteFault.blockedWalPrefix = null;
     diskWriteFault.beforeRead = null;
     diskWriteFault.beforeRename = null;
+    diskWriteFault.beforeUnlink = null;
     diskWriteFault.afterUnlink = null;
     diskWriteFault.afterReadError = null;
     vi.resetModules();
@@ -1749,6 +1752,39 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
       expect(removed).toHaveBeenCalledTimes(1);
       expect(existsSync(credentialsPath())).toBe(false);
+    });
+
+    it("resolves a retried sign-out whose recovery delete lands but whose finalize fails", async () => {
+      const store = makeStore();
+      const tokens = { token: "outgoing-token", refreshToken: "outgoing-r" };
+      await store.signIn(tokens, IDENTITY);
+      const credentials = credentialsPath();
+      diskWriteFault.beforeUnlink = (path) => {
+        if (path === credentials)
+          throw Object.assign(new Error("controlled unlink fault"), {
+            code: "EACCES",
+          });
+      };
+      await expect(
+        store.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).rejects.toThrow("did not land");
+      expect(existsSync(credentials)).toBe(true);
+
+      diskWriteFault.beforeUnlink = null;
+      const metaPath = `${credentials}.meta.json`;
+      diskWriteFault.beforeRename = (target) => {
+        if (target === metaPath)
+          throw Object.assign(new Error("controlled full disk"), {
+            code: "ENOSPC",
+          });
+      };
+      await expect(
+        store.deleteIfAccount(IDENTITY.id, tokens.token),
+      ).resolves.toMatchObject({ kind: "kept", credentials: null });
+      expect(existsSync(credentials)).toBe(false);
+      expect(JSON.parse(readFileSync(metaPath, "utf8"))).toMatchObject({
+        pending: { op: "signOut" },
+      });
     });
 
     it("still resets the account's picks when the desktop starts after the next accepted write", async () => {
