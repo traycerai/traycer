@@ -1,4 +1,5 @@
 import { isValidCompatibilityEpoch } from "@traycer/protocol/framework/index";
+import { isValidHostVersion } from "@traycer-clients/shared/host-version/compare-host-versions";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { config, releaseManifestUrl } from "../config";
 import { fetchText } from "./fetch-resource";
@@ -90,9 +91,13 @@ async function fetchCliVersionsWithSignal(
     });
   }
   const obj = parsed as Record<string, unknown>;
+  // `version` names the staging files `cli upgrade` writes before any
+  // signature is checked, so it must be a version (SemVer's characters only,
+  // never a path separator), not merely a string.
   if (
     typeof obj.latest !== "string" ||
     typeof obj.version !== "string" ||
+    !isValidHostVersion(obj.version) ||
     typeof obj.releaseNotesUrl !== "string" ||
     typeof obj.generatedAt !== "string" ||
     obj.schemaVersion !== 1 ||

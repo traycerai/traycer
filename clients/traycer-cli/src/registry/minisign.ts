@@ -3,6 +3,11 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import {
+  parseMldsaSidecar,
+  verifyMldsaCountersignature,
+  type ParsedMldsaPublicKey,
+} from "./mldsa";
+import {
   trustedKeysOverlayPath,
   type ParsedMinisignPublicKey,
 } from "./trusted-keys";
@@ -142,9 +147,22 @@ export function parseMinisignSignatureFile(
 
 export interface VerifyMinisignArchiveOptions {
   readonly archivePath: string;
-  readonly signatureText: string;
+  // The signature file's exact bytes: the minisign parser reads them as
+  // text, and a countersignature covers them as they are.
+  readonly signature: Buffer;
   readonly signatureSourceLabel: string;
   readonly trustedKeys: readonly ParsedMinisignPublicKey[];
+  // The required ML-DSA countersignature, or null in a build that bakes no
+  // ML-DSA key.
+  readonly mldsa: MldsaSidecarCheck | null;
+}
+
+export interface MldsaSidecarCheck {
+  // Reads the sidecar beside the signature; null when there is none. Called
+  // only once the minisign signature has verified.
+  readonly readSidecar: () => Promise<string | null>;
+  readonly sidecarSourceLabel: string;
+  readonly keys: readonly ParsedMldsaPublicKey[];
 }
 
 export interface VerifyMinisignArchiveResult {
@@ -155,8 +173,9 @@ export interface VerifyMinisignArchiveResult {
 
 // Verify a detached minisign signature against a local archive on
 // disk. Streams the archive through BLAKE2b-512 so we never load the
-// full file into memory. Fails closed (HOST_VERIFY_FAILED) if either
-// the file or the trusted-comment signature doesn't verify.
+// full file into memory. Fails closed (HOST_VERIFY_FAILED) if the file
+// signature, the trusted-comment signature or a required ML-DSA
+// countersignature doesn't verify.
 export async function verifyMinisignArchive(
   opts: VerifyMinisignArchiveOptions,
 ): Promise<VerifyMinisignArchiveResult> {
@@ -169,7 +188,7 @@ export async function verifyMinisignArchive(
     });
   }
   const parsed = parseMinisignSignatureFile(
-    opts.signatureText,
+    opts.signature.toString("utf8"),
     opts.signatureSourceLabel,
   );
   const trustedKey = opts.trustedKeys.find((key) => key.keyId === parsed.keyId);
@@ -243,6 +262,23 @@ export async function verifyMinisignArchive(
         signatureSource: opts.signatureSourceLabel,
       },
       exitCode: 1,
+    });
+  }
+  if (opts.mldsa !== null) {
+    const { readSidecar, sidecarSourceLabel, keys } = opts.mldsa;
+    const sidecarText = await readSidecar();
+    verifyMldsaCountersignature({
+      signature:
+        sidecarText === null
+          ? null
+          : parseMldsaSidecar(sidecarText, sidecarSourceLabel),
+      sourceLabel: sidecarSourceLabel,
+      contentDigest:
+        parsed.algorithm === "prehashed"
+          ? archiveMessage
+          : createHash("blake2b512").update(archiveMessage).digest(),
+      minisignSignature: opts.signature,
+      keys,
     });
   }
   return {
