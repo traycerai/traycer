@@ -3205,6 +3205,13 @@ export class LandingSendStore {
    */
   private hold(reason: string, error: unknown): void {
     const wasReady = this.status.kind === "ready";
+    // Windows have acknowledged revisions up to the ready state's; a delete
+    // published during the hold must number above them.
+    if (this.status.kind === "ready")
+      this.inMemoryDeliveryRevision = Math.max(
+        this.inMemoryDeliveryRevision,
+        this.status.state.deliveryRevision,
+      );
     if (this.status.kind !== "held")
       this.options.logger.warn("[landing-sends] not served", {
         reason,
