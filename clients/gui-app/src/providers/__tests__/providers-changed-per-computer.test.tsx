@@ -576,3 +576,139 @@ describe(
     );
   },
 );
+
+describe(
+  "a read begun before a provider change cannot settle the query after it",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      streams.opened.length = 0;
+    });
+
+    it.each([
+      ["the old answer arrives first", true],
+      ["the old answer arrives last", false],
+    ])("cold providers.list: %s", async (_name, oldFirst) => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      renderWindow(queryClient, <ListReader computer={a} seen={seen} />);
+      await a.asked("providers.list", 1);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await a.asked("providers.list", 2);
+      if (oldFirst) await a.answerList(1, "before the change");
+      await a.answerList(2, "after the change");
+      await until(seen, () => seen.label === "after the change");
+      if (!oldFirst) await a.answerList(1, "before the change");
+
+      expect(seen.label).toBe("after the change");
+      expect(a.requestCount("providers.list")).toBe(2);
+    });
+
+    it("cold agent.gui.listModels: the old answer arriving last", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={a} seen={seen} />
+          <ModelsReader computer={a} seen={seen} />
+        </>,
+      );
+      await a.asked("providers.list", 1);
+      await a.asked("agent.gui.listModels", 1);
+      await a.answerList(1, "A account");
+      await until(seen, () => seen.label === "A account");
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await a.asked("agent.gui.listModels", 2);
+      await a.answerModels(2, "after the change");
+      await until(seen, () => seen.slug === "after the change");
+      await a.answerModels(1, "before the change");
+
+      expect(seen.slug).toBe("after the change");
+      expect(a.requestCount("agent.gui.listModels")).toBe(2);
+    });
+
+    it("the catch-up on stream open also supersedes a cold list read", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      renderWindow(queryClient, <ListReader computer={a} seen={seen} />);
+      await a.asked("providers.list", 1);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitStatus("open", null);
+      });
+      await a.asked("providers.list", 2);
+      await a.answerList(2, "after the catch-up");
+      await until(seen, () => seen.label === "after the catch-up");
+      await a.answerList(1, "before the catch-up");
+
+      expect(seen.label).toBe("after the catch-up");
+    });
+
+    it("the catch-up on stream open also supersedes a cold models read", async () => {
+      const queryClient = createAppQueryClient();
+      const a = createComputer(COMPUTER_A, queryClient);
+      const seen = newSeen();
+      renderWindow(
+        queryClient,
+        <>
+          <ListReader computer={a} seen={seen} />
+          <ModelsReader computer={a} seen={seen} />
+        </>,
+      );
+      await a.asked("agent.gui.listModels", 1);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitStatus("open", null);
+      });
+      await a.asked("agent.gui.listModels", 2);
+      await a.answerModels(2, "after the catch-up");
+      await until(seen, () => seen.slug === "after the catch-up");
+      await a.answerModels(1, "before the catch-up");
+
+      expect(seen.slug).toBe("after the catch-up");
+    });
+
+    it("does not cancel an inactive explicit providers.list read on change", async () => {
+      const queryClient = createAppQueryClient();
+      const explicitKey = [
+        ...hostQueryKeys.methodScope(COMPUTER_A.hostId, "providers.list"),
+        "post-ensure",
+        1,
+      ];
+      let resolveRead: ((value: string) => void) | undefined;
+      let wasCancelled = false;
+      const explicitRead = queryClient.fetchQuery({
+        queryKey: explicitKey,
+        queryFn: ({ signal }) =>
+          new Promise<string>((resolve, reject) => {
+            resolveRead = resolve;
+            signal.addEventListener("abort", () => {
+              wasCancelled = true;
+              reject(new Error("Explicit read cancelled"));
+            });
+          }),
+      });
+      renderWindow(queryClient, null);
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_A.hostId).emitChanged("claude-code");
+      });
+      await inAct(() => resolveRead?.("explicit result"));
+
+      await expect(explicitRead).resolves.toBe("explicit result");
+      expect(wasCancelled).toBe(false);
+    });
+  },
+);
