@@ -1,5 +1,4 @@
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
@@ -33,10 +32,12 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import {
   ORDERED_PROVIDERS,
+  guiHarnessIdToProviderId,
   providerDisplayName,
   providerIdToGuiHarnessId,
   providerCliIdForHarness,
 } from "@/lib/provider-ordering";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useConfigurationProviderItemsQuery } from "@/hooks/environment/team/use-provider-items-query";
 import { useConfigurationPlansQuery } from "@/hooks/environment/team/use-plans-query";
 import { useEnvironmentSecretsQuery } from "@/hooks/environment/team/use-secrets-query";
@@ -198,6 +199,7 @@ export function TeamProviders(): ReactNode {
     setProviderId(next);
     setActiveTab("plans");
   };
+  useProvidersDeepLinkSelection({ providerId, userPicked, selectProvider });
   const harness = providerIdToGuiHarnessId(providerId);
   const profiles = items.filter(
     (item) =>
@@ -250,6 +252,34 @@ export function TeamProviders(): ReactNode {
       />
     </TeamProviderRecordsContext.Provider>
   );
+}
+
+/**
+ * A Providers deep link that lands here selects its provider, during render
+ * as the rail's own latch does. The rest of it (a profile, a sign-in, a tab)
+ * is for a computer's own rail, which this page has not: it is spent here,
+ * never left for a later visit to act on.
+ */
+function useProvidersDeepLinkSelection(input: {
+  readonly providerId: ProviderId;
+  readonly userPicked: boolean;
+  readonly selectProvider: (providerId: ProviderId) => void;
+}): void {
+  const focusHarnessId = useProvidersFocusStore((s) => s.focusHarnessId);
+  const focused =
+    focusHarnessId === null ? null : guiHarnessIdToProviderId(focusHarnessId);
+  if (
+    focused !== null &&
+    (focused !== input.providerId || !input.userPicked)
+  ) {
+    input.selectProvider(focused);
+  }
+  useLayoutEffect(() => {
+    if (focusHarnessId === null) return;
+    const focus = useProvidersFocusStore.getState();
+    focus.clearFocusHarnessId();
+    focus.clearFocusTab();
+  }, [focusHarnessId]);
 }
 
 function TeamProvidersView(props: {
