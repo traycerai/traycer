@@ -204,6 +204,52 @@ describe("credentials mutation store", () => {
     },
   );
 
+  it("keeps a rolled-back prepare unresolved after ordinary released sign-ins", async () => {
+    const store = makeStore();
+    await awaitCredentialReserve(fixture, () => seedSignedIn(store));
+    const before = readFileSync(fixture.metaPath, "utf8");
+    expect(JSON.parse(before)).toMatchObject({ epoch: 1, pending: null });
+    const journalPath = credentialsRetirementsPath(fixture.credentialsPath);
+    retirementFault.credentialsPath = fixture.credentialsPath;
+    retirementFault.phase = "unlink";
+    try {
+      expect((await store.signOut(null, undefined)).outcome).toBe(
+        "commit-failed",
+      );
+    } finally {
+      retirementFault.phase = "";
+    }
+    expect(JSON.parse(readFileSync(fixture.metaPath, "utf8"))).toMatchObject({
+      pending: { op: "signOut" },
+    });
+    const prepared = readFileSync(journalPath, "utf8");
+    expect(JSON.parse(prepared)).toMatchObject({
+      receipts: [],
+      pending: { accountHash: credentialAccountHash(CREDS.user.id) },
+    });
+    expect(
+      readdirSync(fixture.workDir).some((name) =>
+        name.includes(".retirement-"),
+      ),
+    ).toBe(false);
+    writeFileSync(fixture.metaPath, before);
+    const restarted = makeStore();
+    await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
+      "unresolved",
+    );
+    await releasedWrite(CREDS, true);
+    await releasedWrite(CREDS, true);
+    expect(JSON.parse(readFileSync(fixture.metaPath, "utf8"))).toMatchObject({
+      epoch: 3,
+      pending: null,
+    });
+    expect(await restarted.read()).toEqual(CREDS);
+    await expect(restarted.readAccountRetirements(500)).rejects.toThrow(
+      "unresolved",
+    );
+    expect(readFileSync(journalPath, "utf8")).toBe(prepared);
+  });
+
   it.each(["before", "after"] as const)(
     "reconciles a published prepare with a released writer %s the second current writer",
     async (handoff) => {

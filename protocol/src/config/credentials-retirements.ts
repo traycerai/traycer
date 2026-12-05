@@ -299,6 +299,9 @@ export async function reconcileRetirementsForCore(
 }
 
 function committedRemoval(state: SidecarState, epoch: number): boolean {
+  // A current sign-out jumps to the next 2^24 epoch range. A released writer
+  // recovering that prepare commits its epoch. Ordinary sign-ins add one, so
+  // progress from a restored core away from the boundary stays below it.
   return (
     state.epoch > epoch ||
     (state.epoch === epoch &&
