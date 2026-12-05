@@ -334,20 +334,36 @@ function planSplices(run: BodyRun, placing: Placing): Splice[] {
 }
 
 function placeGap(run: BodyRun, placing: Placing): readonly Block[] {
-  const regions =
+  const split =
     placing.combining === "append"
       ? [run]
       : splitMergeRegions(run, placing.key);
+  const regions = alignSeedRegions(run, split) ?? [run];
   return regions.flatMap((region) => placeRegion(region, placing));
+}
+
+function alignSeedRegions(
+  run: BodyRun,
+  regions: readonly BodyRun[],
+): BodyRun[] | null {
+  const aligned: BodyRun[] = [];
+  let offset = 0;
+  for (const region of regions) {
+    const seed = run.seed.slice(offset, offset + region.seed.length);
+    if (!equalBlocks(region.seed, seed)) return null;
+    aligned.push({ ...region, seed });
+    offset += seed.length;
+  }
+  return offset === run.seed.length ? aligned : null;
 }
 
 function placeRegion(run: BodyRun, placing: Placing): readonly Block[] {
   const { base, local, seed } = run;
+  if (equalBlocks(local, base) || equalBlocks(local, seed)) return seed;
   if (equalBlocks(seed, base)) {
     recordAuthoredCounterparts(base, local, seed, placing.counterparts);
     return local;
   }
-  if (equalBlocks(local, base) || equalBlocks(local, seed)) return seed;
   if (base.length === 1 && local.length === 1 && seed.length === 1) {
     const nested = mergeContainer(base[0], local[0], seed[0], placing);
     if (nested !== null) return [nested];
