@@ -19,6 +19,7 @@ import {
 } from "@/lib/registries/test-support/epic-session-held-body-release-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { registerRecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
+import { waitFor } from "@testing-library/react";
 import {
   isMainToWorkerFrame,
   isWorkerToMainFrame,
@@ -125,6 +126,19 @@ function falsifyNextNullCommitCoverage(): {
   readonly falseReply: Promise<void>;
   readonly falseReplies: () => number;
   readonly nullCommitCount: () => number;
+  readonly takeoverSeedCount: () => number;
+  readonly bodyDocIn: () => readonly {
+    readonly artifactMatches: boolean;
+    readonly docGuidMatches: boolean;
+    readonly attachmentMatches: boolean;
+  }[];
+  observeTarget(
+    artifactId: string,
+    read: () => {
+      readonly docGuid: string | null;
+      readonly attachment: string | null;
+    } | null,
+  ): void;
 } {
   const spawn = getEpicRuntimeWorkerFactoryOverride();
   assertTestFixture(spawn, "expected the release rig's worker factory");
@@ -133,7 +147,18 @@ function falsifyNextNullCommitCoverage(): {
     notifyFalseReply = resolve;
   });
   const calls: RecordedCarryCall[] = [];
+  const bodyDocIn: {
+    readonly artifactMatches: boolean;
+    readonly docGuidMatches: boolean;
+    readonly attachmentMatches: boolean;
+  }[] = [];
   let falseReplies = 0;
+  let takeoverSeedCalls = 0;
+  let artifactId = "";
+  let readTargetIdentity: () => {
+    readonly docGuid: string | null;
+    readonly attachment: string | null;
+  } | null = () => null;
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const worker = spawn();
     const nullCommitIds = new Set<number>();
@@ -153,10 +178,32 @@ function falsifyNextNullCommitCoverage(): {
           if (admission === "commit" && update === null)
             nullCommitIds.add(message.callId);
         }
+        if (
+          isMainToWorkerFrame(message) &&
+          message.frame === "call" &&
+          message.call.kind === "body/takeover-seed"
+        )
+          takeoverSeedCalls += 1;
         worker.postMessage(message, transfer);
       },
       addEventListener: (type, listener) => {
         worker.addEventListener(type, (event: BridgeMessageEventLike) => {
+          if (
+            isWorkerToMainFrame(event.data) &&
+            event.data.frame === "event" &&
+            event.data.event.kind === "body/doc-in"
+          ) {
+            const expected = readTargetIdentity();
+            bodyDocIn.push({
+              artifactMatches: event.data.event.docKey === artifactId,
+              docGuidMatches:
+                expected !== null &&
+                event.data.event.docGuid === expected.docGuid,
+              attachmentMatches:
+                expected !== null &&
+                event.data.event.attachment === expected.attachment,
+            });
+          }
           if (
             falseReplies === 0 &&
             isWorkerToMainFrame(event.data) &&
@@ -185,11 +232,17 @@ function falsifyNextNullCommitCoverage(): {
   });
   return {
     calls,
+    bodyDocIn: () => bodyDocIn,
     falseReply,
     falseReplies: () => falseReplies,
+    takeoverSeedCount: () => takeoverSeedCalls,
     nullCommitCount: () =>
       calls.filter((call) => call.admission === "commit" && call.updateIsNull)
         .length,
+    observeTarget: (nextArtifactId, read) => {
+      artifactId = nextArtifactId;
+      readTargetIdentity = read;
+    },
   };
 }
 
@@ -348,7 +401,7 @@ it("wakes a refused reserved equality from editor input settlement", async () =>
   expect(rig.snapshot().computerWrites).toBe(0);
 });
 
-it("keeps a null-update cut owed after false worker coverage and retries on a successor proof update", async () => {
+it("keeps a null-update cut owed after false worker coverage and retries on same-target authority coverage", async () => {
   const name = "refusal-wakes-false-null-coverage";
   const rig = await openEqualityRig(name);
   const coverage = falsifyNextNullCommitCoverage();
@@ -383,11 +436,37 @@ it("keeps a null-update cut owed after false worker coverage and retries on a su
   expect(handoff.installed()).not.toBeNull();
 
   await seeding;
-  await rig.secondPoolSeeds(
-    [
-      "synthetic base synthetic peer synthetic acknowledged synthetic local synthetic proof edge",
-    ],
+  const current = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
+  assertTestFixture(current, "expected current successor handle");
+  coverage.observeTarget(rig.artifactId, () => {
+    const rooms = current.store.getState().artifactRooms;
+    const docGuid = rooms.docGuidByArtifactId?.[rig.artifactId];
+    const attachment = rooms.attachmentByArtifactId?.[rig.artifactId];
+    return docGuid === undefined || attachment === undefined
+      ? null
+      : { docGuid, attachment };
+  });
+  const bodyDocInBefore = coverage.bodyDocIn().length;
+  const takeoverSeedBeforePeerProof = coverage.takeoverSeedCount();
+  await rig.computerEdits(
+    edits.append(0, "synthetic proof edge"),
     73,
+    "frame-only",
+  );
+  const bodyDocIn = coverage.bodyDocIn().slice(bodyDocInBefore);
+  expect(
+    bodyDocIn.some(
+      (event) =>
+        event.artifactMatches &&
+        event.docGuidMatches &&
+        event.attachmentMatches,
+    ),
+  ).toBe(true);
+  expect(coverage.nullCommitCount()).toBe(1);
+  await waitFor(() =>
+    expect(coverage.takeoverSeedCount()).toBeGreaterThan(
+      takeoverSeedBeforePeerProof,
+    ),
   );
   await rig.reaches({
     text: [
@@ -396,7 +475,6 @@ it("keeps a null-update cut owed after false worker coverage and retries on a su
     order: "exact",
   });
   expect(coverage.falseReplies()).toBe(1);
-  expect(coverage.nullCommitCount()).toBeGreaterThan(1);
   expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(0);
   expect(
     __getOpenEpicRegistryForTests().heldArtifactBody(

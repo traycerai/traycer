@@ -1428,6 +1428,7 @@ function createEpicSessionController(): EpicSessionController {
     if (run === null) return;
     run.cancelled = true;
     run.cleanup();
+    entry.session?.handle.refreshDisplayedWriterAuthority?.();
   }
 
   function cancelGapDeadline(entry: ControllerEntry): void {
@@ -1733,6 +1734,15 @@ function createEpicSessionController(): EpicSessionController {
           ((entry.session?.handle === built &&
             entry.run?.hasPendingSuccessor() === true) ||
             registry.heldArtifactBody(epicId, artifactId)?.source === built),
+        readHeldDisplayedWriters: () =>
+          built !== null && entry.session?.handle === built
+            ? registry
+                .heldArtifactBodies(epicId)
+                .map(({ artifactId, source }) => ({
+                  artifactId,
+                  source,
+                }))
+            : [],
         openTransport: env.openTransport,
         // READ AT CALL TIME, never captured: the cross-host refusal depends
         // on seeing the entry's target and session as they are when asked.
@@ -2264,6 +2274,7 @@ function createEpicSessionController(): EpicSessionController {
       settled = true;
       lostReturn = true;
       disposeRepointCandidate();
+      current?.handle.refreshDisplayedWriterAuthority?.();
       presentOnPool();
       const again = (): void => {
         if (!run.cancelled) bumpRetry(entry);
@@ -2283,6 +2294,7 @@ function createEpicSessionController(): EpicSessionController {
       if (settled) return;
       settled = true;
       disposeRepointCandidate();
+      current?.handle.refreshDisplayedWriterAuthority?.();
     };
     function failPending(refused: boolean): void {
       if (run.cancelled || settled) return;
@@ -2323,6 +2335,7 @@ function createEpicSessionController(): EpicSessionController {
       settled = true;
       disposeRepointCandidate();
       if (isEpicSessionHandleDead(winner)) {
+        current?.handle.refreshDisplayedWriterAuthority?.();
         present(entry, {
           kind: "failed",
           targetHostId,
@@ -2342,6 +2355,8 @@ function createEpicSessionController(): EpicSessionController {
       };
       entry.session = nextSession;
       entry.published = winner;
+      winner.refreshDisplayedWriterAuthority?.();
+      current?.handle.refreshDisplayedWriterAuthority?.();
       watchPoolSession(entry, nextSession);
       if (winner.store.getState().snapshotLoaded) {
         rememberOriginalComputer(entry, stampedHostId);
@@ -2549,6 +2564,16 @@ function createEpicSessionController(): EpicSessionController {
       }
     }
 
+    function failReplacement(outgoing: MountedSessionState | null): void {
+      disposeRepointCandidate();
+      outgoing?.handle.refreshDisplayedWriterAuthority?.();
+      present(entry, {
+        kind: "failed",
+        targetHostId,
+        originalHostId: entry.originalHostId,
+      });
+    }
+
     function completeReplacement(
       outgoing: MountedSessionState | null,
       editsTransferredToReplacement: boolean,
@@ -2577,12 +2602,7 @@ function createEpicSessionController(): EpicSessionController {
       // A SECOND liveness question: not whether this re-point is still
       // wanted, but whether the thing it is about to install still exists.
       if (isEpicSessionHandleDead(nextHandle)) {
-        disposeRepointCandidate();
-        present(entry, {
-          kind: "failed",
-          targetHostId: hostId,
-          originalHostId: entry.originalHostId,
-        });
+        failReplacement(outgoing);
         return;
       }
       let installed: boolean;
@@ -2602,12 +2622,7 @@ function createEpicSessionController(): EpicSessionController {
           adoptWinner(winner);
           return;
         }
-        disposeRepointCandidate();
-        present(entry, {
-          kind: "failed",
-          targetHostId: hostId,
-          originalHostId: entry.originalHostId,
-        });
+        failReplacement(outgoing);
         return;
       }
       const nextSession: MountedSessionState = {
@@ -2627,6 +2642,8 @@ function createEpicSessionController(): EpicSessionController {
       };
       entry.session = nextSession;
       entry.published = nextHandle;
+      nextHandle.refreshDisplayedWriterAuthority?.();
+      outgoing?.handle.refreshDisplayedWriterAuthority?.();
       entry.poolRetry = null;
       watchPoolSession(entry, nextSession);
       rememberOriginalComputer(entry, hostId);

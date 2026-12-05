@@ -298,6 +298,11 @@ export interface OpenEpicStoreOptions {
   readonly epicId: string;
   /** Read synchronously when projecting a room frame for this displayed handle. */
   readonly isDisplayedMovePending?: (artifactId: string) => boolean;
+  /** The displayed source held behind this active handle, if any. */
+  readonly readHeldDisplayedWriters?: () => readonly {
+    readonly artifactId: string;
+    readonly source: OpenEpicStoreHandle;
+  }[];
   /**
    * The host this session is established against. Carried straight onto the
    * returned handle - see {@link OpenEpicStoreHandle.hostId}.
@@ -1554,6 +1559,13 @@ export interface OpenEpicStoreHandle {
   readonly mountedBodyIds?: () => readonly string[];
   /** Told when a document opens or closes: `mountedBodyIds` has changed. */
   readonly onMountedBodiesChanged?: (listener: () => void) => () => void;
+  /** Re-evaluate an established display when a pending move ends. */
+  readonly refreshDisplayedWriterAuthority?: () => void;
+  /** Apply genuine active-handle access loss to this held display. */
+  readonly setExternalDisplayedWriterLoss?: (
+    artifactId: string,
+    lost: boolean,
+  ) => void;
   /**
    * Stops new batches of every document that this session has seen on the
    * revision chain. Answers and other people's updates still come in, and
@@ -1693,6 +1705,7 @@ export function createOpenEpicStore(
   nextIngestFenceIdentity += 1;
 
   let storeApi: StoreApi<OpenEpicState> | null = null;
+  const externalWriterLoss = new Map<string, "writable" | "lost" | undefined>();
   const acknowledgedCommentDeletions = new Map<string, Map<string, boolean>>();
   const mainProjectionAccount = createMainProjectionAccount();
   /**
@@ -2329,6 +2342,7 @@ export function createOpenEpicStore(
       const oldKind = current.artifacts.byId[id]?.kind;
       const newKind = next.artifacts.byId[id]?.kind;
       const revoked =
+        externalWriterLoss.has(id) ||
         next.accessLost ||
         next.epicDeleted !== null ||
         (next.permissionRole !== null &&
@@ -2341,25 +2355,86 @@ export function createOpenEpicStore(
       const room = next.artifactRooms;
       let value = before;
       if (revoked) value = "lost";
-      else if (
-        next.permissionRole !== null &&
-        room.stateByArtifactId[id] === "ready"
-      ) {
-        if (room.readOnlyByArtifactId?.[id] !== true) value = "writable";
-        else if (
+      else if (room.readOnlyByArtifactId?.[id] === true) {
+        if (
           !(
             before === "writable" &&
             options.isDisplayedMovePending?.(id) === true
           )
         )
           value = "lost";
-      }
+      } else if (
+        next.permissionRole !== null &&
+        room.stateByArtifactId[id] === "ready"
+      )
+        value = "writable";
       if (value !== undefined && value !== before) {
         result ??= { ...previous };
         result[id] = value;
       }
     }
     return result ?? previous;
+  }
+
+  /** Publish an active session's genuine revocation to the one held editor. */
+  // eslint-disable-next-line complexity -- Each authority fact independently fences the held display.
+  function propagateHeldWriterAuthority(
+    current: OpenEpicState,
+    patch: Partial<EpicRuntimeProjection>,
+  ): void {
+    if (
+      patch.accessLost === undefined &&
+      patch.epicDeleted === undefined &&
+      patch.permissionRole === undefined &&
+      patch.artifacts === undefined &&
+      patch.deletedArtifacts === undefined
+    )
+      return;
+    const next = { ...current, ...patch };
+    for (const { artifactId, source } of options.readHeldDisplayedWriters?.() ??
+      []) {
+      if (source.store.getState === storeApi?.getState) continue;
+      const sourceKind =
+        source.store.getState().artifacts.byId[artifactId]?.kind;
+      const nextKind = next.artifacts.byId[artifactId]?.kind;
+      const removed = Object.hasOwn(next.deletedArtifacts.byId, artifactId);
+      const differentKind =
+        Object.hasOwn(source.store.getState().artifacts.byId, artifactId) &&
+        Object.hasOwn(next.artifacts.byId, artifactId) &&
+        sourceKind !== nextKind;
+      const roleLost =
+        (next.permissionRole !== null &&
+          !isWritablePermissionRole(next.permissionRole)) ||
+        (current.permissionRole !== null && patch.permissionRole === null);
+      if (
+        next.accessLost ||
+        next.epicDeleted !== null ||
+        removed ||
+        differentKind ||
+        roleLost
+      ) {
+        source.setExternalDisplayedWriterLoss?.(artifactId, true);
+      } else if (
+        next.permissionRole !== null &&
+        Object.hasOwn(next.artifacts.byId, artifactId)
+      ) {
+        source.setExternalDisplayedWriterLoss?.(artifactId, false);
+      }
+    }
+  }
+
+  function projectMountedWriters(
+    current: OpenEpicState,
+    projected: Partial<EpicRuntimeProjection>,
+  ): OpenEpicState["displayedWriterByArtifactId"] {
+    const retainedWriterIds = Object.keys(current.displayedWriterByArtifactId);
+    if (viewedBodies.size === 0 && retainedWriterIds.length === 0)
+      return current.displayedWriterByArtifactId;
+    return displayedWriterProjection(
+      current,
+      projected,
+      new Set([...viewedBodies.keys(), ...retainedWriterIds]),
+    );
   }
 
   function applyProjection(
@@ -2391,6 +2466,7 @@ export function createOpenEpicStore(
     }
     const { bindingEpoch, ...workerProjected } = patch;
     const current = api.getState();
+    propagateHeldWriterAuthority(current, patch);
     reconcileBodyAuthority(patch, current);
     const acknowledged = applyAcknowledgedCommentDeletions(
       workerProjected,
@@ -2433,10 +2509,9 @@ export function createOpenEpicStore(
       stabilizeProjectionKey(current, projected, key);
     }
     restoreAliasGroups(projected, aliasGroups);
-    const displayedWriterByArtifactId = displayedWriterProjection(
+    const displayedWriterByArtifactId = projectMountedWriters(
       current,
       projected,
-      viewedBodies.keys(),
     );
     api.setState({
       ...projected,
@@ -2813,13 +2888,12 @@ export function createOpenEpicStore(
         ? namedBodies.displayed(scope.artifactId)?.attachment
         : undefined;
     const binding = pinned?.[0]?.binding ?? getBodyWriteBinding();
-    let rendererPin = pinned?.filter(
-      (cut) =>
-        cut.binding === binding &&
-        includes(cut.artifactId) &&
-        (scope?.heldPrefix !== true ||
-          (heldAttachment !== undefined && cut.attachment === heldAttachment)),
-    );
+    const inHeldBinding = (cut: RendererBodyCutRef) =>
+      cut.binding === binding &&
+      includes(cut.artifactId) &&
+      (scope?.heldPrefix !== true ||
+        (heldAttachment !== undefined && cut.attachment === heldAttachment));
+    let rendererPin = pinned?.filter(inHeldBinding);
     const isBindingCurrent = () =>
       !signal.aborted &&
       (getBodyWriteBinding() === binding ||
@@ -2858,7 +2932,7 @@ export function createOpenEpicStore(
             rendererPin ??
               namedBodies
                 .readOwedBodyCuts(scope?.artifactId)
-                .filter((cut) => includes(cut.artifactId)),
+                .filter(inHeldBinding),
           );
 
         if (scope?.heldPrefix !== true) {
@@ -2875,13 +2949,7 @@ export function createOpenEpicStore(
           namedBodies
             .readOwedBodyCuts(scope?.artifactId)
             .filter(
-              (cut) =>
-                cut.binding === binding &&
-                includes(cut.artifactId) &&
-                (scope?.heldPrefix !== true ||
-                  (heldAttachment !== undefined &&
-                    cut.attachment === heldAttachment)) &&
-                cut.sequence <= (cutoff ?? -1),
+              (cut) => inHeldBinding(cut) && cut.sequence <= (cutoff ?? -1),
             );
         const captured = await callOrNullOnTeardown(() =>
           runtime.port.call(
@@ -3346,12 +3414,6 @@ export function createOpenEpicStore(
       const editors = (
         source.readBodyEditorHandoffs?.(artifactId) ?? []
       ).filter((editor) => editor.ownsBinding(outgoing));
-      if (
-        isReadOnly() &&
-        editors.length > 0 &&
-        sourceState.displayedWriterByArtifactId[artifactId] === "writable"
-      )
-        return { kind: "wait", for: "admission" };
       if (
         source.mountedBodyIds?.().includes(artifactId) === true &&
         editors.length === 0
@@ -6617,6 +6679,55 @@ export function createOpenEpicStore(
     },
     readBodyEditorHandoffs: registeredBodyEditors,
     observeMountedBody,
+    refreshDisplayedWriterAuthority: () => {
+      const state = storeApi?.getState();
+      if (state === undefined) return;
+      propagateHeldWriterAuthority(state, {
+        accessLost: state.accessLost,
+        permissionRole: state.permissionRole,
+        epicDeleted: state.epicDeleted,
+        artifacts: state.artifacts,
+        deletedArtifacts: state.deletedArtifacts,
+      });
+      const displayedWriterByArtifactId = displayedWriterProjection(
+        state,
+        {},
+        Object.keys(state.displayedWriterByArtifactId),
+      );
+      if (displayedWriterByArtifactId !== state.displayedWriterByArtifactId)
+        storeApi?.setState({ displayedWriterByArtifactId });
+    },
+    setExternalDisplayedWriterLoss: (artifactId, lost) => {
+      const state = storeApi?.getState();
+      if (state === undefined) return;
+      if (lost) {
+        if (externalWriterLoss.has(artifactId)) return;
+        externalWriterLoss.set(
+          artifactId,
+          state.displayedWriterByArtifactId[artifactId],
+        );
+        storeApi?.setState({
+          displayedWriterByArtifactId: {
+            ...state.displayedWriterByArtifactId,
+            [artifactId]: "lost",
+          },
+        });
+        return;
+      }
+      if (!externalWriterLoss.has(artifactId)) return;
+      const previous = externalWriterLoss.get(artifactId);
+      externalWriterLoss.delete(artifactId);
+      const restored = { ...state.displayedWriterByArtifactId };
+      if (previous === undefined) delete restored[artifactId];
+      else restored[artifactId] = previous;
+      storeApi?.setState({
+        displayedWriterByArtifactId: displayedWriterProjection(
+          { ...state, displayedWriterByArtifactId: restored },
+          {},
+          [artifactId],
+        ),
+      });
+    },
     mountedBodyIds: () => [
       ...new Set([
         ...viewedBodies.keys(),

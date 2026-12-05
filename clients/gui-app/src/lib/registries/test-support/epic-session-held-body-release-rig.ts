@@ -260,6 +260,7 @@ export interface ReleaseRig {
    */
   readonly poolLeaves: () => Promise<void>;
   readonly beginComputerReturn: () => Promise<void>;
+  readonly abandonComputerReturn: () => Promise<void>;
   readonly sealPool: () => Promise<void>;
   readonly poolRevokesAccess: () => Promise<void>;
   /** The task is served by the computer; its seed arrives. */
@@ -1075,6 +1076,15 @@ export async function openReleaseRig(
     beginComputerReturn: async () => {
       setTestEffectiveHost("host-a", true);
       await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    },
+    abandonComputerReturn: async () => {
+      setTestEffectiveHost(POOL_HOST_ID, true);
+      await waitFor(() =>
+        expect(
+          controller.readEntryStatusForTests(epicId)?.hasPendingSuccessor,
+        ).toBe(false),
+      );
+      await flushAll();
     },
     sealPool: async () => {
       const { lane, guid, worker, handle } = pool();

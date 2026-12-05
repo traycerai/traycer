@@ -130,6 +130,10 @@ export interface EpicSessionHandleSpec {
    */
   readonly readRequesterTarget: () => EpicSessionRequesterTarget;
   readonly isDisplayedMovePending?: (artifactId: string) => boolean;
+  readonly readHeldDisplayedWriters?: () => readonly {
+    readonly artifactId: string;
+    readonly source: OpenEpicStoreHandle;
+  }[];
   /**
    * The host terminated the epic stream with `UNAUTHORIZED`, so the current
    * context bearer is no longer accepted. The caller re-validates the live
@@ -476,6 +480,9 @@ export function createEpicSessionHandle(
       ...(spec.isDisplayedMovePending === undefined
         ? {}
         : { isDisplayedMovePending: spec.isDisplayedMovePending }),
+      ...(spec.readHeldDisplayedWriters === undefined
+        ? {}
+        : { readHeldDisplayedWriters: spec.readHeldDisplayedWriters }),
       // The same value the runtime binding above was built with - see its own
       // comment. Carried onto the handle so the registry's cap-guard can tell
       // whether the activity plane speaks for this session.

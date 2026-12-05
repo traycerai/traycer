@@ -520,8 +520,33 @@ it("keeps a held writable editor accepting keys while the successor is read-only
 
 it("stops the held editor when the successor revokes access", async () => {
   const rig = await openHeldSuccessor("held-revoked-editor", false);
+  const registry = __getOpenEpicRegistryForTests();
+  const held = registry.heldArtifactBody(
+    "epic-held-revoked-editor",
+    rig.servers.artifactId,
+  );
+  const active = registry.peek("epic-held-revoked-editor");
+  assertTestFixture(held, "expected the held editor source");
+  assertTestFixture(active, "expected the active successor");
+  expect(
+    held.source.store.getState().displayedWriterByArtifactId[
+      rig.servers.artifactId
+    ],
+  ).toBe("writable");
+  const sourceAtRevocation: ("writable" | "lost" | undefined)[] = [];
+  const stop = active.store.subscribe((state) => {
+    if (state.accessLost)
+      sourceAtRevocation.push(
+        held.source.store.getState().displayedWriterByArtifactId[
+          rig.servers.artifactId
+        ],
+      );
+  });
   expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("true");
   await rig.servers.computerRevokesAccess();
+  stop();
+  expect(sourceAtRevocation).toContain("lost");
+  expect(sourceAtRevocation.every((value) => value === "lost")).toBe(true);
   await waitFor(() =>
     expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("false"),
   );
@@ -624,6 +649,69 @@ it("keeps an already read-only editor read-only when a return starts", async () 
   expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("false");
   const before = rig.text();
   await rig.typeKeys(" vn3d");
+  expect(rig.text()).toEqual(before);
+}, 20_000);
+
+it("honors the pool's read-only state when the pending return is abandoned", async () => {
+  const name = "sealed-pool-return-abandoned";
+  const rig = await openFocusRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  const source = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
+  assertTestFixture(source, "expected the pool source");
+  await rig.servers.beginComputerReturn();
+  await rig.servers.sealPool();
+  expect(
+    source.store.getState().displayedWriterByArtifactId[rig.servers.artifactId],
+  ).toBe("writable");
+  await rig.servers.abandonComputerReturn();
+  await waitFor(() =>
+    expect(
+      source.store.getState().displayedWriterByArtifactId[
+        rig.servers.artifactId
+      ],
+    ).toBe("lost"),
+  );
+  expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("false");
+}, 20_000);
+
+it("shows a served read-only successor as read-only", async () => {
+  const name = "served-read-only-successor";
+  const rig = await openFocusRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  const registry = __getOpenEpicRegistryForTests();
+  const source = registry.peek(`epic-${name}`);
+  assertTestFixture(source, "expected the pool source");
+  const values: ("writable" | "lost" | undefined)[] = [];
+  const stop = source.store.subscribe((state) => {
+    values.push(state.displayedWriterByArtifactId[rig.servers.artifactId]);
+  });
+  expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("true");
+  await rig.servers.poolLeaves();
+  await rig.servers.computerSeeds({
+    paragraphs: ["published words"],
+    position: 71,
+    readOnly: true,
+  });
+  await waitFor(() =>
+    expect(
+      registry.heldArtifactBody(`epic-${name}`, rig.servers.artifactId),
+    ).toBeNull(),
+  );
+  stop();
+  expect(values).not.toContain("lost");
+  await waitFor(() =>
+    expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("false"),
+  );
+  const before = rig.text();
+  await rig.typeKeys(" vn3f");
   expect(rig.text()).toEqual(before);
 }, 20_000);
 

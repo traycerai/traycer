@@ -1747,7 +1747,6 @@ interface DirtyComputerBodyRigOptions {
   readonly sourceTextRuns?: readonly string[];
   /** What the published body holds beside its text; plain words by default. */
   readonly sourceBody?: PublishedBody;
-  readonly sourceReadOnly?: true;
   /** The published body itself; replaces `sourceBody`. */
   readonly sourceSeed?: (artifactId: string, clientId: number) => Y.Doc;
   readonly additionalArtifacts?: readonly {
@@ -1971,11 +1970,7 @@ async function openDirtyComputerBodyRig(
     );
   }
   onTestFinished(() => sourceSeed.destroy());
-  if (options.sourceReadOnly === true) {
-    deliverReadOnlyArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
-  } else {
-    deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
-  }
+  deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
   const sourceWorker = spy.workers.at(0);
   assertTestFixture(sourceWorker, "expected the outgoing computer worker");
   await act(async () => {
@@ -13252,15 +13247,20 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceClientId: 901,
       sourceEdit: null,
       sourceBody: body,
-      sourceReadOnly: true,
     });
-    expect(
-      rig.sourceHandle.store.getState().artifactRooms.readOnlyByArtifactId?.[
-        rig.artifactId
-      ],
-    ).toBe(true);
     const targetEpoch = "carry-clean-read-only-target-epoch";
     const targetGuid = "carry-clean-read-only-same-guid";
+    const heldWriterValues: ("writable" | "lost" | undefined)[] = [];
+    const stopObservingWriter = rig.sourceHandle.store.subscribe((state) => {
+      if (
+        rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)?.source ===
+        rig.sourceHandle
+      )
+        heldWriterValues.push(
+          state.displayedWriterByArtifactId[rig.artifactId],
+        );
+    });
+    onTestFinished(stopObservingWriter);
     const admissionGatePromise =
       gateNextRuntimeWorkerBodyCarryAdmissionSequence(rig.spy, []);
     const successor = await openPoolCarrySuccessor(rig, targetEpoch);
@@ -13287,6 +13287,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       ).toBe("ready"),
     );
     await expectReleasedAtFirstSeed(rig);
+    expect(heldWriterValues).not.toContain("lost");
 
     const successorBody = successor.handle.store
       .getState()
@@ -13321,41 +13322,72 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await followCleanDisplayToReadOnlySuccessor("plain");
   });
 
-  it("keeps a writable clean display held while the successor only offers a read-only body", async () => {
+  it("recomputes the displayed writer if replacement is refused without a winner", async () => {
     const rig = await openDirtyComputerBodyRig({
-      epicId: "epic-clean-writable-read-only-successor",
-      tabId: "tab-clean-writable-read-only-successor",
-      artifactId: "spec-clean-writable-read-only-successor",
-      sourceEpoch: "clean-writable-source",
-      sourceGuid: "clean-writable-source-guid",
-      sourceClientId: 914,
+      epicId: "epic-refused-writer-move",
+      tabId: "tab-refused-writer-move",
+      artifactId: "spec-refused-writer-move",
+      sourceEpoch: "refused-writer-source",
+      sourceGuid: "refused-writer-source-guid",
+      sourceClientId: 916,
       sourceEdit: null,
-      sourceBody: "plain",
     });
-    const epoch = "clean-writable-successor";
-    const successor = await openPoolCarrySuccessor(rig, epoch);
-    expectHeldThroughSwap(rig);
-    expect(rig.sourceHandle.store.getState().permissionRole).toBe("owner");
-    const seed = publishedBodyDoc(rig.artifactId, 915, "plain");
-    onTestFinished(() => seed.destroy());
-    deliverReadOnlyArtifactDoc(
-      successor.firstLane,
-      epoch,
-      "clean-writable-successor-guid",
-      seed,
-    );
-    await successor.worker.flush();
-    await waitFor(() =>
-      expect(
-        successor.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
-          rig.artifactId
-        ],
-      ).toBe(true),
-    );
+    const replace = vi
+      .spyOn(rig.registry, "replaceMounted")
+      .mockReturnValue(false);
+    onTestFinished(() => replace.mockRestore());
+    setTestEffectiveHost(POOL_HOST_ID, true);
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(2));
     expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)?.source,
-    ).toBe(rig.sourceHandle);
-    expect(successor.firstLane.updates).toHaveLength(0);
+      getEpicSessionController().readEntryStatusForTests(rig.epicId)
+        ?.hasPendingSuccessor,
+    ).toBe(true);
+    const sourceSeed = publishedBodyDoc(rig.artifactId, 917, "plain");
+    onTestFinished(() => sourceSeed.destroy());
+    deliverReadOnlyArtifactDoc(
+      rig.sourceLane,
+      "refused-writer-source",
+      "refused-writer-source-guid",
+      sourceSeed,
+    );
+    const sourceWorker = rig.spy.workers.at(0);
+    assertTestFixture(sourceWorker, "expected the source worker");
+    await act(async () => sourceWorker.flush());
+    expect(
+      rig.sourceHandle.store.getState().displayedWriterByArtifactId[
+        rig.artifactId
+      ],
+    ).toBe("writable");
+    const candidate = rig.spy.sessions.at(1);
+    assertPoolTaskLanes(candidate, "expected the successor lanes");
+    act(() => {
+      candidate.status.onConnectionStatus("open", null, null, null);
+      candidate.state.onConnectionStatus("open", null, null, null);
+      candidate.status.onSnapshot(
+        statusLaneSnapshot("refused-writer-target"),
+        true,
+      );
+      candidate.state.onSnapshot(
+        poolStateSnapshotWithArtifact({
+          authorityEpoch: "refused-writer-target",
+          title: "Body carry race successor",
+          artifactId: rig.artifactId,
+          artifactKind: undefined,
+          includeParent: undefined,
+        }),
+      );
+    });
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    expect(
+      getEpicSessionController().readEntryStatusForTests(rig.epicId)
+        ?.hasPendingSuccessor,
+    ).toBe(false);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.sourceHandle);
+    expect(
+      rig.sourceHandle.store.getState().displayedWriterByArtifactId[
+        rig.artifactId
+      ],
+    ).toBe("lost");
   });
 
   it("holds a clean display through the swap, then follows a read-only successor's copy at once on its first seed, beside a host reference", async () => {
