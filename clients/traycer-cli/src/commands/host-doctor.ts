@@ -11,7 +11,11 @@ import {
 } from "../doctor";
 import { retryWhileHostNotYet } from "../doctor/host-not-yet";
 import { lifecycleSnapshotRows } from "../host/lifecycle-snapshot";
-import { readHostPidMetadata } from "../host/pid-metadata";
+import {
+  readHostPidMetadata,
+  publishedHostProcessGone,
+} from "../host/pid-metadata";
+import { readServingState, servingStateMessage } from "../host/serving-state";
 import {
   callHostRpcWithDispatch,
   parseCanonicalHostResponse,
@@ -74,11 +78,53 @@ export const hostDoctorCommand: CommandFn = async (
     }),
     readRunningHostIssues(),
   ]);
+  const metadata = await readHostPidMetadata(ctx.runtime.environment);
+  const serving =
+    metadata !== null && !publishedHostProcessGone(metadata)
+      ? await readServingState(ctx.runtime.environment, metadata)
+      : null;
+  const teamRefusal =
+    serving?.state === "serving" && serving.teamAuthorizationRefused;
+  const servingIssues: readonly HostDoctorIssue[] =
+    serving?.state === "not_serving"
+      ? [
+          {
+            code: "HOST_NOT_SERVING",
+            severity: "warning",
+            title: servingStateMessage(serving),
+            message: servingStateMessage(serving),
+            fixAction: null,
+            terminalCommand: null,
+            details: {},
+          },
+        ]
+      : teamRefusal
+        ? [
+            {
+              code: "HOST_CREDENTIAL_REJECTIONS_OBSERVED",
+              severity: "warning",
+              title: "Cloud is refusing this host's credential",
+              message:
+                "This team computer's authorization was refused. Check this computer in the app.",
+              fixAction: null,
+              terminalCommand: null,
+              details: null,
+            },
+          ]
+        : [];
   const report: HostDoctorReport = {
     issues:
       hostIssues === null
-        ? local.issues
-        : withThisProcessPathIssue(hostIssues, local.issues),
+        ? [...local.issues, ...servingIssues]
+        : [
+            ...withThisProcessPathIssue(hostIssues, local.issues).filter(
+              (issue) =>
+                issue.code !== "HOST_NOT_SERVING" &&
+                (!teamRefusal ||
+                  issue.code !== "HOST_CREDENTIAL_REJECTIONS_OBSERVED"),
+            ),
+            ...servingIssues,
+          ],
     lifecycle: local.lifecycle,
     localOnly: hostIssues === null,
   };
@@ -196,7 +242,8 @@ function renderHumanReport(report: HostDoctorReport): string {
     lines.push(`[${issue.severity.toUpperCase()}] ${issue.title}`);
     lines.push(`  code: ${issue.code}`);
     if (
-      issue.message !== MANAGED_ACCOUNT_UNCONFIRMED ||
+      (issue.message !== MANAGED_ACCOUNT_UNCONFIRMED &&
+        issue.code !== "HOST_NOT_SERVING") ||
       issue.title !== issue.message
     ) {
       lines.push(`  ${issue.message}`);

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { join } from "node:path";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
   acquireLock,
@@ -68,11 +69,21 @@ const mocks = vi.hoisted(() => ({
   callHostRpcMock: vi.fn(),
 }));
 
+vi.mock("../../store/process-identity", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../store/process-identity")>();
+  return { ...actual, matchLiveProcessStartIdentity: () => "same" };
+});
+
 vi.mock("../../host/pid-metadata", async () => {
   const actual = await vi.importActual<
     typeof import("../../host/pid-metadata")
   >("../../host/pid-metadata");
-  return { ...actual, readHostPidMetadata: mocks.readHostPidMetadataMock };
+  return {
+    ...actual,
+    readHostPidMetadata: mocks.readHostPidMetadataMock,
+    publishedHostProcessGone: () => false,
+  };
 });
 
 vi.mock("../../internal/host-rpc", async () => {
@@ -308,6 +319,28 @@ const otherHostPid = process.ppid + 1;
 describe("hostDoctorCommand asks the running host", () => {
   beforeEach(() => {
     mocks.readHostPidMetadataMock.mockResolvedValue(hostMetadata(otherHostPid));
+  });
+
+  it("shows the team's confirmed refusal without personal login advice", async () => {
+    mocks.callHostRpcMock.mockResolvedValue(
+      hostOk([
+        {
+          code: "HOST_CREDENTIAL_REJECTIONS_OBSERVED",
+          severity: "warning",
+          title: "Cloud is refusing this host's credential",
+          message:
+            "This team computer's authorization was refused. Check this computer in the app.",
+          fixAction: null,
+          terminalCommand: null,
+          details: null,
+        },
+      ]),
+    );
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain(
+      "This team computer's authorization was refused. Check this computer in the app.",
+    );
+    expect(result.human).not.toContain("traycer login");
   });
 
   it("keeps a local managed protocol-skew finding when the host doctor RPC is incompatible", async () => {
@@ -713,4 +746,102 @@ describe("hostDoctorCommand lease", () => {
     expect(existsSync(leasePath())).toBe(false);
     await expect(leaseIsFree()).resolves.toBe(true);
   });
+});
+
+describe("serving state", () => {
+  it("reports an owner-confirmation hold when the host refuses RPC", async () => {
+    const metadata = {
+      pid: process.pid,
+      hostId: "host-1",
+      version: "1",
+      websocketUrl: "ws://127.0.0.1:9876",
+      startedAt: "2026-08-01T00:00:00.000Z",
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present",
+      layer0: null,
+      layer0Slot: null,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mkdirSync(hostHomeDir("production"), { recursive: true });
+    writeFileSync(
+      join(hostHomeDir("production"), "serving-state.json"),
+      JSON.stringify({
+        version: 1,
+        pid: metadata.pid,
+        processStartIdentity: metadata.processStartIdentity,
+        state: "not_serving",
+        reason: "owner_unconfirmed",
+        since: "2026-08-01T00:00:00.000Z",
+      }),
+    );
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain("because its owner could not be confirmed.");
+  });
+});
+
+describe("host serving record states", () => {
+  it.each([
+    ["owner_change", "while it changes owners. Check again shortly."],
+    ["owner_unconfirmed", "because its owner could not be confirmed."],
+    ["restarting", "because it is restarting. Check again shortly."],
+  ])("reports %s", async (reason, message) => {
+    const metadata = {
+      pid: process.pid,
+      hostId: "host-1",
+      version: "1",
+      websocketUrl: "ws://127.0.0.1:9876",
+      startedAt: "2026-08-01T00:00:00.000Z",
+      processStartIdentity: "linux:test 123",
+      processStartIdentityRead: "present",
+      layer0: null,
+      layer0Slot: null,
+    };
+    mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+    mkdirSync(hostHomeDir("production"), { recursive: true });
+    writeFileSync(
+      join(hostHomeDir("production"), "serving-state.json"),
+      JSON.stringify({
+        version: 1,
+        pid: metadata.pid,
+        processStartIdentity: metadata.processStartIdentity,
+        state: "not_serving",
+        reason,
+        since: "2026-08-01T00:00:00.000Z",
+      }),
+    );
+    const result = await hostDoctorCommand(makeCtx());
+    expect(result.human).toContain(message);
+  });
+});
+
+it("reports the team refusal from the local record when RPC is refused", async () => {
+  const metadata = {
+    pid: process.pid,
+    hostId: "host-1",
+    version: "1",
+    websocketUrl: "ws://127.0.0.1:9876",
+    startedAt: "2026-08-01T00:00:00.000Z",
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present",
+    layer0: null,
+    layer0Slot: null,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mkdirSync(hostHomeDir("production"), { recursive: true });
+  writeFileSync(
+    join(hostHomeDir("production"), "serving-state.json"),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "team_authorization_refused",
+      since: "2026-08-01T00:00:00.000Z",
+    }),
+  );
+  const result = await hostDoctorCommand(makeCtx());
+  expect(result.human).toContain(
+    "This team computer's authorization was refused. Check this computer in the app.",
+  );
+  expect(result.human).not.toContain("traycer login");
 });
