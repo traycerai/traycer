@@ -4480,10 +4480,7 @@ describe("J-12: a reader wait is not the end of the sign-in", () => {
     setAwaitResults([
       WAITING_FOR_READERS(2),
       WAITING_FOR_READERS(1),
-      awaitResult({
-        state: null,
-        profileOutcome: { kind: "signed-in", profileId: "prof_work" },
-      }),
+      awaitResult({ state: signedInState([WORK_PROFILE]) }),
     ]);
     const fake = makeIo(false);
 
@@ -4507,7 +4504,9 @@ describe("J-12: a reader wait is not the end of the sign-in", () => {
       },
     ]);
     expect(fake.wait).not.toHaveBeenCalled();
-    expect(result.human).toBe("Signed in as Work");
+    expect(result.human).toBe(
+      'Signed in claude (Claude Code) profile prof_work "Work" (work@example.com).',
+    );
     expect(result.exitCode).toBe(0);
   });
 
@@ -4732,7 +4731,8 @@ describe("J-17: typed refusals and the old authenticated echo", () => {
       scenario.awaitLogin = () =>
         Promise.resolve(
           awaitResult({
-            state: null,
+            state: signedInState([WORK_PROFILE]),
+            existingProfileId: "prof_work",
             profileOutcome: { kind: "target-refused", reason },
           }),
         );
