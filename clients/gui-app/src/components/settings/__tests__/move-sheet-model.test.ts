@@ -22,6 +22,18 @@ describe("movesSummary", () => {
     ).toBe("1 variable · 2 API keys · Model routing");
   });
 
+  it("counts moving setup scripts", () => {
+    expect(movesSummary([moving("setup_script", "macos")])).toBe(
+      "1 setup script",
+    );
+    expect(
+      movesSummary([
+        moving("setup_script", "macos"),
+        moving("setup_script", "linux"),
+      ]),
+    ).toBe("2 setup scripts");
+  });
+
   it.each(["something_new", "constructor"])(
     "counts rows of kind %s as items",
     (kind) => {

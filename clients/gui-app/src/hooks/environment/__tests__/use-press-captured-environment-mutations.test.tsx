@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { ownExecutablesToSave } from "@/lib/environment/move-own-executables";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   EnvironmentMoveAcceptance,
@@ -11,7 +13,10 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { EnvironmentMoveStageResponse } from "@traycer/protocol/host/environment/move-contracts";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useEnvironmentMoveStartMutation } from "@/hooks/environment/use-environment-move-start-mutation";
+import {
+  useEnvironmentMoveStartMutation,
+  type MoveStartRequest,
+} from "@/hooks/environment/use-environment-move-start-mutation";
 import { useRemoteAccessTurnOnMutation } from "@/hooks/environment/use-remote-access-turn-on-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -35,6 +40,8 @@ interface PressTestDirectory {
 interface PressTestBinding {
   readonly auth: PressTestAuth;
   readonly directory: PressTestDirectory;
+  readonly hostId: string | null;
+  readonly hostClient: HostClient<HostRpcRegistry> | null;
 }
 
 const binding = vi.hoisted((): { current: PressTestBinding | null } => ({
@@ -60,6 +67,7 @@ let environmentRequests: string[] = [];
 
 afterEach(() => {
   cleanup();
+  toast.dismiss();
   binding.current = null;
   generation = { value: 1 };
   stageRequests = [];
@@ -115,6 +123,8 @@ function bindPressHosts(hostIds: readonly string[]): void {
   }
   binding.current = {
     auth: authForCurrentGeneration(),
+    hostId: null,
+    hostClient: null,
     directory: {
       findById: (hostId) => entries.get(hostId) ?? null,
       onChange: () => ({ dispose: () => undefined }),
@@ -230,6 +240,225 @@ function refreshClientLog(hostId: string): RefreshClientLog {
 function acceptanceFor(hostId: string): EnvironmentMoveAcceptance {
   return { ...ACCEPTANCE, hostId };
 }
+
+describe("saving own executables before a Move", () => {
+  it.each(["saved", "conflict", "failed", "forbidden"])(
+    "handles %s and refreshes placement and plan reads",
+    async (outcome) => {
+      useAuthStore.setState({ status: "signed-in" });
+      bindPressHosts([HOST_ID]);
+      const current = binding.current;
+      if (current === null) throw new Error("missing host binding");
+      const events: string[] = [];
+      const puts: unknown[] = [];
+      const originalAuth = current.auth;
+      binding.current = {
+        ...current,
+        auth: {
+          ...originalAuth,
+          environmentCloud: () => {
+            const cloud = originalAuth.environmentCloud();
+            return {
+              ...cloud,
+              transport: (request) => {
+                const url = new URL(request.url);
+                if (request.method === "PUT") {
+                  puts.push(request.body);
+                  events.push(`put:${url.pathname.split("/").at(-1)}`);
+                  if (outcome === "failed")
+                    return Promise.reject(new Error("synthetic failure"));
+                  if (outcome === "forbidden")
+                    return Promise.resolve({ status: 403, text: "{}" });
+                  if (outcome === "conflict" && puts.length === 1)
+                    return Promise.resolve({
+                      status: 409,
+                      text: JSON.stringify({
+                        code: "revision_conflict",
+                        current: {
+                          kind: "setup_script",
+                          key: "setup",
+                          os: "macos",
+                          value: { text: "personal text" },
+                          revision: 3,
+                          updatedAt: 1,
+                          writtenBy: {
+                            source: "test",
+                            hostId: null,
+                            hostName: null,
+                          },
+                        },
+                      }),
+                    });
+                  return Promise.resolve({ status: 204, text: null });
+                }
+                if (url.pathname.endsWith("move-acceptances"))
+                  return Promise.resolve({
+                    status: 200,
+                    text: JSON.stringify({ acceptanceId: ACCEPTANCE_ID }),
+                  });
+                return Promise.resolve({ status: 500, text: "{}" });
+              },
+            };
+          },
+        },
+      };
+      const fixture = buildEnvironmentClient({
+        hostId: HOST_ID,
+        handlers: {
+          "environment.setup.get": () => ({
+            scripts: [
+              { os: "macos", text: "echo own setup", revision: 1 },
+              { os: "linux", text: "echo linux setup", revision: 2 },
+            ],
+          }),
+          "environment.agentDefinitions.list": () => ({
+            definitions: [
+              { name: "reviewer", text: "own reviewer text", revision: 1 },
+            ],
+          }),
+          "environment.move.stage": (request) => {
+            events.push("stage");
+            return stagedResponse(HOST_ID, request);
+          },
+          "environment.move.start": () => ({
+            state: "running",
+            attemptId: ATTEMPT_ID,
+            acceptanceId: ACCEPTANCE_ID,
+          }),
+        },
+      });
+      binding.current = {
+        ...binding.current,
+        hostId: HOST_ID,
+        hostClient: fixture.client,
+      };
+      const queryClient = new QueryClient({
+        defaultOptions: {
+          mutations: { retry: false },
+          queries: { retry: false },
+        },
+      });
+      const statusKey = ["host", HOST_ID, "environment.status", {}];
+      const planKey = ["host", HOST_ID, "environment.move.plan", {}];
+      const listKey = ["host", HOST_ID, "environment.list", {}];
+      for (const key of [statusKey, planKey, listKey])
+        queryClient.setQueryData(key, {});
+      const { result } = renderHook(
+        () =>
+          useEnvironmentMoveStartMutation(
+            fixture.client,
+            () => "Couldn't start the move.",
+          ),
+        { wrapper: wrapper(queryClient) },
+      );
+      const request: MoveStartRequest = {
+        ...ACCEPTANCE,
+        ownExecutables: ownExecutablesToSave([
+          {
+            kind: "setup_script",
+            key: "setup",
+            os: "macos",
+            label: "Setup",
+            detail: "macOS",
+          },
+          {
+            kind: "setup_script",
+            key: "setup",
+            os: "linux",
+            label: "Setup",
+            detail: "Linux",
+          },
+          {
+            kind: "agent_definition",
+            key: "reviewer",
+            os: null,
+            label: "Definition",
+            detail: "reviewer",
+          },
+          {
+            kind: "agent_memory",
+            key: "memory",
+            os: null,
+            label: "Memory",
+            detail: null,
+          },
+        ]),
+      };
+      expect(request.ownExecutables).toEqual([
+        { kind: "setup_script", key: "setup", os: "macos" },
+        { kind: "setup_script", key: "setup", os: "linux" },
+        { kind: "agent_definition", key: "reviewer", os: null },
+      ]);
+      await act(async () => {
+        if (outcome === "saved" || outcome === "conflict") {
+          await expect(
+            result.current.mutateAsync(request),
+          ).resolves.toMatchObject({ kind: "started" });
+        } else {
+          await expect(
+            result.current.mutateAsync(request),
+          ).rejects.toBeDefined();
+        }
+      });
+      expect(
+        queryClient.getMutationCache().getAll().at(-1)?.state.variables,
+      ).toEqual(request);
+      expect(
+        JSON.stringify(
+          queryClient.getMutationCache().getAll().at(-1)?.state.variables,
+        ),
+      ).not.toContain("own setup");
+      expect(
+        JSON.stringify(
+          queryClient.getMutationCache().getAll().at(-1)?.state.variables,
+        ),
+      ).not.toContain("own reviewer text");
+      for (const key of [statusKey, planKey, listKey])
+        expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+      if (outcome === "saved" || outcome === "conflict") {
+        expect(events).toEqual([
+          "put:setup_script",
+          "put:setup_script",
+          "put:agent_definition",
+          "stage",
+        ]);
+        expect(puts).toEqual([
+          {
+            key: "setup",
+            os: "macos",
+            value: { text: "echo own setup" },
+            revision: null,
+            upload: null,
+          },
+          {
+            key: "setup",
+            os: "linux",
+            value: { text: "echo linux setup" },
+            revision: null,
+            upload: null,
+          },
+          {
+            key: "reviewer",
+            os: null,
+            value: { text: "own reviewer text" },
+            revision: null,
+            upload: null,
+          },
+        ]);
+      } else {
+        expect(events).toEqual(["put:setup_script"]);
+        expect(
+          toast
+            .getToasts()
+            .some(
+              (item) =>
+                "title" in item && item.title === "Couldn't start the move.",
+            ),
+        ).toBe(true);
+      }
+    },
+  );
+});
 
 describe("the press-captured environment mutations", () => {
   it("does not stage a move after its pressed sign-in ends", async () => {
