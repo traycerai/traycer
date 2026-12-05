@@ -131,15 +131,16 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
     refetchOnWindowFocus: false,
   });
   const refetch = list.refetch;
-  const reread = useCallback(async (): Promise<TeamProviderRecordsRead | null> => {
-    const answer = await refetch();
-    if (answer.isError || answer.data === undefined) return null;
-    return {
-      providers: answer.data.providers,
-      removedProfiles: answer.data.removedProfiles,
-      readAt: answer.dataUpdatedAt,
-    };
-  }, [refetch]);
+  const reread =
+    useCallback(async (): Promise<TeamProviderRecordsRead | null> => {
+      const answer = await refetch();
+      if (answer.isError || answer.data === undefined) return null;
+      return {
+        providers: answer.data.providers,
+        removedProfiles: answer.data.removedProfiles,
+        readAt: answer.dataUpdatedAt,
+      };
+    }, [refetch]);
   if (environmentId === null || list.data?.profileSyncEnabled === false)
     return null;
   return {

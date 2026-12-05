@@ -11,7 +11,8 @@ import {
 } from "./team-configuration-test-support";
 
 const links = vi.hoisted(() => ({
-  openLink: vi.fn<(url: string, kind: string, event: unknown) => Promise<void>>(),
+  openLink:
+    vi.fn<(url: string, kind: string, event: unknown) => Promise<void>>(),
 }));
 
 /** The link seam every team Providers page opens its links through. */

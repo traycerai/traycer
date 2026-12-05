@@ -86,10 +86,7 @@ export function TeamProfileEditor(props: {
     try {
       if (label.trim() !== profile.label)
         await actions.rename.mutateAsync({ ...request, label: label.trim() });
-      if (
-        colorOverride !== null &&
-        colorOverride !== profile.accentColor
-      ) {
+      if (colorOverride !== null && colorOverride !== profile.accentColor) {
         const saved = await colorWrite.save(
           environmentId,
           props.providerId,

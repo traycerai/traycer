@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { DialogFooter } from "@/components/ui/dialog";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
+import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import type { SignInRecordingEnd } from "@/hooks/providers/use-providers-await-login-mutation";
 import type { ProviderTargetLoginControls } from "@/components/settings/panels/add-provider-profile-dialog";
 import { DuplicateAccountNotice } from "@/components/settings/panels/add-provider-profile-dialog";
@@ -167,7 +168,10 @@ function TeamLegacyLoginResult(
                 variant="outline"
                 onClick={props.controls.onSignInWithAnother}
               >
-                {providerLoginRetryLabel(legacy.refusal, "Sign in with another")}
+                {providerLoginRetryLabel(
+                  legacy.refusal,
+                  "Sign in with another",
+                )}
               </Button>
             )}
           </>
@@ -263,7 +267,8 @@ function TeamNamedLoginResult(props: {
   const profile = target?.kind === "row" ? target.profile : null;
   const profileId = profile?.profileId ?? props.profileId;
   useUnlistedTeamSignIn({
-    unlisted: target !== null && target.kind !== "row" && target.kind !== "removed",
+    unlisted:
+      target !== null && target.kind !== "row" && target.kind !== "removed",
     already: props.already,
     controls: props.controls,
     profileId,
@@ -362,6 +367,40 @@ function TeamNamedLoginResult(props: {
       saving={saving}
     />
   );
+}
+
+function MissingTeamLoginProfile(props: {
+  readonly readFailed: boolean;
+  readonly liveReadFailed: boolean | undefined;
+  readonly already: boolean;
+  readonly switchSourceProfileId: string | null;
+  readonly onClose: () => void;
+  readonly onRetry: () => void;
+}): ReactNode {
+  const isExistingAccountSwitch =
+    props.already && props.switchSourceProfileId !== null;
+  if (props.readFailed || (isExistingAccountSwitch && props.liveReadFailed))
+    return (
+      <ResultFooter
+        message={PROVIDER_STATE_UNREADABLE_COPY}
+        onDone={props.onClose}
+        action={
+          <Button type="button" size="sm" onClick={props.onRetry}>
+            Retry
+          </Button>
+        }
+      />
+    );
+  if (props.already && !isExistingAccountSwitch)
+    return (
+      <ResultFooter
+        message="Sign-in did not finish. Retry when you are ready."
+        onDone={props.onClose}
+        action={null}
+      />
+    );
+  // A switch to an existing account waits for its row to show the Use confirmation.
+  return <MutedAgentSpinner />;
 }
 
 /** A confirmed sign-in can close before its row arrives. The picked color is saved when the row appears. */
@@ -502,7 +541,9 @@ function useAnsweredTeamProfile(
   return {
     newest,
     target:
-      newest === null ? null : resolveTeamProfile(newest, providerId, profileId),
+      newest === null
+        ? null
+        : resolveTeamProfile(newest, providerId, profileId),
     failed: read?.kind === "failed",
     retry: () => {
       void readFreshTeamList(reread).then(setRead);

@@ -62,7 +62,9 @@ async function startAddSignIn(answer: TeamAwaitLoginWireAnswer) {
     await screen.findByRole("button", { name: "Add a profile" }),
   );
   const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
-  await userEvent.click(within(dialog).getByRole("button", { name: "Sign in" }));
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Sign in" }),
+  );
   return { harness, dialog };
 }
 

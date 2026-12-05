@@ -135,7 +135,9 @@ describe("a team account whose editor is open when the list changes", () => {
       "Sign in again",
     ])
       expect(within(dialog).queryByRole("button", { name })).toBeNull();
-    expect(within(dialog).queryByRole("button", { name: /^Sign out/ })).toBeNull();
+    expect(
+      within(dialog).queryByRole("button", { name: /^Sign out/ }),
+    ).toBeNull();
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
 
@@ -167,7 +169,7 @@ describe("a team account whose editor is open when the list changes", () => {
     expect(screen.getByRole("dialog", { name: "Edit profile" })).toBe(dialog);
     expect(within(dialog).queryByText("Was removed")).toBeNull();
     expect(
-      (within(dialog).getByLabelText("Profile name") as HTMLInputElement).value,
+      within(dialog).getByLabelText<HTMLInputElement>("Profile name").value,
     ).toBe("Draft name");
 
     await userEvent.click(
