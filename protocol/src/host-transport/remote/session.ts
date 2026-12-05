@@ -740,6 +740,8 @@ export interface IRemoteSession<
 > {
   start(): void;
   isClosed(): boolean;
+  /** Reports a parked relay leg and withdraws it before an ordinary retry. */
+  observeRelayPark?(listener: (parked: boolean) => void): () => void;
   isReady(): boolean;
   /** Identity and capabilities of this pool's current ready handshake. */
   getReadyPoolStreamHandshake?(): ReadonlyMap<string, SchemaVersion> | null;
@@ -1697,6 +1699,22 @@ export class RemoteSession<
     if (this.phase === "idle") {
       this.beginConnectGuarded();
     }
+  }
+
+  private parkObserver: ((parked: boolean) => void) | null = null;
+
+  observeRelayPark(listener: (parked: boolean) => void): () => void {
+    this.parkObserver = listener;
+    const leg = this.connection;
+    listener(
+      leg !== null &&
+        !leg.hostAttached &&
+        !leg.relinking &&
+        leg.socket.hasOpened(),
+    );
+    return () => {
+      this.parkObserver = null;
+    };
   }
 
   isClosed(): boolean {
@@ -5035,6 +5053,7 @@ export class RemoteSession<
       return;
     }
     const connection = this.connection;
+    if (connection !== null && !connection.relinking) this.parkObserver?.(true);
     if (
       connection !== null &&
       connection.resumeNegotiated &&
@@ -6719,6 +6738,7 @@ export class RemoteSession<
     this.backoffTimer = setTimeout(
       () => {
         this.backoffTimer = null;
+        this.parkObserver?.(false);
         this.beginConnectGuarded();
       },
       Math.max(0, armedAt + delayMs - now),
