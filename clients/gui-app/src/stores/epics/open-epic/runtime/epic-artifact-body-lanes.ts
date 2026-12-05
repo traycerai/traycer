@@ -102,7 +102,7 @@ export interface EpicArtifactBodyLanes {
    * and {@link syncToAuthorityEpoch} opens it later.
    */
   ensureAttached(artifactId: string): void;
-  retry(artifactId: string): void;
+  retry(artifactId: string, refusal: string | undefined): void;
   /** Fence the stock ACK stream after discard abandoned its sent batch. */
   restartAfterDiscard(artifactId: string): void;
   retireAfterPermissionLoss(artifactId: string): void;
@@ -264,7 +264,7 @@ export function createEpicArtifactBodyLanes(
    * `ensureAttached` a no-op at an unchanged epoch, so even a permitted
    * stimulus could not reattach.
    */
-  const refused = new Set<string>();
+  const refused = new Map<string, string | null>();
   /**
    * The epoch the last reconcile ran under, for change detection.
    *
@@ -302,18 +302,33 @@ export function createEpicArtifactBodyLanes(
     );
   }
 
-  function finishUnavailable(artifactId: string, moved: boolean): void {
-    if (!moved) refused.add(artifactId);
+  function finishUnavailable(
+    artifactId: string,
+    moved: boolean,
+    offerRetry: boolean,
+  ): void {
+    const refusal = !moved && offerRetry ? crypto.randomUUID() : null;
+    if (!moved) refused.set(artifactId, refusal);
     closeLane(artifactId, "superseded");
     if (!moved) {
-      reportAttachment(artifactId, "released");
+      if (refused.get(artifactId) === refusal) {
+        onRoomEvent(
+          {
+            kind: "room-body-attachment",
+            artifactRoomId: artifactId,
+            state: "released",
+            ...(refusal === null ? {} : { heldRetry: refusal }),
+          },
+          false,
+        );
+      }
       return;
     }
     // A move is a fresh attachment under this authority. Refusals wait for
     // new demand or a reconnect instead of immediately retrying.
     const authorityEpoch = readAuthorityEpoch();
     if (demand.has(artifactId) && authorityEpoch !== null) {
-      openLane(artifactId, authorityEpoch);
+      openLane(artifactId, authorityEpoch, true);
     }
   }
 
@@ -340,7 +355,11 @@ export function createEpicArtifactBodyLanes(
     }
   }
 
-  function openLane(artifactId: string, authorityEpoch: string): void {
+  function openLane(
+    artifactId: string,
+    authorityEpoch: string,
+    offerHeldRetry: boolean,
+  ): void {
     if (permissionBlocked.has(artifactId)) return;
     const adapter = createArtifactLaneAdapter({
       epicId,
@@ -376,6 +395,7 @@ export function createEpicArtifactBodyLanes(
         // needs it to name the document it is writing to, and the snapshot is
         // the only frame that carries it.
         if (event.kind === "doc-snapshot") {
+          offerHeldRetry = true;
           bindBodySeed(lane, event.docGuid, event.readOnly === true);
           servedBodies.add(artifactId);
         }
@@ -412,7 +432,8 @@ export function createEpicArtifactBodyLanes(
           statePublishedSeqNeed(artifactId, lane);
         }
         if (event.kind === "doc-unavailable") {
-          if (event.terminal) finishUnavailable(artifactId, bodyMoved);
+          if (event.terminal)
+            finishUnavailable(artifactId, bodyMoved, offerHeldRetry);
           else reportAttachment(artifactId, "pending");
         }
       },
@@ -480,7 +501,7 @@ export function createEpicArtifactBodyLanes(
         if (existing.authorityEpoch === authorityEpoch) continue;
         closeLane(artifactId, "superseded");
       }
-      openLane(artifactId, authorityEpoch);
+      openLane(artifactId, authorityEpoch, true);
     }
   }
 
@@ -503,10 +524,11 @@ export function createEpicArtifactBodyLanes(
         if (existing.authorityEpoch === authorityEpoch) return;
         closeLane(artifactId, "superseded");
       }
-      openLane(artifactId, authorityEpoch);
+      openLane(artifactId, authorityEpoch, true);
     },
 
-    retry(artifactId): void {
+    retry(artifactId, refusal): void {
+      if (refusal !== undefined && refused.get(artifactId) !== refusal) return;
       if (isDisposed() || !demand.has(artifactId)) return;
       const authorityEpoch = readAuthorityEpoch();
       if (authorityEpoch === null) return;
@@ -519,7 +541,7 @@ export function createEpicArtifactBodyLanes(
         return;
       refused.delete(artifactId);
       closeLane(artifactId, "superseded");
-      openLane(artifactId, authorityEpoch);
+      openLane(artifactId, authorityEpoch, refusal === undefined);
     },
 
     restartAfterDiscard(artifactId): void {
@@ -529,7 +551,7 @@ export function createEpicArtifactBodyLanes(
       closeLane(artifactId, "superseded");
       const authorityEpoch = readAuthorityEpoch();
       if (!isDisposed() && authorityEpoch !== null && demand.has(artifactId)) {
-        openLane(artifactId, authorityEpoch);
+        openLane(artifactId, authorityEpoch, true);
       }
     },
 
@@ -550,7 +572,7 @@ export function createEpicArtifactBodyLanes(
           authorityEpoch !== null &&
           demand.has(artifactId)
         ) {
-          openLane(artifactId, authorityEpoch);
+          openLane(artifactId, authorityEpoch, true);
         }
       }
     },
@@ -567,6 +589,7 @@ export function createEpicArtifactBodyLanes(
         return;
       }
       demand.delete(artifactId);
+      refused.delete(artifactId);
       publishedSeqDemands.delete(artifactId);
       servedBodies.delete(artifactId);
       if (open.has(artifactId)) closeLane(artifactId, reason);
@@ -595,7 +618,7 @@ export function createEpicArtifactBodyLanes(
       refused.clear();
       for (const artifactId of demand.keys()) {
         if (open.has(artifactId)) closeLane(artifactId, "superseded");
-        openLane(artifactId, authorityEpoch);
+        openLane(artifactId, authorityEpoch, true);
       }
     },
 

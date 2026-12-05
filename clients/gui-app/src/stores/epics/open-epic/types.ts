@@ -285,6 +285,8 @@ export interface ArtifactRoomsSlice {
   readonly bodySyncingByArtifactId: Readonly<Record<string, true>>;
   /** Identity of the body last established by an artifact lane. */
   readonly docGuidByArtifactId?: Readonly<Partial<Record<string, string>>>;
+  /** A terminal subscription that a mounted handoff can reopen once. */
+  readonly heldRetryByArtifactId?: Readonly<Partial<Record<string, string>>>;
   /** Worker attachment that supplied the current named body. */
   readonly attachmentByArtifactId?: Readonly<Partial<Record<string, string>>>;
   /** Identifies the seed installed on a named body lane within this handle. */

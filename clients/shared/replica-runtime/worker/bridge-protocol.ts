@@ -664,7 +664,10 @@ export interface RuntimeCommandMap {
   };
   "request-fresh-snapshot": Record<string, never>;
   "retry-migration": Record<string, never>;
-  "retry-artifact-body": { readonly artifactId: string };
+  "retry-artifact-body": {
+    readonly artifactId: string;
+    readonly refusal?: string;
+  };
   "artifact-published-seq-demand": {
     readonly artifactId: string;
     readonly need: ArtifactPublishedSeqDemand | null;

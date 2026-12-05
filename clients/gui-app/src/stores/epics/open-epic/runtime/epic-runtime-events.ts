@@ -247,6 +247,7 @@ export type EpicRoomEvent =
       readonly kind: "room-body-attachment";
       readonly artifactRoomId: string;
       readonly state: "pending" | "reset" | "live" | "released";
+      readonly heldRetry?: string;
     }
   | {
       readonly kind: "room-reconnected";

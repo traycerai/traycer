@@ -167,7 +167,7 @@ export interface EpicRuntimeCorePortSource {
         readonly reason: "not-held" | "newer-generation" | "pinned";
       };
   sendBodyUpdate(input: RuntimeWorkerCallRequest<"body/update">): SendOutcome;
-  retryArtifactBody(artifactId: string): void;
+  retryArtifactBody(artifactId: string, refusal: string | undefined): void;
   setArtifactPublishedSeqDemand(
     artifactId: string,
     need: ArtifactPublishedSeqDemand | null,
@@ -1300,7 +1300,10 @@ function applyArgumentCommand(
       source.expirePendingChatCreationForCloudRow(command.payload);
       return;
     case "retry-artifact-body":
-      source.retryArtifactBody(command.payload.artifactId);
+      source.retryArtifactBody(
+        command.payload.artifactId,
+        command.payload.refusal,
+      );
       return;
     case "artifact-published-seq-demand":
       source.setArtifactPublishedSeqDemand(
