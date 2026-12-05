@@ -1,12 +1,16 @@
 import { Editor } from "@tiptap/core";
-import { NodeSelection } from "@tiptap/pm/state";
+import { NodeSelection, Plugin } from "@tiptap/pm/state";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { describe, expect, it } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { isRecord } from "@/lib/editor/prosemirror-json";
+import { readCollaborationRebind } from "../artifact-collaboration-rebind";
 import { buildArtifactExtensions } from "../extensions/build-artifact-extensions";
-import { prepareCollaborationTransaction } from "../prepare-collaboration-transaction";
+import {
+  prepareCollaborationTransaction,
+  prepareGuardedCollaborationTransaction,
+} from "../prepare-collaboration-transaction";
 
 function body(text: string) {
   const doc = new Y.Doc();
@@ -123,7 +127,7 @@ describe("switching independent editor documents", () => {
     successor.doc.destroy();
   });
 
-  it("releases undo initialized before a failed install can mount its view", () => {
+  it("keeps the secured body and releases its unattached undo after a reentrant fault", () => {
     const outgoing = body("old");
     const successor = body("secured");
     const editor = new Editor({ extensions: extensions(outgoing) });
@@ -137,11 +141,13 @@ describe("switching independent editor documents", () => {
       const orphan: { manager: Y.UndoManager | undefined } = {
         manager: undefined,
       };
-      editor.on("beforeTransaction", ({ nextState }) => {
+      editor.on("beforeTransaction", ({ transaction, nextState }) => {
+        if (readCollaborationRebind(transaction) === undefined) return;
         const state: unknown = yUndoPluginKey.getState(nextState);
         if (!isRecord(state) || !(state.undoManager instanceof Y.UndoManager))
           throw new Error("Expected successor undo");
         orphan.manager = state.undoManager;
+        editor.commands.setTextSelection(2);
         throw new Error("Synthetic fault before publishing editor state");
       });
       try {
@@ -153,6 +159,9 @@ describe("switching independent editor documents", () => {
         prepared.dispose();
       }
 
+      expect(successor.fragment.toJSON()).toBe(
+        "<paragraph>secured</paragraph>",
+      );
       recovered = new Editor({ extensions: extensions(successor) });
       recovered.view.dispatch(recovered.state.tr.insertText("!", 8));
       expect(successor.fragment.toJSON()).toBe(
@@ -172,6 +181,86 @@ describe("switching independent editor documents", () => {
       successor.doc.destroy();
     }
   });
+
+  it.each(["selection dispatch", "plugin reconfiguration"])(
+    "writes appended normalization only after publication despite a reentrant %s",
+    (reentry) => {
+      const outgoing = body("old");
+      const successor = body("secured");
+      const editor = new Editor({ extensions: extensions(outgoing) });
+      let writeback = false;
+      const writes: {
+        text: string;
+        visibleText: string;
+        writeback: boolean;
+      }[] = [];
+      successor.doc.on("update", () => {
+        writes.push({
+          text: successor.fragment.toJSON(),
+          visibleText: editor.state.doc.textContent,
+          writeback,
+        });
+      });
+      try {
+        editor.registerPlugin(
+          new Plugin({
+            appendTransaction(transactions, _oldState, state) {
+              if (
+                !transactions.some(
+                  (transaction) =>
+                    readCollaborationRebind(transaction) !== undefined,
+                )
+              )
+                return null;
+              return state.tr.insertText("!", state.doc.content.size - 1);
+            },
+          }),
+        );
+        editor.on("beforeTransaction", ({ transaction }) => {
+          if (readCollaborationRebind(transaction) === undefined) return;
+          if (reentry === "selection dispatch")
+            editor.commands.setTextSelection(2);
+          else editor.registerPlugin(new Plugin({}));
+        });
+        const prepared = prepareGuardedCollaborationTransaction(
+          editor,
+          successor,
+          { name: "Synthetic", color: "#112233" },
+          {
+            assertFresh: () => {},
+            withWriteback(write) {
+              writeback = true;
+              try {
+                write();
+              } finally {
+                writeback = false;
+              }
+            },
+          },
+        );
+        if (prepared === null) throw new Error("Expected prepared successor");
+        try {
+          editor.view.dispatch(prepared.transaction);
+          expect(writes).toEqual([
+            {
+              text: "<paragraph>secured!</paragraph>",
+              visibleText: "secured!",
+              writeback: true,
+            },
+          ]);
+          expect(outgoing.fragment.toJSON()).toBe("<paragraph>old</paragraph>");
+        } finally {
+          prepared.dispose();
+        }
+      } finally {
+        editor.destroy();
+        outgoing.awareness.destroy();
+        successor.awareness.destroy();
+        outgoing.doc.destroy();
+        successor.doc.destroy();
+      }
+    },
+  );
 
   it("carries a node selection when installing the successor under the retained view", () => {
     const outgoing = body("Diagram");

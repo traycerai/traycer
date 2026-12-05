@@ -2,10 +2,11 @@ import {
   Plugin,
   PluginKey,
   type EditorState,
+  type PluginView,
   type Transaction,
 } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
-import type { ProsemirrorBinding } from "@tiptap/y-tiptap";
+import { ProsemirrorBinding, ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Range } from "@tiptap/core";
 
@@ -36,6 +37,48 @@ export function readCollaborationRebind(
   return value as CollaborationRebind | undefined;
 }
 const installedViews = new WeakMap<EditorView, Set<() => void>>();
+const bindingDelegates = new WeakMap<
+  ProsemirrorBinding,
+  CollaborationDelegates
+>();
+type RebindActivation = Pick<
+  CollaborationRebind,
+  "assertFresh" | "candidate" | "withWriteback"
+>;
+const pendingActivations = new WeakMap<Plugin<unknown>, RebindActivation>();
+
+function syncBinding(value: unknown): ProsemirrorBinding | undefined {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "binding" in value &&
+    value.binding instanceof ProsemirrorBinding
+  ) {
+    return value.binding;
+  }
+  return undefined;
+}
+
+function registerRebind(value: unknown, rebind: CollaborationRebind): void {
+  const binding = syncBinding(value);
+  if (binding === undefined)
+    throw new Error("Invalid collaboration sync state");
+  const {
+    sync,
+    undo,
+    cursor,
+    awareness,
+    assertFresh,
+    candidate,
+    withWriteback,
+  } = rebind;
+  const delegates = { sync, undo, cursor, awareness };
+  bindingDelegates.set(binding, delegates);
+  const activation = { assertFresh, candidate, withWriteback };
+  for (const delegate of Object.values(delegates)) {
+    pendingActivations.set(delegate, activation);
+  }
+}
 
 /** Retire outgoing collaboration observers before publishing the new state. */
 export function detachCollaborationViews(view: EditorView): void {
@@ -50,10 +93,17 @@ export function rebindableCollaborationPlugin(
   const initialField = initial.spec.state;
   if (initialField === undefined)
     throw new Error("Collaboration plugin has no state field");
-  let delegate = initial;
-  let assertFresh: (() => void) | null = null;
-  let currentRebind: CollaborationRebind | null = null;
   let initialConfig: Parameters<typeof initialField.init>[0] | null = null;
+  // beforeTransaction can dispatch again while the view still has the old
+  // state. Route by its binding, which remains stable across reconfiguration.
+  const delegateFor = (state: EditorState): Plugin<unknown> => {
+    const binding = syncBinding(ySyncPluginKey.getState(state));
+    return (
+      (binding === undefined
+        ? undefined
+        : bindingDelegates.get(binding)?.[name]) ?? initial
+    );
+  };
   return new Plugin({
     ...initial.spec,
     state: {
@@ -77,9 +127,6 @@ export function rebindableCollaborationPlugin(
             initialConfig === null
           )
             throw new Error("Invalid collaboration rebind");
-          delegate = next;
-          currentRebind = replacement;
-          assertFresh = replacement.assertFresh;
           const fresh: unknown = next.spec.state.init.call(
             next,
             initialConfig,
@@ -87,6 +134,7 @@ export function rebindableCollaborationPlugin(
           );
           // The sync state must expose the remote-origin marker on this change.
           if (name !== "sync") return fresh;
+          registerRebind(fresh, replacement);
           const value: unknown = next.spec.state.apply.call(
             next,
             transaction,
@@ -96,6 +144,7 @@ export function rebindableCollaborationPlugin(
           );
           return value;
         }
+        const delegate = delegateFor(oldState);
         const field = delegate.spec.state;
         if (field === undefined)
           throw new Error("Collaboration plugin lost its state field");
@@ -110,13 +159,36 @@ export function rebindableCollaborationPlugin(
       },
     },
     view(view: EditorView) {
-      let current = delegate;
-      let inner = current.spec.view?.(view);
+      let current = delegateFor(view.state);
+      let inner: PluginView | undefined;
       const detach = () => {
         const retiring = inner;
         inner = undefined;
         retiring?.destroy?.();
       };
+      const mount = (nextView: EditorView, previous: EditorState) => {
+        const delegate = current;
+        inner = delegate.spec.view?.(nextView);
+        const activation = pendingActivations.get(delegate);
+        pendingActivations.delete(delegate);
+        activation?.assertFresh();
+        // The root projection is remote. Appended normalization is an
+        // ordinary successor edit and must be written by the new binding.
+        if (
+          name === "sync" &&
+          activation !== undefined &&
+          !nextView.state.doc.eq(activation.candidate)
+        ) {
+          activation.withWriteback(() => inner?.update?.(nextView, previous));
+          activation.assertFresh();
+        }
+      };
+      try {
+        mount(view, view.state);
+      } catch (error) {
+        detach();
+        throw error;
+      }
       let entries = installedViews.get(view);
       if (entries === undefined) {
         entries = new Set();
@@ -126,23 +198,11 @@ export function rebindableCollaborationPlugin(
       const registered = entries;
       return {
         update(nextView, previous) {
+          const delegate = delegateFor(nextView.state);
           if (current !== delegate) {
-            detach();
             current = delegate;
-            inner = current.spec.view?.(nextView);
-            assertFresh?.();
-            // The root projection is remote. Appended normalization is an
-            // ordinary successor edit and must be written by the new binding.
-            if (
-              name === "sync" &&
-              currentRebind !== null &&
-              !nextView.state.doc.eq(currentRebind.candidate)
-            ) {
-              currentRebind.withWriteback(() =>
-                inner?.update?.(nextView, previous),
-              );
-              assertFresh?.();
-            }
+            detach();
+            mount(nextView, previous);
             return;
           }
           inner?.update?.(nextView, previous);

@@ -69,8 +69,9 @@ describe("buildDocumentSwapTransaction", () => {
   });
 
   it("applies several gaps in one transaction and maps the existing selection", () => {
-    const before = doc("lead", "remove", "keep me", "tail");
-    const after = doc("lead", "keep me", "insert one", "insert two", "tail");
+    const kept = "keep this long untouched text";
+    const before = doc("lead", "old start", kept, "old end", "tail");
+    const after = doc("lead", "longer opening", kept, "longer closing", "tail");
     const applied: Transaction[] = [];
     const plugin = new Plugin<number>({
       state: {
@@ -90,18 +91,15 @@ describe("buildDocumentSwapTransaction", () => {
 
     const transaction = buildDocumentSwapTransaction(state, after);
     expect(applied).toEqual([]);
-    expect(transaction.steps).toHaveLength(2);
-    expect(
-      transaction.mapping.mapResult(textStart(before, 1)).deletedAcross,
-    ).toBe(true);
+    expect(transaction.steps.length).toBeGreaterThan(1);
 
     const installed = state.applyTransaction(transaction).state;
-    const mappedStart = textStart(after, 1);
+    const mappedStart = textStart(after, 2);
     expect(applied).toEqual([transaction]);
     expect(installed.doc.eq(after)).toBe(true);
     expect(installed.selection.anchor).toBe(mappedStart + 7);
     expect(installed.selection.head).toBe(mappedStart);
-    expect(transaction.mapping.map(textStart(before, 3))).toBe(
+    expect(transaction.mapping.map(textStart(before, 4))).toBe(
       textStart(after, 4),
     );
   });
@@ -131,14 +129,19 @@ describe("buildDocumentSwapTransaction", () => {
     });
   });
 
-  it("replaces a gap containing repeated interior words as one step", () => {
+  it("can preserve repeated interior words when both surrounding words change", () => {
     const before = doc("left  Alpha  Alpha  right");
     const after = doc("north  Alpha  Alpha  south");
     const transaction = swap(before, after);
 
-    expect(transaction.steps).toHaveLength(1);
-    expect(transaction.mapping.mapResult(9).deletedAcross).toBe(true);
-    expect(transaction.mapping.mapResult(16).deletedAcross).toBe(true);
+    expect(transaction.mapping.mapResult(9)).toMatchObject({
+      pos: 10,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(16)).toMatchObject({
+      pos: 17,
+      deleted: false,
+    });
   });
 
   it("uses matching repeated neighbours and keeps the prefix when text ends overlap", () => {
@@ -162,15 +165,17 @@ describe("buildDocumentSwapTransaction", () => {
     ["leading", "\u{1F601}"],
     ["trailing", "\u{1FA00}"],
   ])(
-    "replaces both UTF-16 units when a code point shares a %s surrogate",
+    "maps the caret after a changed code point sharing a %s surrogate",
     (_side, replacement) => {
       const before = doc("lead", "left \u{1F600} right", "tail");
       const after = doc("lead", `left ${replacement} right`, "tail");
       const transaction = swap(before, after);
       const emoji = textStart(before, 1) + "left ".length;
 
-      expect(transaction.mapping.mapResult(emoji + 1).deletedAcross).toBe(true);
-      expect(transaction.mapping.mapResult(emoji + 2, 1).deleted).toBe(false);
+      expect(transaction.mapping.mapResult(emoji + 2, 1)).toMatchObject({
+        pos: emoji + 2,
+        deleted: false,
+      });
     },
   );
 
@@ -188,12 +193,12 @@ describe("buildDocumentSwapTransaction", () => {
     const transaction = swap(before, after);
     const chip = textStart(before, 1) + "prefix ".length;
 
-    expect(transaction.mapping.mapResult(chip, 1).deleted).toBe(true);
+    expect(transaction.mapping.mapResult(chip, 1).deleted).toBe(false);
     expect(transaction.mapping.mapResult(chip, -1).deleted).toBe(false);
     expect(transaction.mapping.mapResult(chip + 2).deleted).toBe(false);
   });
 
-  it("anchors an inline atom by its type and attrs when its mark changes", () => {
+  it("keeps an inline atom between text edits and updates its mark", () => {
     const line = (first: string, last: string, marks: readonly Mark[]) =>
       doc(
         schema.node("paragraph", null, [
@@ -202,16 +207,16 @@ describe("buildDocumentSwapTransaction", () => {
           schema.text(last),
         ]),
       );
-    const before = line("left", "right", []);
-    const after = line("north", "south", [schema.mark("strong")]);
+    const before = line("left ", " right", []);
+    const after = line("north ", " south", [schema.mark("strong")]);
     const transaction = swap(before, after);
 
-    expect(transaction.mapping.mapResult(5, 1)).toMatchObject({
-      pos: 6,
+    expect(transaction.mapping.mapResult(6, 1)).toMatchObject({
+      pos: 7,
       deleted: false,
     });
-    expect(transaction.mapping.mapResult(6, -1)).toMatchObject({
-      pos: 7,
+    expect(transaction.mapping.mapResult(7, -1)).toMatchObject({
+      pos: 8,
       deleted: false,
     });
   });
@@ -300,22 +305,28 @@ describe("buildDocumentSwapTransaction", () => {
     });
   });
 
-  it.each([
-    [
-      "adjacent changes",
-      ["left stays", "right stays"],
-      ["left changes", "right changes"],
-    ],
-    ["crossed equal blocks", ["first", "second"], ["second", "first"]],
-  ])("replaces the entire run of %s", (_case, oldRun, newRun) => {
-    const before = doc("lead", ...oldRun, "tail");
-    const after = doc("lead", ...newRun, "tail");
+  it("keeps unchanged prefixes in adjacent edited blocks", () => {
+    const before = doc("lead", "left stays", "right stays", "tail");
+    const after = doc("lead", "left changes", "right changes", "tail");
     const transaction = swap(before, after);
 
-    expect(transaction.steps).toHaveLength(1);
-    for (const index of oldRun.keys()) {
+    for (const index of [1, 2]) {
       expect(
-        transaction.mapping.mapResult(textStart(before, index + 1))
+        transaction.mapping.mapResult(textStart(before, index) + 1),
+      ).toMatchObject({
+        pos: textStart(after, index) + 1,
+        deleted: false,
+      });
+    }
+  });
+
+  it("does not map the old interior of reordered blocks onto the new order", () => {
+    const before = doc("lead", "first", "second", "tail");
+    const transaction = swap(before, doc("lead", "second", "first", "tail"));
+
+    for (const index of [1, 2]) {
+      expect(
+        transaction.mapping.mapResult(textStart(before, index) + 1)
           .deletedAcross,
       ).toBe(true);
     }
@@ -358,26 +369,51 @@ describe("buildDocumentSwapTransaction", () => {
     },
   );
 
-  it("deletes both inward-facing endpoints when replacing a sole line", () => {
-    const before = doc("Alpha");
-    const transaction = swap(before, doc("Bravo"));
+  it("maps a space inserted inside a linked word without losing either endpoint", () => {
+    const mark = schema.mark("link", { href: "#seed" });
+    const linked = (text: string) =>
+      doc(schema.node("paragraph", null, [schema.text(text, [mark])]));
+    const before = linked("Alpha");
+    const transaction = swap(before, linked("Al pha"));
     const from = textStart(before, 0);
-    const to = from + "Alpha".length;
 
-    expect(transaction.steps).toHaveLength(1);
-    expect(transaction.mapping.mapResult(from, 1).deleted).toBe(true);
-    expect(transaction.mapping.mapResult(to, -1).deleted).toBe(true);
-  });
-
-  it("preserves a common suffix even when the whole prefix changed", () => {
-    const before = doc("Alpha");
-    const transaction = swap(before, doc("Beta"));
-    const suffix = textStart(before, 0) + "Alph".length;
-
-    expect(transaction.mapping.mapResult(suffix, 1)).toMatchObject({
-      pos: "Bet".length + 1,
+    expect(transaction.mapping.mapResult(from, 1)).toMatchObject({
+      pos: from,
       deleted: false,
     });
+    expect(transaction.mapping.mapResult(from + 5, -1)).toMatchObject({
+      pos: from + 6,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(from + 2, 1)).toMatchObject({
+      pos: from + 3,
+      deleted: false,
+    });
+  });
+
+  it.each(["Bravo", "Beta"])(
+    "replaces the whole word when editing Alpha into %s",
+    (replacement) => {
+      const before = doc("Alpha");
+      const transaction = swap(before, doc(replacement));
+      const from = textStart(before, 0);
+      const to = from + "Alpha".length;
+
+      expect(transaction.mapping.mapResult(from, 1).deleted).toBe(true);
+      expect(transaction.mapping.mapResult(to, -1).deleted).toBe(true);
+    },
+  );
+
+  it("can preserve the first equal occurrence when a duplicate block disappears", () => {
+    const before = doc("lead", "Alpha", "Alpha", "tail");
+    const transaction = swap(before, doc("lead", "Alpha", "tail"));
+
+    expect(
+      transaction.mapping.mapResult(textStart(before, 1) + 2).deleted,
+    ).toBe(false);
+    expect(
+      transaction.mapping.mapResult(textStart(before, 2) + 2).deletedAcross,
+    ).toBe(true);
   });
 
   it("recurses through matching containers and maps edits in separate nested gaps", () => {
@@ -414,18 +450,20 @@ describe("buildDocumentSwapTransaction", () => {
     );
   });
 
-  it("replaces an ambiguous nested run without deleting its enclosing node", () => {
+  it("replaces changed words inside separate nested blocks without deleting the container", () => {
     const body = (first: string, second: string) =>
       doc(schema.node("section", null, [paragraph(first), paragraph(second)]));
     const before = body("same old", "another old");
     const transaction = swap(before, body("same new", "another new"));
 
-    expect(transaction.steps).toHaveLength(1);
     expect(transaction.mapping.mapResult(0).deleted).toBe(false);
-    expect(transaction.mapping.mapResult(2).deletedAcross).toBe(true);
     expect(
-      transaction.mapping.mapResult(paragraph("same old").nodeSize + 2)
-        .deletedAcross,
+      transaction.mapping.mapResult(2 + "same o".length).deletedAcross,
+    ).toBe(true);
+    expect(
+      transaction.mapping.mapResult(
+        paragraph("same old").nodeSize + 2 + "another o".length,
+      ).deletedAcross,
     ).toBe(true);
   });
 
@@ -469,8 +507,38 @@ describe("buildDocumentSwapTransaction", () => {
 
     expect(transaction.steps).toHaveLength(1);
     expect(transaction.mapping.mapResult(box, -1).deleted).toBe(false);
-    expect(transaction.mapping.mapResult(box + 1).deletedAcross).toBe(true);
+    expect(
+      transaction.mapping.mapResult(box + 1 + "some o".length).deletedAcross,
+    ).toBe(true);
     expect(transaction.mapping.mapResult(afterBox, 1).deleted).toBe(false);
+  });
+
+  it("widens a partial wrapper change while keeping a separate text change mapped", () => {
+    const before = doc(
+      "prefix",
+      "content to wrap",
+      "retained heading before old",
+      "suffix",
+    );
+    const after = doc(
+      "prefix",
+      schema.node("section", null, [paragraph("content to wrap")]),
+      "retained heading before new",
+      "suffix",
+    );
+    const transaction = swap(before, after);
+
+    expect(transaction.steps).toHaveLength(2);
+    expect(transaction.steps.at(-1)).toMatchObject({
+      from: before.child(0).nodeSize,
+      to: before.child(0).nodeSize + before.child(1).nodeSize,
+    });
+    expect(
+      transaction.mapping.mapResult(textStart(before, 2) + 3),
+    ).toMatchObject({
+      pos: textStart(after, 2) + 3,
+      deleted: false,
+    });
   });
 
   it("rejects a schema-invalid successor without applying anything", () => {
