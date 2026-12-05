@@ -16,6 +16,7 @@ type Placement =
     };
 
 interface BodyWrite {
+  readonly native: boolean;
   readonly sourceGuid: string;
   readonly before: Y.Snapshot;
   readonly after: Y.Snapshot;
@@ -261,13 +262,24 @@ export class OwedBodyWork {
       else updates.push(bytes);
     };
     const reuse = (write: BodyWrite): boolean => {
-      if (!snapshotContainsBodyProof(Y.snapshot(doc), write.proof)) {
-        Y.applyUpdate(doc, write.bytes);
+      // A later full seed can roll back a dependency that was present when
+      // this native write was first staged. Translated bytes belong to the
+      // destination and must keep their original placement identities.
+      const repair =
+        write.native &&
+        authority !== null &&
+        !snapshotContainsSnapshot(authority, write.before);
+      const bytes = repair
+        ? Y.diffUpdate(write.endpoint, Y.encodeStateVector(authority.sv))
+        : write.bytes;
+      const proof = repair ? readBodyBatchProof(bytes) : write.proof;
+      if (!snapshotContainsBodyProof(Y.snapshot(doc), proof)) {
+        Y.applyUpdate(doc, bytes);
         // This detached candidate is discarded if the write lacks a dependency.
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
       }
-      account(write.bytes, write.proof);
+      account(bytes, proof);
       return true;
     };
     const writeInterval = (
@@ -314,6 +326,7 @@ export class OwedBodyWork {
       if (bytes !== null) {
         const proof = readBodyBatchProof(bytes);
         plan.reserved.push({
+          native,
           sourceGuid: source.sourceDocGuid,
           before: from,
           after: to,
