@@ -89,6 +89,7 @@ export interface ProofBodyLane {
     extras: {
       readonly publishedSeq?: number;
       readonly seedCoverage?: ArtifactSeedCoverage;
+      readonly readOnly?: true;
     },
   ): void;
   docUpdate(
@@ -118,6 +119,7 @@ export interface ProofTaskSession {
 export interface ProofSpy {
   readonly sessions: ProofTaskSession[];
   readonly workers: InProcessEpicRuntimeWorker[];
+  readonly workerFaults: Array<(message: string) => void>;
 }
 
 type FrameSender = (
@@ -201,7 +203,7 @@ function scriptedStreams(
  * session at that index.
  */
 function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
-  const spy: ProofSpy = { sessions: [], workers: [] };
+  const spy: ProofSpy = { sessions: [], workers: [], workerFaults: [] };
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const own: { current: ProofTaskSession | null } = { current: null };
     const ensureSession = (): ProofTaskSession => {
@@ -259,6 +261,9 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
                 docGuid,
                 stateVectorBase64: encodeDocStateVectorBase64(doc),
                 ...published(extras.publishedSeq),
+                ...(extras.readOnly === true
+                  ? { readOnly: true as const }
+                  : {}),
                 ...(extras.seedCoverage === undefined
                   ? {}
                   : { seedCoverage: extras.seedCoverage }),
@@ -330,7 +335,12 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
     };
     const worker = createInProcessEpicRuntimeWorker(factories);
     spy.workers.push(worker);
-    return worker.createWorker();
+    return {
+      ...worker.createWorker(),
+      onWorkerFault: (listener) => {
+        spy.workerFaults.push(listener);
+      },
+    };
   });
   return spy;
 }
@@ -533,6 +543,7 @@ export type OpenedCopy = {
   /** The position it states on its answers; none by default. */
   readonly answerPosition?: number;
   readonly answers?: boolean;
+  readonly retainDocumentIdentity?: true;
 } & (
   | {
       readonly paragraphs: readonly string[];
@@ -616,6 +627,7 @@ export interface ProofScenario {
   reconnect(server: ProofServer): void;
   /** The server's task status fails for good: its status lane closes with a fatal that is not retryable. */
   fail(server: ProofServer): void;
+  retryAfterWorkerFault(server: ProofServer): void;
   /**
    * A server that lost its connection is back on the same session, maybe at
    * another minor and with another copy: the connection and the streams open
@@ -841,9 +853,12 @@ export async function openProofScenario(
           ? copy.paragraphs
           : textOf(previous.doc, artifactId);
       const { server } = await openSession(index, {
-        seed: bodyDoc(artifactId, paragraphs, 6700 + index),
+        seed:
+          copy.retainDocumentIdentity === true
+            ? previous.doc
+            : bodyDoc(artifactId, paragraphs, 6700 + index),
         seedPosition: copy.seedPosition,
-        sameAs: undefined,
+        sameAs: copy.retainDocumentIdentity === true ? previous : undefined,
         receiptFrom: "savedByPrevious" in copy ? previous : copy.receiptFrom,
       });
       server.answerPosition = copy.answerPosition;
@@ -1127,6 +1142,14 @@ export async function openProofScenario(
         state.onSnapshot(stateSnapshot(record.epoch, artifactId));
         for (const lane of session.bodyLanes) lane.setStatus("open");
       });
+    },
+    retryAfterWorkerFault: (server) => {
+      const record = records.find((entry) => entry.server === server);
+      assertTestFixture(record, "expected a server of this scenario");
+      const fault = spy.workerFaults.at(record.sessionIndex);
+      assertTestFixture(fault, "expected the live runtime fault listener");
+      act(() => fault("test runtime worker exited"));
+      act(() => getEpicSessionController().retry(epicId));
     },
     fail: (server) => {
       const record = records.find((entry) => entry.server === server);

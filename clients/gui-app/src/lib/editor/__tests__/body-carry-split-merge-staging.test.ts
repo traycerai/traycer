@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
-import { stageProvedBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
+import { stageArtifactBodyReplay } from "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay";
 
 const ARTIFACT_ID = "spec-split-peer";
 const BODY = artifactBodyFragmentName(ARTIFACT_ID);
@@ -39,7 +39,7 @@ function blockId(block: Y.XmlElement): Y.ID {
   return id;
 }
 
-describe("staged adjacent word merges", () => {
+describe("staging edits to two changed seed paragraphs", () => {
   it("preserves both block identities and a concurrent key on the second paragraph", () => {
     const source = createDoc(881);
     const sourceFirst = addParagraph(source, "alpha");
@@ -65,7 +65,7 @@ describe("staged adjacent word merges", () => {
     paragraph(peer, 1).text.insert(0, "key ");
     const peerUpdate = Y.encodeStateAsUpdate(peer, peerVector);
 
-    const result = stageProvedBodyReplay(
+    const result = stageArtifactBodyReplay(
       ARTIFACT_ID,
       seed,
       {
@@ -74,10 +74,10 @@ describe("staged adjacent word merges", () => {
         localUpdate,
         includedLocalSequence: 1,
       },
-      "by-word",
+      [],
     );
     if (result.kind !== "placed" || result.update === null)
-      throw new Error("expected staged word merges");
+      throw new Error("expected staged paragraphs");
     expect([
       blockId(paragraph(seed, 0).block),
       blockId(paragraph(seed, 1).block),
@@ -99,7 +99,14 @@ describe("staged adjacent word merges", () => {
       expect([
         paragraph(doc, 0).text.toString(),
         paragraph(doc, 1).text.toString(),
-      ]).toEqual(["alpha peer local", "key bravo peer local"]);
+        paragraph(doc, 2).text.toString(),
+        paragraph(doc, 3).text.toString(),
+      ]).toEqual([
+        "alpha peer",
+        "key bravo peer",
+        "alpha local",
+        "bravo local",
+      ]);
     }
   });
 });

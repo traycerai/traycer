@@ -198,7 +198,6 @@ export interface ArtifactRoomReplicaEntry {
   sourceAttachment: AttachmentId | null;
   /** A refused ordinary update still belongs to this offered attachment. */
   needsReadOnlyEditBasis: boolean;
-  readonly pendingReplays: Map<string, PendingBodyReplay>;
   readonly rendererCutCoverage: Map<number, RendererCutCoverage>;
   readonly carryWaiters: Map<(covered: boolean) => void, Uint8Array>;
   pendingCarrySeed: PendingCarrySeed | null;
@@ -251,6 +250,10 @@ interface RendererCutCoverage {
 }
 
 interface PendingBodyReplay {
+  readonly archives: readonly CutUse[];
+  readonly binding?: WriteBinding | undefined;
+  readonly docGuid: string;
+  readonly lineage: string;
   readonly uses: readonly CutUse[];
   readonly coverage: ReplayCoverage;
 }
@@ -430,6 +433,7 @@ export interface ArtifactRoomColdState {
   readonly hostStateVector: string | null;
   readonly docGuid: string;
   readonly workerOwesBodyWork?: true;
+  readonly authoritySnapshot?: Uint8Array;
 }
 
 /**
@@ -949,6 +953,17 @@ export function createArtifactRoomTier(
   >();
   /** The highest chain position this server stated on each document. */
   const statedPositions = new Map<string, number>();
+  const pendingByRoom = new Map<string, Map<string, PendingBodyReplay>>();
+  function enqueueReplay(
+    room: string,
+    id: string,
+    replay: PendingBodyReplay,
+  ): void {
+    const queue =
+      pendingByRoom.get(room) ?? new Map<string, PendingBodyReplay>();
+    queue.set(id, replay);
+    pendingByRoom.set(room, queue);
+  }
   const replacedBodies = new Map<string, Map<CutId, ArchivedBody>>();
   /** The rooms {@link publishOffered} last stated as offered. */
   const offeredRooms = new Set<string>();
@@ -1804,7 +1819,6 @@ export function createArtifactRoomTier(
     entry.carryAdmission = null;
     entry.needsReadOnlyEditBasis = false;
     entry.offeredUpdate = null;
-    entry.pendingReplays.clear();
     entry.rendererCutCoverage.clear();
     clearPendingRoomUpdates(entry);
     entry.pendingReconcileUpdate = null;
@@ -1986,7 +2000,6 @@ export function createArtifactRoomTier(
       lineageId: crypto.randomUUID(),
       sourceAttachment: attachmentByRoom.get(artifactRoomId) ?? null,
       needsReadOnlyEditBasis: false,
-      pendingReplays: new Map(),
       rendererCutCoverage: new Map(),
       carryWaiters: new Map(),
       pendingCarrySeed: null,
@@ -2076,7 +2089,6 @@ export function createArtifactRoomTier(
       }
       // Past placements are represented by their original cuts. Keep their
       // bytes in this body's baseline so any edits authored here retain context.
-      entry.pendingReplays.clear();
       archiveReplica(artifactRoomId, docGuid, entry, undefined);
     } else {
       disposeReplaySource(entry);
@@ -2108,6 +2120,9 @@ export function createArtifactRoomTier(
     return {
       ...source,
       cutId: archive.cutId,
+      ...(archive.budgetId === archive.cutId
+        ? {}
+        : { archiveId: archive.budgetId }),
       ...(archive.entry.sourceAttachment === null
         ? {}
         : { sourceAttachment: archive.entry.sourceAttachment }),
@@ -2197,6 +2212,17 @@ export function createArtifactRoomTier(
     const source = cuts?.get(cutId);
     if (cuts === undefined || source === undefined) return;
     cuts.delete(cutId);
+    const queue = pendingByRoom.get(artifactRoomId);
+    for (const [id, replay] of queue ?? []) {
+      if (
+        replay.archives.every(
+          (use) =>
+            ![...cuts.values()].some((cut) => cut.budgetId === use.cutId),
+        )
+      )
+        queue?.delete(id);
+    }
+    if (queue?.size === 0) pendingByRoom.delete(artifactRoomId);
     if (cuts.size === 0) replacedBodies.delete(artifactRoomId);
     budget?.release(replayHolderKey(artifactRoomId, source.budgetId));
     disposeReplaySource(source.entry);
@@ -2213,6 +2239,14 @@ export function createArtifactRoomTier(
     for (const artifactRoomId of replacedBodies.keys()) {
       disposeReplaySourcesFor(artifactRoomId);
     }
+  }
+
+  function archiveUses(room: string, uses: readonly CutUse[]): CutUse[] {
+    const cuts = replacedBodies.get(room);
+    return uses.map((use) => ({
+      ...use,
+      cutId: cuts?.get(use.cutId)?.budgetId ?? use.cutId,
+    }));
   }
 
   function coverReplaySources(
@@ -2238,13 +2272,30 @@ export function createArtifactRoomTier(
     artifactRoomId: string,
     entry: ArtifactRoomReplicaEntry,
   ): void {
-    if (entry.pendingReplays.size === 0 || entry.coveredDoc === null) return;
+    if (
+      entry.coveredDoc === null ||
+      entry.coveredDoc.store.pendingStructs !== null ||
+      entry.coveredDoc.store.pendingDs !== null
+    )
+      return;
     const covered = Y.snapshot(entry.coveredDoc);
-    for (const [id, replay] of entry.pendingReplays) {
+    const targetGuid = docGuidByRoom.get(artifactRoomId);
+    const queue = pendingByRoom.get(artifactRoomId);
+    if (queue === undefined) return;
+    for (const [id, replay] of queue) {
+      if (replay.docGuid !== targetGuid) continue;
       if (!hasReplayCoverage(covered, replay.coverage)) continue;
-      entry.pendingReplays.delete(id);
+      queue.delete(id);
+      if (replay.binding !== undefined)
+        sources.onBodyCutCoverage?.({
+          docKey: artifactRoomId,
+          binding: replay.binding,
+          sequences: [],
+          archives: replay.archives,
+        });
       coverReplaySources(artifactRoomId, replay.uses);
     }
+    if (queue.size === 0) pendingByRoom.delete(artifactRoomId);
   }
 
   /**
@@ -2357,10 +2408,12 @@ export function createArtifactRoomTier(
   }
 
   function includedReplayCuts(
+    room: string,
     entry: ArtifactRoomReplicaEntry,
   ): ReadonlySet<CutId> {
     const ids = new Set<CutId>();
-    for (const replay of entry.pendingReplays.values()) {
+    for (const replay of pendingByRoom.get(room)?.values() ?? []) {
+      if (replay.lineage !== entry.lineageId) continue;
       for (const { cutId } of replay.uses) ids.add(cutId);
     }
     return ids;
@@ -2374,7 +2427,7 @@ export function createArtifactRoomTier(
     if (uses.length === 0) return true;
     const cuts = replacedBodies.get(artifactRoomId);
     if (cuts === undefined) return false;
-    const included = includedReplayCuts(target);
+    const included = includedReplayCuts(artifactRoomId, target);
     let next = 0;
     for (const [cutId, archive] of cuts) {
       const use = uses.at(next);
@@ -3014,7 +3067,9 @@ export function createArtifactRoomTier(
       if (cuts === undefined) return [];
       const target = replicas.get(artifactRoomId);
       const included =
-        target === undefined ? new Set<CutId>() : includedReplayCuts(target);
+        target === undefined
+          ? new Set<CutId>()
+          : includedReplayCuts(artifactRoomId, target);
       const sources: OwedSource[] = [];
       for (const [cutId, archive] of cuts) {
         if (!included.has(cutId)) sources.push(encodeArchivedBody(archive));
@@ -3076,6 +3131,13 @@ export function createArtifactRoomTier(
           : admissionForReplayCoverage(target, coverage);
       if (result === "refused") return result;
       if (result === "authority-covered") {
+        if (binding !== undefined && completion.sources.length > 0)
+          sources.onBodyCutCoverage?.({
+            docKey: artifactRoomId,
+            binding,
+            sequences: [],
+            archives: archiveUses(artifactRoomId, completion.sources),
+          });
         coverReplaySources(artifactRoomId, completion.sources);
         onDivergenceChanged();
         return result;
@@ -3086,7 +3148,14 @@ export function createArtifactRoomTier(
           const carried = completion.placement.carriedUpdate;
           if (carried !== null) recordCarryPlacement(target, carried ?? update);
         }
-        target.pendingReplays.set(completion.id, { uses, coverage });
+        enqueueReplay(artifactRoomId, completion.id, {
+          binding,
+          archives: archiveUses(artifactRoomId, uses),
+          docGuid,
+          lineage: target.lineageId,
+          uses,
+          coverage,
+        });
         coverAcknowledgedReplays(artifactRoomId, target);
       }
       const archivedSequences = new Set(
@@ -3297,7 +3366,10 @@ export function createArtifactRoomTier(
         return true;
       }
       recordCarryPlacement(target, update);
-      target.pendingReplays.set(source.cutId, {
+      enqueueReplay(artifactRoomId, source.cutId, {
+        archives: archiveUses(artifactRoomId, uses),
+        docGuid: targetDocGuid,
+        lineage: target.lineageId,
         uses,
         coverage: { kind: "update", update },
       });
@@ -3314,6 +3386,13 @@ export function createArtifactRoomTier(
       if (docGuid === undefined) return null;
       return {
         update: Y.encodeStateAsUpdate(entry.doc),
+        ...(entry.coveredDoc !== null &&
+        entry.coveredDoc.store.pendingStructs === null &&
+        entry.coveredDoc.store.pendingDs === null
+          ? {
+              authoritySnapshot: Y.encodeSnapshot(Y.snapshot(entry.coveredDoc)),
+            }
+          : {}),
         // Always `"full"` here. `"delta-against-offer"` describes bytes encoded
         // AGAINST an offer, and this path encodes the whole document - naming
         // it delta would tell the receiver to merge into a replica it may not
@@ -3327,7 +3406,7 @@ export function createArtifactRoomTier(
           reconnectOffer: entry.offeredUpdate !== null,
           queuedBytes: entry.pendingUpdates.length > 0,
           reconcileBytes: entry.pendingReconcileUpdate !== null,
-          replayMembership: entry.pendingReplays.size > 0,
+          replayMembership: includedReplayCuts(artifactRoomId, entry).size > 0,
         })
           ? { workerOwesBodyWork: true as const }
           : {}),

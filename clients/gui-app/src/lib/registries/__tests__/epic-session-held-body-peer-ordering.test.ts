@@ -11,7 +11,6 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import {
   edits,
-  occurrences,
   openReleaseRig,
   paragraphTexts,
   prepareHeldBodyReleaseWorld,
@@ -58,6 +57,7 @@ function interceptCarry(artifactId: string, peerDelivery: "hold" | "forward") {
   const prepared: { attempt?: string; deliver?: () => void } = {};
   const peer: { deliver?: () => void } = {};
   const commits: (string | undefined)[] = [];
+  const writes: Uint8Array[] = [];
   const cancels: (string | undefined)[] = [];
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const worker = spawn();
@@ -71,8 +71,10 @@ function interceptCarry(artifactId: string, peerDelivery: "hold" | "forward") {
           message.call.kind === "body/accept-carry"
         ) {
           const request = message.call.request;
-          if (request.admission === "prepare")
+          if (request.admission === "prepare") {
             prepares.set(message.callId, request.attemptId);
+            if (request.update !== null) writes.push(request.update.slice());
+          }
           if (request.admission === "commit") commits.push(request.attemptId);
           if (request.admission === "cancel") cancels.push(request.attemptId);
         }
@@ -116,7 +118,7 @@ function interceptCarry(artifactId: string, peerDelivery: "hold" | "forward") {
     };
   });
 
-  return { prepared, peer, commits, cancels };
+  return { prepared, peer, commits, cancels, writes };
 }
 
 async function openPeerCarry(name: string, peerDelivery: "hold" | "forward") {
@@ -251,13 +253,55 @@ it("restages when the renderer receives the peer key before the prepare reply", 
   });
   const { computer, shown } = rig.snapshot();
   expect(shown).toEqual(computer);
-  expect(computer.filter((paragraph) => paragraph.includes("PEER"))).toEqual([
-    "PEER bravo",
-  ]);
-  expect(occurrences(computer, "new")).toBe(1);
-  expect(occurrences(computer, "local-a")).toBe(1);
-  expect(occurrences(computer, "local-b")).toBe(1);
+  expect(computer).toEqual(merged);
+  expect(bridge.writes).toHaveLength(2);
+  expect(bridge.writes[1]).toEqual(bridge.writes[0]);
   expect(bridge.cancels).toEqual([bridge.prepared.attempt]);
   expect(bridge.commits).toEqual([expect.any(String)]);
   expect(bridge.commits).not.toContain(bridge.prepared.attempt);
 }, 10_000);
+
+it.each(["peer first", "carry first"] as const)(
+  "places a key typed during the hold in the unique equal successor paragraph (%s)",
+  async (order) => {
+    const rig = await openReleaseRig({
+      name: `unique-paragraph-${order.replace(" ", "-")}`,
+      paragraphs: ["base"],
+      staysOnComputer: false,
+      minors: { pool: 5, computer: 5 },
+    });
+    await rig.type(edits.append(0, "saved"));
+    await rig.poolAnswers(72, undefined);
+    await rig.poolLeaves();
+    const bridge = interceptCarry(rig.artifactId, "forward");
+    await rig.computerSeeds({ paragraphs: ["base saved"], position: 71 });
+    expect(rig.snapshot().held).not.toBeNull();
+    await rig.type(edits.append(0, "local"));
+
+    const peer = new Y.Doc();
+    onTestFinished(() => peer.destroy());
+    peer.clientID = peerClientId;
+    Y.applyUpdate(peer, rig.computerSavedUpdate());
+    const fragment = peer.getXmlFragment(
+      artifactBodyFragmentName(rig.artifactId),
+    );
+    expect(paragraphTexts(fragment)).toEqual(["base saved"]);
+    const beforePeer = Y.encodeStateVector(peer);
+    insert(fragment, 0, 0, "PEER ");
+    const peerEdit = edits.applyUpdate(Y.encodeStateAsUpdate(peer, beforePeer));
+
+    await rig.computerEdits(() => {}, 72, "now");
+    await vi.waitFor(() =>
+      expect(bridge.prepared.deliver).toBeTypeOf("function"),
+    );
+    expect(bridge.commits).toEqual([]);
+    if (order === "peer first") await rig.computerEdits(peerEdit, 73, "now");
+    release(bridge.prepared.deliver);
+    if (order === "carry first") {
+      await rig.reaches({ text: ["base saved local"], order: "exact" });
+      await rig.computerEdits(peerEdit, 73, "now");
+    }
+    await rig.reaches({ text: ["PEER base saved local"], order: "exact" });
+    expect(bridge.commits).toHaveLength(1);
+  },
+);

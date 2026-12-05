@@ -1,3 +1,4 @@
+import type { OwedBodyWork } from "./runtime/worker/owed-body-work";
 import type { HeldArtifactBody } from "./session-registry";
 import type { OpenEpicStoreHandle } from "./store";
 
@@ -31,6 +32,7 @@ export type BodyProgressResult =
   | { readonly kind: "unreadable"; readonly content: string };
 
 export interface BodyProgressHeldContext {
+  readonly work: OwedBodyWork;
   getHeldBody(): HeldArtifactBody | null;
   adoptHeldBody(
     held: HeldArtifactBody,

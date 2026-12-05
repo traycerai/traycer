@@ -43,6 +43,7 @@ import {
 export type BodyProof = Pick<BodyTarget, "attachment" | "docGuid">;
 
 export interface OwedRendererEdit {
+  readonly cut?: RendererBodyCutRef | undefined;
   readonly source: BodyProof;
   readonly sequence: number;
   readonly update: Uint8Array;
@@ -1502,6 +1503,13 @@ export function createNamedBodyObligations(options: Options) {
     },
     noteBodyCutCoverage(coverage: BodyCutCoverage): void {
       if (!workerAlive || coverage.binding !== binding) return;
+      if (coverage.archives !== undefined)
+        publishCut({
+          kind: "archives-covered",
+          artifactId: coverage.docKey,
+          binding,
+          uses: coverage.archives,
+        });
       const raised = coverEarlierAcks(
         coverage.docKey,
         coverage.acknowledgement,

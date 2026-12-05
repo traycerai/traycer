@@ -54,6 +54,7 @@ it("delivers an independent bravo Yjs edit before an admitted carry reply with n
   await rig.poolAnswers(72, 0);
 
   const gates: { release?: () => void; attempt?: string } = {};
+  const writes: Uint8Array[] = [];
   const trace: { phase: string; attempt: string | undefined }[] = [];
   const spawn = getEpicRuntimeWorkerFactoryOverride();
   if (spawn === null) throw Error("expected worker factory");
@@ -71,7 +72,11 @@ it("delivers an independent bravo Yjs edit before an admitted carry reply with n
         ) {
           const { admission, attemptId } = message.call.request;
           trace.push({ phase: admission ?? "plain", attempt: attemptId });
-          if (admission === "prepare") requests.set(message.callId, attemptId);
+          if (admission === "prepare") {
+            requests.set(message.callId, attemptId);
+            const bytes = message.call.request.update;
+            if (bytes !== null) writes.push(bytes.slice());
+          }
         }
         worker.postMessage(message, transfer);
       },
@@ -167,9 +172,7 @@ it("delivers an independent bravo Yjs edit before an admitted carry reply with n
     { phase: "commit", attempt: committedAttempt },
   ]);
   expect(final.shown).toEqual(final.computer);
-  expect(final.computer.filter((block) => block.includes("PEER"))).toEqual([
-    "bPEERravo",
-  ]);
-  expect(final.computer.filter((block) => block === "alApha")).toHaveLength(1);
-  expect(final.computer.filter((block) => block === "brBavo")).toHaveLength(1);
+  expect(final.computer).toEqual(["new", "anchor", "alApha", "bPEERrBavo"]);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
 }, 20_000);

@@ -240,6 +240,7 @@ export interface ArtifactBodyMaterialization {
   readonly sources?: readonly OwedSource[];
   readonly settledCompletions?: readonly SettledBodyCompletion[];
   readonly workerOwesBodyWork?: true;
+  readonly authoritySnapshot?: Uint8Array;
 }
 
 export interface EpicRuntimeWorkerHost {
@@ -467,6 +468,10 @@ export function startEpicRuntimeWorkerHost(
             : { attachment: held.attachment }),
           ...(held.attachment !== undefined && held.workerOwesBodyWork === true
             ? { workerOwesBodyWork: held.workerOwesBodyWork }
+            : {}),
+          ...(held.attachment !== undefined &&
+          held.authoritySnapshot !== undefined
+            ? { authoritySnapshot: held.authoritySnapshot }
             : {}),
           ...(held.sources === undefined ? {} : { sources: held.sources }),
         },
