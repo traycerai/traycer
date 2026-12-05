@@ -1940,12 +1940,10 @@ useAuthStore.subscribe((state, previous) => {
   if (accountId === previousAccountId) return;
   draftMirrorAccountLifetime += 1;
   if (!landingDraftsUseDesktopProjection()) return;
-  if (accountId !== null && previousAccountId !== null) {
-    // Preserve reading claims until their own effect cleans up. Expiring
-    // them here would let an old cleanup abandon a fresh reader of that head.
-    for (const [key, record] of cloudDraftHeads) {
-      if (record.state === "settled") cloudDraftHeads.delete(key);
-    }
+  // Preserve reading claims until their own effect cleans up. Expiring
+  // them here would let an old cleanup abandon a fresh reader of that head.
+  for (const [key, record] of cloudDraftHeads) {
+    if (record.state === "settled") cloudDraftHeads.delete(key);
   }
   for (const [hostId, entry] of sessions) {
     if (entry.accountId !== accountId) closeDraftMirrorSession(hostId, entry);

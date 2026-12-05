@@ -1411,9 +1411,10 @@ export const useLandingDraftStore = create<LandingDraftStoreState>()(
           workspace: input.workspace,
           workspaceSeedPending: input.workspaceSeedPending ?? false,
           ...freshLandingMirrorState(),
-          // A fresh row with content is dirty by definition: the mirror
-          // adopts and publishes it on the next sweep.
+          // Publish the installed body on the next sweep. An editor edit id
+          // would block main from upgrading an installed recovery's images.
           generation: 1,
+          localContentGeneration: 1,
           closed: input.closed,
           returnedSandbox:
             input.returnedSandbox === null
@@ -2197,6 +2198,7 @@ export function legacyStashLandingRow(input: {
     workspaceSeedPending: false,
     ...freshLandingMirrorState(),
     generation: 1,
+    localContentGeneration: 1,
     closed: true,
     returnedSandbox: null,
     namedHostId: null,
@@ -2249,10 +2251,7 @@ function projectDisplacedRecovery(
     landingDraftEdits: [
       {
         kind: "create",
-        draft: {
-          ...projectLandingDraftForDesktop(draft),
-          localContentEdit: true,
-        },
+        draft: projectLandingDraftForDesktop(draft),
         clearRevision: recovery.clearRevision,
         recovery: recovery.authority,
       },

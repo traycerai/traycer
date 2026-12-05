@@ -241,6 +241,7 @@ async function openWindow(
   const {
     LANDING_DRAFT_PERSIST_KEY,
     applyLandingDraftDesktopProjection,
+    emptyLandingDraftWorkspaceSnapshot,
     resetLandingDraftsForTests,
     setLandingDraftDesktopProjectionBridge,
     useLandingDraftStore,
@@ -308,6 +309,31 @@ async function openWindow(
       if (runtime === null) throw new Error("The fork has no editor runtime");
       runtime.setSnapshot(content("my edit"), { from: 2, to: 2 });
     },
+    installDraft: (id: string) =>
+      act(() => {
+        expect(
+          useLandingDraftStore.getState().installLandingDraft({
+            id,
+            content: content("restored text"),
+            selection: null,
+            lastTouchedAt: 1,
+            settings: null,
+            workspace: emptyLandingDraftWorkspaceSnapshot(),
+            closed: false,
+            returnedSandbox: null,
+            namedHostId: null,
+            durability: "saved",
+          }),
+        ).toBe(true);
+      }),
+    bindAdoptionHost: (hostId: string | null) =>
+      mirror.bindLandingAdoptionHost(hostId),
+    flushMirror: () => mirror.flushDraftMirrorSessions(null),
+    signOut: () =>
+      act(() => {
+        spine.setRequestContext(null);
+        useAuthStore.getState().setSignedOut();
+      }),
     switchAccount: () => act(() => selectAccount(incoming)),
     switchBack: () => act(() => selectAccount(previous)),
     mountCloudIngest: async (
@@ -791,7 +817,16 @@ it("completes a browser cloud head across a batched account round trip", async (
   expect(renderer.cloudHeadReading(probeCloudSummary)).toBe(false);
 });
 
-it("rereads the returned account's cloud head when another account replaced the row", async () => {
+it.each([
+  {
+    name: "rereads the returned account's cloud head when another account replaced the row",
+    signOutBetween: false,
+  },
+  {
+    name: "rereads the returned account's cloud head when both accounts signed out",
+    signOutBetween: true,
+  },
+])("$name", async ({ signOutBetween }) => {
   const { windows, readWindows } = await savedWindowFile();
   const listing = (owner: string | null): DraftDocument[] =>
     owner === incoming
@@ -824,6 +859,7 @@ it("rereads the returned account's cloud head when another account replaced the 
     expect(body(warm.rows())).toEqual(content("account A cloud text")),
   );
   await warm.flushProjection();
+  if (signOutBetween) warm.signOut();
   warm.switchAccount();
   const b = warm.attachTransport(incoming);
   await waitFor(() => expect(b.sessions).toHaveLength(1));
@@ -850,9 +886,83 @@ it("rereads the returned account's cloud head when another account replaced the 
     expect(body(cold.rows())).toEqual(content("account A cloud text")),
   );
 
+  if (signOutBetween) warm.signOut();
   warm.switchBack();
   const a = warm.attachTransport(previous);
   await waitFor(() => expect(a.sessions).toHaveLength(1));
   await waitFor(() => expect(warm.rows()).toEqual(cold.rows()));
   expect(warmReads).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  {
+    name: "keeps an installed draft adopted before the switch but not published",
+    adoptedBeforeSwitch: true,
+  },
+  {
+    name: "adopts an installed draft that had no host before the switch",
+    adoptedBeforeSwitch: false,
+  },
+])("$name", async ({ adoptedBeforeSwitch }) => {
+  const { windows, readWindows } = await savedWindowFile();
+  const warm = await openWindow(
+    previous,
+    windows.landingProjection("first"),
+    () => [],
+    { update: (patch) => windows.update("first", patch) },
+  );
+  const id = "installed-draft";
+  const writes = () =>
+    warm.writes().filter(({ draft }) => draft.draftId === id);
+  const onDisk = async () =>
+    (await readWindows())
+      .landingProjection("first")
+      .landingDrafts.find((draft) => draft.id === id);
+  await waitFor(() => expect(warm.transport.sessions).toHaveLength(1));
+  if (!adoptedBeforeSwitch) warm.bindAdoptionHost(null);
+  warm.installDraft(id);
+  const outgoingFlush = adoptedBeforeSwitch ? warm.flushMirror() : null;
+  if (outgoingFlush !== null) {
+    await waitFor(() =>
+      expect(writes().map(({ owner }) => owner)).toEqual([previous]),
+    );
+  }
+  await warm.flushProjection();
+  const beforeSwitch = await onDisk();
+  expect(beforeSwitch?.content).toEqual(content("restored text"));
+  expect(beforeSwitch?.mirrorHostId).toBe(
+    adoptedBeforeSwitch ? host.hostId : undefined,
+  );
+  expect(beforeSwitch?.localContentEdit).toBe(true);
+
+  warm.switchAccount();
+  warm.bindAdoptionHost(host.hostId);
+  const next = warm.attachTransport(incoming);
+  await waitFor(() => expect(next.sessions).toHaveLength(1));
+  await waitFor(() =>
+    expect(warm.rows()).toContainEqual({
+      id,
+      body: content("restored text"),
+      hostRevision: 2,
+    }),
+  );
+  expect(writes().filter(({ owner }) => owner === incoming)).toMatchObject([
+    {
+      draft: {
+        portable: {
+          content: content("restored text"),
+        },
+      },
+      owner: incoming,
+    },
+  ]);
+  warm.oldWrite.resolve();
+  await outgoingFlush;
+  await warm.flushProjection();
+  const acknowledged = await onDisk();
+  expect(acknowledged).toMatchObject({
+    content: content("restored text"),
+    mirrorHostId: host.hostId,
+  });
+  expect(acknowledged?.localContentEdit).toBeUndefined();
 });
