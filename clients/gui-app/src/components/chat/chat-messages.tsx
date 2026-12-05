@@ -2297,19 +2297,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly restored: SavedChatTabScrollState;
     readonly raw: SavedChatTabScrollState | null;
     readonly splitSettled: boolean;
+    readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = listRows.map((row) => row.key);
     const raw =
       pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity);
     const restored = restoreChatTabStateForMount(identity, rowKeys);
     if (raw === null || !savedAnchorTurnWasSplit(raw, rowKeys)) {
-      return { restored, raw, splitSettled: false };
+      return {
+        restored,
+        raw,
+        splitSettled: false,
+        savedMode: raw?.mode ?? null,
+      };
     }
     const split = restoreSplitTurnAnchorForMount(raw, restored, listRows);
     return {
       restored: split.state,
       raw: split.settled ? split.state : raw,
       splitSettled: split.settled,
+      savedMode: raw.mode,
     };
   });
   const restoredTabState = mountRestore.restored;
@@ -2642,7 +2649,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       chatId: taskId,
       mode: initialScrollMode,
       parkedAtEnd: initialParkAtEnd,
-      savedMode: rawSavedTabState?.mode ?? null,
+      savedMode: mountRestore.savedMode,
     });
   });
   useEffect(() => {
@@ -3016,6 +3023,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // LegendList's cached `isAtEnd` never writes this state.
   const onFollowIntentChange = useCallback(
     (isFollowing: boolean): void => {
+      const grant = followLatchRef.current?.takeFollowGrant() ?? null;
+      if (isFollowing && grant !== null) {
+        appLogger.info("[transcript] follow granted", {
+          epicId,
+          chatId: taskId,
+          ...grant,
+        });
+      }
       // Cross-check the rendered mode, not just the cached ref, before
       // taking the fast path: `setTimelineMode` always keeps both in sync,
       // but this guards against any future path that could otherwise leave
@@ -3025,12 +3040,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         (timelineScrollModeRef.current === "following-end") === isFollowing;
       if (isAtEndRef.current === isFollowing && modeAlreadyMatches) return;
       if (isFollowing) {
-        // The latch's grant line carries no chat: this one, written in the
-        // same task, says which transcript it was.
-        appLogger.info("[transcript] follow granted by the list", {
-          epicId,
-          chatId: taskId,
-        });
         setFollowingEndFromTimelinePosition();
       } else {
         // A following-to-free transition is NOT necessarily reader intent -
@@ -4524,8 +4533,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (replay.mode === "following-end") {
-      logEndNavigation("visibility-replay");
-      void chatTimelineRef.current?.scrollToEnd({ animated: false });
+      const list = chatTimelineRef.current;
+      if (list !== null) {
+        logEndNavigation("visibility-replay");
+        void list.scrollToEnd({ animated: false });
+      }
       return;
     }
     if (replay.anchorMessageId === null) return;

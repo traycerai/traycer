@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from "react";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
-import { appLogger } from "@/lib/logger";
+import type { AppLogFields } from "@/lib/logger";
 import { SANDBOX_SCROLL_GESTURE_EVENT } from "@/lib/sandbox/bridge-host";
 
 /** Matches the library's own strict-edge tolerance (`EDGE_POSITION_EPSILON`
@@ -252,6 +252,9 @@ export interface ChatTimelineFollowLatch {
   /** Whether an end correction's LegendList `scrollToEnd` is still queued or
    *  in flight - geometry the library has yet to apply. */
   readonly hasPendingEndCorrection: () => boolean;
+  /** What turned follow on last, once: the path, the geometry and the holds
+   *  at that moment. `null` when nothing has since it was last taken. */
+  readonly takeFollowGrant: () => AppLogFields | null;
   /** Routes every native or library scroll report through this authority. */
   readonly observeLiveGeometry: () => void;
   /** The latest turn finished: a reader the end fell onto while it ran, and
@@ -1494,6 +1497,7 @@ export function useChatTimelineFollowLatch(
   const correctionGenerationRef = useRef(0);
   const readerGestureGenerationRef = useRef(0);
   const lastReaderInputAtRef = useRef<number | null>(null);
+  const lastFollowGrantRef = useRef<AppLogFields | null>(null);
   // Where a reader's own departure stands, until it ends: they follow again,
   // arrive at the end, gesture toward it, or the turn's rest finds them at
   // the strict bottom with no report of theirs owed. Each report of theirs off the strict bottom moves it
@@ -1834,13 +1838,14 @@ export function useChatTimelineFollowLatch(
   );
 
   // A detached reader becoming a following one is the transition a reader
-  // feels, and nothing else records which path made it.
+  // feels. What made it is kept for the host, which knows the chat, to log
+  // from `onFollowIntentChange` (`takeFollowGrant`).
   const grantFollow = useCallback(
     (cause: ChatTimelineFollowGrantCause): void => {
       if (!permissionRef.current) {
         const node = listRef.current?.getScrollableNode();
         const lastReaderInputAt = lastReaderInputAtRef.current;
-        appLogger.info("[transcript] follow granted", {
+        lastFollowGrantRef.current = {
           cause,
           scrollTop: node?.scrollTop ?? null,
           scrollHeight: node?.scrollHeight ?? null,
@@ -1852,7 +1857,7 @@ export function useChatTimelineFollowLatch(
           reattachSuppressed: isReattachSuppressed?.() === true,
           correctionSuppressed: isCorrectionSuppressed?.() === true,
           layoutHeld: isLayoutHeld(),
-        });
+        };
       }
       setFollowIntent(true);
     },
@@ -1896,6 +1901,12 @@ export function useChatTimelineFollowLatch(
     const node = listRef.current?.getScrollableNode();
     if (node) takeOwedDeparture(readScrollGeometry(node));
   }, [listRef, takeOwedDeparture]);
+
+  const takeFollowGrant = useCallback((): AppLogFields | null => {
+    const grant = lastFollowGrantRef.current;
+    lastFollowGrantRef.current = null;
+    return grant;
+  }, []);
 
   const setExplicitFollowIntent = useCallback(
     (isFollowing: boolean): void => {
@@ -3588,6 +3599,7 @@ export function useChatTimelineFollowLatch(
       completeOwnedEndNavigation,
       isAtStrictEnd,
       hasPendingEndCorrection,
+      takeFollowGrant,
       observeLiveGeometry,
       reconcileTurnAtRest,
       setWindowInvalidated,
@@ -3610,6 +3622,7 @@ export function useChatTimelineFollowLatch(
       reconcileTurnAtRest,
       setExplicitFollowIntent,
       setWindowInvalidated,
+      takeFollowGrant,
     ],
   );
 }
