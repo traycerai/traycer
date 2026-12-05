@@ -37,14 +37,23 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { HostNotificationsCloudFeedRow } from "@traycer/protocol/host/notifications/contracts";
+import {
+  organizationCommandSchema,
+  type OrganizationView,
+} from "@traycer/protocol/host/organization/contracts";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { useRoutedStreamClient } from "@/hooks/host/use-pool-tier";
+import {
+  useOrganization,
+  useOrganizationView,
+} from "@/hooks/organization/organization-context";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { readHostServingDecision } from "@/lib/host/serving-decision";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { notificationsMutationKeys } from "@/lib/query-keys/notifications-mutation-keys";
+import { organizationKeys } from "@/lib/query-keys/organization-query-keys";
 import { NotificationsSessionProvider } from "@/providers/notifications-session-provider";
 import { stageNotificationPartitionFloors } from "@/providers/__tests__/notification-partition-floors";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -76,6 +85,21 @@ const cloudFeedMethod = "host.notifications.cloudFeed.subscribe";
 const cloudMarkReadMethod = "host.notifications.cloudFeed.markRead";
 const partitionVersion = { major: 1, minor: 2 };
 const organizationVersion = { major: 1, minor: 1 };
+const organizationUnaryManifest = {
+  "organization.command": organizationVersion,
+  "organization.read": organizationVersion,
+  "organization.refresh": organizationVersion,
+};
+const organizationView: OrganizationView = {
+  catalog: [],
+  groups: { version: "0", groups: [], memberships: [] },
+  appearances: [],
+  taskLabels: {},
+  ready: true,
+  authenticationRequired: false,
+  pending: [],
+  failures: [],
+};
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",
@@ -89,12 +113,14 @@ vi.mock(
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  const getBinding = () =>
+    harness.hostClient === null
+      ? null
+      : { hostClient: harness.hostClient, directory };
   return {
     ...actual,
-    useHostBinding: () =>
-      harness.hostClient === null
-        ? null
-        : { hostClient: harness.hostClient, directory },
+    getHostBindingSnapshot: getBinding,
+    useHostBinding: getBinding,
     useHostClient: () =>
       requireHostClient().createRequesterForHostId(computer.hostId),
     useAuthService: () => auth,
@@ -216,7 +242,7 @@ function setup(options: { withPool: boolean; computerHasCloudFeed: boolean }) {
   if (options.withPool) {
     recordNegotiatedHostManifest(poolEntry.hostId, {
       [cloudMarkReadMethod]: { major: 1, minor: 1 },
-      "organization.command": organizationVersion,
+      ...organizationUnaryManifest,
     });
     recordNegotiatedStreamMethodVersions(
       poolEntry.hostId,
@@ -242,6 +268,12 @@ function setup(options: { withPool: boolean; computerHasCloudFeed: boolean }) {
     requestId: () => "notification-routing-test",
     handlers: {
       [cloudMarkReadMethod]: () => ({ status: "applied", version: 2 }),
+      "organization.command": ({ commandId }) => ({
+        commandId,
+        disposition: "durably-accepted",
+      }),
+      "organization.read": () => organizationView,
+      "organization.refresh": () => organizationView,
     },
   });
   const findHostById = (hostId: string): HostDirectoryEntry | null => {
@@ -330,6 +362,58 @@ function MarkCloudRowRead() {
     >
       Mark cloud row as read
     </button>
+  );
+}
+
+function OrganizationControls() {
+  const organization = useOrganization();
+  const editStatus = useOrganizationView(
+    (view) => view?.failures[0]?.message ?? view?.pending[0]?.status ?? "",
+    Object.is,
+  );
+  const disabled = organization?.supported !== true;
+  return (
+    <>
+      <output>{editStatus}</output>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() =>
+          void organization?.command({
+            kind: "groups",
+            operations: [
+              {
+                operation: "create",
+                groupId: "routing-test-group",
+                name: "Routing test group",
+                color: "#4488cc",
+                position: 0,
+              },
+            ],
+          })
+        }
+      >
+        Create group
+      </button>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() =>
+          void organization?.client.request("organization.read", {
+            taskIds: [],
+          })
+        }
+      >
+        Read organization
+      </button>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => void organization?.refresh()}
+      >
+        Refresh organization
+      </button>
+    </>
   );
 }
 
@@ -430,45 +514,161 @@ describe("routing with separate unary and stream handshakes", () => {
     },
   );
 
-  it("moves both organization subscriptions when the app serving computer advertises the stream", () => {
-    const { computerStream, poolStream, queryClient } = setup({
-      withPool: true,
-      computerHasCloudFeed: false,
-    });
-    const computerRecovery = vi.spyOn(
-      computerStream,
-      "subscribeAvailabilityRecovered",
-    );
-    const releasePoolRecovery = vi.fn();
-    vi.spyOn(poolStream, "subscribeAvailabilityRecovered").mockReturnValue(
-      releasePoolRecovery,
-    );
-    render(
-      <QueryClientProvider client={queryClient}>
-        <OrganizationProvider>{null}</OrganizationProvider>
-      </QueryClientProvider>,
-    );
-
-    const subscription = {
-      method: "organization.subscribe",
-      params: { taskIds: [] },
-    };
-    expect(poolStream.subscribes).toEqual([subscription]);
-    expect(computerStream.subscribes).toEqual([]);
-    expect(computerRecovery).not.toHaveBeenCalled();
-
-    act(() => {
-      recordNegotiatedStreamMethodVersions(
-        computer.hostId,
-        new Map([["organization.subscribe", organizationVersion]]),
+  it.each(["stream-first", "unary-first"] as const)(
+    "keeps organization operations on the subscription peer with %s negotiation",
+    async (order) => {
+      const { computerStream, poolStream, queryClient, messenger } = setup({
+        withPool: true,
+        computerHasCloudFeed: false,
+      });
+      const computerRecovery = vi.spyOn(
+        computerStream,
+        "subscribeAvailabilityRecovered",
       );
-    });
+      const releasePoolRecovery = vi.fn();
+      vi.spyOn(poolStream, "subscribeAvailabilityRecovered").mockReturnValue(
+        releasePoolRecovery,
+      );
+      render(
+        <QueryClientProvider client={queryClient}>
+          <OrganizationProvider>
+            <OrganizationControls />
+          </OrganizationProvider>
+        </QueryClientProvider>,
+      );
 
-    expect(computerStream.subscribes).toEqual([subscription]);
-    expect(computerRecovery).toHaveBeenCalledTimes(1);
-    expect(poolStream.sessions[0].closed).toBe(true);
-    expect(releasePoolRecovery).toHaveBeenCalledTimes(1);
-  });
+      const subscription = {
+        method: "organization.subscribe",
+        params: { taskIds: [] },
+      };
+      expect(poolStream.subscribes).toEqual([subscription]);
+      expect(computerStream.subscribes).toEqual([]);
+
+      const createGroup = screen.getByRole("button", { name: "Create group" });
+      const read = screen.getByRole("button", { name: "Read organization" });
+      const refresh = screen.getByRole("button", {
+        name: "Refresh organization",
+      });
+      await waitForOrganizationView(poolEntry.hostId);
+
+      if (order === "unary-first") {
+        advertiseUnary();
+        await exerciseOperations(poolEntry.hostId);
+        expect(poolStream.sessions[0].closed).toBe(false);
+        expect(computerStream.subscribes).toEqual([]);
+        advertiseStream();
+      } else {
+        const previous = messenger.calls.length;
+        advertiseStream();
+        expect(createGroup.hasAttribute("disabled")).toBe(true);
+        fireEvent.click(createGroup);
+        fireEvent.click(read);
+        fireEvent.click(refresh);
+        expect(messenger.calls).toHaveLength(previous);
+        expect(computerRecovery).toHaveBeenCalledTimes(1);
+        expect(poolStream.sessions[0].closed).toBe(true);
+        advertiseUnary();
+      }
+
+      await waitForOrganizationView(computer.hostId);
+      expect(computerStream.subscribes).toEqual([subscription]);
+      expect(computerRecovery).toHaveBeenCalledTimes(1);
+      expect(poolStream.sessions[0].closed).toBe(true);
+      expect(releasePoolRecovery).toHaveBeenCalledTimes(1);
+
+      const { commandId } = await exerciseOperations(computer.hostId);
+      const session = computerStream.sessions[0];
+      function emitView(view: OrganizationView): void {
+        act(() => {
+          session.emit(
+            { kind: "snapshot", hasBinaryPayload: false, view },
+            null,
+          );
+        });
+      }
+
+      emitView({
+        ...organizationView,
+        pending: [
+          { commandIds: [commandId], scope: "groups", status: "queued" },
+        ],
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("status").textContent).toBe("queued");
+      });
+
+      emitView({
+        ...organizationView,
+        failures: [
+          {
+            commandIds: [commandId],
+            scope: "groups",
+            reason: "conflict",
+            message: "Group changed elsewhere",
+          },
+        ],
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("status").textContent).toBe(
+          "Group changed elsewhere",
+        );
+      });
+
+      function advertiseStream(): void {
+        act(() => {
+          recordNegotiatedStreamMethodVersions(
+            computer.hostId,
+            new Map([["organization.subscribe", organizationVersion]]),
+          );
+        });
+      }
+
+      function advertiseUnary(): void {
+        act(() => {
+          recordNegotiatedHostManifest(
+            computer.hostId,
+            organizationUnaryManifest,
+          );
+        });
+      }
+
+      async function waitForOrganizationView(hostId: string): Promise<void> {
+        await waitFor(() => {
+          expect(
+            queryClient.getQueryData(organizationKeys.view(hostId, userId)),
+          ).toEqual(organizationView);
+        });
+      }
+
+      async function exerciseOperations(hostId: string) {
+        const previous = messenger.calls.length;
+        const mutationCache = queryClient.getMutationCache();
+        const commandKey = { mutationKey: organizationKeys.command() };
+        fireEvent.click(read);
+        fireEvent.click(refresh);
+        fireEvent.click(createGroup);
+        await waitFor(() => {
+          expect(mutationCache.findAll(commandKey).at(-1)?.state.status).toBe(
+            "success",
+          );
+          const calls = messenger.calls.slice(previous);
+          expect(calls.map(({ method }) => method).sort()).toEqual([
+            "organization.command",
+            "organization.read",
+            "organization.refresh",
+          ]);
+          expect(
+            calls.map(({ authority }) => authority.endpoint.hostId),
+          ).toEqual([hostId, hostId, hostId]);
+        });
+        return organizationCommandSchema.parse(
+          messenger.calls
+            .slice(previous)
+            .find(({ method }) => method === "organization.command")?.params,
+        );
+      }
+    },
+  );
 
   it.each([
     "chat.serving.subscribe",

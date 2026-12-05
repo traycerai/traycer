@@ -169,7 +169,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(51);
+    ).toHaveLength(48);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -228,19 +228,20 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 23]);
-    expect(accountWideMethods).toHaveLength(51);
+    expect(accountWideMethods).toHaveLength(48);
     expect(
       fixtures.map(
         (fixture) =>
           accountWideMethods.filter((method) => fixture.has(method)).length,
       ),
-    ).toEqual([9, 49, 18]);
+    ).toEqual([6, 46, 15]);
     expect(
       fixtures.map((fixture) =>
         [...fixture].filter(
           (method) =>
             !accountWideMethods.includes(method) &&
-            hostRpcRouteOf(method) !== "addressed-peer",
+            hostRpcRouteOf(method) !== "addressed-peer" &&
+            hostRpcRouteOf(method) !== "account-wide-stream",
         ),
       ),
     ).toEqual([[], [], []]);
@@ -399,12 +400,26 @@ describe("decideHostRpcDispatch", () => {
                 {
                   servingPeer: servingCase.peer,
                   servingPeerMethods: servingCase.methods,
+                  servingPeerStreamMethods: null,
                   servingPeerEnvironmentId: servingCase.environmentId,
                 },
                 servingCase.callEnvironmentId,
               );
               let expected: typeof result;
               switch (route) {
+                case "account-wide-stream":
+                  expected =
+                    plan.pool !== null
+                      ? { kind: "dispatch", entry: plan.pool }
+                      : target === null
+                        ? {
+                            kind: "refuse",
+                            code: "RPC_ERROR",
+                            message:
+                              "Cannot call host RPC without an active host",
+                          }
+                        : { kind: "dispatch", entry: target };
+                  break;
                 case "account-wide":
                   if (plan.pool === null) {
                     expected =
