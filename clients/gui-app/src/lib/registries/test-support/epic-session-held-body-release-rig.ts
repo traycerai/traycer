@@ -55,6 +55,7 @@ import {
   poolStatusLaneSnapshot,
   type CapturedPoolBodyLane,
   type CapturedPoolTaskSession,
+  type PoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 
 /** The paragraphs of a server's copy of the document. */
@@ -257,6 +258,7 @@ export interface SeedOptions {
 }
 
 export interface ReleaseRig {
+  readonly transportSpy: PoolTaskTransportSpy;
   readonly artifactId: string;
   readonly companionArtifactId: string | null;
   /** The window's edit, made in the editor the tile shows. */
@@ -876,6 +878,7 @@ export async function openReleaseRig(
   });
 
   return {
+    transportSpy: spy,
     artifactId,
     companionArtifactId,
     computerBodyLanes: () => computerSession?.bodyLanes ?? [],

@@ -3236,6 +3236,7 @@ export function createOpenEpicStore(
           isWritablePermissionRole(state.permissionRole)) &&
         (captures.length === 0 ||
           rooms?.readOnlyByArtifactId?.[artifactId] !== true) &&
+        Object.hasOwn(state.artifacts.byId, artifactId) &&
         !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
         (!Object.hasOwn(sourceState.artifacts.byId, artifactId) ||
           sourceKind === successorKind) &&
