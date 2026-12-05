@@ -55,6 +55,9 @@ export interface StagedBodySettlement {
 }
 
 type AcceptedAdmission = Exclude<Admission, { kind: "refused" }>;
+type SendAdmission =
+  | AcceptedAdmission
+  | { readonly kind: "refused"; readonly grantSuperseded?: true };
 type Materialize = RuntimeWorkerCallResponse<"body/materialize"> & {
   readonly settledCompletions?: readonly Readonly<{
     id: CompletionId;
@@ -287,7 +290,7 @@ interface Options {
     readonly target: BodyTarget;
     readonly edit: { readonly sequence: number; readonly update: Uint8Array };
     readonly completion: ReplayCompletion | undefined;
-  }) => Promise<Admission>;
+  }) => Promise<SendAdmission>;
   readonly install: (input: {
     readonly key: string;
     readonly target: BodyTarget;
@@ -886,7 +889,7 @@ export function createNamedBodyObligations(options: Options) {
     room: Room,
     pending: PendingSettlement,
     expected: WriteBinding,
-    receipt: Admission | null,
+    receipt: SendAdmission | null,
   ): void {
     if (!roomIsCurrent(room, expected)) return;
     const current = room.pending === pending;
@@ -895,6 +898,16 @@ export function createNamedBodyObligations(options: Options) {
     if (current) {
       pending.sending = false;
       if (receipt === null || receipt.kind === "refused") {
+        if (
+          receipt?.kind === "refused" &&
+          receipt.grantSuperseded &&
+          room.hold === pending.target.hold
+        ) {
+          // This grant cannot admit the settlement. Keep the displayed body
+          // and its cuts until materialization installs the current grant.
+          room.hold = null;
+          room.cursor += 1;
+        }
         if (room.cursor > pending.cursor) drive(room);
       } else if (room.pending === null) {
         drive(room);

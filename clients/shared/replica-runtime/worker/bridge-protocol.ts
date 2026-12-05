@@ -1454,6 +1454,8 @@ export type ReplayCompletion = Readonly<{
     | Readonly<{ kind: "equal"; comparedViewSnapshot: Uint8Array }>;
 }>;
 
+export const SUPERSEDED_BODY_GRANT = "artifact body grant was superseded";
+
 export type Admission =
   | Readonly<{ kind: "refused" }>
   | Readonly<{ kind: "worker-owned"; dirtyRevision: number }>
