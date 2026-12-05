@@ -1,4 +1,4 @@
-import type { OwedBodyWork } from "./owed-body-work";
+import type { BodyCarryAttempt, OwedBodyWork } from "./owed-body-work";
 import * as Y from "yjs";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 import type { RendererBodyCutRef } from "./renderer-body-cut";
@@ -22,16 +22,21 @@ export interface StagedBodyCarryBatch<Placement> {
   readonly unplacedCarries: Placement[];
 }
 
+interface CarryCandidate {
+  readonly candidate: Y.Doc;
+  readonly authority: Y.Snapshot | null;
+  readonly attempt?: BodyCarryAttempt;
+}
+
 export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   artifactId: string,
-  target:
-    | Y.Doc
-    | { readonly candidate: Y.Doc; readonly authority: Y.Snapshot | null },
+  target: Y.Doc | CarryCandidate,
   carries: readonly Placement[],
 ): StagedBodyCarryBatch<Placement> {
   const doc = "candidate" in target ? target.candidate : target;
   const initial = Y.snapshot(doc);
-  const authority = "candidate" in target ? target.authority : initial;
+  const candidate =
+    "candidate" in target ? target : { candidate: doc, authority: initial };
   const seedSnapshot = Y.encodeSnapshot(initial);
   if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
     return {
@@ -46,7 +51,7 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
   const unplacedCarries: Placement[] = [];
   for (const carry of carries) {
     if (carry.isCurrent?.() === false) continue;
-    const placed = stageCarry(artifactId, carry, doc, authority);
+    const placed = stageCarry(artifactId, carry, candidate);
     if (placed.kind === "unplaced") {
       unplacedCarries.push(carry);
       continue;
@@ -69,8 +74,7 @@ export function stageBodyCarries<Placement extends BodyCarryPlacement>(
 function stageCarry(
   artifactId: string,
   carry: BodyCarryPlacement,
-  doc: Y.Doc,
-  authority: Y.Snapshot | null,
+  { candidate: doc, authority, attempt }: CarryCandidate,
 ) {
   return carry.work.place(
     doc,
@@ -78,6 +82,7 @@ function stageCarry(
     (source, candidate) =>
       stageArtifactBodyReplay(artifactId, candidate, source, []),
     {
+      attempt,
       readSource: (source) =>
         readArtifactBodyReplayProof(source, artifactId)?.snapshot ?? null,
       raw: carry.authored?.capture()?.rawUpdate,
