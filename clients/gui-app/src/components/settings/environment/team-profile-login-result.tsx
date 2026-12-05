@@ -378,11 +378,11 @@ function MissingTeamLoginProfile(props: {
         action={null}
       />
     );
-  // A switch to an existing account waits for its row to show the Use confirmation.
+  // A switch to an existing account waits for its row to show the Use confirmation; a restored profile waits for its row to select it.
   return <MutedAgentSpinner />;
 }
 
-/** A confirmed sign-in can close before its row arrives. The picked color is saved when the row appears. */
+/** A new confirmed sign-in can close before its row arrives; the picked color is saved when the row appears. A restored profile keeps its color and waits for its row. */
 function useUnlistedTeamSignIn(args: {
   readonly read: NamedProfileRead | null;
   readonly profile: ProviderProfile | null;
