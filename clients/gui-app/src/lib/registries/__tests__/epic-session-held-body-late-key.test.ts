@@ -519,7 +519,7 @@ it("keeps a held writable editor accepting keys while the successor is read-only
 }, 20_000);
 
 it("stops the held editor when the successor revokes access", async () => {
-  const rig = await openHeldSuccessor("held-revoked-editor", false);
+  const rig = await openHeldSuccessor("held-revoked-editor", true);
   const registry = __getOpenEpicRegistryForTests();
   const held = registry.heldArtifactBody(
     "epic-held-revoked-editor",

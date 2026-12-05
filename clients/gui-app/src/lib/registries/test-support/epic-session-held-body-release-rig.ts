@@ -221,7 +221,15 @@ export interface ReleaseRigSnapshot {
   readonly carrySources: number;
 }
 
+type ReleaseBodyFactory = (
+  artifactId: string,
+  paragraphs: readonly string[],
+  clientId: number,
+) => Y.Doc;
+
 export interface SeedOptions {
+  readonly makeBody?: ReleaseBodyFactory;
+  readonly afterSeedBeforeReact?: (handle: OpenEpicStoreHandle) => void;
   /** The paragraphs of the computer's copy. */
   readonly paragraphs: readonly string[];
   readonly companionParagraphs?: readonly string[];
@@ -345,6 +353,7 @@ export interface ReleaseRigOptions {
   readonly recordMountedEditor?: boolean;
   /** Advertise the cloud durability needed by real comment-room tests. */
   readonly cloudDurability?: boolean;
+  readonly makeBody?: ReleaseBodyFactory;
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -420,8 +429,16 @@ export async function openReleaseRig(
 
   const bodyOf = (doc: Y.Doc) =>
     doc.getXmlFragment(artifactBodyFragmentName(artifactId));
-  const served = (clientId: number, paragraphs: readonly string[]) => {
-    const doc = paragraphBodyDoc(artifactId, paragraphs, clientId);
+  const served = (
+    clientId: number,
+    paragraphs: readonly string[],
+    makeBody: ReleaseBodyFactory | undefined,
+  ) => {
+    const doc = (makeBody ?? options.makeBody ?? paragraphBodyDoc)(
+      artifactId,
+      paragraphs,
+      clientId,
+    );
     onTestFinished(() => doc.destroy());
     return doc;
   };
@@ -708,7 +725,7 @@ export async function openReleaseRig(
   };
 
   const source = await openHost("host-a", 0, `${name}-first-epoch`);
-  const sourceDoc = served(base, initialParagraphs);
+  const sourceDoc = served(base, initialParagraphs, undefined);
   await act(async () => {
     sendDoc(source.lane, source.guid, sourceDoc, {
       position: undefined,
@@ -729,7 +746,7 @@ export async function openReleaseRig(
   }
 
   // w2 on the pool.
-  const poolDoc = served(base + 1, initialParagraphs);
+  const poolDoc = served(base + 1, initialParagraphs, undefined);
   const poolBeforeOtherWindow = { vector: Y.encodeStateVector(poolDoc) };
   const openOnPool = async () => {
     const opened = await openHost(POOL_HOST_ID, 1, `${name}-pool`);
@@ -964,7 +981,7 @@ export async function openReleaseRig(
     },
     secondPoolSeeds: async (paragraphs, position) => {
       const next = await openHost(POOL_HOST_ID, 3, `${name}-pool-2`);
-      const doc = served(base + 5, paragraphs);
+      const doc = served(base + 5, paragraphs, undefined);
       computerRef.doc = doc;
       computerRef.lane = next.lane;
       computerRef.worker = next.worker;
@@ -1031,7 +1048,7 @@ export async function openReleaseRig(
       await waitFor(() => expect(live()?.authorityEpoch).toBe(nextEpoch));
       const lane = live();
       assertTestFixture(lane, "expected the computer's body lane");
-      const returned = served(base + 4, paragraphs);
+      const returned = served(base + 4, paragraphs, undefined);
       computerRef.doc = returned;
       computerRef.lane = lane;
       computerRef.worker = source.worker;
@@ -1133,7 +1150,7 @@ export async function openReleaseRig(
         base + 11,
         false,
       );
-      const doc = served(base + 3, seed.paragraphs);
+      const doc = served(base + 3, seed.paragraphs, seed.makeBody);
       computerRef.doc = doc;
       computerRef.lane = computer.lane;
       computerRef.worker = computer.worker;
@@ -1151,6 +1168,7 @@ export async function openReleaseRig(
         });
         seedCompanion();
         await computer.worker.flush();
+        seed.afterSeedBeforeReact?.(computer.handle);
       });
       await serveComputer();
     },
@@ -1182,7 +1200,7 @@ export async function openReleaseRig(
         old.session.status.onSnapshot(statusSnapshot(nextEpoch), true);
       });
       const next = await openHost(POOL_HOST_ID, 2, nextEpoch);
-      const doc = served(base + 6, seed.paragraphs);
+      const doc = served(base + 6, seed.paragraphs, undefined);
       computerRef.doc = doc;
       computerRef.lane = next.lane;
       computerRef.worker = next.worker;
