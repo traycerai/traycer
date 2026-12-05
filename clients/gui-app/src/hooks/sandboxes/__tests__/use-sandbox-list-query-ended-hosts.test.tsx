@@ -27,6 +27,11 @@ import {
   sandboxListReadSentAt,
   useSandboxList,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxControlOperation,
+  useSandboxOperation,
+} from "@/hooks/sandboxes/use-sandbox-operation";
+import { sandboxMutationKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   endedSandboxHost,
@@ -136,6 +141,155 @@ describe("the sandbox list query", () => {
     });
     await waitFor(() => {
       expect(sandboxListReadSentAt(result.current.data)).toBe(9_000);
+    });
+    clock.mockRestore();
+  });
+
+  it("clears only visible Resume on a fresh awake list and keeps a later failure visible", async () => {
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(1_000);
+    const row = sandboxSummaryFixture({
+      id: "sbx-resume-visible",
+      state: "awake",
+    });
+    state.binding?.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [row] },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () => ({
+        control: useSandboxControlOperation(row.id),
+        raw: useSandboxOperation(row.id),
+      }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.control).toBeNull());
+
+    const response = Promise.withResolvers<void>();
+    const mutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: sandboxMutationKeys.verb(row.id),
+      mutationFn: () => response.promise,
+      onMutate: () => ({ userId: "u-me" }),
+    });
+    clock.mockReturnValue(2_000);
+    let completion = Promise.resolve();
+    act(() => {
+      completion = mutation.execute("resume");
+    });
+    await waitFor(() => expect(result.current.control?.kind).toBe("pending"));
+    expect(result.current.raw?.kind).toBe("pending");
+
+    const freshAwake = Promise.withResolvers<{
+      kind: "ok";
+      response: { sandboxes: (typeof row)[] };
+    }>();
+    state.binding?.auth.listSandboxes.mockImplementationOnce(
+      () => freshAwake.promise,
+    );
+    clock.mockReturnValue(3_000);
+    const refreshed = result.current.control;
+    expect(refreshed?.kind).toBe("pending");
+    let refresh = Promise.resolve();
+    act(() => {
+      refresh = queryClient.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(2),
+    );
+    act(() => {
+      freshAwake.resolve({ kind: "ok", response: { sandboxes: [row] } });
+    });
+    await refresh;
+    await waitFor(() => expect(result.current.control).toBeNull());
+    expect(result.current.raw?.kind).toBe("pending");
+
+    await act(async () => {
+      response.reject(new Error("resume response failed late"));
+      await completion.catch(() => undefined);
+    });
+    await waitFor(() =>
+      expect(result.current.control).toMatchObject({
+        kind: "failed",
+        verb: "resume",
+      }),
+    );
+    clock.mockRestore();
+  });
+
+  it("keeps another pending operation visible on awake and drops it when the account changes", async () => {
+    const clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(1_000);
+    const row = sandboxSummaryFixture({
+      id: "sbx-start-visible",
+      state: "awake",
+    });
+    state.binding?.auth.listSandboxes.mockResolvedValueOnce({
+      kind: "ok",
+      response: { sandboxes: [row] },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useSandboxControlOperation(row.id), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(1),
+    );
+
+    const response = Promise.withResolvers<void>();
+    const mutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: sandboxMutationKeys.verb(row.id),
+      mutationFn: () => response.promise,
+      onMutate: () => ({ userId: "u-me" }),
+    });
+    clock.mockReturnValue(2_000);
+    let completion = Promise.resolve();
+    act(() => {
+      completion = mutation.execute("start");
+    });
+    await waitFor(() => expect(result.current?.kind).toBe("pending"));
+
+    const freshAwake = Promise.withResolvers<{
+      kind: "ok";
+      response: { sandboxes: readonly (typeof row)[] };
+    }>();
+    state.binding?.auth.listSandboxes.mockImplementationOnce(
+      () => freshAwake.promise,
+    );
+    clock.mockReturnValue(3_000);
+    let refresh = Promise.resolve();
+    act(() => {
+      refresh = queryClient.invalidateQueries();
+    });
+    await waitFor(() =>
+      expect(state.binding?.auth.listSandboxes).toHaveBeenCalledTimes(2),
+    );
+    act(() => {
+      freshAwake.resolve({ kind: "ok", response: { sandboxes: [row] } });
+    });
+    await refresh;
+    expect(result.current).toMatchObject({ kind: "pending", verb: "start" });
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "u-other", username: "other" },
+      });
+    });
+    await waitFor(() => expect(result.current).toBeNull());
+    await act(async () => {
+      response.resolve();
+      await completion;
     });
     clock.mockRestore();
   });
