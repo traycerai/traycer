@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { Server, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,10 @@ vi.mock("../../store/paths", async (importActual) => {
 
 import { config } from "../../config";
 import { readFeedFloors } from "../feed-floors";
+import {
+  closeFaultServer,
+  startFaultServer,
+} from "./fault-server-test-helpers";
 import {
   makeMldsaKey,
   mldsaSignature,
@@ -27,16 +32,18 @@ import {
 
 const BUCKET = "test-feed-authority";
 const AUTHORITY = `https://storage.googleapis.com/${BUCKET}`;
-const GENERATION = { "x-goog-generation": "1" };
+const GENERATIONS = { host: "1700000000000001", cli: "1700000000000002" };
 
 interface Answer {
   readonly status: number;
-  readonly headers: Record<string, string>;
   readonly body: string;
 }
 
 let answers: Map<string, Answer>;
-let requests: Array<{ url: string; cache: RequestCache | undefined }>;
+let requests: string[];
+// Pinned reads that go to a real local origin instead of `answers`.
+let streamed: Map<string, string>;
+const servers: Server[] = [];
 let minisignKey: FeedSigningKey;
 let mldsaKey: MldsaKey;
 let keysFile: string;
@@ -63,12 +70,16 @@ beforeEach(() => {
   writeKeys({ production: [mldsaKey.publicKeyText] });
   answers = new Map();
   requests = [];
+  streamed = new Map();
+  const localFetch = globalThis.fetch;
   // The whole network: what is not in `answers` is absent.
   vi.stubGlobal(
     "fetch",
     (input: string | URL | Request, init: RequestInit | undefined) => {
       const url = input instanceof Request ? input.url : String(input);
-      requests.push({ url, cache: init?.cache });
+      requests.push(url);
+      const local = streamed.get(url);
+      if (local !== undefined) return localFetch(local, init);
       const answer = answers.get(url);
       return Promise.resolve(
         answer === undefined
@@ -79,8 +90,9 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllGlobals();
+  await Promise.all(servers.splice(0).map(closeFaultServer));
   config.environment = originalEnvironment;
   config.releaseCdnBaseUrl = originalCdnBaseUrl;
   config.hostTrustedPubkeys = originalPubkeys;
@@ -119,12 +131,26 @@ function feedBody(
 
 const valid = (envelope: Envelope) => countersign(envelope, mldsaKey);
 
-function url(origin: string, feed: string): string {
-  return `${origin}/${feed}/versions.signed.json`;
+type Feed = keyof typeof GENERATIONS;
+
+function metadataUrl(feed: Feed): string {
+  return `https://storage.googleapis.com/storage/v1/b/${BUCKET}/o/${feed}%2Fversions.signed.json?fields=generation`;
 }
 
-// Serves both feeds at the authority, the host's countersignature as
-// `hostMldsa` makes it.
+function objectUrl(feed: Feed): string {
+  return `${AUTHORITY}/${feed}/versions.signed.json`;
+}
+
+function pinnedUrl(feed: Feed, generation: string): string {
+  return `${objectUrl(feed)}?generation=${generation}`;
+}
+
+function serve(url: string, body: string): void {
+  answers.set(url, { status: 200, body });
+}
+
+// Serves both feeds' live generation and the object pinned to it, the host's
+// countersignature as `hostMldsa` makes it.
 function serveFeeds(
   signer: FeedSigningKey,
   hostMldsa: (envelope: Envelope) => unknown,
@@ -133,32 +159,22 @@ function serveFeeds(
     ["host", 17, hostMldsa],
     ["cli", 23, valid],
   ] as const) {
-    answers.set(url(AUTHORITY, feed), {
-      status: 200,
-      headers: GENERATION,
-      body: feedBody(feed, revision, signer, mldsa),
-    });
+    const generation = GENERATIONS[feed];
+    serve(metadataUrl(feed), JSON.stringify({ generation }));
+    serve(pinnedUrl(feed, generation), feedBody(feed, revision, signer, mldsa));
   }
 }
 
-function serveHost(change: (served: Answer) => Answer): void {
-  serveFeeds(minisignKey, valid);
-  const served = answers.get(url(AUTHORITY, "host"));
-  if (served === undefined) throw new Error("no host feed to change");
-  answers.set(url(AUTHORITY, "host"), change(served));
-}
-
 describe("readFeedFloors", () => {
-  it("returns the authority's revisions, read uncached from it alone", async () => {
+  it("reads each feed's live generation, then exactly that generation", async () => {
     serveFeeds(minisignKey, valid);
     // A delivery origin that serves other, equally well signed, revisions.
     config.releaseCdnBaseUrl = "https://delivery.example";
-    for (const feed of ["host", "cli"]) {
-      answers.set(url(config.releaseCdnBaseUrl, feed), {
-        status: 200,
-        headers: GENERATION,
-        body: feedBody(feed, 5, minisignKey, valid),
-      });
+    for (const feed of ["host", "cli"] as const) {
+      serve(
+        `${config.releaseCdnBaseUrl}/${feed}/versions.signed.json`,
+        feedBody(feed, 5, minisignKey, valid),
+      );
     }
 
     await expect(readFeedFloors(keysFile, BUCKET)).resolves.toEqual({
@@ -166,38 +182,106 @@ describe("readFeedFloors", () => {
       cliFeedFloor: "23",
     });
     expect(requests).toEqual([
-      { url: url(AUTHORITY, "host"), cache: "no-store" },
-      { url: url(AUTHORITY, "cli"), cache: "no-store" },
+      metadataUrl("host"),
+      pinnedUrl("host", GENERATIONS.host),
+      metadataUrl("cli"),
+      pinnedUrl("cli", GENERATIONS.cli),
     ]);
   });
 
-  // Each answer still carries the validly signed feed, so only the named
-  // property can refuse it.
-  it.each<readonly [string, (served: Answer) => Answer, RegExp]>([
-    [
-      "names no generation",
-      (served) => ({ ...served, headers: {} }),
-      /names no object generation/,
-    ],
-    ["is a 404", (served) => ({ ...served, status: 404 }), /HTTP 404/],
-    ["is a 500", (served) => ({ ...served, status: 500 }), /HTTP 500/],
-    [
-      "is over 8 MiB",
-      (served) => ({
-        ...served,
-        body: served.body + " ".repeat(8 * 1024 * 1024),
-      }),
-      /exceeds the 8388608-byte feed bound/,
-    ],
+  it("takes the live generation's revision over older copies", async () => {
+    serveFeeds(minisignKey, valid);
+    // What a cached public read, or an older generation, would still return.
+    const older = feedBody("host", 16, minisignKey, valid);
+    serve(objectUrl("host"), older);
+    serve(pinnedUrl("host", "1600000000000000"), older);
+
+    await expect(readFeedFloors(keysFile, BUCKET)).resolves.toMatchObject({
+      hostFeedFloor: "17",
+    });
+  });
+
+  it("refuses when the live generation cannot be read, despite older copies", async () => {
+    serveFeeds(minisignKey, valid);
+    const older = feedBody("host", 16, minisignKey, valid);
+    serve(objectUrl("host"), older);
+    serve(pinnedUrl("host", "1600000000000000"), older);
+    answers.delete(pinnedUrl("host", GENERATIONS.host));
+
+    await expect(readFeedFloors(keysFile, BUCKET)).rejects.toThrow("404");
+    expect(requests).toContain(pinnedUrl("host", GENERATIONS.host));
+  });
+
+  it("refuses a pinned read that answers 500", async () => {
+    serveFeeds(minisignKey, valid);
+    const url = pinnedUrl("host", GENERATIONS.host);
+    answers.set(url, { status: 500, body: answers.get(url)?.body ?? "" });
+
+    await expect(readFeedFloors(keysFile, BUCKET)).rejects.toThrow("500");
+  }, 30_000);
+
+  const noGeneration = "the response names no object generation";
+
+  it.each<readonly [string, number, string, string]>([
+    ["is JSON null", 200, "null", noGeneration],
+    ["is an array", 200, "[]", noGeneration],
+    ["is not JSON", 200, "not json", noGeneration],
+    ["names no generation", 200, "{}", noGeneration],
+    ["gives a numeric generation", 200, '{"generation":7}', noGeneration],
+    ["gives generation 0", 200, '{"generation":"0"}', noGeneration],
+    ["gives a non-decimal one", 200, '{"generation":"7a"}', noGeneration],
+    ["is a 404", 404, '{"generation":"7"}', "404"],
+    ["is a 401", 401, '{"generation":"7"}', "401"],
   ])(
-    "refuses an authority answer that %s",
-    async (_name, change, message) => {
-      serveHost(change);
+    "refuses metadata that %s, reading no object",
+    async (_name, status, body, message) => {
+      serveFeeds(minisignKey, valid);
+      answers.set(metadataUrl("host"), { status, body });
 
       await expect(readFeedFloors(keysFile, BUCKET)).rejects.toThrow(message);
+      expect(requests.filter((url) => url !== metadataUrl("host"))).toEqual([]);
     },
     30_000,
   );
+
+  it("stops reading an object that runs past the feed bound", async () => {
+    serveFeeds(minisignKey, valid);
+    const url = pinnedUrl("host", GENERATIONS.host);
+    // A valid envelope, then padding: only the bound can refuse it.
+    const head = answers.get(url)?.body ?? "";
+    const chunk = Buffer.alloc(64 * 1024, " ");
+    const total = 16 * 1024 * 1024;
+    const written: Array<Promise<number>> = [];
+    const stream = async (response: ServerResponse): Promise<number> => {
+      const closed = new Promise<void>((resolve) => {
+        response.once("close", resolve);
+      });
+      let bytes = 0;
+      response.write(head);
+      while (bytes < total && !response.destroyed) {
+        bytes += chunk.length;
+        if (!response.write(chunk)) {
+          await Promise.race([
+            closed,
+            new Promise((resolve) => response.once("drain", resolve)),
+          ]);
+        }
+      }
+      response.end();
+      await closed;
+      return bytes;
+    };
+    const origin = await startFaultServer((_request, response) => {
+      written.push(stream(response));
+    }, servers);
+    streamed.set(url, origin);
+
+    await expect(readFeedFloors(keysFile, BUCKET)).rejects.toThrow(/8388608/);
+    expect(written.length).toBeGreaterThan(0);
+    for (const bytes of await Promise.all(written)) {
+      expect(bytes).toBeLessThan(total);
+    }
+  }, 60_000);
 
   it.each(["Bad_Bucket", ""])(
     "refuses the bucket name '%s' before any fetch",

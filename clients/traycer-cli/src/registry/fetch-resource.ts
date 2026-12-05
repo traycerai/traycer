@@ -34,10 +34,9 @@ import { registryFetch } from "./staging-release-auth";
 
 // Feed envelopes grow with release history; detached signatures and other
 // metadata retain their smaller bound. Both are enforced while streaming.
-export const FEED_ENVELOPE_MAX_BYTES = 8 * 1024 * 1024;
 const FETCH_TEXT_MAX_BYTES = {
   metadata: 1024 * 1024,
-  "feed-envelope": FEED_ENVELOPE_MAX_BYTES,
+  "feed-envelope": 8 * 1024 * 1024,
   "mldsa-sidecar": MLDSA_SIDECAR_MAX_BYTES,
 } as const;
 

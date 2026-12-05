@@ -1,17 +1,20 @@
 import { readFile } from "node:fs/promises";
 import { config, releaseFeedTarget, type ReleaseFeed } from "../config";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
-import { FEED_ENVELOPE_MAX_BYTES, type FetchOptions } from "./fetch-resource";
+import { fetchText } from "./fetch-resource";
 import { parseMldsaPublicKey } from "./mldsa";
 import { readSignedFeed } from "./signed-feed";
 import { parseMinisignPublicKey, type TrustedKeySet } from "./trusted-keys";
 
 // The floors a release build stamps (`scripts/set-deploy-target.cjs`), read
-// from both of this source's release feeds at their authority: the public GCS
-// object the release publishes and every delivery origin replicates, fetched
-// uncached and required to name its generation, as the internal release build
-// reads it. A delivery replica can lag the authority with an older revision
-// that still verifies, which would stamp a lower floor.
+// from both of this source's release feeds at their authority: the GCS object
+// the release publishes and every delivery origin replicates. A delivery
+// replica, or a public read of the object itself, can serve an older copy
+// that still verifies, which would stamp a lower floor. So the object's live
+// generation comes from a metadata read, which Cloud Storage keeps strongly
+// consistent, and the bytes are read pinned to exactly that generation (whose
+// content never changes) through the same bounded transport as every feed
+// read.
 //
 // A feed is accepted only under the minisign keys this source commits and an
 // ML-DSA-65 countersignature under the target's list in `keysFile`
@@ -21,6 +24,7 @@ import { parseMinisignPublicKey, type TrustedKeySet } from "./trusted-keys";
 
 const AUTHORITY_ORIGIN = "https://storage.googleapis.com";
 const BUCKET_NAME = /^[a-z0-9][a-z0-9._-]+$/;
+const GENERATION = /^[1-9][0-9]*$/;
 
 export interface FeedFloors {
   readonly hostFeedFloor: string;
@@ -81,43 +85,46 @@ async function policyRevision(
   const payload = await readSignedFeed({
     feed,
     trustedKeySet: trusted,
-    urls: [`${AUTHORITY_ORIGIN}/${bucket}/${feed}/versions.signed.json`],
-    fetchDocument: readAuthorityObject,
+    urls: [await liveAuthorityUrl(bucket, `${feed}/versions.signed.json`)],
+    fetchDocument: null,
     signal: null,
     onHeartbeat: null,
   });
   return String(payload.policyRevision);
 }
 
-async function readAuthorityObject(
-  url: string,
-  opts: FetchOptions,
-): Promise<string> {
-  const response = await fetch(url, {
-    cache: "no-store",
-    signal: opts.signal ?? undefined,
-  });
-  if (!response.ok) {
-    throw authorityReadError(url, `HTTP ${response.status}`);
+async function liveAuthorityUrl(bucket: string, key: string): Promise<string> {
+  const metadataUrl = `${AUTHORITY_ORIGIN}/storage/v1/b/${bucket}/o/${encodeURIComponent(key)}?fields=generation`;
+  const generation = generationOf(
+    await fetchText(metadataUrl, { signal: null, onHeartbeat: null }),
+  );
+  if (generation === null) {
+    throw cliError({
+      code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
+      message: `feed authority read failed at ${metadataUrl}: the response names no object generation`,
+      details: { url: metadataUrl },
+      exitCode: 1,
+    });
   }
-  if (response.headers.get("x-goog-generation") === null) {
-    throw authorityReadError(url, "the response names no object generation");
-  }
-  const body = Buffer.from(await response.arrayBuffer());
-  if (body.byteLength > FEED_ENVELOPE_MAX_BYTES) {
-    throw authorityReadError(
-      url,
-      `${body.byteLength} bytes exceeds the ${FEED_ENVELOPE_MAX_BYTES}-byte feed bound`,
-    );
-  }
-  return body.toString("utf8");
+  return `${AUTHORITY_ORIGIN}/${bucket}/${key}?generation=${generation}`;
 }
 
-function authorityReadError(url: string, detail: string): Error {
-  return cliError({
-    code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
-    message: `feed authority read failed at ${url}: ${detail}`,
-    details: { url, detail },
-    exitCode: 1,
-  });
+function generationOf(metadata: string): string | null {
+  let document: unknown;
+  try {
+    document = JSON.parse(metadata);
+  } catch {
+    return null;
+  }
+  if (
+    document === null ||
+    typeof document !== "object" ||
+    !("generation" in document)
+  ) {
+    return null;
+  }
+  const { generation } = document;
+  return typeof generation === "string" && GENERATION.test(generation)
+    ? generation
+    : null;
 }

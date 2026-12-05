@@ -864,15 +864,21 @@ describe.skipIf(process.platform === "win32")(
           ),
         });
       };
-      const feeds = new Map([
-        [`/${BUCKET}/host/versions.signed.json`, feed("host", 17)],
-        [`/${BUCKET}/cli/versions.signed.json`, feed("cli", 23)],
+      const object = (name: string, generation: string): string =>
+        `/${BUCKET}/${name}/versions.signed.json?generation=${generation}`;
+      const metadata = (name: string): string =>
+        `/storage/v1/b/${BUCKET}/o/${name}%2Fversions.signed.json?fields=generation`;
+      const answers = new Map([
+        [metadata("host"), '{"generation":"101"}'],
+        [object("host", "101"), feed("host", 17)],
+        [metadata("cli"), '{"generation":"202"}'],
+        [object("cli", "202"), feed("cli", 23)],
       ]);
+      const requested: string[] = [];
       const server = createServer((request, response) => {
-        const body = feeds.get(request.url ?? "");
-        response.writeHead(body === undefined ? 404 : 200, {
-          "x-goog-generation": "1",
-        });
+        requested.push(request.url ?? "");
+        const body = answers.get(request.url ?? "");
+        response.writeHead(body === undefined ? 404 : 200);
         response.end(body);
       });
       await new Promise<void>((resolve) => {
@@ -896,7 +902,7 @@ describe.skipIf(process.platform === "win32")(
             '  if (url.origin !== "https://storage.googleapis.com") {',
             "    throw new Error(`unexpected fetch ${url.href}`);",
             "  }",
-            `  return real("http://127.0.0.1:${address.port}" + url.pathname, init);`,
+            `  return real("http://127.0.0.1:${address.port}" + url.pathname + url.search, init);`,
             "}) as typeof fetch;",
             "",
           ].join("\n"),
@@ -925,6 +931,7 @@ describe.skipIf(process.platform === "win32")(
           },
         );
 
+        expect(requested).toEqual([...answers.keys()]);
         expect(stamped.stdout).toContain(
           "Verified feed floors: host 17, cli 23",
         );
