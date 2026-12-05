@@ -58,6 +58,12 @@ interface TraycerMobileBakedConfig {
    * presence in the bundle is not a leak.
    */
   readonly sentryDsn: string;
+  /**
+   * The commit a release lane built from (`GITHUB_SHA`), or `""` for a build
+   * made outside CI. Tagged on every Sentry event, because many staging
+   * builds share one version and so one release name.
+   */
+  readonly buildCommit: string;
   /** Dev host scaffolding, or `null` in shipped (staging/production) builds. */
   readonly devHost: TraycerMobileDevHost | null;
 }

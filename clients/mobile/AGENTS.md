@@ -113,7 +113,14 @@ device. Android sets no `android:screenOrientation`.
   (`""` = off, the local default); sourcemaps are emitted only when
   `SENTRY_ORG` / `SENTRY_PROJECT` / `SENTRY_AUTH_TOKEN` are all exported, and
   the upload plugin deletes them before `cap sync` copies `dist/web` into the
-  app. Every event and breadcrumb passes the shared scrub
+  app. The release is `traycer-mobile@<VITE_APP_VERSION>` on both platforms
+  (`scripts/sentry-upload.ts`; an upload without the version fails the
+  build), and a lane build tags each event with its `commit` (`GITHUB_SHA`).
+  After `init` the native shells add Sentry's standard `device`, `os`, `app`
+  and `browser` contexts from the Device and App plugins: model, maker,
+  emulator, system name and version, WebView version, bundle id, version and
+  build number. Never the device's name or an identifier. Every event and
+  breadcrumb passes the shared scrub
   (`clients/shared/platform/sentry-scrub.ts`, the same hooks the desktop
   renderer installs) - not optional, the link-login code rides in a query
   string. `@sentry/browser` and NOT `@sentry/capacitor`, deliberately - the
