@@ -1,75 +1,22 @@
-import {
-  createHash,
-  generateKeyPairSync,
-  randomBytes,
-  sign,
-  type KeyObject,
-} from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CliError } from "../../runner/errors";
 import { verifyMinisignArchive } from "../minisign";
-import type { ParsedMinisignPublicKey } from "../trusted-keys";
-
-// We generate an Ed25519 key pair on the fly and produce a minisign-
-// compatible signature for an in-memory archive, then feed both into
-// the verifier. This proves the byte-for-byte compatibility of our
-// parser/verifier with what `minisign -S -H` produces, without
-// depending on the `minisign` CLI being installed.
-
-interface GeneratedKey {
-  readonly trustedPublicKey: ParsedMinisignPublicKey;
-  readonly keyIdBuf: Buffer;
-  readonly cryptoPrivateKey: KeyObject;
-}
-
-function makeKey(): GeneratedKey {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
-  // SPKI for Ed25519 is `30 2a 30 05 06 03 2b 65 70 03 21 00 || raw32`.
-  // Strip the fixed 12-byte prefix to get the 32-byte raw key.
-  const publicKeyRaw = spki.subarray(12);
-  const keyIdBuf = randomBytes(8);
-  const keyId = keyIdBuf.toString("hex");
-  return {
-    trustedPublicKey: {
-      raw: "test-fixture",
-      keyId,
-      publicKey: new Uint8Array(publicKeyRaw),
-    },
-    keyIdBuf,
-    cryptoPrivateKey: privateKey,
-  };
-}
-
-function makeSignatureFile(opts: {
-  readonly archivePath: string;
-  readonly key: GeneratedKey;
-  readonly trustedComment: string;
-  readonly prehashed: boolean;
-}): string {
-  const archiveBytes = readFileSync(opts.archivePath);
-  const message = opts.prehashed
-    ? createHash("blake2b512").update(archiveBytes).digest()
-    : archiveBytes;
-  const sigBytes = sign(null, message, opts.key.cryptoPrivateKey);
-  const algoTag = Buffer.from(opts.prehashed ? "ED" : "Ed", "ascii");
-  const sigPayload = Buffer.concat([algoTag, opts.key.keyIdBuf, sigBytes]);
-
-  const trustedCommentBuf = Buffer.from(opts.trustedComment, "utf8");
-  const globalMessage = Buffer.concat([sigBytes, trustedCommentBuf]);
-  const globalSig = sign(null, globalMessage, opts.key.cryptoPrivateKey);
-
-  return [
-    "untrusted comment: signature from minisign fixture",
-    sigPayload.toString("base64"),
-    `trusted comment: ${opts.trustedComment}`,
-    globalSig.toString("base64"),
-    "",
-  ].join("\n");
-}
+import { parseMldsaPublicKey } from "../mldsa";
+import {
+  makeArchiveSignatureFile,
+  makeKey,
+  type GeneratedKey,
+} from "./minisign-test-helpers";
+import {
+  makeMldsaKey,
+  mldsaSidecar,
+  withNonUtf8Comment,
+  type MldsaKey,
+} from "./mldsa-test-helpers";
 
 let tmpRoot: string;
 
@@ -86,7 +33,7 @@ describe("verifyMinisignArchive", () => {
     const key = makeKey();
     const archivePath = join(tmpRoot, "ok-archive.tar.gz");
     writeFileSync(archivePath, Buffer.from("hello world\n".repeat(100)));
-    const signatureText = makeSignatureFile({
+    const signatureText = makeArchiveSignatureFile({
       archivePath,
       key,
       trustedComment: "traycer-host 1.0.0 darwin-arm64",
@@ -94,9 +41,10 @@ describe("verifyMinisignArchive", () => {
     });
     const result = await verifyMinisignArchive({
       archivePath,
-      signatureText,
+      signature: Buffer.from(signatureText),
       signatureSourceLabel: "test://ok",
       trustedKeys: [key.trustedPublicKey],
+      mldsa: null,
     });
     expect(result.algorithm).toBe("prehashed");
     expect(result.keyId).toBe(key.trustedPublicKey.keyId);
@@ -107,7 +55,7 @@ describe("verifyMinisignArchive", () => {
     const key = makeKey();
     const archivePath = join(tmpRoot, "ok-pure.bin");
     writeFileSync(archivePath, Buffer.from("short payload"));
-    const signatureText = makeSignatureFile({
+    const signatureText = makeArchiveSignatureFile({
       archivePath,
       key,
       trustedComment: "pure mode",
@@ -115,9 +63,10 @@ describe("verifyMinisignArchive", () => {
     });
     const result = await verifyMinisignArchive({
       archivePath,
-      signatureText,
+      signature: Buffer.from(signatureText),
       signatureSourceLabel: "test://ok-pure",
       trustedKeys: [key.trustedPublicKey],
+      mldsa: null,
     });
     expect(result.algorithm).toBe("pure");
   });
@@ -127,7 +76,7 @@ describe("verifyMinisignArchive", () => {
     const otherKey = makeKey();
     const archivePath = join(tmpRoot, "untrusted.tar.gz");
     writeFileSync(archivePath, Buffer.from("payload"));
-    const signatureText = makeSignatureFile({
+    const signatureText = makeArchiveSignatureFile({
       archivePath,
       key,
       trustedComment: "untrusted",
@@ -136,9 +85,10 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://untrusted",
         trustedKeys: [otherKey.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(CliError);
   });
@@ -147,7 +97,7 @@ describe("verifyMinisignArchive", () => {
     const key = makeKey();
     const archivePath = join(tmpRoot, "tampered.tar.gz");
     writeFileSync(archivePath, Buffer.from("original payload"));
-    const signatureText = makeSignatureFile({
+    const signatureText = makeArchiveSignatureFile({
       archivePath,
       key,
       trustedComment: "tampered",
@@ -158,9 +108,10 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://tampered",
         trustedKeys: [key.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(/did not verify/);
   });
@@ -169,7 +120,7 @@ describe("verifyMinisignArchive", () => {
     const key = makeKey();
     const archivePath = join(tmpRoot, "trusted-comment.bin");
     writeFileSync(archivePath, Buffer.from("payload"));
-    const signatureText = makeSignatureFile({
+    const signatureText = makeArchiveSignatureFile({
       archivePath,
       key,
       trustedComment: "original comment",
@@ -182,9 +133,10 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText: tampered,
+        signature: Buffer.from(tampered),
         signatureSourceLabel: "test://tampered-comment",
         trustedKeys: [key.trustedPublicKey],
+        mldsa: null,
       }),
     ).rejects.toThrow(/global signature/);
   });
@@ -193,7 +145,7 @@ describe("verifyMinisignArchive", () => {
     const key = makeKey();
     const archivePath = join(tmpRoot, "empty-trust.bin");
     writeFileSync(archivePath, Buffer.from("payload"));
-    const signatureText = makeSignatureFile({
+    const signatureText = makeArchiveSignatureFile({
       archivePath,
       key,
       trustedComment: "empty-trust",
@@ -202,10 +154,181 @@ describe("verifyMinisignArchive", () => {
     await expect(
       verifyMinisignArchive({
         archivePath,
-        signatureText,
+        signature: Buffer.from(signatureText),
         signatureSourceLabel: "test://empty",
         trustedKeys: [],
+        mldsa: null,
       }),
     ).rejects.toThrow(/no trusted public keys/);
+  });
+
+  describe("with an ML-DSA countersignature", () => {
+    interface Signed {
+      readonly archivePath: string;
+      readonly signature: Buffer;
+      readonly key: GeneratedKey;
+    }
+
+    function signed(name: string, prehashed: boolean, comment: string): Signed {
+      const key = makeKey();
+      const archivePath = join(tmpRoot, name);
+      writeFileSync(archivePath, Buffer.from(`content of ${name}`));
+      const signature = Buffer.from(
+        makeArchiveSignatureFile({
+          archivePath,
+          key,
+          trustedComment: comment,
+          prehashed,
+        }),
+      );
+      return { archivePath, signature, key };
+    }
+
+    function verify(
+      file: Signed,
+      sidecar: string | null,
+      mldsaKey: MldsaKey,
+      signature: Buffer,
+    ) {
+      let reads = 0;
+      const promise = verifyMinisignArchive({
+        archivePath: file.archivePath,
+        signature,
+        signatureSourceLabel: "test://pq",
+        trustedKeys: [file.key.trustedPublicKey],
+        mldsa: {
+          readSidecar: async () => {
+            reads += 1;
+            return sidecar;
+          },
+          sidecarSourceLabel: "test://pq.mldsa",
+          keys: [parseMldsaPublicKey(mldsaKey.publicKeyText, "test")],
+        },
+      });
+      return { promise, reads: () => reads };
+    }
+
+    it.each([
+      ["prehashed", true],
+      ["pure", false],
+    ])("accepts a sidecar over a %s minisign signature", async (_n, mode) => {
+      const file = signed(`pq-ok-${_n}.bin`, mode, "pq");
+      const mldsaKey = makeMldsaKey();
+      const content = Buffer.from(`content of pq-ok-${_n}.bin`);
+
+      const { promise } = verify(
+        file,
+        mldsaSidecar(content, file.signature, mldsaKey),
+        mldsaKey,
+        file.signature,
+      );
+
+      await expect(promise).resolves.toMatchObject({
+        algorithm: mode ? "prehashed" : "pure",
+      });
+    });
+
+    it("covers the exact bytes of a .minisig with a non-UTF-8 comment", async () => {
+      const file = signed("pq-non-utf8.bin", true, "pq");
+      const mldsaKey = makeMldsaKey();
+      const exact = withNonUtf8Comment(file.signature.toString("utf8"));
+      const content = Buffer.from("content of pq-non-utf8.bin");
+
+      const covered = verify(
+        file,
+        mldsaSidecar(content, exact, mldsaKey),
+        mldsaKey,
+        exact,
+      );
+      await expect(covered.promise).resolves.toMatchObject({
+        algorithm: "prehashed",
+      });
+
+      // A sidecar over the text decoded from those bytes is not the same
+      // message.
+      const decoded = verify(
+        file,
+        mldsaSidecar(content, exact.toString("utf8"), mldsaKey),
+        mldsaKey,
+        exact,
+      );
+      await expect(decoded.promise).rejects.toMatchObject({
+        code: "E_HOST_VERIFY_FAILED",
+      });
+    });
+
+    it("rejects a sidecar that covers a different .minisig", async () => {
+      const file = signed("pq-other-sig.bin", true, "served");
+      const other = signed("pq-other-sig.bin", true, "countersigned");
+      const mldsaKey = makeMldsaKey();
+      const content = Buffer.from("content of pq-other-sig.bin");
+
+      const { promise } = verify(
+        file,
+        mldsaSidecar(content, other.signature, mldsaKey),
+        mldsaKey,
+        file.signature,
+      );
+
+      await expect(promise).rejects.toMatchObject({
+        code: "E_HOST_VERIFY_FAILED",
+      });
+    });
+
+    it("rejects a sidecar signed under a key that is not trusted", async () => {
+      const file = signed("pq-unknown-key.bin", true, "pq");
+      const content = Buffer.from("content of pq-unknown-key.bin");
+
+      const { promise } = verify(
+        file,
+        mldsaSidecar(content, file.signature, makeMldsaKey()),
+        makeMldsaKey(),
+        file.signature,
+      );
+
+      await expect(promise).rejects.toMatchObject({
+        code: "E_HOST_VERIFY_FAILED",
+      });
+    });
+
+    it("rejects a missing sidecar", async () => {
+      const file = signed("pq-missing.bin", true, "pq");
+
+      const { promise } = verify(file, null, makeMldsaKey(), file.signature);
+
+      await expect(promise).rejects.toMatchObject({
+        code: "E_HOST_VERIFY_FAILED",
+      });
+    });
+
+    it("does not read the sidecar when the minisign signature fails", async () => {
+      const file = signed("pq-classical-fails.bin", true, "pq");
+      writeFileSync(file.archivePath, Buffer.from("tampered after signing"));
+      const mldsaKey = makeMldsaKey();
+
+      const { promise, reads } = verify(file, "{}", mldsaKey, file.signature);
+
+      await expect(promise).rejects.toThrow(/did not verify/);
+      expect(reads()).toBe(0);
+    });
+
+    it("digests the pure-mode archive itself, not its BLAKE2b digest", async () => {
+      const file = signed("pq-digest.bin", false, "pq");
+      const mldsaKey = makeMldsaKey();
+      const wrongContent = createHash("blake2b512")
+        .update(Buffer.from("content of pq-digest.bin"))
+        .digest();
+
+      const { promise } = verify(
+        file,
+        mldsaSidecar(wrongContent, file.signature, mldsaKey),
+        mldsaKey,
+        file.signature,
+      );
+
+      await expect(promise).rejects.toMatchObject({
+        code: "E_HOST_VERIFY_FAILED",
+      });
+    });
   });
 });

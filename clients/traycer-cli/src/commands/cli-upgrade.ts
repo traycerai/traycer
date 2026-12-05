@@ -8,7 +8,11 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { hashFileSha256 } from "../installer/sha256";
-import { downloadToFile } from "../registry/fetch-resource";
+import { mldsaSidecarCheck } from "../registry/client";
+import { downloadToFile, fetchBytes } from "../registry/fetch-resource";
+import { verifyMinisignArchive } from "../registry/minisign";
+import { loadTrustedKeys } from "../registry/trusted-keys";
+import type { HostPlatformAsset } from "../registry/types";
 import {
   cliAssetVersion,
   currentCliPlatformKey,
@@ -454,6 +458,28 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
             details: { url: asset.url },
             exitCode: 1,
           });
+        }
+
+        try {
+          await verifyDownloadedCliBinary(stagedBinaryPath, asset);
+        } catch (cause) {
+          ctx.runtime.logger.error(
+            "CLI upgrade signature verification failed",
+            {
+              environment: ctx.runtime.environment,
+              targetVersion,
+              platformKey,
+            },
+            errorFromUnknown(cause),
+          );
+          // Bytes the signatures condemn are never kept for a later attempt.
+          if (
+            cause instanceof CliError &&
+            cause.code === CLI_ERROR_CODES.HOST_VERIFY_FAILED
+          ) {
+            await unlink(stagedBinaryPath).catch(() => undefined);
+          }
+          throw cause;
         }
 
         // Make sure the staged binary is executable on POSIX.
@@ -1250,4 +1276,45 @@ export async function readPendingCliUpgrade(opts: {
     binaryPath: manifest.binaryPath,
     source: manifest.source,
   };
+}
+
+// The CLI feed is unsigned, so the sha256 it names proves nothing on its own.
+// A build that requires the ML-DSA signature checks the downloaded binary
+// against both signatures before it is staged, the way the registry checks a
+// host archive: minisign under a baked key whose id the feed pins, then the
+// ML-DSA sidecar from the same origin. A build that bakes no ML-DSA key
+// (source, dev) keeps the sha256 check alone.
+async function verifyDownloadedCliBinary(
+  binaryPath: string,
+  asset: HostPlatformAsset,
+): Promise<void> {
+  const trustedKeySet = await loadTrustedKeys();
+  const mldsa = mldsaSidecarCheck(
+    trustedKeySet,
+    asset.signatureUrl,
+    null,
+    null,
+  );
+  if (mldsa === null) return;
+  const verified = await verifyMinisignArchive({
+    archivePath: binaryPath,
+    signature: await fetchBytes(asset.signatureUrl, {
+      signal: null,
+      onHeartbeat: null,
+    }),
+    signatureSourceLabel: asset.signatureUrl,
+    trustedKeys: trustedKeySet.keys,
+    mldsa,
+  });
+  if (verified.keyId !== asset.publicKeyId) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+      message: `cli upgrade: signature key id '${verified.keyId}' does not match the feed's publicKeyId '${asset.publicKeyId}'`,
+      details: {
+        signatureKeyId: verified.keyId,
+        feedPublicKeyId: asset.publicKeyId,
+      },
+      exitCode: 1,
+    });
+  }
 }

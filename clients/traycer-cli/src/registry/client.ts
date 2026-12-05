@@ -9,7 +9,10 @@ import {
 } from "./download-cache";
 import {
   downloadToFile,
+  fetchBytes,
+  fetchOptionalSidecarText,
   fetchText,
+  type FetchOptions,
   type NetworkHeartbeat,
   type NetworkHeartbeatListener,
 } from "./fetch-resource";
@@ -21,8 +24,9 @@ import {
 } from "./client-floor";
 import { parseHostVersionsManifestWithWarnings } from "./manifest-schema";
 import { resolveManifestUrl } from "./manifest-url";
-import { verifyMinisignArchive } from "./minisign";
-import { loadTrustedKeys } from "./trusted-keys";
+import { verifyMinisignArchive, type MldsaSidecarCheck } from "./minisign";
+import { MLDSA_SIDECAR_SUFFIX } from "./mldsa";
+import { loadTrustedKeys, type TrustedKeySet } from "./trusted-keys";
 import type {
   HostPlatformAsset,
   HostPlatformKey,
@@ -402,16 +406,37 @@ export async function createRegistryClient(
             emitRegistryHeartbeat(opts.onProgress, "archive", heartbeat),
         });
         transferred = true;
-        const signatureText = await transport.fetchText({
-          url: asset.signatureUrl,
-          onHeartbeat: (heartbeat) =>
-            emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat),
-        });
+        const onSignatureHeartbeat = (heartbeat: NetworkHeartbeat): void =>
+          emitRegistryHeartbeat(opts.onProgress, "signature", heartbeat);
+        // A test transport serves every document as text; the network path
+        // keeps the signature's exact bytes, which the ML-DSA signature covers.
+        const fetchDocument =
+          opts.transport === null
+            ? null
+            : (url: string, options: FetchOptions) =>
+                transport.fetchText({ url, onHeartbeat: options.onHeartbeat });
+        const signatureFetch: FetchOptions = {
+          signal: null,
+          onHeartbeat: onSignatureHeartbeat,
+        };
+        const signature =
+          fetchDocument === null
+            ? await fetchBytes(asset.signatureUrl, signatureFetch)
+            : Buffer.from(
+                await fetchDocument(asset.signatureUrl, signatureFetch),
+                "utf8",
+              );
         const verifyResult = await verifyMinisignArchive({
           archivePath,
-          signatureText,
+          signature,
           signatureSourceLabel: asset.signatureUrl,
           trustedKeys: trustedKeySet.keys,
+          mldsa: mldsaSidecarCheck(
+            trustedKeySet,
+            asset.signatureUrl,
+            onSignatureHeartbeat,
+            fetchDocument,
+          ),
         });
         // The publicKeyId pinned in the manifest must match the keyId of
         // the signature itself - otherwise the publisher could swap the
@@ -604,11 +629,35 @@ function registryHeartbeatMessage(
   return `retrying ${resourceLabel} shortly`;
 }
 
+// The ML-DSA signature beside a minisign signature, from the origin that
+// served it; null in a build that bakes no ML-DSA key.
+export function mldsaSidecarCheck(
+  trustedKeySet: TrustedKeySet,
+  signatureUrl: string,
+  onHeartbeat: NetworkHeartbeatListener | null,
+  fetchDocument: ((url: string, opts: FetchOptions) => Promise<string>) | null,
+): MldsaSidecarCheck | null {
+  const keys = trustedKeySet.mldsaKeys;
+  if (keys === null) return null;
+  const sidecarUrl = `${signatureUrl}${MLDSA_SIDECAR_SUFFIX}`;
+  return {
+    readSidecar: () =>
+      fetchOptionalSidecarText(
+        sidecarUrl,
+        { signal: null, onHeartbeat },
+        fetchDocument,
+      ),
+    sidecarSourceLabel: sidecarUrl,
+    keys,
+  };
+}
+
 // Whether a post-transfer failure condemns the bytes on disk. The verify
 // chain reports `HOST_VERIFY_FAILED` for everything that makes an archive
 // untrustworthy (a signature that does not check out, a keyId the manifest
-// does not pin); a network failure fetching the signature reports
-// `REGISTRY_UNAVAILABLE` and says nothing about the archive itself.
+// does not pin, a required ML-DSA sidecar the origin does not have); a
+// network failure fetching a signature reports `REGISTRY_UNAVAILABLE` and
+// says nothing about the archive itself.
 function isTrustFailure(err: unknown): boolean {
   return (
     err instanceof CliError && err.code === CLI_ERROR_CODES.HOST_VERIFY_FAILED

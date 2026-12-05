@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { config } from "../config";
 import { cliSharedHomeDir } from "../store/paths";
+import { parseMldsaPublicKey, type ParsedMldsaPublicKey } from "./mldsa";
 
 // Trusted minisign public keys the CLI accepts when verifying host
 // archive signatures. Keys come from two sources:
@@ -39,11 +40,23 @@ export interface ParsedMinisignPublicKey {
 export interface TrustedKeySet {
   readonly keys: readonly ParsedMinisignPublicKey[];
   readonly sources: readonly string[];
+  // ML-DSA-65 keys, one of which must countersign every minisign signature.
+  // Null when this build bakes none: such a build looks for no
+  // countersignature at all.
+  readonly mldsaKeys: readonly ParsedMldsaPublicKey[] | null;
 }
 
 /** The operator overlay file of extra trusted keys, under the data root. */
 export function trustedKeysOverlayPath(): string {
   return join(cliSharedHomeDir(), "host-trusted-pubkeys");
+}
+
+/**
+ * Whether this build requires an ML-DSA countersignature: it does as soon as
+ * it bakes any ML-DSA key entry, and every baked entry must then parse.
+ */
+export function mldsaCountersignatureRequired(): boolean {
+  return config.hostTrustedMldsaPubkeys.length > 0;
 }
 
 export async function loadTrustedKeys(): Promise<TrustedKeySet> {
@@ -101,7 +114,41 @@ export async function loadTrustedKeys(): Promise<TrustedKeySet> {
       );
     }
   }
-  return { keys, sources };
+  return { keys, sources, mldsaKeys: await loadMldsaKeys() };
+}
+
+// Same rule as the minisign keys: baked keys are the root and must parse,
+// the overlay may only add, and a bad overlay line is skipped. The overlay is
+// not read at all by a build that bakes no key, so it cannot switch the
+// countersignature requirement on.
+async function loadMldsaKeys(): Promise<
+  readonly ParsedMldsaPublicKey[] | null
+> {
+  if (!mldsaCountersignatureRequired()) return null;
+  const keys = config.hostTrustedMldsaPubkeys.map((value) =>
+    parseMldsaPublicKey(value, "embedded"),
+  );
+  const overlayPath = join(cliSharedHomeDir(), "host-trusted-mldsa-pubkeys");
+  let contents: string;
+  try {
+    contents = await readFile(overlayPath, "utf8");
+  } catch {
+    return keys;
+  }
+  const source = `file:${overlayPath}`;
+  for (const line of contents.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+    try {
+      keys.push(parseMldsaPublicKey(trimmed, source));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `host trusted ML-DSA key overlay (${source}) skipped: ${message}`,
+      );
+    }
+  }
+  return keys;
 }
 
 // Parse a minisign public key string. Accepts either a bare base64

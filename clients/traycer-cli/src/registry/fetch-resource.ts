@@ -3,6 +3,11 @@ import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { hashFileSha256 } from "../installer/sha256";
+import {
+  MLDSA_SIDECAR_MAX_BYTES,
+  oversizeMldsaSidecarError,
+  readMldsaSidecarFile,
+} from "./mldsa";
 import { registryFetch } from "./staging-release-auth";
 
 // Tiny resource fetcher used by the registry client. Supports the two
@@ -115,6 +120,78 @@ export async function fetchText(
   url: string,
   opts: FetchOptions,
 ): Promise<string> {
+  return (await fetchBytes(url, opts)).toString("utf8");
+}
+
+// The exact bytes a registry document was served as, for a signature that
+// another signature covers byte for byte.
+export async function fetchBytes(
+  url: string,
+  opts: FetchOptions,
+): Promise<Buffer> {
+  return fetchCappedBytes(url, opts, FETCH_TEXT_MAX_BYTES, false);
+}
+
+// Whether an ML-DSA sidecar exists, and whether it fits, is the caller's trust
+// verdict, not a transport failure: an origin answering 404 or 410, or a
+// file:// path that does not exist, yields null, and a sidecar over the cap
+// fails as an unverifiable signature. Every other failure is retried and
+// reported like any registry read. `fetchDocument` is a test transport's
+// reader, or null for the network.
+export async function fetchOptionalSidecarText(
+  url: string,
+  opts: FetchOptions,
+  fetchDocument: ((url: string, opts: FetchOptions) => Promise<string>) | null,
+): Promise<string | null> {
+  if (fetchDocument !== null) {
+    let text: string;
+    try {
+      text = await fetchDocument(url, opts);
+    } catch (err) {
+      if (isMissingDocument(err)) return null;
+      throw err;
+    }
+    if (Buffer.byteLength(text, "utf8") > MLDSA_SIDECAR_MAX_BYTES) {
+      throw oversizeMldsaSidecarError(url);
+    }
+    return text;
+  }
+  if (isFileUrl(url)) {
+    try {
+      return await readMldsaSidecarFile(fileUrlToPath(url));
+    } catch (err) {
+      throw isCliError(err) ? err : networkError(url, err);
+    }
+  }
+  try {
+    return (
+      await fetchCappedBytes(url, opts, MLDSA_SIDECAR_MAX_BYTES, true)
+    ).toString("utf8");
+  } catch (err) {
+    if (isMissingDocument(err)) return null;
+    if (err instanceof Error && OVERSIZE_ERRORS.has(err)) {
+      throw oversizeMldsaSidecarError(url);
+    }
+    throw err;
+  }
+}
+
+function isMissingDocument(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    "status" in err &&
+    (err.status === 404 || err.status === 410)
+  );
+}
+
+// `missingIsFinal`: a 404 or 410 ends the read at once (thrown as is) instead
+// of being retried as a transient failure.
+async function fetchCappedBytes(
+  url: string,
+  opts: FetchOptions,
+  maxBytes: number,
+  missingIsFinal: boolean,
+): Promise<Buffer> {
   if (isFileUrl(url)) {
     const path = fileUrlToPath(url);
     let raw: Buffer;
@@ -123,10 +200,10 @@ export async function fetchText(
     } catch (err) {
       throw networkError(url, err);
     }
-    if (raw.byteLength > FETCH_TEXT_MAX_BYTES) {
-      throw oversizeError(url, raw.byteLength, FETCH_TEXT_MAX_BYTES);
+    if (raw.byteLength > maxBytes) {
+      throw oversizeError(url, raw.byteLength, maxBytes);
     }
-    return raw.toString("utf8");
+    return raw;
   }
   let lastError: unknown = null;
   for (let attempt = 1; attempt <= MAX_NETWORK_ATTEMPTS; attempt += 1) {
@@ -159,10 +236,9 @@ export async function fetchText(
         throw await httpStatusFailure(url, response);
       }
       if (response.body === null) {
-        const body = await response.text();
-        const byteLength = Buffer.byteLength(body);
-        if (byteLength > FETCH_TEXT_MAX_BYTES) {
-          throw oversizeError(url, byteLength, FETCH_TEXT_MAX_BYTES);
+        const body = Buffer.from(await response.arrayBuffer());
+        if (body.byteLength > maxBytes) {
+          throw oversizeError(url, body.byteLength, maxBytes);
         }
         return body;
       }
@@ -176,16 +252,17 @@ export async function fetchText(
         if (chunk === undefined) continue;
         watchdog.reset();
         received += chunk.byteLength;
-        if (received > FETCH_TEXT_MAX_BYTES) {
+        if (received > maxBytes) {
           controller.abort();
-          throw oversizeError(url, received, FETCH_TEXT_MAX_BYTES);
+          throw oversizeError(url, received, maxBytes);
         }
         chunks.push(chunk);
       }
-      return Buffer.concat(chunks).toString("utf8");
+      return Buffer.concat(chunks);
     } catch (err) {
       controller.abort();
       if (isCliError(err)) throw err;
+      if (missingIsFinal && isMissingDocument(err)) throw err;
       // Our own HTTP client is gone, not the registry's. No later attempt can
       // succeed and none of them reaches the network, so stop here and say so.
       const shutdownCode = httpClientShutdownCode(err);
@@ -658,9 +735,15 @@ async function httpStatusFailure(
   response: Response,
 ): Promise<Error> {
   await cancelResponseBody(response);
-  return new Error(
-    `host registry: GET ${url} returned ${response.status} ${response.statusText}`,
-  );
+  return new HttpStatusError(url, response.status, response.statusText);
+}
+
+class HttpStatusError extends Error {
+  readonly status: number;
+  constructor(url: string, status: number, statusText: string) {
+    super(`host registry: GET ${url} returned ${status} ${statusText}`);
+    this.status = status;
+  }
 }
 
 function exhaustedNetworkError(
@@ -987,13 +1070,19 @@ function networkError(url: string, cause: unknown): Error {
   });
 }
 
+// Lets a caller that judges an oversized document itself tell the cap apart
+// from every other registry failure, without changing what this one says.
+const OVERSIZE_ERRORS = new WeakSet<Error>();
+
 function oversizeError(url: string, received: number, cap: number): Error {
-  return cliError({
+  const error = cliError({
     code: CLI_ERROR_CODES.REGISTRY_UNAVAILABLE,
     message: `host registry: GET ${url} exceeded ${cap}-byte cap (received >= ${received}); aborted to protect local disk`,
     details: { url, receivedBytes: received, capBytes: cap },
     exitCode: 1,
   });
+  OVERSIZE_ERRORS.add(error);
+  return error;
 }
 
 // Wire a caller-provided AbortSignal so triggering it also aborts the
