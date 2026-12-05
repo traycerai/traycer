@@ -3368,6 +3368,7 @@ async function applyArm(
           "maintenance",
           {
             environment: args.environment,
+            command: "host update",
             force: args.force,
             ...(input.shutdown === undefined
               ? {}

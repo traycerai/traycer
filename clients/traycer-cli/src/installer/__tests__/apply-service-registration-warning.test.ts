@@ -63,6 +63,17 @@ vi.mock("node:os", async (importOriginal) => {
   };
 });
 
+// The suite's temp home is the account's own: it registers this home's service.
+vi.mock("../../service/home-binding", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/home-binding")>();
+  const os = await import("node:os");
+  return {
+    ...actual,
+    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() },
+  };
+});
+
 vi.mock("../../logger", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../logger")>();
   return {
@@ -331,6 +342,7 @@ function controllerWhoseInstall(
 function applyOptions() {
   return {
     environment: ENV,
+    command: "host apply" as const,
     force: false,
     noService: false,
     expectedStageFingerprint: null,

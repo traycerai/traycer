@@ -10,6 +10,7 @@ import {
   type BearerSourceProvider,
   type OpenFrameBearerSource,
 } from "@traycer-clients/shared/auth/bearer-source";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { ServerClockSkewSignal } from "@traycer-clients/shared/clock/server-time-offset-tracker";
 import type { TransportEvidenceReporter } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -313,12 +314,18 @@ export function createRemoteHostTransport<
       // through an existing, tested path rather than inventing a failure
       // mode. See `cloudAuthorized` for why the check lives in here and not
       // at build time.
-      const signInNow = () => {
-        const source = cloudAuthorized() ? bearer() : null;
+      const original = deriveBearerToken(bearerSource);
+      const family =
+        original === null ? null : readAccessTokenFamilyId(original);
+      const currentBearer = () => {
+        const source = bearer();
         if (source === null) return null;
         const token = deriveBearerToken(source);
-        return token === null ? null : { source, token };
+        return token !== null && readAccessTokenFamilyId(token) === family
+          ? { source, token }
+          : null;
       };
+      const signInNow = () => (cloudAuthorized() ? currentBearer() : null);
       // A closed session's mints report nothing: its grant mint and its
       // fresh-mint recovery can answer after the last consumer has left.
       let sessionClosed = false;
@@ -336,6 +343,7 @@ export function createRemoteHostTransport<
         // value from before is none.
         const era = options.hostTokens.era(options.userId);
         return isIssuedHostTokenEra(era) &&
+          currentBearer() !== null &&
           held !== null &&
           held.era === era &&
           isUsableHostToken(held.token, Date.now())
@@ -361,7 +369,7 @@ export function createRemoteHostTransport<
       ): Promise<RelayPassMintOutcome | null> => {
         const current = (): boolean =>
           options.hostTokens.era(options.userId) === era &&
-          bearer() !== null &&
+          currentBearer() !== null &&
           canProvideBearer(source);
         const outcome = await mintRelayPassWithHostTokenViaHttp(
           options.authnBaseUrl,
@@ -504,7 +512,7 @@ export function createRemoteHostTransport<
         },
         hostToken: () => presentable(latest),
         releasedSignOn: {
-          signIn: bearer,
+          signIn: () => currentBearer()?.source ?? null,
           mayPresentSignIn: options.opensReleasedWay,
           recovery: options.auth,
           hostTokenUnobtainable: () => false,
@@ -520,7 +528,7 @@ export function createRemoteHostTransport<
         // reach the relay; this tells the host what the session it reaches may
         // spend, which is a different question with a different consumer - the
         // host's own background workers, which no client-side gate can reach.
-        cloudAuthorized,
+        cloudAuthorized: () => currentBearer() !== null && cloudAuthorized(),
         showsNobodySignedIn: options.showsNobodySignedIn,
         showsLocalRecordStalled: options.showsLocalRecordStalled === true,
         takesOwnDeleteVerdict: options.takesOwnDeleteVerdict,
@@ -528,7 +536,8 @@ export function createRemoteHostTransport<
           {
             tokens: options.hostTokens,
             hosts: processReleasedHosts,
-            currentUserId: () => bearer()?.identity.userId ?? null,
+            currentUserId: () =>
+              currentBearer()?.source.identity.userId ?? null,
             hostId: options.hostId,
             signInRecovery: options.auth,
             onState,

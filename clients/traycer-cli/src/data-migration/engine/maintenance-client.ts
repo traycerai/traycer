@@ -20,6 +20,7 @@ import { readHostInstallRecordAtPath } from "@traycer/protocol/config/installati
 import { pathInsideRoot } from "../external-actions/ledger";
 import type { DataRootPlatform } from "@traycer/protocol/config/data-root";
 import { EngineStop, engineBlocker } from "./engine-types";
+import { assertNoInRootLink } from "./semantic-path";
 
 /**
  * The coordinator's side of the host's offline `data-maintenance` role
@@ -319,6 +320,11 @@ export function sourceRootHostLocator(input: {
         environment,
         journal.source.path,
       );
+      await assertNoInRootLink(
+        journal.source.path,
+        recordPath,
+        "participant-alias",
+      );
       // A malformed record is not an install to run; the next environment is tried.
       const record = await readHostInstallRecordAtPath(recordPath).catch(
         () => null,
@@ -329,6 +335,11 @@ export function sourceRootHostLocator(input: {
         pathInsideRoot(executable, journal.source.path, input.platform) === null
       )
         continue;
+      await assertNoInRootLink(
+        journal.source.path,
+        executable,
+        "participant-alias",
+      );
       try {
         if ((await stat(executable)).isFile()) return executable;
       } catch {

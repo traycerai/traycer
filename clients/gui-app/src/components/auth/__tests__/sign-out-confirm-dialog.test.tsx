@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -8,16 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
-import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HeaderIdentity } from "@/components/layout/header/header-actions";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostRuntimeContext, useHostBinding } from "@/lib/host/runtime";
@@ -27,6 +18,7 @@ import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 
 const authHarness = vi.hoisted(() => ({
   signOut: vi.fn<() => Promise<boolean>>(),
+  prepareSignOut: vi.fn<() => () => Promise<boolean>>(),
 }));
 
 vi.mock("@/components/auth/user-menu", () => ({
@@ -63,7 +55,10 @@ function HostRuntimeAuthContext(props: {
 }) {
   const binding = useHostBinding();
   if (binding === null) throw new Error("expected the host runtime binding");
-  props.onCapture(binding.auth);
+  const { onCapture } = props;
+  useEffect(() => {
+    onCapture(binding.auth);
+  }, [binding.auth, onCapture]);
   const contextValue =
     props.auth === null ? binding : { ...binding, auth: props.auth };
   return (
@@ -73,12 +68,7 @@ function HostRuntimeAuthContext(props: {
   );
 }
 
-interface MountedSeat {
-  readonly auth: AuthService;
-  readonly replaceAuth: (auth: AuthService) => void;
-}
-
-function mountSeatWithQueryClient(queryClient: QueryClient): MountedSeat {
+function mountSeatWithQueryClient(queryClient: QueryClient): void {
   const captured: { auth: AuthService | null } = { auth: null };
   const renderSeat = (replacement: AuthService | null) => (
     <QueryClientProvider client={queryClient}>
@@ -92,27 +82,12 @@ function mountSeatWithQueryClient(queryClient: QueryClient): MountedSeat {
       </HostRuntimeTestProvider>
     </QueryClientProvider>
   );
-  const mounted = render(renderSeat(null));
+  render(renderSeat(null));
   const auth = captured.auth;
   if (auth === null) throw new Error("expected the host runtime auth service");
-  vi.spyOn(auth, "signOut").mockImplementation(() => authHarness.signOut());
-  return {
-    auth,
-    replaceAuth: (replacement) => mounted.rerender(renderSeat(replacement)),
-  };
-}
-
-function createReplacementAuthService(): AuthService {
-  const runnerHost = new MockRunnerHost({
-    signInUrl: "https://auth.traycer.invalid/sign-in",
-    authnBaseUrl: "https://authn.traycer.invalid",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
-  return new AuthService({ runnerHost });
+  vi.spyOn(auth, "prepareSignOut").mockImplementation(() =>
+    authHarness.prepareSignOut(),
+  );
 }
 
 function askToSignOut(): void {
@@ -137,6 +112,10 @@ describe("the pending sign-out question", () => {
     useSignOutConfirmStore.setState({ open: false });
     authHarness.signOut.mockReset();
     authHarness.signOut.mockResolvedValue(true);
+    authHarness.prepareSignOut.mockReset();
+    authHarness.prepareSignOut.mockImplementation(
+      () => () => authHarness.signOut(),
+    );
   });
 
   afterEach(() => {
@@ -262,55 +241,44 @@ describe("the pending sign-out question", () => {
     ).toBe(false);
   });
 
-  it("retries through the replacement host-runtime auth service", async () => {
-    signedInAs("test-session");
-    const queryClient = new QueryClient();
-    const seat = mountSeatWithQueryClient(queryClient);
-    const authA = seat.auth;
-    const signOutA = vi.spyOn(authA, "signOut");
-    signOutA.mockReset();
-    const firstAttempt = deferred<void>();
-    const retryOnA = deferred<void>();
-    const retryOnB = deferred<void>();
-    signOutA
-      .mockImplementationOnce(() => {
-        firstAttempt.resolve(undefined);
-        return Promise.resolve(false);
-      })
-      .mockImplementation(() => {
-        retryOnA.resolve(undefined);
-        return Promise.resolve(false);
-      });
-
-    askToSignOut();
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-    await firstAttempt.promise;
-    expect(signOutA).toHaveBeenCalledTimes(1);
-    expect(await screen.findByRole("alert")).toBeDefined();
-
-    const authB = createReplacementAuthService();
-    onTestFinished(() => authB.dispose());
-    expect(authB).not.toBe(authA);
-    const signOutB = vi.spyOn(authB, "signOut").mockImplementation(() => {
-      retryOnB.resolve(undefined);
-      return Promise.resolve(true);
+  it("retries the prepared sign-out for family A after the same user returns in family B", async () => {
+    const userId = "returning-user";
+    let activeFamily = "family-a";
+    const attemptedFamilies: string[] = [];
+    authHarness.prepareSignOut.mockImplementation(() => {
+      const capturedFamily = activeFamily;
+      return () => {
+        attemptedFamilies.push(capturedFamily);
+        return authHarness.signOut();
+      };
     });
-    seat.replaceAuth(authB);
+    authHarness.signOut
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    signedInAs(userId);
+    mountSeatWithQueryClient(new QueryClient());
+    askToSignOut();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("alert")).toBeDefined();
+    expect(attemptedFamilies).toEqual(["family-a"]);
+    expect(authHarness.prepareSignOut).toHaveBeenCalledOnce();
+
+    // The renderer adopts B, but the failed dialog retains its prepared A callback.
+    activeFamily = "family-b";
+    signedInAs(userId);
     expect(screen.getByRole("alert")).toBeDefined();
     expect(useAuthStore.getState().status).toBe("signed-in");
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-    const retryTarget = await Promise.race([
-      retryOnA.promise.then(() => "original" as const),
-      retryOnB.promise.then(() => "replacement" as const),
-    ]);
-
-    expect(retryTarget).toBe("replacement");
-    expect(signOutA).toHaveBeenCalledTimes(1);
-    expect(signOutB).toHaveBeenCalledOnce();
     await waitFor(() =>
       expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull(),
     );
+
+    expect(attemptedFamilies).toEqual(["family-a", "family-a"]);
+    expect(attemptedFamilies).not.toContain("family-b");
+    expect(authHarness.prepareSignOut).toHaveBeenCalledOnce();
+    expect(authHarness.signOut).toHaveBeenCalledTimes(2);
   });
 
   it("queues a new sign-out behind old cleanup without leaking its failure", async () => {

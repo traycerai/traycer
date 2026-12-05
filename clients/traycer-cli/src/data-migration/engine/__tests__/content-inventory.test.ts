@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   appendFile,
@@ -127,12 +128,12 @@ describe.skipIf(process.platform === "win32")("content inventory", () => {
       expect(inventory.header.providerRoots).toEqual(["a/root", "z/root"]);
     });
 
-    it("stops blocked, naming the entry, when the source holds a symbolic link", async () => {
+    it("stops blocked, naming the entry, when the source holds a pipe", async () => {
       const base = await scratch.create();
       const sourceRoot = join(base, "source");
       await mkdir(sourceRoot);
       await buildSourceTree(sourceRoot);
-      await symlink(join(sourceRoot, "notes"), join(sourceRoot, "a-link"));
+      execFileSync("mkfifo", [join(sourceRoot, "pipe")]);
       const stop = await captureStop(
         freezeContentInventory({
           sourceRoot,
@@ -143,7 +144,7 @@ describe.skipIf(process.platform === "win32")("content inventory", () => {
       );
       expect(stop.reason).toBe("blocked");
       expect(stopCodes(stop)).toEqual(["unsupported-entry"]);
-      expect(stop.blockers[0]?.object).toBe("a-link");
+      expect(stop.blockers[0]?.object).toBe("pipe");
     });
 
     it("stops failed/cancelled when the signal is already aborted", async () => {
@@ -436,7 +437,7 @@ describe.skipIf(process.platform === "win32")("content inventory", () => {
       expect(measured.blockers).toEqual([]);
     });
 
-    it("names a symbolic link as a blocker and keeps counting", async () => {
+    it("counts a linked folder's contents only at their real paths", async () => {
       const { sourceRoot, byteCount } = await frozenSource();
       await symlink(join(sourceRoot, "notes"), join(sourceRoot, "a-link"));
       const measured = await measureSource({
@@ -444,10 +445,7 @@ describe.skipIf(process.platform === "win32")("content inventory", () => {
         signal: new AbortController().signal,
       });
       expect(measured.byteCount).toBe(byteCount);
-      expect(measured.blockers.map((blocker) => blocker.code)).toEqual([
-        "unsupported-entry",
-      ]);
-      expect(measured.blockers[0]?.object).toBe("a-link");
+      expect(measured.blockers).toEqual([]);
     });
   });
 

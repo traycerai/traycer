@@ -74,7 +74,7 @@ type CredentialSignals = Pick<
   "onChange" | "onBearerRotated" | "onSessionVerified"
 >;
 
-const bearerRotationListeners = new Set<() => void>();
+const bearerRotationListeners = new Set<(bearerChanged: boolean) => void>();
 const reaskSubscriptions: Array<() => void> = [];
 const credentialSignals: CredentialSignals = {
   onChange: () => () => undefined,
@@ -516,7 +516,7 @@ function rotateOwnershipBearer(credentialGeneration: number): void {
       identity: "user-me",
       credentialGeneration,
     });
-    for (const listener of [...bearerRotationListeners]) listener();
+    for (const listener of [...bearerRotationListeners]) listener(true);
   });
 }
 

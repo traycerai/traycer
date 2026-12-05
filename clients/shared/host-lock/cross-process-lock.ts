@@ -85,6 +85,18 @@ export interface LockMetadata {
    * the token-preserving arbitration lock.
    */
   readonly retainOnPublisherDeath?: boolean;
+  /**
+   * The supervisor lock's: the stop intent its holder found at its start and
+   * so has already answered, `null` for none. Any other fresh intent is a stop
+   * asked of that holder.
+   */
+  readonly servedStopIntent?: ServedStopIntent | null;
+}
+
+/** A stop intent's identity (`StopIntentIdentity` in the CLI). */
+export interface ServedStopIntent {
+  readonly requestedAt: string;
+  readonly requestedByPid: number;
 }
 
 export interface LockHandle {
@@ -107,6 +119,8 @@ export interface AcquireLockOptions {
   // A contending service wrapper can take a grant from the current holder.
   // A positive answer returns busy without acquiring or breaking its lock.
   readonly stopWaiting?: (holder: LockMetadata | null) => Promise<boolean>;
+  /** {@link LockMetadata.servedStopIntent}; the supervisor lock's alone. */
+  readonly servedStopIntent?: ServedStopIntent | null;
 }
 
 export type AcquireLockOutcome =
@@ -366,6 +380,26 @@ function parseLockMetadata(raw: string): LockMetadata | null {
     ...(obj.retainOnPublisherDeath === true
       ? { retainOnPublisherDeath: true }
       : {}),
+    ...(obj.servedStopIntent === undefined
+      ? {}
+      : { servedStopIntent: parseServedStopIntent(obj.servedStopIntent) }),
+  };
+}
+
+function parseServedStopIntent(value: unknown): ServedStopIntent | null {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("requestedAt" in value) ||
+    typeof value.requestedAt !== "string" ||
+    !("requestedByPid" in value) ||
+    typeof value.requestedByPid !== "number"
+  ) {
+    return null;
+  }
+  return {
+    requestedAt: value.requestedAt,
+    requestedByPid: value.requestedByPid,
   };
 }
 
@@ -1164,7 +1198,12 @@ export async function acquireLock(
 ): Promise<AcquireLockOutcome> {
   return acquireLockAtPath(
     opts.lockPath,
-    await newAcquisitionMetadata(opts.reason),
+    {
+      ...(await newAcquisitionMetadata(opts.reason)),
+      ...(opts.servedStopIntent === undefined
+        ? {}
+        : { servedStopIntent: opts.servedStopIntent }),
+    },
     opts.waitMs,
     opts.pollIntervalMs,
     opts.stopWaiting,

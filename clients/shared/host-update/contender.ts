@@ -288,6 +288,8 @@ export interface WithUpdateContenderOptions {
   readonly reason: string;
   readonly waitMs: number;
   readonly pollIntervalMs: number;
+  /** Ends the wait early, as `busy`. See `AcquireLockOptions.stopWaiting`. */
+  readonly stopWaiting?: () => Promise<boolean>;
   readonly admission: UpdateContenderAdmission;
 }
 
@@ -1163,6 +1165,9 @@ async function withUpdateContenderInternal<T>(
     reason: options.reason,
     waitMs: options.waitMs,
     pollIntervalMs: options.pollIntervalMs,
+    ...(options.stopWaiting === undefined
+      ? {}
+      : { stopWaiting: options.stopWaiting }),
   });
   if (acquisition.kind === "busy") return acquisition;
   if (acquisition.kind === "held-in-process") return acquisition;

@@ -94,6 +94,7 @@ vi.mock("../../installer", () => ({
       stagingDir,
       archivePath,
       archiveIsTemporary: true,
+      acquiredFromLocalSource: false,
       executablePath,
       version: "2.0.0",
       runtimeVersion: null,
@@ -287,6 +288,7 @@ function baseArgs(
     team: null,
     versionRequest: "latest",
     fromPath: null,
+    bundledPath: null,
     enableLinger: true,
     allowSelfInvocation: false,
     noServiceRegister: false,
@@ -335,6 +337,25 @@ describe("host install - foreground-run guard", () => {
     expect((caught as { message: string }).message).toContain(
       `host install: the running host was started in a terminal (supervisor pid ${String(process.pid)}) and is not run by the service; stop it there with Ctrl-C`,
     );
+  });
+
+  it("desktop install refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildHostInstallCommand } = await import("../host-install");
+    const caught: unknown = await buildHostInstallCommand(
+      baseArgs({ lifecycleOrigin: "desktop" }),
+    )(fakeCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.commitCalls).toEqual([]);
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
   });
 
   it("(control) lifecycleOrigin 'terminal' over the same live foreground run still proceeds to commit", async () => {

@@ -78,8 +78,20 @@ vi.mock("@/hooks/auth/use-revoke-all-sessions-mutation", () => ({
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useAuthService: () => ({ signOutAfterRevocation: signOutMock }),
-  useHostBinding: () => ({ auth: { signOutAfterRevocation: signOutMock } }),
+  useAuthService: () => ({
+    prepareSessionRevocation: () => ({
+      isCurrent: () => true,
+      finishSignOut: signOutMock,
+    }),
+  }),
+  useHostBinding: () => ({
+    auth: {
+      prepareSessionRevocation: () => ({
+        isCurrent: () => true,
+        finishSignOut: signOutMock,
+      }),
+    },
+  }),
 }));
 
 vi.mock("@/hooks/runner/use-desktop-zoom-bridge", () => ({

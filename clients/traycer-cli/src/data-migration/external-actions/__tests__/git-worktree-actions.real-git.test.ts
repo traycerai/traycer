@@ -168,6 +168,12 @@ type Fixture = {
   readonly bAdminDir: string;
 };
 
+function dataRoots(
+  fixture: Pick<Fixture, "sourceRoot" | "destinationRoot">,
+): readonly string[] {
+  return [fixture.sourceRoot, fixture.destinationRoot];
+}
+
 async function initRepo(path: string): Promise<void> {
   await mkdir(path, { recursive: true });
   git(path, "init", "-q", "-b", "main");
@@ -253,6 +259,7 @@ async function capture(fixture: Fixture): Promise<Snapshot> {
 
 function plan(fixture: Fixture) {
   return planGitWorktreeRelocation({
+    links: [],
     roots: {
       sourceRoot: fixture.sourceRoot,
       destinationRoot: fixture.destinationRoot,
@@ -294,9 +301,12 @@ describe(
       expect(await capture(fixture)).toEqual(initial);
       const adminId = basename(fixture.adminDir);
 
-      const applied = await reconcileExternalAction(action, "forward", [
+      const applied = await reconcileExternalAction(
+        dataRoots(fixture),
         action,
-      ]);
+        "forward",
+        [action],
+      );
       expect(applied.kind).toBe("settled");
       if (applied.kind !== "settled") return;
       expect(applied.action.state).toBe("applied");
@@ -337,6 +347,7 @@ describe(
       expect(list).not.toContain(`worktree ${fixture.sourceWorktree}`);
 
       const inverted = await reconcileExternalAction(
+        dataRoots(fixture),
         applied.action,
         "inverse",
         [applied.action],
@@ -368,9 +379,12 @@ describe(
     it("verifyGitWorktreeCopy reports a changed dirty file in the copy", async () => {
       const fixture = await makeFixture({ mutateSource: noMutation });
       const action = await planned(fixture);
-      const applied = await reconcileExternalAction(action, "forward", [
+      const applied = await reconcileExternalAction(
+        dataRoots(fixture),
         action,
-      ]);
+        "forward",
+        [action],
+      );
       if (applied.kind !== "settled") throw new Error("apply failed");
       await writeFile(join(fixture.destinationWorktree, "blob.bin"), "changed");
       const result = await verifyGitWorktreeCopy(applied.action);
@@ -383,11 +397,14 @@ describe(
     it("a crash after the effect, before the receipt, is recorded applied without running git again", async () => {
       const fixture = await makeFixture({ mutateSource: noMutation });
       const action = await planned(fixture);
-      await applyGitWorktree(action);
+      await applyGitWorktree(action, dataRoots(fixture));
       recorded.length = 0;
-      const outcome = await reconcileExternalAction(action, "forward", [
+      const outcome = await reconcileExternalAction(
+        dataRoots(fixture),
         action,
-      ]);
+        "forward",
+        [action],
+      );
       expect(outcome.kind).toBe("settled");
       if (outcome.kind === "settled")
         expect(outcome.decision).toBe("record-applied");
@@ -430,14 +447,17 @@ describe(
       const before = await capture(fixture);
       recorded.length = 0;
 
-      const outcome = await reconcileExternalAction(action, "forward", [
+      const outcome = await reconcileExternalAction(
+        dataRoots(fixture),
         action,
-      ]);
+        "forward",
+        [action],
+      );
       expect(outcome.kind).toBe("conflict");
       expect(repairRuns()).toHaveLength(0);
 
       // The write itself refuses too (the apply recheck), still without git.
-      const failure = await applyGitWorktree(action).then(
+      const failure = await applyGitWorktree(action, dataRoots(fixture)).then(
         () => null,
         (cause: unknown) => cause,
       );
@@ -471,9 +491,13 @@ describe(
       recorded.length = 0;
 
       expect(
-        (await reconcileExternalAction(action, "forward", [action])).kind,
+        (
+          await reconcileExternalAction(dataRoots(fixture), action, "forward", [
+            action,
+          ])
+        ).kind,
       ).toBe("conflict");
-      const failure = await applyGitWorktree(action).then(
+      const failure = await applyGitWorktree(action, dataRoots(fixture)).then(
         () => null,
         (cause: unknown) => cause,
       );
@@ -493,9 +517,13 @@ describe(
       recorded.length = 0;
 
       expect(
-        (await reconcileExternalAction(action, "forward", [action])).kind,
+        (
+          await reconcileExternalAction(dataRoots(fixture), action, "forward", [
+            action,
+          ])
+        ).kind,
       ).toBe("conflict");
-      const failure = await applyGitWorktree(action).then(
+      const failure = await applyGitWorktree(action, dataRoots(fixture)).then(
         () => null,
         (cause: unknown) => cause,
       );
@@ -507,20 +535,29 @@ describe(
     it("an inverse conflicts, leaving the file alone, when the admin gitdir was edited after apply (same target, different spelling)", async () => {
       const fixture = await makeFixture({ mutateSource: noMutation });
       const action = await planned(fixture);
-      const applied = await reconcileExternalAction(action, "forward", [
+      const applied = await reconcileExternalAction(
+        dataRoots(fixture),
         action,
-      ]);
+        "forward",
+        [action],
+      );
       if (applied.kind !== "settled") throw new Error("apply failed");
       const gitdir = join(fixture.adminDir, "gitdir");
       const respelled = `${fixture.destinationRoot}/./worktrees/g/../g/s/.git\n`;
       await writeFile(gitdir, respelled);
       const before = await capture(fixture);
 
-      const outcome = await reconcileExternalAction(applied.action, "inverse", [
+      const outcome = await reconcileExternalAction(
+        dataRoots(fixture),
         applied.action,
-      ]);
+        "inverse",
+        [applied.action],
+      );
       expect(outcome.kind).toBe("conflict");
-      const failure = await invertGitWorktree(applied.action).then(
+      const failure = await invertGitWorktree(
+        applied.action,
+        dataRoots(fixture),
+      ).then(
         () => null,
         (cause: unknown) => cause,
       );
@@ -683,6 +720,7 @@ describe(
   () => {
     async function planBoth(f: MultiFixture): Promise<ExternalAction[]> {
       const result = await planGitWorktreeRelocation({
+        links: [],
         roots: { sourceRoot: f.sourceRoot, destinationRoot: f.destinationRoot },
       });
       expect(result.blockers).toEqual([]);
@@ -698,6 +736,7 @@ describe(
     }
 
     async function step(
+      fixture: MultiFixture,
       ledger: readonly ExternalAction[],
       action: ExternalAction,
       direction: "forward" | "inverse",
@@ -705,7 +744,12 @@ describe(
       const current = ledger.find(
         (entry) => entry.id === action.id,
       ) as ExternalAction;
-      const outcome = await reconcileExternalAction(current, direction, ledger);
+      const outcome = await reconcileExternalAction(
+        dataRoots(fixture),
+        current,
+        direction,
+        ledger,
+      );
       if (outcome.kind !== "settled")
         throw new Error(`${action.id}: ${outcome.reason}`);
       return {
@@ -753,7 +797,7 @@ describe(
 
       let ledger = [...actions];
       for (const action of actions) {
-        const result = await step(ledger, action, "forward");
+        const result = await step(f, ledger, action, "forward");
         expect(result.decision).toBe("apply");
         ledger = result.ledger;
       }
@@ -796,14 +840,14 @@ describe(
       const actions = await planBoth(f);
       const [first, second] = actions as [ExternalAction, ExternalAction];
 
-      await applyGitWorktree(first); // effect on disk, no receipt
+      await applyGitWorktree(first, dataRoots(f)); // effect on disk, no receipt
       recorded.length = 0;
       let ledger = [...actions];
-      const one = await step(ledger, first, "forward");
+      const one = await step(f, ledger, first, "forward");
       expect(one.decision).toBe("record-applied");
       expect(repairRuns()).toHaveLength(0);
       ledger = one.ledger;
-      const two = await step(ledger, second, "forward");
+      const two = await step(f, ledger, second, "forward");
       expect(two.decision).toBe("apply");
       ledger = two.ledger;
       expect(ledger.map((entry) => entry.state)).toEqual([
@@ -813,7 +857,7 @@ describe(
       expect(await verifySettledExternalActions(ledger)).toEqual([]);
 
       for (const action of [second, first]) {
-        const result = await step(ledger, action, "inverse");
+        const result = await step(f, ledger, action, "inverse");
         expect(result.decision).toBe("invert");
         ledger = result.ledger;
       }

@@ -1,9 +1,18 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  readlink,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MIGRATION_COORDINATOR_LOCK_FILENAME } from "@traycer/protocol/config/data-migration-admission";
 import type { MigrationEngineDeps } from "../engine-deps";
 import type { EngineResult } from "../engine-types";
+import { cliLogPath } from "../../../store/paths";
+import { setWindowsTaskActionDepsForTests } from "../../external-actions/windows-task-actions";
+import { windowsServiceRelocationPort } from "../service-port";
 import {
   resumeMigration,
   rollbackMigration,
@@ -18,6 +27,7 @@ import {
   expectCompleted,
   expectRolledBack,
   harnessScope,
+  ownedWindowsMigrationTask,
   pathExists,
   readActiveJournal,
   readLocation,
@@ -202,6 +212,42 @@ describe.skipIf(process.platform === "win32")(
     });
 
     describe("rollback", () => {
+      it("abandons an untouched Windows task and opens the gate with a linked CLI log", async () => {
+        const harness = await scope.create();
+        const task = ownedWindowsMigrationTask();
+        const logTarget = join(harness.externalDir, "cli-log-target");
+        await writeFile(logTarget, "external log");
+        vi.stubEnv("HOME", harness.home);
+        setWindowsTaskActionDepsForTests(task.deps);
+        try {
+          const log = cliLogPath(task.label.environment);
+          await mkdir(join(harness.sourceRoot, "cli"), { recursive: true });
+          await symlink(logTarget, log);
+          const services = windowsServiceRelocationPort();
+          const crash = crashAtCheckpoint({
+            target: "after-journal:quiescing",
+            occurrence: 1,
+            normalize: harness.normalizeCheckpoint,
+          });
+          await expectCrash(
+            start(harness, { services, checkpoint: crash.checkpoint }),
+            crash,
+          );
+          expect(harness.gate().kind).toBe("blocked");
+          const journal = assertDone(await rollback(harness, { services }));
+          expect(journal.phase).toBe("rolled-back");
+          expect(journal.actions.map((action) => action.state)).toEqual([
+            "abandoned",
+          ]);
+          expect(harness.gate()).toEqual({ kind: "open", generation: null });
+          expect(await readlink(log)).toBe(logTarget);
+          expect(await readFile(logTarget, "utf8")).toBe("external log");
+        } finally {
+          setWindowsTaskActionDepsForTests(null);
+          vi.unstubAllEnvs();
+        }
+      });
+
       const rollbackPhases = [
         "planned",
         "quiescing",
