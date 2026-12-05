@@ -135,12 +135,11 @@ export const hostDoctorCommand: CommandFn = async (
         ? [...local.issues, ...servingIssues]
         : [
             ...withThisProcessPathIssue(hostIssues, local.issues).filter(
-              (issue) =>
-                issue.code !== "HOST_NOT_SERVING" &&
-                (!(teamRefusal || personalRefusal) ||
-                  issue.code !== "HOST_CREDENTIAL_REJECTIONS_OBSERVED"),
+              (issue) => issue.code !== "HOST_NOT_SERVING" || serving === null,
             ),
-            ...servingIssues,
+            ...servingIssues.filter(
+              (issue) => issue.code === "HOST_NOT_SERVING",
+            ),
           ],
     lifecycle: local.lifecycle,
     localOnly: hostIssues === null,
