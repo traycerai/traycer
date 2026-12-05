@@ -257,7 +257,7 @@ describe("artifact body convergence", () => {
     expect(destination.placeCalls[1]?.proof).toBe(destination.proof);
   });
 
-  it("reports a synchronous place throw as blocked until proof changes", async () => {
+  it("reports a synchronous place throw and retries on a later host frame", async () => {
     const { registry, failures } = createRegistry();
     const destination = new FakeDestination();
     const failure = new Error("stage failed");
@@ -271,11 +271,26 @@ describe("artifact body convergence", () => {
     await Promise.resolve();
 
     expect(failures).toEqual([failure]);
-    destination.emit("proof");
+    destination.emit("capture");
     expect(destination.placeCalls).toHaveLength(1);
-
-    destination.proof = { id: "after-throw" };
     destination.emit("proof");
+    expect(destination.placeCalls).toHaveLength(2);
+  });
+
+  it("retries an ambiguous admission refusal when admission recovers before the answer", async () => {
+    const { registry } = createRegistry();
+    const destination = new FakeDestination();
+    destination.placeBehavior = (_call, pending) => {
+      if (destination.placeCalls.length === 1) {
+        destination.emit("admission");
+        return Promise.resolve({ kind: "wait", for: "authority" });
+      }
+      return pending;
+    };
+    registry.add({ id: "admission-recovered-cut" });
+    registry.repoint(destination);
+    await Promise.resolve();
+    await Promise.resolve();
     expect(destination.placeCalls).toHaveLength(2);
   });
 

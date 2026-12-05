@@ -1,5 +1,6 @@
 import {
   Fragment,
+  Mark,
   type Node as ProseMirrorNode,
   Slice,
 } from "@tiptap/pm/model";
@@ -78,7 +79,10 @@ export function placeUncoveredBodyChanges(
   local: Block,
   seed: Block,
 ): BodyChangePlacement {
-  return placeBodyChanges(base, local, seed, "append");
+  return placeBodyChanges(base, local, seed, {
+    combining: "append",
+    sameAuthoredNodes: null,
+  });
 }
 
 /**
@@ -92,16 +96,31 @@ export function placeProvedBodyChanges(
   base: Block,
   local: Block,
   seed: Block,
-  combining: ProvedBodyPlacement,
+  proof:
+    | ProvedBodyPlacement
+    | {
+        readonly combining: ProvedBodyPlacement;
+        readonly sameAuthoredNodes: readonly boolean[];
+      },
 ): BodyChangePlacement {
-  return placeBodyChanges(base, local, seed, combining);
+  return placeBodyChanges(
+    base,
+    local,
+    seed,
+    typeof proof === "string"
+      ? { combining: proof, sameAuthoredNodes: null }
+      : proof,
+  );
 }
 
 function placeBodyChanges(
   base: Block,
   local: Block,
   seed: Block,
-  combining: BodyCombining,
+  options: {
+    readonly combining: BodyCombining;
+    readonly sameAuthoredNodes: readonly boolean[] | null;
+  },
 ): BodyChangePlacement {
   if (base.eq(local) || local.eq(seed)) return { steps: [], unplaced: [] };
   const unplaced = [
@@ -119,8 +138,16 @@ function placeBodyChanges(
     return encoded;
   };
   const run = childrenOf(base, local, seed);
-  const placing = { key, combining };
-  const plan = validateSplices(seed, run.seed, planSplices(run, placing));
+  const placing = { key, combining: options.combining };
+  const correspondence =
+    options.sameAuthoredNodes === null
+      ? null
+      : placeProvedNodeAttributes(run, options.sameAuthoredNodes, key);
+  const plan = validateSplices(
+    seed,
+    run.seed,
+    correspondence ?? planSplices(run, placing),
+  );
   if (plan === null) return { steps: [], unplaced };
 
   const offsets: number[] = [0];
@@ -137,6 +164,57 @@ function placeBodyChanges(
         ),
     );
   return { steps, unplaced: [] };
+}
+
+/** Replace attribute-only edits where both the authored identity and target are unique. */
+// eslint-disable-next-line complexity -- Every check narrows the proved correspondence.
+function placeProvedNodeAttributes(
+  run: BodyRun,
+  sameAuthoredNodes: readonly boolean[],
+  key: BlockKey,
+): Splice[] | null {
+  if (
+    run.base.length !== run.local.length ||
+    run.base.length !== run.seed.length ||
+    sameAuthoredNodes.length !== run.base.length ||
+    sameAuthoredNodes.some((same) => !same)
+  )
+    return null;
+  const baseCounts = new Map<string, number>();
+  const targets = new Map<string, number[]>();
+  for (const block of run.base) {
+    const value = key(block);
+    baseCounts.set(value, (baseCounts.get(value) ?? 0) + 1);
+  }
+  for (const [index, block] of run.seed.entries()) {
+    const value = key(block);
+    const positions = targets.get(value) ?? [];
+    positions.push(index);
+    targets.set(value, positions);
+  }
+  if (
+    [...baseCounts].some(
+      ([value, count]) => count !== 1 || targets.get(value)?.length !== 1,
+    )
+  )
+    return null;
+  const splices: Splice[] = [];
+  for (const [index, before] of run.base.entries()) {
+    const after = run.local[index];
+    if (before.eq(after)) continue;
+    const positions = targets.get(key(before));
+    if (
+      before.type !== after.type ||
+      !before.content.eq(after.content) ||
+      !Mark.sameSet(before.marks, after.marks) ||
+      baseCounts.get(key(before)) !== 1 ||
+      positions?.length !== 1 ||
+      !run.seed[positions[0]].eq(before)
+    )
+      return null;
+    splices.push({ from: positions[0], to: positions[0] + 1, blocks: [after] });
+  }
+  return splices.length > 0 ? splices.sort((a, b) => a.from - b.from) : null;
 }
 
 function childrenOf(base: Block, local: Block, seed: Block): BodyRun {

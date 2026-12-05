@@ -1747,6 +1747,7 @@ interface DirtyComputerBodyRigOptions {
   readonly sourceTextRuns?: readonly string[];
   /** What the published body holds beside its text; plain words by default. */
   readonly sourceBody?: PublishedBody;
+  readonly sourceReadOnly?: true;
   /** The published body itself; replaces `sourceBody`. */
   readonly sourceSeed?: (artifactId: string, clientId: number) => Y.Doc;
   readonly additionalArtifacts?: readonly {
@@ -1970,7 +1971,11 @@ async function openDirtyComputerBodyRig(
     );
   }
   onTestFinished(() => sourceSeed.destroy());
-  deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
+  if (options.sourceReadOnly === true) {
+    deliverReadOnlyArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
+  } else {
+    deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
+  }
   const sourceWorker = spy.workers.at(0);
   assertTestFixture(sourceWorker, "expected the outgoing computer worker");
   await act(async () => {
@@ -13247,7 +13252,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       sourceClientId: 901,
       sourceEdit: null,
       sourceBody: body,
+      sourceReadOnly: true,
     });
+    expect(
+      rig.sourceHandle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+        rig.artifactId
+      ],
+    ).toBe(true);
     const targetEpoch = "carry-clean-read-only-target-epoch";
     const targetGuid = "carry-clean-read-only-same-guid";
     const admissionGatePromise =
@@ -13308,6 +13319,43 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
   it("holds a clean display through the swap, then follows a read-only successor's copy at once on its first seed", async () => {
     await followCleanDisplayToReadOnlySuccessor("plain");
+  });
+
+  it("keeps a writable clean display held while the successor only offers a read-only body", async () => {
+    const rig = await openDirtyComputerBodyRig({
+      epicId: "epic-clean-writable-read-only-successor",
+      tabId: "tab-clean-writable-read-only-successor",
+      artifactId: "spec-clean-writable-read-only-successor",
+      sourceEpoch: "clean-writable-source",
+      sourceGuid: "clean-writable-source-guid",
+      sourceClientId: 914,
+      sourceEdit: null,
+      sourceBody: "plain",
+    });
+    const epoch = "clean-writable-successor";
+    const successor = await openPoolCarrySuccessor(rig, epoch);
+    expectHeldThroughSwap(rig);
+    expect(rig.sourceHandle.store.getState().permissionRole).toBe("owner");
+    const seed = publishedBodyDoc(rig.artifactId, 915, "plain");
+    onTestFinished(() => seed.destroy());
+    deliverReadOnlyArtifactDoc(
+      successor.firstLane,
+      epoch,
+      "clean-writable-successor-guid",
+      seed,
+    );
+    await successor.worker.flush();
+    await waitFor(() =>
+      expect(
+        successor.handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+          rig.artifactId
+        ],
+      ).toBe(true),
+    );
+    expect(
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)?.source,
+    ).toBe(rig.sourceHandle);
+    expect(successor.firstLane.updates).toHaveLength(0);
   });
 
   it("holds a clean display through the swap, then follows a read-only successor's copy at once on its first seed, beside a host reference", async () => {

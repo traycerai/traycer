@@ -1728,6 +1728,11 @@ function createEpicSessionController(): EpicSessionController {
         // the entry has re-pointed away from it.
         hostId: targetHostId,
         userId,
+        isDisplayedMovePending: (artifactId) =>
+          built !== null &&
+          ((entry.session?.handle === built &&
+            entry.run?.hasPendingSuccessor() === true) ||
+            registry.heldArtifactBody(epicId, artifactId)?.source === built),
         openTransport: env.openTransport,
         // READ AT CALL TIME, never captured: the cross-host refusal depends
         // on seeing the entry's target and session as they are when asked.

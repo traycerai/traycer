@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Schema, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Transform } from "@tiptap/pm/transform";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { placeProvedBodyChanges } from "../place-uncovered-body-changes";
@@ -52,6 +52,36 @@ const bold = (text: string): Run => ({ text, bold: true });
 const plain = (text: string): Run => ({ text, bold: false });
 
 describe("a change made on text the copy holds", () => {
+  it("places attribute edits on uniquely matched authored nodes after a peer reorder", () => {
+    const custom = new Schema({
+      nodes: {
+        doc: { content: "widget+" },
+        widget: {
+          group: "block",
+          atom: true,
+          attrs: { name: { default: "" }, value: { default: "" } },
+        },
+        text: {},
+      },
+    });
+    const widget = (name: string, value: string) =>
+      custom.nodes.widget.create({ name, value });
+    const make = (...nodes: ProseMirrorNode[]) =>
+      custom.nodes.doc.create(null, nodes);
+    const base = make(widget("a", "old"), widget("b", "old"));
+    const local = make(widget("a", "new"), widget("b", "new"));
+    const seed = make(widget("b", "old"), widget("a", "old"));
+    const placement = placeProvedBodyChanges(base, local, seed, {
+      combining: "by-word",
+      sameAuthoredNodes: [true, true],
+    });
+    expect(placement.unplaced).toEqual([]);
+    const transform = new Transform(seed);
+    for (const step of placement.steps) transform.step(step);
+    expect(transform.doc.toJSON()).toEqual(
+      make(widget("b", "new"), widget("a", "new")).toJSON(),
+    );
+  });
   it.each([
     {
       label: "typing at the place of a saved insertion follows it",

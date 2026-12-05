@@ -13,7 +13,7 @@ export type BodyProgressProducer =
   | "coverage";
 
 export type BodyProgressResult =
-  | { readonly kind: "wait"; readonly for: BodyProgressProducer }
+  | { readonly kind: "wait"; readonly for: BodyProgressProducer | "authority" }
   | { readonly kind: "blocked" }
   /**
    * The body holds content this app version cannot read (`content` names it),
@@ -69,7 +69,12 @@ interface BodyProgressScope<Cut, Proof, Origin> {
   proof: Proof | null;
   proofEpoch: number;
   attempt: AbortController | null;
-  awaiting: BodyProgressProducer | "blocked" | "unreadable" | null;
+  awaiting:
+    | BodyProgressProducer
+    | "authority"
+    | "blocked"
+    | "unreadable"
+    | null;
   observing: boolean;
   changed: boolean;
 }
@@ -89,7 +94,12 @@ export interface ArtifactBodyConvergence<Cut, Proof, Origin> {
 export interface BodyProgressStatus {
   readonly hasDemand: boolean;
   readonly placing: boolean;
-  readonly awaiting: BodyProgressProducer | "blocked" | "unreadable" | null;
+  readonly awaiting:
+    | BodyProgressProducer
+    | "authority"
+    | "blocked"
+    | "unreadable"
+    | null;
   readonly observing: boolean;
   /** What the body holds that this app cannot read, while that holds. */
   readonly unreadable: string | null;
@@ -185,7 +195,9 @@ export function createArtifactBodyConvergence<
     } catch (cause: unknown) {
       if (current !== scope || scope.attempt !== attempt) return;
       options.reportFailure(cause);
-      result = { kind: "blocked" };
+      // A later host frame can repair the facts used by this attempt even
+      // when its target object has not changed. Preserve custody until then.
+      result = { kind: "wait", for: "proof" };
     }
     settleAttempt(scope, attempt, result);
   }
@@ -251,6 +263,7 @@ export function createArtifactBodyConvergence<
     const { awaiting } = scope;
     if (awaiting === "blocked") return true;
     if (awaiting === null || scope.wakes.has("proof")) return false;
+    if (awaiting === "authority") return !scope.wakes.has("admission");
     // Of the named wakes, only "proof" reads an unreadable body again. A
     // demand change or a repoint resets `awaiting` before this check.
     return awaiting === "unreadable" || !scope.wakes.has(awaiting);

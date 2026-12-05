@@ -17,6 +17,7 @@ import { artifactSubscribeServerFrameSchemaV15 } from "@traycer/protocol/host/ep
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { encodeDocStateVectorBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -227,6 +228,7 @@ export interface SeedOptions {
   readonly position?: number;
   /** The computer's seed states that it holds the pool's document up to now. */
   readonly receipt?: "pool-document";
+  readonly readOnly?: true;
   /** Typed in the window after the computer's handle is installed, before its seed arrives. */
   readonly typedBeforeSeed?: BodyEdit;
 }
@@ -257,8 +259,12 @@ export interface ReleaseRig {
    * connection only reconnects, a window that owes it something stays.
    */
   readonly poolLeaves: () => Promise<void>;
+  readonly beginComputerReturn: () => Promise<void>;
+  readonly sealPool: () => Promise<void>;
+  readonly poolRevokesAccess: () => Promise<void>;
   /** The task is served by the computer; its seed arrives. */
   readonly computerSeeds: (seed: SeedOptions) => Promise<void>;
+  readonly computerRevokesAccess: () => Promise<void>;
   /**
    * The pool is replaced: it announces a new authority and the task is served
    * by a new pool, whose seed is a new document. The window never went to a
@@ -461,6 +467,7 @@ export async function openReleaseRig(
     extra: {
       readonly position: number | undefined;
       readonly receipt: ArtifactSeedCoverage | undefined;
+      readonly readOnly?: true;
     },
   ) => {
     const frame = artifactSubscribeServerFrameSchemaV15.parse({
@@ -472,6 +479,7 @@ export async function openReleaseRig(
       stateVectorBase64: encodeDocStateVectorBase64(doc),
       ...(extra.position === undefined ? {} : { publishedSeq: extra.position }),
       ...(extra.receipt === undefined ? {} : { seedCoverage: extra.receipt }),
+      ...(extra.readOnly === undefined ? {} : { readOnly: true }),
     });
     if (frame.kind !== "doc") throw new Error("expected artifact doc frame");
     lane.callbacks.onDoc(frame, Y.encodeStateAsUpdate(doc));
@@ -769,6 +777,7 @@ export async function openReleaseRig(
 
   let poolTaken = 0;
   let sourceTaken = 0;
+  let computerSession: CapturedPoolTaskSession | null = null;
   let secondPoolAnswers = true;
   const computerRef: {
     doc: Y.Doc | null;
@@ -1063,8 +1072,51 @@ export async function openReleaseRig(
       await flushAll();
       expect(handle.store.getState().poolTaskStatus).toBe("failed");
     },
+    beginComputerReturn: async () => {
+      setTestEffectiveHost("host-a", true);
+      await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    },
+    sealPool: async () => {
+      const { lane, guid, worker, handle } = pool();
+      await act(async () => {
+        sendDoc(lane, guid, poolDoc, {
+          position: 72,
+          receipt: undefined,
+          readOnly: true,
+        });
+        await worker.flush();
+      });
+      await waitFor(() =>
+        expect(
+          handle.store.getState().artifactRooms.readOnlyByArtifactId?.[
+            artifactId
+          ],
+        ).toBe(true),
+      );
+    },
+    poolRevokesAccess: async () => {
+      const { session, handle, epoch, worker } = pool();
+      assertPoolTaskLanes(session, "expected the pool task lanes");
+      const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
+        kind: "permissionChanged",
+        hasBinaryPayload: false,
+        authorityEpoch: epoch,
+        securityEpoch: 2,
+        permissionRole: null,
+      });
+      if (frame.kind !== "permissionChanged")
+        throw new Error("expected permission change");
+      await act(async () => {
+        session.status.onTransition(frame, true);
+        await worker.flush();
+      });
+      await waitFor(() =>
+        expect(handle.store.getState().accessLost).toBe(true),
+      );
+    },
     computerSeeds: async (seed) => {
       const computer = await openHost("host-a", 2, `${name}-computer`);
+      computerSession = computer.session;
       const seedCompanion = await prepareCompanionSeed(
         computer,
         seed.companionParagraphs ?? options.companionParagraphs,
@@ -1085,11 +1137,33 @@ export async function openReleaseRig(
         sendDoc(computer.lane, computer.guid, doc, {
           position: seed.position,
           receipt: poolCoverage(seed.receipt),
+          ...(seed.readOnly === undefined ? {} : { readOnly: true }),
         });
         seedCompanion();
         await computer.worker.flush();
       });
       await serveComputer();
+    },
+    computerRevokesAccess: async () => {
+      const session = computerSession;
+      assertTestFixture(session, "expected the computer task session");
+      assertPoolTaskLanes(session, "expected the computer task lanes");
+      const active = registry.peek(epicId);
+      assertTestFixture(active, "expected the active computer");
+      const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
+        kind: "permissionChanged",
+        hasBinaryPayload: false,
+        authorityEpoch: computerRef.epoch,
+        securityEpoch: 2,
+        permissionRole: null,
+      });
+      if (frame.kind !== "permissionChanged")
+        throw new Error("expected permission change");
+      act(() => session.status.onTransition(frame, true));
+      await flushAll();
+      await waitFor(() =>
+        expect(active.store.getState().accessLost).toBe(true),
+      );
     },
     newPoolSeeds: async (seed) => {
       const old = pool();

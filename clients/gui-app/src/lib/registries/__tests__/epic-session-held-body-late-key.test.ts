@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { cleanup, waitFor } from "@testing-library/react";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
@@ -473,6 +474,158 @@ it.each([
   },
   20_000,
 );
+
+async function openHeldSuccessor(
+  name: string,
+  readOnly: boolean,
+): Promise<FocusRig> {
+  const rig = await openFocusRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  await rig.clickInto(0, "published words".length);
+  await rig.typeKeys(" vn3a");
+  expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("true");
+  await rig.servers.poolLeaves();
+  await rig.servers.computerSeeds({
+    paragraphs: ["published words"],
+    position: 71,
+    ...(readOnly ? { readOnly: true as const } : {}),
+  });
+  const registry = __getOpenEpicRegistryForTests();
+  const held = registry.heldArtifactBody(
+    `epic-${name}`,
+    rig.servers.artifactId,
+  );
+  assertTestFixture(held, "expected the outgoing body to remain held");
+  const active = registry.peek(`epic-${name}`);
+  assertTestFixture(active, "expected the successor");
+  expect(active.store.getState().permissionRole).toBe("owner");
+  expect(
+    active.store.getState().artifactRooms.readOnlyByArtifactId?.[
+      rig.servers.artifactId
+    ] === true,
+  ).toBe(readOnly);
+  return rig;
+}
+
+it("keeps a held writable editor accepting keys while the successor is read-only", async () => {
+  const rig = await openHeldSuccessor("held-read-only-editor", true);
+  expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("true");
+  await rig.typeKeys(" vn3b");
+  expect(rig.text().join(" ")).toContain("vn3a vn3b");
+}, 20_000);
+
+it("stops the held editor when the successor revokes access", async () => {
+  const rig = await openHeldSuccessor("held-revoked-editor", false);
+  expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("true");
+  await rig.servers.computerRevokesAccess();
+  await waitFor(() =>
+    expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("false"),
+  );
+  const before = rig.text();
+  await rig.typeKeys(" vn3b");
+  expect(rig.text()).toEqual(before);
+}, 20_000);
+
+it("keeps the editor writable when the pool seals during a pending return", async () => {
+  const name = "sealed-pool-pending-return";
+  const rig = await openFocusRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  await rig.clickInto(0, "published words".length);
+  const root = rig.editorRoot();
+  assertTestFixture(root, "expected the editor root");
+  expect(root.getAttribute("contenteditable")).toBe("true");
+  const source = __getOpenEpicRegistryForTests().peek(`epic-${name}`);
+  assertTestFixture(source, "expected the pool source");
+  const writerValues: ("writable" | "lost" | undefined)[] = [];
+  const stop = source.store.subscribe((state) => {
+    writerValues.push(
+      state.displayedWriterByArtifactId[rig.servers.artifactId],
+    );
+  });
+  expect(
+    source.store.getState().displayedWriterByArtifactId[rig.servers.artifactId],
+  ).toBe("writable");
+  const previousValues: (string | null)[] = [];
+  const observer = new MutationObserver((records) => {
+    previousValues.push(...records.map((record) => record.oldValue));
+  });
+  observer.observe(root, {
+    attributes: true,
+    attributeFilter: ["contenteditable"],
+    attributeOldValue: true,
+  });
+  await rig.servers.beginComputerReturn();
+  expect(
+    getEpicSessionController().readEntryStatusForTests(`epic-${name}`)
+      ?.hasPendingSuccessor,
+  ).toBe(true);
+  await rig.servers.sealPool();
+  stop();
+  previousValues.push(
+    ...observer.takeRecords().map((record) => record.oldValue),
+  );
+  observer.disconnect();
+  expect(writerValues.every((value) => value === "writable")).toBe(true);
+  expect(
+    source.store.getState().displayedWriterByArtifactId[rig.servers.artifactId],
+  ).toBe("writable");
+  expect(root.getAttribute("contenteditable")).toBe("true");
+  expect(previousValues).not.toContain("false");
+  await rig.typeKeys(" vn3c");
+  expect(rig.text().join(" ")).toContain("vn3c");
+}, 20_000);
+
+it("stops the editor when access is revoked during a pending return", async () => {
+  const name = "revoked-during-pending-return";
+  const rig = await openFocusRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  await rig.clickInto(0, "published words".length);
+  await rig.servers.beginComputerReturn();
+  expect(
+    getEpicSessionController().readEntryStatusForTests(`epic-${name}`)
+      ?.hasPendingSuccessor,
+  ).toBe(true);
+  const root = rig.editorRoot();
+  assertTestFixture(root, "expected the editor root");
+  expect(root.getAttribute("contenteditable")).toBe("true");
+  await rig.servers.poolRevokesAccess();
+  expect(
+    !root.isConnected || root.getAttribute("contenteditable") === "false",
+  ).toBe(true);
+}, 20_000);
+
+it("keeps an already read-only editor read-only when a return starts", async () => {
+  const name = "read-only-before-pending-return";
+  const rig = await openFocusRig({
+    name,
+    paragraphs: ["published words"],
+    staysOnComputer: false,
+    minors: { pool: 5, computer: 5 },
+  });
+  await rig.servers.sealPool();
+  expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("false");
+  await rig.servers.beginComputerReturn();
+  expect(
+    getEpicSessionController().readEntryStatusForTests(`epic-${name}`)
+      ?.hasPendingSuccessor,
+  ).toBe(true);
+  expect(rig.editorRoot()?.getAttribute("contenteditable")).toBe("false");
+  const before = rig.text();
+  await rig.typeKeys(" vn3d");
+  expect(rig.text()).toEqual(before);
+}, 20_000);
 
 it.each(LATE_KEYS)(
   "$label and a next word, typed while prepare is held, land once",
