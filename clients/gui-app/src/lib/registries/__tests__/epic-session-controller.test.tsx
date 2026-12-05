@@ -3077,7 +3077,7 @@ interface CarryEventSchedule {
 type AfterCarrySupersessionEvent =
   CarryEventSchedule["afterSupersession"][number];
 
-const RUN3_AFTER_SUPERSESSION_PROGRESS_EVENT: Record<
+const AFTER_SUPERSESSION_PROGRESS_EVENT: Record<
   AfterCarrySupersessionEvent,
   string
 > = {
@@ -15248,7 +15248,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
               firstFrame = await deliverTargetReady();
             }
             assertProgress(
-              RUN3_AFTER_SUPERSESSION_PROGRESS_EVENT[eventName],
+              AFTER_SUPERSESSION_PROGRESS_EVENT[eventName],
               computerHandle,
               computerSession,
               "progress-witness-computer-epoch",
