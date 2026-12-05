@@ -21,7 +21,7 @@ import { preferenceEditOutcome } from "./apply-preference-operation";
 // Imports only leaves (the key list, key spelling and the legacy-bucket move):
 // the desktop entry loads this module, opens the snapshot and installs it
 // before any store module is evaluated.
-import { scopeBucket } from "@/lib/persist/keys";
+import { persistKey, scopeBucket, STORE_KEYS } from "@/lib/persist/keys";
 import {
   ACCOUNT_PREFERENCE_KEYS,
   DEVICE_PREFERENCE_KEYS,
@@ -29,6 +29,8 @@ import {
 } from "@/lib/persist/routed-preference-keys";
 
 import { worktreeStagingGeneration } from "@/lib/worktree/worktree-staging-lifetime";
+import { DEFAULT_LAYOUT_SNAPSHOT } from "@/stores/layout/layout-persisted";
+import { jsonValuesEqual } from "@/stores/worktree/worktree-intent-staging-persisted";
 import {
   isFieldRecord,
   preferenceFieldEdits,
@@ -1749,14 +1751,28 @@ class DesktopPreferences implements PreferenceBackend {
     }
     const listener = currentOutcome;
     let edit = projectedEdit(key, parsed);
-    if (edit?.fields.length === 0 && edit.operation === undefined) {
-      if (
-        this.heldLedger ||
-        this.copyOf(key).value !== null ||
-        !isFieldRecord(parsed.state)
-      )
-        return;
-      edit = { ...edit, initialize: parsed.state };
+    if (edit !== undefined && edit.operation === undefined) {
+      if (edit.fields.length === 0) {
+        if (
+          this.heldLedger ||
+          this.copyOf(key).value !== null ||
+          !isFieldRecord(parsed.state)
+        )
+          return;
+        edit = { ...edit, initialize: parsed.state };
+      } else if (
+        key === persistKey(STORE_KEYS.layout) &&
+        this.copyOf(key).value === null
+      ) {
+        // Only layout can hydrate inherited choices without an existing record.
+        // Carry that baseline with the edit so main can save both atomically.
+        const before = preferenceBaseline(key);
+        if (
+          before !== null &&
+          !jsonValuesEqual(before, DEFAULT_LAYOUT_SNAPSHOT)
+        )
+          edit = { ...edit, initialize: before };
+      }
     }
     this.writeDevice(
       key,
