@@ -330,20 +330,15 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       const submitted: { anchor: DraftAnchor | null } = { anchor: current };
       const mapSubmittedRange = ({
         transaction,
-        appendedTransactions,
       }: {
         transaction: Transaction;
-        appendedTransactions?: readonly Transaction[];
       }) => {
         if (submitted.anchor !== null) {
           submitted.anchor = remapDraftAnchor(
             editor,
             submitted.anchor,
             transaction,
-            {
-              anchorKey: undefined,
-              appendedTransactions: appendedTransactions ?? [],
-            },
+            { anchorKey: undefined, appendedTransactions: [] },
           );
         }
       };

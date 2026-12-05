@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { Editor } from "@tiptap/core";
 import { EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -85,6 +85,7 @@ const hookState = vi.hoisted(() => ({
 }));
 
 const surfaceHostOpenedTabMock = vi.hoisted(() => vi.fn());
+const CanvasHostIdContext = createContext("host-test");
 
 vi.mock("@/hooks/browser/use-browser-catalog-inventory", () => ({
   useBrowserCatalogInventory: () => undefined,
@@ -99,7 +100,7 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
-  useCanvasHostId: () => "host-test",
+  useCanvasHostId: () => useContext(CanvasHostIdContext),
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
@@ -673,18 +674,20 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     });
     function Tree(props: { readonly canvasHostId: string }) {
       return (
-        <BrowserSessionsHostProvider
-          hostId={props.canvasHostId}
-          hostClient={canvasHostClient}
-          scope={epicScope("epic-1")}
-        >
-          <BrowserSessionsHostBoundary
-            hostId="host-test"
+        <CanvasHostIdContext.Provider value={props.canvasHostId}>
+          <BrowserSessionsHostProvider
+            hostId={props.canvasHostId}
+            hostClient={canvasHostClient}
             scope={epicScope("epic-1")}
           >
-            <EditorContent editor={editor} />
-          </BrowserSessionsHostBoundary>
-        </BrowserSessionsHostProvider>
+            <BrowserSessionsHostBoundary
+              hostId="host-test"
+              scope={epicScope("epic-1")}
+            >
+              <EditorContent editor={editor} />
+            </BrowserSessionsHostBoundary>
+          </BrowserSessionsHostProvider>
+        </CanvasHostIdContext.Provider>
       );
     }
     const rendered = render(<Tree canvasHostId="host-test" />);
