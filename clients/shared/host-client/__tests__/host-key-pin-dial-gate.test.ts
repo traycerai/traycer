@@ -155,6 +155,42 @@ describe("a host held as having a key by its digest", () => {
   });
 });
 
+describe("the same 32-byte S spelled two ways (hex, base64, base64url)", () => {
+  const S_BYTES = Uint8Array.from({ length: 32 }, (_, index) => 0xf0 - index);
+  const S_HEX = bytesToHex(S_BYTES);
+  const S_BASE64 = Buffer.from(S_BYTES).toString("base64");
+  const S_BASE64_URL = S_BASE64.replace(/\+/gu, "-").replace(/\//gu, "_");
+
+  it("a K held under one spelling is held under every spelling: a keyless dial is refused for none and a different K for none", () => {
+    const held = pqKeyWire("pq-1");
+    expect(acceptHostPqKeyForDial(HOST, S_HEX, held)).toBe(true);
+
+    for (const spelling of [S_HEX, S_BASE64, S_BASE64_URL]) {
+      expect(acceptHostPqKeyForDial(HOST, spelling, held)).toBe(true);
+      expect(acceptHostPqKeyForDial(HOST, spelling, pqKeyWire("pq-2"))).toBe(false);
+    }
+  });
+
+  it("a digest held under one spelling refuses a keyless dial and a different K under every spelling", () => {
+    holdHostPqKeyDigest(HOST, S_HEX, independentDigest(pqKeyWire("pq-1")));
+
+    for (const spelling of [S_HEX, S_BASE64, S_BASE64_URL]) {
+      expect(acceptHostPqKeyForDial(HOST, spelling, null)).toBe(false);
+      expect(acceptHostPqKeyForDial(HOST, spelling, pqKeyWire("pq-2"))).toBe(false);
+    }
+    expect(acceptHostPqKeyForDial(HOST, S_BASE64, pqKeyWire("pq-1"))).toBe(true);
+  });
+
+  it("a keyless row under another spelling of a held S keeps the held K", async () => {
+    const held = pqKeyWire("pq-1");
+    expect(acceptHostPqKeyForDial(HOST, S_HEX, held)).toBe(true);
+
+    const kept = await applyHostKeyPins([row(undefined, S_BASE64)]);
+
+    expect(kept.map((host) => host.pqPublicKey)).toEqual([held]);
+  });
+});
+
 describe("a different valid K against a K already held or pinned", () => {
   it("is the existing changed-key report: the host is refused and the report carries the two digests and neither key", async () => {
     const mismatches = install(memoryStore({ failPinPq: false }).store);

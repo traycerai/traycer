@@ -1,3 +1,8 @@
+import {
+  NOISE_SUITE_V1,
+  NOISE_SUITE_V2,
+  type NoiseSuite,
+} from "@traycer/protocol/crypto/noise";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -34,6 +39,8 @@ interface FakeSession extends IRemoteSession<
 > {
   readonly closeCalls: number;
   ready: boolean;
+  /** The suite the channel negotiated; V1 matches the keyless identities these tests use. */
+  suite: NoiseSuite | null;
   closedUnderneath: boolean;
 }
 
@@ -44,6 +51,7 @@ function fakeSession(): FakeSession {
       return closeCalls;
     },
     ready: false,
+    suite: NOISE_SUITE_V1,
     closedUnderneath: false,
     start: vi.fn(),
     isClosed: () => closeCalls > 0 || session.closedUnderneath,
@@ -77,7 +85,7 @@ function fakeSession(): FakeSession {
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,
-    noiseSuite: () => null,
+    noiseSuite: () => session.suite,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;
@@ -93,6 +101,7 @@ function freshIdentity(): RemoteSessionIdentity {
     hostId: `host-${nextHostId}`,
     userId: `user-${nextHostId}`,
     hostPublicKey: `pubkey-${nextHostId}`,
+    hostPqPublicKey: null,
     relayAttachUrl: `wss://relay.test/attach-${nextHostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",

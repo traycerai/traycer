@@ -1,4 +1,4 @@
-import { holdHostPqKeyDigest } from "@traycer-clients/shared/host-client/host-key-pin";
+import { acceptHostPqKeyForDial, holdHostPqKeyDigest, observeHostPqKey, resolveHeldHostPqKey } from "@traycer-clients/shared/host-client/host-key-pin";
 import { randomUUID } from "node:crypto";
 import {
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
@@ -258,11 +258,22 @@ export function createBrowserSessionsHostDirectory(
     };
   };
 
+  const currentRemote = (hostId: string): RemoteHostDirectoryEntry | null => {
+    const row = cachedRemote.get(hostId);
+    if (row === undefined || !isRemoteHostDirectoryEntry(row)) return null;
+    const pqPublicKey = resolveHeldHostPqKey(row.hostId, row.publicKey, row.pqPublicKey);
+    return pqPublicKey === row.pqPublicKey ? row : { ...row, pqPublicKey };
+  };
+
   return {
-    peek: (hostId) => localEntryFor(hostId) ?? cachedRemote.get(hostId) ?? null,
+    peek: (hostId) => localEntryFor(hostId) ?? currentRemote(hostId),
     subscribe: (listener) => {
       listeners.add(listener);
+      const stopKeyObservation = observeHostPqKey((hostId) => {
+        if (cachedRemote.has(hostId)) listener();
+      });
       return () => {
+        stopKeyObservation();
         listeners.delete(listener);
       };
     },
@@ -301,7 +312,7 @@ export function createBrowserSessionsHostDirectory(
     // it has no local entry for that id. Main then observes no process for the
     // id, so its `HostInstance` stays as the local path last left it.
     endpoint: (hostId) => {
-      const entry = localEntryFor(hostId) ?? cachedRemote.get(hostId) ?? null;
+      const entry = localEntryFor(hostId) ?? currentRemote(hostId);
       if (
         entry === null ||
         hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
@@ -316,10 +327,13 @@ export function createBrowserSessionsHostDirectory(
         if (!cachedRemote.has(hostId)) void refreshOnce();
         return local;
       }
-      const cached = cachedRemote.get(hostId);
-      if (cached !== undefined) return cached;
+      const cached = currentRemote(hostId);
+      if (cached !== null) {
+        if (acceptHostPqKeyForDial(cached.hostId, cached.publicKey, cached.pqPublicKey)) return cached;
+        forced = true;
+      }
       await refreshOnce();
-      return cachedRemote.get(hostId) ?? null;
+      return currentRemote(hostId);
     },
   };
 }

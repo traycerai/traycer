@@ -46,11 +46,12 @@ import {
 import { decodeHostPublicKey } from "./noise-channel";
 import { decodeHostPqPublicKey } from "@traycer/protocol/host-transport/remote/noise-channel";
 import { APP_BUILD_PQ_FLOOR } from "@traycer/protocol/host/minimum-host-version";
-import { acceptHostPqKeyForDial, holdHostPqKeyDigest } from "../../host-client/host-key-pin";
+import { acceptHostPqKeyForDial, holdHostPqKeyDigest, resolveHeldHostPqKey } from "../../host-client/host-key-pin";
 import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
   readReadyPoolSessionHandshake,
+  retireKeylessHostSessions,
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
@@ -251,16 +252,17 @@ export function createRemoteHostTransport<
 >(
   options: CreateRemoteTransportOptions<RpcRegistry, StreamRegistry>,
 ): RemoteHostTransport<RpcRegistry, StreamRegistry> | null {
-  if (options.hostPqPublicKey === null && APP_BUILD_PQ_FLOOR) return null;
+  const effectivePqKey = resolveHeldHostPqKey(options.hostId, options.hostPublicKey, options.hostPqPublicKey);
+  if (effectivePqKey === null && APP_BUILD_PQ_FLOOR) return null;
   let hostStaticPublicKey: Uint8Array;
   let hostStaticPqPublicKey: Uint8Array | null;
   try {
     hostStaticPublicKey = decodeHostPublicKey(options.hostPublicKey);
-    hostStaticPqPublicKey = options.hostPqPublicKey === null ? null : decodeHostPqPublicKey(options.hostPqPublicKey);
+    hostStaticPqPublicKey = effectivePqKey === null ? null : decodeHostPqPublicKey(effectivePqKey);
   } catch {
     return null;
   }
-  if (!acceptHostPqKeyForDial(options.hostId, options.hostPublicKey, options.hostPqPublicKey)) return null;
+  if (!acceptHostPqKeyForDial(options.hostId, options.hostPublicKey, effectivePqKey)) return null;
 
   // Bound to the user this session is keyed by. `options.bearer` and
   // `options.cloudAuthorized` are live reads, so after an account switch they
@@ -300,7 +302,7 @@ export function createRemoteHostTransport<
     hostId: options.hostId,
     userId: options.userId,
     hostPublicKey: options.hostPublicKey,
-    hostPqPublicKey: options.hostPqPublicKey,
+    hostPqPublicKey: effectivePqKey,
     relayAttachUrl: options.relayAttachUrl,
     // Part of the identity, not a per-consumer option: on a cache hit the
     // factory below never runs, so `auth` would otherwise be silently
@@ -514,6 +516,7 @@ export function createRemoteHostTransport<
         hostStaticPqPublicKey,
         onHostPqKeyDigest: (digest) => {
           holdHostPqKeyDigest(options.hostId, options.hostPublicKey, digest);
+          retireKeylessHostSessions(options.hostId, options.hostPublicKey, created);
           options.onHostPqKeyDigest(digest);
         },
         grantProvider,

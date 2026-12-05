@@ -27,6 +27,23 @@ interface StoreState {
   loadGate: Promise<void> | null;
   /** Makes the durable write reject, the way a read-only userData does. */
   saveError: Error | null;
+  /**
+   * Scripted outcomes for the next strict saves, consumed in call order. A save
+   * waits for its `release` and then fails with `error` or serialises the live
+   * payload as the file store does when its queued write finally runs.
+   */
+  saveScript: Array<{ release: Promise<void>; error: Error | null }>;
+  /** Strict saves started so far, and the waiters for a count. */
+  saveStarts: number;
+  saveStartWaiters: Array<{ count: number; resolve: () => void }>;
+}
+
+/** Resolves once the pin store has started `count` strict saves. */
+function saveStarted(count: number): Promise<void> {
+  if (storeState.saveStarts >= count) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    storeState.saveStartWaiters.push({ count, resolve });
+  });
 }
 
 const storeState = vi.hoisted(
@@ -35,6 +52,9 @@ const storeState = vi.hoisted(
     rawFile: null,
     loadGate: null,
     saveError: null,
+    saveScript: [],
+    saveStarts: 0,
+    saveStartWaiters: [],
   }),
 );
 
@@ -69,6 +89,20 @@ vi.mock("../../app/json-file-store", () => ({
       pins: Record<string, string>;
       pqPins?: Record<string, { publicKey: string; pqPublicKey: string }>;
     }) => {
+      storeState.saveStarts += 1;
+      for (const waiter of storeState.saveStartWaiters) {
+        if (storeState.saveStarts >= waiter.count) waiter.resolve();
+      }
+      const scripted = storeState.saveScript.shift();
+      if (scripted !== undefined) {
+        return scripted.release.then(() => {
+          if (scripted.error !== null) throw scripted.error;
+          storeState.payload = {
+            pins: { ...payload.pins },
+            ...(payload.pqPins === undefined ? {} : { pqPins: { ...payload.pqPins } }),
+          };
+        });
+      }
       const error = storeState.saveError;
       if (error !== null) return Promise.reject(error);
       storeState.payload = {
@@ -114,6 +148,9 @@ beforeEach(() => {
   storeState.rawFile = null;
   storeState.loadGate = null;
   storeState.saveError = null;
+  storeState.saveScript = [];
+  storeState.saveStarts = 0;
+  storeState.saveStartWaiters = [];
   installDesktopHostKeyPins();
 });
 
@@ -310,6 +347,77 @@ describe("desktop host post-quantum key pins", () => {
     expect(storeState.payload.pqPins).toEqual({
       "host-1": remembered("pk-1", pqKeyWire("pq-1")),
     });
+  });
+
+  it("retries a K write the disk refused when a later answer carries no K, dials with the held K, and persists it", async () => {
+    storeState.saveError = new Error("EROFS: read-only file system");
+    expect(await applyHostKeyPins([item("pk-1", pqKeyWire("pq-1"))])).toHaveLength(1);
+
+    storeState.saveError = null;
+    const kept = await applyHostKeyPins([item("pk-1", null)]);
+
+    expect(kept.map((host) => host.pqPublicKey)).toEqual([pqKeyWire("pq-1")]);
+    expect(storeState.payload.pqPins).toEqual({
+      "host-1": remembered("pk-1", pqKeyWire("pq-1")),
+    });
+  });
+
+  it("two reads that share a first S write which then fails: both rows are admitted with the validated K, nothing is on disk, and the retry persists both keys", async () => {
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    storeState.saveScript = [{ release: held, error: new Error("EROFS: read-only file system") }];
+
+    const first = applyHostKeyPins([item("pk-1", pqKeyWire("pq-1"))]);
+    const second = applyHostKeyPins([item("pk-1", pqKeyWire("pq-1"))]);
+    await saveStarted(1);
+    release();
+
+    expect((await first).map((host) => host.pqPublicKey)).toEqual([pqKeyWire("pq-1")]);
+    expect((await second).map((host) => host.pqPublicKey)).toEqual([pqKeyWire("pq-1")]);
+    expect(storeState.payload.pins).toEqual({});
+    expect(storeState.payload.pqPins).toBeUndefined();
+
+    const kept = await applyHostKeyPins([item("pk-1", pqKeyWire("pq-1"))]);
+
+    expect(kept.map((host) => host.pqPublicKey)).toEqual([pqKeyWire("pq-1")]);
+    expect(storeState.payload.pins).toEqual({ "host-1": "pk-1" });
+    expect(storeState.payload.pqPins).toEqual({
+      "host-1": remembered("pk-1", pqKeyWire("pq-1")),
+    });
+  });
+
+  it("a later host's failed first write cannot leave its pin on disk through an earlier host's successful save", async () => {
+    let releaseA = (): void => undefined;
+    let releaseB = (): void => undefined;
+    storeState.saveScript = [
+      {
+        release: new Promise<void>((resolve) => {
+          releaseA = resolve;
+        }),
+        error: null,
+      },
+      {
+        release: new Promise<void>((resolve) => {
+          releaseB = resolve;
+        }),
+        error: new Error("EROFS: read-only file system"),
+      },
+    ];
+
+    const a = applyHostKeyPins([itemForHost("host-A", "pk-A")]);
+    // A's strict save is now in flight, held open.
+    await saveStarted(1);
+    const b = applyHostKeyPins([itemForHost("host-B", "pk-B")]);
+    // B has had every chance to claim its pin in memory before A's save runs.
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    releaseA();
+    await saveStarted(2);
+    releaseB();
+    await Promise.all([a, b]);
+
+    expect(storeState.payload.pins).toEqual({ "host-A": "pk-A" });
   });
 
   it("K-only recovery: with the S pin removed, the same S arriving with a new K clears the old K and pins the new one in a single read", async () => {

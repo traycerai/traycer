@@ -1,3 +1,4 @@
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { RECONNECT_MAX_BACKOFF_MS } from "@traycer/protocol/host-transport/remote/config";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -553,7 +554,8 @@ describe("the hostTokensAdopt handler", () => {
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: "ab".repeat(32),
-      hostPqPublicKey: null,
+      hostPqPublicKey: pqKeyWire("auth-ipc-host-token-snapshot"),
+      onHostPqKeyDigest: () => undefined,
       bearer: () => ({
         getBearerToken: () => "sign-in-token",
         identity: { userId: "user-a" },
@@ -1156,7 +1158,8 @@ describe("a window's one announce for a token main wrote and handed it back", ()
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: peer.hostPublicKey,
-      hostPqPublicKey: null,
+      hostPqPublicKey: peer.hostPqPublicKeyWire,
+      onHostPqKeyDigest: () => undefined,
       bearer: () => ({
         getBearerToken: () => "sign-in-token",
         identity: { userId: USER },
