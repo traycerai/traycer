@@ -336,6 +336,8 @@ export interface ReleaseRigOptions {
   readonly staysOnComputer: boolean;
   /** A test-owned recording handoff is registered separately when false. */
   readonly recordMountedEditor?: boolean;
+  /** Advertise the cloud durability needed by real comment-room tests. */
+  readonly cloudDurability?: boolean;
 }
 
 /** Reset what the registry, workers and stores keep between tests. */
@@ -402,6 +404,12 @@ export async function openReleaseRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
+  const statusSnapshot = (epoch: string) => {
+    const frame = poolStatusLaneSnapshot(epoch);
+    return options.cloudDurability === true
+      ? { ...frame, durability: "cloud" as const }
+      : frame;
+  };
 
   const bodyOf = (doc: Y.Doc) =>
     doc.getXmlFragment(artifactBodyFragmentName(artifactId));
@@ -612,7 +620,7 @@ export async function openReleaseRig(
     act(() => {
       session.status.onConnectionStatus("open", null, null, null);
       session.state.onConnectionStatus("open", null, null, null);
-      session.status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
+      session.status.onSnapshot(statusSnapshot(epoch), true);
       session.state.onSnapshot(stateSnapshot(epoch));
     });
     await waitFor(() => {
@@ -1002,10 +1010,7 @@ export async function openReleaseRig(
       const nextEpoch = epoch === "new" ? `${source.epoch}-2` : source.epoch;
       if (epoch === "new")
         act(() => {
-          source.session.status.onSnapshot(
-            poolStatusLaneSnapshot(nextEpoch),
-            true,
-          );
+          source.session.status.onSnapshot(statusSnapshot(nextEpoch), true);
           source.session.state.onSnapshot(stateSnapshot(nextEpoch));
         });
       await flushAll();
@@ -1090,7 +1095,7 @@ export async function openReleaseRig(
       const old = pool();
       const nextEpoch = `${name}-pool-new`;
       act(() => {
-        old.session.status.onSnapshot(poolStatusLaneSnapshot(nextEpoch), true);
+        old.session.status.onSnapshot(statusSnapshot(nextEpoch), true);
       });
       const next = await openHost(POOL_HOST_ID, 2, nextEpoch);
       const doc = served(base + 6, seed.paragraphs);

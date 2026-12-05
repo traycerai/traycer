@@ -1453,11 +1453,13 @@ export function createNamedBodyObligations(options: Options) {
       if (!workerAlive) return null;
       const room = rooms.get(key);
       if (room === undefined) return null;
-      // A display that owes work keeps what it shows, even while its host is
-      // gone: the acknowledged words and the words typed since live in it.
+      // Keep a suspended displayed grant while its mounted editor awaits a
+      // successor, even when the document has no outstanding body edits.
       const target =
         (active && attached ? usableDisplay(room) : null) ??
-        (displayOwesWork(room) ? room.displayed : null);
+        (displayOwesWork(room) || showsSuspendedGrant(room)
+          ? room.displayed
+          : null);
       if (target === null) return null;
       // Takeover must retain the grant that produced the visible fragment.
       // Acquiring demand can instead start a different attachment.

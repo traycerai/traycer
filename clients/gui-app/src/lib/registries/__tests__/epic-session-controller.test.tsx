@@ -10026,8 +10026,8 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       undefined,
     );
     expect(
-      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId),
-    ).toBeNull();
+      rig.registry.heldArtifactBody(rig.epicId, rig.artifactId)?.source,
+    ).toBe(rig.sourceHandle);
 
     const currentSeed = paragraphBodyDoc(
       rig.artifactId,
