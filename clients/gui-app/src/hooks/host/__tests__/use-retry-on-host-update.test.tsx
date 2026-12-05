@@ -34,6 +34,8 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
 
 // Only the draft mirror lists before it subscribes.
 const hostClient = vi.hoisted(() => ({
+  getRequestContextUserId: () => "mirror-test-account",
+  onChange: () => () => undefined,
   requestAsVersion: vi.fn((): Promise<DraftsListResponse> =>
     Promise.resolve({ drafts: [], tombstones: [], snapshotSeq: 0 }),
   ),
@@ -75,6 +77,8 @@ import { useScreencastSession } from "@/lib/browser-view/sessions/use-screencast
 import { GlobalResourcesStreamMount } from "@/providers/resources-stream-mount";
 import { resourcesRegistry } from "@/stores/resources/resources-registry";
 import { draftsCloudScopeId } from "@/lib/drafts/draft-mirror-coordinator";
+import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const SCOPE = { kind: "epic", epicId: "epic-1" } as const;
 const ignore = (): void => undefined;
@@ -224,9 +228,22 @@ async function mount(
 ): Promise<MountedReader> {
   const client = new FakeStreamClient(false);
   client.methodSupport = "supported";
+  if (Reader === DraftMirror) {
+    const userId = hostClient.getRequestContextUserId();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId, username: userId },
+    });
+  }
   stream.binding = {
     client,
-    transportKey: "transport-1",
+    transportKey:
+      Reader === DraftMirror
+        ? remoteAwareOwnerIdentity(
+            mockLocalHostEntry,
+            hostClient.getRequestContextUserId(),
+          )
+        : "transport-1",
     pin: ignore,
     unpin: ignore,
   };
@@ -270,6 +287,7 @@ async function mount(
 describe("useRetryOnHostUpdate, through the streams that keep their client across a host update", () => {
   afterEach(() => {
     cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState());
     resetHostConnectionRegistryForTest();
     stream.binding = null;
     hostClient.requestAsVersion.mockReset();

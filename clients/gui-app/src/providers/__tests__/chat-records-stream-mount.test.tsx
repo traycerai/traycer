@@ -294,6 +294,66 @@ describe("<ChatRecordsStreamMount />", () => {
     expect(two.store.getState().chats.allIds).toEqual([]);
   });
 
+  it("drops the old viewer's creator upsert after the next viewer's snapshot", () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-a", userName: "user-a", email: "a@example.com" },
+        { userId: "user-a", username: "user-a" },
+        [],
+      );
+    const handle = openEpic("epic-1", "host-A");
+    render(<ChatRecordsStreamMount />);
+
+    handle.store.getState().applyChatRecords(
+      [
+        pollRecord({
+          chatId: "environment-chat",
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 7,
+        }),
+      ],
+      null,
+    );
+    expect(handle.store.getState().chats.allIds).toEqual(["environment-chat"]);
+
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-b", userName: "user-b", email: "b@example.com" },
+        { userId: "user-b", username: "user-b" },
+        [],
+      );
+    handle.store.getState().applyChatRecords(
+      [
+        pollRecord({
+          chatId: "environment-chat",
+          ownerUserId: "env_team",
+          origin: "foreign",
+          revision: 7,
+        }),
+      ],
+      null,
+    );
+    expect(handle.store.getState().chats.allIds).toEqual([]);
+
+    emit(
+      {
+        kind: "upsert",
+        epicId: "epic-1",
+        record: record({
+          chatId: "environment-chat",
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 7,
+        }),
+      },
+      STAMP,
+    );
+    expect(handle.store.getState().chats.allIds).toEqual([]);
+  });
+
   it("routes a remove, and the retraction reason with it", () => {
     const handle = openEpic("epic-1", "host-A");
     handle.store

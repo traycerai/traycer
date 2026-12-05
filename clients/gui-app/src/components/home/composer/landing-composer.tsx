@@ -1,3 +1,14 @@
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
+import {
+  accountPreferencesServedByMainProcess,
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+  boundAccountPreferences,
+  isPreferenceServed,
+  preferenceStorage,
+} from "@/lib/persist/preference-storage";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
@@ -24,7 +35,6 @@ import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 
-import { v4 as uuidv4 } from "uuid";
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
@@ -94,18 +104,17 @@ import {
 import {
   selectWorkspaceFoldersBucket,
   useWorkspaceFoldersStore,
+  WORKSPACE_FOLDERS_KEY,
 } from "@/stores/workspace/workspace-folders-store";
 import {
   landingRowIsForeign,
   useLandingDraftNamedHostId,
+  useLandingDraftRunSelection,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 import { watchLandingDraftOpen } from "@/stores/home/landing-draft-owner-watch";
-import {
-  readStagedWorktreeIntent,
-  useWorktreeIntentStagingStore,
-} from "@/stores/worktree/worktree-intent-staging-store";
+import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
 import {
   draftRuntimeRegistry,
@@ -175,6 +184,10 @@ import { useLandingOwner } from "@/hooks/home/use-landing-owner";
 import { useTeamSandboxHarnessGate } from "@/hooks/sandboxes/use-team-sandbox-harness-blocked";
 import { useLandingReturnedSandbox } from "@/hooks/sandboxes/use-returned-sandbox-stage";
 import { ComposerUploadProgressNotice } from "@/components/home/composer/composer-upload-progress-notice";
+import {
+  selectLandingSendStamp,
+  useLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -192,6 +205,26 @@ interface LandingComposerProps {
   readonly pendingCreateId: string | null;
   readonly initialSettings: ChatRunSettings | null;
   readonly workspaceControls: (disabled: boolean) => ReactNode;
+}
+
+/**
+ * A Send of this draft in flight, from this window or another: main's stamp
+ * is the only gate, and the draft is not sent again meanwhile.
+ */
+function useLandingDraftStamped(draftId: string | null): boolean {
+  return useLandingSendStamps(
+    (state) =>
+      draftId !== null && selectLandingSendStamp(state, draftId) !== null,
+  );
+}
+
+/** This window's create, or a Send of the draft stamped in any window. */
+function landingDraftSubmitting(
+  runtimeSubmitting: boolean,
+  createPending: boolean,
+  stamped: boolean,
+): boolean {
+  return runtimeSubmitting || createPending || stamped;
 }
 
 type LandingSubmitToolbar = LandingComposerSubmitArgs["toolbar"];
@@ -223,6 +256,44 @@ function landingSendRefusal(
   return stage !== null && stage.phase !== "handoff"
     ? check(stage)
     : hostRefusal;
+}
+
+interface LandingDraftRunOwner {
+  readonly accountId: string | null | undefined;
+  readonly followsDefault: boolean;
+}
+
+function useLandingDraftRunOwner(draftId: string | null): LandingDraftRunOwner {
+  const desktop = accountPreferencesServedByMainProcess();
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  const scoped = useLandingDraftRunSelection(draftId);
+  const legacyFollowsDefault = useLandingDraftStore(
+    (state) =>
+      draftId === null ||
+      state.drafts.find((entry) => entry.id === draftId)
+        ?.accountFollowsDefault === true,
+  );
+  return {
+    accountId: desktop ? accountId : undefined,
+    followsDefault: desktop
+      ? (scoped?.followsDefault ?? true)
+      : legacyFollowsDefault,
+  };
+}
+
+function landingRunOwnerIsCurrent(
+  accountId: string | null | undefined,
+): boolean {
+  return (
+    accountId === undefined ||
+    (boundAccountPreferences()?.accountId ?? null) === accountId
+  );
+}
+
+interface PendingLandingPick {
+  readonly settings: ChatRunSettings;
+  readonly followsDefault: boolean;
+  readonly lifetime: AccountWriteLifetime;
 }
 
 function capturedChatSendPending(
@@ -401,6 +472,7 @@ function ComputerLandingComposer(
 ) {
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const createdUnboundDraftIdRef = useRef<string | null>(null);
+  const unboundRunPick = useRef<PendingLandingPick | null>(null);
   const [pickerStore] = useState(() => createComposerPickerStore());
   const { placement } = props;
   // READ target for this surface's queries; SUBMIT target (host-frozen client)
@@ -476,6 +548,8 @@ function ComputerLandingComposer(
   // surface-pin model the settings memory follows what this draft will
   // actually create on, not an app-wide "active" the picker no longer moves.
   const activeHostId = resolvedHostId;
+  const draftRunOwner = useLandingDraftRunOwner(draftId);
+  const seedAccountId = draftRunOwner.accountId;
   const globalLastRunSettings = useComposerRunSettingsStore((state) =>
     selectGlobalLastRunSettings(state, activeHostId),
   );
@@ -543,18 +617,8 @@ function ComputerLandingComposer(
       landingEditMark.closed !== seen.closed;
     if (substantive) noteEdit();
   }, [landingEditMark, noteEdit]);
-  // A draft minted before its host resolved holds nothing, and would hold
-  // nothing for life: the draft outranks the host's memory from mint on. This
-  // is the effect keyed by `resolvedHostId` that the host picker warns against,
-  // and it is safe here because the store refuses any draft with content,
-  // settings or folders, so it cannot overwrite a draft or follow a failover,
-  // and a seeded draft is not seeded twice. The write counts as an edit above,
-  // so a row this host does not own forks.
-  //
-  // The host's memory is in the keys because it can arrive after the host does:
-  // these stores move to the signed-in user's data once auth resolves. A run
-  // that finds the draft already seeded writes nothing, so the extra runs are
-  // free.
+  // The target, account settings and device folders can arrive independently.
+  // The draft store stops seeding a workspace after the first folder choice.
   const seedUnseededDraft = useLandingDraftStore(
     (state) => state.seedUnseededDraft,
   );
@@ -570,26 +634,45 @@ function ComputerLandingComposer(
     resolvedHostId,
     seedUnseededDraft,
   ]);
-  const setDraftAccountFollowsDefault = useLandingDraftStore(
-    (state) => state.setDraftAccountFollowsDefault,
+  useEffect(() => {
+    if (
+      draftId === null ||
+      resolvedHostId === null ||
+      isPreferenceServed(WORKSPACE_FOLDERS_KEY)
+    ) {
+      return;
+    }
+    let active = true;
+    void preferenceStorage.whenServed(WORKSPACE_FOLDERS_KEY).then(() => {
+      if (active) seedUnseededDraft(draftId, resolvedHostId);
+    });
+    return () => {
+      active = false;
+    };
+  }, [draftId, resolvedHostId, seedUnseededDraft]);
+  const setDraftRunSelection = useLandingDraftStore(
+    (state) => state.setDraftRunSelection,
   );
   const handleToolbarSettingsChange = useCallback(
     (settings: ChatRunSettings, accountChosen: boolean) => {
       setGlobalRunSettings(activeHostId, settings, Date.now());
       if (draftId !== null) {
-        setDraftSettings(draftId, settings);
-        setDraftAccountFollowsDefault(draftId, !accountChosen);
+        setDraftRunSelection(draftId, settings, !accountChosen);
+      } else if (seedAccountId !== undefined) {
+        unboundRunPick.current = {
+          settings,
+          followsDefault: !accountChosen,
+          lifetime: captureAccountWriteLifetime(),
+        };
       }
-      // After the write: the fork copies the row as it is, so the setting
-      // rides into the fork and the old row is retired locally unpublished.
-      noteEdit();
+      if (seedAccountId === undefined) noteEdit();
     },
     [
       activeHostId,
+      seedAccountId,
       noteEdit,
       draftId,
-      setDraftAccountFollowsDefault,
-      setDraftSettings,
+      setDraftRunSelection,
       setGlobalRunSettings,
     ],
   );
@@ -633,6 +716,7 @@ function ComputerLandingComposer(
       ultracodeCarried,
       stagedSurfaceKey: composerSurfaceKey,
       sendsToRestingSandbox: false,
+      seedAccountId,
       defaultsSignedOutAccount: true,
     },
   );
@@ -646,22 +730,18 @@ function ComputerLandingComposer(
         draftId === null
           ? null
           : (settings) => {
+              if (!landingRunOwnerIsCurrent(seedAccountId)) return;
               setDraftSettings(draftId, settings);
-              noteEdit();
+              if (seedAccountId === undefined) noteEdit();
             },
     });
-  }, [draftId, noteEdit, setDraftSettings, toolbarStore]);
+  }, [draftId, noteEdit, seedAccountId, setDraftSettings, toolbarStore]);
   // A draft whose account a person chose keeps it; otherwise its Terminal login
   // starts on the default account.
-  const draftAccountFollowsDefault = useLandingDraftStore(
-    (state) =>
-      draftId === null ||
-      state.drafts.find((entry) => entry.id === draftId)
-        ?.accountFollowsDefault === true,
-  );
+  const { followsDefault } = draftRunOwner;
   useLayoutEffect(() => {
-    toolbarStore.getState().setAccountChosen(!draftAccountFollowsDefault);
-  }, [draftAccountFollowsDefault, toolbarStore]);
+    toolbarStore.getState().setAccountChosen(!followsDefault);
+  }, [followsDefault, toolbarStore]);
   const defaultAccountReady = useSignedOutTerminalDefaultAccount(
     toolbarStore,
     activityEnabled,
@@ -700,7 +780,11 @@ function ComputerLandingComposer(
   // re-pointed: they also cost two live mutation subscriptions for an answer
   // they could not give.
   const actions = useLandingComposerActions(submitTarget);
-  const isSubmitting = runtimeState.isSubmitting || actions.isPending;
+  const isSubmitting = landingDraftSubmitting(
+    runtimeState.isSubmitting,
+    actions.isPending,
+    useLandingDraftStamped(draftId),
+  );
   const mutationsDisabled = isSubmitting;
 
   const hasSubmittableContent = contentIsSubmittable(runtimeState.content);
@@ -819,6 +903,28 @@ function ComputerLandingComposer(
       runPendingImageJob: paste.runPendingImageJob,
       draftId,
     });
+  const appliedRecoveryRevision = useRef<number | undefined>(undefined);
+  const syncRecoveredContent = useCallback(() => {
+    const snapshot = runtimeStore.getState();
+    const editor = editorRef.current;
+    if (
+      snapshot.recoveryRevision === undefined ||
+      snapshot.recoveryRevision === appliedRecoveryRevision.current ||
+      snapshot.recoveryRevision !== snapshot.contentRevision ||
+      editor?.isReady() !== true
+    )
+      return;
+    appliedRecoveryRevision.current = snapshot.recoveryRevision;
+    editor.syncContent(snapshot.content, snapshot.selection);
+    runtime?.confirmRecoveryUpgrade(snapshot.recoveryRevision);
+  }, [runtime, runtimeStore]);
+  useLayoutEffect(() => {
+    syncRecoveredContent();
+  }, [syncRecoveredContent, runtimeState.recoveryRevision]);
+  const onEditorReady = useCallback(() => {
+    syncRecoveredContent();
+    reingestPendingImages();
+  }, [syncRecoveredContent, reingestPendingImages]);
   const attachmentPending = composerAttachmentsHoldSend(
     paste,
     containsPendingFileAttachment(runtimeState.content),
@@ -1003,24 +1109,22 @@ function ComputerLandingComposer(
   // here outlived the condition it described — a startup failover round trip
   // left it announcing the user's own host as news over an empty composer.
   useEffect(() => {
-    return subscribeFollowingSurfaceReset(({ nextEffectiveHostId }) => {
-      if (!composerFollowsEffective) return;
-      const stagingKey = {
-        surface: "landing",
-        hostId: activeHostId,
-        draftId,
-      } as const;
-      // Checked at the SAME breadth this clears at - one bucket, the host the
-      // composer is leaving. The modal's equivalent asks across every host
-      // because it clears across every host; pairing the two is what keeps
-      // "we warn exactly when we destroyed something" true on both surfaces.
-      const hadStagedIntent = readStagedWorktreeIntent(stagingKey) !== null;
-      useWorktreeIntentStagingStore.getState().clear(stagingKey);
-      if (hadStagedIntent) {
-        toastRepointedStagingReset(hostLabelFromDirectory(nextEffectiveHostId));
-      }
-    });
-  }, [activeHostId, composerFollowsEffective, draftId, hostLabelFromDirectory]);
+    return subscribeFollowingSurfaceReset(
+      ({ previousEffectiveHostId, nextEffectiveHostId }) => {
+        if (!composerFollowsEffective) return;
+        useWorktreeIntentStagingStore
+          .getState()
+          .releaseRepointedLandingDraft(
+            { surface: "landing", hostId: previousEffectiveHostId, draftId },
+            nextEffectiveHostId,
+            () =>
+              toastRepointedStagingReset(
+                hostLabelFromDirectory(nextEffectiveHostId),
+              ),
+          );
+      },
+    );
+  }, [composerFollowsEffective, draftId, hostLabelFromDirectory]);
   const { dictationControl, dictationPreparing } = useComposerDictation({
     editorRef,
     isActive: activityEnabled,
@@ -1047,21 +1151,35 @@ function ComputerLandingComposer(
     // key the parent already mounted under (no editor remount). Falls back
     // to a fresh id when the caller has not pre-minted one.
     const toolbar = toolbarStore.getState();
-    const createdDraftId = useLandingDraftStore.getState().createDraftWithId(
-      props.pendingCreateId ?? uuidv4(),
-      landingMintedDraftSettings(
-        toolbar,
-        useComposerRunSettingsStore
-          .getState()
-          // The composer's own resolved placement host - not the app
-          // binding: the seed should describe the machine this draft
-          // will create on.
-          .getGlobalRunSettings(activeHostId),
-      ),
+    const store = useLandingDraftStore.getState();
+    const id = props.pendingCreateId ?? allocateLandingDraftId();
+    const desktop = accountPreferencesServedByMainProcess();
+    const createdDraftId = store.createDraftWithId(
+      id,
+      desktop
+        ? null
+        : landingMintedDraftSettings(
+            toolbar,
+            useComposerRunSettingsStore
+              .getState()
+              .getGlobalRunSettings(activeHostId),
+          ),
     );
-    useLandingDraftStore
-      .getState()
-      .setDraftAccountFollowsDefault(createdDraftId, !toolbar.accountChosen);
+    if (desktop) {
+      const pick = unboundRunPick.current;
+      if (pick !== null && accountWriteLifetimeCurrent(pick.lifetime))
+        store.setDraftRunSelection(
+          createdDraftId,
+          pick.settings,
+          pick.followsDefault,
+        );
+      unboundRunPick.current = null;
+    } else {
+      store.setDraftAccountFollowsDefault(
+        createdDraftId,
+        !toolbar.accountChosen,
+      );
+    }
     // Keep the workspace aligned with the caller's captured placement, which
     // supplied the settings above, before accepting a submit.
     useLandingDraftStore
@@ -1486,7 +1604,7 @@ function ComputerLandingComposer(
         paste={paste}
         hasPastedImageBytes={hasLandingImageBytes}
         ingestPastedComposerImages={ingestPastedComposerImages}
-        onEditorReady={reingestPendingImages}
+        onEditorReady={onEditorReady}
         // No tab yet, but a placement all the same: the composer creates on its
         // window-keyed surface pin's resolved host. `null` reaches here
         // only in the ∅ case - nothing usable to create on - which submit

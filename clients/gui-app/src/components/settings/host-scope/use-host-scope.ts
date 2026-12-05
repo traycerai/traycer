@@ -1,3 +1,4 @@
+import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { HostIdentityGetResponse } from "@traycer/protocol/host/identity/schemas";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -998,7 +999,7 @@ async function requestActivation(
     // `unrecognized` makes no claim about which machine is active.
     appLogger.warn("[host-scope] activate request failed", {
       hostId,
-      error: String(error),
+      error: loggableIpcError(error),
     });
     toast.error(
       activateRefusalMessage("unrecognized", option?.name ?? "that machine"),

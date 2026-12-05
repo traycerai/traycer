@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import {
-  classifyAuthIdentity,
   useAuthIdentityTransition,
   type AuthIdentityTransition,
 } from "@/hooks/auth/use-auth-identity-transition";
@@ -32,13 +31,18 @@ function setupTransitionProbe(initial: Props): {
   readonly rerenderSignedOut: (cause: SignedOutCause) => void;
 } {
   const transitions: AuthIdentityTransition[] = [];
-  const { rerender } = renderHook(
+  let renderedUserId = initial.userId;
+  const { rerender: rerenderHook } = renderHook(
     (props: Props) =>
       useAuthIdentityTransition(props.status, props.userId, (transition) => {
         transitions.push(transition);
       }),
     { initialProps: initial },
   );
+  const rerender = (props: Props): void => {
+    renderedUserId = props.userId ?? renderedUserId;
+    rerenderHook(props);
+  };
   return {
     transitions,
     rerender,
@@ -46,8 +50,14 @@ function setupTransitionProbe(initial: Props): {
       act(() => {
         if (cause === "attempt-failed") {
           useAuthStore.getState().setInteractiveAttemptFailed();
+        } else if (cause === "unclassified") {
+          useAuthStore.getState().setSignedOutUnclassified();
         } else {
+          // The probe renders its account without a store profile, so the
+          // retirement is named as main names it.
           useAuthStore.getState().setSignedOut();
+          if (renderedUserId !== null)
+            useAuthStore.getState().noteNamedRetirement(renderedUserId);
         }
       });
       rerender({ status: "signed-out", userId: null });
@@ -128,6 +138,32 @@ describe("useAuthIdentityTransition", () => {
     expect(transitions).toEqual([{ kind: "signedOut" }]);
   });
 
+  it("holds a failed or unclassified sign-out without a rendered signing-in state", () => {
+    const failed = setupTransitionProbe({
+      status: "signed-in",
+      userId: "user-a",
+    });
+    failed.transitions.length = 0;
+    failed.rerenderSignedOut("attempt-failed");
+    expect(failed.transitions).toEqual([]);
+
+    const unavailable = setupTransitionProbe({
+      status: "signed-in",
+      userId: "user-a",
+    });
+    unavailable.transitions.length = 0;
+    unavailable.rerenderSignedOut("unclassified");
+    expect(unavailable.transitions).toEqual([]);
+
+    const retired = setupTransitionProbe({
+      status: "signed-in",
+      userId: "user-a",
+    });
+    retired.transitions.length = 0;
+    retired.rerenderSignedOut("retired");
+    expect(retired.transitions).toEqual([{ kind: "signedOut" }]);
+  });
+
   it("emits signedOut for an explicit sign-out whose delete lands after a sign-in attempt began", () => {
     // `signOut()` awaits the credentials-file delete; the user starts a
     // sign-in during that wait, so the store goes `unverified` -> `signing-in`
@@ -194,113 +230,5 @@ describe("useAuthIdentityTransition", () => {
     expect(transitions).toEqual([
       { kind: "signedIn", userId: "user-a", isInitialMount: true },
     ]);
-  });
-});
-
-describe("classifyAuthIdentity", () => {
-  type Args = Parameters<typeof classifyAuthIdentity>;
-  interface Case {
-    readonly label: string;
-    readonly prior: Args[0];
-    readonly next: Args[1];
-    readonly cause: SignedOutCause | null;
-    readonly initial: boolean;
-    readonly expected: AuthIdentityTransition | null;
-  }
-  const A = { status: "signed-in", userId: "user-a" } as const;
-  const OUT = { status: "signed-out", userId: null } as const;
-
-  const cases: ReadonlyArray<Case> = [
-    {
-      label: "the first identity at mount",
-      prior: null,
-      next: A,
-      cause: null,
-      initial: true,
-      expected: { kind: "signedIn", userId: "user-a", isInitialMount: true },
-    },
-    {
-      label: "an identity reached later",
-      prior: OUT,
-      next: A,
-      cause: null,
-      initial: false,
-      expected: { kind: "signedIn", userId: "user-a", isInitialMount: false },
-    },
-    {
-      label: "a confirmed sign-out",
-      prior: A,
-      next: OUT,
-      cause: "retired",
-      initial: false,
-      expected: { kind: "signedOut" },
-    },
-    {
-      label: "another account",
-      prior: A,
-      next: { status: "signed-in", userId: "user-b" },
-      cause: null,
-      initial: false,
-      expected: { kind: "userSwitched", userId: "user-b" },
-    },
-    {
-      label: "the same account re-verified",
-      prior: A,
-      next: A,
-      cause: null,
-      initial: false,
-      expected: null,
-    },
-    {
-      label: "the same account gone unverified",
-      prior: A,
-      next: { status: "unverified", userId: "user-a" },
-      cause: null,
-      initial: false,
-      expected: null,
-    },
-    {
-      label: "a sign-in attempt in flight",
-      prior: A,
-      next: { status: "signing-in", userId: null },
-      cause: null,
-      initial: false,
-      expected: null,
-    },
-    {
-      label: "a withdrawn projection",
-      prior: A,
-      next: OUT,
-      cause: "attempt-failed",
-      initial: false,
-      expected: null,
-    },
-  ];
-
-  it.each(cases)("classifies $label", (c) => {
-    expect(
-      classifyAuthIdentity(c.prior, c.next, c.cause, c.initial).transition,
-    ).toEqual(c.expected);
-  });
-
-  it("compares the next identity against the one held through an attempt, not the attempt", () => {
-    const held = classifyAuthIdentity(
-      A,
-      { status: "signing-in", userId: null },
-      null,
-      false,
-    );
-    expect(held.compareNextAgainst).toBe(A);
-
-    const settled = classifyAuthIdentity(
-      held.compareNextAgainst,
-      { status: "signed-in", userId: "user-b" },
-      null,
-      false,
-    );
-    expect(settled.transition).toEqual({
-      kind: "userSwitched",
-      userId: "user-b",
-    });
   });
 });

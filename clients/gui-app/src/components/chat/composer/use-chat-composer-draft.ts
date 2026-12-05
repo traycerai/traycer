@@ -9,10 +9,13 @@ import {
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
+  EMPTY_COMPOSER_DRAFT,
+  EMPTY_COMPOSER_SELECTION,
   readComposerDraftSnapshot,
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useAppliedClearCount } from "@/lib/persist/use-applied-clear-count";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   bindComposerDraftHost,
@@ -54,16 +57,27 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const [initialDraft] = useState(() =>
     readComposerDraftSnapshot(args.address),
   );
-  const initialContent = initialDraft.content;
   const initialSelection = initialDraft.selection;
+  // Invariant, for every editor that follows the applied clear: key on the
+  // count of clears this window applied, never on the clear revision. The
+  // revision also moves when the preferences first open, which is not a
+  // clear; a clear's notice before they open moves the count.
+  const heardClear = useAppliedClearCount();
+  const [mountedClear] = useState(heardClear);
+  // A clear heard since mount removed the draft this composer started from.
+  const initialContent =
+    heardClear === mountedClear
+      ? initialDraft.content
+      : EMPTY_COMPOSER_DRAFT.content;
 
   const draftContent = useComposerDraftStore(
     (state) =>
       selectComposerDraft(state.drafts, args.address)?.content ??
-      initialContent,
+      EMPTY_COMPOSER_DRAFT.content,
   );
   const draftResetEpoch = useComposerDraftStore(
-    (state) => selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? 0,
+    (state) =>
+      selectComposerDraft(state.drafts, args.address)?.resetEpoch ?? -1,
   );
   const draftHasText = useMemo(
     () =>
@@ -108,19 +122,54 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   // content into the editor WITHOUT re-emitting `onDocumentChange` - the store
   // bumped `revision` itself when it recorded this replacement, so an echoed
   // document-change here would double-count the one edit.
+  const appliedClearRef = useRef(mountedClear);
   const appliedResetEpochRef = useRef(draftResetEpoch);
   useEffect(() => {
-    if (draftResetEpoch === appliedResetEpochRef.current) return;
+    if (
+      heardClear !== appliedClearRef.current ||
+      draftResetEpoch === appliedResetEpochRef.current
+    )
+      return;
     const editor = args.editorRef.current;
     if (editor === null || !editor.isReady()) return;
+    const current = selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      args.address,
+    );
+    if (current === undefined)
+      editor.resetContent(
+        EMPTY_COMPOSER_DRAFT.content,
+        EMPTY_COMPOSER_DRAFT.selection,
+      );
+    else editor.syncContent(current.content, current.selection);
+    appliedResetEpochRef.current = current?.resetEpoch ?? -1;
+  }, [
+    args.editorRef,
+    args.address,
+    args.editorReadyTick,
+    draftResetEpoch,
+    heardClear,
+  ]);
+
+  // A clear in any window empties this composer at once, with no undo back
+  // to what it held, so its next keystroke writes nothing the clear removed.
+  // A replacement made since the clear is the draft's first content, and the
+  // reset epochs start again with that draft.
+  useEffect(() => {
+    if (heardClear === appliedClearRef.current) return;
+    const editor = args.editorRef.current;
+    if (editor === null || !editor.isReady()) return;
+    appliedClearRef.current = heardClear;
     const draft = selectComposerDraft(
       useComposerDraftStore.getState().drafts,
       args.address,
     );
-    if (draft === undefined) return;
-    editor.syncContent(draft.content, draft.selection);
-    appliedResetEpochRef.current = draft.resetEpoch;
-  }, [args.editorRef, args.address, args.editorReadyTick, draftResetEpoch]);
+    editor.resetContent(
+      draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
+      draft?.selection ?? EMPTY_COMPOSER_SELECTION,
+    );
+    appliedResetEpochRef.current = draft?.resetEpoch ?? -1;
+  }, [args.editorRef, args.address, args.editorReadyTick, heardClear]);
 
   useEffect(() => {
     bindComposerDraftHost(args.address, args.hostId);

@@ -1,3 +1,4 @@
+import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 /**
  * The one byte source for a DRAFT image that travels as a bare content hash.
  *
@@ -88,8 +89,7 @@ async function readLocalDraftImageBytes(
     return (await getImageBytes(hash)) ?? null;
   } catch (error: unknown) {
     appLogger.warn("[draft-image] local image read failed", {
-      hash,
-      error: describeLogError(error),
+      error: loggableDesktopStateIpcError(error),
     });
     return null;
   }

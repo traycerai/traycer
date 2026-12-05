@@ -1,3 +1,4 @@
+import { HOST_LOGIN_ITEM_APPROVAL_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { randomUUID } from "node:crypto";
 import { app } from "electron";
 import { constants } from "node:fs";
@@ -413,23 +414,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Single user-visible message for the SMAppService approval state. The sole
-// canonical copy (Tech Plan judgment call 3): every caller that used to
-// import this from the now-deleted `app/host-respawn.ts` - the ensure fast
-// path, IPC respawn, menu/tray respawn - now gets it from here, so the
-// actionable copy can never drift into two texts that quietly diverge.
-function approvalRequiredMessage(): string {
-  return (
-    "Traycer's background host is registered but disabled by macOS. " +
-    "Open System Settings → General → Login Items & Extensions and turn on " +
-    'Traycer under "Allow in the Background", then click Retry.'
-  );
-}
-
 /**
  * Single user-visible message for the one park `traycer host doctor` cannot
  * clear: a Background Task Management record still registered under the legacy
- * CLI label (`legacy-registered`). Sibling of {@link approvalRequiredMessage},
+ * CLI label (`legacy-registered`). Sibling of {@link HOST_LOGIN_ITEM_APPROVAL_REQUIRED},
  * here for the same reason - the actionable copy stays canonical.
  *
  * Routing a person to `doctor` here is worse than saying nothing, because
@@ -508,7 +496,7 @@ function parkedWithNoHostMessage(args: {
   readonly doctorMessage: string;
 }): string {
   if (args.loginItemStatus === "requires-approval") {
-    return approvalRequiredMessage();
+    return HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message;
   }
   return args.refusal === "legacy-registered"
     ? staleLoginItemMessage()
@@ -2592,7 +2580,7 @@ export class HostController {
         phase: "terminal",
         outcome: {
           kind: "failed",
-          message: approvalRequiredMessage(),
+          message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
           errorCode: null,
         },
       };
@@ -2853,7 +2841,9 @@ export class HostController {
         log.warn(
           "[host-controller] login-item registration parked with no running host - login item requires approval in System Settings",
         );
-        return this.failedAfterServiceCycle(approvalRequiredMessage());
+        return this.failedAfterServiceCycle(
+          HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+        );
       }
       if (loginItemStatus !== "enabled") {
         const takeover = await this.takeOverParkedRegistrationIfDown(
@@ -3193,7 +3183,9 @@ export class HostController {
         loginItemStatus: postWaitStatus,
       });
       if (postWaitStatus === "requires-approval") {
-        return this.failedAfterServiceCycle(approvalRequiredMessage());
+        return this.failedAfterServiceCycle(
+          HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+        );
       }
       // Not a terminal failure yet: the wrapper retries the full cycle
       // once before building the gate card from this message.
@@ -3734,7 +3726,7 @@ export class HostController {
       this.pendingRevisionRefreshQuarantined = true;
       return {
         kind: "failed",
-        message: approvalRequiredMessage(),
+        message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
         errorCode: null,
       };
     }
@@ -6367,7 +6359,7 @@ export class HostController {
       if (registration.status === "requires-approval") {
         return {
           kind: "failed",
-          message: approvalRequiredMessage(),
+          message: HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
           errorCode: null,
         };
       }
@@ -7424,7 +7416,9 @@ export class HostController {
       log.warn(
         "[host-controller] restart found no host label loaded in launchd and the login item requires approval in System Settings - not registering it",
       );
-      return this.failedAfterServiceCycle(approvalRequiredMessage());
+      return this.failedAfterServiceCycle(
+        HOST_LOGIN_ITEM_APPROVAL_REQUIRED.message,
+      );
     }
     log.warn(
       "[host-controller] restart found no host running and no host label loaded in launchd - registering the login item again instead of restarting through the CLI",

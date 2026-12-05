@@ -18,7 +18,7 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { putImage } from "@/lib/composer/landing-image-store";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import {
   putDraftBlobs,
   resetDraftBlobTransportForTests,
@@ -376,7 +376,7 @@ describe("initial-chat-handoff driver: legacy v3 (fully-inlined) resend", () => 
  */
 describe("initial-chat-handoff driver: hash-first resend", () => {
   it("ships the resend HASH-ONLY when the bridge is supported and the digest is host-held", async () => {
-    const hash = await putImage(pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const confirmed = await putDraftBlobs(
       HOST_ID,
       ACKING_BLOB_CLIENT,
@@ -406,7 +406,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     // The positive control for the case above, differing in ONE input. Without
     // it, "hash-only when supported" could be satisfied by a driver that never
     // inlines anything.
-    const hash = await putImage(pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     const confirmed = await putDraftBlobs(
       HOST_ID,
       ACKING_BLOB_CLIENT,
@@ -436,7 +436,7 @@ describe("initial-chat-handoff driver: hash-first resend", () => {
     // case: the handoff records the fully hash-only document, so it also names
     // images the CREATE inlined - digests the host was never given. Shipping one
     // of those bare because the stream could have carried it is a dangling hash.
-    const hash = await putImage(pngBytes());
+    const hash = await startImageWrite().put(pngBytes());
     registerWaitingChatHandoff(byHashImageDoc(hash));
 
     const handle = buildHandle(true);

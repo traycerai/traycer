@@ -951,6 +951,8 @@ import {
   epicChatReplicaReadV10,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
+  epicListChatRecordsV19,
+  epicListChatRecordsUpgradeV18ToV19,
   epicListChatRecordsUpgradeV17ToV18,
   epicHydrateChatV10,
   epicFetchArtifactAttachmentV10,
@@ -973,6 +975,8 @@ import {
   epicListCloudChatPayloadsV10,
   epicListCloudChatsV10,
   epicListCloudChatsV11,
+  epicListCloudChatsV12,
+  epicListCloudChatsUpgradeV11ToV12,
   epicListCloudChatsUpgradeV10ToV11,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
@@ -993,6 +997,8 @@ import {
   epicReadCloudChatPayloadV10,
   epicResolveCloudChatHeadV10,
   epicResolveCloudChatHeadV11,
+  epicResolveCloudChatHeadV12,
+  epicResolveCloudChatHeadUpgradeV11ToV12,
   epicResolveCloudChatHeadUpgradeV10ToV11,
   epicGetChatTitleV10,
   epicListTasksV10,
@@ -1055,6 +1061,8 @@ import {
   epicSetChatArchivedUpgradeV10ToV11,
   epicSetChatSharingDefaultV10,
   epicSetCloudChatVisibilityV10,
+  epicSetCloudChatVisibilityV11,
+  epicSetCloudChatVisibilityUpgradeV10ToV11,
   epicSetCommentThreadResolvedV10,
   epicSetCommentThreadResolvedV11,
   epicSetCommentThreadResolvedUpgradeV10ToV11,
@@ -1479,6 +1487,7 @@ import {
 import {
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV17,
+  hostChatRecordsSubscribeV18,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -10933,7 +10942,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // has nothing a user can do about except update it.,
   "epic.listCloudChats": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicListCloudChatsV10,
@@ -10942,6 +10951,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: epicListCloudChatsV11,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV10ToV11,
+        },
+        2: {
+          contract: epicListCloudChatsV12,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -10965,7 +10978,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.resolveCloudChatHead": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicResolveCloudChatHeadV10,
@@ -10974,6 +10987,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: epicResolveCloudChatHeadV11,
           upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV10ToV11,
+        },
+        2: {
+          contract: epicResolveCloudChatHeadV12,
+          upgradeFromPreviousVersion: epicResolveCloudChatHeadUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -11038,11 +11055,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // client hides Share / Mark-all-private rather than rendering a failure.
   "epic.setCloudChatVisibility": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicSetCloudChatVisibilityV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicSetCloudChatVisibilityV11,
+          upgradeFromPreviousVersion: epicSetCloudChatVisibilityUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -11126,7 +11147,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // (`publicId`, required and nullable); a @1.7 peer's rows upgrade with null.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11136,6 +11157,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV18,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV17ToV18,
           // No `responseGrowthProjectionGated`: zod strips `publicId` for a 1.7 peer.
+        },
+        9: {
+          contract: epicListChatRecordsV19,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV18ToV19,
         },
       },
       downgradePathsFromLatest: {},
@@ -16650,7 +16675,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // @1.7: the chat row states its `publicId`.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -16658,6 +16683,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         7: {
           contract: hostChatRecordsSubscribeV17,
         },
+        8: { contract: hostChatRecordsSubscribeV18 },
       },
     },
   },

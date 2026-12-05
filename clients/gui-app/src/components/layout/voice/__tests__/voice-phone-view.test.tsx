@@ -648,6 +648,22 @@ describe("the last call's outcome, under the sign-in it belongs to", () => {
     expect(screen.queryByText(/Tracy/)).toBeNull();
   });
 
+  it("draws no line for the same person after a failed attempt's sign-out and a new sign-in", () => {
+    // That `signed-out` follows a dropped bearer: an attempt that fails with
+    // a session held restores it instead.
+    signInAs("user-a");
+    act(() => {
+      useVoiceSessionStore.getState().sessionConnecting(FOCUS, "Tracy");
+      useVoiceSessionStore.getState().sessionEnded("connection");
+    });
+
+    act(() => useAuthStore.getState().setInteractiveAttemptFailed());
+    signInAs("user-a");
+    renderChrome();
+
+    expectNothingOfTheLastCallDrawn();
+  });
+
   it("draws no line for the same person after a confirmed sign-out and a new sign-in", () => {
     signInAs("user-a");
     act(() => {
@@ -672,19 +688,9 @@ describe("the last call's outcome, under the sign-in it belongs to", () => {
       },
     ],
     [
-      "a sign-in projection that was withdrawn and recovered",
+      "a failed sign-in attempt, which restores the session it held",
       () => {
-        act(() => useAuthStore.getState().setInteractiveAttemptFailed());
-        act(() =>
-          useAuthStore.getState().setUnverifiedSession(
-            {
-              userId: "user-a",
-              userName: "user-a",
-              email: "user-a@example.com",
-            },
-            { userId: "user-a", username: "user-a" },
-          ),
-        );
+        act(() => useAuthStore.getState().setSigningIn("device"));
         signInAs("user-a");
       },
     ],

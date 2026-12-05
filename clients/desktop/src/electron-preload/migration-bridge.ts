@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -19,12 +19,12 @@ export interface MigrationBridgeSurface {
 export function buildMigrationBridge(): MigrationBridgeSurface {
   return {
     announceRunning: (payload) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.migrationAnnounceRunning,
         payload,
       ) as Promise<void>,
     getSnapshot: () =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.migrationGetRunningSnapshot,
       ) as Promise<MigrationRunChangePayload>,
     onChange: (handler) =>

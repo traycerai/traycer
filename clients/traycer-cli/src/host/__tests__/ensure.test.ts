@@ -506,9 +506,9 @@ describe("ensureHost", () => {
     // `start` must reach the real spawn edge - wrapping (not replacing) the
     // original keeps the same closure's mutable `current` state in sync.
     const originalStart = controller.start;
-    controller.start = vi.fn(async (label) => {
+    controller.start = vi.fn(async (label, dataRoot) => {
       await atServiceSpawnEdge();
-      return originalStart(label);
+      return originalStart(label, dataRoot);
     });
     createServiceControllerMock.mockReturnValue(controller);
 

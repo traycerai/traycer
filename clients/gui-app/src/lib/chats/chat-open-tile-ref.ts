@@ -1,3 +1,7 @@
+import {
+  isTeamSandboxOwner,
+  teamSandboxOwnerIdentity,
+} from "./team-sandbox-owner-identity";
 import { v4 as uuidv4 } from "uuid";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -100,10 +104,12 @@ export function makeChatOpenTileRef(
     type: "chat",
     name: input.name,
     hostId: input.ownerHostId ?? input.sessionHostId,
-    ...(input.ownerPoolState !== undefined &&
-    input.ownerPoolState !== "legacy" &&
-    input.ownerHostId !== null &&
-    input.ownerUserId !== null
+    ...(input.ownerHostId !== null &&
+    input.ownerUserId !== null &&
+    ((input.ownerPoolState !== undefined &&
+      input.ownerPoolState !== "legacy") ||
+      (input.ownerUserId.startsWith("env_") &&
+        isTeamSandboxOwner(input.ownerHostId)))
       ? { ownerUserId: input.ownerUserId }
       : {}),
   };
@@ -154,6 +160,12 @@ export function makeCloudChatOpenTileRef(input: {
       type: "chat",
       name,
       hostId: chat.ownerHostId,
+      ...(teamSandboxOwnerIdentity(
+        chat.ownerHostId,
+        chat.identity.ownerUserId,
+      ) !== undefined
+        ? { ownerUserId: chat.identity.ownerUserId }
+        : {}),
     };
   }
   return makePublishedChatTileRef({

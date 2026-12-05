@@ -1,5 +1,9 @@
 import { mintLocalSessionGrant } from "./create-local-open-auth";
 import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
   HOST_RESTARTING_FATAL_CODE,
 } from "@traycer/protocol/framework/ws-protocol";
@@ -770,6 +774,10 @@ export class WsRpcClient<
           registration.abort = composeRequestAbort(
             options.authority.abortSignal,
             remaining,
+          );
+          // The retries dispatch under this signal, so it carries the caller's check.
+          guardHostDispatch(registration.abort.signal, () =>
+            hostDispatchIsCurrent(options.authority.abortSignal),
           );
           this.registrationDeadlineSignals.set(registration.abort.signal, {
             caller: options.authority.abortSignal,
@@ -2306,6 +2314,7 @@ export class WsRpcClient<
         });
       }
 
+      throwIfAuthorityAborted(authority, requestId, method);
       const methodRegistry = this.registry[method] as MethodVersionRegistry;
       if (hostCanonical === undefined) {
         return await executeUnavailableMethodDegrade(
@@ -4045,7 +4054,10 @@ function throwIfAuthorityAborted(
   requestId: string,
   method: string,
 ): void {
-  if (!authority.abortSignal.aborted) {
+  if (
+    !authority.abortSignal.aborted &&
+    hostDispatchIsCurrent(authority.abortSignal)
+  ) {
     return;
   }
   throw new HostRequestAbortedError({

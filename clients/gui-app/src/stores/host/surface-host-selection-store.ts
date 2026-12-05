@@ -4,8 +4,23 @@ import {
   persist,
   type PersistStorage,
 } from "zustand/middleware";
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { basePersistOptions, surfaceHostSelectionKey } from "@/lib/persist";
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  isSurfacePinDeposed,
+  type SurfacePinFleetView,
+} from "@traycer-clients/shared/host-selection/surface-pin-deposed";
+import {
+  basePersistOptions,
+  CURRENT_PERSIST_VERSION,
+  surfaceHostSelectionKey,
+} from "@/lib/persist";
+import {
+  accountPreferenceStorage,
+  desktopPreferencesBridged,
+  withPreferenceOperation,
+  withPreferenceBaseline,
+  type PreferencePinChange,
+} from "@/lib/persist/preference-storage";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 
 /**
@@ -147,67 +162,7 @@ export function newConversationSurfaceKey(epicId: string): string {
   return surfaceHostKey("new-conversation", epicId);
 }
 
-/**
- * What this window's selection authority has published about the fleet, as
- * the pin resolver needs it. Passed in rather than read here so the rule
- * below stays a pure function a test can drive without a store.
- */
-export interface SurfacePinFleetView {
-  /** `useSelectionAuthorityAttached()` - false before the kernel speaks. */
-  readonly authorityAttached: boolean;
-  /** `useHostLeases()` - one lease per fleet host, empty before attach. */
-  readonly leases: readonly HostLeaseSnapshot[];
-}
-
-/**
- * Whether a pin has been DEPOSED - the pinned host cannot serve this surface
- * right now, so resolution falls through to `effective` until it can again.
- *
- * This is the per-surface miniature of the app's preferred/effective pair, and
- * it derives from exactly the vocabulary the app-wide failover derives from:
- * the lease. Three rules, each load-bearing in a different direction.
- *
- * **Positive evidence only.** A `null` lease is not death - it is what every
- * host reads before the kernel attaches, and what a host outside the account's
- * fleet reads forever. Reading absence as death would re-point every pinned
- * surface to `effective` during every cold start, which is both the
- * false-Offline class this epic exists to delete and a silent discard of the
- * user's placement. Hence the `authorityAttached` and non-empty guards: they
- * are the same "absence of an answer is not an answer" rule the engine writes
- * as `clearPreferredOutsideFleet`'s empty-fleet guard.
- *
- * **`dead` only, never `!isUsableForSelection`.** That predicate is also false
- * for `restarting-expected`, and the difference is the whole point: the engine
- * HOLDS its effective host across an expected restart rather than dragging the
- * user onto a third machine for 15-30s. A pin is an incumbent, not a
- * candidate, so it holds too. "Auto switch just like the global host failover"
- * means the failover's behaviour, and the failover does not move here.
- *
- * **A host absent from a known fleet is gone, not merely quiet.** Leases are
- * enumerated from the fleet, and a deregistered host's lease VANISHES rather
- * than turning `dead("removed")` - that is the contract's design, with
- * `clearPreferredOutsideFleet` owning the selection consequence. Without this
- * arm a pin whose host was deregistered while its surface was unmounted would
- * be served on the next mount, addressing a machine that no longer exists,
- * until the prune effect caught up a render later.
- *
- * Known exposure, deliberately mirrored rather than fixed here: the fleet is
- * the ACCOUNT REGISTRY plus this machine's synthesized local id, so a host the
- * runtime directory can dial but the registry has not listed ("hasn't reported
- * to your account yet") reads as absent. `clearPreferredOutsideFleet` has the
- * same exposure for the preferred host and accepts it; diverging here would
- * give the two tiers different membership rules.
- */
-export function isSurfacePinDeposed(
-  pinnedHostId: string,
-  fleet: SurfacePinFleetView,
-): boolean {
-  if (!fleet.authorityAttached) return false;
-  if (fleet.leases.length === 0) return false;
-  const lease = fleet.leases.find((entry) => entry.hostId === pinnedHostId);
-  if (lease === undefined) return true;
-  return lease.status === "dead";
-}
+export { isSurfacePinDeposed, type SurfacePinFleetView };
 
 /**
  * The host a surface acts on: its pin while that pin can serve, `effective`
@@ -227,13 +182,22 @@ export function resolvedSurfaceHostId(
   return selection;
 }
 
-/**
- * Whether the fleet is known well enough to conclude a host has LEFT it.
- * The prune below and {@link isSurfacePinDeposed}'s absence arm must agree on
- * this, or a pin could resolve away without ever being cleared.
- */
+/** Whether fleet membership can establish that a saved pin should be pruned. */
 export function isSurfacePinFleetKnown(fleet: SurfacePinFleetView): boolean {
-  return fleet.authorityAttached && fleet.leases.length > 0;
+  return (
+    fleet.authorityAttached &&
+    (fleet.membership?.complete ?? fleet.leases.length > 0)
+  );
+}
+
+export function surfacePinFleetMissing(
+  fleet: SurfacePinFleetView,
+  hostId: string,
+): boolean {
+  if (!isSurfacePinFleetKnown(fleet)) return false;
+  if (fleet.membership !== undefined)
+    return fleetConfirmsHostAbsent(fleet.membership, hostId);
+  return !fleet.leases.some((lease) => lease.hostId === hostId);
 }
 
 export type FollowingSurfaceResetListener = (input: {
@@ -312,7 +276,7 @@ interface SurfaceHostSelectionStoreState {
    * host left the account for all of them at once.
    *
    * The CALLER owns the "is it really gone" question
-   * ({@link isSurfacePinFleetKnown}); this is the write.
+   * ({@link surfacePinFleetMissing}); this is the write.
    */
   readonly clearPinsForHost: (hostId: string) => void;
   readonly resetForTests: () => void;
@@ -345,14 +309,14 @@ interface PersistedSurfaceSelections {
 }
 
 /**
- * A `localStorage` view that MERGES every write against what is already
- * stored, instead of replacing it.
+ * A storage view that writes only the pins this instance CHANGED, as set and
+ * delete operations against what is stored, instead of the whole map.
  *
  * WHY. Every window runs its own instance of this store, and they all persist
- * to one account-scoped key - the whole `selections` map, every time. A window
- * only knows the pins it hydrated with, so the second window to write erased
- * the first window's newer pin, and the loss only became visible after the
- * first window reloaded and its composer or sidebar silently followed
+ * to one account-scoped record - the whole `selections` map, every time. A
+ * window only knows the pins it hydrated with, so the second window to write
+ * erased the first window's newer pin, and the loss only became visible after
+ * the first window reloaded and its composer or sidebar silently followed
  * `effective` instead of the host the user had chosen. Per-window surface keys
  * do not help: distinct keys still share one stored object.
  *
@@ -362,12 +326,13 @@ interface PersistedSurfaceSelections {
  * every pin the user just cleared, turning a lost-write bug into an
  * undeletable one.
  *
- * So the merge is three-way, with this instance's PREVIOUS map as the base.
+ * So the rule is three-way, with this instance's PREVIOUS map as the base.
  * Only keys that CHANGED against that base are written - added, updated, or
  * dropped; everything else in this instance's map is stale hydrated state
  * about which it has no opinion, and storage stands. Same-key conflicts
  * resolve to the writer, which is correct because the writer is the window
- * that just acted.
+ * that just acted. The storage applies the changes to its current record (on
+ * the desktop, the main process's), so no read-then-write window exists.
  *
  * Ownership is deliberately not inferred from the key. Sidebar surfaces are
  * keyed by TAB id precisely so a tab keeps its pins when it moves windows, so
@@ -378,12 +343,12 @@ interface PersistedSurfaceSelections {
  */
 function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
   const inner = createJSONStorage<PersistedSurfaceSelections>(
-    () => window.localStorage,
+    () => accountPreferenceStorage,
   );
   if (inner === undefined) {
     throw new Error("surface host selection store needs a JSON storage");
   }
-  // This instance's last known map - the base of the three-way merge. Seeded
+  // This instance's last known map - the base of the three-way rule. Seeded
   // on hydration, replaced on every write.
   let base: SurfaceSelectionMap = {};
   return {
@@ -396,39 +361,45 @@ function crossWindowSafeStorage(): PersistStorage<PersistedSurfaceSelections> {
       return stored;
     },
     setItem: (name, value) => {
-      const current = inner.getItem(name);
-      if (current instanceof Promise) {
-        throw new Error("surface host selection storage must be synchronous");
-      }
       const own = value.state.selections;
+      if (desktopPreferencesBridged()) {
+        const before = JSON.stringify({
+          state: { selections: base },
+          version: value.version,
+        });
+        base = { ...own };
+        return withPreferenceBaseline(name, before, () =>
+          inner.setItem(name, value),
+        );
+      }
       // ONLY THE KEYS THIS INSTANCE ACTUALLY CHANGED are written; the rest of
       // `own` is stale hydrated state and must assert nothing.
       //
-      // Spreading `own` wholesale was the earlier version's bug, and it was the
-      // mirror of the one this merge exists to fix: two windows hydrate pin
+      // Writing `own` wholesale was an earlier version's bug, and it was the
+      // mirror of the one this rule exists to fix: two windows hydrate pin
       // `x`, window B unpins it and persists the deletion, and then ANY
       // unrelated write from window A - which still carries `x` in memory -
-      // republished it. `x` also survived the deletion loop, because it was
-      // still present in `own`. So an explicit return-to-following was undone
-      // by ordinary activity in another window.
+      // republished it. So an explicit return-to-following was undone by
+      // ordinary activity in another window.
       //
       // A key equal in `base` and `own` was not touched between these two
       // writes, so this instance has no opinion about it and whatever storage
       // holds - including its absence - stands.
-      const merged: Partial<Record<string, string>> =
-        current === null ? {} : { ...current.state.selections };
+      const changes: PreferencePinChange[] = [];
       for (const surfaceKey of Object.keys(own)) {
         if (own[surfaceKey] !== base[surfaceKey]) {
-          merged[surfaceKey] = own[surfaceKey];
+          changes.push({ surfaceKey, hostId: own[surfaceKey] ?? null });
         }
       }
       for (const surfaceKey of Object.keys(base)) {
-        if (!(surfaceKey in own)) delete merged[surfaceKey];
+        if (!(surfaceKey in own)) changes.push({ surfaceKey, hostId: null });
       }
       base = { ...own };
-      return inner.setItem(name, {
-        ...value,
-        state: { selections: merged },
+      if (changes.length === 0) return;
+      accountPreferenceStorage.setPins({
+        name,
+        version: value.version ?? CURRENT_PERSIST_VERSION,
+        changes,
       });
     },
     removeItem: (name) => {
@@ -453,27 +424,44 @@ export const useSurfaceHostSelectionStore =
             if (existing === undefined) return;
             const next = { ...current };
             delete next[surfaceKey];
-            set({ selections: next });
+            withPreferenceOperation(
+              { kind: "pin-set", surfaceKey, hostId: null },
+              () => set({ selections: next }),
+            );
             return;
           }
           if (existing === selection) return;
-          set({ selections: { ...current, [surfaceKey]: selection } });
+          withPreferenceOperation(
+            { kind: "pin-set", surfaceKey, hostId: selection },
+            () => set({ selections: { ...current, [surfaceKey]: selection } }),
+          );
         },
         migrateSelection: (fromKey, toKey) => {
           if (fromKey === toKey) return;
           const current = get().selections;
           const moving = current[fromKey];
-          if (moving === undefined) return;
+          if (
+            moving === undefined ||
+            (desktopPreferencesBridged() && current[toKey] !== undefined)
+          )
+            return;
           const next = { ...current };
           delete next[fromKey];
           if (current[toKey] === undefined) next[toKey] = moving;
-          set({ selections: next });
+          withPreferenceOperation(
+            { kind: "pin-move", fromKey, toKey, hostId: moving },
+            () => set({ selections: next }),
+          );
         },
         latchOnFirstUse: (surfaceKey, resolvedHostId) => {
           if (resolvedHostId.length === 0) return;
           const current = get().selections;
           if (current[surfaceKey] !== undefined) return;
-          set({ selections: { ...current, [surfaceKey]: resolvedHostId } });
+          withPreferenceOperation(
+            { kind: "pin-latch", surfaceKey, hostId: resolvedHostId },
+            () =>
+              set({ selections: { ...current, [surfaceKey]: resolvedHostId } }),
+          );
         },
         clearPinsForHost: (hostId) => {
           if (hostId.length === 0) return;
@@ -491,7 +479,9 @@ export const useSurfaceHostSelectionStore =
           // No-op writes would notify every subscribed surface on every fleet
           // publish, which is most of them, most of the time.
           if (!removed) return;
-          set({ selections: next });
+          withPreferenceOperation({ kind: "pin-prune", hostId }, () =>
+            set({ selections: next }),
+          );
         },
         resetForTests: () => {
           set({ selections: {} });
