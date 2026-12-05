@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { Extension } from "@tiptap/core";
-import { Plugin } from "@tiptap/pm/state";
+import { Plugin, type Transaction } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import {
   absolutePositionToRelativePosition,
@@ -542,7 +542,7 @@ export function useCollabTileEditor(
                 prepared = refreshed;
               }
               let anchor: {
-                readonly position: number;
+                position: number;
                 readonly top: number;
               } | null = null;
               try {
@@ -567,7 +567,23 @@ export function useCollabTileEditor(
                     user,
                   );
                   assertFresh();
-                  editor.view.dispatch(prepared.transaction);
+                  const mapAppendedTransactions = ({
+                    transaction,
+                    appendedTransactions,
+                  }: {
+                    readonly transaction: Transaction;
+                    readonly appendedTransactions?: readonly Transaction[];
+                  }) => {
+                    if (transaction !== prepared.transaction || anchor === null)
+                      return;
+                    for (const appended of appendedTransactions ?? [])
+                      anchor.position = appended.mapping.map(anchor.position);
+                  };
+                  editor.on("transaction", mapAppendedTransactions);
+                  withCleanup(
+                    () => editor.view.dispatch(prepared.transaction),
+                    () => editor.off("transaction", mapAppendedTransactions),
+                  );
                   assertFresh();
                 }, releaseCandidate);
                 publishFocusedCursor(editor, binding);
