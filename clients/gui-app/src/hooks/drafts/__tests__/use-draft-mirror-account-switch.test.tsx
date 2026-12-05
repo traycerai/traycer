@@ -9,8 +9,16 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
-import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
+import {
+  draftsUpsertRequestSchema,
+  hostRpcRegistry,
+  type DraftDocument,
+} from "@traycer/protocol/host";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type {
+  DesktopPerWindowSnapshot,
+  DesktopPerWindowStatePatch,
+} from "@/lib/windows/types";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
@@ -131,10 +139,15 @@ function distinctListing(owner: string | null): DraftDocument[] {
   return [hostDraft(owner === previous ? "outgoing-clean" : "incoming-clean")];
 }
 
+const acknowledgedProjection = { update: () => Promise.resolve(true) };
+
 async function openWindow(
   accountId: string,
   projection: DesktopPerWindowSnapshot,
   listing: (account: string | null) => DraftDocument[],
+  projectionTarget: {
+    update: (patch: DesktopPerWindowStatePatch) => Promise<unknown>;
+  } | null,
 ) {
   // Each desktop renderer has its own store and session registry. Drive only
   // the transport selection seam, where a committed render can still receive
@@ -220,15 +233,26 @@ async function openWindow(
   }));
   const { useDraftMirrorForHost } =
     await import("@/hooks/drafts/use-draft-mirror-for-host");
-  const { resetDraftMirrorCoordinatorForTests, settleLandingAppliesForTests } =
-    await import("@/lib/drafts/draft-mirror-coordinator");
+  const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
   const {
+    LANDING_DRAFT_PERSIST_KEY,
     applyLandingDraftDesktopProjection,
     resetLandingDraftsForTests,
+    setLandingDraftDesktopProjectionBridge,
     useLandingDraftStore,
   } = await import("@/stores/home/landing-draft-store");
+  const { createDesktopPerWindowProjectionBridge } =
+    await import("@/lib/windows/per-window-projection-debounce");
+  const { draftRuntimeRegistry } =
+    await import("@/stores/home/draft-runtime-registry");
   resetLandingDraftsForTests();
+  const bridge =
+    projectionTarget === null
+      ? null
+      : createDesktopPerWindowProjectionBridge(projectionTarget);
+  setLandingDraftDesktopProjectionBridge(bridge);
   applyLandingDraftDesktopProjection(projection);
+  mirror.bindLandingAdoptionHost(host.hostId);
   const view = renderHook(() => {
     useDraftMirrorForHost(host.hostId);
     useDraftMirrorForHost(host.hostId);
@@ -236,11 +260,18 @@ async function openWindow(
   closeWindows.push(() => {
     oldWrite.resolve();
     view.unmount();
-    resetDraftMirrorCoordinatorForTests();
+    draftRuntimeRegistry.resetForTesting();
+    bridge?.dispose();
+    mirror.resetDraftMirrorCoordinatorForTests();
     spine.dispose();
   });
   const writes = () =>
-    messenger.calls.filter(({ method }) => method === "drafts.upsert");
+    messenger.calls
+      .filter(({ method }) => method === "drafts.upsert")
+      .map(({ params, authority }) => ({
+        draft: draftsUpsertRequestSchema.parse(params).draft,
+        owner: authority.bearer.identity.userId,
+      }));
   const rows = () =>
     useLandingDraftStore
       .getState()
@@ -259,6 +290,20 @@ async function openWindow(
     rows,
     writes,
     transport,
+    flushProjection: () => bridge?.flush() ?? Promise.resolve(),
+    storedBrowserDrafts: () =>
+      window.localStorage.getItem(LANDING_DRAFT_PERSIST_KEY),
+    moveCaret: () =>
+      useLandingDraftStore
+        .getState()
+        .setDraftSelection("outgoing-clean", { from: 2, to: 2 }),
+    forkReplica: () =>
+      useLandingDraftStore.getState().forkDraft("outgoing-clean", "local-fork"),
+    queueForkEdit: () => {
+      const runtime = draftRuntimeRegistry.getOrHydrate("local-fork");
+      if (runtime === null) throw new Error("The fork has no editor runtime");
+      runtime.setSnapshot(content("my edit"), { from: 2, to: 2 });
+    },
     switchAccount: () => act(() => selectAccount(incoming)),
     roundTripAccount: () => act(roundTripAccount),
     finishOldFrameAfterRoundTrip: () =>
@@ -275,9 +320,29 @@ async function openWindow(
           null,
         );
         await Promise.resolve();
-        const queued = settleLandingAppliesForTests();
+        const queued = mirror.settleLandingAppliesForTests();
         roundTripAccount();
         await queued;
+      }),
+    finishAbandonedCloudHead: (
+      summary: CloudChatSummary,
+      document: DraftDocument,
+    ) =>
+      act(async () => {
+        const readIsCurrent = mirror.captureDraftMirrorApplyLifetime();
+        mirror.beginCloudDraftHeadRead(summary);
+        const install = mirror.ingestCloudDraftSummary({
+          hostId: host.hostId,
+          summary,
+          document,
+          readIsCurrent,
+        });
+        await Promise.resolve();
+        selectAccount(incoming);
+        mirror.abandonCloudDraftHeadRead(summary, "released");
+        selectAccount(previous);
+        await install;
+        expect(mirror.cloudDraftHeadSettled(summary)).toBe(false);
       }),
     attachIncomingTransport: () => {
       const next = selectTransport(incoming);
@@ -298,6 +363,7 @@ it("lists the incoming account in both windows and converges to its relaunch vie
     incoming,
     restarted.landingProjection("first"),
     distinctListing,
+    acknowledgedProjection,
   );
   await waitFor(() =>
     expect(relaunch.rows()).toEqual([
@@ -320,11 +386,13 @@ it("lists the incoming account in both windows and converges to its relaunch vie
     previous,
     savedWindows.landingProjection("first"),
     distinctListing,
+    acknowledgedProjection,
   );
   const second = await openWindow(
     previous,
     savedWindows.landingProjection("second"),
     distinctListing,
+    acknowledgedProjection,
   );
   const windows = [first, second];
   for (const renderer of windows) {
@@ -372,11 +440,13 @@ it("applies the incoming account's lower revision of a listed draft in both wind
     previous,
     windows.landingProjection("first"),
     listing,
+    acknowledgedProjection,
   );
   const second = await openWindow(
     previous,
     windows.landingProjection("second"),
     listing,
+    acknowledgedProjection,
   );
   for (const warm of [first, second]) {
     await waitFor(() => expect(warm.transport.sessions).toHaveLength(1));
@@ -397,6 +467,7 @@ it("applies the incoming account's lower revision of a listed draft in both wind
       incoming,
       freshWindows.landingProjection(id),
       listing,
+      acknowledgedProjection,
     );
     await waitFor(() => expect(cold.transport.sessions).toHaveLength(1));
     expect(cold.rows()).toContainEqual({
@@ -409,14 +480,24 @@ it("applies the incoming account's lower revision of a listed draft in both wind
 });
 
 it("discards a frame admitted before the mirror ended even when its account returns", async () => {
-  const renderer = await openWindow(previous, savedProjection, distinctListing);
+  const renderer = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    acknowledgedProjection,
+  );
   await waitFor(() => expect(renderer.transport.sessions).toHaveLength(1));
   await renderer.finishOldFrameAfterRoundTrip();
   expect(renderer.rows().map(({ id }) => id)).not.toContain("stale-frame");
 });
 
 it("starts a new mirror when React batches a switch away and back", async () => {
-  const renderer = await openWindow(previous, savedProjection, distinctListing);
+  const renderer = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    acknowledgedProjection,
+  );
   await waitFor(() => expect(renderer.transport.sessions).toHaveLength(1));
   renderer.roundTripAccount();
   await waitFor(() =>
@@ -426,4 +507,187 @@ it("starts a new mirror when React batches a switch away and back", async () => 
     ]),
   );
   expect(renderer.listedAccounts()).toEqual([previous, previous]);
+});
+
+it("treats a saved caret move as clean when the incoming account lists drafts", async () => {
+  const { windows, readWindows } = await savedWindowFile();
+  const warm = await openWindow(
+    previous,
+    windows.landingProjection("first"),
+    distinctListing,
+    { update: (patch) => windows.update("first", patch) },
+  );
+  await waitFor(() => expect(warm.transport.sessions).toHaveLength(1));
+  warm.moveCaret();
+  await warm.flushProjection();
+  const reopened = (await readWindows()).landingProjection("first");
+  const savedRow = reopened.landingDrafts.find(
+    ({ id }) => id === "outgoing-clean",
+  );
+  expect(savedRow?.selection).toEqual({ from: 2, to: 2 });
+  expect(savedRow?.localContentEdit).toBeUndefined();
+  const cold = await openWindow(
+    incoming,
+    reopened,
+    distinctListing,
+    acknowledgedProjection,
+  );
+  await waitFor(() => expect(cold.transport.sessions).toHaveLength(1));
+  warm.switchAccount();
+  const transport = warm.attachIncomingTransport();
+  await waitFor(() => expect(transport.sessions).toHaveLength(1));
+  expect(warm.rows().map(({ id }) => id)).toEqual(
+    cold.rows().map(({ id }) => id),
+  );
+  expect(warm.writes().map(({ draft }) => draft.draftId)).not.toContain(
+    "outgoing-clean",
+  );
+});
+
+const replicaOwner = "replica-owner";
+function replicaListing(account: string | null): DraftDocument[] {
+  return account === previous
+    ? [
+        {
+          ...hostDraft("outgoing-clean"),
+          ownerHostId: replicaOwner,
+          origin: "replica",
+        },
+      ]
+    : [];
+}
+
+it("keeps a saved replica whose owner is different from the host listing it", async () => {
+  const { windows, readWindows } = await savedWindowFile();
+  const warm = await openWindow(
+    previous,
+    windows.landingProjection("first"),
+    replicaListing,
+    { update: (patch) => windows.update("first", patch) },
+  );
+  await waitFor(() => expect(warm.transport.sessions).toHaveLength(1));
+  await warm.flushProjection();
+  const reopened = (await readWindows()).landingProjection("first");
+  expect(reopened.landingDrafts).toContainEqual(
+    expect.objectContaining({
+      id: "outgoing-clean",
+      mirrorHostId: replicaOwner,
+    }),
+  );
+  const cold = await openWindow(
+    incoming,
+    reopened,
+    replicaListing,
+    acknowledgedProjection,
+  );
+  await waitFor(() => expect(cold.transport.sessions).toHaveLength(1));
+  warm.switchAccount();
+  const transport = warm.attachIncomingTransport();
+  await waitFor(() => expect(transport.sessions).toHaveLength(1));
+  expect(warm.rows()).toContainEqual(
+    expect.objectContaining({ id: "outgoing-clean", hostRevision: 0 }),
+  );
+  expect(warm.rows().map(({ id }) => id)).toEqual(
+    cold.rows().map(({ id }) => id),
+  );
+});
+
+it("discards an abandoned cloud head after its account returns", async () => {
+  const renderer = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    acknowledgedProjection,
+  );
+  await waitFor(() => expect(renderer.transport.sessions).toHaveLength(1));
+  const summary: CloudChatSummary = {
+    identity: {
+      taskId: "scp_TESTDRAFTSSCOPEID000001",
+      chatId: "cloud-draft",
+      ownerUserId: previous,
+    },
+    ownerHostId: replicaOwner,
+    createdAt: 1,
+    visibility: "private",
+    title: null,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: "ab".repeat(32),
+    publishedAt: 1,
+    throughRecordSeq: 1,
+    isOwnedByViewer: true,
+  };
+  await renderer.finishAbandonedCloudHead(summary, {
+    ...hostDraft(summary.identity.chatId),
+    ownerHostId: replicaOwner,
+    origin: "replica",
+  });
+  expect(renderer.rows().map(({ id }) => id)).not.toContain(
+    summary.identity.chatId,
+  );
+});
+
+it("publishes the fork's last keystroke through the next account with no ancestor pointer", async () => {
+  const { windows, readWindows } = await savedWindowFile();
+  const warm = await openWindow(
+    previous,
+    windows.landingProjection("first"),
+    replicaListing,
+    { update: (patch) => windows.update("first", patch) },
+  );
+  await waitFor(() => expect(warm.transport.sessions).toHaveLength(1));
+  expect(warm.forkReplica()).toBe(true);
+  await warm.flushProjection();
+  warm.queueForkEdit();
+  warm.switchAccount();
+  // Main had only the earlier fork at the switch. The runtime flush delivers
+  // the pending text before the incoming mirror can list.
+  await warm.flushProjection();
+  const reopened = (await readWindows()).landingProjection("first");
+  expect(reopened.landingDrafts).toContainEqual(
+    expect.objectContaining({
+      id: "local-fork",
+      localContentEdit: true,
+      content: content("my edit"),
+    }),
+  );
+  const cold = await openWindow(
+    incoming,
+    reopened,
+    replicaListing,
+    acknowledgedProjection,
+  );
+  warm.attachIncomingTransport();
+  for (const renderer of [cold, warm]) {
+    await waitFor(() => {
+      const publication = renderer
+        .writes()
+        .find(
+          ({ owner, draft }) =>
+            owner === incoming && draft.draftId === "local-fork",
+        )?.draft;
+      expect(publication?.kind).toBe("landing");
+      expect(publication?.supersedes).toBeNull();
+      expect(
+        publication?.kind === "landing" && publication.portable.content,
+      ).toEqual(content("my edit"));
+    });
+  }
+});
+
+it("leaves browser-persisted mirror revisions in place across a switch", async () => {
+  const browser = await openWindow(
+    previous,
+    savedProjection,
+    distinctListing,
+    null,
+  );
+  await waitFor(() => expect(browser.transport.sessions).toHaveLength(1));
+  const savedRows = browser.storedBrowserDrafts();
+  expect(savedRows).toContain('"hostRevision":1');
+  browser.switchAccount();
+  expect(browser.storedBrowserDrafts()).toBe(savedRows);
 });
