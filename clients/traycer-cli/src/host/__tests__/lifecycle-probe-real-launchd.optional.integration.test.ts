@@ -202,12 +202,9 @@ describe.skipIf(!ENABLED)(
   () => {
     beforeAll(async () => {
       await assertRealLaunchdReady();
-      // Loading `service/platforms/macos` and its module graph takes about 4 s
-      // on a cold macOS runner: 4,057 ms of the registering-home row's
-      // 4,344 ms when timed, against 172 ms for bootstrap and 104 ms for
-      // teardown. It loads here, before any job is registered, so no row's
-      // deadline pays for it. Not at the top of the file: the default test
-      // run collects this file and skips it.
+      // The service modules load here, before any job is registered, so no
+      // row's deadline pays for them. Not at the top of the file: the default
+      // test run collects this file and skips it.
       const [macos, launcher, serviceLabel] = await Promise.all([
         import("../../service/platforms/macos"),
         import("../../service/platforms/host-start-script"),
@@ -236,79 +233,73 @@ describe.skipIf(!ENABLED)(
     // launchd's user domain hands a job the account's home, and the registering
     // home here is a temp directory, so the marker is written only when the
     // job runs with the HOME the plist pins. The domain itself is not touched.
-    it(
-      "a CLI-emitted scoped plist runs its job with the registering home, not the account's",
-      async () => {
-        const registeringHome = await mkdtemp(
-          join(tmpdir(), "launchd-home-registering-"),
-        );
-        const marker = join(registeringHome, "host-used-registering-home");
-        const originalHome = process.env.HOME;
-        process.env.HOME = registeringHome;
-        let plistText = "";
+    it("a CLI-emitted scoped plist runs its job with the registering home, not the account's", async () => {
+      const registeringHome = await mkdtemp(
+        join(tmpdir(), "launchd-home-registering-"),
+      );
+      const marker = join(registeringHome, "host-used-registering-home");
+      const originalHome = process.env.HOME;
+      process.env.HOME = registeringHome;
+      let plistText = "";
 
-        try {
-          await withScopedJob(
-            {
-              sleepSeconds: "5",
-              labelArgument: "matching",
-              plistContents: async (label) => {
-                const {
-                  buildLaunchAgentPlist,
-                  buildHostStartLauncherScript,
-                  serviceLauncherScriptPath,
-                } =
-                  scopedPlistModules ??
-                  fail(
-                    "the suite's beforeAll did not load the service modules",
-                  );
-                const scopedLabel: ServiceLabel = {
-                  id: label,
-                  displayName: "Traycer Host (test)",
-                  environment: "test",
-                  devSlot: null,
-                };
-                const cliPath = join(registeringHome, "scoped-cli.sh");
-                const launcherPath = serviceLauncherScriptPath(scopedLabel);
-                await mkdir(dirname(launcherPath), { recursive: true });
-                await writeFile(
-                  cliPath,
-                  `#!/bin/sh\nif [ \"$HOME\" = ${shellQuote(registeringHome)} ]; then : > ${shellQuote(marker)}; fi\nexec /bin/sleep 5\n`,
-                  "utf8",
-                );
-                await chmod(cliPath, 0o700);
-                await writeFile(
-                  launcherPath,
-                  buildHostStartLauncherScript(label),
-                  "utf8",
-                );
-                await chmod(launcherPath, 0o700);
-                plistText = buildLaunchAgentPlist({
-                  label: scopedLabel,
-                  cli: { command: cliPath, args: [] },
-                });
-                return plistText;
-              },
+      try {
+        await withScopedJob(
+          {
+            sleepSeconds: "5",
+            labelArgument: "matching",
+            plistContents: async (label) => {
+              const {
+                buildLaunchAgentPlist,
+                buildHostStartLauncherScript,
+                serviceLauncherScriptPath,
+              } =
+                scopedPlistModules ??
+                fail("the suite's beforeAll did not load the service modules");
+              const scopedLabel: ServiceLabel = {
+                id: label,
+                displayName: "Traycer Host (test)",
+                environment: "test",
+                devSlot: null,
+              };
+              const cliPath = join(registeringHome, "scoped-cli.sh");
+              const launcherPath = serviceLauncherScriptPath(scopedLabel);
+              await mkdir(dirname(launcherPath), { recursive: true });
+              await writeFile(
+                cliPath,
+                `#!/bin/sh\nif [ \"$HOME\" = ${shellQuote(registeringHome)} ]; then : > ${shellQuote(marker)}; fi\nexec /bin/sleep 5\n`,
+                "utf8",
+              );
+              await chmod(cliPath, 0o700);
+              await writeFile(
+                launcherPath,
+                buildHostStartLauncherScript(label),
+                "utf8",
+              );
+              await chmod(launcherPath, 0o700);
+              plistText = buildLaunchAgentPlist({
+                label: scopedLabel,
+                cli: { command: cliPath, args: [] },
+              });
+              return plistText;
             },
-            async () => {
-              expect(
-                plistText.includes(
-                  `<key>HOME</key>\n    <string>${registeringHome}</string>`,
-                ),
-              ).toBe(true);
-              expect(
-                await waitForFile(marker, REGISTERING_HOME_MARKER_BUDGET_MS),
-              ).toBe(true);
-            },
-          );
-        } finally {
-          if (originalHome === undefined) delete process.env.HOME;
-          else process.env.HOME = originalHome;
-          await rm(registeringHome, { recursive: true, force: true });
-        }
-      },
-      REGISTERING_HOME_MARKER_BUDGET_MS + ROW_MARGIN_MS,
-    );
+          },
+          async () => {
+            expect(
+              plistText.includes(
+                `<key>HOME</key>\n    <string>${registeringHome}</string>`,
+              ),
+            ).toBe(true);
+            expect(
+              await waitForFile(marker, REGISTERING_HOME_MARKER_BUDGET_MS),
+            ).toBe(true);
+          },
+        );
+      } finally {
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+        await rm(registeringHome, { recursive: true, force: true });
+      }
+    }, 30_000);
 
     it.skipIf(LAYER0_MISSING)(
       "M9 (needs the internal checkout): a real label-bound supervisor consumes a real fd-3 Layer0 producer frame and leaves an attested marker for a later reconciler",
@@ -884,8 +875,8 @@ async function waitForSupervisorStart(
 const SUPERVISOR_START_BUDGET_MS = 60_000;
 const READINESS_BUDGET_MS = 60_000;
 // The registering-home job writes its marker within milliseconds of launchd
-// starting it (1 ms after bootstrap when timed on a hosted runner).
-const REGISTERING_HOME_MARKER_BUDGET_MS = 10_000;
+// starting it.
+const REGISTERING_HOME_MARKER_BUDGET_MS = 5_000;
 const LAYER0_INCUMBENT_BUDGET_MS = 20_000;
 // A first real launch can compile the source CLI and host fixture before it
 // reaches fd 3. The probe protocol itself has its own, shorter frame deadline.
