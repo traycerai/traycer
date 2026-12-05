@@ -70,7 +70,10 @@ export async function readServingState(
         (!("validUntil" in data) ||
           typeof data.validUntil !== "string" ||
           !Number.isFinite(Date.parse(data.validUntil)) ||
-          Date.parse(data.validUntil) <= Date.now())
+          // Personal delegated bearers stop being served ten seconds before exp.
+          Date.parse(data.validUntil) -
+            (data.reason === "personal_authorization_refused" ? 10_000 : 0) <=
+            Date.now())
       )
         return null;
     if (

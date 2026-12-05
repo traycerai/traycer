@@ -1022,3 +1022,28 @@ it("treats an expired refusal record as unknown", async () => {
   const result = await hostStatusCommand(makeCtx(makeRuntime({})));
   expect(result.human).toContain("whether it is serving is unknown");
 });
+
+it("does not rely on a personal bearer inside its expiry safety window", async () => {
+  const metadata = {
+    ...runningPidMetadata,
+    processStartIdentity: "linux:test 123",
+    processStartIdentityRead: "present" as const,
+  };
+  mocks.readHostPidMetadataMock.mockResolvedValue(metadata);
+  mocks.isProcessAliveMock.mockReturnValue(true);
+  mkdirSync(mocks.hostHome, { recursive: true });
+  writeFileSync(
+    join(mocks.hostHome, "serving-state.json"),
+    JSON.stringify({
+      version: 1,
+      pid: metadata.pid,
+      processStartIdentity: metadata.processStartIdentity,
+      state: "serving",
+      reason: "personal_authorization_refused",
+      since: "2026-08-01T00:00:00.000Z",
+      validUntil: new Date(Date.now() + 5_000).toISOString(),
+    }),
+  );
+  const result = await hostStatusCommand(makeCtx(makeRuntime({})));
+  expect(result.human).toContain("whether it is serving is unknown");
+});
