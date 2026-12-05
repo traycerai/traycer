@@ -887,6 +887,79 @@ describe("a host leg that parks before the session is ready", () => {
     { suite: "NK" },
     { suite: "hybrid" },
   ])("over $suite, detached before attach_ack", ({ suite }) => {
+    type Control = "host_detached" | "host_attached";
+
+    /** Starts a session whose first leg gets `controls` ahead of its ack. */
+    function startAfter(
+      controls: readonly Control[],
+      keys: NoiseKeyPair,
+      pq: XWingKeyPair | null,
+      onGrant: () => void,
+    ): Started {
+      beforeAttachAck = (socket) => {
+        beforeAttachAck = () => undefined;
+        for (const control of controls) socket.control(control);
+      };
+      const started = newSession(
+        keys.publicKey,
+        pq === null ? null : pq.publicKey,
+        () => undefined,
+        () => undefined,
+        onGrant,
+      );
+      started.session.start();
+      return started;
+    }
+
+    it.each<{ readonly controls: readonly Control[] }>([
+      { controls: ["host_detached", "host_attached"] },
+      { controls: ["host_attached"] },
+    ])(
+      "handshakes on the same leg when $controls precede the ack",
+      async ({ controls }) => {
+        const keys = generateStaticKeyPair();
+        const pq = suite === "NK" ? null : generateXWingKeyPair();
+        const wipe = vi.spyOn(NoiseChannel.prototype, "wipe");
+        const grant = vi.fn();
+        const started = startAfter(controls, keys, pq, grant);
+        const socket = await started.socket;
+
+        socket.deliver(await reply(keys, pq, await socket.binary(0)));
+        // OPEN, which the scheduler writes.
+        await socket.binary(1);
+
+        expect(wipe).not.toHaveBeenCalled();
+        expect(started.sockets).toHaveLength(1);
+        expect(grant).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("parks when a second host_detached follows the host_attached", async () => {
+      countWebCrypto();
+      vi.useFakeTimers();
+      const keys = generateStaticKeyPair();
+      const pq = suite === "NK" ? null : generateXWingKeyPair();
+      const wipe = vi.spyOn(NoiseChannel.prototype, "wipe");
+      const grant = vi.fn();
+      const started = startAfter(
+        ["host_detached", "host_attached", "host_detached"],
+        keys,
+        pq,
+        grant,
+      );
+      const socket = await started.socket;
+      await settleNoise();
+
+      await vi.advanceTimersByTimeAsync(
+        2 * (NOISE_HANDSHAKE_TIMEOUT_MS + SESSION_OPEN_ACK_TIMEOUT_MS),
+      );
+
+      expect(wipe).toHaveBeenCalledTimes(1);
+      expect(socket.sent).toHaveLength(0);
+      expect(started.sockets).toHaveLength(1);
+      expect(grant).toHaveBeenCalledTimes(1);
+    });
+
     it("writes no message 0, ignores a message 1, and rebuilds on host_attached", async () => {
       countWebCrypto();
       vi.useFakeTimers();

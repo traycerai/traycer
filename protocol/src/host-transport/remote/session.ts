@@ -5644,7 +5644,14 @@ export class RemoteSession<
       // This socket's own `attach_ack` has not landed yet, so there is no
       // Noise session to be stale - and the relay sends `attach_ack` for a
       // client leg synchronously before any `host_attached` reaches it, so
-      // this branch is a guard rather than a case.
+      // this branch is a guard rather than a case. Should the order vary, the
+      // ack acts on the latest presence before it: an attach after an early
+      // detach marks the host present again, so the ack starts the handshake
+      // rather than parking on an absence the relay has already ended.
+      if (this.phase === "connecting" && !connection.hostAttached) {
+        connection.hostAttached = true;
+        connection.scheduler.resume();
+      }
       return;
     }
     // Resume needs a host that said it holds sessions, a detach young enough

@@ -151,8 +151,8 @@ class FakeRelay {
    * `attach_ack` and answers every client data frame with another one.
    */
   hostless = true;
-  /** While true a hostless leg's `host_detached` precedes its `attach_ack`. */
-  detachBeforeAck = false;
+  /** Controls each leg gets ahead of its `attach_ack`. */
+  controlsBeforeAck: readonly ("host_detached" | "host_attached")[] = [];
   /** Run a real responder handshake and deliver msg1 (reaches `opening`). */
   answerHandshake = false;
   /** Compute msg1 but hold it in `pendingMsg1` for the test to deliver. */
@@ -218,8 +218,8 @@ class FakeRelay {
       const sid = this.sockets.length;
       queueMicrotask(() => {
         socket.onopen?.({ type: "open" });
-        if (this.hostless && this.detachBeforeAck) {
-          socket.deliverControl("host_detached");
+        for (const control of this.controlsBeforeAck) {
+          socket.deliverControl(control);
         }
         socket.onmessage?.({
           type: "text",
@@ -601,7 +601,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
 
   it("parks at an attach_ack that follows the host_detached, reporting once per interval", async () => {
     const relay = new FakeRelay();
-    relay.detachBeforeAck = true;
+    relay.controlsBeforeAck = ["host_detached"];
     const spies = buildEvidence();
     const grants = okGrantProvider();
     const session = buildSession(relay, spies.evidence, grants);
@@ -622,6 +622,41 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       expect(relay.sockets[0]?.binarySends).toEqual([]);
       expect(grants).toHaveBeenCalledTimes(1);
       expectStillOneParkedSocket(relay, spies);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("reports one refusal when host_detached, host_attached, host_detached precede the ack", async () => {
+    const relay = new FakeRelay();
+    relay.controlsBeforeAck = [
+      "host_detached",
+      "host_attached",
+      "host_detached",
+    ];
+    const spies = buildEvidence();
+    const session = buildSession(relay, spies.evidence, okGrantProvider());
+    try {
+      await startParked(relay, session);
+
+      expect(refusalNumbers(spies, 1)).toEqual([1]);
+      expect(relay.sockets[0]?.binarySends).toEqual([]);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("reports no refusal when host_attached follows the host_detached before the ack", async () => {
+    const relay = new FakeRelay();
+    relay.hostless = false;
+    relay.controlsBeforeAck = ["host_detached", "host_attached"];
+    const spies = buildEvidence();
+    const session = buildSession(relay, spies.evidence, okGrantProvider());
+    try {
+      session.start();
+      await relay.initiatorSentOn(1);
+
+      expect(spies.reportDialHostAbsent).not.toHaveBeenCalled();
     } finally {
       session.close();
     }

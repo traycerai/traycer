@@ -172,14 +172,16 @@ export class PriorityScheduler {
    * the pause. Without it, `host_attached` is proof the responder is gone:
    * `onHostAttached` rebuilds through `handleConnectionLost`, which calls
    * {@link stop}, and the held frames are dropped for the higher layer to
-   * re-drive after the handshake, the contract {@link stop} states.
+   * re-drive after the handshake, the contract {@link stop} states. Before
+   * the leg's attach is acknowledged there is no responder to lose, and a
+   * `host_attached` ends the pause with {@link resume}.
    */
   pause(): void {
     this.paused = true;
     this.resend = null;
   }
 
-  /** Ends a pause with nothing to resend. Test seam: see {@link pause}. */
+  /** Ends a pause with nothing to resend. See {@link pause}. */
   resume(): void {
     if (!this.paused) {
       return;
