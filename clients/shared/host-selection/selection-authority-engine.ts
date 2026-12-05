@@ -422,6 +422,36 @@ function compareAutomaticCandidates(
   return left.hostId > right.hostId ? 1 : 0;
 }
 
+interface ReadyServingFacts {
+  readonly target: string | null;
+  readonly local: string | null;
+  readonly ready: readonly string[];
+  readonly automatic: readonly string[];
+  readonly compatible: readonly string[];
+  readonly proved: readonly string[];
+  readonly remoteOrder: readonly string[];
+}
+
+/** The existing target, local and compatible-first remote serving ranking. */
+function decideReadyServing(f: ReadyServingFacts): string | null {
+  if (f.target !== null && f.ready.includes(f.target)) return f.target;
+  if (f.local !== null && f.ready.includes(f.local)) return f.local;
+  for (const compatibleOnly of [true, false]) {
+    const eligible = (id: string) =>
+      id !== f.local &&
+      f.automatic.includes(id) &&
+      f.ready.includes(id) &&
+      (!compatibleOnly || f.compatible.includes(id));
+    const recent = f.remoteOrder.find(
+      (id) => f.proved.includes(id) && eligible(id),
+    );
+    if (recent !== undefined) return recent;
+    const fallback = f.automatic.find(eligible);
+    if (fallback !== undefined) return fallback;
+  }
+  return null;
+}
+
 /** Immutable inputs to the window preference calculation. */
 interface DesiredWindowFacts {
   readonly target: string | null;
@@ -2649,6 +2679,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         false,
         now,
         dueContext,
+        this.canSettlePoolCreditBeforeFleet(snapshot, now),
       )
     )
       return;
@@ -2661,6 +2692,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (previous.localHostId !== snapshot.localHostId) {
       this.localEnsureFailedUntil = null;
       this.localEnsureRetryHoldUntil = null;
+      this.localEnsureGaveUp = false;
     }
     this.appliedFleetRevision = snapshot.revision;
     this.fleet = snapshot;
@@ -3236,6 +3268,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       effective?.status === "connecting" &&
       this.leaseFor(targetHostId, leases)?.status !== "ready" &&
       this.leaseFor(this.fleet.localHostId, leases)?.status !== "ready" &&
+      (this.failoverRemoteOrder === null ||
+        this.firstReadyComputer(
+          targetHostId,
+          leases,
+          this.failoverRemoteOrder,
+        ) === incumbent.hostId) &&
       this.evidence.get(effective.hostId)?.effectiveSessionLostAt != null
     ) {
       this.returnReady = null;
@@ -3304,20 +3342,57 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return POOL_SERVING_PEER;
   }
 
+  private captureReadyServingFacts(
+    fleet: HostFleetSnapshot,
+    targetHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+    remoteOrder: readonly string[],
+  ): ReadyServingFacts {
+    const ordered = [...fleet.hosts].sort(compareAutomaticCandidates);
+    return {
+      target: targetHostId,
+      local: fleet.localHostId,
+      ready: leases
+        .filter((lease) => lease.status === "ready")
+        .map((lease) => lease.hostId),
+      automatic: ordered
+        .filter((entry) => {
+          const old = this.fleet.hosts.find(
+            (host) => host.hostId === entry.hostId,
+          );
+          const clearsPark =
+            entry.route === "direct" ||
+            (old !== undefined && old.teamOwned !== entry.teamOwned);
+          return (
+            entry.kind !== "sandbox" &&
+            (!entry.teamOwned ||
+              (entry.kind === "local" && entry.hostId === fleet.localHostId)) &&
+            (clearsPark || !this.isAbsentBeforeServing(entry.hostId))
+          );
+        })
+        .map((entry) => entry.hostId),
+      compatible: ordered
+        .filter((entry) => this.hasProvedCompatible(entry.hostId))
+        .map((entry) => entry.hostId),
+      proved: ordered
+        .filter((entry) => this.hasProvedAliveAtLeastOnce(entry.hostId))
+        .map((entry) => entry.hostId),
+      remoteOrder: [...remoteOrder],
+    };
+  }
+
   private firstReadyComputer(
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
     remoteOrder: readonly string[],
   ): string | null {
-    if (this.leaseFor(targetHostId, leases)?.status === "ready")
-      return targetHostId;
-    const localHostId = this.fleet.localHostId;
-    if (this.leaseFor(localHostId, leases)?.status === "ready")
-      return localHostId;
-    return this.mostRecentlyEffectiveUsableRemote(
-      localHostId,
-      leases.filter((lease) => lease.status === "ready"),
-      remoteOrder,
+    return decideReadyServing(
+      this.captureReadyServingFacts(
+        this.fleet,
+        targetHostId,
+        leases,
+        remoteOrder,
+      ),
     );
   }
 
@@ -3466,95 +3541,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   ): boolean {
     const lease = leases.find((entry) => entry.hostId === hostId);
     return lease !== undefined && isUsableForSelection(lease);
-  }
-
-  /**
-   * The third arm. MRU order first, over hosts that have answered this
-   * process; when none of those is usable (a cold start that cannot reach the
-   * local host), fall back to {@link compareAutomaticCandidates}'s order -
-   * decided here, so the answer does not depend on how a fleet port or the
-   * registry ordered rows.
-   */
-  private mostRecentlyEffectiveUsableRemote(
-    localHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    remoteOrder: readonly string[],
-  ): string | null {
-    // B3's eligibility half. `isUsableForSelection` answers on lease status
-    // alone, so it cannot tell "proved compatible" from "never asked" - both
-    // derive as `connecting`, which is usable. Taking the first usable host in
-    // MRU-then-candidate order therefore fails over onto an UNPROVEN machine
-    // while a proven one sits in the same fleet, which is what D13's "never a
-    // candidate" is protecting against.
-    //
-    // A rank, not a gate. Making unknown INELIGIBLE would be the obvious
-    // reading and it is wrong: a compat verdict is produced BY connecting, so
-    // on a cold start nothing has one, and a gate would make every host
-    // ineligible and ∅ universal. Unknown stays selectable - it just stops
-    // outranking evidence. When nothing is proved, every host is equally
-    // unknown and the second pass reproduces the previous order exactly.
-    //
-    // Deliberately NOT applied to the preferred-host arm: preference is the
-    // user's intent (D1/D5), and intent outranks the engine's ranking of
-    // hosts it picked for them. This is only the arm where the engine chooses.
-    const proved = this.firstUsableRemote(
-      localHostId,
-      leases,
-      remoteOrder,
-      (hostId) => this.hasProvedCompatible(hostId),
-    );
-    if (proved !== null) return proved;
-    return this.firstUsableRemote(localHostId, leases, remoteOrder, () => true);
-  }
-
-  /**
-   * Hosts that have served, most recent first, then
-   * {@link compareAutomaticCandidates}'s order.
-   *
-   * The MRU pass skips a host that has never proved alive. Derivation records
-   * a pick the moment it makes it, before any dial, and an unproved pick
-   * staying first would make the answer depend on which fleet snapshot
-   * happened to arrive first rather than on the fleet the engine now holds.
-   * Until a host answers, the candidate order alone decides.
-   */
-  private firstUsableRemote(
-    localHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    remoteOrder: readonly string[],
-    admits: (hostId: string) => boolean,
-  ): string | null {
-    for (const hostId of remoteOrder) {
-      if (hostId === localHostId) continue;
-      if (!this.hasProvedAliveAtLeastOnce(hostId)) continue;
-      if (!this.isAutomaticCandidate(hostId, leases)) continue;
-      if (!admits(hostId)) continue;
-      return hostId;
-    }
-    const candidates = this.fleet.hosts
-      .filter(
-        (entry) =>
-          entry.hostId !== localHostId &&
-          this.isAutomaticCandidate(entry.hostId, leases) &&
-          admits(entry.hostId),
-      )
-      .sort(compareAutomaticCandidates);
-    return candidates[0]?.hostId ?? null;
-  }
-
-  /**
-   * Whether the engine may pick this host for itself right now: a usable
-   * remote it may fall back to, that the relay has not reported absent
-   * before it ever answered.
-   */
-  private isAutomaticCandidate(
-    hostId: string,
-    leases: readonly HostLeaseSnapshot[],
-  ): boolean {
-    return (
-      this.allowsAutomaticFallback(hostId) &&
-      this.isUsable(hostId, leases) &&
-      !this.isAbsentBeforeServing(hostId)
-    );
   }
 
   /**
@@ -4308,12 +4294,74 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     );
   }
 
+  private canSettlePoolCreditBeforeFleet(
+    snapshot: HostFleetSnapshot,
+    now: number,
+  ): boolean {
+    const mark = this.returnReady;
+    const order = this.failoverRemoteOrder;
+    if (
+      this.selection.servingPeer?.kind !== "pool" ||
+      mark === null ||
+      order === null ||
+      mark.since + FAILOVER_CANDIDATE_STABILITY_MS > now ||
+      snapshot.localHostId !== this.fleet.localHostId
+    )
+      return false;
+    const facts = this.capturePriorWindowFacts(now, false);
+    const priorLeases = decidePriorWindow(facts).leases;
+    if (
+      this.firstReadyComputer(
+        this.selection.targetHostId,
+        priorLeases,
+        order,
+      ) !== mark.hostId
+    )
+      return false;
+    if (snapshot.identityGeneration !== this.fleet.identityGeneration)
+      return false;
+    const preferred = this.preferredHostId;
+    if (
+      preferred !== null &&
+      snapshot.hosts.length > 0 &&
+      !snapshot.hosts.some(
+        (entry) =>
+          entry.hostId === preferred &&
+          (!entry.teamOwned ||
+            (entry.kind === "local" && entry.hostId === snapshot.localHostId)),
+      )
+    )
+      return false;
+    const nextLeases = decidePriorWindow({
+      ...facts,
+      leases: snapshot.hosts.map((entry) =>
+        this.captureLeaseFacts(
+          entry.hostId,
+          entry.kind === "local",
+          now,
+          "failover",
+        ),
+      ),
+    }).leases;
+    return (
+      decideReadyServing(
+        this.captureReadyServingFacts(
+          snapshot,
+          this.selection.targetHostId,
+          nextLeases,
+          order,
+        ),
+      ) === mark.hostId
+    );
+  }
+
   /** Make an already-due timer visible before a simultaneous observation. */
   private settleDueWindow(
     deferDelivery: boolean,
     allowGone: boolean,
     now: number,
     context: DueWindowContext | null,
+    settlePoolCredit: boolean,
   ): boolean {
     const deadline = this.scheduledDeadline;
     if (deadline === null || deadline > now) return !this.disposed;
@@ -4342,9 +4390,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const incumbent = this.selection.servingPeer;
     const serving =
       this.options.poolConfigured &&
-      incumbent?.kind === "computer" &&
-      (!deferDelivery ||
-        this.leaseFor(incumbent.hostId, leases)?.status === "dead")
+      ((incumbent?.kind === "pool" && settlePoolCredit) ||
+        (incumbent?.kind === "computer" &&
+          (!deferDelivery ||
+            this.leaseFor(incumbent.hostId, leases)?.status === "dead")))
         ? this.deriveServing(
             effectiveHostId,
             targetHostId,
@@ -4383,7 +4432,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     context: DueWindowContext | null,
   ): boolean {
     if (this.disposed) return false;
-    return this.settleDueWindow(deferDelivery, true, now, context);
+    return this.settleDueWindow(deferDelivery, true, now, context, false);
   }
 
   private armDeadlineTimer(now: number): void {

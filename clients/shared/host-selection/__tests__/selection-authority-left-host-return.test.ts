@@ -144,6 +144,356 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["timer-first", "fleet-first"] as const)(
+    "uses deadline-time leases for pool credit when a restart lapses in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      for (const host of ["a", "b", "c"]) s.answer(host);
+      for (const host of ["a", "b", "c"]) {
+        s.drop(host);
+        s.refuse(host);
+      }
+      s.answer("c");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "restart-intent",
+        hostId: "c",
+        tombstoneId: "c-restart",
+        expiresAt: null,
+        at: s.clock.now(),
+      });
+      s.clock.advance(40_000);
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: "a-proof",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.clock.advance(15_000);
+      s.answer("d");
+      s.answer("b");
+      s.clock.advance(4_000);
+      s.answer("a");
+      if (order === "timer-first") s.clock.advance(1_000);
+      else s.clock.elapseWithoutFiring(1_000);
+      s.authority.fleet.publish(
+        0,
+        null,
+        ["a", "b", "d"].map((host) => fleetHost(host, "remote")),
+      );
+      s.clock.advance(0);
+      expect(s.servingPeer()).toEqual(
+        order === "timer-first" ? { kind: "pool" } : computer("b"),
+      );
+      s.clock.advance(5_000);
+      expect(s.servingPeer()).toEqual(computer("b"));
+      s.authority.dispose();
+    },
+  );
+  it.each([
+    ["timer-first", true],
+    ["fleet-first", true],
+    ["timer-first", false],
+    ["fleet-first", false],
+  ] as const)(
+    "ignores removal of a lower-ranked ready host at a %s deadline (team %s)",
+    (order, teamOwned) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      for (const host of ["a", "b", "c"]) s.answer(host);
+      for (const host of ["a", "b", "c"]) {
+        s.drop(host);
+        s.refuse(host);
+      }
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: "a-proof",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.clock.advance(15_000);
+      s.answer("b");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: "b",
+        probedOnSessionId: "b-2",
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      s.clock.advance(4_000);
+      s.answer("a");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: "a",
+        probedOnSessionId: "a-2",
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      const rows = ["a", "b", "c", "d"].map((host) =>
+        fleetHost(host, "remote"),
+      );
+      s.authority.fleet.publish(0, null, [
+        ...rows,
+        { ...fleetHost("zz", "remote"), teamOwned },
+      ]);
+      s.answer("zz");
+      const seen: unknown[] = [];
+      s.engine.onSelectionChanged(({ change }) => {
+        if (change.returnedToLeftHost) {
+          seen.push(change.servingPeer);
+          s.drop("b");
+        }
+      });
+      if (order === "timer-first") s.clock.advance(1_000);
+      else s.clock.elapseWithoutFiring(1_000);
+      s.authority.fleet.publish(0, null, rows);
+      s.clock.advance(0);
+      expect(seen).toEqual([computer("b")]);
+      expect(s.servingPeer()).toEqual(computer("a"));
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "fleet-first"] as const)(
+    "restarts pool credit for a newly re-added higher-ranked ready host in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      for (const host of ["a", "b", "c"]) s.answer(host);
+      for (const host of ["a", "b", "c"]) {
+        s.drop(host);
+        s.refuse(host);
+      }
+      s.authority.fleet.publish(
+        0,
+        null,
+        ["a", "b", "d"].map((host) => fleetHost(host, "remote")),
+      );
+      s.answer("c");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: "a-proof",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.clock.advance(15_000);
+      s.answer("d");
+      s.answer("b");
+      s.clock.advance(4_000);
+      s.answer("a");
+      if (order === "timer-first") s.clock.advance(1_000);
+      else s.clock.elapseWithoutFiring(1_000);
+      s.authority.fleet.publish(
+        0,
+        null,
+        ["a", "b", "c", "d"].map((host) => fleetHost(host, "remote")),
+      );
+      s.clock.advance(0);
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(
+        order === "timer-first" ? computer("c") : { kind: "pool" },
+      );
+      s.clock.advance(5_000);
+      expect(s.servingPeer()).toEqual(computer("c"));
+      s.authority.dispose();
+    },
+  );
+  it.each([
+    ["timer-first", "direct-park"],
+    ["fleet-first", "direct-park"],
+    ["timer-first", "return-route"],
+    ["fleet-first", "return-route"],
+  ] as const)(
+    "settles due pool credit before a %s %s listener loss",
+    (order, update) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      for (const host of ["a", "b", "c"]) s.answer(host);
+      for (const host of ["a", "b", "c"]) {
+        s.drop(host);
+        s.refuse(host);
+      }
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: "a-proof",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.clock.advance(15_000);
+      s.answer("b");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: "b",
+        probedOnSessionId: "b-2",
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      s.clock.advance(4_000);
+      s.answer("a");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: "a",
+        probedOnSessionId: "a-2",
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      if (update === "direct-park")
+        s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+          kind: "dial",
+          hostId: "d",
+          attemptId: "d-park",
+          outcome: "confirmed-refusal",
+          absentParkId: "park-d",
+          transportKind: "remote-relay",
+          at: s.clock.now(),
+        });
+      const observed: unknown[] = [];
+      s.engine.onSelectionChanged(({ change }) => {
+        if (change.returnedToLeftHost) {
+          observed.push(change.servingPeer);
+          s.drop("b");
+        }
+      });
+      if (order === "timer-first") s.clock.advance(1_000);
+      else s.clock.elapseWithoutFiring(1_000);
+      s.authority.fleet.publish(0, null, [
+        update === "return-route"
+          ? { ...fleetHost("a", "remote"), route: "relay-unconfirmed" }
+          : fleetHost("a", "remote"),
+        fleetHost("b", "remote"),
+        fleetHost("c", "remote"),
+        update === "direct-park"
+          ? { ...fleetHost("d", "remote"), route: "direct" }
+          : fleetHost("d", "remote"),
+      ]);
+      s.clock.advance(0);
+      expect(observed).toEqual([computer("b")]);
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(computer("a"));
+      s.clock.advance(4_999);
+      expect(s.servingPeer()).toEqual(computer("a"));
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "fleet-first"] as const)(
+    "resets the old local startup hold when local identity changes in %s order",
+    (order) => {
+      const clock = createFakeAuthorityClock(0);
+      let calls = 0;
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: "l1",
+          hosts: [fleetHost("l1", "local")],
+        },
+        initialIdentityKey: "acct",
+        poolConfigured: true,
+        clock,
+        localHostEnsure: {
+          ensureReady: () => {
+            calls += 1;
+            return new Promise(() => {});
+          },
+        },
+      });
+      const engine = authority.engine;
+      const attached = engine.attach(WINDOW, {
+        attachSeq: engine.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          { hostId: "pool", sessionId: "pool1", transportKind: "pool-direct" },
+        ],
+      });
+      expect(attached.ok).toBe(true);
+      if (order === "timer-first")
+        clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
+      else clock.elapseWithoutFiring(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
+      authority.fleet.publish(0, "l2", [fleetHost("l2", "local")]);
+      clock.advance(0);
+      expect(calls).toBe(2);
+      expect(engine.snapshot().effectiveHostId).toBe("l2");
+      expect(engine.snapshot().servingPeer).toEqual(computer("l2"));
+      authority.dispose();
+    },
+  );
+  it.each(["compat-first", "ready-first"] as const)(
+    "keeps ordinary compatible serving ranking after an explicit reconnecting activation in %s order",
+    async (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.authority.fleet.publish(0, null, [
+        fleetHost("a", "remote"),
+        fleetHost("b", "remote"),
+        { ...fleetHost("c", "remote"), route: "direct" },
+      ]);
+      s.answer("c");
+      s.answer("a");
+      s.answer("b");
+      s.drop("c");
+      s.refuse("c");
+      s.drop("a");
+      expect(await s.engine.activate(WINDOW, s.incarnationId, "b")).toEqual({
+        ok: true,
+      });
+      expect(await s.engine.activate(WINDOW, s.incarnationId, "a")).toEqual({
+        ok: true,
+      });
+      const compat = () =>
+        s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+          kind: "compat",
+          hostId: "c",
+          probedOnSessionId: "c-2",
+          hostVersion: "2",
+          verdict: "compatible",
+          incompatibility: null,
+          at: s.clock.now(),
+        });
+      if (order === "compat-first") {
+        compat();
+        s.answer("c");
+      } else {
+        s.answer("c");
+        compat();
+      }
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(computer("c"));
+      s.authority.dispose();
+    },
+  );
   it.each([
     ["timer-first", "unready-route"],
     ["fleet-first", "unready-route"],
