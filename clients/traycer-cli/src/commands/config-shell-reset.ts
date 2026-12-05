@@ -14,21 +14,28 @@ import { writeConfigViaRunningHost } from "../internal/config-host-write";
 export const configShellResetCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  await saveConfig<unknown>({
+  const selection = await saveConfig<{ readonly path: string | null }>({
     inEnvironment: (target) => saveEnvironmentShell(target, { op: "reset" }),
-    viaHost: (signIn) =>
-      writeConfigViaRunningHost(
+    viaHost: async (signIn) => {
+      const answer = await writeConfigViaRunningHost(
         "config.shell.reset",
         { executableWriteGrant: null },
         signIn,
-      ),
-    toFile: resetShell,
+      );
+      return answer === null ? null : { path: null };
+    },
+    toFile: async () => {
+      await resetShell();
+      return { path: null };
+    },
   });
   return {
     data: { reset: true },
     human: ctx.runtime.json
       ? null
-      : "shell selection reset to the system default; remembered shells kept",
+      : selection.path === null
+        ? "shell selection reset to the system default; remembered shells kept"
+        : `shell selection reset; now using ${selection.path}; remembered shells kept`,
     exitCode: 0,
   };
 };

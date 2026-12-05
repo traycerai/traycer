@@ -2682,6 +2682,35 @@ describe("config shell direct environment storage", () => {
     });
   });
 
+  it("resets the local shell when the environment has no selection", async () => {
+    await signInAndEnroll();
+    await setShell("/file/shell", ["--file"]);
+
+    await configShellResetCommand(makeCtx());
+
+    expect((await readCliConfig()).shell.path).toBeNull();
+    expect((await readCliConfig()).shell.args).toBeNull();
+  });
+
+  it("reports the local fallback after resetting the environment shell", async () => {
+    await signInAndEnroll();
+    await setShell("/file/shell", ["--file"]);
+    shellRows = [
+      {
+        key: "shell",
+        os: null,
+        value: { path: "/environment/shell", args: [] },
+        revision: 1,
+      },
+    ];
+
+    const result = await configShellResetCommand(makeCtx());
+
+    expect(result.human).toContain("/file/shell");
+    expect((await readCliConfig()).shell.path).toBe("/file/shell");
+    expect(lastCall("DELETE", SHELL_ITEM_PATH)).toBeDefined();
+  });
+
   it("resets the environment shell with its revision and preserves the file selection", async () => {
     await signInAndEnroll();
     const filePath = join(h.home, "bin", "file-shell");

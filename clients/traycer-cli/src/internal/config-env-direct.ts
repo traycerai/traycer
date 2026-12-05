@@ -39,6 +39,7 @@ import {
   pickedShellArgs,
   readCliConfig,
   rememberShellArgs,
+  resetShell,
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
@@ -844,7 +845,8 @@ function nextShellSelection(
 /**
  * A shell operation in the environment: the selection it leaves is written
  * there (a put, or a delete when it leaves the system default). The shared
- * file's selection is this computer's own and is not touched; a flag change is
+ * file's selection is this computer's own; reset clears it only when the
+ * environment has no selection. A flag change is
  * remembered for the shell it applies to, as `setShell` remembers it, once
  * authn has accepted the change. Returns the selection now in force.
  */
@@ -857,6 +859,10 @@ export async function saveEnvironmentShell(
     rowsInForce(rows, shellValueSchema).get(SHELL_KEY) ?? null;
   const file = await readCliConfig();
   const inForce: ShellSelection = environment ?? file.shell;
+  if (operation.op === "reset" && environment === null) {
+    await resetShell();
+    return { path: null, args: null };
+  }
   const next = nextShellSelection(file, inForce, operation);
   // With no shell in the environment, an explicit selection is written even
   // when it matches this computer's own: the save is for every computer.
@@ -876,7 +882,7 @@ export async function saveEnvironmentShell(
       operation.args,
     );
   }
-  return next;
+  return operation.op === "reset" ? (await readCliConfig()).shell : next;
 }
 
 /** `config shell add`, `remove` and `revert-args`: each names one remembered shell. */
