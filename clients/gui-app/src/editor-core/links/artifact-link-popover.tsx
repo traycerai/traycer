@@ -1274,7 +1274,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
         close();
       };
     });
-  }, [cancelHide, cancelShow, close, editor]);
+  }, [close, editor]);
 
   useLayoutEffect(() => {
     const card = cardRef.current;

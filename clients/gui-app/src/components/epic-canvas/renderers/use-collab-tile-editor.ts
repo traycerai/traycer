@@ -468,11 +468,9 @@ export function useCollabTileEditor(
             assertFresh,
             withWriteback: (write) => {
               writingSuccessor = true;
-              try {
-                write();
-              } finally {
+              withCleanup(write, () => {
                 writingSuccessor = false;
-              }
+              });
             },
           },
         );
