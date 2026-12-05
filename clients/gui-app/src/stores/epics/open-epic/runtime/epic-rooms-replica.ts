@@ -333,6 +333,7 @@ export function createEpicRoomsReplica(
 
   function deriveArtifactRooms(): ArtifactRoomsSlice {
     const stateByArtifactId: Record<string, EpicArtifactRoomAvailability> = {};
+    const reconnectingByArtifactId = trueByArtifactId(reconnectingByRoom);
     const docGuidByArtifactId: Record<string, string> = {};
     const attachmentByArtifactId: Record<string, string> = {};
     const bodyGenerationByArtifactId: Record<string, number> = {};
@@ -344,6 +345,12 @@ export function createEpicRoomsReplica(
       const generation = bodyGenerationByRoom.get(artifactRoomId);
       for (const artifactId of artifactIdsForRoom(artifactRoomId)) {
         stateByArtifactId[artifactId] = availability;
+        if (availability === "unavailable") {
+          // A terminal socket can still leave a named editor's resident in custody.
+          if (tier.holdsBody(artifactRoomId))
+            reconnectingByArtifactId[artifactId] = true;
+          else delete reconnectingByArtifactId[artifactId];
+        }
         if (docGuid !== null) docGuidByArtifactId[artifactId] = docGuid;
         if (attachment !== null)
           attachmentByArtifactId[artifactId] = attachment;
@@ -379,7 +386,7 @@ export function createEpicRoomsReplica(
         ? {}
         : { bodyServedMinorByArtifactId }),
       ...deriveOnChain(),
-      reconnectingByArtifactId: trueByArtifactId(reconnectingByRoom),
+      reconnectingByArtifactId,
       ...(Object.keys(reconnectsByArtifactId).length === 0
         ? {}
         : { reconnectsByArtifactId }),
@@ -683,23 +690,19 @@ export function createEpicRoomsReplica(
     const current = availabilityByRoom.get(artifactRoomId);
     const clearedSync =
       availability !== "ready" && bodySyncingByRoom.has(artifactRoomId);
-    if (
-      retryingNamedBody &&
-      current === "ready" &&
-      tier.hasDirtyBody(artifactRoomId)
-    ) {
-      // Keep the dirty resident body available to its editor during a retry.
-      // The attachment proof remains pending until the host reseeds it.
-      return;
-    }
+    // A subscription can end between a renderer install and the worker commit.
+    // Keep that resident for the commit, even if the host ends this socket.
+    const retain = retryingNamedBody && tier.holdsBody(artifactRoomId);
+    if (retain && current === "ready" && availability === "retrying") return;
     if (availability !== "ready") {
       // Unconditional, even when availability is unchanged: the local replica
       // is invalid the moment the host says the room is not ready, and the next
       // snapshot rebuilds it.
-      tier.invalidate(artifactRoomId, retryingNamedBody);
-      // The sync state describes a served body; there is none now.
+      if (!retain) {
+        tier.invalidate(artifactRoomId, retryingNamedBody);
+        readOnlyByRoom.delete(artifactRoomId);
+      }
       bodySyncingByRoom.delete(artifactRoomId);
-      readOnlyByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
       authorityProofByRoom.delete(artifactRoomId);
       const watch = takeoverSeeds.get(artifactRoomId);

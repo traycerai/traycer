@@ -12,7 +12,7 @@ import {
 } from "./artifact-seed-coverage";
 import {
   ARTIFACT_CHAIN_MINOR,
-  judgeSuccessorBody,
+  servesOnlyTheRoom,
   type DocumentStreamMinor,
 } from "./judge-successor-body";
 import type { AcknowledgedBodyCarry } from "./worker/named-body-obligations";
@@ -102,7 +102,6 @@ function hasConfirmedEdit({ requirement, confirmed }: OutgoingBody): boolean {
  * outgoing session. Asked before anything of it is placed.
  */
 export function ruleOnOutgoingBody({
-  artifactId,
   onChain,
   outgoing,
   copy,
@@ -118,30 +117,23 @@ export function ruleOnOutgoingBody({
 
   const publishedSeq = confirmedPosition(outgoing);
   const successorSeq = copy.publishedSeq ?? null;
-  const verdict = judgeSuccessorBody({
-    artifactId,
-    onChain,
-    confirmed: {
-      hostId: outgoing.hostId,
-      publishedSeq,
-      body: requirement.coveredUpdate,
-    },
-    successor: {
-      hostId: copy.hostId,
-      // Only a copy served from the chain states either.
-      documentMinor:
-        copy.publishedSeq === undefined && copy.receipt === undefined
-          ? copy.documentMinor
-          : ARTIFACT_CHAIN_MINOR,
-      publishedSeq: successorSeq,
-      body: copy.update,
-    },
-  });
+  const minor =
+    copy.publishedSeq === undefined && copy.receipt === undefined
+      ? copy.documentMinor
+      : ARTIFACT_CHAIN_MINOR;
+  const positionsDecide = publishedSeq !== null && successorSeq !== null;
+  const positioned = positionsDecide && successorSeq >= publishedSeq;
+  const eligible = !(onChain && servesOnlyTheRoom(minor));
+  const holds =
+    eligible &&
+    (positioned ||
+      (!(positionsDecide && hasConfirmedEdit(outgoing)) && covered()));
   // A copy that holds the confirmed edits can still lack the unanswered ones,
   // and no answer for them comes after the move. They are placed again.
   if (requirement.offered) {
     const { receipt } = requirement;
     if (
+      holds &&
       receipt !== null &&
       compareArtifactSeedCoverage(copy.receipt, receipt) === "covered"
     )
@@ -150,24 +142,9 @@ export function ruleOnOutgoingBody({
         covered: true,
         savedOffer: { receipt, successor: copy.update },
       };
-    return {
-      kind: "unanswered",
-      covered: verdict === "holds" || covered(),
-    };
+    return { kind: "unanswered", covered: holds };
   }
-  if (verdict === "holds") return { kind: "proved", placement: "by-word" };
-  if (verdict === "holds-own-copy")
-    return { kind: "proved", placement: "by-block" };
-  // Two stated positions decide alone whether a copy has taken in an edit this
-  // window had confirmed. Where one is missing, or there is no such edit, the
-  // copy can still name the old document up to what was confirmed, or hold the
-  // same text. That includes a server whose minor is not known yet: one known
-  // to be too old serves no copy a window is offered.
-  const positionsDecide =
-    publishedSeq !== null &&
-    successorSeq !== null &&
-    hasConfirmedEdit(outgoing);
-  return verdict === "behind" && !positionsDecide && covered()
+  return holds
     ? { kind: "proved", placement: "by-word" }
     : { kind: "unproved" };
 }

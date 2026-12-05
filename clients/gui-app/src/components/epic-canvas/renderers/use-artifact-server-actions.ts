@@ -11,16 +11,46 @@ import type {
 
 type ActionMode = "write" | "comment" | "navigate";
 
-function hasCurrentArtifact(
+function displayIsSuspended(
+  handle: OpenEpicStoreHandle,
+  state: OpenEpicState,
+  artifactId: string,
+): boolean {
+  const target = handle.getBodyTarget?.(artifactId) ?? null;
+  return (
+    target === null ||
+    target.attachment !==
+      state.artifactRooms.attachmentByArtifactId?.[artifactId] ||
+    target.docGuid !== state.artifactRooms.docGuidByArtifactId?.[artifactId] ||
+    state.isArtifactBodyReconnecting(artifactId)
+  );
+}
+
+function serverBodyStatus(
+  handle: OpenEpicStoreHandle,
   state: OpenEpicState,
   artifactId: string,
   artifactKind: string,
-): boolean {
-  return (
-    !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
+): "ready" | "held" | "unavailable" {
+  if (state.poolTaskStatus === "replace") return "held";
+  const rooms = state.artifactRooms;
+  if (state.installedArm === "lanes") {
+    if (displayIsSuspended(handle, state, artifactId))
+      return state.getArtifactFragment(artifactId) === null
+        ? "unavailable"
+        : "held";
+  }
+  return !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
     Object.hasOwn(state.artifacts.byId, artifactId) &&
-    state.artifacts.byId[artifactId].kind === artifactKind
-  );
+    state.artifacts.byId[artifactId].kind === artifactKind &&
+    state.hostTransportStatus === "open" &&
+    !state.writeSessionEnded &&
+    !state.accessLost &&
+    state.epicDeleted === null &&
+    state.getArtifactBodyAvailability(artifactId) === "ready" &&
+    rooms.reconnectingByArtifactId?.[artifactId] !== true
+    ? "ready"
+    : "unavailable";
 }
 
 function permitsMode(
@@ -79,25 +109,17 @@ export function useArtifactServerActions(args: {
     hasPositiveLoss,
   } = args;
   const presentation = use(EpicSessionPresentationContext);
-  const bodyReady = useStore(
-    handle.store,
-    (state) =>
-      hasCurrentArtifact(state, artifactId, artifactKind) &&
-      state.hostTransportStatus === "open" &&
-      !state.writeSessionEnded &&
-      !state.accessLost &&
-      state.epicDeleted === null &&
-      state.getArtifactBodyAvailability(artifactId) === "ready" &&
-      state.artifactRooms.reconnectingByArtifactId?.[artifactId] !== true,
+  const body = useStore(handle.store, (state) =>
+    serverBodyStatus(handle, state, artifactId, artifactKind),
   );
   const serverReady =
-    bodyReady &&
+    body === "ready" &&
     !held &&
     (presentation === null || presentation.kind === "ready");
+  const isMovePending =
+    held || body === "held" || presentation?.kind === "establishing";
   const blockChrome =
-    held || (presentation !== null && presentation.kind !== "ready");
-  // T2 will include a same-handle retained outgoing body when its signal lands.
-  const isMovePending = held || presentation?.kind === "establishing";
+    isMovePending || (presentation !== null && presentation.kind !== "ready");
   const canWrite = serverReady && editable;
   const canComment = serverReady && hasRole && canDraftComment;
   const canNavigate = serverReady && hasRole;
@@ -109,7 +131,8 @@ export function useArtifactServerActions(args: {
   const check = useCallback(
     (mode: ActionMode): boolean => {
       const state = handle.store.getState();
-      if (!hasCurrentArtifact(state, artifactId, artifactKind)) return false;
+      if (serverBodyStatus(handle, state, artifactId, artifactKind) !== "ready")
+        return false;
       if (presentation !== null) {
         const snapshot = getEpicSessionController().readTabSnapshot(
           epicId,
@@ -128,12 +151,6 @@ export function useArtifactServerActions(args: {
       );
       return (
         permitted &&
-        state.hostTransportStatus === "open" &&
-        !state.writeSessionEnded &&
-        !state.accessLost &&
-        state.epicDeleted === null &&
-        state.getArtifactBodyAvailability(artifactId) === "ready" &&
-        state.artifactRooms.reconnectingByArtifactId?.[artifactId] !== true &&
         (mode === "navigate" ||
           state.artifactRooms.readOnlyByArtifactId?.[artifactId] !== true)
       );

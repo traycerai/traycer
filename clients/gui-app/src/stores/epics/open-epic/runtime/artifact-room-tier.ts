@@ -588,8 +588,8 @@ export interface ArtifactRoomTier {
 
   /** Whether the tier holds any unsent or unacknowledged local body state. */
   hasDivergence(): boolean;
-  hasDirtyBody(artifactRoomId: string): boolean;
-  replacesDirtyBody(
+  holdsBody(artifactRoomId: string): boolean;
+  replacesHeldBody(
     artifactRoomId: string,
     incomingGuid: string | null,
   ): boolean;
@@ -1742,6 +1742,16 @@ export function createArtifactRoomTier(
       entry.inFlightUpdate !== null ||
       entry.pendingReconcileUpdate !== null ||
       entry.pendingUpdates.length > 0
+    );
+  }
+
+  function holdsBody(key: string): boolean {
+    const entry = replicas.get(key);
+    return (
+      entry !== undefined &&
+      (leaseCountOf(key) > 0 ||
+        entry.carryAdmission !== null ||
+        hasLocalWork(entry))
     );
   }
 
@@ -3011,17 +3021,12 @@ export function createArtifactRoomTier(
       return false;
     },
 
-    hasDirtyBody(artifactRoomId) {
-      const held = replicas.get(artifactRoomId);
-      return held !== undefined && hasLocalWork(held);
-    },
+    holdsBody,
 
-    replacesDirtyBody(artifactRoomId, incomingGuid) {
-      const held = replicas.get(artifactRoomId);
+    replacesHeldBody(artifactRoomId, incomingGuid) {
       return (
-        held !== undefined &&
-        seedReplacesHeldDoc(artifactRoomId, incomingGuid) &&
-        hasLocalWork(held)
+        holdsBody(artifactRoomId) &&
+        seedReplacesHeldDoc(artifactRoomId, incomingGuid)
       );
     },
 

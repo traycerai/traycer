@@ -101,6 +101,13 @@ function seedSlots(
     return new Map(before.map((_, index) => [index, index]));
   const keys = before.map((child) => valueKey(values, values.base, child));
   const seedKeys = seeded.map((child) => valueKey(values, values.seed, child));
+  return uniqueSlots(keys, seedKeys);
+}
+
+function uniqueSlots(
+  keys: readonly string[],
+  seedKeys: readonly string[],
+): Map<number, number> {
   const targets = uniqueIndices(seedKeys);
   const matches = new Map<number, number>();
   for (const [key, index] of uniqueIndices(keys)) {
@@ -109,6 +116,26 @@ function seedSlots(
       matches.set(index, target);
   }
   return matches;
+}
+
+/** In a diverged copy each basis block needs one exact counterpart, in authored order. */
+export function containsUniqueBodyBasis(
+  basis: ProseMirrorNode,
+  seed: ProseMirrorNode,
+): boolean {
+  const keys = (body: ProseMirrorNode) =>
+    body.content.content.map((node) => {
+      const json: unknown = node.toJSON();
+      if (!isJsonValue(json)) throw new Error("Unreadable body value");
+      return canonicalJsonStringify(json);
+    });
+  const slots = uniqueSlots(keys(basis), keys(seed));
+  let previous = -1;
+  for (const target of slots.values()) {
+    if (target <= previous) return false;
+    previous = target;
+  }
+  return slots.size > 0 && slots.size === basis.childCount;
 }
 
 function authoredTreeEqual(
