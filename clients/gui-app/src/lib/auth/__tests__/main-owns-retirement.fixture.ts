@@ -2470,6 +2470,19 @@ export interface PendingA2RemovalOutcome {
   readonly surfaceB: unknown;
 }
 
+async function waitForRetirementEvent(
+  completion: Promise<void>,
+  failure: string,
+): Promise<void> {
+  const timedOut = Promise.withResolvers<never>();
+  const timer = setTimeout(() => timedOut.reject(new Error(failure)), 2_000);
+  try {
+    await Promise.race([completion, timedOut.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> {
   const built = await openHeldLane();
   built.hold.left = 0;
@@ -2512,27 +2525,40 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
     const checkAdoption = (): void => {
       if (
         built.session.get().token === "account-a2-token" &&
+        first.service.getCurrentSessionSnapshot().token ===
+          "account-a2-token" &&
+        second.service.getCurrentSessionSnapshot().token ===
+          "account-a2-token" &&
         windowFace(first).userId === "user-1" &&
         windowFace(second).userId === "user-1"
       ) {
         windowsAdopted.resolve();
       }
     };
-    const stopFirst = first.auth.useAuthStore.subscribe(checkAdoption);
-    const stopSecond = second.auth.useAuthStore.subscribe(checkAdoption);
+    const firstSession = first.service.onSessionSnapshotChange(checkAdoption);
+    const secondSession = second.service.onSessionSnapshotChange(checkAdoption);
     try {
       const verificationIdle = once(built.bus.verificationEvents, "idle");
       built.bus.releaseHolds();
       await verificationIdle;
       expect(built.bus.inflight()).toBe(0);
       checkAdoption();
-      await windowsAdopted.promise;
+      await waitForRetirementEvent(
+        windowsAdopted.promise,
+        "the windows did not adopt the replacement bearer",
+      );
       expect(built.session.get().token).toBe("account-a2-token");
+      expect(first.service.getCurrentSessionSnapshot().token).toBe(
+        "account-a2-token",
+      );
+      expect(second.service.getCurrentSessionSnapshot().token).toBe(
+        "account-a2-token",
+      );
       expect(windowFace(first).userId).toBe("user-1");
       expect(windowFace(second).userId).toBe("user-1");
     } finally {
-      stopFirst();
-      stopSecond();
+      firstSession.dispose();
+      secondSession.dispose();
     }
 
     const pickWritten = Promise.withResolvers<void>();
@@ -2552,7 +2578,10 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
           .getState()
           .setSelection("surface", "fresh-a2-pick");
       });
-      await pickWritten.promise;
+      await waitForRetirementEvent(
+        pickWritten.promise,
+        "the window did not submit a preference write after adopting the replacement",
+      );
       await built.service.flush();
       expect(await readDirectorySurface(built.directory, "user-1")).toEqual(
         surfacePick("fresh-a2-pick"),

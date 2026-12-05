@@ -148,7 +148,7 @@ it("retires a queue edit proved by a windowed snapshot before its transcript tai
 });
 
 it("keeps the queue edit pending when only a rejected windowed snapshot shows the edit", async () => {
-  const { main, ledger, sender, draftId, callbacks } =
+  const { main, ledger, sender, draftId, actionId, callbacks } =
     await startWindowedQueueEdit();
   const original = windowedProofSnapshot({
     rowCount: 1,
@@ -158,6 +158,9 @@ it("keeps the queue edit pending when only a rejected windowed snapshot shows th
   });
   callbacks.onWindowedSnapshot(original);
   expect(sender.session.handle.store.getState().transcriptWindow.epoch).toBe(1);
+  expect(sender.port.readDesktopChatDraftTakes(target.accountId)).toMatchObject(
+    [{ actionId, queueEdit: true, returned: false }],
+  );
   callbacks.onWindowedSnapshot({
     ...original,
     snapshot: {
@@ -168,6 +171,9 @@ it("keeps the queue edit pending when only a rejected windowed snapshot shows th
     },
   });
   expect(sender.session.handle.store.getState().transcriptWindow.epoch).toBe(1);
+  expect(sender.port.readDesktopChatDraftTakes(target.accountId)).toMatchObject(
+    [{ actionId, queueEdit: true, returned: false }],
+  );
   expect(ledger.view().deliveries).toEqual([]);
   expect(ledger.store.retiredState(draftId)).toBe("retired");
   const reopened = await openRenderer(main, ledger, "w2");

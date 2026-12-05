@@ -383,11 +383,13 @@ describe("drafts an earlier build left in Local Storage", () => {
       .getState()
       .clearDraft(ADDRESS, "block-1");
     await next.flush();
-    // Seen again in Chromium: once is once.
+    await next.quit();
+    expect(await draftsMark()).toBeDefined();
+
     writeInterviewSource("iv-hidden");
-    const after = await relaunchAfterChromiumLoss(next, "w1");
+    const reopened = await openDraftWindow(await launchMain(), "w1");
     expect(
-      after.window.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
+      reopened.interviews.readInterviewDraftSnapshot(ADDRESS, "block-1"),
     ).toBeNull();
   });
 

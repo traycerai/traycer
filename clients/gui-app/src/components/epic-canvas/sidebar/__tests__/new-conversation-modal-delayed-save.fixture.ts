@@ -12,6 +12,14 @@ import type {
 } from "@/lib/composer/landing-placement";
 import type { DraftDocument } from "@traycer/protocol/host";
 
+// These ordering cases mount the editor on a reachable host. Fail if the
+// alternative pool view mounts so its graph is never needed for this fixture.
+vi.mock("@/components/composer/pool-composer-actions", () => ({
+  PoolComposerActions: () => {
+    throw new Error("the delayed-save fixture requires a reachable computer");
+  },
+}));
+
 // Keep the query policy's symbol identity through the two renderer imports.
 vi.mock("@/lib/query/condition-poll-episode-coordinator", (importOriginal) =>
   importOriginal(),

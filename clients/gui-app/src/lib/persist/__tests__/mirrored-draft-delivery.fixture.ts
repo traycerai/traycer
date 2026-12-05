@@ -175,20 +175,21 @@ function hostDeleteConfirmed(
   draftId: string,
 ): Promise<void> {
   const confirmed = Promise.withResolvers<void>();
-  const unsubscribe = renderer.port.useLandingSendStamps.subscribe(
-    ({ view }) => {
-      if (
-        view?.deliveries.some(
-          (delivery) =>
-            delivery.draftId === draftId && delivery.deleteTarget === null,
-        ) === true
-      ) {
-        unsubscribe();
-        confirmed.resolve();
-      }
-    },
-  );
-  cleanup.push(unsubscribe);
+  const bridge = renderer.landingSends;
+  const call = bridge.call.bind(bridge);
+  const observe = vi.spyOn(bridge, "call").mockImplementation((request) => {
+    const answer = call(request);
+    if (
+      request.kind === "confirm-delete" &&
+      request.draftId === draftId &&
+      answer.kind === "delete-confirmed"
+    ) {
+      observe.mockRestore();
+      confirmed.resolve();
+    }
+    return answer;
+  });
+  cleanup.push(() => observe.mockRestore());
   return confirmed.promise;
 }
 
@@ -737,13 +738,17 @@ async function startWindowedQueueEdit() {
   const { draftId } = sender.composer.readComposerDraftSnapshot(address);
   if (draftId === null) throw new Error("expected the edit draft");
   await main.flush();
-  submitTrackedQueueEdit(sender, queueWithPrompt(MESSAGE_CONTENT), "save");
+  const actionId = submitTrackedQueueEdit(
+    sender,
+    queueWithPrompt(MESSAGE_CONTENT),
+    "save",
+  );
   sender.composer.detachComposerDraftAfterDispatch(address);
 
   const callbacks = sender.session.callbacks();
   callbacks.onConnectionStatus("closed", null, null, null);
   callbacks.onConnectionStatus("open", null, null, null);
-  return { main, ledger, sender, draftId, callbacks };
+  return { main, ledger, sender, draftId, actionId, callbacks };
 }
 
 const unrelatedTailMessage: Message = {
