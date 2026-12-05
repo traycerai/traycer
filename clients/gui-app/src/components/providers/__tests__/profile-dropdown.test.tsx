@@ -85,6 +85,7 @@ vi.mock("@/components/ui/dropdown-menu", () => {
 
 import { ProfileDropdown } from "../profile-dropdown";
 
+import { profileWithStanding } from "@/components/settings/panels/__tests__/provider-profile-standing-fixture";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 function profile(
   profileId: string,
@@ -239,6 +240,70 @@ function baseDropdownInput(
 }
 
 describe("<ProfileDropdown />", () => {
+  it("announces account status ahead of the sign-in probe", () => {
+    const base = profile("record", "Record", "authenticated", true);
+    const rows: ProviderProfile[] = [
+      {
+        ...base,
+        profileId: "revoking",
+        label: "Revoking",
+        presence: { kind: "revoking", cause: "signed-out-by-person" },
+      },
+      {
+        ...profileWithStanding(
+          { material: "refused-by-provider", cause: "material-rejected" },
+          {},
+        ),
+        profileId: "refused",
+        label: "Refused",
+        auth: { ...base.auth, status: "unauthenticated" },
+      },
+      {
+        ...profileWithStanding(
+          { material: "signed-out", cause: "signed-out-by-person" },
+          {},
+        ),
+        profileId: "signed-out",
+        label: "Signed out account",
+      },
+      {
+        ...base,
+        profileId: "waiting",
+        label: "Waiting",
+        personNotice: "waiting",
+        presence: { kind: "no-home" },
+      },
+      {
+        ...base,
+        profileId: "unreadable",
+        label: "Unreadable",
+        readability: { kind: "unreadable", reason: "bad row" },
+      },
+      { ...base, profileId: "healthy", label: "Healthy" },
+    ];
+    renderDropdown(
+      baseDropdownInput({
+        profiles: rows,
+        shortcutHintForIndex: noShortcutHint,
+      }),
+      false,
+    );
+    for (const [label, status] of [
+      ["Revoking", "Disconnecting: signed out."],
+      ["Refused", "Refused by provider"],
+      ["Signed out account", "Signed out"],
+      ["Waiting", "Not ready yet"],
+      ["Unreadable", "Unreadable profile"],
+    ] as const) {
+      const item = screen.getByRole("menuitem", { name: new RegExp(label) });
+      expect(item.textContent).toContain(status);
+      expect(item.getAttribute("aria-label")).toContain(status);
+    }
+    expect(screen.getByRole("menuitem", { name: /Healthy/ }).textContent).toBe(
+      "Healthy",
+    );
+  });
+
   afterEach(() => cleanup());
 
   it("moves focus between a profile row and its enablement switch", () => {

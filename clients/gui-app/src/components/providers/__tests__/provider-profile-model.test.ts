@@ -72,17 +72,17 @@ describe("profileInventorySummary", () => {
     ["rejected", "Credential rejected"],
     ["refused-by-provider", "Refused by provider"],
   ] as const)(
-    "badges %s standing and moves its cause to the detail",
+    "badges %s standing without showing its cause",
     (material, badge) => {
       expect(
         profileInventorySummary(
           profileWithStanding({ material, cause: "plan lapsed" }, {}),
         ),
-      ).toEqual({ badge, detail: "plan lapsed" });
+      ).toEqual({ badge, detail: null });
     },
   );
 
-  it("badges Unknown with the cause when the observation is unknown or the material is null", () => {
+  it("badges Unknown without the cause when the observation is unknown or the material is null", () => {
     const unknownObservation = profileWithStanding(
       {
         cause: "probe timed out",
@@ -92,7 +92,7 @@ describe("profileInventorySummary", () => {
     );
     expect(profileInventorySummary(unknownObservation)).toEqual({
       badge: "Unknown",
-      detail: "probe timed out",
+      detail: null,
     });
     expect(
       profileInventorySummary(

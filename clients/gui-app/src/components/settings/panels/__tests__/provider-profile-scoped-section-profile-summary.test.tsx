@@ -363,7 +363,24 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   });
 
-  it("badges a refused credential and shows only its cause on the detail line", () => {
+  it.each([
+    ["signed-out", "signed-out-by-person", "Signed out"],
+    ["refused-by-provider", "material-rejected", "Refused by provider"],
+  ] as const)(
+    "retains %s cause only as structured data",
+    (material, cause, label) => {
+      renderProfile(profileWithStanding({ material, cause }, {}));
+      const badge = screen.getByText(label);
+      expect(screen.queryByText(cause)).toBeNull();
+      expect(
+        badge
+          .closest("section")
+          ?.getAttribute("data-provider-profile-standing"),
+      ).toContain(cause);
+    },
+  );
+
+  it("badges a refused credential without exposing its cause", () => {
     renderProfile(
       profileWithStanding(
         { material: "refused-by-provider", cause: "plan lapsed" },
@@ -374,12 +391,12 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     expect(
       screen.getByText("Refused by provider").getAttribute("data-slot"),
     ).toBe("badge");
-    expect(screen.getByText("plan lapsed")).toBeTruthy();
+    expect(screen.queryByText("plan lapsed")).toBeNull();
     expect(screen.queryByText("Signed in")).toBeNull();
     expect(screen.queryByText(/Refused by provider:/)).toBeNull();
   });
 
-  it("badges Unknown with the cause when the credential observation is unknown", () => {
+  it("badges Unknown without the cause when the credential observation is unknown", () => {
     renderProfile(
       profileWithStanding(
         {
@@ -395,7 +412,7 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     );
 
     expect(screen.getByText("Unknown").getAttribute("data-slot")).toBe("badge");
-    expect(screen.getByText("probe timed out")).toBeTruthy();
+    expect(screen.queryByText("probe timed out")).toBeNull();
     expect(screen.queryByText(/Status unknown/)).toBeNull();
   });
 
@@ -419,7 +436,7 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     expect(screen.getByText("Disconnecting: signed out.")).toBeTruthy();
   });
 
-  it("carries the inventory attributes on the root section and the cause below the badge", () => {
+  it("carries the inventory attributes without displaying the cause", () => {
     renderProfile({
       ...profileWithStanding(
         { material: "stale", cause: "session expired" },
@@ -441,11 +458,10 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     );
     expect(section?.querySelector("[data-provider-profile-id]")).toBeNull();
 
-    const cause = screen.getByText("session expired");
-    expect(summaryColumn(badge)?.contains(cause)).toBe(true);
-    expect(
-      badge.compareDocumentPosition(cause) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(section?.getAttribute("data-provider-profile-standing")).toContain(
+      "session expired",
+    );
+    expect(screen.queryByText("session expired")).toBeNull();
   });
 
   it.each([
@@ -483,7 +499,7 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     },
   );
 
-  it("keeps an unknown credential cause visible beside the no-home presence line", () => {
+  it("shows the no-home presence without the unknown credential cause", () => {
     renderProfile({
       ...profileWithStanding(
         {
@@ -504,6 +520,6 @@ describe("<ProviderProfileScopedSection /> profile summary email reveal", () => 
     const rendered = [
       ...(summaryColumn(badge)?.querySelectorAll("p") ?? []),
     ].map((line) => line.textContent);
-    expect(rendered).toEqual(["Not on this device yet", "probe timed out"]);
+    expect(rendered).toEqual(["Not on this device yet"]);
   });
 });
