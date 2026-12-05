@@ -26,7 +26,7 @@ import { profilePersonActionLabel } from "@traycer-clients/shared/providers/prof
 import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { useConfigurationSource } from "./configuration-source";
-import { useTeamProviderRecords } from "./team-provider-records";
+import { resolveTeamProfile, useTeamProviderRecords } from "./team-provider-records";
 import { TeamProfileApiKeyForm } from "./team-profile-api-key-form";
 import { usePickedTeamLabel } from "./team-pick-label";
 
@@ -34,6 +34,7 @@ const NO_READ = async (): Promise<void> => {};
 
 export function TeamProfileEditor(props: {
   readonly providerId: ProviderId;
+  readonly openedId: string;
   /** The opened account as the newest read resolves it; a row may be the one it was folded into. */
   readonly target: ProfilePinResolution;
   readonly profiles: readonly ProviderProfile[];
@@ -86,11 +87,13 @@ export function TeamProfileEditor(props: {
     try {
       if (label.trim() !== profile.label)
         await actions.rename.mutateAsync({ ...request, label: label.trim() });
-      if (colorOverride !== null && colorOverride !== profile.accentColor) {
+      const latest = resolveTeamProfile(records.current(), props.providerId, props.openedId);
+      if (latest.kind !== "row") return;
+      if (colorOverride !== null && colorOverride !== latest.profile.accentColor) {
         const saved = await colorWrite.save(
           environmentId,
           props.providerId,
-          profile.profileId,
+          latest.profile.profileId,
           colorOverride,
         );
         if (!saved) return;

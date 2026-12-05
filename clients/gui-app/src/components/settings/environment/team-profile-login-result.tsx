@@ -277,8 +277,10 @@ function TeamNamedLoginResult(props: {
     onClose: props.onClose,
   });
   const done = (): void => {
-    if (mounted.current && profile !== null) {
-      props.onSelect(profileId);
+    const current = records?.current() ?? null;
+    const resolved = resolveTeamProfile(current, providerId, props.profileId);
+    if (mounted.current && resolved.kind === "row") {
+      props.onSelect(resolved.profile.profileId);
       props.onClose();
     }
   };
@@ -521,8 +523,10 @@ function useAnsweredTeamProfile(
   readonly failed: boolean;
   readonly retry: () => void;
 } {
-  // A read stamped no later than this was answered before the sign-in was.
-  const [answeredAfter] = useState(() => records?.readAt ?? 0);
+  const [baseline] = useState(() => ({
+    count: records?.readCount ?? 0,
+    scopeKey: records?.scopeKey ?? null,
+  }));
   const [read, setRead] = useState<FreshTeamRead | null>(null);
   const initialRead = useRef<Promise<FreshTeamRead> | null>(null);
   const reread = records?.reread;
@@ -537,7 +541,7 @@ function useAnsweredTeamProfile(
       active = false;
     };
   }, [reread]);
-  const newest = newestFreshTeamRead(read, records, answeredAfter);
+  const newest = newestFreshTeamRead(read, records, baseline);
   return {
     newest,
     target:
@@ -578,9 +582,10 @@ async function readFreshTeamList(
 function newestFreshTeamRead(
   read: FreshTeamRead | null,
   live: TeamProviderRecords | null,
-  answeredAfter: number,
+  baseline: { readonly count: number; readonly scopeKey: string | null },
 ): TeamProviderRecordsRead | null {
-  if (read?.kind === "read")
-    return live !== null && live.readAt >= read.list.readAt ? live : read.list;
-  return live !== null && live.readAt > answeredAfter ? live : null;
+  if (live === null || live.scopeKey !== baseline.scopeKey) return null;
+  if (read?.kind === "read" && read.list.scopeKey === live.scopeKey)
+    return live.readCount >= read.list.readCount ? live : read.list;
+  return live.readCount > baseline.count ? live : null;
 }

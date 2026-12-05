@@ -139,6 +139,7 @@ export function TeamSyncedProviderProfiles(props: {
       {canEdit && edited !== null ? (
         <TeamProfileEditor
           key={editingId}
+          openedId={editingId ?? editedRow?.profileId ?? ""}
           providerId={props.providerId}
           target={edited}
           profiles={profiles}

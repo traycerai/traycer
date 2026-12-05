@@ -3,6 +3,7 @@ import {
   useContext,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
 } from "react";
@@ -34,14 +35,15 @@ import { useConfigurationSource } from "./configuration-source";
 export interface TeamProviderRecordsRead {
   readonly providers: EnvironmentProfileRecords["providers"];
   readonly removedProfiles: EnvironmentProfileRecords["removedProfiles"];
-  /** When the answer was read: a later stamp is a newer answer. */
-  readonly readAt: number;
+  readonly readCount: number;
+  readonly scopeKey: string;
 }
 
 export interface TeamProviderRecords extends TeamProviderRecordsRead {
   readonly readPending: boolean;
   readonly readFailed: boolean;
   readonly reread: () => Promise<TeamProviderRecordsRead | null>;
+  readonly current: () => TeamProviderRecordsRead | null;
 }
 
 /** An id names its row, the row it was folded into, its removal, or nothing the read knows. */
@@ -130,26 +132,40 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
+  const queries = useQueryClient();
+  const queryKey = useMemo(
+    () => cloudProviderKeyKeys.records(scope.viewerId, scope.identityGeneration, scope.environmentId),
+    [scope.viewerId, scope.identityGeneration, scope.environmentId],
+  );
+  const scopeKey = JSON.stringify(queryKey);
+  const current = useCallback((): TeamProviderRecordsRead | null => {
+    const state = queries.getQueryState<EnvironmentProfileRecords>(queryKey);
+    if (state?.data === undefined) return null;
+    return {
+      providers: state.data.providers,
+      removedProfiles: state.data.removedProfiles,
+      readCount: state.dataUpdateCount,
+      scopeKey,
+    };
+  }, [queries, queryKey, scopeKey]);
   const refetch = list.refetch;
   const reread =
     useCallback(async (): Promise<TeamProviderRecordsRead | null> => {
       const answer = await refetch();
       if (answer.isError || answer.data === undefined) return null;
-      return {
-        providers: answer.data.providers,
-        removedProfiles: answer.data.removedProfiles,
-        readAt: answer.dataUpdatedAt,
-      };
-    }, [refetch]);
+      return current();
+    }, [refetch, current]);
   if (environmentId === null || list.data?.profileSyncEnabled === false)
     return null;
   return {
     providers: list.data?.providers ?? [],
     removedProfiles: list.data?.removedProfiles ?? [],
-    readAt: list.dataUpdatedAt,
+    readCount: queries.getQueryState<EnvironmentProfileRecords>(queryKey)?.dataUpdateCount ?? 0,
+    scopeKey,
     readPending: list.isPending,
     readFailed: list.isError,
     reread,
+    current,
   };
 }
 
