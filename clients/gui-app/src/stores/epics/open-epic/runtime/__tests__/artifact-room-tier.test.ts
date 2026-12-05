@@ -825,7 +825,7 @@ describe("applySnapshot — doc identity (seed/docGuid) and null-vector watermar
     leaseOf(leaseGrant).release();
   });
 
-  it('"full" with an UNCHANGED guid still merges - local content survives', () => {
+  it("merges a full same-GUID seed containing the outstanding edit’s basis", () => {
     const { tier } = createHarness();
     trackTierDisposal(tier);
 
@@ -844,19 +844,18 @@ describe("applySnapshot — doc identity (seed/docGuid) and null-vector watermar
     // Local content added BETWEEN the two snapshots.
     entry.doc.getMap("local-marker").set("kept", "yes");
 
-    const second = makeSnapshotBytes("more-content");
+    const second = new Y.Doc();
+    Y.applyUpdate(second, seed.bytes);
+    second.getText("body").insert(0, "more-content");
     const outcome = tier.applySnapshot({
       artifactRoomId: "room-merge-same-guid",
-      snapshotBytes: second.bytes,
-      hostStateVectorBase64: second.hostStateVectorBase64,
+      snapshotBytes: Y.encodeStateAsUpdate(second),
+      hostStateVectorBase64: encodeDocStateVectorBase64(second),
       seed: "full",
       docGuid: "guid-c",
     });
 
-    // "merged", not "seeded" - the SAME guid never tears the room down. This
-    // is the pin that stops a "fix" for the replace case above from just
-    // replacing on every snapshot: that would also produce a new entry
-    // object and wipe the local edit below.
+    second.destroy();
     expect(outcome).toBe("merged");
     expect(tier.peek("room-merge-same-guid")).toBe(entry);
     expect(entry.doc.getMap("local-marker").get("kept")).toBe("yes");

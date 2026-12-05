@@ -300,15 +300,20 @@ function stageCurrentAttachmentEdits(
     const capture = cut.capture();
     if (work === null || capture === null)
       throw new Error("The current attachment's body edit is no longer owed");
-    const placed = work.place(doc, capture, () => ({ kind: "unplaced" }), {
-      readSource: (source) =>
-        readArtifactBodyReplayProof(source, cut.artifactId)?.snapshot ?? null,
-      currentAttachment: true,
-      raw: edit.update,
-      authority,
-      destinationGuid: target.docGuid,
-      binding: cut.binding,
-    });
+    const placed = work.place(
+      doc,
+      capture,
+      (remaining, candidate) =>
+        stageArtifactBodyReplay(cut.artifactId, candidate, remaining, []),
+      {
+        readSource: (source) =>
+          readArtifactBodyReplayProof(source, cut.artifactId)?.snapshot ?? null,
+        raw: edit.update,
+        authority,
+        destinationGuid: target.docGuid,
+        binding: cut.binding,
+      },
+    );
     if (placed.kind === "unplaced")
       throw new Error("Could not place the current attachment's body edit");
     if (placed.update !== null) updates.push(placed.update);

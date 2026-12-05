@@ -194,6 +194,8 @@ export interface ArtifactRoomReplicaEntry {
   coveredDoc: Y.Doc | null;
   lastLocalSequence: number;
   localWriteRevision: number;
+  /** Authority basis before the first outstanding local edit or placement. */
+  outgoingBasis: Y.Snapshot | null;
   readonly lineageId: string;
   sourceAttachment: AttachmentId | null;
   /** A refused ordinary update still belongs to this offered attachment. */
@@ -986,6 +988,21 @@ export function createArtifactRoomTier(
     return held !== incomingGuid;
   }
 
+  /** Keep the true source of an offline edit when a full seed independently
+   * rebuilds the body under the same GUID. The named grant will place the
+   * archived cut on the new replica before sending any bytes.
+   */
+  function fullSeedNeedsPlacement(input: ArtifactRoomSnapshotInput): boolean {
+    if (input.seed !== "full" || input.docGuid === null) return false;
+    const entry = replicas.get(input.artifactRoomId);
+    if (entry === undefined || entry.outgoingBasis === null) return false;
+    const incoming = Y.createSnapshot(
+      Y.decodeUpdate(input.snapshotBytes).ds,
+      Y.decodeStateVector(Y.encodeStateVectorFromUpdate(input.snapshotBytes)),
+    );
+    return !snapshotContainsSnapshot(incoming, entry.outgoingBasis);
+  }
+
   /**
    * Whether an INCREMENTAL frame describes a document this room no longer is.
    *
@@ -1150,11 +1167,26 @@ export function createArtifactRoomTier(
     }
   }
 
+  function rememberOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
+    if (entry.outgoingBasis === null && entry.coveredDoc !== null)
+      entry.outgoingBasis = Y.snapshot(entry.coveredDoc);
+  }
+
+  function forgetSettledOutgoingBasis(entry: ArtifactRoomReplicaEntry): void {
+    if (
+      !hasLocalWork(entry) &&
+      !entry.needsReadOnlyEditBasis &&
+      entry.rendererCutCoverage.size === 0
+    )
+      entry.outgoingBasis = null;
+  }
+
   function recordCarryPlacement(
     entry: ArtifactRoomReplicaEntry,
     update: Uint8Array,
   ): void {
     if (entry.coveredDoc === null) return;
+    rememberOutgoingBasis(entry);
     if (entry.carryBaseline === null) {
       entry.carryBaseline = new Y.Doc();
       Y.applyUpdate(
@@ -1843,6 +1875,7 @@ export function createArtifactRoomTier(
   ): void {
     cancelCarryWaiters(entry);
     releaseCarryBaseline(entry);
+    entry.outgoingBasis = null;
     entry.carryAdmission = null;
     entry.needsReadOnlyEditBasis = false;
     entry.offeredUpdate = null;
@@ -1911,6 +1944,7 @@ export function createArtifactRoomTier(
           clearPendingRoomUpdates(replica);
           replica.pendingReconcileUpdate = null;
           replica.inFlightUpdate = null;
+          replica.outgoingBasis = null;
           replica.dirtyWatermarkStateVectorBase64 = null;
           publishOffered(artifactRoomId);
         }
@@ -1923,6 +1957,7 @@ export function createArtifactRoomTier(
       // Mark the replica dirty against the host's last-seen view.
       const replica = replicas.get(artifactRoomId);
       if (replica !== undefined) {
+        rememberOutgoingBasis(replica);
         replica.localWriteRevision += 1;
         replica.dirtyWatermarkStateVectorBase64 = encodeDocStateVectorBase64(
           replica.doc,
@@ -2024,6 +2059,7 @@ export function createArtifactRoomTier(
       coveredDoc: null,
       lastLocalSequence: 0,
       localWriteRevision: 0,
+      outgoingBasis: null,
       lineageId: crypto.randomUUID(),
       sourceAttachment: attachmentByRoom.get(artifactRoomId) ?? null,
       needsReadOnlyEditBasis: false,
@@ -2902,6 +2938,7 @@ export function createArtifactRoomTier(
       clearPendingRoomUpdates(entry);
       entry.pendingReconcileUpdate = null;
       entry.inFlightUpdate = null;
+      entry.outgoingBasis = null;
       entry.dirtyWatermarkStateVectorBase64 = null;
       publishOffered(artifactRoomId);
       onDivergenceChanged();
@@ -3074,6 +3111,7 @@ export function createArtifactRoomTier(
     noteRefusedReadOnlyEdit(artifactRoomId, attachment) {
       const entry = replicas.get(artifactRoomId);
       if (entry?.sourceAttachment === attachment) {
+        rememberOutgoingBasis(entry);
         entry.needsReadOnlyEditBasis = true;
       }
     },
@@ -3499,18 +3537,14 @@ export function createArtifactRoomTier(
       } = input;
       // ── Doc identity, before anything is applied ──────────────────────────
       //
-      // A deleted-and-recreated artifact arrives under the SAME id with a new
-      // guid, and its history shares no ancestor with what this client holds.
-      // Merging the two is not a lossy merge, it is an unrecoverable one: Yjs
-      // would splice both histories into one document and no later frame can
-      // separate them again. So a stated change in identity replaces
-      // everything held for this room - hot replica, cold bytes and watermark
-      // alike - and the snapshot then installs as if the room were new.
-      //
-      // Only a stated-to-stated change counts. `null` on either side means no
-      // identity was claimed (the `@1` arm never claims one), and an unclaimed
-      // identity cannot have changed.
-      if (seedReplacesHeldDoc(artifactRoomId, docGuid)) {
+      // An identity change starts a new replica. A full seed can also rebuild
+      // the same named body without the history an outstanding edit used.
+      // Preserve that edit for placement before the live replica can emit a
+      // raw reconciliation against an unrelated document.
+      if (
+        seedReplacesHeldDoc(artifactRoomId, docGuid) ||
+        fullSeedNeedsPlacement(input)
+      ) {
         discardEverythingFor(artifactRoomId, true);
       }
       const hadPrior = replicas.has(artifactRoomId);
@@ -3594,6 +3628,7 @@ export function createArtifactRoomTier(
       ) {
         entry.dirtyWatermarkStateVectorBase64 = null;
       }
+      forgetSettledOutgoingBasis(entry);
       if (!hadPrior) {
         notifyHot(artifactRoomId, measureReplicaBytes(entry));
         notifyCold(artifactRoomId, 0);
@@ -3712,6 +3747,7 @@ export function createArtifactRoomTier(
       // After the flush: a queued batch that went out keeps the room offered.
       publishOffered(artifactRoomId);
       if (batch !== null) reconsiderPendingCarrySeed(entry, batch);
+      forgetSettledOutgoingBasis(entry);
       if (!hasLocalWork(entry)) releaseCarryBaseline(entry);
       onDivergenceChanged();
       scheduleCooldown(artifactRoomId);
