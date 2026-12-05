@@ -291,6 +291,7 @@ function SandboxLifecycleRowActions(
         primary={primary}
         pendingVerb={pendingVerb}
         busy={busy}
+        resumeOffered={offered("resume")}
         dialogOpen={dialog !== null}
         run={run}
       />
@@ -481,9 +482,14 @@ function SandboxRowPrimaryAction(props: {
   readonly pendingVerb: SandboxRowVerb | null;
   readonly busy: boolean;
   readonly dialogOpen: boolean;
+  readonly resumeOffered: boolean;
   readonly run: (action: SandboxRowAction) => void;
 }): ReactNode {
-  const { primary, pendingVerb } = props;
+  const { primary } = props;
+  const pendingVerb =
+    props.pendingVerb === "resume" && !props.resumeOffered
+      ? null
+      : props.pendingVerb;
   if (pendingVerb !== null) {
     return (
       <Button type="button" variant="outline" size="sm" disabled>
@@ -506,7 +512,9 @@ function SandboxRowPrimaryAction(props: {
       data-testid={`sandbox-row-${primary}`}
       onClick={() => props.run(primary)}
     >
-      {props.busy && !props.dialogOpen ? (
+      {props.busy &&
+      !props.dialogOpen &&
+      !(props.pendingVerb === "resume" && !props.resumeOffered) ? (
         <AgentSpinningDots
           className={undefined}
           testId={undefined}

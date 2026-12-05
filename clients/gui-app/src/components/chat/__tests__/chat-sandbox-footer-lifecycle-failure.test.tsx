@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -73,7 +74,10 @@ function signedInAs(userId: string): void {
   });
 }
 
-function renderFooter(state: ChatSandboxState): QueryClient {
+function renderFooter(state: ChatSandboxState): {
+  readonly queryClient: QueryClient;
+  readonly rerenderState: (nextState: ChatSandboxState) => void;
+} {
   const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
@@ -91,7 +95,7 @@ function renderFooter(state: ChatSandboxState): QueryClient {
     });
   }
   mocks.useRuntimeBinding = true;
-  render(
+  const renderTree = (currentState: ChatSandboxState) => (
     <SandboxBillingRuntime
       answer={{ kind: "ready", role: mocks.environmentRole }}
       environmentId="team-a"
@@ -114,6 +118,9 @@ function renderFooter(state: ChatSandboxState): QueryClient {
               timeoutMs,
             ),
         );
+        vi.spyOn(runtimeBinding.auth, "listSandboxes").mockImplementation(() =>
+          fakeBinding.auth.listSandboxes(),
+        );
       }}
       onEnvironmentListRead={() => {
         environmentListRequests.push(1);
@@ -121,16 +128,20 @@ function renderFooter(state: ChatSandboxState): QueryClient {
     >
       <ChatSandboxFooter
         line={
-          resolveChatSandbox(state, {
+          resolveChatSandbox(currentState, {
             reachable: false,
             ownedByViewer: true,
             environmentOwned: false,
           }).line
         }
       />
-    </SandboxBillingRuntime>,
+    </SandboxBillingRuntime>
   );
-  return queryClient;
+  const view = render(renderTree(state));
+  return {
+    queryClient,
+    rerenderState: (nextState) => view.rerender(renderTree(nextState)),
+  };
 }
 
 function renderUnreachableFooter(state: ChatSandboxState): void {
@@ -179,7 +190,9 @@ function unreachable(): ChatSandboxState {
   };
 }
 
-function frozenTeam(state: "stopped" | "suspended"): ChatSandboxState {
+function frozenTeam(
+  state: "stopped" | "suspended" | "awake",
+): ChatSandboxState {
   return {
     kind: "resting",
     sandbox: sandboxSummaryFixture({
@@ -349,7 +362,7 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
           state: "awake",
         });
 
-      const queryClient = renderFooter(frozenTeam(state));
+      const { queryClient } = renderFooter(frozenTeam(state));
       const action = await screen.findByRole("button", {
         name: "Resume",
       });
@@ -373,6 +386,33 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
     },
   );
 
+  it("keeps frozen-awake team Resume pending until the chat no longer reports frozen", async () => {
+    const binding = mocks.binding;
+    if (binding === null) throw new Error("the sandbox binding is missing");
+    const resume = Promise.withResolvers<{
+      kind: "ok";
+      settled: boolean;
+      state: "awake";
+    }>();
+    binding.auth.runSandboxVerb.mockImplementation(() => resume.promise);
+    const { rerenderState } = renderFooter(frozenTeam("awake"));
+    const action = await screen.findByRole("button", { name: "Resume" });
+    await userEvent.click(action);
+    await waitFor(() =>
+      expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1),
+    );
+    expect((action as HTMLButtonElement).disabled).toBe(true);
+    expect(action.querySelector('[aria-hidden="true"]')).not.toBeNull();
+
+    rerenderState({ kind: "none" });
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resume.resolve({ kind: "ok", settled: true, state: "awake" });
+      await resume.promise;
+    });
+  });
+
   it("keeps Add credits off an Editor's frozen team refusal", async () => {
     const binding = mocks.binding;
     if (binding === null) throw new Error("the sandbox binding is missing");
@@ -381,7 +421,7 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
       insufficientCreditRefusal(),
     );
 
-    const queryClient = renderFooter(frozenTeam("suspended"));
+    const { queryClient } = renderFooter(frozenTeam("suspended"));
     await userEvent.click(
       await screen.findByRole("button", { name: "Resume" }),
     );
