@@ -1528,6 +1528,7 @@ describe("MenuController", () => {
         userName: "Test User",
         email: "test@example.com",
       },
+      credentialVersion: 0,
     } satisfies DesktopAuthSessionSnapshot);
     perWindowState.update("window-a", {
       landingDrafts: [

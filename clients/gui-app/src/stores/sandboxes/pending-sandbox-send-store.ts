@@ -1,4 +1,5 @@
 import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { type DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import {
   decodePendingSandboxObservation,
   pendingSandboxOperationResultCurrent,
@@ -36,6 +37,11 @@ import {
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  desktopUndeliveredSends,
+  readUndeliveredSend,
+  requireUndeliveredSendsLoaded,
+} from "@/lib/persist/undelivered-sends-port";
 import {
   createPendingSendStorage,
   requestPendingDispatchRetry,
@@ -131,6 +137,7 @@ export interface PendingSandboxSend {
   readonly epicId: string;
   readonly request: PendingSandboxSendRequest;
   readonly content: JsonContent;
+  readonly draftDeliveries?: readonly DesktopDraftDelivery[];
   readonly sandboxSetupFixFile?: SandboxSetupFixFile;
   /**
    * The setup draft's offer and sandbox, carried to the draft a given-back
@@ -522,9 +529,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Reads the record itself: a delayed storage event must not permit withdrawal. */
 function storedSend(id: string): Record<string, unknown> | null {
   try {
-    const raw = localStorage.getItem(
-      recordMapStorageKey(persistKey(STORE_KEYS.pendingSandboxSend), id),
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.pendingSandboxSend),
+      id,
     );
+    // On the desktop main answers from what is on disk.
+    const raw = desktopUndeliveredSends()
+      ? readUndeliveredSend(key)
+      : localStorage.getItem(key);
     const parsed: unknown = raw === null ? null : JSON.parse(raw);
     return isRecord(parsed) ? parsed : null;
   } catch {
@@ -1108,7 +1120,9 @@ export const usePendingSandboxSendStore =
       }),
       {
         ...basePersistOptions(persistKey(STORE_KEYS.pendingSandboxSend)),
-        storage: createJSONStorage(createPendingSendStorage),
+        storage: createJSONStorage(() =>
+          createPendingSendStorage(DELIVERED_KEPT),
+        ),
         // Source content roots images by hash. A claimed request keeps its
         // prepared content, including inline bytes required by older hosts.
         partialize: (state) => ({
@@ -1136,8 +1150,10 @@ installCrossWindowRehydrate(
 // stay rooted against the landing GC until it is delivered, when its agent's
 // first-turn handoff roots them, or ends.
 registerExtraImageRootSource({
-  hashes: () =>
-    Object.values(usePendingSandboxSendStore.getState().sends).flatMap(
+  hashes: () => {
+    // Unknown until this window has read the sends from main.
+    requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.pendingSandboxSend));
+    return Object.values(usePendingSandboxSendStore.getState().sends).flatMap(
       (send) =>
         send.delivery === null
           ? [
@@ -1149,7 +1165,8 @@ registerExtraImageRootSource({
                 : []),
             ]
           : [],
-    ),
+    );
+  },
 });
 
 /** The stage key a pending send's create runs under. */

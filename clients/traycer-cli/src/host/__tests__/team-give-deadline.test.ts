@@ -271,6 +271,7 @@ const fakeStore: CredentialsMutationStore = {
   signIn: vi.fn(),
   signOut: vi.fn(),
   signOutIfToken: vi.fn(),
+  signOutIfAccount: vi.fn(),
   drainQuarantine: vi.fn(),
   updateProfile: vi.fn(),
   guardedSignIn: vi.fn(),

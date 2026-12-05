@@ -1,11 +1,13 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import {
   providerIdSchema,
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * The Overview tab, one tab per connected host-RPC provider, and - when the
@@ -84,7 +86,7 @@ function persistedSize(persistedState: unknown): RateLimitPopoverSize | null {
 }
 
 export const useRateLimitPopoverStore = create<RateLimitPopoverStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       activeTab: "overview",
       size: null,
@@ -113,7 +115,7 @@ export const useRateLimitPopoverStore = create<RateLimitPopoverStoreState>()(
     }),
     {
       ...basePersistOptions(RATE_LIMIT_POPOVER_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       merge: (persistedState, currentState) => ({
         ...currentState,
         activeTab: persistedActiveTab(persistedState),

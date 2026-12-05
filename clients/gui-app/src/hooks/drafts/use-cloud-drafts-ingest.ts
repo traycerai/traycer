@@ -1,3 +1,7 @@
+import {
+  desktopLandingSends,
+  useLandingSendStamps,
+} from "@/lib/persist/landing-sends-port";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import { useEffect, useRef } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -74,6 +78,9 @@ export function useCloudDraftsIngest(
   hostId: string | null,
 ): void {
   const directory = useCloudDraftsDirectory(client, hostId);
+  const landingRetirementsReady = useLandingSendStamps(
+    ({ view }) => !desktopLandingSends() || view !== null,
+  );
   // Destructured so the effect depends on the (stable) reader, not on the
   // directory object a method call would otherwise bind.
   const { snapshotIngestSeq } = directory;
@@ -175,7 +182,7 @@ export function useCloudDraftsIngest(
         listedAtSeq,
       );
     }
-    if (directory.settled) {
+    if (directory.settled && landingRetirementsReady) {
       // Every listed row, keyed by id with the owners it is listed under:
       // cloud ids are host-minted, so absence is judged per (id, owner).
       const listed = new Map<string, Set<string>>();
@@ -442,6 +449,7 @@ export function useCloudDraftsIngest(
     directory.settled,
     directory.visible,
     hostId,
+    landingRetirementsReady,
     snapshotIngestSeq,
   ]);
 }

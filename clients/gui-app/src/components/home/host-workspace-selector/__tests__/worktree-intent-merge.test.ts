@@ -158,6 +158,7 @@ describe("worktree intent merge", () => {
       { entries: [first, second] },
       "/workspace/first",
       "team/regenerated",
+      "regenerated-intent",
     );
     const updated = next?.entries.find(
       (e) => e.workspacePath === "/workspace/first",
@@ -165,21 +166,17 @@ describe("worktree intent merge", () => {
     const other = next?.entries.find(
       (e) => e.workspacePath === "/workspace/second",
     );
-    expect(updated?.kind === "worktree" ? updated.branch.name : null).toBe(
-      "team/regenerated",
-    );
-    // Source + scripts are preserved on the targeted entry.
-    expect(
-      updated?.kind === "worktree" && updated.branch.type === "new"
-        ? updated.branch.source
-        : null,
-    ).toBe("main");
-    expect(updated?.kind === "worktree" ? updated.scripts : null).toBeNull();
-    expect(
-      updated?.kind === "worktree" && updated.branch.type === "new"
-        ? updated.branch.collision
-        : null,
-    ).toBe("random");
+    expect(updated).toMatchObject({
+      kind: "worktree",
+      scripts: null,
+      branch: {
+        type: "new",
+        name: "team/regenerated",
+        source: "main",
+        collision: "random",
+        retryIdentity: "regenerated-intent",
+      },
+    });
     // Sibling folders are untouched.
     expect(other?.kind === "worktree" ? other.branch.name : null).toBe(
       "traycer/second",
@@ -207,6 +204,7 @@ describe("worktree intent merge", () => {
         intent,
         "/workspace/existing",
         "should-not-apply",
+        "unused-identity",
       ),
     ).toBe(intent);
     expect(
@@ -214,10 +212,16 @@ describe("worktree intent merge", () => {
         intent,
         "/workspace/local",
         "should-not-apply",
+        "unused-identity",
       ),
     ).toBe(intent);
     expect(
-      setWorktreeIntentEntryBranchName(null, "/workspace/x", "x"),
+      setWorktreeIntentEntryBranchName(
+        null,
+        "/workspace/x",
+        "x",
+        "unused-identity",
+      ),
     ).toBeNull();
   });
 

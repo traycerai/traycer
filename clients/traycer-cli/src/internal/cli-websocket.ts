@@ -44,6 +44,11 @@ function createCliWebSocket(url: string, local: boolean): WebSocket {
     if (!isValidLocalHostWebsocketUrl(endpoint.href))
       throw new Error("Invalid local host URL");
   }
+  // The released CLI is Node. The repository's dev loop runs this source under
+  // Bun (`traycer/Makefile`, `scripts/dev-desktop.js`), whose `undici` is a
+  // stand-in: its Agent cannot dispatch, compose or destroy, and its WebSocket
+  // takes no dispatcher. Only the runtime's own socket connects there.
+  if (process.versions.bun !== undefined) return new WebSocket(url);
   let socket: Duplex | null = null;
   let timer: NodeJS.Timeout | null = null;
   let graceExpired = false;

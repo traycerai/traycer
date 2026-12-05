@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   isRpcErrorCode,
   UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
@@ -631,7 +632,10 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
           abortListener,
           { once: true },
         );
-        if (call.options.authority.abortSignal.aborted) {
+        if (
+          call.options.authority.abortSignal.aborted ||
+          !hostDispatchIsCurrent(call.options.authority.abortSignal)
+        ) {
           this.rejectInFlight(entry, abortedCall(call, false));
           return;
         }

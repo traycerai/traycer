@@ -571,9 +571,7 @@ describe("SideTabRow entry pulse", () => {
   });
 
   it("does not pulse when motion is disabled", () => {
-    useThemeLibraryStore
-      .getState()
-      .setAppearancePreference({ panelAnimations: false });
+    useThemeLibraryStore.setState({ panelAnimations: false });
     const { row, rerender } = renderPulse({ badge: null });
     rerender(<SideTabRow {...baseProps()} badge="approval" />);
     expect(row.dataset.waitingPulse).toBeUndefined();

@@ -44,6 +44,28 @@ describe("useSurfaceHostSelectionStore", () => {
   beforeEach(resetStore);
   afterEach(resetStore);
 
+  it("resolves away from a missing pin during discovery and after a complete empty fleet", () => {
+    const localLease = {
+      hostId: "local-host",
+      status: "ready",
+      dead: null,
+    } as const;
+    const partial = {
+      authorityAttached: true,
+      leases: [localLease],
+      membership: { complete: false, hostIds: [localLease.hostId] },
+    };
+    expect(resolvedSurfaceHostId("saved-pin", "local-host", partial)).toBe(
+      "local-host",
+    );
+    const empty = {
+      ...partial,
+      leases: [],
+      membership: { complete: true, hostIds: [] },
+    };
+    expect(resolvedSurfaceHostId("saved-pin", null, empty)).toBeNull();
+  });
+
   it("starts following: missing key is null, resolved falls through to effective", () => {
     expect(useSurfaceHostSelectionStore.getState().selections[GIT_KEY]).toBe(
       undefined,

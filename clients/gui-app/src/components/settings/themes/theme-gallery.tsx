@@ -196,7 +196,7 @@ export function ThemeGallery() {
               isPending={false}
               blockedReason={null}
               onConfirm={() => {
-                library.resetLibrary();
+                void library.resetLibrary();
                 setResetOpen(false);
               }}
             />
@@ -308,7 +308,9 @@ function ThemePicker({
   const error = useThemeLibraryStore((state) => state.error);
   const saved = themes.filter((theme) => theme.appearance === appearance);
   const choose = (next: string) => {
-    if (selectTheme(appearance, next)) setOpen(false);
+    void selectTheme(appearance, next).then((saved) => {
+      if (saved) setOpen(false);
+    });
   };
   return (
     <Popover
@@ -574,7 +576,7 @@ function SavedThemeGroup({
             type="button"
             aria-label={`Use ${theme.name} ${theme.appearance}`}
             aria-pressed={selected[theme.appearance] === theme.id}
-            onClick={() => selectTheme(theme.appearance, theme.id)}
+            onClick={() => void selectTheme(theme.appearance, theme.id)}
             className="flex min-w-0 items-center gap-2.5 rounded-md px-2 py-2 text-start outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <PaletteSwatch
@@ -694,7 +696,9 @@ function ThemeActions({
               variant="destructive"
               size="sm"
               onClick={() => {
-                if (deleteTheme(theme.id)) onDelete();
+                void deleteTheme(theme.id).then((deleted) => {
+                  if (deleted) onDelete();
+                });
               }}
             >
               Delete theme

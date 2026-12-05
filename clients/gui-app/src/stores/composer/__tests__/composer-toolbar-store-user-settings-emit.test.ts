@@ -5,6 +5,9 @@
  * concrete model must flush that user edit to the user signal exactly once.
  */
 import { describe, expect, it } from "vitest";
+import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   HarnessOption,
@@ -124,6 +127,52 @@ describe("onUserSettingsChange across a deferred harness switch", () => {
     expect(user).toHaveLength(1);
     expect(user[0]).toMatchObject({ harnessId: "codex", model: "gpt-5.5" });
     expect(user[0]).toEqual(surface[0]);
+  });
+
+  it("drops a catalog-deferred edit after retirement and accepts a fresh pick", () => {
+    const accountId = "alice";
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: accountId,
+        userName: "Alice",
+        email: "alice@example.com",
+      },
+    });
+    bindAccountPreferences({ accountId, legacyEmail: null });
+    const { store, surface, user } = claudeToolbar();
+    try {
+      store.getState().setSelection({
+        harnessId: "codex",
+        modelSlug: "",
+        profileId: null,
+      });
+      expect(store.getState().pendingSettingsEmit).toBe(true);
+      releaseRetiredAccountLocally({ accountId, legacyEmail: null });
+
+      store
+        .getState()
+        .setCatalog(
+          catalog(
+            "codex",
+            [model("codex", "gpt-default"), model("codex", "gpt-fresh")],
+            true,
+          ),
+        );
+      expect(surface).toEqual([]);
+      expect(user).toEqual([]);
+
+      store.getState().setSelection({
+        harnessId: "codex",
+        modelSlug: "gpt-fresh",
+        profileId: null,
+      });
+      expect(surface).toHaveLength(1);
+      expect(surface[0]).toMatchObject({ model: "gpt-fresh" });
+    } finally {
+      bindAccountPreferences(null);
+      useAuthStore.setState(useAuthStore.getInitialState());
+    }
   });
 
   it("does not fire again when the same catalog later gains a model", () => {

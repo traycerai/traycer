@@ -4305,6 +4305,9 @@ function useChatTileSessionViewModel(
         command: input.command,
         content: input.content,
         settings: input.settings,
+        ...(input.draftDeliveries === undefined
+          ? {}
+          : { draftDeliveries: input.draftDeliveries }),
         accountContext: useAccountContextStore.getState().accountContext,
         // The source's visible workspace - its binding overlaid with any unsent
         // staged pick, or, while a queued message is edited, with that
@@ -4317,18 +4320,19 @@ function useChatTileSessionViewModel(
             : queueEditWorkspace.worktreeIntent,
         ),
         placement: sideChatPlacementForTile(viewTabId, node.id),
-        createChat: (request, callbacks) =>
-          createSideChat.mutate(request, {
-            ...callbacks,
-            onSuccess: (result) => {
-              // Consume the captured queue edit only after the fork exists;
-              // a failed create must leave the original queued prompt intact.
-              if (activeEditingQueueItemId !== null) {
-                chatActions.queueCancel(activeEditingQueueItemId);
-              }
-              callbacks.onSuccess(result);
-            },
-          }),
+        createChat: (request, callbacks) => {
+          void createSideChat.mutateAsync(request).then((result) => {
+            // Consume the captured queue edit only after the fork exists;
+            // a failed create must leave the original queued prompt intact.
+            if (
+              result.refusal === undefined &&
+              activeEditingQueueItemId !== null
+            ) {
+              chatActions.queueCancel(activeEditingQueueItemId);
+            }
+            callbacks.onSuccess(result);
+          }, callbacks.onError);
+        },
         onHistoryUnavailable: (reason) => {
           toast(
             reason === "no-checkpoint"
@@ -4337,6 +4341,10 @@ function useChatTileSessionViewModel(
           );
         },
       });
+      if (cancel === null) {
+        toast.error("Couldn't start the side chat. Try again.");
+        return false;
+      }
       sideChatCancelsRef.current.add(cancel);
       // The composer clears its accepted draft immediately. End that edit
       // now too, so a delayed create cannot clear a subsequent queue edit.

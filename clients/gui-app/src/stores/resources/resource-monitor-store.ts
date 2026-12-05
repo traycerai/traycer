@@ -1,6 +1,8 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 export type ResourceSortOption = "memory" | "cpu" | "name" | "tab";
 
@@ -47,7 +49,7 @@ function persistedSortOption(persistedState: unknown): ResourceSortOption {
 }
 
 export const useResourceMonitorStore = create<ResourceMonitorStoreState>()(
-  persist(
+  persistRouted(
     (set, get) => ({
       sortOption: DEFAULT_SORT_OPTION,
       setSortOption: (sortOption) => {
@@ -57,7 +59,7 @@ export const useResourceMonitorStore = create<ResourceMonitorStoreState>()(
     }),
     {
       ...basePersistOptions(RESOURCE_MONITOR_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       merge: (persistedState, currentState) => ({
         ...currentState,
         sortOption: persistedSortOption(persistedState),
