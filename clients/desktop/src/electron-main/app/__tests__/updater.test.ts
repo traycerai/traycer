@@ -2300,6 +2300,32 @@ describe("compat recovery: RC probe", () => {
     return plan;
   }
 
+  it("uses manual recovery for pacman even when a compatible AppImage RC exists", async () => {
+    setPlatform("linux");
+    const { updater } = await loadUpdater({
+      ...NOT_LINUX_GUIDANCE,
+      packageType: "pacman",
+    });
+    const tag = "desktop-v2.0.0-rc.1";
+    const installer = "traycer-2.0.0-rc.1-x86_64.AppImage";
+    const fetchMock = fetchRouter(
+      [linuxReleaseFixture(tag, true, "latest-linux.yml", installer)],
+      {
+        [tag]: manifestYamlForTag(tag, installer) + "\ncompatibilityEpoch: 2\n",
+      },
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await updater.installAutoUpdater(false, makeDeps(false));
+
+    await expect(
+      updater.resolveCompatRecovery({
+        minimumEpoch: 2,
+        hostAllowsRcRecovery: true,
+      }),
+    ).resolves.toMatchObject({ route: "manual", rcCandidateVersion: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("waits for an in-flight selected-feed check before offering RC", async () => {
     setPlatform("darwin");
     const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);

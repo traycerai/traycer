@@ -1345,6 +1345,7 @@ export async function resolveCompatRecovery(input: {
   readonly hostAllowsRcRecovery: boolean;
 }): Promise<DesktopCompatRecoveryPlan> {
   await updaterInitialized;
+  if (pacmanInstall) return manualRecoveryPlan();
   if (updaterInitState !== "initialized") {
     // No feed, no candidate, and no ability to acquire either. The manual link
     // is the only honest answer, and it is the one this surface falls back to.
