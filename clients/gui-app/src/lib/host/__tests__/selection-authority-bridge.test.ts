@@ -1241,6 +1241,222 @@ describe("mountSelectionAuthorityBridge", () => {
     }
   });
 
+  it("holds pool service through 20 seconds before a real relay return", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: [
+        { hostId: "host-1", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      identityKey: "acct-real-relay-return",
+      poolConfigured: true,
+    });
+    const kernel = await startKernel(authority.client);
+    const bridge = mountBridge({ client: authority.client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    const relay = new FakeRelayHost();
+    let nextId = 0;
+    const evidence: TransportEvidenceReporter = {
+      reportDialSuccess: (...args) => kernel.reportDialSuccess(...args),
+      sessionEstablished: (...args) => kernel.sessionEstablished(...args),
+      sessionLost: (...args) => kernel.sessionLost(...args),
+      reportDialRefusal: (...args) => kernel.reportDialRefusal(...args),
+      reportDialHostAbsent: (...args) => kernel.reportDialHostAbsent(...args),
+      reportHostAbsenceEnded: (...args) =>
+        kernel.reportHostAbsenceEnded(...args),
+      reportDialTimeout: (...args) => kernel.reportDialTimeout(...args),
+      reportDialIndeterminate: (...args) =>
+        kernel.reportDialIndeterminate(...args),
+      reportCompatVerdict: (input) => kernel.reportCompatVerdict(input),
+      reportRestartIntent: (...args) => kernel.reportRestartIntent(...args),
+      reportFinalStop: (...args) => kernel.reportFinalStop(...args),
+    };
+    const session = new RemoteSession({
+      hostId: "host-1",
+      attachBaseUrl: "wss://relay.test/attach",
+      hostStaticPublicKey: relay.hostStaticPublicKey,
+      grantProvider: () =>
+        Promise.resolve({
+          kind: "ok",
+          grant: { grant: "fake-grant", expiresInSeconds: 300 },
+        }),
+      releasedSignOn: null,
+      hostToken: () => "fake-host-token",
+      auth: null,
+      door: null,
+      showsNobodySignedIn: false,
+      clock: null,
+      rpcRegistry: defineVersionedRpcRegistry({}),
+      streamRegistry: emptyStreamRegistry,
+      webSocketFactory: relay.factory,
+      requestId: () => `request-${++nextId}`,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      livenessProbe: null,
+      evidence,
+    });
+    const start = (): Promise<void> =>
+      new Promise((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        session.start();
+      });
+    const sequence: string[] = [];
+    try {
+      kernel.sessionEstablished(POOL_HOST_ID, "pool", "pool-direct", undefined);
+      await start();
+      sequence.push(
+        `ready:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}`,
+      );
+      relay.sendHostAttachment("host_detached");
+      authority.clock.advance(90_000);
+      sequence.push(
+        `lost:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}`,
+      );
+      toastSpy.mockClear();
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        relay.sendHostAttachment("host_attached");
+      });
+      sequence.push(
+        `returned:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
+      );
+      authority.clock.advance(5_000);
+      sequence.push(
+        `credit:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
+      );
+      authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS - 5_000);
+      sequence.push(
+        `stable:${authority.engine.snapshot().effectiveHostId}/${authority.engine.snapshot().servingPeer?.kind}/notice:${toastSpy.mock.calls.length}`,
+      );
+      expect(sequence).toEqual([
+        "ready:host-1/computer",
+        "lost:null/pool",
+        "returned:null/pool/notice:0",
+        "credit:null/pool/notice:0",
+        "stable:host-1/computer/notice:1",
+      ]);
+    } finally {
+      session.close();
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    }
+  });
+
+  it("keeps a ready fallback serving through a brief real relay return and loss", async () => {
+    const authority = buildAuthority({
+      localHostId: null,
+      hosts: [
+        { hostId: "host-a", kind: "remote", teamOwned: false, route: "relay" },
+        { hostId: "host-b", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      identityKey: "acct-brief-relay-return",
+    });
+    const kernel = await startKernel(authority.client);
+    const bridge = mountBridge({ client: authority.client, kernel });
+    const toastSpy = vi.spyOn(toast, "info");
+    const relay = new FakeRelayHost();
+    let nextId = 0;
+    const evidence: TransportEvidenceReporter = {
+      reportDialSuccess: (...args) => kernel.reportDialSuccess(...args),
+      sessionEstablished: (...args) => kernel.sessionEstablished(...args),
+      sessionLost: (...args) => kernel.sessionLost(...args),
+      reportDialRefusal: (...args) => kernel.reportDialRefusal(...args),
+      reportDialHostAbsent: (...args) => kernel.reportDialHostAbsent(...args),
+      reportHostAbsenceEnded: (...args) =>
+        kernel.reportHostAbsenceEnded(...args),
+      reportDialTimeout: (...args) => kernel.reportDialTimeout(...args),
+      reportDialIndeterminate: (...args) =>
+        kernel.reportDialIndeterminate(...args),
+      reportCompatVerdict: (input) => kernel.reportCompatVerdict(input),
+      reportRestartIntent: (...args) => kernel.reportRestartIntent(...args),
+      reportFinalStop: (...args) => kernel.reportFinalStop(...args),
+    };
+    const session = new RemoteSession({
+      hostId: "host-a",
+      attachBaseUrl: "wss://relay.test/attach",
+      hostStaticPublicKey: relay.hostStaticPublicKey,
+      grantProvider: () =>
+        Promise.resolve({
+          kind: "ok",
+          grant: { grant: "fake-grant", expiresInSeconds: 300 },
+        }),
+      releasedSignOn: null,
+      hostToken: () => "fake-host-token",
+      auth: null,
+      door: null,
+      showsNobodySignedIn: false,
+      clock: null,
+      rpcRegistry: defineVersionedRpcRegistry({}),
+      streamRegistry: emptyStreamRegistry,
+      webSocketFactory: relay.factory,
+      requestId: () => `request-${++nextId}`,
+      clientIdentity: TEST_CLIENT_IDENTITY,
+      livenessProbe: null,
+      evidence,
+    });
+    const waitForReady = (): Promise<void> =>
+      new Promise((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        session.start();
+      });
+    const sequence: string[] = [];
+    const snapshot = (): string => {
+      const value = authority.engine.snapshot();
+      const serving = value.servingPeer;
+      const servingHostId =
+        serving?.kind === "computer" ? serving.hostId : "none";
+      return `${value.effectiveHostId}/${serving?.kind}:${servingHostId}`;
+    };
+    try {
+      await waitForReady();
+      kernel.sessionEstablished(
+        "host-b",
+        "window-b",
+        "remote-relay",
+        "session-b",
+      );
+      sequence.push(`ready-a:${snapshot()}`);
+      relay.sendHostAttachment("host_detached");
+      authority.clock.advance(90_000);
+      sequence.push(`a-lost:${snapshot()}`);
+      toastSpy.mockClear();
+      await new Promise<void>((resolve) => {
+        const off = session.subscribeAvailabilityRecovered(() => {
+          off();
+          resolve();
+        });
+        relay.sendHostAttachment("host_attached");
+      });
+      sequence.push(
+        `a-returned:${snapshot()}:notice:${toastSpy.mock.calls.length}`,
+      );
+      relay.sendHostAttachment("host_detached");
+      authority.clock.advance(1_000);
+      sequence.push(
+        `a-lost-again:${snapshot()}:notice:${toastSpy.mock.calls.length}`,
+      );
+      expect(sequence).toEqual([
+        "ready-a:host-a/computer:host-a",
+        "a-lost:host-b/computer:host-b",
+        "a-returned:host-b/computer:host-b:notice:0",
+        "a-lost-again:host-b/computer:host-b:notice:0",
+      ]);
+    } finally {
+      session.close();
+      bridge.dispose();
+      kernel.dispose();
+      authority.dispose();
+    }
+  });
+
   it("(f) dispose unsubscribes and resets the store", async () => {
     const authority = buildAuthority({
       localHostId: "L",
