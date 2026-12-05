@@ -106,10 +106,7 @@ function useSandboxModelRefetch(
       // A provider change cancels a first catalog read this joined and
       // replaces it with a read sent after the change: that read, not the
       // harness-wide catalog, answers for the account.
-      const readAccount = (): Promise<Pick<
-        ModelCatalogQuery,
-        "data"
-      > | null> =>
+      const readAccount = (): Promise<Pick<ModelCatalogQuery, "data"> | null> =>
         refetchAccount({ cancelRefetch: false, throwOnError: true }).catch(
           (error: unknown) =>
             error instanceof CancelledError && reading.current === request
