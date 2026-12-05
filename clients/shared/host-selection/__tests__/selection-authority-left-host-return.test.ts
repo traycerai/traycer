@@ -142,6 +142,139 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["timer-first", "fleet-first"] as const)(
+    "keeps a gone verdict at a pool-credit tie in %s order",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.answer("a");
+      s.drop("a");
+      s.refuse("a");
+      s.answer("b");
+      s.drop("b");
+      s.clock.advance(CEILING_MS - 5_000);
+      s.answer("c");
+      expect(s.effective()).toBe("b");
+      if (order === "timer-first") s.clock.advance(5_000);
+      else s.clock.elapseWithoutFiring(5_000);
+      s.authority.fleet.publish(0, null, [
+        fleetHost("a", "remote"),
+        fleetHost("b", "remote"),
+      ]);
+      s.clock.advance(0);
+      expect(s.effective()).toBeNull();
+      expect(
+        s.engine.snapshot().leases.find((lease) => lease.hostId === "b")
+          ?.status,
+      ).toBe("dead");
+      s.authority.dispose();
+    },
+  );
+  it.each([false, true])(
+    "keeps an attach-covered return through serving replay %s",
+    async (replay) => {
+      const s = scene({
+        hostIds: ["a"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.answer("a");
+      s.drop("a");
+      s.refuse("a");
+      const engine = s.engine;
+      const client = new BufferedSelectionAuthorityClient(
+        {
+          allocateAttachSeq: () => engine.allocateAttachSeq("new"),
+          attach: (request) => {
+            const result = engine.attach("new", request);
+            if (replay) s.clock.advance(5_000);
+            return Promise.resolve(result);
+          },
+          reportEvidence: (inc, report) => {
+            engine.ingestEvidence("new", inc, report);
+            return Promise.resolve();
+          },
+          activate: (inc, hostId) => engine.activate("new", inc, hostId),
+          onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
+          onLeasesChanged: (listener) => engine.onLeasesChanged(listener),
+          onReattachRequired: (listener) => engine.onReattachRequired(listener),
+        },
+        silentAuthorityLog,
+      );
+      const kernel = new SelectionEvidenceKernel({
+        client,
+        now: s.clock.now,
+        log: silentAuthorityLog,
+      });
+      kernel.sessionEstablished("a", "replacement", "remote-relay", undefined);
+      const result = await kernel.start();
+      expect(result.ok).toBe(true);
+      expect(kernel.takeReturnNotice()?.change.returnedToLeftHost).toBe(true);
+      expect(kernel.takeReturnNotice()).toBeNull();
+      kernel.dispose();
+      client.dispose();
+      s.authority.dispose();
+    },
+  );
+  it.each(["gone-first", "fleet-first"] as const)(
+    "keeps a ready fallback after %s",
+    (order) => {
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: "a",
+        poolConfigured: false,
+      });
+      for (const h of ["a", "b", "c", "d"]) s.answer(h);
+      for (const h of ["b", "d"])
+        s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+          kind: "compat",
+          hostId: h,
+          probedOnSessionId: `${h}-1`,
+          hostVersion: "2",
+          verdict: "compatible",
+          incompatibility: null,
+          at: s.clock.now(),
+        });
+      s.drop("d");
+      s.drop("a");
+      s.refuse("a");
+      s.answer("a");
+      s.clock.advance(6_000);
+      s.drop("b");
+      const fleet = () =>
+        s.authority.fleet.publish(
+          0,
+          null,
+          ["a", "b", "c", "d"].map((h) => fleetHost(h, "remote")),
+        );
+      if (order === "fleet-first") fleet();
+      s.refuse("b");
+      if (order === "gone-first") fleet();
+      expect(s.effective()).toBe("c");
+      expect(s.servingPeer()).toEqual(computer("c"));
+      s.authority.dispose();
+    },
+  );
+  it("commits the gone verdict when a preview is accepted", () => {
+    const s = scene({
+      hostIds: ["a", "b"],
+      preferred: null,
+      poolConfigured: false,
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.clock.elapseWithoutFiring(CEILING_MS);
+    s.authority.fleet.publish(0, null, [fleetHost("a", "remote")]);
+    expect(s.effective()).toBeNull();
+    expect(
+      s.engine.snapshot().leases.find((lease) => lease.hostId === "a")?.status,
+    ).toBe("dead");
+    s.authority.dispose();
+  });
   it.each(["evidence", "reattach"] as const)(
     "settles a gone window at the pool-credit tie before %s",
     (observation) => {

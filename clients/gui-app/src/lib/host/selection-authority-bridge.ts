@@ -107,6 +107,7 @@ export function mountSelectionAuthorityBridge(
    */
   let pendingNarration: SelectionRevisioned<SelectionChange> | null = null;
   let narratedRevision = -1;
+  let narratedReturnRevision = -1;
 
   /**
    * Narration runs only once the window's own state carries the revision being
@@ -142,8 +143,9 @@ export function mountSelectionAuthorityBridge(
     useSelectionAuthorityStore.getState().applyKernelSnapshot(snapshot);
     flushNarration(snapshot.selectionRevision);
     const notice = kernel.takeReturnNotice();
-    if (notice !== null && notice.revision > narratedRevision) {
-      narratedRevision = notice.revision;
+    if (notice !== null && notice.revision > narratedReturnRevision) {
+      narratedReturnRevision = notice.revision;
+      narratedRevision = Math.max(narratedRevision, notice.revision);
       narrate(notice.change, options.hostLabels);
     }
   };

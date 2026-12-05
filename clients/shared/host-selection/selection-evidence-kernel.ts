@@ -229,6 +229,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    * the snapshot fill in exactly the slices nothing newer has superseded.
    */
   private appliedSelectionRevision = -1;
+  private lastWindowChangeRevision = -1;
   private appliedLeasesRevision = -1;
   /**
    * Which attach attempt is current. A rotation (identity transition) starts a
@@ -691,7 +692,10 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         }
         if (
           result.returnNotice !== undefined &&
-          this.appliedSelectionRevision <= result.snapshot.revision
+          this.lastWindowChangeRevision <= result.returnNotice.revision &&
+          (this.appliedSelectionRevision <= result.snapshot.revision ||
+            this.current.effectiveHostId ===
+              result.returnNotice.change.effectiveHostId)
         ) {
           this.pendingReturnNotice = result.returnNotice;
         }
@@ -748,6 +752,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   private applySelection(revision: number, change: SelectionChange): void {
     if (revision <= this.appliedSelectionRevision) return;
+    if (change.effectiveHostId !== change.previousEffectiveHostId)
+      this.lastWindowChangeRevision = revision;
     if (change.returnedToLeftHost === true)
       this.pendingReturnNotice = { revision, change };
     else if (change.effectiveHostId !== this.current.effectiveHostId)

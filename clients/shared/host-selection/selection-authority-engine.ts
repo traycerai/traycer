@@ -2616,9 +2616,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
               lease.hostId !== localHostId &&
               lease.status === "connecting" &&
               (!this.hasProvedAliveAtLeastOnce(lease.hostId) ||
-                (lease.hostId !== this.selection.effectiveHostId &&
-                  this.leaseFor(this.selection.effectiveHostId, leases)
-                    ?.status === "dead"))
+                lease.hostId !== this.selection.effectiveHostId)
             ),
         )
       : leases;
@@ -4295,7 +4293,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // keeps both answers from the same instant; the alternative - deciding
     // ensure from raw evidence - would duplicate the arm order that IS the
     // evidence hierarchy.
-    const initialLeases = previewLeases ?? this.deriveLeases(now, cause, false);
+    const committedLeases = this.deriveLeases(now, cause, false);
+    const initialLeases = previewLeases ?? committedLeases;
     const leases =
       previewLeases === null &&
       this.requestLocalEnsureIfDown(initialLeases, now)
