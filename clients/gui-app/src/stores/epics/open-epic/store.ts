@@ -2718,6 +2718,27 @@ export function createOpenEpicStore(
   const bodySequenceByDocKey = new Map<string, number>();
   const pendingBodyDispatches = new Map<Promise<void>, string>();
 
+  function forgetUnmountedWriter(artifactId: string): void {
+    if (
+      viewedBodies.has(artifactId) ||
+      options.isDisplayedMovePending?.(artifactId) === true ||
+      ownsMountedBodyEditor(artifactId)
+    )
+      return;
+    externalWriterLoss.delete(artifactId);
+    const state = storeApi?.getState();
+    if (
+      state === undefined ||
+      !Object.hasOwn(state.displayedWriterByArtifactId, artifactId)
+    )
+      return;
+    const displayedWriterByArtifactId = {
+      ...state.displayedWriterByArtifactId,
+    };
+    delete displayedWriterByArtifactId[artifactId];
+    storeApi?.setState({ displayedWriterByArtifactId });
+  }
+
   function observeMountedBody(artifactId: string): () => void {
     const viewers = viewedBodies.get(artifactId) ?? 0;
     viewedBodies.set(artifactId, viewers + 1);
@@ -2741,19 +2762,7 @@ export function createOpenEpicStore(
         return;
       }
       if (viewedBodies.delete(artifactId)) {
-        const state = storeApi?.getState();
-        if (
-          state !== undefined &&
-          options.isDisplayedMovePending?.(artifactId) !== true &&
-          !ownsMountedBodyEditor(artifactId) &&
-          Object.hasOwn(state.displayedWriterByArtifactId, artifactId)
-        ) {
-          const displayedWriterByArtifactId = {
-            ...state.displayedWriterByArtifactId,
-          };
-          delete displayedWriterByArtifactId[artifactId];
-          storeApi?.setState({ displayedWriterByArtifactId });
-        }
+        forgetUnmountedWriter(artifactId);
         notifyViewedBodies();
       }
     };
@@ -6675,6 +6684,7 @@ export function createOpenEpicStore(
         listener(epicId, userId, artifactId);
       return () => {
         if (!mountedBodyEditors.delete(registration)) return;
+        forgetUnmountedWriter(artifactId);
         for (const listener of [...mountedBodyEditorObservers])
           listener(epicId, userId, artifactId);
       };
