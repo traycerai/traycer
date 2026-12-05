@@ -425,7 +425,6 @@ describe("main owns retirement: sign-out lifecycle", () => {
 
         await pair.main.service.observeAccountRetirements({
           receipts: [],
-          evictedThrough: 0,
         });
         await vi.waitFor(() => {
           expect(firstSurface.getState().selections.surface).toBe("saved-a");

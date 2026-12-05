@@ -254,7 +254,6 @@ export async function commitMutation(args: {
         ? currentState.epoch
         : Math.max(
             currentState.epoch,
-            history.evictedThrough,
             ...history.receipts.map((receipt) => receipt.epoch),
           );
     nextEpoch = nextEpochFor(op, epoch);

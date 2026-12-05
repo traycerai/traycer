@@ -551,7 +551,6 @@ describe("main owns retirement: store ownership", () => {
             epoch: 1,
           },
         ],
-        evictedThrough: 0,
       });
       pair.main.admissions.renewAccountView();
       await vi.waitFor(() =>
@@ -598,7 +597,6 @@ describe("main owns retirement: store ownership", () => {
             epoch: 1,
           },
         ],
-        evictedThrough: 0,
       });
       expect(shared.mountedStaging(pair.first)).toMatchObject({
         entries: [{ workspacePath: "/picked-before-sign-out" }],
