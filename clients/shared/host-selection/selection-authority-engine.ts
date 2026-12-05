@@ -3741,11 +3741,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (this.departures.size === 0)
       return { admitted: leases, returning: null };
     const preferred = this.preferredHostId;
-    if (
-      preferred !== null &&
-      this.selection.effectiveHostId === preferred &&
-      this.leaseFor(preferred, leases)?.status === "ready"
-    ) {
+    if (preferred !== null && this.selection.effectiveHostId === preferred) {
       this.departures.clear();
       return { admitted: leases, returning: null };
     }
