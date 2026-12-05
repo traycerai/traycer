@@ -75,7 +75,7 @@ describe("sandboxFailureMessage", () => {
         failureCode,
       };
       expect(sandboxCreateFailureMessage(failure, null)).toBe(
-        "No room for a new sandbox right now. Try again in a few minutes.",
+        "No room for this sandbox right now. Try again in a few minutes.",
       );
     },
   );
@@ -316,6 +316,20 @@ describe("sandboxFailureMessage", () => {
 });
 
 describe("sandboxCreateFailureMessage", () => {
+  it.each(["no_capacity", "firecracker-no-capacity"] as const)(
+    "gives the retry guidance for provider capacity failure %s",
+    (failureCode) => {
+      const failure = {
+        ...refusal(502, "provider_failed"),
+        failureCode,
+      };
+
+      expect(sandboxCreateFailureMessage(failure, null)).toBe(
+        "No room for this sandbox right now. Try again in a few minutes.",
+      );
+    },
+  );
+
   it("names the picked team when the environment is not the caller's", () => {
     expect(
       sandboxCreateFailureMessage(
