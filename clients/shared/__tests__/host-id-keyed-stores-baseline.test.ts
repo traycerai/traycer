@@ -72,18 +72,6 @@ const OWNER_KEYED: readonly string[] = [
 ];
 
 const BASELINE: Readonly<Record<string, BaselineEntry>> = {
-  "shared/host-selection/buffered-selection-authority-client.ts::pendingRestartOrStopHosts":
-    {
-      class: "NOT-AN-ANSWER",
-      reason:
-        "Host ids of lifecycle reports queued by this attachment, used only to reconcile its buffered notifications and cleared when the claim settles or is disposed",
-    },
-  "shared/host-selection/buffered-selection-authority-client.ts::invalidatedNoticeHosts":
-    {
-      class: "NOT-AN-ANSWER",
-      reason:
-        "Attachment-local record of notices invalidated during replay; cleared when the claim settles or is disposed and never used for host selection",
-    },
   "shared/host-selection/selection-authority-engine.ts::preferredHostId": {
     class: "NOT-AN-ANSWER",
     reason: "The person's preferred host, a selection, not a host answer",

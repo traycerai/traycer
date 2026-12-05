@@ -1,7 +1,38 @@
 import { describe, expect, it } from "vitest";
-import { parseSelectionAttachRequest } from "../selection-authority-contract";
+import {
+  parseSelectionAttachRequest,
+  parseSelectionLifecycleReceipt,
+} from "../selection-authority-contract";
 
 describe("attach lifecycle evidence at the raw boundary", () => {
+  it("accepts a lifecycle receipt only with the named lease frame", () => {
+    const receipt = {
+      kind: "lifecycle-result",
+      revokedAtLeaseRevision: 7,
+      events: [
+        {
+          kind: "leases",
+          event: {
+            revision: 7,
+            change: [
+              { hostId: "a", status: "dead", dead: { reason: "offline" } },
+            ],
+          },
+        },
+      ],
+    };
+    expect(parseSelectionLifecycleReceipt(receipt)).toEqual(receipt);
+    expect(
+      parseSelectionLifecycleReceipt({ ...receipt, revokedAtLeaseRevision: 8 }),
+    ).toBeUndefined();
+    expect(parseSelectionLifecycleReceipt(undefined)).toBeUndefined();
+    expect(
+      parseSelectionLifecycleReceipt({
+        ...receipt,
+        events: [{ kind: "leases", event: { revision: "bad", change: [] } }],
+      }),
+    ).toBeUndefined();
+  });
   it("accepts only valid stops and restart intents, preserving their order", () => {
     const finalStop = {
       kind: "final-stop",

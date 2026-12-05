@@ -87,7 +87,8 @@
  *   event envelope and `parseSelectionAttachResult` /
  *   `parseActivateResult` on invoke results. Domain code on either side
  *   never sees unparsed input, so same-major skew safety is structural.
- * - `reportEvidence` rides invoke and resolves void; the preload contains
+ * - `reportEvidence` rides invoke and may return an internal lifecycle receipt;
+ *   the renderer API still resolves void. The preload contains
  *   rejections (catch + log) so a teardown-window race never surfaces as an
  *   unhandled rejection in the renderer.
  * - All payloads are structured-clone-safe plain data.
@@ -99,6 +100,7 @@ import type {
   SelectionAttachResult,
   SelectionChange,
   SelectionEvidenceReport,
+  SelectionLifecycleReceipt,
   SelectionReattachRequired,
   SelectionRevisioned,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -133,7 +135,7 @@ export interface SelectionAuthorityInvokeMap {
   };
   reportEvidence: {
     args: [incarnationId: string, report: SelectionEvidenceReport];
-    result: void;
+    result: SelectionLifecycleReceipt | void;
   };
   activate: {
     args: [incarnationId: string, hostId: string];

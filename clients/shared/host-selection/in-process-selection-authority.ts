@@ -55,10 +55,8 @@ export function createInProcessSelectionTransport(
   return {
     allocateAttachSeq: () => engine.allocateAttachSeq(reporterId),
     attach: (request) => Promise.resolve(engine.attach(reporterId, request)),
-    reportEvidence: (incarnationId, report) => {
-      engine.ingestEvidence(reporterId, incarnationId, report);
-      return Promise.resolve();
-    },
+    reportEvidence: (incarnationId, report) =>
+      Promise.resolve(engine.ingestEvidence(reporterId, incarnationId, report)),
     activate: (incarnationId, hostId) =>
       engine.activate(reporterId, incarnationId, hostId),
     onSelectionChanged: (listener) => engine.onSelectionChanged(listener),

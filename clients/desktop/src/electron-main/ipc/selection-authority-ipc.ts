@@ -370,7 +370,7 @@ function registerInvokes(
 
   bridge.handleInvoke(
     SelectionAuthorityChannels.invoke.reportEvidence,
-    (event, incarnationId: unknown, rawReport: unknown): void => {
+    (event, incarnationId: unknown, rawReport: unknown) => {
       const reporterId = bridge.resolveSenderWindowId(event);
       if (reporterId === null || typeof incarnationId !== "string") return;
       const report = parseSelectionEvidenceReport(rawReport);
@@ -382,7 +382,7 @@ function registerInvokes(
         });
         return;
       }
-      engine.ingestEvidence(reporterId, incarnationId, report);
+      return engine.ingestEvidence(reporterId, incarnationId, report);
     },
   );
 

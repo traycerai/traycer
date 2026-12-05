@@ -31,6 +31,7 @@ import {
   type SelectionClientAttachArgs,
   type SelectionChange,
   type SelectionEvidenceReport,
+  type SelectionLifecycleReceipt,
   type SelectionReattachRequired,
   type SelectionRevisioned,
   type SelectionSubscription,
@@ -54,7 +55,7 @@ export interface SelectionAuthorityClientTransport {
   reportEvidence(
     incarnationId: string,
     report: SelectionEvidenceReport,
-  ): Promise<void>;
+  ): Promise<SelectionLifecycleReceipt | void>;
   activate(incarnationId: string, hostId: string): Promise<ActivateResult>;
   onSelectionChanged(
     listener: (event: SelectionRevisioned<SelectionChange>) => void,
@@ -118,10 +119,9 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
   private buffer: BufferedEvent[] = [];
   /** Evidence produced while the attach claim is in flight; see reportEvidence. */
   private pendingEvidence: SelectionEvidenceReport[] = [];
-  private readonly pendingRestartOrStopHosts = new Set<string>();
-  private readonly invalidatedNoticeHosts = new Set<string>();
+  private revocations: Array<{ hostId: string; revision: number }> = [];
+  private leaseWaiter: { revision: number; resolve: () => void } | null = null;
   private replayedSelection: SelectionRevisioned<SelectionChange> | null = null;
-  private replayedLeases: readonly HostLeaseSnapshot[] | null = null;
   private replayedActivateRevision = -1;
 
   private readonly subscriptions: SelectionSubscription[] = [];
@@ -212,6 +212,7 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
         // buffering revisions until those reports have completed, including
         // reports that arrive while an earlier one is in flight.
         this.incarnationId = result.incarnationId;
+        this.revocations.push(...(result.lifecycleRevocations ?? []));
         await this.flushPendingEvidence(result.incarnationId);
         if (this.isDisposed()) {
           return { ok: false, kind: "superseded" } as SelectionAttachResult;
@@ -253,13 +254,12 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
         const noticeHost = notice?.change.effectiveHostId;
         const invalidated =
           noticeHost != null &&
-          (this.invalidatedNoticeHosts.has(noticeHost) ||
-            (this.pendingRestartOrStopHosts.has(noticeHost) &&
-              (this.replayedLeases ?? result.snapshot.leases).find(
-                (lease) => lease.hostId === noticeHost,
-              )?.status !== "ready"));
-        this.pendingRestartOrStopHosts.clear();
-        this.invalidatedNoticeHosts.clear();
+          this.revocations.some(
+            (item) =>
+              item.hostId === noticeHost &&
+              item.revision > (notice?.revision ?? -1),
+          );
+        this.revocations = [];
         return notice === undefined ||
           this.reattachEpoch !== epoch ||
           invalidated ||
@@ -311,18 +311,16 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     if (this.phase === "buffering" || incarnationId === null) {
       if (this.attachStarted) {
         this.pendingEvidence.push(report);
-        if (report.kind === "final-stop" || report.kind === "restart-intent")
-          this.pendingRestartOrStopHosts.add(report.hostId);
       }
       return Promise.resolve();
     }
-    return this.send(incarnationId, report);
+    return this.send(incarnationId, report).then(() => {});
   }
 
   private send(
     incarnationId: string,
     report: SelectionEvidenceReport,
-  ): Promise<void> {
+  ): Promise<SelectionLifecycleReceipt | void> {
     // Rejections are contained here (decision 3): a report racing teardown
     // must never surface as an unhandled rejection in the renderer.
     return this.transport
@@ -342,7 +340,29 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
   private async flushPendingEvidence(incarnationId: string): Promise<void> {
     while (this.pendingEvidence.length > 0 && this.phase !== "disposed") {
       const report = this.pendingEvidence.shift();
-      if (report !== undefined) await this.send(incarnationId, report);
+      if (report === undefined) continue;
+      const receipt = await this.send(incarnationId, report);
+      if (this.isDisposed()) return;
+      if (
+        receipt === undefined ||
+        receipt.revokedAtLeaseRevision === null ||
+        (report.kind !== "final-stop" && report.kind !== "restart-intent")
+      )
+        continue;
+      const revision = receipt.revokedAtLeaseRevision;
+      this.revocations.push({ hostId: report.hostId, revision });
+      if (
+        !this.buffer.some(
+          (entry) =>
+            (entry.kind === "leases" && entry.revision === revision) ||
+            entry.kind === "reattach",
+        ) &&
+        !this.isDisposed()
+      ) {
+        await new Promise<void>((resolve) => {
+          this.leaseWaiter = { revision, resolve };
+        });
+      }
     }
   }
 
@@ -410,8 +430,9 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     // no incarnation yet, and the next generation re-announces its own
     // inventory from the kernel's live state.
     this.pendingEvidence = [];
-    this.pendingRestartOrStopHosts.clear();
-    this.invalidatedNoticeHosts.clear();
+    this.revocations = [];
+    this.leaseWaiter?.resolve();
+    this.leaseWaiter = null;
   }
 
   private receive(entry: BufferedEvent): void {
@@ -419,6 +440,14 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     if (entry.kind === "reattach") this.reattachEpoch += 1;
     if (this.phase === "buffering") {
       this.buffer.push(entry);
+      if (
+        (entry.kind === "leases" &&
+          entry.revision === this.leaseWaiter?.revision) ||
+        entry.kind === "reattach"
+      ) {
+        this.leaseWaiter?.resolve();
+        this.leaseWaiter = null;
+      }
       return;
     }
     if (entry.revision <= this.highWaterRevision) return;
@@ -466,19 +495,6 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
   /** Do not replay a return invalidated by restart or stop evidence held during this claim. */
   private reconcileStoppedReturns(snapshot: SelectionAuthoritySnapshot): void {
     const ordered = [...this.buffer].sort((a, b) => a.revision - b.revision);
-    const latestLeases = ordered.findLast(
-      (entry) => entry.kind === "leases" && entry.revision > snapshot.revision,
-    );
-    const leases =
-      latestLeases?.kind === "leases"
-        ? latestLeases.event.change
-        : (this.replayedLeases ?? snapshot.leases);
-    const invalid = new Set(
-      [...this.pendingRestartOrStopHosts].filter(
-        (hostId) =>
-          leases.find((lease) => lease.hostId === hostId)?.status !== "ready",
-      ),
-    );
     let previous =
       this.replayedSelection === null
         ? snapshot.effectiveHostId
@@ -490,16 +506,14 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
       if (
         entry.event.change.returnedToLeftHost === true &&
         host !== null &&
-        (invalid.has(host) ||
+        (this.revocations.some(
+          (item) => item.hostId === host && item.revision > entry.revision,
+        ) ||
           ordered.some(
             (later) =>
               later.revision > entry.revision &&
-              ((later.kind === "selection" &&
-                later.event.change.cause === "activate") ||
-                (this.pendingRestartOrStopHosts.has(host) &&
-                  later.kind === "leases" &&
-                  later.event.change.find((lease) => lease.hostId === host)
-                    ?.status !== "ready")),
+              later.kind === "selection" &&
+              later.event.change.cause === "activate",
           ))
       ) {
         const laterSelection = ordered.findLast(
@@ -576,14 +590,6 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
       return;
     }
     if (entry.kind === "leases") {
-      this.replayedLeases = entry.event.change;
-      for (const host of this.pendingRestartOrStopHosts) {
-        if (
-          entry.event.change.find((lease) => lease.hostId === host)?.status !==
-          "ready"
-        )
-          this.invalidatedNoticeHosts.add(host);
-      }
       for (const listener of Array.from(this.leaseListeners)) {
         this.safely(() => listener(entry.event));
       }

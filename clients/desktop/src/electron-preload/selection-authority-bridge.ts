@@ -26,6 +26,7 @@ import {
   parseRevisionedLeaseSnapshots,
   parseRevisionedSelectionChange,
   parseSelectionAttachResult,
+  parseSelectionLifecycleReceipt,
   type ActivateResult,
   type SelectionClientAttachArgs,
   type SelectionAttachResult,
@@ -129,7 +130,7 @@ function createIpcTransport(): SelectionAuthorityClientTransport {
         SelectionAuthorityChannels.invoke.reportEvidence,
         incarnationId,
         report,
-      ) as Promise<void>,
+      ).then((raw: unknown) => parseSelectionLifecycleReceipt(raw)),
     activate: (incarnationId, hostId) =>
       invokeRunnerHost(
         SelectionAuthorityChannels.invoke.activate,

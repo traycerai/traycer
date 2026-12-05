@@ -113,6 +113,32 @@ function reportAttachLifecycle(
     );
 }
 
+function preRecordOldStop(
+  engine: SelectionAuthorityEngineImpl,
+  incarnationId: string,
+  when: string,
+  at: number,
+): void {
+  if (when !== "stale-stop-with-soft-loss") return;
+  engine.ingestEvidence("source", incarnationId, {
+    kind: "final-stop",
+    hostId: "a",
+    hostInstanceId: "old-process",
+    at,
+  });
+}
+
+function reportSoftLossScenario(
+  when: string,
+  lose: () => void,
+  kernel: SelectionEvidenceKernel,
+): void {
+  if (!["stale-stop-with-soft-loss", "soft-loss-only"].includes(when)) return;
+  lose();
+  if (when === "stale-stop-with-soft-loss")
+    kernel.reportFinalStop("a", "old-process");
+}
+
 interface TestAuthority {
   readonly engine: SelectionAuthorityEngineImpl;
   readonly fleet: InMemoryHostFleetSource;
@@ -1350,6 +1376,8 @@ describe("mountSelectionAuthorityBridge", () => {
     "restart-during-replay",
     "stop-after-covered",
     "stale-stop-after-snapshot",
+    "stale-stop-with-soft-loss",
+    "soft-loss-only",
     "replacement-after-stop",
     "restart-after-timer",
   ] as const)(
@@ -1392,6 +1420,12 @@ describe("mountSelectionAuthorityBridge", () => {
       session("a", "a1", "lost");
       killHost(engine, "a");
       session("a", "a2", "established");
+      preRecordOldStop(
+        engine,
+        first.incarnationId,
+        when,
+        authority.clock.now(),
+      );
       let finishAttach: (() => void) | undefined;
       const client = new BufferedSelectionAuthorityClient(
         {
@@ -1406,6 +1440,8 @@ describe("mountSelectionAuthorityBridge", () => {
                 "restart-during-replay",
                 "stop-after-covered",
                 "stale-stop-after-snapshot",
+                "stale-stop-with-soft-loss",
+                "soft-loss-only",
                 "replacement-after-stop",
                 "restart-after-timer",
               ].includes(when)
@@ -1415,8 +1451,9 @@ describe("mountSelectionAuthorityBridge", () => {
                 resolve(captured ?? engine.attach("observer", request));
             }),
           reportEvidence: (inc, report) => {
-            engine.ingestEvidence("observer", inc, report);
-            return Promise.resolve();
+            return Promise.resolve(
+              engine.ingestEvidence("observer", inc, report),
+            );
           },
           activate: (inc, hostId) => engine.activate("observer", inc, hostId),
           onSelectionChanged: (listener) => engine.onSelectionChanged(listener),
@@ -1479,6 +1516,7 @@ describe("mountSelectionAuthorityBridge", () => {
         authority.clock.advance(RETURN_TO_TARGET_STABILITY_MS);
       if (when === "restart-after-timer")
         kernel.reportRestartIntent("a", "restart-after-timer", null);
+      reportSoftLossScenario(when, () => session("a", "a2", "lost"), kernel);
       const activateTarget = new Map([
         ["activate-after-snapshot", "a"],
         ["activate-b-after-snapshot", "b"],
@@ -1503,11 +1541,20 @@ describe("mountSelectionAuthorityBridge", () => {
             "old-instance",
             "activate-after-snapshot",
             "stale-stop-after-snapshot",
+            "stale-stop-with-soft-loss",
+            "soft-loss-only",
           ].includes(when)
             ? "a"
             : "b",
         );
-      if (["old-instance", "stale-stop-after-snapshot"].includes(when))
+      if (
+        [
+          "old-instance",
+          "stale-stop-after-snapshot",
+          "stale-stop-with-soft-loss",
+          "soft-loss-only",
+        ].includes(when)
+      )
         expect(toastSpy).toHaveBeenCalledExactlyOnceWith("Switched to a");
       else
         expect(toastSpy.mock.calls.map(([text]) => text)).not.toContain(

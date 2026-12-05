@@ -1600,20 +1600,51 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     };
     record.attachment = attachment;
     this.installInventory(attachment, request.liveSessions);
+    const attachNow = this.options.clock.now();
+    const lifecycleEffects: Array<{
+      hostId: string;
+      after: HostLeaseSnapshot;
+    }> = [];
     for (const report of request.retainedEvidence ?? []) {
+      const before = this.lifecycleLeaseAt(report.hostId, attachNow);
       if (report.kind === "final-stop") this.ingestFinalStop(report);
       else this.ingestRestartIntent(report);
+      const after = this.lifecycleLeaseAt(report.hostId, attachNow);
+      if (
+        before !== null &&
+        after !== null &&
+        (before.status === "ready" || before.status === "connecting") &&
+        after.status !== "ready" &&
+        !leaseEquals(before, after)
+      )
+        lifecycleEffects.push({ hostId: report.hostId, after });
     }
     // SEAL BEFORE DELIVERY. The result is captured between staging and
     // draining, so a listener that re-enters (an identity transition driven
     // from a lease callback, say) mints its `reattachRequired` at a revision
     // ABOVE this snapshot - which is what lets the client keep the trigger
     // instead of discarding it as already covered.
-    const staged = this.stage("failover", servingBefore, undefined);
+    const queueStart = this.eventQueue.length;
+    const staged = this.stage("failover", servingBefore, attachNow);
+    const leaseEvent = this.eventQueue
+      .slice(queueStart)
+      .find((event) => event.kind === "leases");
+    const lifecycleRevocations =
+      leaseEvent?.kind === "leases"
+        ? lifecycleEffects.flatMap(({ hostId, after }) => {
+            const published = leaseEvent.event.change.find(
+              (lease) => lease.hostId === hostId,
+            );
+            return published !== undefined && leaseEquals(after, published)
+              ? [{ hostId, revision: leaseEvent.event.revision }]
+              : [];
+          })
+        : [];
     const result: SelectionAttachResult = {
       ok: true,
       incarnationId,
       snapshot: this.snapshot(),
+      ...(lifecycleRevocations.length > 0 ? { lifecycleRevocations } : {}),
     };
     this.drain();
     staged.startEnsure?.();
@@ -1675,28 +1706,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const lifecycle =
       report.kind === "final-stop" || report.kind === "restart-intent";
     const now = lifecycle ? this.options.clock.now() : 0;
-    const entry = lifecycle
-      ? this.fleet.hosts.find((host) => host.hostId === report.hostId)
-      : undefined;
-    const leaseAtIngress = (): HostLeaseSnapshot | null => {
-      if (entry === undefined) return null;
-      const facts = this.captureLeaseFacts(
-        entry.hostId,
-        entry.kind === "local",
-        now,
-        "failover",
-      );
-      const expired =
-        facts.ensureInFlight &&
-        this.localEnsureExpiresAt !== null &&
-        now >= this.localEnsureExpiresAt;
-      return decideLease(
-        expired
-          ? { ...facts, ensureInFlight: false, ensureFailed: true }
-          : facts,
-      ).lease;
-    };
-    const before = lifecycle ? leaseAtIngress() : null;
+    const before = lifecycle ? this.lifecycleLeaseAt(report.hostId, now) : null;
     switch (report.kind) {
       case "dial":
         this.ingestDial(attachment, report);
@@ -1721,7 +1731,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.commit("failover", servingBefore);
       return;
     }
-    const after = leaseAtIngress();
+    const after = this.lifecycleLeaseAt(report.hostId, now);
     const queueStart = this.eventQueue.length;
     const staged = this.stage("failover", servingBefore, now);
     const events = this.eventQueue
@@ -4046,6 +4056,27 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * deregistered host leaves the fleet, and P1.2's deregister-clear owns the
    * selection consequence.
    */
+  private lifecycleLeaseAt(
+    hostId: string,
+    now: number,
+  ): HostLeaseSnapshot | null {
+    const entry = this.fleet.hosts.find((host) => host.hostId === hostId);
+    if (entry === undefined) return null;
+    const facts = this.captureLeaseFacts(
+      hostId,
+      entry.kind === "local",
+      now,
+      "failover",
+    );
+    const expired =
+      facts.ensureInFlight &&
+      this.localEnsureExpiresAt !== null &&
+      now >= this.localEnsureExpiresAt;
+    return decideLease(
+      expired ? { ...facts, ensureInFlight: false, ensureFailed: true } : facts,
+    ).lease;
+  }
+
   private captureLeaseFacts(
     hostId: string,
     isLocal: boolean,

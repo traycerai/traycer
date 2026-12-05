@@ -1157,6 +1157,37 @@ export function parseRevisionedLeaseSnapshots(
   return { revision: raw["revision"], change: leases };
 }
 
+/** A missing or malformed receipt is an older peer, not an inferred outcome. */
+export function parseSelectionLifecycleReceipt(
+  raw: unknown,
+): SelectionLifecycleReceipt | undefined {
+  if (!isRecord(raw) || raw["kind"] !== "lifecycle-result") return undefined;
+  const revision = raw["revokedAtLeaseRevision"];
+  if (revision !== null && !isSafeCount(revision)) return undefined;
+  if (!Array.isArray(raw["events"])) return undefined;
+  const events: SelectionLifecycleReceipt["events"][number][] = [];
+  for (const item of raw["events"]) {
+    if (!isRecord(item)) return undefined;
+    if (item["kind"] === "selection") {
+      const event = parseRevisionedSelectionChange(item["event"]);
+      if (event === null) return undefined;
+      events.push({ kind: "selection", event });
+    } else if (item["kind"] === "leases") {
+      const event = parseRevisionedLeaseSnapshots(item["event"]);
+      if (event === null) return undefined;
+      events.push({ kind: "leases", event });
+    } else return undefined;
+  }
+  if (
+    revision !== null &&
+    !events.some(
+      (item) => item.kind === "leases" && item.event.revision === revision,
+    )
+  )
+    return undefined;
+  return { kind: "lifecycle-result", revokedAtLeaseRevision: revision, events };
+}
+
 /**
  * Raw-boundary parser for the attach result, including the nested snapshot
  * (recursively parsed leases, safe-integer version/revision). `null` means
@@ -1198,6 +1229,18 @@ export function parseSelectionAttachResult(
     return {
       ok: true,
       incarnationId,
+      ...(Array.isArray(raw["lifecycleRevocations"])
+        ? {
+            lifecycleRevocations: raw["lifecycleRevocations"].flatMap(
+              (entry) =>
+                isRecord(entry) &&
+                typeof entry["hostId"] === "string" &&
+                isSafeCount(entry["revision"])
+                  ? [{ hostId: entry["hostId"], revision: entry["revision"] }]
+                  : [],
+            ),
+          }
+        : {}),
       snapshot: {
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
@@ -1364,6 +1407,8 @@ export type SelectionAttachResult =
       snapshot: SelectionAuthoritySnapshot;
       /** Renderer-local notice covered by this attach's snapshot. */
       returnNotice?: SelectionRevisioned<SelectionChange>;
+      /** Lifecycle effects committed with the attach inventory. */
+      lifecycleRevocations?: readonly { hostId: string; revision: number }[];
     }
   | {
       ok: false;
