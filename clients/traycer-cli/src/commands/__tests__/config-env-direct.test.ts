@@ -519,6 +519,22 @@ describe("config env direct environment storage", () => {
     },
   );
 
+  it("deletes an own mask when the environment has no matching variable", async () => {
+    await signInAndEnroll();
+    await setEnvOverride("LOCAL_MASK", null);
+    expect((await buildConfigEnvListCommand()(makeCtx())).data).toContainEqual({
+      key: "LOCAL_MASK",
+      value: null,
+    });
+
+    const result = await buildConfigEnvDeleteCommand({ key: "LOCAL_MASK" })(
+      makeCtx(),
+    );
+
+    expect(result.data).toEqual({ key: "LOCAL_MASK", deleted: true });
+    expect((await buildConfigEnvListCommand()(makeCtx())).data).toEqual([]);
+  });
+
   it("deletes an environment row with its revision and reports missing rows without DELETE", async () => {
     await signInAndEnroll();
     variableRows = [
