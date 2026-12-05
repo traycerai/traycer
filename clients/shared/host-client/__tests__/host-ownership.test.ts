@@ -1,3 +1,5 @@
+import { resolveHeldHostPqKey } from "../host-key-pin";
+import { pqKeyWire, staticKeyHex } from "../../test-fixtures/pq-public-keys";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createOpaqueRedirectResponse } from "../../test-fixtures/opaque-redirect";
 import { readHostOwnershipViaHttp } from "../host-ownership";
@@ -78,6 +80,26 @@ describe("readHostOwnershipViaHttp", () => {
     );
     expect(new Headers(init?.headers).get("Accept")).toBe("application/json");
     expect(init?.body).toBeUndefined();
+  });
+
+  it("asks only for the ownership projection, with no host key, and admits no key from a row that carries one anyway", async () => {
+    const hostS = staticKeyHex("ownership-read");
+    const key = pqKeyWire("ownership-read");
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          hosts: [localHost({ publicKey: hostS, pqPublicKey: key })],
+        }),
+      ),
+    );
+
+    await readHostOwnershipViaHttp(AUTHN, BEARER, HOST_ID);
+
+    const [input] = fetchMock.mock.calls[0];
+    expect(
+      new URL(String(input)).searchParams.get("include")?.split(","),
+    ).not.toContain("pqKey");
+    expect(resolveHeldHostPqKey(HOST_ID, hostS, null)).toBeNull();
   });
 
   it("keeps a transferred host personal with remote access off and narrows extra fields", async () => {

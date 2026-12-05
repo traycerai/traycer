@@ -2,6 +2,10 @@ import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import {
+  applyHostKeyPinsGuarded,
+  resolveHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { retireStagedCreatesBeforeSignOut } from "@/stores/composer/staged-sandbox-store";
 import {
   recordSignInRequestViaHttp,
@@ -826,6 +830,7 @@ export class AuthService
    */
   private registeredHostsInFlight: {
     readonly bearer: string;
+    readonly era: AuthEra;
     readonly request: Promise<HostListResponse | null>;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
@@ -3094,11 +3099,16 @@ export class AuthService
     // token for the SAME user is still a different request than the one in
     // flight, and cheap to just re-issue.
     const inFlight = this.registeredHostsInFlight;
-    if (inFlight !== null && inFlight.bearer === bearer) {
+    if (
+      inFlight !== null &&
+      inFlight.bearer === bearer &&
+      inFlight.era.identity === era.identity &&
+      inFlight.era.credentialGeneration === era.credentialGeneration
+    ) {
       return inFlight.request;
     }
-    const request = this.performFetchRegisteredHosts(bearer);
-    this.registeredHostsInFlight = { bearer, request };
+    const request = this.performFetchRegisteredHosts(bearer, era);
+    this.registeredHostsInFlight = { bearer, era, request };
     try {
       return await request;
     } finally {
@@ -3133,6 +3143,7 @@ export class AuthService
 
   private async performFetchRegisteredHosts(
     bearer: string,
+    era: AuthEra,
   ): Promise<HostListResponse | null> {
     const result = await this.runnerHost.listRegisteredHosts(bearer);
     if (result.kind === "unauthorized") {
@@ -3141,7 +3152,37 @@ export class AuthService
     if (result.kind === "network-error") {
       throw new Error("Couldn't reach Traycer to load your hosts.");
     }
-    return result.response;
+    const current = (): boolean => {
+      const live = this.currentAuthEra();
+      return (
+        live.identity === era.identity &&
+        live.credentialGeneration === era.credentialGeneration
+      );
+    };
+    if (!current()) throw new SupersededAuthEraError();
+    const pinned = await applyHostKeyPinsGuarded(
+      result.response.hosts,
+      current,
+    );
+    if (!current()) throw new SupersededAuthEraError();
+    pinned.notify();
+    if (!current()) throw new SupersededAuthEraError();
+    // Another current read may have held a key while admission was awaiting.
+    const hosts = pinned.hosts.map((host) => {
+      if (host.pqPublicKey !== null && host.pqPublicKey !== undefined)
+        return host;
+      const held = resolveHeldHostPqKey(host.hostId, host.publicKey, null);
+      return held === null ? host : { ...host, pqPublicKey: held };
+    });
+    // Admission only copies a row to supply its held key. Preserve the response
+    // object when it made no change, because mobile associates adoption with it.
+    const unchanged =
+      hosts.length === result.response.hosts.length &&
+      hosts.every((host, index) => {
+        const original = result.response.hosts[index];
+        return host === original || host.pqPublicKey === original.pqPublicKey;
+      });
+    return unchanged ? result.response : { ...result.response, hosts };
   }
 
   /**

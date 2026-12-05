@@ -1,11 +1,17 @@
 import { Buffer } from "node:buffer";
 import {
   createResponderHandshake,
+  createResponderHandshakeV2,
   DEFAULT_REPLAY_WINDOW_SIZE,
   generateStaticKeyPair,
+  NOISE_V2_MESSAGE0_BYTES,
   NoiseSession,
   type NoiseKeyPair,
 } from "@traycer/protocol/crypto/noise";
+import {
+  generateXWingKeyPair,
+  xwingDecapsulate,
+} from "@traycer/protocol/crypto/pq";
 import {
   SERVES_EVERY_INSTALLED_MAJOR,
   splitConnectionManifest,
@@ -123,6 +129,7 @@ export class RemoteMuxTestPeer {
   refuseSpentGrants = false;
   private readonly spentGrants = new Set<string>();
   private readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
+  private readonly hostPqKeys = generateXWingKeyPair();
   private readonly connections: RelayConnection[] = [];
   private readonly openRefusals: FatalErrorDetails[] = [];
   /** Answers every open the queued refusals leave over; `null` admits them. */
@@ -137,6 +144,11 @@ export class RemoteMuxTestPeer {
   answerUnary: (method: string) => unknown = () => undefined;
   /** The credential held as each unary request was answered. */
   readonly servedOn: Array<string | null> = [];
+
+  /** The host's X-Wing public key `K` in its published wire form. */
+  get hostPqPublicKeyWire(): string {
+    return Buffer.from(this.hostPqKeys.publicKey).toString("base64");
+  }
 
   get hostPublicKey(): string {
     return Buffer.from(this.hostKeys.publicKey).toString("hex");
@@ -223,10 +235,21 @@ export class RemoteMuxTestPeer {
   ): Promise<void> {
     if (connection.closed) return;
     if (connection.noise === null) {
-      const handshake = await createResponderHandshake(
-        this.hostKeys,
-        NOISE_PROLOGUE,
-      );
+      // Chosen by the exact length of message 0, as the host does.
+      const handshake =
+        data.byteLength === NOISE_V2_MESSAGE0_BYTES
+          ? await createResponderHandshakeV2(
+              this.hostKeys,
+              {
+                publicKey: this.hostPqKeys.publicKey,
+                decapsulate: (ciphertext) =>
+                  Promise.resolve(
+                    xwingDecapsulate(this.hostPqKeys.seed, ciphertext),
+                  ),
+              },
+              NOISE_PROLOGUE,
+            )
+          : await createResponderHandshake(this.hostKeys, NOISE_PROLOGUE);
       await handshake.readMessage(data);
       const response = await handshake.writeMessage(new Uint8Array(0));
       connection.noise = NoiseSession.fromHandshake(

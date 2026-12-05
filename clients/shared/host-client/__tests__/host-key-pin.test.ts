@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  MALFORMED_PQ_KEYS,
+  pqKeyWire,
+} from "../../test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   applyHostKeyPins,
@@ -6,13 +10,19 @@ import {
   HostKeyPinMismatchError,
   installHostKeyPinStore,
   type HostKeyPinStore,
+  acceptHostPqKeyForDial,
 } from "../host-key-pin";
 import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
 
 const PIN_LOCATION = "/tmp/host-key-pins.json";
 
-function item(hostId: string, publicKey: string): HostListItem {
+function item(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null | undefined,
+): HostListItem {
   return {
+    ...(pqPublicKey === undefined ? {} : { pqPublicKey }),
     hostId,
     displayName: null,
     platform: "Ubuntu",
@@ -31,14 +41,41 @@ function item(hostId: string, publicKey: string): HostListItem {
   };
 }
 
-function memoryStore(seed: Record<string, string>): {
+function memoryStore(
+  seed: Record<string, string>,
+  pqSeed: Record<string, string>,
+): {
   readonly store: HostKeyPinStore;
   readonly pins: Record<string, string>;
+  readonly pqPins: Record<string, string>;
+  readonly pqBoundTo: Record<string, string>;
 } {
   const pins: Record<string, string> = { ...seed };
+  const pqPins: Record<string, string> = { ...pqSeed };
+  // The S each remembered K was learned under; a seeded K is bound to the
+  // host's seeded S.
+  const pqBoundTo: Record<string, string> = Object.fromEntries(
+    Object.keys(pqSeed).map((hostId) => [hostId, seed[hostId] ?? ""]),
+  );
   return {
     pins,
+    pqPins,
+    pqBoundTo,
     store: {
+      readPq: (hostId, publicKey) =>
+        Promise.resolve(
+          pqBoundTo[hostId] === publicKey ? (pqPins[hostId] ?? null) : null,
+        ),
+      pinPq: (hostId, publicKey, pqPublicKey) => {
+        // A K under another S is ignored: the first sight under this S replaces it.
+        const incumbent = pqPins[hostId];
+        if (incumbent !== undefined && pqBoundTo[hostId] === publicKey) {
+          return Promise.resolve(incumbent);
+        }
+        pqPins[hostId] = pqPublicKey;
+        pqBoundTo[hostId] = publicKey;
+        return Promise.resolve(pqPublicKey);
+      },
       read: (hostId) => Promise.resolve(pins[hostId] ?? null),
       pin: (hostId, publicKey) => {
         // First sight only, and answers with whoever holds the pin now - the
@@ -61,38 +98,7 @@ afterEach(() => {
 describe("host Noise static key TOFU pin", () => {
   it("pins on first sight and admits the host", async () => {
     const mismatches: HostKeyPinMismatchError[] = [];
-    const { store, pins } = memoryStore({});
-    installHostKeyPinStore({
-      store,
-      onMismatch: (error) => mismatches.push(error),
-      onPinWriteFailed: () => undefined,
-    });
-
-    const admitted = await applyHostKeyPins([item("host-1", "pk-1")]);
-
-    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
-    expect(pins).toEqual({ "host-1": "pk-1" });
-    expect(mismatches).toEqual([]);
-  });
-
-  it("admits the same key again without re-pinning", async () => {
-    const { store } = memoryStore({ "host-1": "pk-1" });
-    const pin = vi.fn(store.pin);
-    installHostKeyPinStore({
-      store: { ...store, pin },
-      onMismatch: () => undefined,
-      onPinWriteFailed: () => undefined,
-    });
-
-    const admitted = await applyHostKeyPins([item("host-1", "pk-1")]);
-
-    expect(admitted).toHaveLength(1);
-    expect(pin).not.toHaveBeenCalled();
-  });
-
-  it("refuses a changed key, names the host, and never silently re-pins", async () => {
-    const mismatches: HostKeyPinMismatchError[] = [];
-    const { store, pins } = memoryStore({ "host-1": "pk-1" });
+    const { store, pins } = memoryStore({}, {});
     installHostKeyPinStore({
       store,
       onMismatch: (error) => mismatches.push(error),
@@ -100,8 +106,43 @@ describe("host Noise static key TOFU pin", () => {
     });
 
     const admitted = await applyHostKeyPins([
-      item("host-1", "pk-IMPOSTER"),
-      item("host-2", "pk-2"),
+      item("host-1", "pk-1", undefined),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(pins).toEqual({ "host-1": "pk-1" });
+    expect(mismatches).toEqual([]);
+  });
+
+  it("admits the same key again without re-pinning", async () => {
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const pin = vi.fn(store.pin);
+    installHostKeyPinStore({
+      store: { ...store, pin },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", undefined),
+    ]);
+
+    expect(admitted).toHaveLength(1);
+    expect(pin).not.toHaveBeenCalled();
+  });
+
+  it("refuses a changed key, names the host, and never silently re-pins", async () => {
+    const mismatches: HostKeyPinMismatchError[] = [];
+    const { store, pins } = memoryStore({ "host-1": "pk-1" }, {});
+    installHostKeyPinStore({
+      store,
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-IMPOSTER", undefined),
+      item("host-2", "pk-2", undefined),
     ]);
 
     // The impostor is GONE from the list, so nothing downstream can dial it;
@@ -121,7 +162,9 @@ describe("host Noise static key TOFU pin", () => {
   });
 
   it("is a pass-through for a shell with nowhere durable to pin", async () => {
-    const admitted = await applyHostKeyPins([item("host-1", "pk-1")]);
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", undefined),
+    ]);
     expect(admitted).toHaveLength(1);
   });
 
@@ -139,6 +182,8 @@ describe("host Noise static key TOFU pin", () => {
     const rejection = new Error("read-only userData");
     const store: HostKeyPinStore = {
       read: () => Promise.resolve(null),
+      readPq: () => Promise.resolve(null),
+      pinPq: () => Promise.reject(rejection),
       pin: () => Promise.reject(rejection),
       describeLocation: () => PIN_LOCATION,
     };
@@ -149,7 +194,9 @@ describe("host Noise static key TOFU pin", () => {
         writeFailures.push({ hostId, cause }),
     });
 
-    const admitted = await applyHostKeyPins([item("host-1", "pk-1")]);
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", undefined),
+    ]);
 
     expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
     expect(writeFailures).toEqual([{ hostId: "host-1", cause: rejection }]);
@@ -164,7 +211,7 @@ describe("host Noise static key TOFU pin", () => {
     // pinned, so nothing disagrees, and the host is admitted).
     const mismatches: HostKeyPinMismatchError[] = [];
     const writeFailures: string[] = [];
-    const { store, pins } = memoryStore({});
+    const { store, pins } = memoryStore({}, {});
     installHostKeyPinStore({
       store,
       onMismatch: (error) => mismatches.push(error),
@@ -172,8 +219,8 @@ describe("host Noise static key TOFU pin", () => {
     });
 
     const [first, second] = await Promise.all([
-      applyHostKeyPins([item("host-1", "pk-REAL")]),
-      applyHostKeyPins([item("host-1", "pk-IMPOSTER")]),
+      applyHostKeyPins([item("host-1", "pk-REAL", undefined)]),
+      applyHostKeyPins([item("host-1", "pk-IMPOSTER", undefined)]),
     ]);
 
     const admitted = [...first, ...second];
@@ -190,7 +237,7 @@ describe("host Noise static key TOFU pin", () => {
   });
 
   it("drops a key-changed host from the registry read itself", async () => {
-    const { store } = memoryStore({ "host-1": "pk-1" });
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
     installHostKeyPinStore({
       store,
       onMismatch: () => undefined,
@@ -199,11 +246,356 @@ describe("host Noise static key TOFU pin", () => {
     vi.stubGlobal("fetch", () =>
       Promise.resolve(
         new Response(
-          JSON.stringify({ hosts: [item("host-1", "pk-ROTATED")] }),
+          JSON.stringify({ hosts: [item("host-1", "pk-ROTATED", undefined)] }),
           {
             status: 200,
             headers: { "content-type": "application/json" },
           },
+        ),
+      ),
+    );
+
+    const result = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "bearer",
+    );
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") throw new Error("expected an ok result");
+    expect(result.response.hosts).toEqual([]);
+  });
+});
+
+describe("host post-quantum identity key pin", () => {
+  function install(store: HostKeyPinStore): HostKeyPinMismatchError[] {
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store,
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    return mismatches;
+  }
+
+  it("pins K on first sight and admits the host", async () => {
+    const { store, pqPins } = memoryStore({}, {});
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-1")),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(pqPins).toEqual({ "host-1": pqKeyWire("pq-1") });
+    expect(mismatches).toEqual([]);
+  });
+
+  it("admits a host whose K matches the pin", async () => {
+    const { store } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-1")),
+    ]);
+
+    expect(admitted).toHaveLength(1);
+    expect(mismatches).toEqual([]);
+  });
+
+  it("refuses a different K through the existing changed-key path and keeps the pin", async () => {
+    const { store, pqPins } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-IMPOSTER")),
+      item("host-2", "pk-2", pqKeyWire("pq-2")),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-2"]);
+    expect(pqPins["host-1"]).toBe(pqKeyWire("pq-1"));
+    expect(mismatches).toHaveLength(1);
+    expect(mismatches[0]).toBeInstanceOf(HostKeyPinMismatchError);
+    expect(mismatches[0]?.hostId).toBe("host-1");
+  });
+
+  it.each([
+    ["omits the field", undefined],
+    ["answers null", null],
+  ])(
+    "keeps the remembered K for a row that %s, admits the row with that K, and says nothing",
+    async (_name, pq) => {
+      const { store, pqPins } = memoryStore(
+        { "host-1": "pk-1" },
+        { "host-1": pqKeyWire("pq-1") },
+      );
+      const mismatches = install(store);
+
+      const admitted = await applyHostKeyPins([item("host-1", "pk-1", pq)]);
+
+      expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+      expect(admitted[0]?.pqPublicKey).toBe(pqKeyWire("pq-1"));
+      expect(pqPins["host-1"]).toBe(pqKeyWire("pq-1"));
+      expect(mismatches).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["omits the field", undefined],
+    ["answers null", null],
+  ])(
+    "admits a never-keyed host whose row %s, pinning nothing",
+    async (_name, pq) => {
+      const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+      const mismatches = install(store);
+
+      const admitted = await applyHostKeyPins([item("host-1", "pk-1", pq)]);
+
+      expect(admitted).toHaveLength(1);
+      expect(pqPins).toEqual({});
+      expect(mismatches).toEqual([]);
+    },
+  );
+
+  it("pins K the first time a host that was pinned without one gains it", async () => {
+    const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-1")),
+    ]);
+
+    expect(admitted).toHaveLength(1);
+    expect(pqPins).toEqual({ "host-1": pqKeyWire("pq-1") });
+    expect(mismatches).toEqual([]);
+  });
+
+  it("after a re-enrolment the person's one removal of the host's pin lets the new S and K pin together in a single read, with no second changed-key refusal", async () => {
+    const { store, pins, pqPins } = memoryStore(
+      { "host-1": "pk-OLD" },
+      { "host-1": pqKeyWire("pq-OLD") },
+    );
+    const mismatches = install(store);
+
+    // The remedy the refusal names: remove the host's record. Both halves.
+    delete pins["host-1"];
+    delete pqPins["host-1"];
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-NEW", pqKeyWire("pq-NEW")),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(pins).toEqual({ "host-1": "pk-NEW" });
+    expect(pqPins).toEqual({ "host-1": pqKeyWire("pq-NEW") });
+    expect(mismatches).toEqual([]);
+  });
+
+  it("ignores a K learned under another S: once the new S is remembered the new K pins on first sight with no refusal", async () => {
+    const { store, pqPins, pqBoundTo } = memoryStore(
+      { "host-1": "pk-S2" },
+      { "host-1": pqKeyWire("pq-UNDER-S1") },
+    );
+    pqBoundTo["host-1"] = "pk-S1";
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-S2", pqKeyWire("pq-UNDER-S2")),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(mismatches).toEqual([]);
+    expect(pqPins["host-1"]).toBe(pqKeyWire("pq-UNDER-S2"));
+    expect(pqBoundTo["host-1"]).toBe("pk-S2");
+  });
+
+  it("a K under another S is not held for a missing-K row: it is admitted without that K", async () => {
+    const { store, pqBoundTo } = memoryStore(
+      { "host-1": "pk-S2" },
+      { "host-1": pqKeyWire("pq-UNDER-S1") },
+    );
+    pqBoundTo["host-1"] = "pk-S1";
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-S2", undefined),
+    ]);
+
+    expect(admitted).toHaveLength(1);
+    expect(mismatches).toEqual([]);
+  });
+
+  it("refuses the loser of two concurrent first-sight K pins", async () => {
+    const { store, pqPins } = memoryStore({}, {});
+    const mismatches = install(store);
+
+    const [first, second] = await Promise.all([
+      applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-REAL"))]),
+      applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-IMPOSTER"))]),
+    ]);
+
+    const admitted = [...first, ...second];
+    expect(admitted).toHaveLength(1);
+    expect(pqPins["host-1"]).toBe(admitted[0]?.pqPublicKey);
+    expect(mismatches).toHaveLength(1);
+  });
+
+  it("through the direct fetch a row without K keeps the remembered K and is admitted with it, beside an unrelated host", async () => {
+    const { store } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    const mismatches = install(store);
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            hosts: [
+              item("host-1", "pk-1", undefined),
+              item("host-2", "pk-2", undefined),
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+
+    const result = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "bearer",
+    );
+
+    if (result.kind !== "ok") throw new Error("expected an ok result");
+    const byId = new Map(
+      result.response.hosts.map((host) => [host.hostId, host.pqPublicKey]),
+    );
+    expect(byId.get("host-1")).toBe(pqKeyWire("pq-1"));
+    expect(byId.get("host-2") ?? null).toBeNull();
+    expect(mismatches).toEqual([]);
+  });
+
+  it("a first-write loser is refused as a different K and leaves the winner pinned", async () => {
+    const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+    const mismatches = install(store);
+    await applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-WINNER"))]);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-LOSER")),
+    ]);
+
+    expect(admitted).toEqual([]);
+    expect(mismatches).toHaveLength(1);
+    expect(pqPins["host-1"]).toBe(pqKeyWire("pq-WINNER"));
+  });
+
+  it.each(MALFORMED_PQ_KEYS.map((key) => [key.length, key] as const))(
+    "never pins, remembers or passes on a malformed K (length %i), and raises no changed-key report",
+    async (_length, malformed) => {
+      const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+      const pinPq = vi.fn(store.pinPq);
+      const mismatches: HostKeyPinMismatchError[] = [];
+      installHostKeyPinStore({
+        store: { ...store, pinPq },
+        onMismatch: (error) => mismatches.push(error),
+        onPinWriteFailed: () => undefined,
+      });
+
+      const admitted = await applyHostKeyPins([
+        item("host-1", "pk-1", malformed),
+      ]);
+
+      expect(pinPq).not.toHaveBeenCalled();
+      expect(pqPins).toEqual({});
+      expect(mismatches).toEqual([]);
+      // Visible but unusable: the row stays, and no dial may use its K.
+      expect(admitted.map((host) => host.pqPublicKey)).toEqual([malformed]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", malformed)).toBe(false);
+    },
+  );
+
+  it("a malformed K does not replace a remembered K, and the valid K stays in force afterwards", async () => {
+    const { store, pqPins } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    const mismatches = install(store);
+
+    await applyHostKeyPins([item("host-1", "pk-1", "not-base64!!")]);
+    const later = await applyHostKeyPins([item("host-1", "pk-1", undefined)]);
+
+    expect(pqPins["host-1"]).toBe(pqKeyWire("pq-1"));
+    expect(later[0]?.pqPublicKey).toBe(pqKeyWire("pq-1"));
+    expect(mismatches).toEqual([]);
+  });
+
+  it("a K whose durable write failed is still held for this process: a later row with no K keeps it, and another valid K is refused", async () => {
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const writeFailures: string[] = [];
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        pinPq: () => Promise.reject(new Error("read-only userData")),
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: (hostId) => writeFailures.push(hostId),
+    });
+
+    await applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-1"))]);
+    expect(writeFailures).toEqual(["host-1"]);
+
+    const keyless = await applyHostKeyPins([item("host-1", "pk-1", undefined)]);
+    expect(keyless[0]?.pqPublicKey).toBe(pqKeyWire("pq-1"));
+    expect(mismatches).toEqual([]);
+
+    const other = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-2")),
+    ]);
+    expect(other).toEqual([]);
+    expect(mismatches.map((error) => error.hostId)).toEqual(["host-1"]);
+  });
+
+  it("a failed K write is reported and the host is admitted; a later missing-K row is admitted without a mismatch", async () => {
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const writeFailures: string[] = [];
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        pinPq: () => Promise.reject(new Error("read-only userData")),
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: (hostId) => writeFailures.push(hostId),
+    });
+
+    await applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-1"))]);
+    expect(writeFailures).toEqual(["host-1"]);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", undefined),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(mismatches).toEqual([]);
+  });
+
+  it("drops a K-changed host from the registry read itself", async () => {
+    const { store } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    install(store);
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            hosts: [item("host-1", "pk-1", pqKeyWire("pq-ROTATED"))],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
         ),
       ),
     );

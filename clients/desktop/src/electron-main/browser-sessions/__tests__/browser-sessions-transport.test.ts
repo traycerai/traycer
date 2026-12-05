@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
@@ -11,6 +15,10 @@ import {
   type HostDirectoryEntry,
   type HostKind,
 } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   hostListItemToDirectoryEntry,
   type RemoteHostDirectoryEntry,
@@ -38,7 +46,10 @@ const remote = vi.hoisted(() => {
     start,
     close,
     createRemoteHostTransport: vi.fn(
-      (_options: { readonly opensReleasedWay: () => boolean }) => ({
+      (_options: {
+        readonly opensReleasedWay: () => boolean;
+        readonly onHostPqKeyDigest: (digest: Uint8Array) => void;
+      }) => ({
         session: { start, close },
         streamClient: {},
       }),
@@ -70,7 +81,10 @@ vi.mock("@traycer-clients/shared/host-transport/ws-stream-client", () => ({
   },
 }));
 
-import { openBrowserSessionsTransport } from "../browser-sessions-transport";
+import {
+  browserSessionsTransportKey,
+  openBrowserSessionsTransport,
+} from "../browser-sessions-transport";
 
 const BEARER: BearerSourceProvider = () => ({
   getBearerToken: () => "bearer-token",
@@ -96,6 +110,9 @@ const DEPS = {
   hostTokens: HOST_TOKENS,
 };
 
+const ROW_S = staticKeyHex("browser-transport");
+const ROW_K = pqKeyWire("browser-transport");
+
 function remoteEntry(
   kind: "personal" | "sandbox" | "team",
   ownerId: string | null,
@@ -105,7 +122,8 @@ function remoteEntry(
     displayName: "Remote",
     platform: "linux",
     kind: kind === "sandbox" ? "sandbox" : "personal",
-    publicKey: "cHVibGljS2V5",
+    publicKey: ROW_S,
+    pqPublicKey: ROW_K,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatePolicy: "auto",
     status: {
@@ -173,6 +191,7 @@ const ENTRY_OF_KIND: Readonly<Record<HostKind, () => HostDirectoryEntry>> = {
 };
 
 beforeEach(() => {
+  clearHostKeyPinStore();
   wsStream.constructed.mockClear();
   wsStream.close.mockClear();
   remote.createRemoteHostTransport.mockClear();
@@ -224,6 +243,38 @@ describe("openBrowserSessionsTransport", () => {
 
     transport?.close();
     expect(remote.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens a personal remote host's transport with the row's K and a digest observer that holds the digest for that host and S", () => {
+    openBrowserSessionsTransport(remoteEntry("personal", null), "user-1", DEPS);
+
+    const options = remote.createRemoteHostTransport.mock.calls.at(0)?.[0];
+    expect(options).toMatchObject({
+      hostPublicKey: ROW_S,
+      hostPqPublicKey: ROW_K,
+    });
+    // A digest learned from an old-handshake answer refuses a later different K for this host and S.
+    const digest = new Uint8Array(32).fill(7);
+    options?.onHostPqKeyDigest(digest);
+    expect(acceptHostPqKeyForDial("host-r", ROW_S, null)).toBe(false);
+  });
+
+  it("gives two spellings of one S the same transport key", () => {
+    const s32 = Uint8Array.from({ length: 32 }, (_, index) => 0x60 + index);
+    const hexRow = {
+      ...remoteEntry("personal", "user-1"),
+      publicKey: Array.from(s32, (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join(""),
+    };
+    const base64Row = {
+      ...hexRow,
+      publicKey: Buffer.from(s32).toString("base64"),
+    };
+
+    expect(browserSessionsTransportKey(base64Row)).toBe(
+      browserSessionsTransportKey(hexRow),
+    );
   });
 
   it("reads the target's row afresh for every open, so a row that left the person is sent no sign-in", () => {

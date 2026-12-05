@@ -44,7 +44,7 @@ export const linkLoginAlreadySignedInToast =
   scopedToastChannel("link-login")("already-signed-in");
 
 /**
- * A host this client refused because its published Noise static key no longer
+ * A host this client refused because its published key no longer
  * matches the one pinned on first sight (browser-security-hardening H11), and
  * a certificate a server presented that this machine does not trust. Both are
  * per-entity: repeated refusals of the same host or the same server say the

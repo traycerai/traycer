@@ -1,3 +1,5 @@
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { NOISE_SUITE_V1 } from "@traycer/protocol/crypto/noise";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -35,8 +37,9 @@ const remoteHost = {
   websocketUrl: "wss://relay.example.test/attach",
   version: "1.0.0",
   transportDialability: "dialable",
-  publicKey: "public-key",
+  publicKey: staticKeyHex("public-key"),
   owner: null,
+  pqPublicKey: null,
   relayFuseGrace: false,
   sandbox: null,
   remoteStatus: {
@@ -72,6 +75,7 @@ function remoteIdentity(userId: string): RemoteSessionIdentity {
     hostId: remoteHost.hostId,
     userId,
     hostPublicKey,
+    hostPqPublicKey: null,
     relayAttachUrl,
     authRecovery: "revalidate",
     authEpoch: "notification-refresh-context",
@@ -127,7 +131,7 @@ function readyRemoteSession(): FakeRemoteSession {
     getMethodSupport: () => "supported",
     getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
     subscribeMethodSupport: () => () => undefined,
-    noiseSuite: () => null,
+    noiseSuite: () => NOISE_SUITE_V1,
     terminalFatal: () => null,
     close: () => {
       closeCalls += 1;
@@ -354,6 +358,7 @@ describe("refreshConnectedAccountSettings", () => {
       userId: "viewer-1",
       websocketUrl: localWebsocketUrl,
       publicKey: "",
+      pqPublicKey: null,
       authnBaseUrl: "",
       authRecovery: "revalidate",
     };

@@ -1,4 +1,9 @@
 import {
+  canonicalHostStaticKey,
+  holdHostPqKeyDigest,
+  resolveHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
@@ -19,6 +24,7 @@ import {
 import { sandboxFreezeOf } from "@/lib/host/host-messenger";
 import {
   isRemoteHostDirectoryEntry,
+  projectHeldHostPqKey,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -118,6 +124,12 @@ const PLACEHOLDER_REMOTE_STATUS: HostStatusDTO = {
 function remotePublicKeyOf(target: HostDirectoryEntry | null): string | null {
   return target !== null && isRemoteHostDirectoryEntry(target)
     ? target.publicKey
+    : null;
+}
+
+function remotePqPublicKeyOf(target: HostDirectoryEntry | null): string | null {
+  return target !== null && isRemoteHostDirectoryEntry(target)
+    ? target.pqPublicKey
     : null;
 }
 
@@ -348,6 +360,12 @@ export function buildHostStreamClient(params: {
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
+      hostPqPublicKey: params.target.pqPublicKey,
+      onHostPqKeyDigest: holdHostPqKeyDigest.bind(
+        null,
+        params.target.hostId,
+        params.target.publicKey,
+      ),
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: liveOpensReleasedWay(
@@ -531,9 +549,10 @@ export function buildHostStreamClient(params: {
  * entry does not tear down an active stream session.
  */
 export function useHostStreamClientBindingFor(
-  target: HostDirectoryEntry | null,
+  observedTarget: HostDirectoryEntry | null,
   auth: StreamAuthRevalidator | null,
 ): HostStreamClientBinding | null {
+  const target = projectHeldHostPqKey(observedTarget);
   const runtimeBinding = useHostBinding();
   if (runtimeBinding === null) {
     throw new Error(
@@ -549,7 +568,10 @@ export function useHostStreamClientBindingFor(
   const endpointWebsocketUrl = target?.websocketUrl ?? null;
   const endpointKind = target?.kind ?? null;
   const endpointVersion = target?.version ?? null;
-  const endpointPublicKey = remotePublicKeyOf(target);
+  const offeredPublicKey = remotePublicKeyOf(target);
+  const endpointPublicKey =
+    offeredPublicKey === null ? null : canonicalHostStaticKey(offeredPublicKey);
+  const endpointPqPublicKey = remotePqPublicKeyOf(target);
   // Null while nothing can be dialed; otherwise the user, the host, its address
   // and its owner.
   const dialKey = hostStreamTransportKeyFor(target, userId);
@@ -604,6 +626,7 @@ export function useHostStreamClientBindingFor(
       authnBaseUrl,
       dialKey,
       endpointPublicKey,
+      endpointPqPublicKey,
       globalClient,
       hostTokens,
       releaseHeldLease,
@@ -640,6 +663,14 @@ export function useHostStreamClientBindingFor(
       return;
     }
     releaseHeldLease();
+    const effectivePqPublicKey =
+      endpointKind === "remote" && endpointPublicKey !== null
+        ? resolveHeldHostPqKey(
+            endpointHostId,
+            endpointPublicKey,
+            endpointPqPublicKey,
+          )
+        : endpointPqPublicKey;
     const endpoint = {
       hostId: endpointHostId,
       websocketUrl: endpointWebsocketUrl,
@@ -666,6 +697,7 @@ export function useHostStreamClientBindingFor(
             version: null,
             transportDialability: "dialable",
             publicKey: endpointPublicKey,
+            pqPublicKey: effectivePqPublicKey,
             remoteStatus: PLACEHOLDER_REMOTE_STATUS,
             // Fabricated endpoint, not a directory verdict: never in fuse grace.
             relayFuseGrace: false,
@@ -696,6 +728,7 @@ export function useHostStreamClientBindingFor(
         userId,
         websocketUrl: endpointWebsocketUrl,
         publicKey: endpointPublicKey ?? "",
+        pqPublicKey: effectivePqPublicKey,
         authnBaseUrl,
         authRecovery: auth === null ? "terminal" : "revalidate",
       },
@@ -753,6 +786,7 @@ export function useHostStreamClientBindingFor(
     endpointHostId,
     endpointKind,
     endpointPublicKey,
+    endpointPqPublicKey,
     endpointVersion,
     endpointWebsocketUrl,
     globalClient,
@@ -869,7 +903,7 @@ export function useHostStreamClientBindingFor(
       if (endpointKind !== "remote") return;
       rebuildBackoff.clearStreak();
       setRebuildNonce((nonce) => nonce + 1);
-    }, [endpointKind, rebuildBackoff]),
+    }, [endpointKind, rebuildBackoff, setRebuildNonce]),
   );
 
   return dialKey === null || binding?.client.isClosed() === true

@@ -1,4 +1,5 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
 import {
   isConfirmedTransportRefusal,
@@ -225,7 +226,11 @@ export function remoteAwareOwnerIdentity(
       "remote",
       target.hostId,
       userId,
-      target.publicKey,
+      admittedHostKeyIdentity(
+        target.hostId,
+        target.publicKey,
+        target.pqPublicKey,
+      ),
       target.websocketUrl ?? "",
     ].join(SEPARATOR);
   }

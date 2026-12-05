@@ -20,9 +20,24 @@ import {
   WsStreamClient,
   type ParamsOf,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
+import { HOST_HAS_PQ_KEY_FATAL_CODE } from "@traycer/protocol/host-transport/remote/noise-channel";
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  acquireRemoteSession,
+  retireAllRemoteSessions,
+} from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import {
   usePrListSubscription,
+  usePrListSubscriptionForClient,
   __resetPrListSubscriptionsForTesting,
 } from "../use-pr-list-subscription";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -311,6 +326,148 @@ describe("usePrListSubscription", () => {
     // Unmounting the last (background) subscriber tears its session down too.
     unmountBackground();
     expect(backgroundSession.closed).toBe(true);
+  });
+
+  it("shows a stream that ended because the host has a key this connection was not given as the ordinary stream failure, through the real shared stream adapter, with neither the internal code nor key wording", async () => {
+    // The raw fatal is injected UNDER the adapter the app really builds for a
+    // remote host, so the copy the hook shows is the adapter's output.
+    const adapter = new RemoteStreamClient({
+      subscribeWithParamsProvider: (method: string, provider: () => unknown) =>
+        mockWsStreamClient.subscribe(method as never, provider() as never),
+      isClosed: () => false,
+      onClosed: () => () => undefined,
+    } as never);
+    const adaptedWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <StreamRuntimeContext.Provider
+          value={{ wsStreamClient: adapter, hostId: null, retain: null }}
+        >
+          {children}
+        </StreamRuntimeContext.Provider>
+      </QueryClientProvider>
+    );
+    const { result } = renderHook(
+      () =>
+        usePrListSubscription({
+          hostId: "host1",
+          epicId: "epic1",
+          mode: "foreground",
+          enabled: true,
+        }),
+      { wrapper: adaptedWrapper },
+    );
+    await waitFor(() => {
+      expect(mockWsStreamClient.subscribeCallCount).toBe(1);
+    });
+    const session = mockWsStreamClient.getSession("pr.subscribeListForEpic", {
+      epicId: "epic1",
+      mode: "foreground",
+    });
+    if (session === undefined) throw new Error("expected a session");
+
+    act(() => {
+      session.emitStatus("closed", {
+        kind: "fatalError",
+        details: {
+          code: HOST_HAS_PQ_KEY_FATAL_CODE,
+          reason:
+            "The host has a post-quantum key this connection was not given",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+        signInVerdict: null,
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.error).not.toBeNull();
+    });
+    const message = result.current.error?.message ?? "";
+    expect(message).toBe(
+      "The Pull Requests stream failed (RPC_ERROR): Remote session is closed",
+    );
+  });
+
+  it("shows a subscription requested after its session's host key was learned as the existing closed-stream failure, through the real cache view and adapter", async () => {
+    const sHex = staticKeyHex("pr-hook-retired");
+    // A real session closes when its key is learned; the host-explicit hook
+    // takes the (now closed) client as an argument and still reaches the
+    // retired view's late-subscribe reason through the same projector.
+    let closed = false;
+    const session = {
+      start: () => undefined,
+      isClosed: () => closed,
+      isReady: () => true,
+      isSilentFor: () => false,
+      sendUnary: () => Promise.resolve({}),
+      subscribe: () => {
+        throw new Error("a retired view must not reach the session");
+      },
+      subscribeAtVersion: () => {
+        throw new Error("a retired view must not reach the session");
+      },
+      subscribeWithParamsProvider: () => {
+        throw new Error("a retired view must not reach the session");
+      },
+      subscribeWithParamsProviderAtVersion: () => {
+        throw new Error("a retired view must not reach the session");
+      },
+      notifyBearerRotated: () => undefined,
+      notifyCloudVerdictChanged: () => undefined,
+      wake: () => undefined,
+      forceReconnect: () => undefined,
+      redialIfWaiting: () => undefined,
+      onClosed: () => () => undefined,
+      subscribeAvailabilityRecovered: () => () => undefined,
+      subscribeReadinessLost: () => () => undefined,
+      getMethodSupport: () => "unknown",
+      getMethodSchemaVersion: () => null,
+      subscribeMethodSupport: () => () => undefined,
+      noiseSuite: () => 1,
+      terminalFatal: () => null,
+      close: () => {
+        closed = true;
+      },
+    };
+    const view = acquireRemoteSession(
+      {
+        hostId: "host1",
+        userId: "user-1",
+        hostPublicKey: sHex,
+        hostPqPublicKey: null,
+        relayAttachUrl: "wss://relay.test/attach",
+        authRecovery: "revalidate",
+        authEpoch: "lease-1",
+        openAuth: "session-grant-or-sign-in",
+      },
+      { proactiveWakeEligible: true },
+      () => session as never,
+    );
+    acceptHostPqKeyForDial("host1", sHex, pqKeyWire("pr-hook-retired"));
+    const adapter = new RemoteStreamClient(view);
+    expect(adapter.isClosed()).toBe(true);
+
+    const { result } = renderHook(
+      () =>
+        usePrListSubscriptionForClient({
+          hostId: "host1",
+          epicId: "epic1",
+          mode: "foreground",
+          enabled: true,
+          client: adapter,
+        }),
+      { wrapper: createWrapper() },
+    );
+
+    await waitFor(() => {
+      expect(result.current.error).not.toBeNull();
+    });
+    const message = result.current.error?.message ?? "";
+    expect(message.toLowerCase()).not.toContain("superseded");
+    expect(message.toLowerCase()).not.toContain("post-quantum");
+    expect(message).toContain("CLIENT_CLOSED");
+    clearHostKeyPinStore();
+    retireAllRemoteSessions();
   });
 
   it("flipping enabled from true to false tears down the underlying session (renderer-side proof that a whole-sidebar collapse unsubscribes)", async () => {

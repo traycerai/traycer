@@ -56,6 +56,7 @@ function physicalHost(owner: HostOwnerPrincipal): RemoteHostDirectoryEntry {
     version: "1.2.3",
     transportDialability: "dialable",
     publicKey: "physical-host-key",
+    pqPublicKey: null,
     relayFuseGrace: false,
     owner,
     sandbox: null,

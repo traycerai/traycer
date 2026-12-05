@@ -118,7 +118,7 @@ const REFRESH_URL = "http://localhost:5005/api/v3/auth/refresh";
  * absence/presence assertions below are made.
  */
 const HOSTS_URL =
-  "http://localhost:5005/api/v3/hosts?include=sandboxState%2Cowner";
+  "http://localhost:5005/api/v3/hosts?include=sandboxState%2Cowner%2CpqKey";
 
 const localSnapshot: LocalHostSnapshot = {
   hostId: "desktop-pid-1",

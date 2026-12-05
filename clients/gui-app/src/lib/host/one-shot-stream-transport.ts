@@ -1,6 +1,8 @@
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostPqKeyConflictsWithDigest } from "@traycer-clients/shared/host-client/host-key-pin";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostEndpointProvider } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -66,6 +68,16 @@ export function openOneShotStreamTransport(params: {
     watchHostTokens: false,
   });
   if (wsStreamClient === null) {
+    if (
+      isRemoteHostDirectoryEntry(params.target) &&
+      hostPqKeyConflictsWithDigest(
+        params.target.hostId,
+        params.target.publicKey,
+        params.target.pqPublicKey,
+      )
+    ) {
+      throw new Error("Remote session is closed");
+    }
     // Two refusals map here: a remote target whose registry-published public
     // key does not decode (a corrupt row), or the transport bearer gate
     // finding no presentable credential (a null/released/empty lease - e.g.

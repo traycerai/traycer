@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createResponderHandshake,
+  createResponderHandshakeV2,
   DEFAULT_REPLAY_WINDOW_SIZE,
   generateStaticKeyPair,
+  NOISE_V2_MESSAGE0_BYTES,
   NoiseSession,
   type NoiseKeyPair,
 } from "@traycer/protocol/crypto/noise";
+import {
+  generateXWingKeyPair,
+  xwingDecapsulate,
+} from "@traycer/protocol/crypto/pq";
 import {
   defineVersionedRpcRegistry,
   type VersionedRpcRegistry,
@@ -207,6 +213,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 
 class FakeRelay {
   private readonly keys: NoiseKeyPair = generateStaticKeyPair();
+  private readonly pqKeys = generateXWingKeyPair();
   readonly legs: Leg[] = [];
   readonly sessions: HostSession[] = [];
   readonly resumes: number[] = [];
@@ -238,6 +245,10 @@ class FakeRelay {
     leg.closed = true;
     leg.onerror?.();
     leg.onclose?.(1006, "");
+  }
+
+  get pqPublicKeyWire(): string {
+    return Buffer.from(this.pqKeys.publicKey).toString("base64");
   }
 
   get publicKey(): Uint8Array {
@@ -379,10 +390,20 @@ class FakeRelay {
     data: Uint8Array,
   ): Promise<void> {
     if (session.noise === null) {
-      const handshake = await createResponderHandshake(
-        this.keys,
-        NOISE_PROLOGUE,
-      );
+      const handshake =
+        data.byteLength === NOISE_V2_MESSAGE0_BYTES
+          ? await createResponderHandshakeV2(
+              this.keys,
+              {
+                publicKey: this.pqKeys.publicKey,
+                decapsulate: (ciphertext) =>
+                  Promise.resolve(
+                    xwingDecapsulate(this.pqKeys.seed, ciphertext),
+                  ),
+              },
+              NOISE_PROLOGUE,
+            )
+          : await createResponderHandshake(this.keys, NOISE_PROLOGUE);
       await handshake.readMessage(data);
       const msg1 = await handshake.writeMessage(new Uint8Array(0));
       session.noise = NoiseSession.fromHandshake(
@@ -814,6 +835,8 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
       relayAttachUrl: ATTACH_URL,
       authnBaseUrl: "https://authn.test",
       hostPublicKey: Buffer.from(relay.publicKey).toString("hex"),
+      hostPqPublicKey: relay.pqPublicKeyWire,
+      onHostPqKeyDigest: () => undefined,
       bearer,
       hostTokens,
       door: null,

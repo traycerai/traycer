@@ -82,6 +82,7 @@ describe("hostAppVersionFromDirectoryEntry", () => {
       transportDialability: "dialable",
       publicKey: "pk",
       owner: null,
+      pqPublicKey: null,
       relayFuseGrace: false,
       sandbox: null,
       remoteStatus: {

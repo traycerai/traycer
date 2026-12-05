@@ -1,3 +1,12 @@
+import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+  resolveHeldHostPqKey,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
@@ -2941,5 +2950,115 @@ describe("HostDirectoryService boot-ordering convergence", () => {
       transportDialability: "dialable",
       websocketUrl: localSnapshot.websocketUrl,
     });
+  });
+});
+
+describe("HostDirectoryService host-key admission", () => {
+  function listItem(
+    hostId: string,
+    publicKey: string,
+    pqPublicKey: string | null,
+  ): HostListItem {
+    return {
+      hostId,
+      displayName: hostId,
+      platform: "linux",
+      kind: "personal",
+      publicKey,
+      ...(pqPublicKey === null ? {} : { pqPublicKey }),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "2.0.0",
+        lastSeenAt: null,
+      },
+      updatePolicy: "manual",
+    };
+  }
+
+  const entriesOf = (items: readonly HostListItem[]): HostDirectoryEntry[] =>
+    items.map((item) =>
+      hostListItemToDirectoryEntry(item, "wss://relay.test/attach"),
+    );
+
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it("a key push for the current account does not re-emit the previous account's retained rows", async () => {
+    const sharedS = staticKeyHex("directory-shared");
+    const key = pqKeyWire("directory-shared");
+    const { host, push } = makeHostWithRegistryPush(null);
+    let context = "user-a";
+    let hang = false;
+    const fetcher: RemoteHostFetcher = () =>
+      hang
+        ? new Promise<RemoteHostFetchOutcome>(() => undefined)
+        : Promise.resolve({
+            kind: "hosts",
+            entries: entriesOf([
+              listItem("shared-host", sharedS, null),
+              listItem("a-only-host", staticKeyHex("directory-a-only"), null),
+            ]),
+          });
+    const directory = makeDirectory({
+      authContextId: () => context,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    expect(directory.snapshot().map((entry) => entry.hostId)).toContain(
+      "a-only-host",
+    );
+
+    hang = true;
+    context = "user-b";
+    const emitted: string[][] = [];
+    directory.onChange(() => {
+      emitted.push(directory.snapshot().map((entry) => entry.hostId));
+    });
+    push({
+      identityKey: "user-b",
+      response: { hosts: [listItem("shared-host", sharedS, key)] },
+    });
+    await vi.waitFor(() => {
+      expect(resolveHeldHostPqKey("shared-host", sharedS, null)).toBe(key);
+    });
+
+    expect(emitted.flat()).not.toContain("a-only-host");
+  });
+
+  it("the first K a listing elsewhere (Settings) supplies for a host in the directory reaches the directory's row and its listeners", async () => {
+    const hostS = staticKeyHex("directory-settings");
+    const key = pqKeyWire("directory-settings");
+    const { host } = makeHostWithRegistryPush(null);
+    const directory = makeDirectory({
+      authContextId: () => "user-a",
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: () =>
+        Promise.resolve({
+          kind: "hosts",
+          entries: entriesOf([listItem("settings-host", hostS, null)]),
+        }),
+    });
+    await directory.start();
+    const changed = vi.fn();
+    directory.onChange(changed);
+
+    expect(acceptHostPqKeyForDial("settings-host", hostS, key)).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(directory.findById("settings-host")).toMatchObject({
+        pqPublicKey: key,
+      });
+    });
+    expect(changed).toHaveBeenCalled();
   });
 });
