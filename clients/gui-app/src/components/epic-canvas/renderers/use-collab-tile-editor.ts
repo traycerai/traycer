@@ -1,8 +1,18 @@
 import { useEditor, type Editor } from "@tiptap/react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { Extension } from "@tiptap/core";
-import { Plugin } from "@tiptap/pm/state";
+import { Plugin, TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
-import { ySyncPluginKey } from "@tiptap/y-tiptap";
+import {
+  absolutePositionToRelativePosition,
+  ySyncPluginKey,
+} from "@tiptap/y-tiptap";
 import type { Awareness } from "y-protocols/awareness";
 import {
   buildArtifactExtensions,
@@ -11,6 +21,183 @@ import {
 } from "@/editor-core";
 import { AnchorReporter } from "@/editor-core/extensions/anchor-reporter-extension";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
+import {
+  prepareGuardedCollaborationTransaction,
+  type CollaborationBinding,
+  type PreparedCollaborationTransaction,
+} from "@/editor-core/prepare-collaboration-transaction";
+import {
+  artifactCollaborationRebindKey,
+  detachCollaborationViews,
+} from "@/editor-core/artifact-collaboration-rebind";
+import { captureCollaborationAnchors } from "@/editor-core/translate-collaboration-anchor";
+import {
+  drainEditorInput,
+  observeEditorChildChanges,
+  observeEditorDrainsChanged,
+} from "@/editor-core/editor-input-drain";
+import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
+import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
+import { holdEditorPresence } from "@/editor-core/awareness/editor-presence";
+import { readEditorSelection } from "@/editor-core/read-editor-selection";
+import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
+import {
+  artifactCaretAwarenessKey,
+  transferArtifactEditorPresence,
+} from "@/editor-core/extensions/build-artifact-extensions";
+import { captureReportIssueError } from "@/lib/report-issue-error-capture";
+import {
+  artifactImagesSettled,
+  subscribeArtifactImageSettlement,
+} from "@/hooks/artifacts/artifact-image-settlement-barrier";
+import type { EditorFocusHandover } from "./editor-focus-handover";
+
+const installingEditors = new WeakSet<Editor>();
+
+const ArtifactHandoffGuard = Extension.create({
+  name: "artifactHandoffGuard",
+  addProseMirrorPlugins() {
+    const guardedEditor = this.editor;
+    return [
+      new Plugin({
+        filterTransaction(transaction, state) {
+          if (
+            installingEditors.has(guardedEditor) &&
+            transaction.docChanged &&
+            transaction.getMeta(artifactCollaborationRebindKey) === undefined
+          ) {
+            // An appended transaction applies to the not-yet-installed state;
+            // a separate reentrant dispatch applies to the current view state.
+            if (state !== guardedEditor.view.state) return true;
+            throw new Error("Document transaction during editor handoff");
+          }
+          return true;
+        },
+      }),
+    ];
+  },
+});
+
+function withHandoffGuard(editor: Editor, install: () => void): void {
+  installingEditors.add(editor);
+  try {
+    install();
+  } finally {
+    installingEditors.delete(editor);
+  }
+}
+
+function withCleanup(action: () => void, cleanup: () => void): void {
+  try {
+    action();
+  } finally {
+    cleanup();
+  }
+}
+
+export interface PreparedEditorInstall {
+  readonly install: () => void;
+  readonly fallback: (error: unknown) => void;
+  readonly dispose: () => void;
+}
+
+export interface EditorHandoff {
+  readonly ownsBinding: (binding: CollaborationBinding) => boolean;
+  readonly drain: () => boolean;
+  readonly onInputSettled: (listener: () => void) => () => void;
+  readonly prepareInstall: (
+    binding: CollaborationBinding,
+  ) => PreparedEditorInstall | null;
+}
+
+function publishFocusedCursor(
+  editor: Editor,
+  binding: CollaborationBinding,
+): void {
+  const sync = editorYjsBinding(editor);
+  if (!editor.view.hasFocus() || sync === null || sync.doc !== binding.doc)
+    return;
+  const anchor: unknown = absolutePositionToRelativePosition(
+    editor.state.selection.anchor,
+    sync.type,
+    sync.mapping,
+  );
+  const head: unknown = absolutePositionToRelativePosition(
+    editor.state.selection.head,
+    sync.type,
+    sync.mapping,
+  );
+  binding.awareness.setLocalStateField("cursor", { anchor, head });
+}
+
+function readScrollAnchor(
+  editor: Editor,
+  scroller: HTMLElement | null,
+  prepared: PreparedCollaborationTransaction,
+) {
+  if (scroller === null || scroller.clientHeight <= 0) return null;
+  const rect = scroller.getBoundingClientRect();
+  const contentRect = editor.view.dom.getBoundingClientRect();
+  const point = editor.view.posAtCoords({
+    left: Math.max(rect.left, contentRect.left) + 1,
+    top: Math.max(rect.top, contentRect.top) + 1,
+  });
+  if (point === null) return null;
+  const oldPosition = TextSelection.near(editor.state.doc.resolve(point.pos));
+  return {
+    position: prepared.transaction.mapping.map(oldPosition.head),
+    top: editor.view.coordsAtPos(point.pos).top,
+  };
+}
+
+function rebuildEditor(
+  editor: Editor,
+  prepared: PreparedCollaborationTransaction | null,
+  recreate: () => void,
+  options: { reportFault: boolean; afterDestroy: () => void },
+): void {
+  try {
+    if (options.reportFault)
+      captureReportIssueError({
+        error: new Error("Editor installation failed"),
+        componentStack: null,
+        errorCode: null,
+        sourceAction: "Canvas tile",
+      });
+  } finally {
+    try {
+      editor.destroy();
+    } finally {
+      try {
+        options.afterDestroy();
+      } finally {
+        try {
+          prepared?.dispose();
+        } finally {
+          recreate();
+        }
+      }
+    }
+  }
+}
+
+function createEditorCallbackBridge(initial: {
+  readonly isWriteSealed: (() => boolean) | undefined;
+  readonly onCommentShortcut: ((editor: Editor) => boolean) | null;
+  readonly placeholderText: string;
+  readonly titlePlaceholderText: string;
+}) {
+  let current = initial;
+  return {
+    update: (next: typeof initial) => {
+      current = next;
+    },
+    isWriteSealed: () => current.isWriteSealed?.() === true,
+    comment: (editor: Editor) => current.onCommentShortcut?.(editor) ?? false,
+    placeholder: () => current.placeholderText,
+    titlePlaceholder: () => current.titlePlaceholderText,
+  };
+}
 
 interface UseCollabTileEditorParams {
   readonly doc: Y.Doc;
@@ -52,6 +239,11 @@ interface UseCollabTileEditorParams {
    * title line). Kind-agnostic.
    */
   readonly titlePlaceholderText: string;
+  readonly focusHandover?: EditorFocusHandover;
+  readonly scrollContainerRef?: RefObject<HTMLDivElement | null>;
+  readonly registerHandoff?: (
+    handoff: EditorHandoff,
+  ) => (() => void) | undefined;
 }
 
 /**
@@ -74,45 +266,59 @@ export function useCollabTileEditor(
     anchorScope,
     placeholderText,
     titlePlaceholderText,
+    focusHandover,
+    scrollContainerRef,
+    registerHandoff,
   } = params;
+  const [latest] = useState(() =>
+    createEditorCallbackBridge({
+      isWriteSealed,
+      onCommentShortcut,
+      placeholderText,
+      titlePlaceholderText,
+    }),
+  );
+  useLayoutEffect(() => {
+    latest.update({
+      isWriteSealed,
+      onCommentShortcut,
+      placeholderText,
+      titlePlaceholderText,
+    });
+  }, [
+    isWriteSealed,
+    latest,
+    onCommentShortcut,
+    placeholderText,
+    titlePlaceholderText,
+  ]);
+  const [generation, setGeneration] = useState(0);
+  const [fallbackBinding, setFallbackBinding] =
+    useState<CollaborationBinding | null>(null);
+  const composing = useRef(false);
+  const inputSettledListeners = useRef(new Set<() => void>());
+  if (
+    fallbackBinding !== null &&
+    fallbackBinding.doc === doc &&
+    fallbackBinding.fragment === fragment &&
+    fallbackBinding.awareness === awareness
+  )
+    setFallbackBinding(null);
+  const initialBinding = fallbackBinding ?? { doc, fragment, awareness };
 
   const editor = useEditor(
     {
       extensions: [
         ...buildArtifactExtensions({
-          doc,
-          fragment,
-          awareness,
+          doc: initialBinding.doc,
+          fragment: initialBinding.fragment,
+          awareness: initialBinding.awareness,
           user,
-          onCommentShortcut,
-          placeholderText,
-          titlePlaceholderText,
+          onCommentShortcut: latest.comment,
+          placeholderText: latest.placeholder,
+          titlePlaceholderText: latest.titlePlaceholder,
         }),
-        ...(isWriteSealed === undefined
-          ? []
-          : [
-              Extension.create({
-                name: "artifactBodyWriteSeal",
-                addProseMirrorPlugins() {
-                  return [
-                    new Plugin({
-                      filterTransaction(transaction) {
-                        if (!transaction.docChanged || !isWriteSealed())
-                          return true;
-                        const sync: unknown =
-                          transaction.getMeta(ySyncPluginKey);
-                        return (
-                          typeof sync === "object" &&
-                          sync !== null &&
-                          "isChangeOrigin" in sync &&
-                          sync.isChangeOrigin === true
-                        );
-                      },
-                    }),
-                  ];
-                },
-              }),
-            ]),
+        ArtifactHandoffGuard,
         ...(anchorScope === null
           ? []
           : [
@@ -135,30 +341,302 @@ export function useCollabTileEditor(
     },
     // `user.name` / `user.color` intentionally not in deps - caret identity
     // is advertised through awareness without a full editor rebuild.
-    // `onCommentShortcut` intentionally not in deps - the extension reads
-    // it via `this.options` so a callback identity flip does not require
-    // rebuilding the editor.
-    [
-      doc,
-      fragment,
-      awareness,
-      editable,
-      isWriteSealed,
-      anchorScope?.epicId,
-      anchorScope?.artifactId,
-      placeholderText,
-      titlePlaceholderText,
-    ],
+    // The shortcut and seal callbacks read their current values from refs.
+    [generation, anchorScope?.epicId, anchorScope?.artifactId],
   );
 
-  if (editor === null) return null;
-  // Tiptap can return the previous editor until its dependency effect runs.
-  // Never hand that view to a tile already bound to a different Y.Doc.
-  const syncState: unknown = ySyncPluginKey.getState(editor.state);
-  return typeof syncState === "object" &&
-    syncState !== null &&
-    "doc" in syncState &&
-    syncState.doc === doc
-    ? editor
-    : null;
+  useLayoutEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    editor.view.updateState(editor.state);
+  }, [editor, placeholderText, titlePlaceholderText]);
+
+  useLayoutEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    const nextEditable = editable;
+    if (editor.isEditable === nextEditable) return;
+    const selection = editor.view.hasFocus()
+      ? readEditorSelection(editor.view)
+      : null;
+    setArtifactEditorEditable(editor, nextEditable);
+    if (selection !== null && !selection.eq(editor.state.selection)) {
+      editor.view.dispatch(editor.state.tr.setSelection(selection));
+    }
+  }, [editor, editable, latest]);
+
+  useLayoutEffect(() => {
+    if (editor === null || editor.isDestroyed) return undefined;
+    const root = editor.view.dom;
+    let wakeQueued = false;
+    const wake = () => {
+      if (wakeQueued) return;
+      wakeQueued = true;
+      queueMicrotask(() => {
+        wakeQueued = false;
+        if (editor.isDestroyed) return;
+        for (const listener of inputSettledListeners.current) listener();
+      });
+    };
+    const isChild = (event: Event) =>
+      event.target instanceof Element &&
+      event.target.closest(".cm-editor") !== null;
+    const start = (event: CompositionEvent) => {
+      if (isChild(event)) return;
+      composing.current = true;
+    };
+    const end = (event: CompositionEvent) => {
+      if (!isChild(event)) composing.current = false;
+      wake();
+    };
+    const transaction = () => {
+      wake();
+    };
+    const endDrag = () => {
+      wake();
+    };
+    root.addEventListener("compositionstart", start);
+    root.addEventListener("compositionend", end);
+    root.addEventListener("dragend", endDrag);
+    editor.on("transaction", transaction);
+    const stopChildChanges = observeEditorChildChanges(editor, wake);
+    return () => {
+      root.removeEventListener("compositionstart", start);
+      root.removeEventListener("compositionend", end);
+      root.removeEventListener("dragend", endDrag);
+      editor.off("transaction", transaction);
+      stopChildChanges();
+      composing.current = false;
+    };
+  }, [editor]);
+
+  const prepareInstall = useCallback(
+    (binding: CollaborationBinding): PreparedEditorInstall | null => {
+      if (
+        editor === null ||
+        editor.isDestroyed ||
+        editor.view.composing ||
+        composing.current
+      )
+        return null;
+      let mutations = 0;
+      let outgoingMutations = 0;
+      let writingSuccessor = false;
+      const onMutation: Parameters<typeof binding.fragment.observeDeep>[0] = (
+        _events,
+        transaction,
+      ) => {
+        if (!writingSuccessor || transaction.origin !== ySyncPluginKey)
+          mutations += 1;
+      };
+      binding.fragment.observeDeep(onMutation);
+      let observing = true;
+      const stopObserving = () => {
+        if (!observing) return;
+        observing = false;
+        binding.fragment.unobserveDeep(onMutation);
+      };
+      const assertFresh = () => {
+        if (mutations !== 0 || outgoingMutations !== 0)
+          throw new Error("Binding changed during handoff");
+      };
+      let prepared: PreparedCollaborationTransaction | null;
+      try {
+        prepared = prepareGuardedCollaborationTransaction(
+          editor,
+          binding,
+          user,
+          {
+            assertFresh,
+            withWriteback: (write) => {
+              writingSuccessor = true;
+              withCleanup(write, () => {
+                writingSuccessor = false;
+              });
+            },
+          },
+        );
+      } catch {
+        stopObserving();
+        return null;
+      }
+      if (prepared === null) {
+        stopObserving();
+        return null;
+      }
+      const outgoingBinding = editorYjsBinding(editor);
+      const outgoingFragment = outgoingBinding?.type;
+      const outgoingDoc = outgoingBinding?.doc;
+      const observeOutgoingDoc =
+        outgoingDoc !== undefined && outgoingDoc !== binding.doc;
+      const observeOutgoing =
+        outgoingFragment !== undefined && outgoingFragment !== binding.fragment;
+      const onOutgoingMutation = () => {
+        outgoingMutations += 1;
+      };
+      const scroller = scrollContainerRef?.current ?? null;
+      const scrollTop = scroller?.scrollTop ?? 0;
+      let anchor: { readonly position: number; readonly top: number } | null =
+        null;
+      try {
+        anchor = readScrollAnchor(editor, scroller, prepared);
+      } catch {
+        anchor = null;
+      }
+      let status: "prepared" | "installed" | "disposed" | "failed" = "prepared";
+      const validate = () => status === "prepared" && !editor.isDestroyed;
+      return {
+        install: () => {
+          if (!validate()) throw new Error("Stale editor handoff");
+          status = "installed";
+          if (observeOutgoingDoc) outgoingDoc.on("update", onOutgoingMutation);
+          else if (observeOutgoing)
+            outgoingFragment.observeDeep(onOutgoingMutation);
+          withCleanup(
+            () => {
+              focusHandover?.capture(editor);
+              captureCollaborationAnchors(editor, prepared.transaction);
+              withHandoffGuard(editor, () => {
+                // Stop outgoing Yjs observers before ProseMirror retires cursor views.
+                outgoingBinding?.destroy();
+                const releaseCandidate = holdEditorPresence(
+                  binding.awareness,
+                  user,
+                );
+                withCleanup(() => {
+                  detachCollaborationViews(editor.view);
+                  transferArtifactEditorPresence(
+                    editor,
+                    binding.awareness,
+                    user,
+                  );
+                  assertFresh();
+                  editor.view.dispatch(prepared.transaction);
+                  assertFresh();
+                }, releaseCandidate);
+                publishFocusedCursor(editor, binding);
+                if (scroller !== null) {
+                  scroller.scrollTop =
+                    anchor === null
+                      ? scrollTop
+                      : scrollTop +
+                        editor.view.coordsAtPos(anchor.position).top -
+                        anchor.top;
+                }
+                assertFresh();
+              });
+            },
+            () => {
+              if (observeOutgoingDoc)
+                outgoingDoc.off("update", onOutgoingMutation);
+              else if (observeOutgoing)
+                outgoingFragment.unobserveDeep(onOutgoingMutation);
+              stopObserving();
+            },
+          );
+        },
+        dispose: () => {
+          if (status !== "prepared") return;
+          status = "disposed";
+          stopObserving();
+          prepared.dispose();
+        },
+        fallback: (error) => {
+          if (status === "disposed" || status === "failed") return;
+          status = "failed";
+          stopObserving();
+          setFallbackBinding(binding);
+          void error;
+          rebuildEditor(
+            editor,
+            prepared,
+            () => setGeneration((value) => value + 1),
+            {
+              reportFault: true,
+              afterDestroy: () => {},
+            },
+          );
+        },
+      };
+    },
+    [editor, focusHandover, scrollContainerRef, user],
+  );
+
+  const drain = useCallback(
+    () =>
+      editor !== null &&
+      !composing.current &&
+      !editor.view.composing &&
+      flushEditorDOM(editor.view) &&
+      artifactImagesSettled(editor) &&
+      drainEditorInput(editor),
+    [editor],
+  );
+  const ownsBinding = useCallback(
+    (binding: CollaborationBinding) => {
+      if (editor === null || editor.isDestroyed) return false;
+      const current = editorYjsBinding(editor);
+      return (
+        current?.doc === binding.doc &&
+        current.type === binding.fragment &&
+        artifactCaretAwarenessKey.getState(editor.state) === binding.awareness
+      );
+    },
+    [editor],
+  );
+  const onInputSettled = useCallback(
+    (listener: () => void) => {
+      inputSettledListeners.current.add(listener);
+      if (editor === null)
+        return () => {
+          inputSettledListeners.current.delete(listener);
+        };
+      const stopDrains = observeEditorDrainsChanged(editor, listener);
+      const stopImages = subscribeArtifactImageSettlement(editor, listener);
+      return () => {
+        inputSettledListeners.current.delete(listener);
+        stopDrains();
+        stopImages();
+      };
+    },
+    [editor],
+  );
+  useLayoutEffect(() => {
+    if (editor === null || registerHandoff === undefined) return undefined;
+    return registerHandoff({
+      ownsBinding,
+      drain,
+      onInputSettled,
+      prepareInstall,
+    });
+  }, [
+    drain,
+    editor,
+    onInputSettled,
+    ownsBinding,
+    prepareInstall,
+    registerHandoff,
+  ]);
+  const previousBodyProps = useRef({ doc, fragment, awareness });
+  useLayoutEffect(() => {
+    const previous = previousBodyProps.current;
+    if (
+      previous.doc === doc &&
+      previous.fragment === fragment &&
+      previous.awareness === awareness
+    )
+      return;
+    if (editor === null || editor.isDestroyed) return;
+    previousBodyProps.current = { doc, fragment, awareness };
+    if (ownsBinding({ doc, fragment, awareness })) return;
+    focusHandover?.capture(editor);
+    rebuildEditor(
+      editor,
+      null,
+      () => {
+        setFallbackBinding({ doc, fragment, awareness });
+        setGeneration((value) => value + 1);
+      },
+      { reportFault: false, afterDestroy: () => {} },
+    );
+  }, [editor, doc, fragment, awareness, focusHandover, ownsBinding]);
+  return editor;
 }

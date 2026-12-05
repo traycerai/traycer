@@ -1,4 +1,6 @@
 import { editorYjsBinding } from "@/editor-core/yjs-editor-positions";
+import { artifactCollaborationRebindKey } from "@/editor-core/artifact-collaboration-rebind";
+import { registerCollaborationAnchor } from "@/editor-core/translate-collaboration-anchor";
 import { useEditorOverlayAttachment } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
@@ -9,6 +11,7 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useRef,
+  useState,
 } from "react";
 import {
   autoUpdate,
@@ -116,6 +119,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   } = props;
 
   const draft = useDraftRange(epicId);
+  const [anchorKey] = useState(() => Symbol());
   const ownedDraft =
     draft !== null && draft.tileId === tileId && draft.artifactId === artifactId
       ? draft
@@ -245,12 +249,30 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
   // normal ProseMirror mapping and refresh those endpoints.
   useLayoutEffect(() => {
     if (!draftActive) return;
+    const unregisterAnchor = registerCollaborationAnchor(
+      editor,
+      anchorKey,
+      () => {
+        const current = useCommentThreadsStore.getState().draftByEpicId[epicId];
+        if (
+          current === null ||
+          current.tileId !== tileId ||
+          current.artifactId !== artifactId
+        )
+          return null;
+        return { range: current, relative: current.bodyRelativeRange };
+      },
+    );
     const handleTransaction = ({
       transaction,
+      appendedTransactions,
     }: {
       transaction: Transaction;
+      appendedTransactions?: readonly Transaction[];
     }) => {
-      if (!transaction.docChanged) return;
+      const rebinding =
+        transaction.getMeta(artifactCollaborationRebindKey) !== undefined;
+      if (!transaction.docChanged && !rebinding) return;
       const current =
         useCommentThreadsStore.getState().draftByEpicId[epicId] ?? null;
       if (
@@ -264,8 +286,15 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       // that document. Transactions from the successor cannot map old Yjs
       // positions and must not retire the still-owned composer.
       const binding = editorYjsBinding(editor);
-      if (binding !== null && binding.doc !== current.bodyDoc) return;
-      const mapped = remapDraftAnchor(editor, current, transaction);
+      if (!rebinding && binding !== null && binding.doc !== current.bodyDoc)
+        return;
+      const mapped = remapDraftAnchor(editor, current, transaction, {
+        anchorKey,
+        appendedTransactions: appendedTransactions ?? [],
+      });
+      // A deleted anchor cannot move to the new body, but its unsent text
+      // remains available for the ordinary restore path.
+      if (rebinding && mapped === null) return;
       if (mapped !== current) {
         setDraft(epicId, mapped === null ? null : { ...current, ...mapped });
       }
@@ -273,8 +302,9 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
     editor.on("transaction", handleTransaction);
     return () => {
       editor.off("transaction", handleTransaction);
+      unregisterAnchor();
     };
-  }, [draftActive, editor, epicId, setDraft, tileId, artifactId]);
+  }, [anchorKey, draftActive, editor, epicId, setDraft, tileId, artifactId]);
 
   const handleSubmit = useCallback(
     async (content: JsonContent) => {
@@ -308,6 +338,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
             editor,
             submitted.anchor,
             transaction,
+            { anchorKey: undefined, appendedTransactions: [] },
           );
         }
       };

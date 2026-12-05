@@ -147,6 +147,32 @@ describe("ArtifactQuotePopover editor-view lifecycle", () => {
     epicHandle.dispose();
   });
 
+  it("keeps its quote anchor on the same text after a handoff", async () => {
+    render(
+      <EpicSessionContext.Provider value={epicHandle}>
+        <QuotePickerHost />
+      </EpicSessionContext.Provider>,
+    );
+    await screen.findByRole("menu");
+    const coords = vi
+      .spyOn(editor.view, "coordsAtPos")
+      .mockReturnValue({ left: 0, right: 0, top: 0, bottom: 0 });
+    const paragraph = editor.schema.nodes.paragraph.create(
+      null,
+      editor.schema.text("Peer block"),
+    );
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insert(0, paragraph));
+    });
+    expect(onDone).not.toHaveBeenCalled();
+    const reference = floatingHarness.autoUpdate.mock.calls.at(-1)?.[0];
+    expect(reference).toBeDefined();
+    if (reference !== undefined && "getBoundingClientRect" in reference)
+      reference.getBoundingClientRect();
+    expect(coords).toHaveBeenCalledWith(13);
+    expect(editor.state.doc.textBetween(13, 15)).toBe("qu");
+  });
+
   it("keeps a blocked picker open without sending to chat", async () => {
     render(
       <EpicSessionContext.Provider value={epicHandle}>

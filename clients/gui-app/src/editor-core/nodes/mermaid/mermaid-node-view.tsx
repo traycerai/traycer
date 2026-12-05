@@ -8,12 +8,23 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import type { EditorView } from "@uiw/react-codemirror";
+import type { Transaction } from "@tiptap/pm/state";
+import { artifactCollaborationRebindKey } from "@/editor-core/artifact-collaboration-rebind";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
+import {
+  notifyEditorChildChange,
+  notifyEditorInputSettled,
+  registerEditorInputDrain,
+} from "@/editor-core/editor-input-drain";
+import { observeArtifactEditorEditable } from "@/editor-core/editor-editability";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { appLogger, describeLogErrorSummary } from "@/lib/logger";
@@ -55,24 +66,41 @@ interface RenderState {
   readonly error: string;
 }
 
+function diagramDisplayCode(
+  editing: boolean,
+  pending: boolean,
+  draft: string,
+  raw: string,
+): string {
+  return editing && pending ? draft : raw;
+}
+
 export function MermaidNodeView(props: NodeViewProps) {
   const { node, updateAttributes, selected, editor, getPos } = props;
   const rawCode = (node.attrs as { code?: string }).code ?? "";
+  const emptyCode = rawCode.trim().length === 0;
 
-  const editable = editor.isEditable;
+  const subscribeEditable = useCallback(
+    (notify: () => void) => observeArtifactEditorEditable(editor, notify),
+    [editor],
+  );
+  const editable = useSyncExternalStore(
+    subscribeEditable,
+    () => editor.isEditable,
+    () => false,
+  );
 
   // Auto-open the editor when the node mounts empty - promoted from a
   // bare ` ```mermaid ``` ` fence the user clearly wants to author. The
   // lazy initializer runs exactly once at mount so no effect-driven
   // setState is needed.
-  const [editing, setEditing] = useState<boolean>(
-    () => editable && rawCode.trim().length === 0,
-  );
+  const [editing, setEditing] = useState<boolean>(() => editable && emptyCode);
   // Draft seeds from the current code (or the placeholder for the
   // auto-open case) and is pushed to the Yjs attr on a debounce.
   const [draft, setDraft] = useState<string>(() =>
-    editable && rawCode.trim().length === 0 ? EMPTY_PLACEHOLDER : rawCode,
+    editable && emptyCode ? EMPTY_PLACEHOLDER : rawCode,
   );
+  const [pendingDraft, setPendingDraft] = useState(() => editable && emptyCode);
   const [render, setRender] = useState<RenderState>({
     status: "idle",
     svg: "",
@@ -86,45 +114,110 @@ export function MermaidNodeView(props: NodeViewProps) {
   const openFullscreen = () =>
     readEditorOverlayAnchor(editor, () => setFullscreenOpen(true));
 
-  const activeCode = editing ? draft : rawCode;
+  const activeCode = diagramDisplayCode(editing, pendingDraft, draft, rawCode);
 
   const draftRef = useRef(draft);
+  const sourceRef = useRef<EditorView | null>(null);
+  const resetSourceHistory = useRef<(() => void) | null>(null);
+  const setSourceView = useCallback(
+    (view: EditorView | null, reset: (() => void) | null) => {
+      sourceRef.current = view;
+      resetSourceHistory.current = reset;
+    },
+    [],
+  );
+  useEffect(() => {
+    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (transaction.getMeta(artifactCollaborationRebindKey) !== undefined)
+        resetSourceHistory.current?.();
+    };
+    editor.on("transaction", onTransaction);
+    return () => {
+      editor.off("transaction", onTransaction);
+    };
+  }, [editor]);
   const draftEdited = useRef(false);
-  const handleDraftChange = useCallback((code: string) => {
-    draftEdited.current = true;
-    setDraft(code);
-  }, []);
+  const pendingDraftRef = useRef(pendingDraft);
+  const onSourceUpdate = useCallback(
+    () => notifyEditorChildChange(editor),
+    [editor],
+  );
+  const handleDraftChange = useCallback(
+    (code: string) => {
+      if (!editor.isEditable) return;
+      draftEdited.current = true;
+      draftRef.current = code;
+      pendingDraftRef.current = true;
+      setPendingDraft(true);
+      setDraft(code);
+    },
+    [editor],
+  );
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
 
   const commitDraft = useCallback(
     (code: string) => {
+      if (!editor.isEditable) return;
       if (draftEdited.current || code !== EMPTY_PLACEHOLDER) {
         updateAttributes({ code });
-        return;
+      } else {
+        editor.commands.command(({ tr }) => {
+          const pos = getPos();
+          if (typeof pos !== "number") return false;
+          tr.setNodeMarkup(pos, undefined, { ...node.attrs, code });
+          tr.setMeta(AUTOMATIC_BODY_EDIT_META, true);
+          return true;
+        });
       }
-      editor.commands.command(({ tr }) => {
-        const pos = getPos();
-        if (typeof pos !== "number") return false;
-        tr.setNodeMarkup(pos, undefined, { ...node.attrs, code });
-        tr.setMeta(AUTOMATIC_BODY_EDIT_META, true);
-        return true;
-      });
+      const pos = getPos();
+      if (
+        typeof pos === "number" &&
+        editor.state.doc.nodeAt(pos)?.attrs.code === code &&
+        draftRef.current === code
+      ) {
+        pendingDraftRef.current = false;
+        setPendingDraft(false);
+        notifyEditorInputSettled(editor);
+      }
     },
     [editor, getPos, node.attrs, updateAttributes],
+  );
+
+  useLayoutEffect(
+    () =>
+      registerEditorInputDrain(editor, () => {
+        if (!editing) return true;
+        const source = sourceRef.current;
+        if (source?.composing || source?.compositionStarted) return false;
+        if (!pendingDraftRef.current) return true;
+        const pos = getPos();
+        if (typeof pos !== "number") return false;
+        const current = editor.state.doc.nodeAt(pos);
+        if (current === null || current.type.name !== "mermaidBlock")
+          return false;
+        if (current.attrs.code !== draftRef.current) {
+          commitDraft(draftRef.current);
+        } else {
+          pendingDraftRef.current = false;
+          setPendingDraft(false);
+        }
+        return editor.state.doc.nodeAt(pos)?.attrs.code === draftRef.current;
+      }),
+    [commitDraft, editing, editor, getPos],
   );
 
   // Debounced attribute commit - writes flow to Yjs at most every 300ms.
   const attrTimerRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!editing) return;
+    if (!editing || !editable || !pendingDraft) return;
     if (draft === rawCode) return;
     if (attrTimerRef.current !== null)
       window.clearTimeout(attrTimerRef.current);
     attrTimerRef.current = window.setTimeout(() => {
       attrTimerRef.current = null;
-      commitDraft(draftRef.current);
+      if (pendingDraftRef.current) commitDraft(draftRef.current);
     }, ATTR_DEBOUNCE_MS);
     return () => {
       if (attrTimerRef.current !== null) {
@@ -132,7 +225,7 @@ export function MermaidNodeView(props: NodeViewProps) {
         attrTimerRef.current = null;
       }
     };
-  }, [draft, editing, rawCode, commitDraft]);
+  }, [draft, editing, editable, pendingDraft, rawCode, commitDraft]);
 
   // Debounced render - avoids reparsing on every keystroke.
   const renderTimerRef = useRef<number | null>(null);
@@ -211,24 +304,25 @@ export function MermaidNodeView(props: NodeViewProps) {
     });
 
   const handleToggleEdit = useCallback(() => {
-    setEditing((prev) => {
-      if (prev) {
-        // Flush any pending debounce on close.
-        if (attrTimerRef.current !== null) {
-          clearTimeout(attrTimerRef.current);
-          attrTimerRef.current = null;
-        }
-        if (draftRef.current !== rawCode) {
-          commitDraft(draftRef.current);
-        }
-        return false;
+    if (editing) {
+      // Flush any pending debounce on close.
+      if (attrTimerRef.current !== null) {
+        clearTimeout(attrTimerRef.current);
+        attrTimerRef.current = null;
       }
-      // Opening - seed draft from current code (empty case handled above).
-      draftEdited.current = false;
-      setDraft(rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER);
-      return true;
-    });
-  }, [rawCode, commitDraft]);
+      if (pendingDraftRef.current && draftRef.current !== rawCode) {
+        commitDraft(draftRef.current);
+      }
+      setEditing(false);
+      return;
+    }
+    // Opening - seed draft from current code (empty case handled above).
+    draftEdited.current = false;
+    pendingDraftRef.current = rawCode.length === 0;
+    setPendingDraft(rawCode.length === 0);
+    setDraft(rawCode.length > 0 ? rawCode : EMPTY_PLACEHOLDER);
+    setEditing(true);
+  }, [rawCode, commitDraft, editing]);
 
   const ariaLabel = useMemo(
     () => deriveMermaidAriaLabel(activeCode),
@@ -333,7 +427,9 @@ export function MermaidNodeView(props: NodeViewProps) {
               }
             >
               <MermaidCodeEditor
-                value={draft}
+                onSourceView={setSourceView}
+                onSourceUpdate={onSourceUpdate}
+                value={activeCode}
                 onChange={handleDraftChange}
                 onCommit={handleToggleEdit}
                 onCancel={handleToggleEdit}

@@ -1,0 +1,444 @@
+import { Schema, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import {
+  EditorState,
+  Plugin,
+  TextSelection,
+  type Transaction,
+} from "@tiptap/pm/state";
+import { AddMarkStep, RemoveMarkStep, ReplaceStep } from "@tiptap/pm/transform";
+import { describe, expect, it } from "vitest";
+import { buildDocumentSwapTransaction } from "../build-document-swap-transaction";
+
+const schema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+    paragraph: { group: "block", content: "inline*" },
+    section: {
+      group: "block",
+      content: "block+",
+      attrs: { kind: { default: null } },
+    },
+    text: { group: "inline" },
+    inlineBox: { inline: true, group: "inline", content: "text*" },
+    chip: {
+      inline: true,
+      group: "inline",
+      atom: true,
+      attrs: { value: { default: null } },
+    },
+  },
+  marks: { strong: {}, link: { attrs: { href: {} } } },
+});
+
+function paragraph(text: string): ProseMirrorNode {
+  return schema.node("paragraph", null, text === "" ? [] : [schema.text(text)]);
+}
+
+function doc(
+  ...blocks: readonly (string | ProseMirrorNode)[]
+): ProseMirrorNode {
+  return schema.node(
+    "doc",
+    null,
+    blocks.map((block) =>
+      typeof block === "string" ? paragraph(block) : block,
+    ),
+  );
+}
+
+function textStart(body: ProseMirrorNode, index: number): number {
+  return body.resolve(0).posAtIndex(index) + 1;
+}
+
+function swap(before: ProseMirrorNode, after: ProseMirrorNode): Transaction {
+  const state = EditorState.create({ doc: before });
+  const transaction = buildDocumentSwapTransaction(state, after);
+  expect(state.apply(transaction).doc.eq(after)).toBe(true);
+  return transaction;
+}
+
+describe("buildDocumentSwapTransaction", () => {
+  it("returns a metadata-only transaction for an equal projection", () => {
+    const transaction = swap(doc("repeat", "repeat"), doc("repeat", "repeat"));
+    expect(transaction.steps).toHaveLength(0);
+    expect(transaction.getMeta("addToHistory")).toBe(false);
+  });
+
+  it("applies several gaps in one transaction and maps the existing selection", () => {
+    const before = doc("lead", "remove", "keep me", "tail");
+    const after = doc("lead", "keep me", "insert one", "insert two", "tail");
+    const applied: Transaction[] = [];
+    const plugin = new Plugin<number>({
+      state: {
+        init: () => 0,
+        apply: (transaction, value) => {
+          applied.push(transaction);
+          return value + 1;
+        },
+      },
+    });
+    const start = textStart(before, 2);
+    const state = EditorState.create({
+      doc: before,
+      plugins: [plugin],
+      selection: TextSelection.create(before, start + 7, start),
+    });
+
+    const transaction = buildDocumentSwapTransaction(state, after);
+    expect(applied).toEqual([]);
+    expect(transaction.steps).toHaveLength(2);
+    expect(
+      transaction.mapping.mapResult(textStart(before, 1)).deletedAcross,
+    ).toBe(true);
+
+    const installed = state.applyTransaction(transaction).state;
+    const mappedStart = textStart(after, 1);
+    expect(applied).toEqual([transaction]);
+    expect(installed.doc.eq(after)).toBe(true);
+    expect(installed.selection.anchor).toBe(mappedStart + 7);
+    expect(installed.selection.head).toBe(mappedStart);
+    expect(transaction.mapping.map(textStart(before, 3))).toBe(
+      textStart(after, 4),
+    );
+  });
+
+  it("preserves equal text ends and replaces the entire middle between them", () => {
+    const prefix = "🌿left ";
+    const oldMiddle = "OLD island XXX";
+    const newMiddle = "A island Z";
+    const suffix = " right🚀";
+    const before = doc("lead", prefix + oldMiddle + suffix, "tail");
+    const after = doc("lead", prefix + newMiddle + suffix, "tail");
+    const transaction = swap(before, after);
+    const from = textStart(before, 1) + prefix.length;
+    const to = from + oldMiddle.length;
+
+    expect(transaction.steps).toHaveLength(1);
+    expect(transaction.mapping.mapResult(from, -1)).toMatchObject({
+      pos: from,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(from, 1).deleted).toBe(true);
+    expect(transaction.mapping.mapResult(from + 5).deletedAcross).toBe(true);
+    expect(transaction.mapping.mapResult(to, -1).deleted).toBe(true);
+    expect(transaction.mapping.mapResult(to, 1)).toMatchObject({
+      pos: from + newMiddle.length,
+      deleted: false,
+    });
+  });
+
+  it("uses matching repeated neighbours and keeps the prefix when text ends overlap", () => {
+    const before = doc("", "aba", "");
+    const after = doc("", "aaba", "");
+    const transaction = swap(before, after);
+    const insertion = textStart(before, 1) + 1;
+
+    expect(transaction.steps).toHaveLength(1);
+    expect(transaction.mapping.mapResult(insertion, -1)).toMatchObject({
+      pos: insertion,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(insertion, 1)).toMatchObject({
+      pos: insertion + 1,
+      deleted: false,
+    });
+  });
+
+  it.each([
+    ["leading", "\u{1F601}"],
+    ["trailing", "\u{1FA00}"],
+  ])(
+    "replaces both UTF-16 units when a code point shares a %s surrogate",
+    (_side, replacement) => {
+      const before = doc("lead", "left \u{1F600} right", "tail");
+      const after = doc("lead", `left ${replacement} right`, "tail");
+      const transaction = swap(before, after);
+      const emoji = textStart(before, 1) + "left ".length;
+
+      expect(transaction.mapping.mapResult(emoji + 1).deletedAcross).toBe(true);
+      expect(transaction.mapping.mapResult(emoji + 2, 1).deleted).toBe(false);
+    },
+  );
+
+  it("compares attribute values for equal anchors and keeps unchanged inline marks", () => {
+    const lead = (value: Record<string, number>) =>
+      schema.node("paragraph", null, [schema.node("chip", { value })]);
+    const line = (value: string) =>
+      schema.node("paragraph", null, [
+        schema.text("prefix "),
+        schema.node("chip", { value }),
+        schema.text(" tag", [schema.mark("strong")]),
+      ]);
+    const before = doc(lead({ a: 1, b: 2 }), line("old"), "tail");
+    const after = doc(lead({ b: 2, a: 1 }), line("new"), "tail");
+    const transaction = swap(before, after);
+    const chip = textStart(before, 1) + "prefix ".length;
+
+    expect(transaction.mapping.mapResult(chip, 1).deleted).toBe(true);
+    expect(transaction.mapping.mapResult(chip, -1).deleted).toBe(false);
+    expect(transaction.mapping.mapResult(chip + 2).deleted).toBe(false);
+  });
+
+  it("keeps the selection when adding Bold over part of a text node", () => {
+    const before = doc("prefix label suffix");
+    const after = doc(
+      schema.node("paragraph", null, [
+        schema.text("prefix "),
+        schema.text("label", [schema.mark("strong")]),
+        schema.text(" suffix"),
+      ]),
+    );
+    const from = textStart(before, 0) + "prefix ".length;
+    const to = from + "label".length;
+    const selection = TextSelection.create(before, from, to);
+    const state = EditorState.create({ doc: before, selection });
+    const transaction = buildDocumentSwapTransaction(state, after);
+    const installed = state.apply(transaction);
+
+    expect(transaction.steps).toEqual([
+      new AddMarkStep(from, to, schema.mark("strong")),
+    ]);
+    expect(installed.doc.eq(after)).toBe(true);
+    expect(installed.selection.from).toBe(from);
+    expect(installed.selection.to).toBe(to);
+  });
+
+  it("updates an href and preserves both endpoints of the linked label", () => {
+    const body = (href: string) =>
+      doc(
+        schema.node("paragraph", null, [
+          schema.text("label", [schema.mark("link", { href })]),
+          schema.text(" suffix"),
+        ]),
+      );
+    const before = body("#old");
+    const transaction = swap(before, body("#peer"));
+    const from = textStart(before, 0);
+    const to = from + "label".length;
+
+    expect(transaction.steps).toEqual([
+      new RemoveMarkStep(from, to, schema.mark("link", { href: "#old" })),
+      new AddMarkStep(from, to, schema.mark("link", { href: "#peer" })),
+    ]);
+    expect(transaction.mapping.mapResult(from, 1)).toMatchObject({
+      pos: from,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(to, -1)).toMatchObject({
+      pos: to,
+      deleted: false,
+    });
+  });
+
+  it("remaps marks on both kept ends around one text replacement", () => {
+    const strong = schema.mark("strong");
+    const before = doc(
+      schema.node("paragraph", null, [
+        schema.text("left ", [strong]),
+        schema.text("old right"),
+      ]),
+    );
+    const after = doc(
+      schema.node("paragraph", null, [
+        schema.text("left longer "),
+        schema.text("right", [strong]),
+      ]),
+    );
+    const transaction = swap(before, after);
+    const start = textStart(before, 0);
+    const oldSuffix = start + "left old ".length;
+    const newSuffix = start + "left longer ".length;
+
+    expect(transaction.steps.map((step) => step.constructor)).toEqual([
+      ReplaceStep,
+      RemoveMarkStep,
+      AddMarkStep,
+    ]);
+    expect(
+      transaction.mapping.mapResult(start + "left o".length).deletedAcross,
+    ).toBe(true);
+    expect(transaction.mapping.mapResult(oldSuffix, 1)).toMatchObject({
+      pos: newSuffix,
+      deleted: false,
+    });
+  });
+
+  it.each([
+    [
+      "adjacent changes",
+      ["left stays", "right stays"],
+      ["left changes", "right changes"],
+    ],
+    ["crossed equal blocks", ["first", "second"], ["second", "first"]],
+    [
+      "crossed repeated blocks",
+      ["first", "first", "second", "second", "first"],
+      ["second", "second", "first", "first", "first"],
+    ],
+    [
+      "indistinguishable deleted duplicates",
+      ["repeat", "repeat", "repeat"],
+      ["repeat", "repeat"],
+    ],
+  ])("replaces the entire run of %s", (_case, oldRun, newRun) => {
+    const before = doc("lead", ...oldRun, "tail");
+    const after = doc("lead", ...newRun, "tail");
+    const transaction = swap(before, after);
+
+    expect(transaction.steps).toHaveLength(1);
+    for (const index of oldRun.keys()) {
+      expect(
+        transaction.mapping.mapResult(textStart(before, index + 1))
+          .deletedAcross,
+      ).toBe(true);
+    }
+  });
+
+  it.each([
+    ["sole", [], []],
+    ["leading", [], ["tail"]],
+    ["trailing", ["lead"], []],
+  ])(
+    "keeps an insertion in a %s textblock bounded by a document edge",
+    (_case, lead, tail) => {
+      const before = doc(...lead, "Alpha", ...tail);
+      const after = doc(...lead, "Alxpha", ...tail);
+      const transaction = swap(before, after);
+      const insertion = textStart(before, lead.length) + "Al".length;
+
+      expect(transaction.steps).toHaveLength(1);
+      expect(transaction.mapping.mapResult(insertion, -1)).toMatchObject({
+        pos: insertion,
+        deleted: false,
+      });
+      expect(transaction.mapping.mapResult(insertion, 1)).toMatchObject({
+        pos: insertion + 1,
+        deleted: false,
+      });
+    },
+  );
+
+  it("deletes both inward-facing endpoints when replacing a sole line", () => {
+    const before = doc("Alpha");
+    const transaction = swap(before, doc("Bravo"));
+    const from = textStart(before, 0);
+    const to = from + "Alpha".length;
+
+    expect(transaction.steps).toHaveLength(1);
+    expect(transaction.mapping.mapResult(from, 1).deleted).toBe(true);
+    expect(transaction.mapping.mapResult(to, -1).deleted).toBe(true);
+  });
+
+  it("preserves a common suffix even when the whole prefix changed", () => {
+    const before = doc("Alpha");
+    const transaction = swap(before, doc("Beta"));
+    const suffix = textStart(before, 0) + "Alph".length;
+
+    expect(transaction.mapping.mapResult(suffix, 1)).toMatchObject({
+      pos: "Bet".length + 1,
+      deleted: false,
+    });
+  });
+
+  it("recurses through matching containers and maps edits in separate nested gaps", () => {
+    const outline = (first: string, last: string) =>
+      doc(
+        schema.node("section", null, [
+          schema.node("section", null, [paragraph(first)]),
+          paragraph("keep"),
+          paragraph(last),
+        ]),
+      );
+    const before = outline("Alpha", "some old text");
+    const after = outline("Alxpha", "some new text");
+    const transaction = swap(before, after);
+    const first = before.resolve(3).start();
+    const insertion = first + "Al".length;
+    const kept = first + "Alpha".length + 3;
+    const last = kept + "keep".length + 2;
+
+    expect(transaction.steps).toHaveLength(2);
+    expect(transaction.mapping.mapResult(insertion)).toMatchObject({
+      pos: insertion + 1,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(kept)).toMatchObject({
+      pos: kept + 1,
+      deleted: false,
+    });
+    expect(
+      transaction.mapping.mapResult(last + "some o".length).deletedAcross,
+    ).toBe(true);
+    expect(transaction.doc.firstChild?.child(1)).toBe(
+      before.firstChild?.child(1),
+    );
+  });
+
+  it("replaces an ambiguous nested run without deleting its enclosing node", () => {
+    const body = (first: string, second: string) =>
+      doc(schema.node("section", null, [paragraph(first), paragraph(second)]));
+    const before = body("same old", "another old");
+    const transaction = swap(before, body("same new", "another new"));
+
+    expect(transaction.steps).toHaveLength(1);
+    expect(transaction.mapping.mapResult(0).deleted).toBe(false);
+    expect(transaction.mapping.mapResult(2).deletedAcross).toBe(true);
+    expect(
+      transaction.mapping.mapResult(paragraph("same old").nodeSize + 2)
+        .deletedAcross,
+    ).toBe(true);
+  });
+
+  it("sets attributes on a kept same-type container and maps its child edit", () => {
+    const body = (kind: string, text: string) =>
+      doc(schema.node("section", { kind }, [paragraph(text)]));
+    const before = body("old", "Alpha");
+    const transaction = swap(before, body("new", "Alxpha"));
+
+    expect(transaction.steps).toHaveLength(2);
+    expect(transaction.mapping.mapResult(0, 1)).toMatchObject({
+      pos: 0,
+      deleted: false,
+    });
+    expect(transaction.mapping.mapResult(4, 1)).toMatchObject({
+      pos: 5,
+      deleted: false,
+    });
+  });
+
+  it("replaces a differently typed child even when it contains equal text", () => {
+    const before = doc(schema.node("section", null, [paragraph("same text")]));
+    const transaction = swap(before, doc("same text"));
+
+    expect(transaction.mapping.mapResult(2).deletedAcross).toBe(true);
+  });
+
+  it("keeps the text around a changed inline container", () => {
+    const body = (text: string) =>
+      doc(
+        schema.node("paragraph", null, [
+          schema.text("left "),
+          schema.node("inlineBox", null, [schema.text(text)]),
+          schema.text(" right"),
+        ]),
+      );
+    const before = body("some old text");
+    const transaction = swap(before, body("some new text"));
+    const box = textStart(before, 0) + "left ".length;
+    const afterBox = box + before.child(0).child(1).nodeSize;
+
+    expect(transaction.steps).toHaveLength(1);
+    expect(transaction.mapping.mapResult(box, -1).deleted).toBe(false);
+    expect(transaction.mapping.mapResult(box + 1).deletedAcross).toBe(true);
+    expect(transaction.mapping.mapResult(afterBox, 1).deleted).toBe(false);
+  });
+
+  it("rejects a schema-invalid successor without applying anything", () => {
+    const before = doc("source");
+    const state = EditorState.create({ doc: before });
+    expect(() =>
+      buildDocumentSwapTransaction(state, schema.topNodeType.create()),
+    ).toThrow("Invalid content for node doc");
+    expect(state.doc).toBe(before);
+  });
+});
