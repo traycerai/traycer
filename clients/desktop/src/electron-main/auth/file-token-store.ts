@@ -32,12 +32,10 @@ import {
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
 import {
   credentialAccountHash,
-  readSidecar,
-  EMPTY_RETIREMENT_HISTORY,
-  retirementHistoryOf,
   runInitGate,
   type CredentialRetirementHistory,
 } from "@traycer/protocol/config/credentials-wal";
+import { credentialsRetirementsPath } from "@traycer/protocol/config/credentials-retirements";
 import { isCredentialsReserveComplete } from "@traycer/protocol/config/credentials-reserve";
 import { bearerFingerprint } from "./bearer-fingerprint";
 import { runLegacyCredentialsMigration } from "./credentials-migration";
@@ -62,8 +60,8 @@ import { describeLogError, log } from "../app/logger";
  *
  * §4 owns the file watcher: directory watch + basename filter, debounced
  * revisioned `TokenStoreChange` fan-out (external writes AND self-writes).
- * Reconcile never writes/spends, so self-write echoes are fine (sibling
- * windows adopt; origin re-reads to the same state).
+ * Reconciliation can settle retirement evidence. It never changes or spends
+ * the credential, so self-write echoes re-read the same session.
  */
 /**
  * The directory-watch factory `installWatcher` uses. Injected because the
@@ -173,7 +171,7 @@ export class FileTokenStore {
   private watcherFailures = 0;
   private watcherStabilityTimer: NodeJS.Timeout | null = null;
   private watcherInstalledAtMs = 0;
-  private watchReadPending = false;
+  private watchReadPending: "credential" | "retirement" | null = null;
   private watchReadFailures = 0;
   private watchReadRetryTimer: NodeJS.Timeout | null = null;
   private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
@@ -302,7 +300,9 @@ export class FileTokenStore {
           }
           if (
             typeof filename === "string" &&
-            filename === this.credentialsBasename
+            (filename === this.credentialsBasename ||
+              filename ===
+                basename(credentialsRetirementsPath(this.credentialsPath)))
           ) {
             this.scheduleWatchUpdate(true);
           } else if (
@@ -349,7 +349,7 @@ export class FileTokenStore {
         }, WATCHER_STABILITY_MS);
         // Changes while the watch was down have no event to redeliver.
         // Keep the catch-up pending until the file can be observed.
-        this.watchReadPending = true;
+        this.watchReadPending = "credential";
         this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
         this.scheduleWatchUpdate(true);
       }
@@ -396,9 +396,9 @@ export class FileTokenStore {
     }, delayMs);
   }
 
-  private scheduleWatchReadRetry(): void {
+  private scheduleWatchReadRetry(reason: "credential" | "retirement"): void {
     if (this.disposed) return;
-    this.watchReadPending = true;
+    this.watchReadPending = reason;
     if (this.watchReadRetryTimer !== null) return;
     const delayMs = this.watchReadRetryDelayMs;
     this.watchReadRetryDelayMs = Math.min(delayMs * 2, WATCH_READ_RETRY_MAX_MS);
@@ -464,28 +464,45 @@ export class FileTokenStore {
           },
         );
       }
-      this.scheduleWatchReadRetry();
+      this.scheduleWatchReadRetry("credential");
       return;
     }
     if (this.disposed) return;
     if (
       observation.kind === "unresolved-absence" ||
-      (observation.kind === "unavailable" && this.watchReadPending)
+      (observation.kind === "unavailable" &&
+        this.watchReadPending === "credential")
     ) {
-      this.scheduleWatchReadRetry();
+      this.scheduleWatchReadRetry("credential");
       return;
     }
-    if (this.watchReadFailures > 0) {
-      this.watchReadFailures = 0;
-      log.info("[file-token-store] credentials readable after watch event");
+    if (observation.kind === "present" && observation.retirementReadDeferred) {
+      this.scheduleWatchReadRetry("retirement");
+      return;
     }
-    this.watchReadPending = false;
-    this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
-    if (this.watchReadRetryTimer !== null) {
-      clearTimeout(this.watchReadRetryTimer);
-      this.watchReadRetryTimer = null;
+    if (
+      observation.kind === "unavailable" &&
+      this.watchReadPending === "retirement"
+    ) {
+      // Report the unavailable credential without losing the pending receipt read.
+      this.scheduleWatchReadRetry("retirement");
+    } else {
+      if (this.watchReadFailures > 0) {
+        this.watchReadFailures = 0;
+        log.info("[file-token-store] credentials readable after watch event");
+      }
+      this.watchReadPending = null;
+      this.watchReadRetryDelayMs = WATCH_READ_RETRY_INITIAL_MS;
+      if (this.watchReadRetryTimer !== null) {
+        clearTimeout(this.watchReadRetryTimer);
+        this.watchReadRetryTimer = null;
+      }
     }
     const previous = this.fileIdentity;
+    const superseded =
+      revision < this.latestObservation &&
+      (observation.file?.token !== previous?.token ||
+        observation.file?.user.id !== previous?.accountId);
     if (
       observation.kind !== "unavailable" &&
       this.rememberFile(observation.file, revision)
@@ -504,8 +521,14 @@ export class FileTokenStore {
           for (const listener of this.absenceListeners) listener(previous);
         }
       }
-      this.publishAccountRetirements(observation.retirementHistory, revision);
     }
+    if (observation.kind !== "unavailable") {
+      if (observation.retirementReadDeferred)
+        this.scheduleWatchReadRetry("retirement");
+      else if (!superseded || observation.retirementHistory !== undefined)
+        this.publishAccountRetirements(observation.retirementHistory, revision);
+    }
+    if (superseded) return;
     const file = observation.served;
     this.revision += 1;
     const change: TokenStoreChange = {
@@ -544,11 +567,20 @@ export class FileTokenStore {
       ) {
         throw new Error("credentials file is unavailable");
       }
-      if (
-        observation.kind === "present" &&
-        this.rememberFile(observation.file, revision)
-      ) {
-        this.publishAccountRetirements(observation.retirementHistory, revision);
+      if (observation.kind === "present") {
+        if (observation.retirementHistory === undefined) {
+          // A previously unknown identity can be served without retirement
+          // evidence. Older observations may still publish proved receipts.
+          if (this.fileIdentity === null)
+            this.rememberFile(observation.file, revision);
+          if (!observation.retirementReadDeferred)
+            this.publishAccountRetirements(undefined, revision);
+        } else if (this.rememberFile(observation.file, revision)) {
+          this.publishAccountRetirements(
+            observation.retirementHistory,
+            revision,
+          );
+        }
       }
       return observation.served;
     });
@@ -833,44 +865,9 @@ export class FileTokenStore {
     this.publishAccountRetirements(history, revision);
   }
 
-  /** Credential WAL evidence for preference cutoffs this directory may still owe. */
   async readAccountRetirements(): Promise<CredentialRetirementHistory> {
     await this.recoveryGate;
-    const sidecar = await readSidecar(`${this.credentialsPath}.meta.json`);
-    if (sidecar.kind === "missing") return EMPTY_RETIREMENT_HISTORY;
-    if (sidecar.kind === "malformed")
-      throw new Error("credentials WAL could not be read");
-    const history = retirementHistoryOf(sidecar.state);
-    const pending = sidecar.state.pending?.accountRetirement;
-    if (pending === undefined) return history;
-
-    // A deferred init gate may still leave the intent on disk. Observe the
-    // unlink within the same WAL revision before calling it a removal.
-    const observed = await this.store.observe(null);
-    const after = await readSidecar(`${this.credentialsPath}.meta.json`);
-    if (
-      after.kind === "present" &&
-      after.state.accountRetirements?.some(
-        (receipt) => receipt.id === pending.id,
-      )
-    ) {
-      return retirementHistoryOf(after.state);
-    }
-    if (
-      observed.kind !== "absent" ||
-      after.kind !== "present" ||
-      after.state.pending?.accountRetirement?.id !== pending.id
-    )
-      throw new Error("credentials sign-out is still pending");
-    return {
-      ...history,
-      receipts: [
-        ...history.receipts.filter(
-          (receipt) => receipt.accountHash !== pending.accountHash,
-        ),
-        pending,
-      ],
-    };
+    return this.store.readAccountRetirements(INIT_GATE_WAIT_MS);
   }
 
   onCredentialRemoved(listener: RemovalListener): () => void {
@@ -885,7 +882,7 @@ export class FileTokenStore {
     revision: number,
   ): void {
     if (revision <= this.latestRetirementObservation || this.disposed) return;
-    this.latestRetirementObservation = revision;
+    if (history !== undefined) this.latestRetirementObservation = revision;
     for (const listener of this.retirementListeners) listener(history ?? null);
   }
 
@@ -911,15 +908,20 @@ export class FileTokenStore {
   ): boolean {
     if (revision <= this.latestObservation) return false;
     this.latestObservation = revision;
-    this.fileIdentity =
-      file === null
-        ? null
-        : {
-            accountId: file.user.id,
-            token: file.token,
-            legacyEmail: file.user.email,
-          };
+    this.fileIdentity = this.identityOf(file);
     return true;
+  }
+
+  private identityOf(
+    file: StoredCredentials | null,
+  ): RemovedAccountCredentials | null {
+    return file === null
+      ? null
+      : {
+          accountId: file.user.id,
+          token: file.token,
+          legacyEmail: file.user.email,
+        };
   }
 
   private signInOwnerOf(token: string): RemovedAccountCredentials | null {

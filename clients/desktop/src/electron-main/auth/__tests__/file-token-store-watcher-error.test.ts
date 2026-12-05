@@ -152,6 +152,7 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
   it.runIf(canForceReadFailure).each(["stream reinstall", "credentials event"])(
     "retries an unreadable snapshot after a %s without another filesystem event",
     async (source) => {
+      vi.useRealTimers();
       // Written BEFORE the store exists, so no watcher ever saw it land: the
       // catch-up read is the only thing that can surface it.
       const credsPath = cliCredentialsPath("development");
@@ -186,35 +187,40 @@ describe("FileTokenStore watcher self-healing (synthetic stream errors)", () => 
       });
       stores.push(store);
       const changes: TokenStoreChange[] = [];
-      store.subscribe((change) => changes.push(change));
+      const delivered = Promise.withResolvers<TokenStoreChange>();
+      store.subscribe((change) => {
+        changes.push(change);
+        delivered.resolve(change);
+      });
 
-      const warn = vi.spyOn(log, "warn");
+      const readFailed = Promise.withResolvers<void>();
+      const warn = vi.spyOn(log, "warn").mockImplementation((message) => {
+        if (
+          message ===
+          "[file-token-store] credentials read after watch event failed"
+        )
+          readFailed.resolve();
+      });
       // Only the synthetic signal reaches the watcher on the decoy directory.
       chmodSync(credsPath, 0o000);
       if (source === "stream reinstall") {
         created[0].emit("error", new Error("stream reset"));
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(created).toHaveLength(2);
       } else {
         created[0].emit("change", "rename", basename(credsPath));
       }
-      await vi.waitFor(() => {
-        expect(warn).toHaveBeenCalledWith(
-          "[file-token-store] credentials read after watch event failed",
-          expect.any(Object),
-        );
-      });
+      await readFailed.promise;
+      expect(warn).toHaveBeenCalledWith(
+        "[file-token-store] credentials read after watch event failed",
+        expect.any(Object),
+      );
       warn.mockRestore();
+      if (source === "stream reinstall") expect(created).toHaveLength(2);
       expect(changes).toHaveLength(0);
 
       // Heal it. The retry - not a filesystem event, there is none - is what
       // finally delivers the snapshot.
       chmodSync(credsPath, 0o600);
-      await vi.advanceTimersByTimeAsync(1_000); // catch-up retry timer
-      await vi.advanceTimersByTimeAsync(100); // its debounced read
-      await vi.waitFor(() => {
-        expect(changes.at(-1)?.present).toBe(true);
-      });
+      expect((await delivered.promise).present).toBe(true);
     },
   );
 });

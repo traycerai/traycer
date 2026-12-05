@@ -2394,14 +2394,17 @@ export class DesktopStateService {
     const current = (): boolean =>
       this.accountRead?.promise === reading &&
       observation === this.accountObservation;
+    const replacement = (): Promise<void> | undefined =>
+      this.accountRead?.promise === reading
+        ? undefined
+        : this.accountRead?.promise;
     const reading = Promise.resolve()
       .then(read)
       .then(
-        async (history) => {
-          if (current()) await this.reconcileAccountRetirements(history);
-        },
+        (history) =>
+          current() ? this.reconcileAccountRetirements(history) : replacement(),
         (error: unknown) => {
-          if (!current()) return;
+          if (!current()) return replacement();
           this.accountObservation += 1;
           this.holdAccountEvidence(error);
         },
@@ -2778,6 +2781,16 @@ export class DesktopStateService {
       request.accepted(false);
       return Promise.resolve();
     }
+    let refreshed: Promise<void> | undefined;
+    if (
+      request.retirementId !== undefined &&
+      (this.accountRead !== null || this.deferredReceipts !== null)
+    ) {
+      // A read started before this removal can still hold its prior receipt.
+      // Read again so other accounts in that snapshot are also reconciled.
+      this.accountObservation += 1;
+      refreshed = this.refreshAccountRetirements("join");
+    }
     if (request.retirementId !== undefined && !this.ledgerKnown()) {
       // Whether this receipt is new is unknown until the ledger reads: the
       // credential ends now, and its fence, its windows' notice and its
@@ -2795,7 +2808,7 @@ export class DesktopStateService {
           : { emailHash: accountHash(legacyEmail) }),
       });
       request.accepted(false);
-      return Promise.resolve();
+      return refreshed ?? Promise.resolve();
     }
     if (
       request.legacyEmail !== undefined &&
@@ -2831,7 +2844,9 @@ export class DesktopStateService {
       await this.flushLedger();
     });
     request.accepted(true);
-    return retired;
+    return refreshed === undefined
+      ? retired
+      : Promise.all([retired, refreshed]).then(() => undefined);
   }
 
   private releaseAccountFence(deletion: ScopedDelete): void {
