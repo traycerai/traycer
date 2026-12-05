@@ -9767,7 +9767,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         .getState()
         .getArtifactFragment(ARTIFACT_ID);
       assertTestFixture(outgoingFragment, "expected outgoing editor body");
-      const handoff = registerRecordingBodyEditorHandoff(
+      let handoff = registerRecordingBodyEditorHandoff(
         sourceHandle,
         ARTIFACT_ID,
         () => true,
@@ -9892,6 +9892,12 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       assertTestFixture(firstMountedStop, "expected mounted observer cleanup");
       firstMountedStop();
       observerStop = undefined;
+      handoff.unregister();
+      await act(async () => {
+        await sourceWorker.flush();
+        await successorWorker.flush();
+      });
+      expect(sourceHandle.mountedBodyIds?.()).not.toContain(ARTIFACT_ID);
       expect(successorSession.bodyLanes).toHaveLength(2);
 
       observerStop = observeArtifactBodyEditorMount(
@@ -9900,6 +9906,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         sourceHandle,
       );
       assertTestFixture(observerStop, "expected remounted body observer");
+      handoff = registerRecordingBodyEditorHandoff(
+        sourceHandle,
+        ARTIFACT_ID,
+        () => true,
+      );
       await waitFor(() => expect(successorSession.bodyLanes).toHaveLength(3));
       const acceptedLane = successorSession.bodyLanes.at(2);
       assertTestFixture(acceptedLane, "expected the remount retry lane");
