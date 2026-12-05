@@ -191,6 +191,7 @@ function sessionRecordFields(profileId: string, name: string) {
     expiresAt: 1,
     renewal: { unsettledSince: 1, standing: "lost" },
     otherNames: ["Earlier name"],
+    aliases: [],
   };
 }
 
@@ -472,7 +473,12 @@ describe("readProfileRecordsViaHttp", () => {
       ),
     ).resolves.toEqual({
       kind: "ok",
-      list: { profileSyncEnabled: false, providers: [], providerKeys: [] },
+      list: {
+        profileSyncEnabled: false,
+        providers: [],
+        removedProfiles: [],
+        providerKeys: [],
+      },
     });
     expectRequests(requests, expectedGet(), 1);
   });
@@ -501,6 +507,7 @@ describe("readProfileRecordsViaHttp", () => {
       list: {
         profileSyncEnabled: true,
         providerKeys: [],
+        removedProfiles: [],
         providers: [
           {
             providerId: PROVIDER_ID,

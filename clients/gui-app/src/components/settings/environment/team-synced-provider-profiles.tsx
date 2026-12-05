@@ -13,6 +13,7 @@ import { ProfileDropdown } from "@/components/providers/profile-dropdown";
 import {
   profileAuthStatusText,
   profilePersonNoticeText,
+  resolvedProfileRow,
   resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -27,8 +28,10 @@ import {
   useConfigurationSource,
 } from "./configuration-source";
 import {
+  resolveTeamProfile,
   useTeamProviderRecords,
   type TeamProviderRecords,
+  type TeamProviderRecordsRead,
 } from "./team-provider-records";
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
@@ -71,7 +74,8 @@ export function TeamSyncedProviderProfiles(props: {
     onSettled: () => records?.reread(),
   });
   const [pickedId, setPickedId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<ProviderProfile | null>(null);
+  // The account Manage opened, resolved on every read: never a copy of its row.
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [login, setLogin] = useState<{
     readonly profile: ProviderProfile | null;
     readonly switchSourceProfileId: string | null;
@@ -82,38 +86,29 @@ export function TeamSyncedProviderProfiles(props: {
   const [pendingColorAsked, setPendingColorAsked] = useState(0);
   const colorWrite = useTeamProfileColor(() => {});
   const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const listedProviders = records?.providers;
   useEffect(() => {
     if (environmentId === null || pendingColors.current.size === 0) return;
-    const profiles = listedProviders?.find(
-      (provider) => provider.providerId === props.providerId,
-    )?.profiles;
-    for (const row of profiles ?? []) {
-      const color = pendingColors.current.get(row.profileId);
-      if (color === undefined) continue;
-      pendingColors.current.delete(row.profileId);
-      if (row.accentColor !== color)
+    for (const [profileId, color] of pendingColors.current) {
+      const target = resolveTeamProfile(records, props.providerId, profileId);
+      if (target.kind !== "row" && target.kind !== "removed") continue;
+      pendingColors.current.delete(profileId);
+      if (target.kind === "row" && target.profile.accentColor !== color)
         void colorWrite.save(
           environmentId,
           props.providerId,
-          row.profileId,
+          target.profile.profileId,
           color,
         );
     }
-  }, [
-    pendingColorAsked,
-    listedProviders,
-    environmentId,
-    props.providerId,
-    colorWrite,
-  ]);
+  }, [pendingColorAsked, records, environmentId, props.providerId, colorWrite]);
   if (source.kind !== "pool") return null;
   const { profiles, selected, edited } = teamProfileSelection(
-    records?.providers ?? [],
+    records,
     props.providerId,
     pickedId,
-    editing,
+    editingId,
   );
+  const editedRow = edited?.kind === "row" ? edited.profile : null;
   const startLogin = (
     profile: ProviderProfile | null,
     switchSourceProfileId: string | null,
@@ -138,24 +133,26 @@ export function TeamSyncedProviderProfiles(props: {
         onSelect={setPickedId}
         onSetEnabled={setEnabled}
         onSignIn={() => startLogin(selected, null)}
-        onManage={() => setEditing(selected)}
+        onManage={() => setEditingId(selected?.profileId ?? null)}
         onAdd={() => startLogin(null, null)}
       />
       {canEdit && edited !== null ? (
         <TeamProfileEditor
-          key={edited.profileId}
+          key={editingId}
           providerId={props.providerId}
-          profile={edited}
+          target={edited}
           profiles={profiles}
-          onClose={() => setEditing(null)}
+          onClose={() => setEditingId(null)}
           onOutcome={props.onOutcome}
           onSwitch={() => {
-            startLogin(null, edited.profileId);
-            setEditing(null);
+            if (editedRow === null) return;
+            startLogin(null, editedRow.profileId);
+            setEditingId(null);
           }}
           onSignIn={() => {
-            startLogin(edited, null);
-            setEditing(null);
+            if (editedRow === null) return;
+            startLogin(editedRow, null);
+            setEditingId(null);
           }}
         />
       ) : null}
@@ -307,28 +304,21 @@ function TeamSelectedProviderProfile(props: {
 }
 
 function teamProfileSelection(
-  providers: readonly {
-    readonly providerId: string;
-    readonly profiles: readonly ProviderProfile[];
-  }[],
+  records: TeamProviderRecordsRead | null,
   providerId: ProviderId,
   pickedId: string | null,
-  editing: ProviderProfile | null,
+  editingId: string | null,
 ) {
   const profiles =
-    providers.find((provider) => provider.providerId === providerId)
+    records?.providers.find((provider) => provider.providerId === providerId)
       ?.profiles ?? [];
   return {
     profiles,
     selected:
-      profiles.find((profile) => profile.profileId === pickedId) ??
-      profiles.at(0) ??
-      null,
+      resolvedProfileRow(profiles, [], pickedId) ?? profiles.at(0) ?? null,
     edited:
-      editing === null
+      editingId === null
         ? null
-        : (profiles.find(
-            (profile) => profile.profileId === editing.profileId,
-          ) ?? editing),
+        : resolveTeamProfile(records, providerId, editingId),
   };
 }

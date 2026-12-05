@@ -9,14 +9,19 @@ import {
   signedInAsText,
   differentAccountText,
   profileNotChangedText,
+  REMOVED_PROFILE_PIN_TEXT,
   SIGN_IN_UNPROVEN_TEXT,
 } from "@/components/providers/profile-sync-copy";
+import {
+  ProviderLoginRefusalAction,
+  ProviderLoginRefusalMessage,
+} from "@/components/providers/provider-login-refusal";
+import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
 import { teamSignInRefusalText } from "./team-profile-login-copy";
 import { Button } from "@/components/ui/button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { DialogFooter } from "@/components/ui/dialog";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
-import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import type { SignInRecordingEnd } from "@/hooks/providers/use-providers-await-login-mutation";
 import type { ProviderTargetLoginControls } from "@/components/settings/panels/add-provider-profile-dialog";
 import { DuplicateAccountNotice } from "@/components/settings/panels/add-provider-profile-dialog";
@@ -24,9 +29,12 @@ import {
   classifyProfileAwaitResult,
   type ProviderTargetLoginResult,
 } from "@/components/settings/panels/use-provider-profile-login-flow";
+import type { ProfilePinResolution } from "@/components/providers/provider-profile-model";
 import {
+  resolveTeamProfile,
   useTeamProviderRecords,
   type TeamProviderRecords,
+  type TeamProviderRecordsRead,
 } from "./team-provider-records";
 
 interface TeamLoginResultOptions {
@@ -139,7 +147,39 @@ function TeamLegacyLoginResult(
     props.result,
     props.result.admissionId,
   );
-  if (legacy.kind === "authenticated" && legacy.payload !== null)
+  if (legacy.kind === "refused")
+    return (
+      <ResultFooter
+        message={
+          <ProviderLoginRefusalMessage
+            providerId={props.providerId}
+            refusal={legacy.refusal}
+          />
+        }
+        onDone={props.onClose}
+        action={
+          <>
+            <ProviderLoginRefusalAction refusal={legacy.refusal} />
+            {props.controls === null ? null : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={props.controls.onSignInWithAnother}
+              >
+                {providerLoginRetryLabel(legacy.refusal, "Sign in with another")}
+              </Button>
+            )}
+          </>
+        }
+      />
+    );
+  // A rejected code authenticated nothing: a signed-in row is the account from before.
+  if (
+    legacy.kind === "authenticated" &&
+    legacy.payload !== null &&
+    !props.result.codeRejected
+  )
     return (
       <TeamNamedLoginResult
         {...props}
@@ -185,10 +225,10 @@ function ResultFooter(props: {
   );
 }
 
-interface NamedProfileRead {
-  readonly profile: ProviderProfile | null;
-  readonly failed: boolean;
-}
+/** The fresh read a named answer waits for: its list, or that it failed. */
+type FreshTeamRead =
+  | { readonly kind: "read"; readonly list: TeamProviderRecordsRead }
+  | { readonly kind: "failed" };
 
 function TeamNamedLoginResult(props: {
   readonly profileId: string;
@@ -215,33 +255,15 @@ function TeamNamedLoginResult(props: {
       mounted.current = false;
     };
   }, []);
-  const [read, setRead] = useState<NamedProfileRead | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
-  const initialRead = useRef<Promise<NamedProfileRead> | null>(null);
-  const reread = records?.reread;
   const providerId = props.providerId;
-  const profileId = props.profileId;
-  useEffect(() => {
-    if (initialRead.current === null)
-      initialRead.current = readNamedTeamProfile(reread, providerId, profileId);
-    let active = true;
-    void initialRead.current.then((answer) => {
-      if (active) setRead(answer);
-    });
-    return () => {
-      active = false;
-    };
-  }, [reread, providerId, profileId]);
-  const liveProfile = findTeamLoginProfile(
-    records?.providers,
-    providerId,
-    profileId,
-  );
-  const profile = liveProfile ?? read?.profile ?? null;
+  const answered = useAnsweredTeamProfile(records, providerId, props.profileId);
+  const target = answered.target;
+  const profile = target?.kind === "row" ? target.profile : null;
+  const profileId = profile?.profileId ?? props.profileId;
   useUnlistedTeamSignIn({
-    read,
-    profile,
+    unlisted: target !== null && target.kind !== "row" && target.kind !== "removed",
     already: props.already,
     controls: props.controls,
     profileId,
@@ -283,20 +305,24 @@ function TeamNamedLoginResult(props: {
     autoCommitted.current = true;
     void saveColor();
   });
-  if (read === null) return <MutedAgentSpinner />;
+  if (target === null && !answered.failed) return <MutedAgentSpinner />;
+  if (target?.kind === "removed")
+    return (
+      <ResultFooter
+        message={REMOVED_PROFILE_PIN_TEXT}
+        onDone={props.onClose}
+        action={null}
+      />
+    );
   if (profile === null)
     return (
       <MissingTeamLoginProfile
-        readFailed={read.failed}
+        readFailed={target === null}
         liveReadFailed={records?.readFailed}
         already={props.already}
         switchSourceProfileId={props.switchSourceProfileId}
         onClose={props.onClose}
-        onRetry={() => {
-          void readNamedTeamProfile(reread, providerId, profileId).then(
-            setRead,
-          );
-        }}
+        onRetry={answered.retry}
       />
     );
   if (saveFailed)
@@ -325,7 +351,12 @@ function TeamNamedLoginResult(props: {
       profile={profile}
       already={props.already}
       legacy={props.legacy}
-      sameSource={props.switchSourceProfileId === profileId}
+      sameSource={sameTeamAccount(
+        answered.newest,
+        providerId,
+        props.switchSourceProfileId,
+        profileId,
+      )}
       controls={props.controls}
       onDone={done}
       saving={saving}
@@ -333,44 +364,9 @@ function TeamNamedLoginResult(props: {
   );
 }
 
-function MissingTeamLoginProfile(props: {
-  readonly readFailed: boolean;
-  readonly liveReadFailed: boolean | undefined;
-  readonly already: boolean;
-  readonly switchSourceProfileId: string | null;
-  readonly onClose: () => void;
-  readonly onRetry: () => void;
-}): ReactNode {
-  const isExistingAccountSwitch =
-    props.already && props.switchSourceProfileId !== null;
-  if (props.readFailed || (isExistingAccountSwitch && props.liveReadFailed))
-    return (
-      <ResultFooter
-        message={PROVIDER_STATE_UNREADABLE_COPY}
-        onDone={props.onClose}
-        action={
-          <Button type="button" size="sm" onClick={props.onRetry}>
-            Retry
-          </Button>
-        }
-      />
-    );
-  if (props.already && !isExistingAccountSwitch)
-    return (
-      <ResultFooter
-        message="Sign-in did not finish. Retry when you are ready."
-        onDone={props.onClose}
-        action={null}
-      />
-    );
-  // A switch to an existing account waits for its row to show the Use confirmation.
-  return <MutedAgentSpinner />;
-}
-
 /** A confirmed sign-in can close before its row arrives. The picked color is saved when the row appears. */
 function useUnlistedTeamSignIn(args: {
-  readonly read: NamedProfileRead | null;
-  readonly profile: ProviderProfile | null;
+  readonly unlisted: boolean;
   readonly already: boolean;
   readonly controls: ProviderTargetLoginControls | null;
   readonly profileId: string;
@@ -378,11 +374,9 @@ function useUnlistedTeamSignIn(args: {
   readonly onSelect: (profileId: string) => void;
   readonly onClose: () => void;
 }): void {
-  const unlisted =
-    args.read !== null && !args.read.failed && args.profile === null;
   const completed = useRef(false);
   useEffect(() => {
-    if (!unlisted || args.already || completed.current) return;
+    if (!args.unlisted || args.already || completed.current) return;
     completed.current = true;
     args.onCompletedUnlisted(args.profileId, args.controls?.accentColor);
     args.onSelect(args.profileId);
@@ -472,30 +466,80 @@ function teamRecordingEndedText(
   return "Sign-in did not finish. Retry when you are ready.";
 }
 
-async function readNamedTeamProfile(
-  reread: TeamProviderRecords["reread"] | undefined,
+/**
+ * A named answer waits for one fresh list read, then follows the newest
+ * successful read: `target` is the answered id as that read resolves it, null
+ * until such a read exists. `failed`: the fresh read failed and nothing newer
+ * has answered.
+ */
+function useAnsweredTeamProfile(
+  records: TeamProviderRecords | null,
   providerId: ProviderId,
   profileId: string,
-): Promise<NamedProfileRead> {
-  const providers = (await reread?.()) ?? null;
+): {
+  readonly newest: TeamProviderRecordsRead | null;
+  readonly target: ProfilePinResolution | null;
+  readonly failed: boolean;
+  readonly retry: () => void;
+} {
+  // A read stamped no later than this was answered before the sign-in was.
+  const [answeredAfter] = useState(() => records?.readAt ?? 0);
+  const [read, setRead] = useState<FreshTeamRead | null>(null);
+  const initialRead = useRef<Promise<FreshTeamRead> | null>(null);
+  const reread = records?.reread;
+  useEffect(() => {
+    if (initialRead.current === null)
+      initialRead.current = readFreshTeamList(reread);
+    let active = true;
+    void initialRead.current.then((answer) => {
+      if (active) setRead(answer);
+    });
+    return () => {
+      active = false;
+    };
+  }, [reread]);
+  const newest = newestFreshTeamRead(read, records, answeredAfter);
   return {
-    profile: findTeamLoginProfile(
-      providers ?? undefined,
-      providerId,
-      profileId,
-    ),
-    failed: providers === null,
+    newest,
+    target:
+      newest === null ? null : resolveTeamProfile(newest, providerId, profileId),
+    failed: read?.kind === "failed",
+    retry: () => {
+      void readFreshTeamList(reread).then(setRead);
+    },
   };
 }
 
-function findTeamLoginProfile(
-  providers: TeamProviderRecords["providers"] | undefined,
-  providerId: string,
+/** Whether a switch landed on the account it started from, through any id it was folded into. */
+function sameTeamAccount(
+  read: TeamProviderRecordsRead | null,
+  providerId: ProviderId,
+  sourceProfileId: string | null,
   profileId: string,
-): ProviderProfile | null {
-  return (
-    providers
-      ?.find((provider) => provider.providerId === providerId)
-      ?.profiles.find((profile) => profile.profileId === profileId) ?? null
-  );
+): boolean {
+  if (read === null || sourceProfileId === null) return false;
+  const source = resolveTeamProfile(read, providerId, sourceProfileId);
+  return source.kind === "row" && source.profile.profileId === profileId;
+}
+
+async function readFreshTeamList(
+  reread: TeamProviderRecords["reread"] | undefined,
+): Promise<FreshTeamRead> {
+  const list = (await reread?.()) ?? null;
+  return list === null ? { kind: "failed" } : { kind: "read", list };
+}
+
+/**
+ * The newest successful read answered after the sign-in: the page's own list
+ * once it is at least as new as the fresh read, which a later poll keeps
+ * replacing. Null until such a read exists.
+ */
+function newestFreshTeamRead(
+  read: FreshTeamRead | null,
+  live: TeamProviderRecords | null,
+  answeredAfter: number,
+): TeamProviderRecordsRead | null {
+  if (read?.kind === "read")
+    return live !== null && live.readAt >= read.list.readAt ? live : read.list;
+  return live !== null && live.readAt > answeredAfter ? live : null;
 }

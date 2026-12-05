@@ -8,10 +8,19 @@ import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protoco
 import {
   profileDisplayLabel,
   profileOtherNames,
+  type ProfilePinResolution,
 } from "@/components/providers/provider-profile-model";
+import { REMOVED_PROFILE_PIN_TEXT } from "@/components/providers/profile-sync-copy";
 import { ProfileEditDialogPresentation } from "@/components/settings/panels/profile-edit-dialog-presentation";
 import { ProfileOtherNamesControl } from "@/components/settings/panels/provider-profile-other-names";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { ProfilePersonActionConfirmation } from "@/components/settings/panels/profile-person-action-confirmation";
 import { profilePersonActionLabel } from "@traycer-clients/shared/providers/profile-person-action-copy";
 import { useTeamProfileActions } from "@/hooks/environment/team/use-team-profile-actions";
@@ -25,7 +34,8 @@ const NO_READ = async (): Promise<void> => {};
 
 export function TeamProfileEditor(props: {
   readonly providerId: ProviderId;
-  readonly profile: ProviderProfile;
+  /** The opened account as the newest read resolves it; a row may be the one it was folded into. */
+  readonly target: ProfilePinResolution;
   readonly profiles: readonly ProviderProfile[];
   readonly onClose: () => void;
   readonly onOutcome: (
@@ -48,9 +58,16 @@ export function TeamProfileEditor(props: {
     source.kind === "pool" ? source.environmentId : "",
   );
   if (source.kind !== "pool" || records === null) return null;
+  if (props.target.kind === "removed")
+    // This editor's own Remove rereads the list before it settles and closes the editor.
+    return actions.remove.isPending ? null : (
+      <TeamRemovedProfileDialog onClose={props.onClose} />
+    );
+  if (props.target.kind !== "row") return null;
+  const profile = props.target.profile;
   const environmentId = source.environmentId;
   const { label, color, changed, invalid } = teamProfileEdits(
-    props.profile,
+    profile,
     labelOverride,
     colorOverride,
   );
@@ -62,21 +79,21 @@ export function TeamProfileEditor(props: {
   const request = {
     environmentId,
     providerId: props.providerId,
-    profileId: props.profile.profileId,
+    profileId: profile.profileId,
   };
   const save = async (): Promise<void> => {
     if (busy || invalid || !changed) return;
     try {
-      if (label.trim() !== props.profile.label)
+      if (label.trim() !== profile.label)
         await actions.rename.mutateAsync({ ...request, label: label.trim() });
       if (
         colorOverride !== null &&
-        colorOverride !== props.profile.accentColor
+        colorOverride !== profile.accentColor
       ) {
         const saved = await colorWrite.save(
           environmentId,
           props.providerId,
-          props.profile.profileId,
+          profile.profileId,
           colorOverride,
         );
         if (!saved) return;
@@ -89,10 +106,10 @@ export function TeamProfileEditor(props: {
   return (
     <>
       <ProfileEditDialogPresentation
-        profile={props.profile}
+        profile={profile}
         profiles={props.profiles}
         title="Edit profile"
-        description={`Update how ${profileDisplayLabel(props.profile)} appears and which account it uses.`}
+        description={`Update how ${profileDisplayLabel(profile)} appears and which account it uses.`}
         open={!confirmRemove && !confirmSignOut}
         onOpenChange={(open) => {
           if (!open) props.onClose();
@@ -129,7 +146,7 @@ export function TeamProfileEditor(props: {
         removeConfirmation={
           <ProfilePersonActionConfirmation
             action="remove"
-            profileName={profileDisplayLabel(props.profile)}
+            profileName={profileDisplayLabel(profile)}
             environmentName={teamName}
             open={confirmRemove}
             onOpenChange={setConfirmRemove}
@@ -145,9 +162,9 @@ export function TeamProfileEditor(props: {
           actions.remove.mutate(request, { onSuccess: props.onClose })
         }
       >
-        {profileOtherNames(props.profile).length > 0 ? (
+        {profileOtherNames(profile).length > 0 ? (
           <ProfileOtherNamesControl
-            profile={props.profile}
+            profile={profile}
             pending={actions.rename.isPending}
             onPick={(nextLabel) =>
               actions.rename.mutate({ ...request, label: nextLabel })
@@ -165,11 +182,11 @@ export function TeamProfileEditor(props: {
         </Button>
         <TeamProfileApiKeyForm
           providerId={props.providerId}
-          profile={props.profile}
+          profile={profile}
           environmentId={environmentId}
           reread={records.reread}
         />
-        {props.profile.apiKey?.configured === true ? null : (
+        {profile.apiKey?.configured === true ? null : (
           <Button
             type="button"
             size="sm"
@@ -183,7 +200,7 @@ export function TeamProfileEditor(props: {
       </ProfileEditDialogPresentation>
       <ProfilePersonActionConfirmation
         action="sign-out"
-        profileName={profileDisplayLabel(props.profile)}
+        profileName={profileDisplayLabel(profile)}
         environmentName={teamName}
         open={confirmSignOut}
         onOpenChange={setConfirmSignOut}
@@ -194,6 +211,32 @@ export function TeamProfileEditor(props: {
         }
       />
     </>
+  );
+}
+
+/** The opened account was removed: nothing here can address it, or any other account. */
+function TeamRemovedProfileDialog(props: {
+  readonly onClose: () => void;
+}): ReactNode {
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Edit profile</DialogTitle>
+        </DialogHeader>
+        <p role="status">{REMOVED_PROFILE_PIN_TEXT}</p>
+        <DialogFooter>
+          <Button type="button" onClick={props.onClose}>
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
