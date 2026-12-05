@@ -478,6 +478,9 @@ function readySession(): HeldSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("not exercised");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("not exercised");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: vi.fn(),
