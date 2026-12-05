@@ -345,6 +345,10 @@ export interface ReleaseRig {
   /** The computer's frame is processed. */
   readonly drive: () => Promise<void>;
   readonly snapshot: () => ReleaseRigSnapshot;
+  /** The computer session's real body lanes, for terminal-lane witnesses. */
+  readonly computerBodyLanes: () => readonly CapturedPoolBodyLane[];
+  readonly flushComputerWorker: () => Promise<void>;
+  readonly reconnectComputerControl: () => Promise<void>;
   /**
    * Drive the servers until the window reaches `goal`, or fail with the last
    * difference. Nothing here waits for a time to pass.
@@ -874,6 +878,21 @@ export async function openReleaseRig(
   return {
     artifactId,
     companionArtifactId,
+    computerBodyLanes: () => computerSession?.bodyLanes ?? [],
+    reconnectComputerControl: async () => {
+      const session = computerSession ?? undefined;
+      assertPoolTaskLanes(session, "expected the computer's task lanes");
+      act(() => {
+        session.status.onConnectionStatus("reconnecting", null, null, null);
+        session.status.onConnectionStatus("open", null, null, null);
+        session.status.onSnapshot(statusSnapshot(computerRef.epoch), true);
+      });
+      await flushAll();
+    },
+    flushComputerWorker: async () => {
+      assertTestFixture(computerRef.worker, "the computer has no worker");
+      await act(async () => computerRef.worker?.flush());
+    },
     type: async (edit) => {
       edit(shownFragment());
       await serveComputer();
@@ -940,10 +959,18 @@ export async function openReleaseRig(
       );
     },
     computerComesBack: async (position, autoAnswer) => {
-      const { lane, doc, worker } = computerRef;
+      const { doc, worker } = computerRef;
+      const lane =
+        computerSession?.bodyLanes.findLast(
+          (body) => body.artifactId === artifactId && !body.closed,
+        ) ?? computerRef.lane;
       assertTestFixture(lane, "the computer has no lane");
       assertTestFixture(doc, "the computer has not seeded yet");
       assertTestFixture(worker, "the computer has no worker");
+      if (computerRef.lane !== lane) {
+        computerRef.lane = lane;
+        computerRef.taken = 0;
+      }
       computerRef.answers = autoAnswer !== false;
       await act(async () => {
         lane.callbacks.onConnectionStatus("open", null, null, null);

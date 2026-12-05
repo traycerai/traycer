@@ -24,7 +24,12 @@
  * `RuntimeEnvironment` / `EpicSessionFacts` / transport boundary, matching
  * `open-epic/__tests__` convention.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import { stubMainCallHandlers } from "@traycer-clients/shared/replica-runtime/worker/test-support/stub-main-call-handlers";
+import { createMainBridgeEndpoint } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
+import { startEpicRuntimeWorkerHost } from "../worker/epic-runtime-worker-host";
+import { stubCore } from "../../test-support/stub-epic-runtime-worker-core";
 import * as Y from "yjs";
 import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import type {
@@ -1215,6 +1220,53 @@ describe("zero-byte carry authority coverage", () => {
     };
     return { tier, entry, seed, request };
   }
+
+  it("shares a pending equality prepare across one unanswered delivery until the covering ACK", async () => {
+    const { tier, entry, request } = withUntrackedLiveBatch();
+    const pair = createFakeBridgePair("sync");
+    const host = startEpicRuntimeWorkerHost(pair.worker);
+    const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+    host.installCore(
+      stubCore({
+        acceptBodyCarry: (input) => tier.acceptExternalCarry(input, () => true),
+      }),
+    );
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      main.dispose();
+      host.shutdown();
+      vi.useRealTimers();
+    });
+    const preparing = main.call(
+      "body/accept-carry",
+      { ...request, admission: "prepare" },
+      [],
+    );
+    const pending = entry.pendingCarrySeed;
+    expect(pending?.request.attemptId).toBe(request.attemptId);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(pair.fromMain).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pair.fromMain).toHaveLength(2);
+    expect(pair.fromMain[1]?.delivered).toEqual(pair.fromMain[0]?.delivered);
+    expect(entry.pendingCarrySeed).toBe(pending);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pair.fromMain).toHaveLength(2);
+    expect(pair.fromWorker).toHaveLength(0);
+    tier.applyCoverage(
+      request.artifactId,
+      encodeDocStateVectorBase64(entry.doc),
+      request.docGuid,
+      undefined,
+    );
+    await expect(preparing).resolves.toEqual({
+      covered: false,
+      admitted: true,
+    });
+    await expect(
+      main.call("body/accept-carry", { ...request, admission: "commit" }, []),
+    ).resolves.toEqual({ covered: true });
+  });
 
   it("waits through an irrelevant ACK for the exact batch on the same attachment", async () => {
     const { tier, entry, seed, request } = withUntrackedLiveBatch();

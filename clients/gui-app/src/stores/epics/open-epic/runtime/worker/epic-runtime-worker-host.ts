@@ -347,6 +347,15 @@ export function startEpicRuntimeWorkerHost(
   // hides chats owned by a different user and shows none while unknown.
   let currentUserId: string | null = null;
   let stopped = false;
+  // A repeated prepare can arrive while equality still awaits coverage, or
+  // after its answer was lost. Both deliveries share the original ruling.
+  const prepareReplies = new Map<
+    string,
+    {
+      readonly attemptId: string;
+      readonly ruling: Promise<boolean>;
+    }
+  >();
   const bootstrapListeners = new Set<(facts: RuntimeWorkerBootstrap) => void>();
   let projectionRevision = 0;
   let dirtyProjectionRevision = 0;
@@ -479,7 +488,28 @@ export function startEpicRuntimeWorkerHost(
       };
     },
     "body/accept-carry": async (request) => {
-      const accepted = (await core?.acceptBodyCarry?.(request)) ?? false;
+      let ruling: Promise<boolean> | undefined;
+      if (request.admission === "prepare") {
+        const previous = prepareReplies.get(request.artifactId);
+        if (previous?.attemptId === request.attemptId) {
+          ruling = previous.ruling;
+        } else {
+          ruling = core?.acceptBodyCarry?.(request) ?? Promise.resolve(false);
+          prepareReplies.set(request.artifactId, {
+            attemptId: request.attemptId,
+            ruling,
+          });
+        }
+      } else {
+        if (
+          request.attemptId !== undefined &&
+          prepareReplies.get(request.artifactId)?.attemptId ===
+            request.attemptId
+        )
+          prepareReplies.delete(request.artifactId);
+        ruling = core?.acceptBodyCarry?.(request);
+      }
+      const accepted = (await ruling) ?? false;
       return {
         value:
           request.admission === "prepare"
@@ -783,6 +813,7 @@ export function startEpicRuntimeWorkerHost(
   function shutdown(): void {
     if (stopped) return;
     stopped = true;
+    prepareReplies.clear();
     unsubscribe();
     const disposing = core;
     core = null;
@@ -860,6 +891,7 @@ export function startEpicRuntimeWorkerHost(
     currentUserId: () => currentUserId,
     installCore(next): void {
       const previous = core;
+      prepareReplies.clear();
       core = next;
       previous?.dispose();
     },

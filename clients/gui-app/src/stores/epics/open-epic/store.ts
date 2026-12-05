@@ -1360,7 +1360,7 @@ interface HeldBodyCarryAdoption {
   readonly armInput: (
     editors: readonly BodyEditorHandoff[],
   ) => (blocked: boolean) => void;
-  readonly signal?: AbortSignal;
+  readonly signal: AbortSignal;
 }
 
 type HeldBodyCarryCommit = RuntimeWorkerCallRequest<"body/accept-carry"> &
@@ -3260,7 +3260,7 @@ export function createOpenEpicStore(
     const isReadOnly = () =>
       storeApi?.getState().artifactRooms.readOnlyByArtifactId?.[artifactId] ===
       true;
-    if (signal?.aborted === true || !canAdopt(target)) {
+    if (signal.aborted || !canAdopt(target)) {
       return { kind: "wait", for: isReadOnly() ? "admission" : "proof" };
     }
     const needsReservation = captures.length > 0;
@@ -3293,7 +3293,6 @@ export function createOpenEpicStore(
       return { kind: "wait", for: "proof" };
     }
 
-    const attemptId = crypto.randomUUID();
     const request = {
       artifactId,
       binding,
@@ -3302,9 +3301,10 @@ export function createOpenEpicStore(
       generation: at.generation,
       update: staged.update,
       seedSnapshot: staged.seedSnapshot,
-      attemptId,
+      attemptId: crypto.randomUUID(),
     };
-    if (needsReservation) heldBodyCarryAttempts.set(artifactId, attemptId);
+    if (needsReservation)
+      heldBodyCarryAttempts.set(artifactId, request.attemptId);
     const attempt = { committed: false, cancelled: false };
     const cancel = () => {
       if (attempt.committed || attempt.cancelled) return;
@@ -3337,12 +3337,18 @@ export function createOpenEpicStore(
       );
     }
 
-    // eslint-disable-next-line complexity -- Each reservation outcome owns distinct cleanup.
-    async function prepareAndCommit(
-      staged: StagedBodyCarries,
-      target: BodyTarget,
-    ): Promise<HeldCarryAttempt> {
-      signal?.addEventListener("abort", cancel, { once: true });
+    function prepareCurrent(expected: BodyTarget): boolean {
+      return (
+        !signal.aborted &&
+        heldBodyCarryAttempts.get(artifactId) === request.attemptId &&
+        canAdopt(expected) &&
+        writableCarryGeneration(artifactId, at.docGuid) === at.generation
+      );
+    }
+
+    async function requestPreparation(): Promise<
+      "admitted" | "refused" | "failed"
+    > {
       try {
         const answer = await callOrNullOnTeardown(() =>
           runtime.port.call(
@@ -3350,21 +3356,43 @@ export function createOpenEpicStore(
             { ...request, admission: "prepare" },
             NO_TRANSFER,
           ),
-        ).catch((cause: unknown) => {
-          appLogger.error(
-            "[open-epic] could not prepare a held body carry",
-            { artifactId },
-            cause,
-          );
-          return null;
-        });
+        );
+        return answer?.admitted === true ? "admitted" : "refused";
+      } catch (cause: unknown) {
+        if (signal.aborted) return "refused";
+        appLogger.error(
+          "[open-epic] could not prepare a held body carry",
+          { artifactId },
+          cause,
+        );
+        return "failed";
+      }
+    }
+
+    async function prepareAndCommit(
+      staged: StagedBodyCarries,
+      target: BodyTarget,
+    ): Promise<HeldCarryAttempt> {
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        let outcome = await requestPreparation();
         if (
-          answer?.admitted !== true ||
-          attempt.cancelled ||
-          heldBodyCarryAttempts.get(artifactId) !== attemptId ||
-          !canAdopt(target) ||
-          writableCarryGeneration(artifactId, at.docGuid) !== at.generation
+          outcome === "failed" &&
+          prepareCurrent(target) &&
+          Y.equalSnapshots(
+            Y.snapshot(resident),
+            Y.decodeSnapshot(staged.seedSnapshot),
+          )
         ) {
+          // The worker may have reserved the first token before it failed.
+          // Cancel only that token, then ask once with a new identity.
+          cancel();
+          request.attemptId = crypto.randomUUID();
+          attempt.cancelled = false;
+          heldBodyCarryAttempts.set(artifactId, request.attemptId);
+          outcome = await requestPreparation();
+        }
+        if (outcome !== "admitted" || !prepareCurrent(target)) {
           return {
             kind: "wait",
             for: isReadOnly() ? "admission" : "authority",
@@ -3379,8 +3407,8 @@ export function createOpenEpicStore(
         ) {
           staged.candidate.destroy();
         }
-        signal?.removeEventListener("abort", cancel);
-        if (heldBodyCarryAttempts.get(artifactId) === attemptId) {
+        signal.removeEventListener("abort", cancel);
+        if (heldBodyCarryAttempts.get(artifactId) === request.attemptId) {
           heldBodyCarryAttempts.delete(artifactId);
           try {
             namedBodies.carryWorkChanged(artifactId);
@@ -4306,10 +4334,36 @@ export function createOpenEpicStore(
           onCaptureReady: () => wake("capture"),
         };
         bodyProgressDestinations.set(artifactId, subscription);
+        let requestedRefusal: string | null = null;
+        function retryHeldRefusal(state: OpenEpicState): void {
+          const refusal =
+            state.artifactRooms.heldRetryByArtifactId?.[artifactId];
+          if (refusal === undefined || requestedRefusal === refusal) return;
+          const held = heldContext.getHeldBody();
+          if (
+            sessionEndedReason !== null ||
+            state.installedArm !== "lanes" ||
+            state.accessLost ||
+            state.epicDeleted !== null ||
+            state.writeSessionEnded ||
+            Object.hasOwn(state.deletedArtifacts.byId, artifactId) ||
+            namedBodies.demandBinding() === null ||
+            held === null ||
+            !held.ownsBinding() ||
+            !held.source.mountedBodyIds?.().includes(artifactId)
+          )
+            return;
+          requestedRefusal = refusal;
+          runtime.command({
+            kind: "retry-artifact-body",
+            payload: { artifactId, refusal },
+          });
+        }
         // eslint-disable-next-line complexity -- Distinct authority changes wake the same held handoff.
         const unsubscribe = storeApi?.subscribe((state, previous) => {
           const rooms = state.artifactRooms;
           const oldRooms = previous.artifactRooms;
+          retryHeldRefusal(state);
           if (state.installedArm !== previous.installedArm) {
             if (
               state.installedArm === "lanes" &&
@@ -4339,6 +4393,8 @@ export function createOpenEpicStore(
           )
             wake("admission");
         });
+        const current = storeApi?.getState();
+        if (current !== undefined) retryHeldRefusal(current);
         if (heldContext.getHeldBody() !== null) {
           seedRead = readBodyProgressSeed(artifactId, watch, null);
         }

@@ -180,8 +180,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * unknown command.
  *
  * Version 25 adds the candidate body's published-position demand command.
+ *
+ * Version 26 shares a held-body prepare ruling across repeated deliveries.
+ * An older worker would supersede a pending equality check on the second call.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 25;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 26;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -665,7 +668,10 @@ export interface RuntimeCommandMap {
   };
   "request-fresh-snapshot": Record<string, never>;
   "retry-migration": Record<string, never>;
-  "retry-artifact-body": { readonly artifactId: string };
+  "retry-artifact-body": {
+    readonly artifactId: string;
+    readonly refusal?: string;
+  };
   "artifact-published-seq-demand": {
     readonly artifactId: string;
     readonly need: ArtifactPublishedSeqDemand | null;

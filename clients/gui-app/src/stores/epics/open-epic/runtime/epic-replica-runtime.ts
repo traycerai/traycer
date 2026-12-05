@@ -537,7 +537,7 @@ export interface EpicReplicaRuntime {
     sourceDocGuid: string | null,
     targetDocGuid: string,
   ): ArtifactBodyReplaySource | null;
-  retryArtifactBody(artifactId: string): void;
+  retryArtifactBody(artifactId: string, refusal: string | undefined): void;
   setArtifactPublishedSeqDemand(
     artifactId: string,
     need: ArtifactPublishedSeqDemand | null,
@@ -2511,8 +2511,8 @@ export function createEpicReplicaRuntime(
       tier.settleColdState(docKey, update, expectedDocGuid),
     pauseArtifactBodySending: (paused) =>
       tier.pauseSending(paused ? (docKey) => rooms.isOnChain(docKey) : null),
-    retryArtifactBody: (artifactId) => {
-      if (installedArm === "lanes") laneArm?.bodies.retry(artifactId);
+    retryArtifactBody: (artifactId, refusal) => {
+      if (installedArm === "lanes") laneArm?.bodies.retry(artifactId, refusal);
     },
     setArtifactPublishedSeqDemand: (artifactId, need) => {
       if (installedArm === "lanes") {

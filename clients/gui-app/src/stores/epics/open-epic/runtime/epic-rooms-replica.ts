@@ -43,6 +43,7 @@ export const EPIC_ROOMS_PLANE_ID = "epic-artifact-rooms";
 /** What the slice says about each served body beside its availability. */
 const BODY_PROOF_FIELDS = [
   "docGuidByArtifactId",
+  "heldRetryByArtifactId",
   "attachmentByArtifactId",
   "bodyGenerationByArtifactId",
   "bodyPublishedSeqByArtifactId",
@@ -213,6 +214,7 @@ export function createEpicRoomsReplica(
   const bodySyncingByRoom = new Set<string>();
   const readOnlyByRoom = new Set<string>();
   const reconnectingByRoom = new Set<string>();
+  const heldRetries = new Map<string, string>();
   const bodyGenerationByRoom = new Map<string, number>();
   let nextBodyGeneration = 1;
   const authorityProofByRoom = new Map<
@@ -358,6 +360,9 @@ export function createEpicRoomsReplica(
     }
     return {
       stateByArtifactId,
+      ...(heldRetries.size === 0
+        ? {}
+        : { heldRetryByArtifactId: Object.fromEntries(heldRetries) }),
       bodySyncingByArtifactId: trueByArtifactId(bodySyncingByRoom),
       ...(Object.keys(readOnlyByArtifactId).length > 0
         ? { readOnlyByArtifactId }
@@ -502,6 +507,7 @@ export function createEpicRoomsReplica(
     bodySyncingByRoom.clear();
     readOnlyByRoom.clear();
     reconnectingByRoom.clear();
+    heldRetries.clear();
     bodyGenerationByRoom.clear();
     authorityProofByRoom.clear();
     for (const seed of takeoverSeeds.values()) seed.latest = null;
@@ -720,6 +726,8 @@ export function createEpicRoomsReplica(
     event: Extract<EpicRoomEvent, { kind: "room-body-attachment" }>,
   ): void {
     const { artifactRoomId, state } = event;
+    if (event.heldRetry === undefined) heldRetries.delete(artifactRoomId);
+    else heldRetries.set(artifactRoomId, event.heldRetry);
     if (state === "reset" || state === "released") {
       if (sources.retainBodySyncOnSeed === true)
         bodySyncingByRoom.delete(artifactRoomId);
@@ -911,6 +919,7 @@ export function createEpicRoomsReplica(
       bodySyncingByRoom.clear();
       readOnlyByRoom.clear();
       reconnectingByRoom.clear();
+      heldRetries.clear();
       bodyGenerationByRoom.clear();
       authorityProofByRoom.clear();
       for (const seed of takeoverSeeds.values()) seed.latest = null;

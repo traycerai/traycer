@@ -197,7 +197,8 @@ describe("the bridge vocabulary and its version", () => {
     // no terminal-agent record commands. A v23 worker would project a row the
     // host is still converting as an openable chat.
     // 25 states and clears a candidate body's published-position demand.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(25);
+    // 26 allows the renderer to repeat an unanswered held-body prepare.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(26);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
