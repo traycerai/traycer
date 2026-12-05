@@ -1,3 +1,4 @@
+import { awaitTestEvent } from "@/__tests__/await-test-event";
 import { registerLocalAuthSessionRestore } from "../../../../../desktop/src/electron-main/ipc/local-auth-session";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -2470,19 +2471,6 @@ export interface PendingA2RemovalOutcome {
   readonly surfaceB: unknown;
 }
 
-async function waitForRetirementEvent(
-  completion: Promise<void>,
-  failure: string,
-): Promise<void> {
-  const timedOut = Promise.withResolvers<never>();
-  const timer = setTimeout(() => timedOut.reject(new Error(failure)), 2_000);
-  try {
-    await Promise.race([completion, timedOut.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> {
   const built = await openHeldLane();
   built.hold.left = 0;
@@ -2503,13 +2491,19 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
       retirement.resolve();
   });
   try {
-    await built.firstHeldWrite;
+    await awaitTestEvent(
+      built.firstHeldWrite,
+      "the old preference write did not park",
+    );
     expect(built.hold.held).toBe(1);
 
     const verificationHeld = once(built.bus.verificationEvents, "held");
     await built.file.store.deleteIfAccount("user-1", undefined);
     await beginSignIn(first, built.host, "account-a2-token");
-    await verificationHeld;
+    await awaitTestEvent(
+      verificationHeld,
+      "replacement verification did not park",
+    );
     expect(built.bus.heldCount()).toBeGreaterThan(0);
     expect(first.service.getCurrentSessionSnapshot().token).toBe(
       "account-a2-token",
@@ -2517,7 +2511,10 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
 
     releaseHold(built.hold);
     await blocking;
-    await retirement.promise;
+    await awaitTestEvent(
+      retirement.promise,
+      "main did not publish the displaced account retirement",
+    );
     await built.service.flush();
     expect(await readDirectorySurface(built.directory, "user-1")).toBeNull();
 
@@ -2540,10 +2537,13 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
     try {
       const verificationIdle = once(built.bus.verificationEvents, "idle");
       built.bus.releaseHolds();
-      await verificationIdle;
+      await awaitTestEvent(
+        verificationIdle,
+        "replacement verification did not finish",
+      );
       expect(built.bus.inflight()).toBe(0);
       checkAdoption();
-      await waitForRetirementEvent(
+      await awaitTestEvent(
         windowsAdopted.promise,
         "the windows did not adopt the replacement bearer",
       );
@@ -2578,7 +2578,7 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
           .getState()
           .setSelection("surface", "fresh-a2-pick");
       });
-      await waitForRetirementEvent(
+      await awaitTestEvent(
         pickWritten.promise,
         "the window did not submit a preference write after adopting the replacement",
       );
@@ -2601,6 +2601,7 @@ export async function pendingA2AfterRemoval(): Promise<PendingA2RemovalOutcome> 
     };
   } finally {
     retirementNotice.dispose();
+    built.bus.verificationEvents.removeAllListeners();
     if (built.hold.release !== null) releaseHold(built.hold);
     built.bus.releaseHolds();
     first.unmount();

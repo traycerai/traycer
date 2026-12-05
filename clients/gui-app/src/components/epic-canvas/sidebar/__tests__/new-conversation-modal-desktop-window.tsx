@@ -1,3 +1,4 @@
+import { awaitTestEvent } from "@/__tests__/await-test-event";
 import type { ComponentType } from "react";
 import { Selection } from "@tiptap/pm/state";
 import { expect } from "vitest";
@@ -25,15 +26,15 @@ export async function openModalWindow(
   setCleanup: (cleanup: () => void) => void,
 ) {
   let attachLate: (key: string) => Promise<void> = async () => {};
+  const windowId =
+    typeof mountAt === "object" ? (mountAt.windowId ?? "w2") : "w2";
   if (mountAt !== "before-preferences-attach") {
-    const windowId =
-      typeof mountAt === "object" ? (mountAt.windowId ?? "w2") : "w2";
     await launchDesktopDraftWindow(clearing, windowId, null);
     if (typeof mountAt === "object") await mountAt.install();
   } else {
     ({ attach: attachLate } = await launchDesktopDraftWindowAttachingLate(
       clearing,
-      "w2",
+      windowId,
       () => undefined,
     ));
   }
@@ -90,10 +91,17 @@ export async function openModalWindow(
   );
   const ready = Promise.withResolvers<void>();
   testState.editorReady = ready.resolve;
-  const { unmount } = rtl.render(<Modal />);
-  setCleanup(unmount);
-  await ready.promise;
-  testState.editorReady = null;
+  let unmount: () => void;
+  try {
+    ({ unmount } = rtl.render(<Modal />));
+    setCleanup(unmount);
+    await awaitTestEvent(
+      ready.promise,
+      `the new-conversation editor in window ${windowId} did not report readiness`,
+    );
+  } finally {
+    testState.editorReady = null;
+  }
   expect(testState.editorRef?.current?.isReady()).toBe(true);
   const editorRef = testState.editorRef;
   const input = () => {

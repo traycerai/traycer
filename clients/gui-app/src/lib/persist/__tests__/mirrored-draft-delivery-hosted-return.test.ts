@@ -108,13 +108,13 @@ it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
       await import("@/lib/epics/held-landing-sends");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     cleanup.push(() => vi.useRealTimers());
-    const originalDeleted = hostDeleteConfirmed(second, draftId);
+    const originalDeleted = hostDeleteConfirmed(second, draftId, target.hostId);
     const stop = startHeldLandingSends({
       clientFor: () => null,
       deleteClientFor: second.mirror.draftMirrorClientForHost,
     });
     cleanup.push(stop);
-    await originalDeleted;
+    await originalDeleted();
     expect([...rows.keys()]).toEqual([returned.draftId]);
     expect(
       ledger
@@ -122,7 +122,11 @@ it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
         .deliveries.every(({ deleteTarget }) => deleteTarget === null),
     ).toBe(true);
 
-    const returnedDeleted = hostDeleteConfirmed(second, returned.draftId);
+    const returnedDeleted = hostDeleteConfirmed(
+      second,
+      returned.draftId,
+      target.hostId,
+    );
     const retryId = dispatchCaptured(second);
     second.port.settleDesktopChatDraftSend(
       { ...target, ...address },
@@ -133,7 +137,7 @@ it.each(["refusal", "reconnect", "accepted then reconnect"] as const)(
     ledger.clock.advance(1_000);
     // The first delete's retry timer still owns the delete loop.
     await vi.advanceTimersByTimeAsync(5_000);
-    await returnedDeleted;
+    await returnedDeleted();
     expect([...rows.keys()]).toEqual([]);
     expect(
       ledger

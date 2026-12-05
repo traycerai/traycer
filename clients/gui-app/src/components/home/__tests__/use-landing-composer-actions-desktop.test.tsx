@@ -1,3 +1,4 @@
+import { awaitTestEvent } from "@/__tests__/await-test-event";
 import {
   setupLandingComposerActions,
   landingMocks,
@@ -707,7 +708,11 @@ describe("useLandingComposerActions", () => {
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
         });
         await act(async () => {
-          expect(await finalized.promise).toMatchObject([
+          const deliveries = await awaitTestEvent(
+            finalized.promise,
+            "the sibling did not receive the final delivery for draft-answered",
+          );
+          expect(deliveries).toMatchObject([
             { draftId: "draft-answered", final: true },
           ]);
         });

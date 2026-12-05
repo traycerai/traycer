@@ -1,3 +1,4 @@
+import { awaitTestEvent } from "@/__tests__/await-test-event";
 import { testState } from "./new-conversation-modal-test-mocks";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
@@ -65,13 +66,15 @@ export function testDelayedSaves(
         main.directory,
         new ManualSendsClock(),
       );
+      const save = Promise.withResolvers<void>();
+      const echo = Promise.withResolvers<void>();
       onTestFinished(async () => {
+        save.resolve();
+        echo.resolve();
         await ledger.close();
         await main.close();
       });
 
-      const save = Promise.withResolvers<void>();
-      const echo = Promise.withResolvers<void>();
       const arrived = Promise.withResolvers<void>();
       let echoArrived = false;
       let applyingEcho = false;
@@ -142,7 +145,10 @@ export function testDelayedSaves(
         await main.flush();
       }
       modal.typeAuthor("send this once");
-      await arrived.promise;
+      await awaitTestEvent(
+        arrived.promise,
+        "the modal save did not reach the held bridge write",
+      );
       const { useNewConversationModalStore } =
         await import("@/stores/epics/new-conversation-modal-store");
       const draftId =
@@ -225,7 +231,10 @@ export function testDelayedSaves(
             chatId: "chat-created",
             initialTurnStarted: true,
           });
-          await retired.promise;
+          await awaitTestEvent(
+            retired.promise,
+            `main did not publish retirement of modal draft ${draftId}`,
+          );
         },
         save: async () => {
           save.resolve();
