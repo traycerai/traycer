@@ -284,6 +284,22 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     return cliCredentialsPath(ENVIRONMENT);
   }
 
+  async function waitForFullReserve(): Promise<void> {
+    const path = credentialsPath();
+    if (hasFullReserve(path)) return;
+    const completed = Promise.withResolvers<void>();
+    diskWriteFault.afterUnlink = (removed) => {
+      if (removed === path + ".lock" && hasFullReserve(path))
+        completed.resolve();
+      return Promise.resolve();
+    };
+    try {
+      await completed.promise;
+    } finally {
+      diskWriteFault.afterUnlink = null;
+    }
+  }
+
   function makeStore(): InstanceType<typeof FileTokenStore> {
     const store = new FileTokenStore({
       environment: ENVIRONMENT,
@@ -685,6 +701,108 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       process.env.HOME = previousHome;
     }
     rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  it("a held history read cannot reapply the prior receipt after a newer local sign-out", async () => {
+    const auth = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory) => watch(directory, () => undefined),
+    });
+    stores.push(auth);
+    expect(await auth.get()).toBeNull();
+    const token = "first-sign-in";
+    await auth.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
+    const first = await registerAccountRetirement(auth, token, undefined);
+    const writer = new FileTokenStore({
+      environment: ENVIRONMENT,
+      authnBaseUrl: AUTHN_BASE_URL,
+      watchImpl: (directory) => watch(directory, () => undefined),
+    });
+    stores.push(writer);
+    const historyCaptured =
+      Promise.withResolvers<CredentialRetirementHistory>();
+    const releaseHistory = Promise.withResolvers<void>();
+    let historyRead: Promise<void> | null = null;
+    try {
+      expect((await auth.deleteIfAccount(IDENTITY.id, token)).kind).toBe(
+        "deleted",
+      );
+      await first.state.flush();
+      const oldReceipt = (await auth.readAccountRetirements()).receipts[0];
+      expect(first.state.accountRetirementReceipt(IDENTITY.id)).toBe(
+        oldReceipt.id,
+      );
+      const secondToken = "second-sign-in";
+      await auth.signIn(
+        { token: secondToken, refreshToken: "fixture-refresh" },
+        IDENTITY,
+      );
+      await first.state.loadAccountRetirements();
+      await first.state.flush();
+
+      const companion = { ...IDENTITY, id: "second-account" };
+      await writer.signIn(
+        { token: "other-sign-in", refreshToken: "fixture-refresh" },
+        companion,
+      );
+      expect(
+        (await writer.deleteIfAccount(companion.id, "other-sign-in")).kind,
+      ).toBe("deleted");
+      await writer.signIn(
+        { token: secondToken, refreshToken: "fixture-refresh" },
+        IDENTITY,
+      );
+
+      const read = auth.readAccountRetirements.bind(auth);
+      vi.spyOn(auth, "readAccountRetirements").mockImplementationOnce(
+        async () => {
+          const history = await read();
+          historyCaptured.resolve(history);
+          await releaseHistory.promise;
+          return history;
+        },
+      );
+      historyRead = first.state.loadAccountRetirements();
+      const captured = await historyCaptured.promise;
+      expect(captured.receipts).toContainEqual(oldReceipt);
+      const companionReceipt = captured.receipts.find(
+        ({ accountHash }) =>
+          accountHash === credentialAccountHash(companion.id),
+      );
+      expect(companionReceipt).toBeDefined();
+      expect(first.state.accountRetirementReceipt(companion.id)).toBeNull();
+
+      expect((await auth.deleteIfAccount(IDENTITY.id, secondToken)).kind).toBe(
+        "deleted",
+      );
+      await first.state.flush();
+      const newest = first.state.accountRetirementReceipt(IDENTITY.id);
+      expect(newest).toEqual(expect.any(String));
+      expect(newest).not.toBe(oldReceipt.id);
+      const cutoff = first.state.accountChoiceRetirementCutoff(IDENTITY.id);
+
+      releaseHistory.resolve();
+      await historyRead;
+      await first.state.flush();
+      expect({
+        notices: first.fanOuts.filter(
+          ({ channel }) => channel === RunnerHostEvent.authAccountRetired,
+        ).length,
+        receipt: first.state.accountRetirementReceipt(IDENTITY.id),
+        cutoff: first.state.accountChoiceRetirementCutoff(IDENTITY.id),
+        companionReceipt: first.state.accountRetirementReceipt(companion.id),
+      }).toEqual({
+        notices: 3,
+        receipt: newest,
+        cutoff,
+        companionReceipt: companionReceipt?.id,
+      });
+    } finally {
+      releaseHistory.resolve();
+      await historyRead;
+      await first.dispose();
+    }
   });
 
   it("checks live and archived parents before marking the first legacy offer after sign-out", async () => {
@@ -4291,6 +4409,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         });
         stores.push(writer);
         expect(await writer.get()).toBeNull();
+        await waitForFullReserve();
         const watcher = new FileTokenStore({
           environment: ENVIRONMENT,
           authnBaseUrl: AUTHN_BASE_URL,
@@ -4367,13 +4486,17 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
             expect(order).toEqual(["unavailable"]);
             writeFileSync(path, bytes);
           }
-          await lock.handle.release();
-          if (view === "credential becomes unreadable") {
-            await vi.advanceTimersByTimeAsync(1_050);
-          } else {
+          if (view !== "credential becomes unreadable") {
+            // Another notification can arrive while the lock is still busy.
             deliver("rename", basename(credentialsPath()));
             await vi.advanceTimersByTimeAsync(50);
+            expect((await watcher.getSettledSignIn())?.token).toBe(
+              "after-logout",
+            );
+            expect(order).toEqual([]);
           }
+          await lock.handle.release();
+          await vi.advanceTimersByTimeAsync(1_050);
           await updated.promise;
           expect(order).toEqual([
             ...(view === "credential becomes unreadable"
@@ -4581,6 +4704,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           authnBaseUrl: AUTHN_BASE_URL,
           watchImpl: (directory) => watch(directory, () => undefined),
         });
+        await waitForFullReserve();
         const notify = Promise.withResolvers<() => void>();
         const watcher = new FileTokenStore({
           environment: ENVIRONMENT,
@@ -4696,14 +4820,46 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
                   }),
                 ];
           const changed = Promise.withResolvers<TokenStoreChange>();
-          const published = vi.fn();
-          watcher.onAccountRetirements(published);
-          watcher.subscribe(changed.resolve);
-          (await notify.promise)();
-          expect((await changed.promise).present).toBe(false);
-          expect(published).toHaveBeenCalledWith(
-            expect.objectContaining({ receipts }),
+          const published =
+            Promise.withResolvers<CredentialRetirementHistory>();
+          const onHistory = vi.fn(
+            (history: CredentialRetirementHistory | null) => {
+              if (history !== null) published.resolve(history);
+            },
           );
+          watcher.onAccountRetirements(onHistory);
+          watcher.subscribe(changed.resolve);
+          const deliver = await notify.promise;
+          if (removal === "undone") {
+            const holder = await acquireCredentialsLock({
+              lockPath: credentialsPath() + ".lock",
+              reason: "defer history after undo",
+              waitMs: 2_000,
+              pollIntervalMs: 50,
+              signal: null,
+            });
+            if (!holder.acquired)
+              throw new Error("Credential lock was not acquired");
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            try {
+              deliver();
+              await vi.advanceTimersByTimeAsync(50);
+              expect((await changed.promise).present).toBe(false);
+              expect(onHistory).not.toHaveBeenCalled();
+              await holder.handle.release();
+              await vi.advanceTimersByTimeAsync(1_050);
+              expect((await published.promise).receipts).toEqual(receipts);
+            } finally {
+              vi.useRealTimers();
+              await holder.handle.release();
+            }
+          } else {
+            deliver();
+            expect((await changed.promise).present).toBe(false);
+            expect(onHistory).toHaveBeenCalledWith(
+              expect.objectContaining({ receipts }),
+            );
+          }
           expect(
             (await state.readAccount())?.records[state.key]?.value,
           ).toEqual(state.picks);
