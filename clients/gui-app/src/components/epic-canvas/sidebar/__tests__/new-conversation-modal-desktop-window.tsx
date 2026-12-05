@@ -88,11 +88,13 @@ export async function openModalWindow(
   const previousInputs = new Set(
     document.querySelectorAll<HTMLElement>("[contenteditable=true]"),
   );
+  const ready = Promise.withResolvers<void>();
+  testState.editorReady = ready.resolve;
   const { unmount } = rtl.render(<Modal />);
   setCleanup(unmount);
-  await rtl.waitFor(() => {
-    expect(testState.editorRef?.current?.isReady()).toBe(true);
-  });
+  await ready.promise;
+  testState.editorReady = null;
+  expect(testState.editorRef?.current?.isReady()).toBe(true);
   const editorRef = testState.editorRef;
   const input = () => {
     const found = [

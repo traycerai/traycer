@@ -280,14 +280,17 @@ export interface OpenedWindow {
   readonly unmount: () => void;
 }
 
-export interface Pair {
+export interface BootedMain {
   readonly host: MockRunnerHost;
   readonly main: DesktopStateTestMain;
   readonly session: DesktopAuthSession;
   readonly bus: AuthBus;
+  readonly file: FileBinding;
+}
+
+export interface Pair extends BootedMain {
   readonly first: OpenedWindow;
   readonly second: OpenedWindow;
-  readonly file: FileBinding;
 }
 
 export interface FileBinding {
@@ -304,6 +307,7 @@ export interface WindowFace {
 export let homeDir = "";
 export let envSeq = 0;
 export const pairs: Pair[] = [];
+const standaloneMains: DesktopStateTestMain[] = [];
 export const stores: FileTokenStore[] = [];
 export const directories: string[] = [];
 let restoreFetch: () => void = () => undefined;
@@ -935,7 +939,7 @@ export async function mountWindow(
   };
 }
 
-export async function bootPair(
+async function bootMain(
   token: string | null,
   identity: {
     readonly id: string;
@@ -944,7 +948,7 @@ export async function bootPair(
   } | null,
   profile: DesktopAuthSessionSnapshot["profile"],
   options: { realWatcher: boolean; serviceFs?: DesktopStateFs },
-): Promise<Pair> {
+): Promise<BootedMain> {
   if ((token === null) !== (identity === null)) {
     throw new Error("a boot credential needs both its token and identity");
   }
@@ -965,6 +969,25 @@ export async function bootPair(
   await seedDistinct(main, "user-1", "saved-a");
   await seedDistinct(main, "user-2", "saved-b");
   const bus = createBus(session);
+  return { host, main, session, bus, file };
+}
+
+export async function bootPair(
+  token: string | null,
+  identity: {
+    readonly id: string;
+    readonly email: string;
+    readonly name: string;
+  } | null,
+  profile: DesktopAuthSessionSnapshot["profile"],
+  options: { realWatcher: boolean; serviceFs?: DesktopStateFs },
+): Promise<Pair> {
+  const { host, main, session, bus, file } = await bootMain(
+    token,
+    identity,
+    profile,
+    options,
+  );
   const authSession = bus.api();
   const secondBridge = main.openWindow("window-2");
   const first = await openWindow(host, main.bridge, authSession);
@@ -993,6 +1016,14 @@ export async function bootOnA(): Promise<Pair> {
   return bootPair("account-a-token", ACCOUNT_A, PROFILE_A, {
     realWatcher: false,
   });
+}
+
+export async function bootMainOnA(): Promise<BootedMain> {
+  const booted = await bootMain("account-a-token", ACCOUNT_A, PROFILE_A, {
+    realWatcher: false,
+  });
+  standaloneMains.push(booted.main);
+  return booted;
 }
 
 export async function bootOnB(): Promise<Pair> {
@@ -1243,6 +1274,7 @@ export function setupMainRetirementSuite(): void {
       pair.second.unmount();
       await pair.main.close();
     }
+    for (const main of standaloneMains.splice(0)) await main.close();
     while (stores.length > 0) {
       const store = stores.pop();
       store?.dispose();
@@ -1320,7 +1352,7 @@ export async function signOutOfAWhileFileHoldsB(): Promise<void> {
   }
 }
 
-export function registerDesktopStateRemovalIpc(pair: Pair): () => void {
+export function registerDesktopStateRemovalIpc(pair: BootedMain): () => void {
   return registerDesktopStateRemovalIpcFor({
     session: pair.session,
     fileStore: pair.file.store,
