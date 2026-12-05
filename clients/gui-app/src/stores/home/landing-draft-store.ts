@@ -2969,6 +2969,31 @@ export function landingDraftIsDirty(draftId: string): boolean {
   );
 }
 
+/** Host revisions and image confirmations belong to the outgoing account's listing. */
+export function resetLandingMirrorEvidence(): void {
+  useLandingDraftStore.setState((state) => {
+    const drafts = state.drafts.map((draft) => {
+      if (
+        draft.hostRevision === 0 &&
+        draft.origin === null &&
+        draft.publication === null &&
+        draft.confirmedHostBlobHashes.length === 0
+      )
+        return draft;
+      return {
+        ...draft,
+        hostRevision: 0,
+        origin: null,
+        publication: null,
+        confirmedHostBlobHashes: [],
+      };
+    });
+    return drafts.every((draft, index) => draft === state.drafts[index])
+      ? state
+      : { drafts };
+  });
+}
+
 export function landingDraftRememberSynced(
   draftId: string,
   hostRevision: number,

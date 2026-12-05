@@ -1,4 +1,7 @@
 import "fake-indexeddb/auto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -7,6 +10,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
+import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
 import type { HostStreamClientBinding } from "@/hooks/host/use-host-stream-client-for";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
 import { remoteAwareOwnerIdentity } from "@/lib/host/transport-key";
@@ -72,8 +76,9 @@ const saved = [
 ];
 
 const closeWindows: Array<() => void> = [];
+let windowFileDirectory: string | null = null;
 
-afterEach(() => {
+afterEach(async () => {
   for (const close of closeWindows.splice(0)) close();
   vi.doUnmock("@/hooks/host/use-host-client-for-host-id");
   vi.doUnmock("@/hooks/host/use-host-stream-client-for");
@@ -82,9 +87,55 @@ afterEach(() => {
   vi.doUnmock("@/lib/host/stream-auth-revalidator");
   window.localStorage.clear();
   vi.resetModules();
+  if (windowFileDirectory !== null) {
+    await rm(windowFileDirectory, { recursive: true, force: true });
+    windowFileDirectory = null;
+  }
 });
 
-async function openWindow(accountId: string) {
+async function savedWindowFile() {
+  const { DesktopStateStore } =
+    await import("../../../../../desktop/src/electron-main/windows/desktop-state-store");
+  const { PerWindowState } =
+    await import("../../../../../desktop/src/electron-main/windows/per-window-state");
+  windowFileDirectory = await mkdtemp(join(tmpdir(), "traycer-mirror-switch-"));
+  const filePath = join(windowFileDirectory, "desktop-windows.json");
+  const logger = { warn: vi.fn(), error: vi.fn() };
+  const readWindows = async () => {
+    const disk = new DesktopStateStore({ filePath, logger });
+    await disk.load();
+    return new PerWindowState(disk);
+  };
+  const windows = await readWindows();
+  for (const id of ["first", "second"]) {
+    await windows.update(id, {
+      landingDraftEdits: saved.map((draft) => ({
+        kind: "create",
+        draft,
+        clearRevision: 0,
+      })),
+    });
+  }
+  return { windows, readWindows };
+}
+
+const savedProjection = {
+  landingDrafts: saved,
+  activeLandingDraftId: null,
+  epicTabs: [],
+  activeTabId: null,
+  canvasByTabId: {},
+};
+
+function distinctListing(owner: string | null): DraftDocument[] {
+  return [hostDraft(owner === previous ? "outgoing-clean" : "incoming-clean")];
+}
+
+async function openWindow(
+  accountId: string,
+  projection: DesktopPerWindowSnapshot,
+  listing: (account: string | null) => DraftDocument[],
+) {
   // Each desktop renderer has its own store and session registry. Drive only
   // the transport selection seam, where a committed render can still receive
   // its prior binding even after the unary context has moved.
@@ -104,10 +155,7 @@ async function openWindow(accountId: string) {
   const client = spine.createRequester(host);
   const { callerVersion } = RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS;
   messenger.setHandlerAtVersion("drafts.list", callerVersion, () => ({
-    drafts:
-      client.getRequestContextUserId() === previous
-        ? [hostDraft("outgoing-clean")]
-        : [hostDraft("incoming-clean")],
+    drafts: listing(client.getRequestContextUserId()),
     tombstones: [],
     snapshotSeq: 1,
   }));
@@ -172,7 +220,7 @@ async function openWindow(accountId: string) {
   }));
   const { useDraftMirrorForHost } =
     await import("@/hooks/drafts/use-draft-mirror-for-host");
-  const { resetDraftMirrorCoordinatorForTests } =
+  const { resetDraftMirrorCoordinatorForTests, settleLandingAppliesForTests } =
     await import("@/lib/drafts/draft-mirror-coordinator");
   const {
     applyLandingDraftDesktopProjection,
@@ -180,13 +228,7 @@ async function openWindow(accountId: string) {
     useLandingDraftStore,
   } = await import("@/stores/home/landing-draft-store");
   resetLandingDraftsForTests();
-  applyLandingDraftDesktopProjection({
-    landingDrafts: saved,
-    activeLandingDraftId: null,
-    epicTabs: [],
-    activeTabId: null,
-    canvasByTabId: {},
-  });
+  applyLandingDraftDesktopProjection(projection);
   const view = renderHook(() => {
     useDraftMirrorForHost(host.hostId);
     useDraftMirrorForHost(host.hostId);
@@ -208,12 +250,35 @@ async function openWindow(accountId: string) {
         hostRevision,
       }))
       .sort((left, right) => left.id.localeCompare(right.id));
+  const roundTripAccount = () => {
+    selectAccount(incoming);
+    selectAccount(previous);
+  };
   return {
     oldWrite,
     rows,
     writes,
     transport,
     switchAccount: () => act(() => selectAccount(incoming)),
+    roundTripAccount: () => act(roundTripAccount),
+    finishOldFrameAfterRoundTrip: () =>
+      act(async () => {
+        transport.sessions[0]?.emit(
+          {
+            kind: "upsert",
+            hasBinaryPayload: false,
+            storeSeq: 2,
+            draftId: "stale-frame",
+            revision: 1,
+            draft: hostDraft("stale-frame"),
+          },
+          null,
+        );
+        await Promise.resolve();
+        const queued = settleLandingAppliesForTests();
+        roundTripAccount();
+        await queued;
+      }),
     attachIncomingTransport: () => {
       const next = selectTransport(incoming);
       view.rerender();
@@ -227,7 +292,13 @@ async function openWindow(accountId: string) {
 }
 
 it("lists the incoming account in both windows and converges to its relaunch view", async () => {
-  const relaunch = await openWindow(incoming);
+  const { windows: savedWindows, readWindows } = await savedWindowFile();
+  const restarted = await readWindows();
+  const relaunch = await openWindow(
+    incoming,
+    restarted.landingProjection("first"),
+    distinctListing,
+  );
   await waitFor(() =>
     expect(relaunch.rows()).toEqual([
       { id: "device-draft", body: content("device-draft"), hostRevision: 0 },
@@ -245,8 +316,16 @@ it("lists the incoming account in both windows and converges to its relaunch vie
   );
   const expected = relaunch.rows();
 
-  const first = await openWindow(previous);
-  const second = await openWindow(previous);
+  const first = await openWindow(
+    previous,
+    savedWindows.landingProjection("first"),
+    distinctListing,
+  );
+  const second = await openWindow(
+    previous,
+    savedWindows.landingProjection("second"),
+    distinctListing,
+  );
   const windows = [first, second];
   for (const renderer of windows) {
     await waitFor(() => expect(renderer.writes()).toHaveLength(1));
@@ -262,8 +341,8 @@ it("lists the incoming account in both windows and converges to its relaunch vie
     ]);
     expect(renderer.listedAccounts()).toEqual([previous]);
     const incomingTransport = renderer.attachIncomingTransport();
+    await waitFor(() => expect(incomingTransport.sessions).toHaveLength(1));
     await waitFor(() => expect(renderer.rows()).toEqual(expected));
-    expect(incomingTransport.sessions).toHaveLength(1);
     expect(renderer.listedAccounts()).toEqual([previous, incoming]);
     await act(() => {
       renderer.oldWrite.resolve();
@@ -271,4 +350,80 @@ it("lists the incoming account in both windows and converges to its relaunch vie
     });
     expect(renderer.rows()).toEqual(expected);
   }
+});
+
+it("applies the incoming account's lower revision of a listed draft in both windows", async () => {
+  const { windows, readWindows } = await savedWindowFile();
+  const listing = (owner: string | null): DraftDocument[] => {
+    const row = hostDraft("outgoing-clean");
+    return [
+      {
+        ...row,
+        revision: owner === previous ? 8 : 2,
+        portable: {
+          ...row.portable,
+          content: content(owner === previous ? "old text" : "new text"),
+        },
+      },
+    ];
+  };
+  const freshWindows = await readWindows();
+  const first = await openWindow(
+    previous,
+    windows.landingProjection("first"),
+    listing,
+  );
+  const second = await openWindow(
+    previous,
+    windows.landingProjection("second"),
+    listing,
+  );
+  for (const warm of [first, second]) {
+    await waitFor(() => expect(warm.transport.sessions).toHaveLength(1));
+    expect(warm.rows()).toContainEqual({
+      id: "outgoing-clean",
+      body: content("old text"),
+      hostRevision: 8,
+    });
+    warm.switchAccount();
+  }
+  for (const [id, warm] of [
+    ["first", first],
+    ["second", second],
+  ] as const) {
+    const transport = warm.attachIncomingTransport();
+    await waitFor(() => expect(transport.sessions).toHaveLength(1));
+    const cold = await openWindow(
+      incoming,
+      freshWindows.landingProjection(id),
+      listing,
+    );
+    await waitFor(() => expect(cold.transport.sessions).toHaveLength(1));
+    expect(cold.rows()).toContainEqual({
+      id: "outgoing-clean",
+      body: content("new text"),
+      hostRevision: 2,
+    });
+    await waitFor(() => expect(warm.rows()).toEqual(cold.rows()));
+  }
+});
+
+it("discards a frame admitted before the mirror ended even when its account returns", async () => {
+  const renderer = await openWindow(previous, savedProjection, distinctListing);
+  await waitFor(() => expect(renderer.transport.sessions).toHaveLength(1));
+  await renderer.finishOldFrameAfterRoundTrip();
+  expect(renderer.rows().map(({ id }) => id)).not.toContain("stale-frame");
+});
+
+it("starts a new mirror when React batches a switch away and back", async () => {
+  const renderer = await openWindow(previous, savedProjection, distinctListing);
+  await waitFor(() => expect(renderer.transport.sessions).toHaveLength(1));
+  renderer.roundTripAccount();
+  await waitFor(() =>
+    expect(renderer.transport.sessions.map(({ closed }) => closed)).toEqual([
+      true,
+      false,
+    ]),
+  );
+  expect(renderer.listedAccounts()).toEqual([previous, previous]);
 });
