@@ -2,6 +2,7 @@ import {
   desktopLandingSends,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
+import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
@@ -122,7 +123,9 @@ export function useCloudDraftsIngest(
     // stores. The same lifetime guards both the read and the eventual install.
     const scope = new AbortController();
     const accountIsCurrent = captureDraftMirrorApplyLifetime();
-    const readIsCurrent = () => !scope.signal.aborted && accountIsCurrent();
+    const readIsCurrent = () =>
+      !scope.signal.aborted && (accountLifetime === null || accountIsCurrent());
+    const readMaySettle = () => accountLifetime === null || readIsCurrent();
     // Two teardown obligations, and both exist because a head is claimed in
     // the coordinator BEFORE the work that settles it finishes:
     //   - a pending retry is waiting on a timer, and
@@ -275,6 +278,10 @@ export function useCloudDraftsIngest(
         // snapshot settling during the read must not sweep the mirror this
         // head is about to refresh (and clear its active surface with it).
         reserveCloudDraftIngestFence(summary.identity.chatId);
+        const readAdmission =
+          accountLifetime === null
+            ? { readOwner: currentDraftBlobOwnerId() }
+            : { readIsCurrent };
         let outcome: CloudDraftReadOutcome;
         try {
           outcome = await readCloudDraft({
@@ -345,9 +352,9 @@ export function useCloudDraftsIngest(
             hostId,
             summary,
             document,
-            readIsCurrent,
+            ...readAdmission,
           });
-          if (readIsCurrent()) settle();
+          if (readMaySettle()) settle();
         } catch (error: unknown) {
           // Re-read through the scope: the earlier check narrowed the
           // property, and the await above may have torn the effect down.
