@@ -2169,9 +2169,14 @@ class MobileTokenStore implements ITokenStore {
     };
   }
 
-  async delete(): Promise<void> {
-    await this.serialize(async () => {
+  delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
+    return this.serialize(async () => {
       const current = await this.get();
+      if (
+        expectedToken !== undefined &&
+        (current?.token ?? null) !== expectedToken
+      )
+        return "kept";
       if (current !== null) {
         await this.prepareDestructiveChange(current);
       }

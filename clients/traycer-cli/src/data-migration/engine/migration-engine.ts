@@ -57,7 +57,7 @@ import {
   type LoadedContentInventory,
 } from "./content-inventory";
 import { withCoordinatorLock } from "./coordinator-lock";
-import { copyInventory } from "./copy-engine";
+import { copyInventory, verifyCopiedLinks } from "./copy-engine";
 import type { MigrationEngineDeps } from "./engine-deps";
 import {
   EngineStop,
@@ -85,6 +85,7 @@ import {
   checkRootIdentity,
 } from "./root-identity";
 import { excludeCoordinator } from "./root-user-census";
+import { removeAbandonedSupervisorLocks } from "./service-port";
 
 /**
  * The data-root migration engine (design: issue 718 "migration transaction,
@@ -448,11 +449,24 @@ export async function inspectMigrationReadonly(
         (await deps.coordinatorExecutable())?.sha256 ?? null,
     })),
   );
-  const quiescePlan = await deps.services.planQuiesce({
-    sourceRoot,
-    destinationRoot: destinationRoot ?? sourceRoot,
-  });
-  blockers.push(...planBlockers(quiescePlan.blockers));
+  try {
+    const quiescePlan = await deps.services.planQuiesce({
+      sourceRoot,
+      destinationRoot: destinationRoot ?? sourceRoot,
+    });
+    blockers.push(...planBlockers(quiescePlan.blockers));
+  } catch (error) {
+    if (!(error instanceof EngineStop)) throw error;
+    for (const blocker of error.blockers) {
+      if (
+        !blockers.some(
+          ({ code, object }) =>
+            code === blocker.code && object === blocker.object,
+        )
+      )
+        blockers.push(blocker);
+    }
+  }
   const measured = await measureSource({ sourceRoot, signal: deps.signal });
   blockers.push(...measured.blockers);
   const free =
@@ -1146,6 +1160,7 @@ async function forwardQuiescing(
     sourceRoot: journal.source.path,
     platform: deps.platform,
   });
+  await removeAbandonedSupervisorLocks(journal.source.path);
   const inventory = await freezeContentInventory({
     sourceRoot: journal.source.path,
     migrationId: journal.id,
@@ -1178,7 +1193,7 @@ async function forwardQuiescing(
     }),
     copyManifest: {
       digest,
-      entryCount: inventory.header.fileCount + inventory.header.dirCount,
+      entryCount: inventory.entries.length,
       byteCount: inventory.header.byteCount,
       verifiedCount: 0,
     },
@@ -1310,6 +1325,7 @@ function mirrorReceipts(
 async function verifyCopy(
   deps: MigrationEngineDeps,
   session: JournalSession,
+  inventory: LoadedContentInventory,
 ): Promise<void> {
   const response = await runMaintenance(
     deps,
@@ -1336,6 +1352,7 @@ async function verifyCopy(
       );
     }
   }
+  await verifyCopiedLinks({ ...rootsOf(session.journal), inventory });
 }
 
 async function forwardRepairing(
@@ -1369,7 +1386,7 @@ async function forwardRepairing(
     await session.advance({ adapterReceipts: mirrored });
   }
   await deps.checkpoint("after-receipt-mirror");
-  await verifyCopy(deps, session);
+  await verifyCopy(deps, session, inventory);
   const verified: JournalAdapterReceipt[] = session.journal.adapterReceipts.map(
     (receipt) => ({
       ...receipt,
@@ -1382,7 +1399,10 @@ async function forwardRepairing(
     await session.advance({ adapterReceipts: verified });
   }
   const roots = rootsOf(journal);
-  const git = await planGitWorktreeRelocation({ roots });
+  const git = await planGitWorktreeRelocation({
+    roots,
+    links: inventory.entries.filter((entry) => entry.kind === "link"),
+  });
   const services = await deps.services.planRelocation(
     roots,
     session.journal.actions,
@@ -1404,7 +1424,7 @@ async function forwardRepairing(
 async function revalidate(
   deps: MigrationEngineDeps,
   session: JournalSession,
-): Promise<void> {
+): Promise<LoadedContentInventory> {
   const journal = session.journal;
   await assertRootIdentity(journal.source, "source");
   await assertRootIdentity(journal.destination, "destination");
@@ -1424,6 +1444,7 @@ async function revalidate(
   }
   const ledger = await verifyLedger(journal.actions);
   if (ledger.length > 0) throw new EngineStop("conflict", ledger, null);
+  return inventory;
 }
 
 async function forwardPreparingExternal(
@@ -1444,8 +1465,8 @@ async function forwardPreparingExternal(
       "not every staged external change is in place",
     );
   }
-  await revalidate(deps, session);
-  await verifyCopy(deps, session);
+  const inventory = await revalidate(deps, session);
+  await verifyCopy(deps, session, inventory);
   await session.advance({ phase: "ready" });
 }
 
@@ -1453,7 +1474,8 @@ async function forwardReady(
   deps: MigrationEngineDeps,
   session: JournalSession,
 ): Promise<void> {
-  await revalidate(deps, session);
+  const inventory = await revalidate(deps, session);
+  await verifyCopiedLinks({ ...rootsOf(session.journal), inventory });
   await session.advance({ phase: "switching" });
 }
 
@@ -1483,6 +1505,10 @@ async function forwardSwitching(
     await assertRootIdentity(journal.destination, "destination");
     await session.bind();
     await deps.checkpoint("before-pointer-switch");
+    await verifyCopiedLinks({
+      ...rootsOf(journal),
+      inventory: await loadInventory(journal),
+    });
     await switchLocationForMigration({
       bootstrapDir,
       held: session.coordinatorLock,
@@ -1515,8 +1541,8 @@ async function forwardSwitched(
       "the data location record changed after the switch",
     );
   }
-  await revalidate(deps, session);
-  await verifyCopy(deps, session);
+  const inventory = await revalidate(deps, session);
+  await verifyCopy(deps, session, inventory);
   // Walked again after the last maintenance run: a write to the source while
   // it ran would otherwise survive only in the backup, past rollback.
   await assertSourceUnchanged({

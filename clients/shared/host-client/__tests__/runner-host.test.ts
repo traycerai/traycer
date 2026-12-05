@@ -417,7 +417,7 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
       user: { id: "u1", email: "u1@example.com", name: "U One" },
     });
 
-    await host.tokenStore.delete();
+    await host.tokenStore.delete(undefined);
     await expect(host.tokenStore.get()).resolves.toBe(null);
   });
 

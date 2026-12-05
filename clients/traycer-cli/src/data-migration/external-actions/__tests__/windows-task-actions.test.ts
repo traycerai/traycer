@@ -20,7 +20,7 @@ import type {
   WindowsTaskVerbRunner,
 } from "../../../service/platforms/windows-task-gate";
 import { decodeImage, isExternalActionConflictError } from "../ledger";
-import { reconcileExternalAction } from "../reconcile";
+import { reconcileExternalAction as reconcileWithRoots } from "../reconcile";
 import {
   applyWindowsTask,
   canonicalTaskXml,
@@ -32,6 +32,8 @@ import {
   withTaskSettingsEnabled,
   windowsTaskForwardSchema,
 } from "../windows-task-actions";
+
+const reconcileExternalAction = reconcileWithRoots.bind(null, []);
 
 const roots = vi.hoisted(() => ({
   source: "C:\\Users\\Zoë Q\\.traycer",

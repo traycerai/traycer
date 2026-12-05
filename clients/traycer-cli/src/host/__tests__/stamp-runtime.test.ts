@@ -725,6 +725,7 @@ describe.skipIf(process.platform === "win32")(
         team: null,
         versionRequest: "latest",
         fromPath: sourceA,
+        bundledPath: null,
         enableLinger: true,
         allowSelfInvocation: false,
         noServiceRegister: true,

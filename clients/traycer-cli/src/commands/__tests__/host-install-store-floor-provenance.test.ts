@@ -75,6 +75,18 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => sandbox.root || actual.tmpdir() };
 });
 
+vi.mock("../../service/home-binding", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../service/home-binding")>();
+  return {
+    ...actual,
+    OS_HOME_PROBE: {
+      ...actual.OS_HOME_PROBE,
+      accountHome: () => sandbox.root || actual.OS_HOME_PROBE.accountHome(),
+    },
+  };
+});
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -508,6 +520,7 @@ function installCommand(
     team: null,
     versionRequest: version,
     fromPath,
+    bundledPath: null,
     enableLinger: false,
     allowSelfInvocation: false,
     noServiceRegister: profile !== "desktop-service",

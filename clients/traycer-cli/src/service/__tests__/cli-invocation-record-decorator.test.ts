@@ -24,6 +24,9 @@ const mocks = vi.hoisted(() => ({
   // it ran at all, and that the transaction is entered before the intent is
   // written.
   order: [] as string[],
+  platform: process.platform as NodeJS.Platform,
+  accountHome: null as string | null,
+  windowsCalls: [] as string[],
   // The `removed` predicate `withCliInvocationRecord` passes to
   // `runServiceRemovalWithInvocationRecord` for `retireCompetingRegistration`,
   // captured so tests can drive it directly against every
@@ -33,6 +36,11 @@ const mocks = vi.hoisted(() => ({
     | ((result: CompetingRegistrationRetirement) => boolean)
     | null,
 }));
+
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return { ...actual, platform: () => mocks.platform };
+});
 
 vi.mock("../cli-invocation-record", () => ({
   CLI_INVOCATION_TXN_WAIT_MS: 30_000,
@@ -84,12 +92,48 @@ vi.mock("../../host/stop-intent", () => ({
   clearStopIntent: async () => undefined,
 }));
 
+// Every test file runs on a temp HOME (`vitest.setup.ts`). Here that home
+// stands for the account's own, the one its service manager runs.
+vi.mock("../home-binding", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../home-binding")>();
+  const os = await import("node:os");
+  return {
+    ...actual,
+    OS_HOME_PROBE: {
+      ...actual.OS_HOME_PROBE,
+      accountHome: () => mocks.accountHome ?? os.homedir(),
+    },
+  };
+});
+
+vi.mock("../platforms/windows", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../platforms/windows")>();
+  const windows = actual.createWindowsController(null, {
+    now: actual.epochMicrosNow,
+  });
+  return {
+    ...actual,
+    createWindowsController: () => ({
+      ...windows,
+      prepareUnattendedHostSwap: async () => {
+        mocks.windowsCalls.push("prepareUnattendedHostSwap");
+        return null;
+      },
+      startForWindowsRecovery: async () => {
+        mocks.windowsCalls.push("startForWindowsRecovery");
+      },
+    }),
+  };
+});
+
 vi.mock("../../host/incumbent-check", () => ({
   findLiveIncumbentHost: async () => null,
 }));
 
 const { withCliInvocationRecord, withStopIntent, createServiceController } =
   await import("../index");
+const { CLI_ERROR_CODES } = await import("../../runner/errors");
+const { SERVICE_RUNS_ANOTHER_HOME } = await import("../home-binding");
 
 const label: ServiceLabel = {
   id: "ai.traycer.host",
@@ -131,6 +175,9 @@ beforeEach(() => {
   mocks.throwBeforeUninstall = false;
   mocks.order.length = 0;
   mocks.lastRemovedPredicate = null;
+  mocks.platform = process.platform;
+  mocks.accountHome = null;
+  mocks.windowsCalls.length = 0;
 });
 
 describe("withCliInvocationRecord", () => {
@@ -383,6 +430,52 @@ describe("invocation-record decorator nesting order", () => {
 });
 
 describe("createServiceController wiring", () => {
+  it("home-binds Windows-only swap and recovery routes, and reaches both backends for this home", async () => {
+    const previousPlatform = mocks.platform;
+    const previousAccountHome = mocks.accountHome;
+    mocks.platform = "win32";
+
+    try {
+      mocks.accountHome = "/made-up/another-home";
+      const anotherHomeController = createServiceController();
+      if (!("prepareUnattendedHostSwap" in anotherHomeController)) {
+        throw new Error("expected the Windows service controller");
+      }
+      await expect(
+        anotherHomeController.prepareUnattendedHostSwap(label),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
+        message: `service restart: ${SERVICE_RUNS_ANOTHER_HOME}`,
+      });
+      await expect(
+        anotherHomeController.startForWindowsRecovery(label, undefined),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
+        message: `service start: ${SERVICE_RUNS_ANOTHER_HOME}`,
+      });
+      expect(mocks.windowsCalls).toEqual([]);
+
+      mocks.accountHome = null;
+      const thisHomeController = createServiceController();
+      if (!("prepareUnattendedHostSwap" in thisHomeController)) {
+        throw new Error("expected the Windows service controller");
+      }
+      await expect(
+        thisHomeController.prepareUnattendedHostSwap(label),
+      ).resolves.toBeNull();
+      await expect(
+        thisHomeController.startForWindowsRecovery(label, undefined),
+      ).resolves.toBeUndefined();
+      expect(mocks.windowsCalls).toEqual([
+        "prepareUnattendedHostSwap",
+        "startForWindowsRecovery",
+      ]);
+    } finally {
+      mocks.platform = previousPlatform;
+      mocks.accountHome = previousAccountHome;
+    }
+  });
+
   it("routes install through the invocation-record wrapper without requiring OS mutation", async () => {
     mocks.callRegister = false;
     const controller = createServiceController();

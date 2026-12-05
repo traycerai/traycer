@@ -332,10 +332,13 @@ async function socketCounted(count: number): Promise<FakeNativeWebSocket> {
 async function readOpen(
   socket: FakeNativeWebSocket,
 ): Promise<Record<string, unknown>> {
+  const dialled = FakeNativeWebSocket.instances.length;
   socket.fireOpen();
   await vi.waitFor(() =>
     expect(sentFramesOfKind(socket, "open")).toHaveLength(1),
   );
+  // The wait moves the fake clock: a socket dialled in it, never opened, would send nothing to see.
+  expect(FakeNativeWebSocket.instances).toHaveLength(dialled);
   return sentFramesOfKind(socket, "open")[0];
 }
 
@@ -462,6 +465,13 @@ describe("local stream while authn cannot mint", () => {
       });
       await vi.waitFor(() => expect(mintCalls()).toBeGreaterThanOrEqual(1));
       await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 3);
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+      // Opened, the socket sends nothing while the mint is refused.
+      const socket = FakeNativeWebSocket.instances[0];
+      socket.fireOpen();
+      await settle();
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+      expect(sentFramesOfKind(socket, "open")).toEqual([]);
       expect(sentTokens()).not.toContain(expired.token);
       expect(hostDoorStateFor(hostId)?.kind ?? null).toBe(door);
       session.close();
@@ -640,6 +650,7 @@ describe("local stream while authn cannot mint", () => {
     await vi.waitFor(() =>
       expect(hostDoorStateFor(hostId)?.kind).toBe("older-host"),
     );
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([held.token]);
     session.close();
   });
@@ -736,6 +747,7 @@ describe("local stream while authn cannot mint", () => {
     secondProbe.fireMessage(namedRefusal("owner_sign_in"));
     await vi.advanceTimersToNextTimerAsync();
     const admittedDial = await openAt(4, HOST_ONLY_AFTER_MINT);
+    expect(FakeNativeWebSocket.instances).toHaveLength(5);
     expect(sentTokens()).toEqual([
       expired.token,
       NO_HOST_TOKEN_PROBE,
@@ -861,6 +873,7 @@ describe("local stream while authn cannot mint", () => {
     next.fireMessage(openAckFrame([], null));
     await settle();
 
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       SIGN_IN_TOKEN,
@@ -894,6 +907,11 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(probe)).token).toBe(NO_HOST_TOKEN_PROBE);
     probe.fireMessage(namedRefusal("owner_sign_in"));
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
+    // The one redial in the backoff probes again.
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
+    expect((await readOpen(FakeNativeWebSocket.instances[1])).token).toBe(
+      NO_HOST_TOKEN_PROBE,
+    );
     expect(sentTokens()).not.toContain(SIGN_IN_TOKEN);
     session.close();
     client.close("test complete");
@@ -964,6 +982,7 @@ describe("local stream while authn cannot mint", () => {
     invited.fireMessage(openAckFrame([], null));
     await settle();
 
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       NO_HOST_TOKEN_PROBE,
@@ -1106,6 +1125,7 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(afterOutage)).token).toBe(freshToken);
     afterOutage.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([expired.token, freshToken, freshToken]);
     expect(hostDoorStateFor(hostId)).toBeNull();
     session.close();
@@ -1136,6 +1156,7 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(socket)).token).toBe(otherHostToken.token);
     socket.fireMessage(namedRefusal("not_admitted"));
     await vi.waitFor(() => expect(heard).toHaveLength(1));
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([otherHostToken.token]);
     expect(heard.map((details) => details.doorReason)).toEqual([
       "not_admitted",
@@ -1179,6 +1200,7 @@ describe("local stream while authn cannot mint", () => {
     expect(open.token).toBe(SIGN_IN_TOKEN);
     admitted.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       NO_HOST_TOKEN_PROBE,
@@ -1290,6 +1312,56 @@ describe("local stream while authn cannot mint", () => {
       client.close("test complete");
       clearHostDoorState(hostId);
     });
+  });
+
+  it("takes the cover away by itself within a minute of authn's return, with no token held and nothing pressed", async () => {
+    const hostId = "local-no-token-authn-returns";
+    clearHostDoorState(hostId);
+    let authnAnswers = false;
+    const source = sourceWithMint(() =>
+      Promise.resolve(
+        authnAnswers
+          ? {
+              kind: "ok",
+              token: {
+                token: "minted-after-return",
+                expiresAtMs: Date.now() + 60 * 60_000,
+              },
+            }
+          : { kind: "unavailable", detail: "authn offline" },
+      ),
+    );
+    const { client, session } = openClient(hostId, source, {
+      kind: "user",
+      id: USER_A,
+    });
+    const probe = await socketAt(1);
+    expect((await readOpen(probe)).token).toBe(NO_HOST_TOKEN_PROBE);
+    await settle();
+    expect(hostDoorStateFor(hostId)?.kind).toBe("token-unavailable");
+
+    authnAnswers = true;
+    const returnedAt = Date.now();
+    probe.fireMessage(retryableProbeFatal());
+
+    // On the clock: the first redial still presents the placeholder, which the
+    // host answers as before; the next carries the minted token and is admitted.
+    const again = await socketAt(2);
+    expect((await readOpen(again)).token).toBe(NO_HOST_TOKEN_PROBE);
+    again.fireMessage(retryableProbeFatal());
+    const admitted = await socketAt(3);
+    expect((await readOpen(admitted)).token).toBe("minted-after-return");
+    admitted.fireMessage(openAckFrame([], null));
+    await settle();
+
+    expect(hostDoorStateFor(hostId)).toBeNull();
+    const elapsed = Date.now() - returnedAt;
+    expect(elapsed).toBeLessThanOrEqual(60_000);
+    await vi.advanceTimersByTimeAsync(60_000 - elapsed);
+    expect(hostDoorStateFor(hostId)).toBeNull();
+    session.close();
+    client.close("test complete");
+    clearHostDoorState(hostId);
   });
 
   describe("a mint's report belongs to the subscriptions that asked for it", () => {
@@ -1499,7 +1571,11 @@ describe("local stream while authn cannot mint", () => {
     const { client, session } = openClient(hostId, source, owner);
     await vi.waitFor(() => expect(mintCalls()).toBeGreaterThanOrEqual(1));
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 3);
-    expect(sentTokens()).toEqual([]);
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
+    expect((await readOpen(FakeNativeWebSocket.instances[0])).token).toBe(
+      NO_HOST_TOKEN_PROBE,
+    );
+    expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE]);
     session.close();
     client.close("test complete");
     clearHostDoorState(hostId);
@@ -1527,6 +1603,7 @@ describe("local stream while authn cannot mint", () => {
     expect(open.token).toBe(NO_HOST_TOKEN_PROBE);
     socket.fireMessage(namedRefusal("not_admitted"));
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE]);
     expect(heard).toEqual([]);
     session.close();
@@ -1556,6 +1633,7 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(socket)).token).toBe(expired.token);
     socket.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([expired.token]);
     expect(hostDoorStateFor(hostId)).toBeNull();
     expect(heard).toEqual([]);
@@ -1598,6 +1676,7 @@ describe("local stream while authn cannot mint", () => {
     expect((await readOpen(third)).token).toBe(expired.token);
     third.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([expired.token, expired.token, expired.token]);
     expect(heard.map((details) => details.doorReason)).toEqual([
       "token_expired",
@@ -1630,6 +1709,7 @@ describe("local stream while authn cannot mint", () => {
     expect(heard).toEqual([]);
     socket.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([expired.token]);
     expect(hostDoorStateFor(hostId)).toBeNull();
     session.close();
@@ -1687,6 +1767,7 @@ describe("local stream while authn cannot mint", () => {
     expect(mintCalls()).toBe(0);
     second.fireMessage(openAckFrame([], null));
     await settle();
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
     expect(sentTokens()).toEqual([expired.token, SIGN_IN_TOKEN]);
     expect(heard).toEqual([]);
     expect(hostDoorStateFor(hostId)?.kind ?? null).not.toBe("token-expired");
@@ -1716,6 +1797,7 @@ describe("local stream while authn cannot mint", () => {
     socket.fireMessage(namedRefusal("not_admitted"));
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
     expect(mintCalls()).toBe(0);
+    expect(FakeNativeWebSocket.instances).toHaveLength(1);
     expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE]);
     expect(heard).toEqual([]);
     session.close();
@@ -1763,6 +1845,7 @@ describe("local stream while authn cannot mint", () => {
         expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE, SIGN_IN_TOKEN]);
       } else {
         await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
+        expect(FakeNativeWebSocket.instances).toHaveLength(1);
         expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE]);
       }
       expect(heard).toEqual([]);
@@ -1814,6 +1897,7 @@ describe("local stream while authn cannot mint", () => {
     next.fireMessage(openAckFrame([], null));
     await settle();
 
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).toEqual([
       NO_HOST_TOKEN_PROBE,
       SIGN_IN_TOKEN,
@@ -1955,7 +2039,7 @@ describe("local stream while authn cannot mint", () => {
     const owner = { kind: "user", id: USER_A } as const;
     const sibling = openClient(hostId, source, owner);
     await vi.waitFor(() => expect(mints.asked()).toBeGreaterThanOrEqual(1));
-    await socketAt(1);
+    const siblingSocket = await socketAt(1);
     mints.answerAll({ kind: "not-admitted" });
     await vi.waitFor(() =>
       expect(hostDoorStateFor(hostId)?.kind).toBe("not-admitted"),
@@ -1969,6 +2053,8 @@ describe("local stream while authn cannot mint", () => {
     await vi.advanceTimersByTimeAsync(DEFAULT_INITIAL_BACKOFF_MS * 4);
     const followup = await socketCounted(3);
     expect((await readOpen(followup)).token).toBe(NO_HOST_TOKEN_PROBE);
+    expect((await readOpen(siblingSocket)).token).toBe(NO_HOST_TOKEN_PROBE);
+    expect(FakeNativeWebSocket.instances).toHaveLength(3);
     expect(sentTokens()).not.toContain(SIGN_IN_TOKEN);
     sibling.session.close();
     sibling.client.close("test complete");
@@ -2211,6 +2297,7 @@ describe("local stream while authn cannot mint", () => {
     admitted.fireMessage(openAckFrame([], null));
     await settle();
     expect(processReleasedHosts.probeDeclined(USER_A, hostId)).toBe(false);
+    expect(FakeNativeWebSocket.instances).toHaveLength(2);
     expect(sentTokens()).toEqual([NO_HOST_TOKEN_PROBE, minted]);
     expect(hostDoorStateFor(hostId)).toBeNull();
     session.close();

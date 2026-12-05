@@ -43,12 +43,21 @@ import {
 import type { DataLocationRecord } from "@traycer/protocol/config/data-root";
 import type { WindowsDataRootCommands } from "@traycer/protocol/config/data-root-target";
 import type { AttemptHolderLivenessVerdict } from "@traycer/protocol/config/host-update-attempt-liveness";
+import {
+  serviceLabelFor,
+  windowsTaskName,
+  type ServiceLabel,
+} from "../../../service/label";
+import type { ScheduledTaskXmlQuery } from "../../../service/platforms/windows-task-gate";
 import { planFileImageAction } from "../../external-actions/file-image-action";
 import type {
   ExternalActionBlocker,
   ExternalActionPlan,
 } from "../../external-actions/ledger";
-import type { DataRootPair } from "../../external-actions/windows-task-actions";
+import type {
+  DataRootPair,
+  WindowsTaskActionDeps,
+} from "../../external-actions/windows-task-actions";
 import {
   bootstrapSecurer,
   posixDestinationPreparer,
@@ -740,6 +749,35 @@ export const rejectingWindowsCommands: WindowsDataRootCommands = {
   securePrivateChildren: () =>
     Promise.reject(new Error("Windows ACL in a POSIX test")),
 };
+
+/** An owned enabled task whose definition is observable, with no task writes allowed. */
+export function ownedWindowsMigrationTask(): {
+  readonly label: ServiceLabel;
+  readonly deps: WindowsTaskActionDeps;
+} {
+  const label = serviceLabelFor("production");
+  const name = windowsTaskName(label);
+  const sid = "S-1-5-21-1111-2222-3333-1001";
+  const xml = `<Task><Principals><Principal><UserId>${sid}</UserId></Principal></Principals><Settings><Enabled>true</Enabled></Settings><Actions><Exec><Command>wscript.exe</Command></Exec></Actions></Task>`;
+  const queryTaskXml = (task: string): Promise<ScheduledTaskXmlQuery> =>
+    Promise.resolve(task === name ? { kind: "xml", xml } : { kind: "absent" });
+  return {
+    label,
+    deps: {
+      queryTaskXml,
+      predictCli: () => Promise.reject(new Error("unexpected prediction")),
+      ownership: {
+        queryTaskXml,
+        callerSid: () => sid,
+        recognizesAction: null,
+        resolveAccountSid: () => Promise.resolve(null),
+        taskHiddenFromCaller: () => Promise.resolve(false),
+      },
+      run: () => Promise.reject(new Error("unexpected task write")),
+      isRegularFile: () => Promise.resolve(false),
+    },
+  };
+}
 
 // ---- Harness ---------------------------------------------------------------------------------------------------
 
