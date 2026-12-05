@@ -2676,11 +2676,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (snapshot.revision <= this.appliedFleetRevision) return;
     const dueContext = this.dueWindowContext();
     const now = this.options.clock.now();
+    const equivalent = this.canReconcileFleet(snapshot, now);
     if (
       source === "published" &&
       !this.settleDueWindow(
-        this.canReconcileFleet(snapshot, now),
-        false,
+        equivalent,
+        equivalent,
         now,
         dueContext,
         this.canSettlePoolCreditBeforeFleet(snapshot, now),
@@ -3880,8 +3881,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const dueContext = this.dueWindowContext();
     const localLease = this.leaseFor(token.hostId, this.leases);
     const preserveCredit =
-      localLease?.status === "dead" &&
-      localLease.dead.reason === "incompatible" &&
+      (token.hostId !== this.fleet.localHostId ||
+        (localLease?.status === "dead" &&
+          localLease.dead.reason === "incompatible")) &&
       this.canSettlePoolCreditBeforeFleet(this.fleet, now);
     if (!this.settleDueDeadline(false, now, dueContext, preserveCredit)) return;
     if (expired && this.localEnsureToken === token) {

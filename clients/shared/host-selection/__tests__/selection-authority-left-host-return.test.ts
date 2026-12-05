@@ -3,6 +3,7 @@ import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type SelectionChange,
   type SelectionEvidenceReport,
+  type LocalHostEnsurePort,
 } from "../selection-authority-contract";
 import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
@@ -50,6 +51,7 @@ function scene(input: {
   readonly hostIds: readonly string[];
   readonly preferred: string | null;
   readonly poolConfigured: boolean;
+  readonly localHostEnsure?: LocalHostEnsurePort;
 }): Scene {
   const clock = createFakeAuthorityClock(0);
   const authority = createTestAuthority({
@@ -62,6 +64,9 @@ function scene(input: {
     seedPreferred: input.preferred,
     clock,
     poolConfigured: input.poolConfigured,
+    ...(input.localHostEnsure === undefined
+      ? {}
+      : { localHostEnsure: input.localHostEnsure }),
   });
   const { engine } = authority;
   const attachSeq = engine.allocateAttachSeq(WINDOW);
@@ -144,6 +149,139 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it.each(["timer-first", "completion-first"] as const)(
+    "preserves earned pool credit across a superseded ensure in %s order",
+    async (order) => {
+      const completions: Array<() => void> = [];
+      const s = scene({
+        hostIds: ["a", "b", "c", "d"],
+        preferred: null,
+        poolConfigured: true,
+        localHostEnsure: {
+          ensureReady: () =>
+            new Promise((resolve) =>
+              completions.push(() => resolve({ ok: true })),
+            ),
+        },
+      });
+      for (const host of ["a", "b", "c"]) s.answer(host);
+      for (const host of ["a", "b", "c"]) {
+        s.drop(host);
+        s.refuse(host);
+      }
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "dial",
+        hostId: "a",
+        attemptId: "a-proof",
+        outcome: "success",
+        absentParkId: null,
+        transportKind: "remote-relay",
+        at: s.clock.now(),
+      });
+      s.clock.advance(15_000);
+      s.answer("b");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: "b",
+        probedOnSessionId: "b-2",
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      s.clock.advance(4_000);
+      s.answer("a");
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: "a",
+        probedOnSessionId: "a-2",
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+      const rows = ["a", "b", "c", "d"].map((host) =>
+        fleetHost(host, "remote"),
+      );
+      s.authority.fleet.publish(0, "l", [...rows, fleetHost("l", "local")]);
+      s.authority.fleet.publish(0, null, rows);
+      expect(completions).toHaveLength(1);
+      const seen: unknown[] = [];
+      s.engine.onSelectionChanged(({ change }) => {
+        if (change.returnedToLeftHost) {
+          seen.push(change.servingPeer);
+          s.drop("b");
+        }
+      });
+      if (order === "timer-first") s.clock.advance(1_000);
+      else s.clock.elapseWithoutFiring(1_000);
+      completions.shift()?.();
+      await Promise.resolve();
+      s.clock.advance(0);
+      expect(seen).toEqual([computer("b")]);
+      expect(s.effective()).toBe("a");
+      expect(s.servingPeer()).toEqual(computer("a"));
+      s.clock.advance(4_999);
+      expect(s.servingPeer()).toEqual(computer("a"));
+      s.authority.dispose();
+    },
+  );
+  it.each(["timer-first", "fleet-first"] as const)(
+    "settles a due gone window before an equal local retry in %s order",
+    async (order) => {
+      const completions: Array<() => void> = [];
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: false,
+        localHostEnsure: {
+          ensureReady: () =>
+            new Promise((resolve) =>
+              completions.push(() =>
+                resolve({ ok: false, deferred: false, reason: "fixture" }),
+              ),
+            ),
+        },
+      });
+      s.answer("a");
+      s.answer("b");
+      s.answer("c");
+      const rows = [
+        fleetHost("a", "remote"),
+        fleetHost("b", "remote"),
+        fleetHost("c", "remote"),
+        fleetHost("l", "local"),
+      ];
+      s.authority.fleet.publish(0, "l", rows);
+      for (let i = 0; i < 3; i++)
+        s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+          kind: "dial",
+          hostId: "l",
+          attemptId: `l-refuse-${i}`,
+          outcome: "confirmed-refusal",
+          absentParkId: null,
+          transportKind: "local-ws",
+          at: s.clock.now(),
+        });
+      completions.shift()?.();
+      await Promise.resolve();
+      s.drop("a");
+      s.refuse("a");
+      s.drop("b");
+      s.clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+      s.clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+      completions.shift()?.();
+      await Promise.resolve();
+      if (order === "timer-first")
+        s.clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+      else s.clock.elapseWithoutFiring(LOCAL_ENSURE_RETRY_COOLDOWN_MS);
+      s.authority.fleet.publish(0, "l", rows);
+      s.clock.advance(0);
+      expect(s.effective()).toBe("c");
+      expect(completions).toHaveLength(1);
+      s.authority.dispose();
+    },
+  );
   it.each(["automatic", "activate"] as const)(
     "clears earlier departures when the preferred connecting host becomes ready after %s selection",
     async (how) => {
