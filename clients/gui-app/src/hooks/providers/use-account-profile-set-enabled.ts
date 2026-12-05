@@ -26,10 +26,13 @@ type SetEnabledRequest = RequestOfMethod<
   "providers.setProfileEnabled"
 >;
 
-/** Settings and usage share the record edit; other consumers keep their local action. */
+/**
+ * Settings, usage and the composer's Enable profile share the record edit;
+ * other consumers keep their local action.
+ */
 export function useAccountProfileSetEnabledForClient(
   client: HostClient<HostRpcRegistry> | null,
-  providerId: string,
+  providerId: string | null,
   source: {
     readonly profiles: readonly ProviderProfile[];
     readonly environmentId: string | undefined;
