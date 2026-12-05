@@ -6,7 +6,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { hashFileSha256 } from "../installer/sha256";
 import { mldsaSidecarCheck } from "../registry/client";
 import {
@@ -518,13 +518,23 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           totalBytes: null,
           workUnits: null,
         });
-        const swap = await tryReplaceLiveBinary({
-          environment: ctx.runtime.environment,
-          stagedBinaryPath,
-          livePath: manifest.binaryPath,
-          expectedSha256: asset.sha256,
-          logger: ctx.runtime.logger,
-        });
+        let swap: ReplaceResult;
+        try {
+          swap = await tryReplaceLiveBinary({
+            environment: ctx.runtime.environment,
+            stagedBinaryPath,
+            livePath: manifest.binaryPath,
+            expectedSha256: asset.sha256,
+            logger: ctx.runtime.logger,
+          });
+        } catch (cause) {
+          // The next attempt downloads to `.download` again, so a `.ready`
+          // file no pending upgrade names would only hold disk.
+          if (manifest.pendingUpgrade?.stagedBinaryPath !== stagedBinaryPath) {
+            await unlink(stagedBinaryPath).catch(() => undefined);
+          }
+          throw cause;
+        }
         if (swap.status === "replaced") {
           await updateCliManifest(ctx.runtime.environment, {
             version: targetVersion,
@@ -859,6 +869,12 @@ async function publishAcrossFilesystems(opts: {
 // renamed onto it, so a retry that fails part-way changes the `.download`
 // file and never what a pending upgrade will publish.
 //
+// Both names start with the live binary's own name, so each install sharing
+// a directory has its own files, and neither can be a name a CLI from before
+// the signature check recorded in a `pendingUpgrade`
+// (`.traycer-upgrade-<version>-<platform>.download`): such a record survives
+// a finalizer that stopped after the swap, and no download may refill it.
+//
 // `downloadToFile` treats its destination as a RESUMABLE PARTIAL: it
 // reads the existing size to resume from, and discards or truncates it
 // on a restart. Pointed at the live executable that is not a download,
@@ -866,14 +882,13 @@ async function publishAcrossFilesystems(opts: {
 // corrupt file, and a restart deletes it outright, before any digest is
 // ever checked.
 //
-// The old name (`traycer-<version>-<platform>`) could collide: it is
-// exactly the shape a re-anchored manual install may already have, and
-// `cli re-anchor` records the version it is told rather than the one in
-// the filename, so `manifest.version != targetVersion` while
-// `basename(binaryPath) == <staging template>` is reachable. The leading
-// dot plus the explicit alias check below take the collision from
-// "unlikely" to "not reachable by naming", within the limit stated on
-// `pathsMayAlias`.
+// A name built from the version alone could collide: a re-anchored manual
+// install may already be named like it, since `cli re-anchor` records the
+// version it is told rather than the one in the filename. Each name here is
+// the live binary's own name with a leading dot and a suffix, in the live
+// binary's directory, so it is longer than the live name and cannot equal it,
+// even on a case-insensitive filesystem. Symlinks, hardlinks and Windows 8.3
+// short names are outside what naming can rule out.
 function resolveStagingPath(opts: {
   readonly installDir: string;
   readonly targetVersion: string;
@@ -881,14 +896,8 @@ function resolveStagingPath(opts: {
   readonly livePath: string;
   readonly stage: "download" | "ready";
 }): string {
-  const candidate = join(
-    opts.installDir,
-    `.traycer-upgrade-${opts.targetVersion}-${opts.platformKey}.${opts.stage}${binaryExtension()}`,
-  );
   // Deterministic on purpose - a retry reuses one staging file instead of
-  // littering the install directory. `.staged` only ever applies to a
-  // live path pathological enough to be named like the staging file, and
-  // cannot itself collide, since one path cannot equal both spellings.
+  // littering the install directory.
   //
   // NOTE for anyone asserting on this directory's contents: unrelated
   // temp families live here and all carry `.traycer-upgrade-`. The
@@ -897,30 +906,10 @@ function resolveStagingPath(opts: {
   // file stays only while a `pendingUpgrade` names it. The `.tmp` file
   // (see `publishAcrossFilesystems`) is always cleaned up. Match on the
   // suffix, never on the shared prefix.
-  return pathsMayAlias(candidate, opts.livePath)
-    ? `${candidate}.staged`
-    : candidate;
-}
-
-// Whether two paths might name the SAME file, for the purpose of refusing
-// to stage onto the live binary.
-//
-// A plain string comparison is not enough: Windows filesystems are
-// case-insensitive (and macOS is by default), so a re-anchored live
-// binary differing from the staging name only in letter case IS that
-// file, while `===` says otherwise - and the cost of getting it wrong is
-// `downloadToFile` resuming from or truncating the working CLI. Either an
-// exact or a case-folded match counts as an alias: a needless `.staged`
-// suffix on a case-sensitive filesystem is harmless, a missed alias is
-// not.
-//
-// LIMIT, stated rather than implied: this catches naming and casing, NOT
-// every filesystem alias. Symlinks, hardlinks and Windows 8.3 short names
-// can still make two spellings the same file and are not detected here.
-function pathsMayAlias(a: string, b: string): boolean {
-  const ra = resolve(a);
-  const rb = resolve(b);
-  return ra === rb || ra.toLowerCase() === rb.toLowerCase();
+  return join(
+    opts.installDir,
+    `.${basename(opts.livePath)}.traycer-upgrade-${opts.targetVersion}-${opts.platformKey}.${opts.stage}${binaryExtension()}`,
+  );
 }
 
 // Codes that mean "the live binary is held open / not replaceable right

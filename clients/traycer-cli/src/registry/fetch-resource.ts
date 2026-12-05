@@ -1,7 +1,7 @@
 import { readFile, rm, stat } from "node:fs/promises";
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
 import { hashFileSha256 } from "../installer/sha256";
 import {
   MLDSA_SIDECAR_MAX_BYTES,
@@ -201,7 +201,9 @@ export async function fetchOptionalSidecarText(
   }
 }
 
+// An origin's 404 or 410, or a `file://` path that does not exist.
 function isMissingDocument(err: unknown): boolean {
+  if (isErrnoException(err)) return err.code === "ENOENT";
   return (
     err instanceof Error &&
     "status" in err &&
@@ -209,8 +211,8 @@ function isMissingDocument(err: unknown): boolean {
   );
 }
 
-// `missingIsFinal`: a 404 or 410 ends the read at once (thrown as is) instead
-// of being retried as a transient failure.
+// `missingIsFinal`: a missing document ends the read at once (thrown as is)
+// instead of being retried or reported as a transient failure.
 async function fetchCappedBytes(
   url: string,
   opts: FetchOptions,
@@ -223,6 +225,7 @@ async function fetchCappedBytes(
     try {
       raw = await readFile(path);
     } catch (err) {
+      if (missingIsFinal && isMissingDocument(err)) throw err;
       throw networkError(url, err);
     }
     if (raw.byteLength > maxBytes) {

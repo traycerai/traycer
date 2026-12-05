@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -9,10 +10,12 @@ import {
 } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliVersionsManifest } from "../../registry/cli-versions";
 import type { HostPlatformKey } from "../../registry/types";
+import type { Environment } from "../../config";
 import {
   closeFaultServer,
   startFaultServer,
@@ -37,9 +40,11 @@ import {
 
 const mocks = vi.hoisted(() => ({
   versionsManifest: null as CliVersionsManifest | null,
-  // When set, `rename` onto THIS path fails with EBUSY: the supervisor
-  // holding the live binary, as the swap sees it.
+  // When set, `rename` onto THIS path fails (EBUSY by default: the
+  // supervisor holding the live binary, as the swap sees it).
   renameLockedDest: null as string | null,
+  // The errno the failing rename reports.
+  renameFailCode: "EBUSY",
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -49,9 +54,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     rename: async (from: Parameters<typeof actual.rename>[0], to: string) => {
       if (mocks.renameLockedDest !== null && to === mocks.renameLockedDest) {
         const err: NodeJS.ErrnoException = new Error(
-          `EBUSY: resource busy or locked, rename -> '${to}'`,
+          `${mocks.renameFailCode}: rename -> '${to}'`,
         );
-        err.code = "EBUSY";
+        err.code = mocks.renameFailCode;
         throw err;
       }
       return actual.rename(from, to);
@@ -90,14 +95,18 @@ const TARGET_VERSION = "1.5.1";
 const SIDECAR_MAX_BYTES = 16 * 1024;
 const MINISIG_MAX_BYTES = 1024 * 1024;
 
+type TestEnvironment = "production" | "staging";
+
 let workHome: string;
+// Each environment has its own CLI install manifest.
+let manifestPaths: Record<TestEnvironment, string>;
 let liveBinaryPath: string;
 let platformKey: HostPlatformKey;
 let minisignKey: GeneratedKey;
 let mldsaKey: MldsaKey;
 const servers: Server[] = [];
 
-function fakeCtx(): CommandContext {
+function fakeCtx(environment: TestEnvironment): CommandContext {
   return {
     runtime: {
       json: false,
@@ -105,7 +114,7 @@ function fakeCtx(): CommandContext {
       noProgress: false,
       noBootstrap: false,
       nonInteractive: false,
-      environment: "production",
+      environment,
       logger: {
         debug: vi.fn(),
         info: vi.fn(),
@@ -124,18 +133,38 @@ function fakeCtx(): CommandContext {
   };
 }
 
-function writeInstalledManifest(): void {
-  const dir = join(workHome, ".traycer", "cli");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+// What a pre-patch CLI or an earlier locked attempt recorded.
+interface PendingRecord {
+  readonly version: string;
+  readonly stagedBinaryPath: string;
+}
+
+function writeInstalledManifest(
+  environment: TestEnvironment,
+  binaryPath: string,
+  pending: PendingRecord | null,
+): void {
+  mkdirSync(dirname(manifestPaths[environment]), {
+    recursive: true,
+    mode: 0o700,
+  });
   writeFileSync(
-    join(dir, "manifest.json"),
+    manifestPaths[environment],
     `${JSON.stringify(
       {
         version: "1.0.0",
         installedAt: "2026-04-01T00:00:00Z",
-        binaryPath: liveBinaryPath,
+        binaryPath,
         source: "manual",
-        pendingUpgrade: null,
+        pendingUpgrade:
+          pending === null
+            ? null
+            : {
+                ...pending,
+                stagedAt: "2026-04-02T00:00:00Z",
+                reason: "binary-locked",
+                allowDowngrade: false,
+              },
       },
       null,
       2,
@@ -144,10 +173,8 @@ function writeInstalledManifest(): void {
   );
 }
 
-function readManifest(): Record<string, unknown> {
-  return JSON.parse(
-    readFileSync(join(workHome, ".traycer", "cli", "manifest.json"), "utf8"),
-  );
+function readManifest(environment: TestEnvironment): Record<string, unknown> {
+  return JSON.parse(readFileSync(manifestPaths[environment], "utf8"));
 }
 
 interface Reply {
@@ -264,23 +291,46 @@ async function bake(
   config.hostTrustedMldsaPubkeys = mldsaKeys;
 }
 
-async function runUpgrade(): Promise<
-  import("../../runner/runner").CommandResult
-> {
+async function runUpgrade(
+  environment: TestEnvironment,
+): Promise<import("../../runner/runner").CommandResult> {
   const { buildCliUpgradeCommand } = await import("../cli-upgrade");
   return buildCliUpgradeCommand({
     dryRun: false,
     targetVersion: null,
     allowDowngrade: false,
-  })(fakeCtx());
+  })(fakeCtx(environment));
 }
 
-// Files the upgrade left beside the live binary, by staging suffix.
-function stagedFiles(stage: "download" | "ready"): string[] {
+// Files an upgrade of the live binary named `liveName` left beside it, by
+// staging suffix.
+function stagedFiles(liveName: string, stage: "download" | "ready"): string[] {
   return readdirSync(join(workHome, "bin")).filter(
     (name) =>
-      name.startsWith(`.traycer-upgrade-${TARGET_VERSION}-`) &&
+      name.startsWith(`.${liveName}.traycer-upgrade-${TARGET_VERSION}-`) &&
       name.includes(`.${stage}`),
+  );
+}
+
+function binaryExtension(): string {
+  return process.platform === "win32" ? ".exe" : "";
+}
+
+// Where a pre-patch CLI staged its download, and recorded a pending upgrade.
+function legacyStagedPath(): string {
+  return join(
+    workHome,
+    "bin",
+    `.traycer-upgrade-${TARGET_VERSION}-${platformKey}.download${binaryExtension()}`,
+  );
+}
+
+// Where this CLI keeps the verified bytes awaiting the swap.
+function readyPath(liveName: string): string {
+  return join(
+    workHome,
+    "bin",
+    `.${liveName}.traycer-upgrade-${TARGET_VERSION}-${platformKey}.ready${binaryExtension()}`,
   );
 }
 
@@ -289,7 +339,7 @@ function stagedFiles(stage: "download" | "ready"): string[] {
 function expectNothingSwapped(): void {
   expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
   expect(readdirSync(join(workHome, "bin"))).toEqual(["traycer"]);
-  expect(readManifest()).toMatchObject({
+  expect(readManifest("production")).toMatchObject({
     version: "1.0.0",
     pendingUpgrade: null,
   });
@@ -307,13 +357,19 @@ describe("cli upgrade signature checks", () => {
     const { currentCliPlatformKey } =
       await import("../../registry/cli-versions");
     platformKey = currentCliPlatformKey();
+    const { cliManifestPath } = await import("../../store/paths");
+    manifestPaths = {
+      production: cliManifestPath("production"),
+      staging: cliManifestPath("staging"),
+    };
+    mocks.renameFailCode = "EBUSY";
     minisignKey = makeKey();
     mldsaKey = makeMldsaKey();
 
     liveBinaryPath = join(workHome, "bin", "traycer");
     mkdirSync(join(workHome, "bin"), { recursive: true });
     writeFileSync(liveBinaryPath, LIVE_BYTES);
-    writeInstalledManifest();
+    writeInstalledManifest("production", liveBinaryPath, null);
     await bake([minisignKey.trustedPublicKey.raw], [mldsaKey.publicKeyText]);
   });
 
@@ -333,7 +389,7 @@ describe("cli upgrade signature checks", () => {
       minisignKey.trustedPublicKey.keyId,
     );
 
-    const result = await runUpgrade();
+    const result = await runUpgrade("production");
 
     expect(result.data).toMatchObject({
       status: "replaced",
@@ -341,7 +397,7 @@ describe("cli upgrade signature checks", () => {
       currentVersion: TARGET_VERSION,
     });
     expect(readFileSync(liveBinaryPath, "utf8")).toBe(NEW_BYTES);
-    expect(readManifest()).toMatchObject({
+    expect(readManifest("production")).toMatchObject({
       version: TARGET_VERSION,
       pendingUpgrade: null,
     });
@@ -444,7 +500,7 @@ describe("cli upgrade signature checks", () => {
         minisignKey.trustedPublicKey.keyId,
       );
 
-      await expect(runUpgrade()).rejects.toMatchObject({
+      await expect(runUpgrade("production")).rejects.toMatchObject({
         code: "E_HOST_VERIFY_FAILED",
       });
 
@@ -455,7 +511,7 @@ describe("cli upgrade signature checks", () => {
   it("refuses a .minisig whose key id differs from the feed's publicKeyId", async () => {
     await serveFeed(signedServed(NEW_BYTES), "0123456789abcdef");
 
-    await expect(runUpgrade()).rejects.toMatchObject({
+    await expect(runUpgrade("production")).rejects.toMatchObject({
       code: "E_HOST_VERIFY_FAILED",
     });
 
@@ -478,7 +534,7 @@ describe("cli upgrade signature checks", () => {
       stranger.trustedPublicKey.keyId,
     );
 
-    await expect(runUpgrade()).rejects.toMatchObject({
+    await expect(runUpgrade("production")).rejects.toMatchObject({
       code: "E_HOST_VERIFY_FAILED",
     });
 
@@ -492,7 +548,7 @@ describe("cli upgrade signature checks", () => {
       "0123456789abcdef",
     );
 
-    const result = await runUpgrade();
+    const result = await runUpgrade("production");
 
     expect(result.data).toMatchObject({
       status: "replaced",
@@ -508,17 +564,17 @@ describe("cli upgrade signature checks", () => {
       minisignKey.trustedPublicKey.keyId,
     );
 
-    await expect(runUpgrade()).rejects.toMatchObject({
+    await expect(runUpgrade("production")).rejects.toMatchObject({
       code: "E_REGISTRY_UNAVAILABLE",
     });
 
     expect(
       origin.requested.filter((path) => path === "/cli.minisig").length,
     ).toBeGreaterThan(1);
-    expect(stagedFiles("download")).toHaveLength(1);
-    expect(stagedFiles("ready")).toEqual([]);
+    expect(stagedFiles("traycer", "download")).toHaveLength(1);
+    expect(stagedFiles("traycer", "ready")).toEqual([]);
     expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
-    expect(readManifest()).toMatchObject({
+    expect(readManifest("production")).toMatchObject({
       version: "1.0.0",
       pendingUpgrade: null,
     });
@@ -533,16 +589,16 @@ describe("cli upgrade signature checks", () => {
     );
     mocks.renameLockedDest = liveBinaryPath;
 
-    const first = await runUpgrade();
+    const first = await runUpgrade("production");
 
     expect(first.data).toMatchObject({
       status: "pending-upgrade",
       reason: "binary-locked",
     });
-    const [readyName] = stagedFiles("ready");
+    const [readyName] = stagedFiles("traycer", "ready");
     const readyPath = join(workHome, "bin", readyName);
     expect(readFileSync(readyPath, "utf8")).toBe(NEW_BYTES);
-    expect(readManifest()).toMatchObject({
+    expect(readManifest("production")).toMatchObject({
       pendingUpgrade: { version: TARGET_VERSION, stagedBinaryPath: readyPath },
     });
 
@@ -553,12 +609,12 @@ describe("cli upgrade signature checks", () => {
       ...signedServed(other),
       minisig: { status: 503, body: "" },
     });
-    await expect(runUpgrade()).rejects.toMatchObject({
+    await expect(runUpgrade("production")).rejects.toMatchObject({
       code: "E_REGISTRY_UNAVAILABLE",
     });
 
     expect(readFileSync(readyPath, "utf8")).toBe(NEW_BYTES);
-    expect(readManifest()).toMatchObject({
+    expect(readManifest("production")).toMatchObject({
       pendingUpgrade: { version: TARGET_VERSION, stagedBinaryPath: readyPath },
     });
 
@@ -571,4 +627,142 @@ describe("cli upgrade signature checks", () => {
     expect(outcome).toMatchObject({ status: "finalised" });
     expect(readFileSync(liveBinaryPath, "utf8")).toBe(NEW_BYTES);
   }, 30_000);
+  describe("a pending upgrade a pre-patch CLI recorded", () => {
+    // The patched CLI never writes the pre-patch path, so a failed retry
+    // cannot change what that record will publish.
+    it.each([
+      ["absent", null],
+      ["present", "legacy-staged-bytes"],
+    ])(
+      "is untouched by a failed retry when its file is %s",
+      async (_n, legacy) => {
+        writeInstalledManifest("production", liveBinaryPath, {
+          version: TARGET_VERSION,
+          stagedBinaryPath: legacyStagedPath(),
+        });
+        if (legacy !== null) writeFileSync(legacyStagedPath(), legacy);
+        await serveFeed(
+          { ...signedServed(NEW_BYTES), minisig: { status: 503, body: "" } },
+          minisignKey.trustedPublicKey.keyId,
+        );
+
+        await expect(runUpgrade("production")).rejects.toMatchObject({
+          code: "E_REGISTRY_UNAVAILABLE",
+        });
+
+        expect(existsSync(legacyStagedPath())).toBe(legacy !== null);
+        if (legacy !== null) {
+          expect(readFileSync(legacyStagedPath(), "utf8")).toBe(legacy);
+        }
+        expect(readManifest("production")).toMatchObject({
+          pendingUpgrade: { stagedBinaryPath: legacyStagedPath() },
+        });
+        if (legacy === null) {
+          const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
+          await expect(
+            finalizePendingCliUpgrade({ environment: "production" }),
+          ).resolves.toMatchObject({ status: "staged-binary-missing" });
+          expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+        }
+      },
+      20_000,
+    );
+  });
+
+  it("keeps two installs that share a directory from touching each other's staged files", async () => {
+    const stagingLive = join(workHome, "bin", "traycer-staging");
+    writeFileSync(stagingLive, LIVE_BYTES);
+    writeInstalledManifest("staging", stagingLive, null);
+    const origin = await serveFeed(
+      signedServed(NEW_BYTES),
+      minisignKey.trustedPublicKey.keyId,
+    );
+    mocks.renameLockedDest = liveBinaryPath;
+
+    await runUpgrade("production");
+
+    expect(readFileSync(readyPath("traycer"), "utf8")).toBe(NEW_BYTES);
+    expect(readManifest("production")).toMatchObject({
+      pendingUpgrade: { stagedBinaryPath: readyPath("traycer") },
+    });
+
+    // Staging is offered the same version, with other bytes.
+    origin.serve(signedServed("staging-other-bytes"));
+    await runUpgrade("staging");
+
+    expect(readFileSync(readyPath("traycer"), "utf8")).toBe(NEW_BYTES);
+    mocks.renameLockedDest = null;
+    const { finalizePendingCliUpgrade } = await import("../cli-upgrade");
+    await expect(
+      finalizePendingCliUpgrade({ environment: "production" }),
+    ).resolves.toMatchObject({ status: "finalised" });
+    expect(readFileSync(liveBinaryPath, "utf8")).toBe(NEW_BYTES);
+    expect(readFileSync(stagingLive, "utf8")).toBe("staging-other-bytes");
+  }, 20_000);
+
+  it("refuses a .minisig at a file:// URL that does not exist as missing, leaving no download", async () => {
+    await serveFeed(
+      signedServed(NEW_BYTES),
+      minisignKey.trustedPublicKey.keyId,
+    );
+    const feed = mocks.versionsManifest;
+    const asset = feed?.platforms[platformKey];
+    if (feed === null || asset === undefined) throw new Error("no feed");
+    mocks.versionsManifest = {
+      ...feed,
+      platforms: {
+        [platformKey]: {
+          ...asset,
+          signatureUrl: pathToFileURL(join(workHome, "absent.minisig")).href,
+        },
+      },
+    };
+
+    await expect(runUpgrade("production")).rejects.toMatchObject({
+      code: "E_HOST_VERIFY_FAILED",
+    });
+
+    expectNothingSwapped();
+  });
+
+  describe("a publication that fails and is not a lock", () => {
+    beforeEach(() => {
+      mocks.renameLockedDest = liveBinaryPath;
+      mocks.renameFailCode = "EIO";
+    });
+
+    it("leaves only the live binary behind", async () => {
+      await serveFeed(
+        signedServed(NEW_BYTES),
+        minisignKey.trustedPublicKey.keyId,
+      );
+
+      await expect(runUpgrade("production")).rejects.toMatchObject({
+        code: "E_CLI_UPGRADE_REPLACE_FAILED",
+      });
+
+      expectNothingSwapped();
+    });
+
+    it("keeps the verified file a pending upgrade already names", async () => {
+      writeInstalledManifest("production", liveBinaryPath, {
+        version: TARGET_VERSION,
+        stagedBinaryPath: readyPath("traycer"),
+      });
+      await serveFeed(
+        signedServed(NEW_BYTES),
+        minisignKey.trustedPublicKey.keyId,
+      );
+
+      await expect(runUpgrade("production")).rejects.toMatchObject({
+        code: "E_CLI_UPGRADE_REPLACE_FAILED",
+      });
+
+      expect(readFileSync(readyPath("traycer"), "utf8")).toBe(NEW_BYTES);
+      expect(readManifest("production")).toMatchObject({
+        pendingUpgrade: { stagedBinaryPath: readyPath("traycer") },
+      });
+      expect(readFileSync(liveBinaryPath, "utf8")).toBe(LIVE_BYTES);
+    });
+  });
 });

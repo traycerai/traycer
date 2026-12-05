@@ -392,7 +392,7 @@ describe("cross-filesystem CLI binary publication (CLI-014)", () => {
     // the (writable) install dir since it's a sibling of the live binary.
     const stagedBinaryPath = join(
       installDir,
-      `.traycer-upgrade-1.5.0-${platformKey}.ready${binaryExtension()}`,
+      `.traycer.traycer-upgrade-1.5.0-${platformKey}.ready${binaryExtension()}`,
     );
     mocks.failRenameOnceFor = { src: stagedBinaryPath, dest: liveBinaryPath };
     mocks.corruptCopyDestSuffix = ".traycer-upgrade-";

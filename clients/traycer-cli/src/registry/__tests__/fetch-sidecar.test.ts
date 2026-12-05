@@ -162,4 +162,26 @@ describe("fetchRequiredSignatureBytes", () => {
     ).rejects.toMatchObject({ code: "E_REGISTRY_UNAVAILABLE" });
     expect(origin.requests()).toBeGreaterThan(1);
   }, 15_000);
+
+  describe("file:// signatures", () => {
+    it("fails a path that does not exist as a missing signature", async () => {
+      const url = pathToFileURL(join(workDir, "absent.minisig")).href;
+
+      await expect(
+        fetchRequiredSignatureBytes(url, OPTIONS),
+      ).rejects.toMatchObject({ code: "E_HOST_VERIFY_FAILED" });
+    });
+
+    it("returns the bytes of a present one", async () => {
+      const path = join(workDir, "present.minisig");
+      writeFileSync(path, Buffer.from([0xff, 0x0a, 0x41]));
+
+      const bytes = await fetchRequiredSignatureBytes(
+        pathToFileURL(path).href,
+        OPTIONS,
+      );
+
+      expect(bytes.equals(Buffer.from([0xff, 0x0a, 0x41]))).toBe(true);
+    });
+  });
 });
