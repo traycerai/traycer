@@ -39,6 +39,8 @@ import {
   pickedShellArgs,
   readCliConfig,
   rememberShellArgs,
+  removeShell,
+  resetShell,
   type CliConfig,
 } from "../store/config-store";
 import { readCredentials } from "../store/credentials";
@@ -135,6 +137,7 @@ type EnvironmentPlacement =
  */
 const unreachableBeforeChange = new WeakSet<CliError>();
 const placementRefusals = new WeakSet<CliError>();
+const partialDeletes = new WeakSet<CliError>();
 
 function environmentRefused(): CliError {
   return cliError({
@@ -508,6 +511,7 @@ async function handOver(signIn: SignIn, environmentId: string): Promise<void> {
  * running, the unreachable error stands and the shared file is not written.
  */
 export async function saveConfig<T>(save: {
+  readonly refuseWhenPlacementUnread: boolean;
   readonly inEnvironment: (target: EnvironmentTarget) => Promise<T>;
   readonly viaHost: (signIn: HostAuth | null) => Promise<T | null>;
   readonly toFile: () => Promise<T>;
@@ -516,9 +520,15 @@ export async function saveConfig<T>(save: {
   if (signIn === null)
     return (await save.viaHost(null)) ?? (await save.toFile());
   const inEnvironment = async (target: EnvironmentTarget): Promise<T> => {
-    const saved = await save.inEnvironment(target);
-    await handOver(signIn, target.environmentId);
-    return saved;
+    try {
+      const saved = await save.inEnvironment(target);
+      await handOver(signIn, target.environmentId);
+      return saved;
+    } catch (error) {
+      if (error instanceof CliError && partialDeletes.has(error))
+        await handOver(signIn, target.environmentId);
+      throw error;
+    }
   };
   let placement: EnvironmentPlacement | undefined;
   try {
@@ -535,7 +545,8 @@ export async function saveConfig<T>(save: {
         return inEnvironment({ ...placement, environmentId });
     } else {
       if (!unreachableBeforeChange.has(error)) throw error;
-      if (placement?.kind === "environment") throw error;
+      if (placement?.kind === "environment" || save.refuseWhenPlacementUnread)
+        throw error;
       const answered = await placedByHost(
         () => save.viaHost(askedWhilePlacementUnread(pinnedHostAuth(signIn))),
         error,
@@ -716,13 +727,42 @@ async function deleteItem(
 ): Promise<boolean> {
   const { own, any } = rowsHere(rows, key);
   const here = [own, any].filter((row): row is ItemRow => row !== null);
+  let deleted: ItemRow | null = null;
   for (const row of here) {
-    await writeItem(target, "DELETE", kind, {
-      key,
-      os: row.os === "any" ? null : row.os,
-      revision: row.revision,
-      upload: null,
-    });
+    try {
+      await writeItem(target, "DELETE", kind, {
+        key,
+        os: row.os === "any" ? null : row.os,
+        revision: row.revision,
+        upload: null,
+      });
+      deleted = row;
+    } catch (error) {
+      if (deleted === null) throw error;
+      const scope = (item: ItemRow): string =>
+        item.os === null || item.os === "any"
+          ? "all operating systems"
+          : item.os;
+      const status =
+        error instanceof CliError && error.message === ENVIRONMENT_STALE_MESSAGE
+          ? "was not deleted"
+          : "could not be confirmed deleted";
+      const guidance =
+        error instanceof CliError && placementRefusals.has(error)
+          ? "Check the original environment before running the command again."
+          : status === "was not deleted"
+            ? "Run the command again to finish."
+            : "Check the environment before running the command again.";
+      const failure = cliError({
+        code:
+          error instanceof CliError ? error.code : CLI_ERROR_CODES.UNEXPECTED,
+        message: `Deleted ${kind} ${key} for ${scope(deleted)}; ${kind} ${key} for ${scope(row)} ${status}. ${guidance}`,
+        details: { key, kind, deletedOs: deleted.os, remainingOs: row.os },
+        exitCode: 1,
+      });
+      partialDeletes.add(failure);
+      throw failure;
+    }
   }
   return here.length > 0;
 }
@@ -844,7 +884,8 @@ function nextShellSelection(
 /**
  * A shell operation in the environment: the selection it leaves is written
  * there (a put, or a delete when it leaves the system default). The shared
- * file's selection is this computer's own and is not touched; a flag change is
+ * file's selection is this computer's own; reset clears it only when the
+ * environment has no selection. A flag change is
  * remembered for the shell it applies to, as `setShell` remembers it, once
  * authn has accepted the change. Returns the selection now in force.
  */
@@ -857,6 +898,10 @@ export async function saveEnvironmentShell(
     rowsInForce(rows, shellValueSchema).get(SHELL_KEY) ?? null;
   const file = await readCliConfig();
   const inForce: ShellSelection = environment ?? file.shell;
+  if (operation.op === "reset" && environment === null) {
+    await resetShell();
+    return { path: null, args: null };
+  }
   const next = nextShellSelection(file, inForce, operation);
   // With no shell in the environment, an explicit selection is written even
   // when it matches this computer's own: the save is for every computer.
@@ -876,7 +921,7 @@ export async function saveEnvironmentShell(
       operation.args,
     );
   }
-  return next;
+  return operation.op === "reset" ? (await readCliConfig()).shell : next;
 }
 
 /** `config shell add`, `remove` and `revert-args`: each names one remembered shell. */
@@ -890,7 +935,7 @@ interface ShellEntryEffect {
   /** The selection in force after it. */
   readonly selection: ShellSelection;
   readonly entries: readonly ShellEntry[];
-  /** `remove` forgot an entry, `revertArgs` cleared one's flags. */
+  /** The named entry or environment selection changed. */
   readonly entryChanged: boolean;
 }
 
@@ -952,6 +997,13 @@ async function changeShellEntries(operation: ShellEntryOperation): Promise<{
   readonly entries: readonly ShellEntry[];
   readonly changed: boolean;
 }> {
+  if (operation.op === "remove") {
+    const result = await removeShell(operation.path);
+    return {
+      entries: (await readCliConfig()).shell.entries,
+      changed: result.removed,
+    };
+  }
   return updateCliConfig((current) => {
     const entries = current.shell.entries;
     let next = entries;
@@ -964,12 +1016,6 @@ async function changeShellEntries(operation: ShellEntryOperation): Promise<{
           ),
           { path: operation.path, args: null },
         ];
-        break;
-      case "remove":
-        next = entries.filter(
-          (entry) => !shellPathsEqual(entry.path, operation.path),
-        );
-        changed = next.length !== entries.length;
         break;
       case "revertArgs":
         changed = entries.some((entry) =>
@@ -1014,14 +1060,33 @@ export async function saveEnvironmentShellEntry(
   const next = moved === null || sameSelection(moved, inForce) ? null : moved;
   if (environment === null && (next === null || next.path === null))
     return null;
+  let remainingRows = rows;
   if (next !== null) {
-    if (next.path === null) await deleteItem(target, rows, "shell", SHELL_KEY);
-    else
+    if (next.path === null) {
+      const matching = rows.filter((row) => {
+        const parsed = shellValueSchema.safeParse(row.value);
+        return (
+          row.key === SHELL_KEY &&
+          parsed.success &&
+          shellPathsEqual(parsed.data.path, operation.path)
+        );
+      });
+      await deleteItem(target, matching, "shell", SHELL_KEY);
+      const here = rowsHere(matching, SHELL_KEY);
+      remainingRows = rows.filter(
+        (row) => row !== here.own && row !== here.any,
+      );
+    } else
       await putItem(target, rows, "shell", SHELL_KEY, {
         path: next.path,
         args: [...(next.args ?? [])],
       });
   }
   const { entries, changed } = await changeShellEntries(operation);
-  return { selection: next ?? inForce, entries, entryChanged: changed };
+  const selection =
+    next?.path === null
+      ? (rowsInForce(remainingRows, shellValueSchema).get(SHELL_KEY) ??
+        (await readCliConfig()).shell)
+      : (next ?? inForce);
+  return { selection, entries, entryChanged: changed || next !== null };
 }

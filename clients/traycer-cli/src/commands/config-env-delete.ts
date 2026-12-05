@@ -41,7 +41,11 @@ export function buildConfigEnvDeleteCommand(
 ): CommandFn {
   return async (ctx): Promise<CommandResult> => {
     const removed = await saveConfig({
-      inEnvironment: (target) => deleteEnvironmentVariable(target, args.key),
+      refuseWhenPlacementUnread: false,
+      inEnvironment: async (target) => {
+        const deleted = await deleteEnvironmentVariable(target, args.key);
+        return deleted || (await deleteEnvOverride(args.key));
+      },
       viaHost: async (signIn) => {
         try {
           const answer = await writeConfigViaRunningHost(

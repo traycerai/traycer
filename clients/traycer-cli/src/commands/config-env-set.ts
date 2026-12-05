@@ -32,6 +32,7 @@ export function buildConfigEnvSetCommand(args: ConfigEnvSetArgs): CommandFn {
       });
     }
     await saveConfig<unknown>({
+      refuseWhenPlacementUnread: false,
       inEnvironment: (target) =>
         putEnvironmentVariable(target, args.key, args.value),
       viaHost: (signIn) =>
