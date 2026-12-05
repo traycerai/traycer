@@ -194,6 +194,7 @@ describe("app serving decision uses the cached team binding", () => {
       effectiveHostId: computer.hostId,
       servingPeer: { kind: "computer", hostId: computer.hostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
       selectionRevision: 4,
     });

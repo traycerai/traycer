@@ -124,6 +124,7 @@ describe("HarnessCatalogPrefetcher", () => {
       effectiveHostId: mockLocalHostEntry.hostId,
       servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
       selectionRevision: 1,
     });
@@ -184,6 +185,7 @@ describe("HarnessCatalogPrefetcher", () => {
       effectiveHostId: mockLocalHostEntry.hostId,
       servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
       selectionRevision: 1,
     });

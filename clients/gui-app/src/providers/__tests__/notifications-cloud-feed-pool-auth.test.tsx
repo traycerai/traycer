@@ -384,6 +384,7 @@ function publishServingPeer(
     servingPeer:
       hostId === null ? { kind: "pool" } : { kind: "computer", hostId },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [],
     selectionRevision,
   });

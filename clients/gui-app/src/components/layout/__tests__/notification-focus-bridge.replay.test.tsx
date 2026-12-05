@@ -260,6 +260,7 @@ describe("NotificationFocusBridge native-click replay guard (P0-2)", () => {
       effectiveHostId: mockLocalHostEntry.hostId,
       servingPeer: { kind: "computer", hostId: mockLocalHostEntry.hostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
       selectionRevision: 1,
     });

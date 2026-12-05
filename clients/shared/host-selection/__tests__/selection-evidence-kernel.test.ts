@@ -117,6 +117,7 @@ function okAttach(revision: number): SelectionAttachResult {
       effectiveHostId: null,
       servingPeer: null,
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
     },
   };
@@ -569,6 +570,73 @@ describe("SelectionEvidenceKernel - reattach", () => {
 });
 
 describe("SelectionEvidenceKernel - render surface", () => {
+  it("drops an unnarrated return when a later Activate chooses the same host", async () => {
+    const client = new FakeAuthorityClient();
+    client.attachImpl = () => Promise.resolve(okAttach(0));
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    const change: SelectionChange = {
+      preferredHostId: null,
+      targetHostId: null,
+      effectiveHostId: "a",
+      previousEffectiveHostId: "b",
+      servingPeer: { kind: "pool" },
+      noPeerPresentation: null,
+      awaitedHostIds: [],
+      cause: "recovery",
+      returnedToLeftHost: true,
+    };
+    client.emitSelection({ revision: 1, change });
+    client.emitSelection({
+      revision: 2,
+      change: {
+        ...change,
+        previousEffectiveHostId: "a",
+        returnedToLeftHost: false,
+        cause: "activate",
+      },
+    });
+    expect(kernel.takeReturnNotice()).toBeNull();
+    kernel.dispose();
+  });
+  it("keeps a return notice across serving-only changes until consumed", async () => {
+    const client = new FakeAuthorityClient();
+    client.attachImpl = () => Promise.resolve(okAttach(0));
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    await kernel.start();
+    const change: SelectionChange = {
+      preferredHostId: null,
+      targetHostId: null,
+      effectiveHostId: "a",
+      previousEffectiveHostId: "b",
+      servingPeer: { kind: "pool" },
+      noPeerPresentation: null,
+      awaitedHostIds: [],
+      cause: "recovery",
+      returnedToLeftHost: true,
+    };
+    client.emitSelection({ revision: 1, change });
+    client.emitSelection({
+      revision: 2,
+      change: {
+        ...change,
+        previousEffectiveHostId: "a",
+        returnedToLeftHost: false,
+        servingPeer: { kind: "computer", hostId: "b" },
+      },
+    });
+    expect(kernel.takeReturnNotice()?.revision).toBe(1);
+    expect(kernel.takeReturnNotice()).toBeNull();
+    kernel.dispose();
+  });
   it("selection and leases events update snapshot() and fire onChange", async () => {
     const client = new FakeAuthorityClient();
     client.attachImpl = () => Promise.resolve(okAttach(0));
@@ -590,6 +658,7 @@ describe("SelectionEvidenceKernel - render surface", () => {
         effectiveHostId: "H",
         servingPeer: { kind: "computer", hostId: "H" },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         previousEffectiveHostId: null,
         cause: "failover",
       },
@@ -642,6 +711,7 @@ function okAttachWithTarget(
       effectiveHostId: null,
       servingPeer: null,
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [],
     },
   };
@@ -682,6 +752,7 @@ describe("SelectionEvidenceKernel - C1: applied-revision ordering", () => {
         effectiveHostId: null,
         servingPeer: null,
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [{ hostId: "H", status: "connecting", dead: null }],
       },
     });
@@ -750,6 +821,7 @@ function attachSnapshot(input: {
           ? null
           : { kind: "computer", hostId: input.effectiveHostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: input.leases,
     },
   };
@@ -799,6 +871,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
       effectiveHostId: "H",
       servingPeer: { kind: "computer", hostId: "H" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: replayedLeases,
       // The selection slice took the SNAPSHOT, so it reports the snapshot's
       // revision - not the replayed leases' higher one. Per-slice is the whole
@@ -835,6 +908,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
         effectiveHostId: "S-host",
         servingPeer: { kind: "computer", hostId: "S-host" },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         previousEffectiveHostId: null,
         cause: "failover",
       },
@@ -861,6 +935,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
       effectiveHostId: "S-host",
       servingPeer: { kind: "computer", hostId: "S-host" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: snapshotLeases,
       // Mirror of the case above: here the REPLAY won the selection slice, so
       // the reported revision is the replay's, not the snapshot's.
@@ -903,6 +978,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
       effectiveHostId: "A-host",
       servingPeer: { kind: "computer", hostId: "A-host" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: leasesA,
       selectionRevision: 5,
     });
@@ -934,6 +1010,7 @@ describe("SelectionEvidenceKernel - closure round: per-slice snapshot merge", ()
       effectiveHostId: "B-host",
       servingPeer: { kind: "computer", hostId: "B-host" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: leasesB,
       // The re-attach's revision, so nothing of the outgoing identity - not
       // even the revision the window last narrated against - survives.
@@ -967,5 +1044,93 @@ describe("SelectionEvidenceKernel - C3: nothing publishes after dispose", () => 
 
     expect(changes).toEqual([]);
     expect(kernel.snapshot().attached).toBe(false);
+  });
+});
+
+describe("SelectionEvidenceKernel - awaited computers", () => {
+  it("a selection change and a fresher attach snapshot each carry the awaited computers", async () => {
+    const client = new FakeAuthorityClient();
+    const resolvers: Array<(result: SelectionAttachResult) => void> = [];
+    client.attachImpl = () =>
+      new Promise<SelectionAttachResult>((resolve) => {
+        resolvers.push(resolve);
+      });
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    const startPromise = kernel.start();
+    resolvers[0](okAttach(0));
+    await startPromise;
+    expect(kernel.snapshot().awaitedHostIds).toEqual([]);
+
+    client.emitSelection({
+      revision: 1,
+      change: {
+        preferredHostId: null,
+        targetHostId: "H",
+        effectiveHostId: "G",
+        servingPeer: { kind: "computer", hostId: "G" },
+        noPeerPresentation: null,
+        awaitedHostIds: ["H"],
+        previousEffectiveHostId: null,
+        cause: "failover",
+      },
+    });
+    expect(kernel.snapshot().awaitedHostIds).toEqual(["H"]);
+
+    client.emitReattach({ revision: 2 });
+    resolvers[1]({
+      ok: true,
+      incarnationId: "inc-2",
+      snapshot: {
+        contractVersion: 1,
+        revision: 5,
+        preferredHostId: null,
+        targetHostId: "H",
+        effectiveHostId: "G",
+        servingPeer: { kind: "computer", hostId: "G" },
+        noPeerPresentation: null,
+        awaitedHostIds: ["F", "H"],
+        leases: [],
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(kernel.snapshot().awaitedHostIds).toEqual(["F", "H"]);
+  });
+
+  it("an attach snapshot older than the applied change keeps the change's awaited computers", async () => {
+    const client = new FakeAuthorityClient();
+    let resolveAttach: (result: SelectionAttachResult) => void = () =>
+      undefined;
+    client.attachImpl = () =>
+      new Promise<SelectionAttachResult>((resolve) => {
+        resolveAttach = resolve;
+      });
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => 0,
+      log: silentAuthorityLog,
+    });
+    const startPromise = kernel.start();
+    client.emitSelection({
+      revision: 9,
+      change: {
+        preferredHostId: null,
+        targetHostId: null,
+        effectiveHostId: "G",
+        servingPeer: { kind: "computer", hostId: "G" },
+        noPeerPresentation: null,
+        awaitedHostIds: ["H"],
+        previousEffectiveHostId: null,
+        cause: "failover",
+      },
+    });
+    resolveAttach(okAttach(4));
+    await startPromise;
+
+    expect(kernel.snapshot().awaitedHostIds).toEqual(["H"]);
   });
 });

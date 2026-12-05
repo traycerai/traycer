@@ -408,6 +408,7 @@ function syncAuthorityStore(authority: TestAuthority): void {
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
+    awaitedHostIds: [],
     leases: snapshot.leases,
     selectionRevision: snapshot.revision,
   });
@@ -865,6 +866,7 @@ describe("<HostReadyGate />", () => {
           effectiveHostId: "local-host",
           servingPeer: { kind: "computer", hostId: "local-host" },
           noPeerPresentation: null,
+          awaitedHostIds: [],
           leases: [
             {
               hostId: "local-host",
@@ -906,6 +908,7 @@ describe("<HostReadyGate />", () => {
           effectiveHostId: null,
           servingPeer: null,
           noPeerPresentation: null,
+          awaitedHostIds: [],
           leases: [],
           selectionRevision: 1,
         });
@@ -929,6 +932,7 @@ describe("<HostReadyGate />", () => {
             effectiveHostId: null,
             servingPeer: null,
             noPeerPresentation: null,
+            awaitedHostIds: [],
             leases: [],
             selectionRevision: revision,
           });
@@ -1332,6 +1336,7 @@ describe("<HostReadyGate />", () => {
         effectiveHostId: null,
         servingPeer: null,
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [DEAD_LOCAL_LEASE],
         selectionRevision: 1,
       };
@@ -1429,6 +1434,7 @@ describe("<HostReadyGate />", () => {
         effectiveHostId: hostId,
         servingPeer: { kind: "computer", hostId },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [{ ...deadHost, status: "ready", dead: null }],
         selectionRevision: 1,
       });
@@ -1450,6 +1456,7 @@ describe("<HostReadyGate />", () => {
           effectiveHostId: null,
           servingPeer: null,
           noPeerPresentation,
+          awaitedHostIds: [],
           leases: [deadHost],
           selectionRevision,
         });
@@ -1473,6 +1480,7 @@ describe("<HostReadyGate />", () => {
         effectiveHostId: null,
         servingPeer: { kind: "pool" },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [deadHost],
         selectionRevision: 4,
       });

@@ -2069,6 +2069,7 @@ describe("landing staging placement", () => {
             targetHostId: effectiveHostId,
             servingPeer: null,
             noPeerPresentation: null,
+            awaitedHostIds: [],
             leases:
               effectiveHostId === "old-host"
                 ? []

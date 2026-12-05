@@ -154,6 +154,7 @@ interface CacheEntry {
    */
   readonly proactiveWakeEligible: boolean;
   refCount: number;
+  passiveCount: number;
   /**
    * Outstanding STATUS-POLL borrows (see {@link tryAcquireReadyRemoteSession}),
    * counted separately from `refCount` on purpose - this is the whole
@@ -296,6 +297,54 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
   ].join(KEY_SEPARATOR);
 }
 
+/** Holds an existing session without creating one or joining active wake lanes. */
+export type PassiveRemoteSessionRelease = (() => void) & {
+  readonly isActive: () => boolean;
+};
+
+export function tryRetainExistingRemoteSession(
+  identity: RemoteSessionIdentity,
+): PassiveRemoteSessionRelease | null {
+  const key = remoteSessionCacheKey(identity);
+  const entry = entriesByKey.get(key);
+  if (
+    entry === undefined ||
+    entry.superseded ||
+    entry.session.isClosed() ||
+    (entry.refCount === 0 &&
+      entry.lingerTimer === null &&
+      entry.passiveCount === 0) ||
+    identity.authRecovery !== "revalidate" ||
+    identity.openAuth !== "session-grant-or-sign-in"
+  )
+    return null;
+  entry.passiveCount += 1;
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    entry.passiveCount -= 1;
+    if (
+      entry.passiveCount > 0 ||
+      entry.refCount > 0 ||
+      entry.lingerTimer !== null
+    )
+      return;
+    if (entriesByKey.get(key) !== entry) return;
+    entriesByKey.delete(key);
+    entry.disposeReadinessWiring();
+    entry.session.close();
+    notifyReadinessChanged();
+  };
+  return Object.assign(release, {
+    isActive: () =>
+      !released &&
+      entriesByKey.get(key) === entry &&
+      !entry.superseded &&
+      !entry.session.isClosed(),
+  });
+}
+
 /**
  * Returns the live session cached for `identity`, incrementing its ref-count
  * and handing back a fresh per-consumer view onto it. `createSession` runs at
@@ -369,6 +418,7 @@ export function acquireRemoteSession<
       identity,
       proactiveWakeEligible: policy.proactiveWakeEligible,
       refCount: 0,
+      passiveCount: 0,
       borrowCount: 0,
       lingerTimer: null,
       superseded: false,
@@ -383,7 +433,14 @@ export function acquireRemoteSession<
     const offRecovered = session.subscribeAvailabilityRecovered(
       notifyReadinessChanged,
     );
-    const offClosed = session.onClosed(notifyReadinessChanged);
+    const offClosed = session.onClosed(() => {
+      if (created.refCount === 0 && entriesByKey.get(key) === created) {
+        if (created.lingerTimer !== null) clearTimeout(created.lingerTimer);
+        entriesByKey.delete(key);
+        created.disposeReadinessWiring();
+      }
+      notifyReadinessChanged();
+    });
     // The DOWN edge, and the reason this trio is not a pair. Both wirings
     // above point UP - a session becoming ready, and a session dying - so a
     // relay `host_detached` or a drop into `reconnecting` flipped
@@ -507,7 +564,15 @@ export function acquireRemoteSession<
       entry.lingerTimer = null;
       // Superseded (evicted after a fatal, then re-created) or re-acquired
       // entries are not this timer's to tear down.
-      if (entriesByKey.get(key) !== entry || entry.refCount > 0) {
+      if (
+        entriesByKey.get(key) !== entry ||
+        entry.refCount > 0 ||
+        entry.passiveCount > 0
+      ) {
+        // A passive retain keeps the socket, but no longer extends the
+        // ordinary owner's proactive credential-renewal eligibility.
+        if (entriesByKey.get(key) === entry && entry.refCount === 0)
+          notifyReadinessChanged();
         return;
       }
       entriesByKey.delete(key);
@@ -885,6 +950,7 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
   for (const entry of entriesByKey.values()) {
     if (
       entry.identity.hostId !== hostId ||
+      (entry.refCount === 0 && entry.passiveCount > 0) ||
       entry.superseded ||
       entry.session.isClosed() ||
       !entry.proactiveWakeEligible
@@ -923,7 +989,11 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
 export function liveRemoteSessionHostIds(userId: string): readonly string[] {
   const hostIds = new Set<string>();
   for (const entry of entriesByKey.values()) {
-    if (entry.identity.userId === userId && !entry.superseded)
+    if (
+      entry.identity.userId === userId &&
+      !entry.superseded &&
+      (entry.refCount > 0 || entry.lingerTimer !== null)
+    )
       hostIds.add(entry.identity.hostId);
   }
   return Array.from(hostIds);

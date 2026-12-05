@@ -170,6 +170,7 @@ describe("composer placement freezes its submit client", () => {
       effectiveHostId: "host-b",
       servingPeer: { kind: "computer", hostId: "host-b" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [
         { hostId: "host-a", status: "dead", dead: { reason: "offline" } },
         { hostId: "host-b", status: "ready", dead: null },

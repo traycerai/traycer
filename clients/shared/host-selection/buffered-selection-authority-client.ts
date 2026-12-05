@@ -24,12 +24,14 @@
 import {
   type ActivateResult,
   type HostLeaseSnapshot,
-  type LiveSessionAnnouncement,
   type SelectionAttachRequest,
   type SelectionAttachResult,
   type SelectionAuthorityClient,
+  type SelectionAuthoritySnapshot,
+  type SelectionClientAttachArgs,
   type SelectionChange,
   type SelectionEvidenceReport,
+  type SelectionLifecycleReceipt,
   type SelectionReattachRequired,
   type SelectionRevisioned,
   type SelectionSubscription,
@@ -53,7 +55,7 @@ export interface SelectionAuthorityClientTransport {
   reportEvidence(
     incarnationId: string,
     report: SelectionEvidenceReport,
-  ): Promise<void>;
+  ): Promise<SelectionLifecycleReceipt | void>;
   activate(incarnationId: string, hostId: string): Promise<ActivateResult>;
   onSelectionChanged(
     listener: (event: SelectionRevisioned<SelectionChange>) => void,
@@ -113,9 +115,14 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
    * `reattachRequired` through the ordinary filter rather than a special case.
    */
   private highWaterRevision = -1;
+  private reattachEpoch = 0;
   private buffer: BufferedEvent[] = [];
   /** Evidence produced while the attach claim is in flight; see reportEvidence. */
   private pendingEvidence: SelectionEvidenceReport[] = [];
+  private revocations: Array<{ hostId: string; revision: number }> = [];
+  private leaseWaiter: { revision: number; resolve: () => void } | null = null;
+  private replayedSelection: SelectionRevisioned<SelectionChange> | null = null;
+  private replayedActivateRevision = -1;
 
   private readonly subscriptions: SelectionSubscription[] = [];
   private readonly selectionListeners = new Set<
@@ -149,10 +156,8 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     );
   }
 
-  attach(
-    callerContractVersion: number,
-    liveSessions: readonly LiveSessionAnnouncement[],
-  ): Promise<SelectionAttachResult> {
+  attach(...args: SelectionClientAttachArgs): Promise<SelectionAttachResult> {
+    const [callerContractVersion, liveSessions, retainedEvidence] = args;
     if (this.attachSeq < 0) {
       // The binding could not obtain an issued generation (an unknown or
       // untrusted sender at the sync channel). Presenting a seq the engine
@@ -176,9 +181,12 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
         attachSeq: this.attachSeq,
         callerContractVersion,
         liveSessions,
+        ...(retainedEvidence === undefined || retainedEvidence.length === 0
+          ? {}
+          : { retainedEvidence }),
       })
-      .then((result) => {
-        if (this.phase === "disposed") {
+      .then(async (result) => {
+        if (this.isDisposed()) {
           // Retired while the claim was in flight (the consumer tore down, or
           // a rotation replaced this generation). The completion belongs to a
           // generation nobody owns any more, so it is never installed and
@@ -199,8 +207,69 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
           this.dispose();
           return result;
         }
-        this.install(result.incarnationId, result.snapshot.revision);
-        return result;
+        // Evidence observed during the claim belongs ahead of anything the
+        // attaching renderer may narrate from its covered snapshot. Keep
+        // buffering revisions until those reports have completed, including
+        // reports that arrive while an earlier one is in flight.
+        this.incarnationId = result.incarnationId;
+        this.revocations.push(...(result.lifecycleRevocations ?? []));
+        await this.flushPendingEvidence(result.incarnationId);
+        if (this.isDisposed()) {
+          return { ok: false, kind: "superseded" } as SelectionAttachResult;
+        }
+        this.reconcileStoppedReturns(result.snapshot);
+        const covered = this.buffer
+          .filter((entry) => entry.revision <= result.snapshot.revision)
+          .sort((left, right) => left.revision - right.revision);
+        const selections = covered.filter(
+          (entry) => entry.kind === "selection",
+        );
+        const selection = selections.findLast(
+          (entry) => entry.event.change.returnedToLeftHost === true,
+        );
+        const notice =
+          selection?.kind === "selection" &&
+          selection.event.change.returnedToLeftHost === true &&
+          selection.event.change.effectiveHostId ===
+            result.snapshot.effectiveHostId &&
+          !selections.some(
+            (entry) =>
+              entry.revision > selection.revision &&
+              (entry.event.change.effectiveHostId !==
+                selection.event.change.effectiveHostId ||
+                entry.event.change.cause === "activate"),
+          ) &&
+          !this.buffer.some(
+            (entry) =>
+              entry.kind === "reattach" && entry.revision > selection.revision,
+          )
+            ? selection.event
+            : undefined;
+        const epoch = this.reattachEpoch;
+        await this.install(result.incarnationId, result.snapshot);
+        if (this.isDisposed()) {
+          return { ok: false, kind: "superseded" } as SelectionAttachResult;
+        }
+        const later = this.replayedSelection;
+        const noticeHost = notice?.change.effectiveHostId;
+        const invalidated =
+          noticeHost != null &&
+          this.revocations.some(
+            (item) =>
+              item.hostId === noticeHost &&
+              item.revision > (notice?.revision ?? -1),
+          );
+        this.revocations = [];
+        return notice === undefined ||
+          this.reattachEpoch !== epoch ||
+          invalidated ||
+          this.replayedActivateRevision > notice.revision ||
+          (later !== null &&
+            later.revision > notice.revision &&
+            (later.change.cause === "activate" ||
+              later.change.effectiveHostId !== noticeHost))
+          ? result
+          : { ...result, returnNotice: notice };
       })
       .catch((error: unknown) => {
         this.log.warn("[selection-client] attach failed", {
@@ -239,17 +308,19 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
   reportEvidence(report: SelectionEvidenceReport): Promise<void> {
     if (this.phase === "disposed") return Promise.resolve();
     const incarnationId = this.incarnationId;
-    if (incarnationId === null) {
-      if (this.attachStarted) this.pendingEvidence.push(report);
+    if (this.phase === "buffering" || incarnationId === null) {
+      if (this.attachStarted) {
+        this.pendingEvidence.push(report);
+      }
       return Promise.resolve();
     }
-    return this.send(incarnationId, report);
+    return this.send(incarnationId, report).then(() => {});
   }
 
   private send(
     incarnationId: string,
     report: SelectionEvidenceReport,
-  ): Promise<void> {
+  ): Promise<SelectionLifecycleReceipt | void> {
     // Rejections are contained here (decision 3): a report racing teardown
     // must never surface as an unhandled rejection in the renderer.
     return this.transport
@@ -266,11 +337,32 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
    * engine just accepted. Order is preserved by the transport (one channel,
    * FIFO), which is what keeps an established/lost pair from inverting.
    */
-  private flushPendingEvidence(incarnationId: string): void {
-    const queued = this.pendingEvidence;
-    this.pendingEvidence = [];
-    for (const report of queued) {
-      void this.send(incarnationId, report);
+  private async flushPendingEvidence(incarnationId: string): Promise<void> {
+    while (this.pendingEvidence.length > 0 && this.phase !== "disposed") {
+      const report = this.pendingEvidence.shift();
+      if (report === undefined) continue;
+      const receipt = await this.send(incarnationId, report);
+      if (this.isDisposed()) return;
+      if (
+        receipt === undefined ||
+        receipt.revokedAtLeaseRevision === null ||
+        (report.kind !== "final-stop" && report.kind !== "restart-intent")
+      )
+        continue;
+      const revision = receipt.revokedAtLeaseRevision;
+      this.revocations.push({ hostId: report.hostId, revision });
+      if (
+        !this.buffer.some(
+          (entry) =>
+            (entry.kind === "leases" && entry.revision === revision) ||
+            entry.kind === "reattach",
+        ) &&
+        !this.isDisposed()
+      ) {
+        await new Promise<void>((resolve) => {
+          this.leaseWaiter = { revision, resolve };
+        });
+      }
     }
   }
 
@@ -338,12 +430,24 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
     // no incarnation yet, and the next generation re-announces its own
     // inventory from the kernel's live state.
     this.pendingEvidence = [];
+    this.revocations = [];
+    this.leaseWaiter?.resolve();
+    this.leaseWaiter = null;
   }
 
   private receive(entry: BufferedEvent): void {
     if (this.phase === "disposed") return;
+    if (entry.kind === "reattach") this.reattachEpoch += 1;
     if (this.phase === "buffering") {
       this.buffer.push(entry);
+      if (
+        (entry.kind === "leases" &&
+          entry.revision === this.leaseWaiter?.revision) ||
+        entry.kind === "reattach"
+      ) {
+        this.leaseWaiter?.resolve();
+        this.leaseWaiter = null;
+      }
       return;
     }
     if (entry.revision <= this.highWaterRevision) return;
@@ -362,25 +466,120 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
    * ahead of older buffered ones - the exact ordering inversion the single
    * high-water mark exists to prevent.
    */
-  private install(incarnationId: string, snapshotRevision: number): void {
+  private async install(
+    incarnationId: string,
+    snapshot: SelectionAuthoritySnapshot,
+  ): Promise<void> {
     this.incarnationId = incarnationId;
-    this.highWaterRevision = snapshotRevision;
-    this.flushPendingEvidence(incarnationId);
-    let pending = this.takePending();
-    while (pending.length > 0) {
-      for (const entry of pending) {
-        if (entry.revision <= this.highWaterRevision) continue;
+    this.highWaterRevision = snapshot.revision;
+    for (;;) {
+      await this.flushPendingEvidence(incarnationId);
+      if (this.phase === "disposed") return;
+      this.reconcileStoppedReturns(snapshot);
+      const pending = this.takePending();
+      if (pending.length === 0 && this.pendingEvidence.length === 0) break;
+      const [entry, ...remaining] = pending;
+      this.buffer.push(...remaining);
+      if (entry !== undefined && entry.revision > this.highWaterRevision) {
         this.highWaterRevision = entry.revision;
         this.deliver(entry);
       }
-      pending = this.takePending();
     }
     // A replayed event can retire this instance from under us: the rotating
     // layer disposes it the moment a `reattachRequired` reaches the consumer.
     // Going live afterwards would resurrect a retired generation - listeners
     // re-armed on an instance nobody owns.
-    if (this.phase === "disposed") return;
     this.phase = "live";
+  }
+
+  /** Do not replay a return invalidated by restart or stop evidence held during this claim. */
+  private reconcileStoppedReturns(snapshot: SelectionAuthoritySnapshot): void {
+    const ordered = [...this.buffer].sort((a, b) => a.revision - b.revision);
+    let previous =
+      this.replayedSelection === null
+        ? snapshot.effectiveHostId
+        : this.replayedSelection.change.effectiveHostId;
+    let skipped = false;
+    this.buffer = ordered.flatMap<BufferedEvent>((entry) => {
+      if (entry.kind !== "selection") return [entry];
+      const host = entry.event.change.effectiveHostId;
+      if (
+        entry.event.change.returnedToLeftHost === true &&
+        ordered.some(
+          (later) =>
+            later.kind === "reattach" && later.revision > entry.revision,
+        )
+      ) {
+        skipped = true;
+        return [];
+      }
+      if (
+        entry.event.change.returnedToLeftHost === true &&
+        host !== null &&
+        (this.revocations.some(
+          (item) => item.hostId === host && item.revision > entry.revision,
+        ) ||
+          ordered.some(
+            (later) =>
+              later.revision > entry.revision &&
+              later.kind === "selection" &&
+              later.event.change.cause === "activate",
+          ))
+      ) {
+        const laterSelection = ordered.findLast(
+          (later) =>
+            later.kind === "selection" && later.revision > entry.revision,
+        );
+        const laterActivate = ordered.some(
+          (later) =>
+            later.kind === "selection" &&
+            later.revision > entry.revision &&
+            later.event.change.cause === "activate",
+        );
+        const finalHost =
+          laterSelection?.kind === "selection"
+            ? laterSelection.event.change.effectiveHostId
+            : host;
+        if (
+          entry.revision > snapshot.revision &&
+          !laterActivate &&
+          laterSelection === undefined &&
+          finalHost === host
+        ) {
+          previous = host;
+          return [
+            {
+              ...entry,
+              event: {
+                ...entry.event,
+                change: {
+                  ...entry.event.change,
+                  previousEffectiveHostId: host,
+                  returnedToLeftHost: false,
+                },
+              },
+            },
+          ];
+        }
+        skipped = true;
+        if (entry.revision <= snapshot.revision)
+          previous = entry.event.change.previousEffectiveHostId;
+        return [];
+      }
+      if (entry.revision <= snapshot.revision) return [entry];
+      const change =
+        skipped &&
+        (entry.event.change.cause !== "activate" ||
+          entry.event.change.effectiveHostId === previous)
+          ? { ...entry.event.change, previousEffectiveHostId: previous }
+          : entry.event.change;
+      previous = change.effectiveHostId;
+      return [{ ...entry, event: { ...entry.event, change } }];
+    });
+  }
+
+  private isDisposed(): boolean {
+    return this.phase === "disposed";
   }
 
   private takePending(): BufferedEvent[] {
@@ -393,6 +592,9 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
 
   private deliver(entry: BufferedEvent): void {
     if (entry.kind === "selection") {
+      this.replayedSelection = entry.event;
+      if (entry.event.change.cause === "activate")
+        this.replayedActivateRevision = entry.revision;
       for (const listener of Array.from(this.selectionListeners)) {
         this.safely(() => listener(entry.event));
       }
@@ -465,27 +667,22 @@ export class RotatingSelectionAuthorityClient implements SelectionAuthorityClien
    * `ok: true` carrying the OUTGOING account's snapshot and incarnation -
    * observable state from before the wipe, handed to the consumer after it.
    */
-  attach(
-    callerContractVersion: number,
-    liveSessions: readonly LiveSessionAnnouncement[],
-  ): Promise<SelectionAttachResult> {
+  attach(...args: SelectionClientAttachArgs): Promise<SelectionAttachResult> {
     const delegate = this.instance;
-    return delegate
-      .attach(callerContractVersion, liveSessions)
-      .then((result) => {
-        if (this.instance === delegate) return result;
-        this.log.debug(
-          "[selection-client] attach completed on a retired generation",
-          {
-            ok: result.ok,
-          },
-        );
-        const superseded: SelectionAttachResult = {
-          ok: false,
-          kind: "superseded",
-        };
-        return superseded;
-      });
+    return delegate.attach(...args).then((result) => {
+      if (this.instance === delegate) return result;
+      this.log.debug(
+        "[selection-client] attach completed on a retired generation",
+        {
+          ok: result.ok,
+        },
+      );
+      const superseded: SelectionAttachResult = {
+        ok: false,
+        kind: "superseded",
+      };
+      return superseded;
+    });
   }
 
   reportEvidence(report: SelectionEvidenceReport): Promise<void> {

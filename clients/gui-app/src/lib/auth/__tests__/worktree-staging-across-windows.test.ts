@@ -576,6 +576,7 @@ describe("worktree staging across windows on main's record", () => {
           effectiveHostId: oldHost,
           servingPeer: null,
           noPeerPresentation: null,
+          awaitedHostIds: [],
           leases: [],
         });
         await draft.pair.main.service.flush();
@@ -600,6 +601,7 @@ describe("worktree staging across windows on main's record", () => {
           effectiveHostId: "following-host",
           servingPeer: null,
           noPeerPresentation: null,
+          awaitedHostIds: [],
           leases: [],
         });
         await vi.waitFor(async () =>
@@ -644,6 +646,7 @@ describe("worktree staging across windows on main's record", () => {
           effectiveHostId: "host-following",
           servingPeer: null,
           noPeerPresentation: null,
+          awaitedHostIds: [],
           leases: [
             { hostId: "host-following", status: "ready", dead: null },
             {

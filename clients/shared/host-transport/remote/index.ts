@@ -13,6 +13,7 @@
 export {
   createPoolHostTransport,
   createRemoteHostTransport,
+  retainExistingRemoteHostSession,
   type CreatePoolTransportOptions,
   type CreateRemoteTransportOptions,
   type RemoteHostTransport,
@@ -36,6 +37,7 @@ export {
   // `BorrowedRemoteSession.identity` - a consumer that stamps an observation
   // with which connection answered needs to be able to name the type.
   type RemoteSessionIdentity,
+  type PassiveRemoteSessionRelease,
   // `acquireRemoteSession` is exported above and requires a policy, so the
   // policy type is part of the same public surface.
   type RemoteSessionAcquirePolicy,

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -167,7 +168,10 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   // `useCloseWsStreamClientOnReplace` (which only protected against closing a
   // STABLE memoized client too eagerly - moot now that the client is built
   // and closed by this same effect).
-  useEffect(() => {
+  // Acquire the next active owner before passive effects release a parked
+  // return hold. This adopts the same cached session even after its ordinary
+  // linger has expired, without opening another session or scheduling a wait.
+  useLayoutEffect(() => {
     if (binding === null) {
       setValue(null);
       return;

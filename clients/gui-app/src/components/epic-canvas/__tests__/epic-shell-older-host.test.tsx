@@ -745,6 +745,7 @@ function renderTabOnTheWindowsComputer(): void {
       effectiveHostId: TAB_HOST_ID,
       servingPeer: { kind: "computer", hostId: TAB_HOST_ID },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [{ hostId: TAB_HOST_ID, status: "ready", dead: null }],
       selectionRevision: 1,
     });
@@ -1458,6 +1459,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         effectiveHostId: WINDOW_HOST_ID,
         servingPeer: { kind: "computer", hostId: WINDOW_HOST_ID },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [{ hostId: WINDOW_HOST_ID, status: "ready", dead: null }],
         selectionRevision: 1,
       });
@@ -1488,6 +1490,7 @@ describe("a task tab whose computer falls below the minimum host version", () =>
         effectiveHostId,
         servingPeer,
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [
           {
             hostId: WINDOW_HOST_ID,

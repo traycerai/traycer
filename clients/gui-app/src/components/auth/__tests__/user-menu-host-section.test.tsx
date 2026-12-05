@@ -683,6 +683,7 @@ describe("<UserMenu /> host section", () => {
         leases: [{ hostId: localHostId, status: "ready", dead: null }],
         servingPeer: null,
         noPeerPresentation: null,
+        awaitedHostIds: [],
         selectionRevision: 10,
       });
     });
@@ -720,6 +721,7 @@ describe("<UserMenu /> host section", () => {
         leases: [],
         servingPeer: null,
         noPeerPresentation: null,
+        awaitedHostIds: [],
         selectionRevision: 11,
       });
       hostOptionsRef.value = hostOptionsFixture({ hosts: [] });

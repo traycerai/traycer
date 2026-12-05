@@ -868,6 +868,7 @@ describe("HostCompatibilityProvider startup consumers", () => {
         effectiveHostId: hostB.hostId,
         servingPeer: { kind: "computer", hostId: hostB.hostId },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [],
         selectionRevision: 1,
       });
@@ -889,6 +890,7 @@ describe("HostCompatibilityProvider startup consumers", () => {
         effectiveHostId: hostA.hostId,
         servingPeer: { kind: "computer", hostId: hostA.hostId },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [],
         selectionRevision: 2,
       });
@@ -1046,6 +1048,7 @@ describe("HostCompatibilityProvider startup consumers", () => {
         effectiveHostId: hostB.hostId,
         servingPeer: { kind: "computer", hostId: hostB.hostId },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [],
         selectionRevision: 1,
       });
@@ -1078,6 +1081,7 @@ describe("HostCompatibilityProvider startup consumers", () => {
         effectiveHostId: hostA.hostId,
         servingPeer: { kind: "computer", hostId: hostA.hostId },
         noPeerPresentation: null,
+        awaitedHostIds: [],
         leases: [],
         selectionRevision: 2,
       });

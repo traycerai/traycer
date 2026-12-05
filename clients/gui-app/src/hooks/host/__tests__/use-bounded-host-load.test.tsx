@@ -15,6 +15,7 @@ function seedLease(
     effectiveHostId: "host-1",
     servingPeer: { kind: "computer", hostId: "host-1" },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [{ hostId: "host-1", status, dead: null }],
     selectionRevision: 1,
   });
@@ -28,6 +29,7 @@ function seedDeadLease(): void {
     effectiveHostId: "host-1",
     servingPeer: { kind: "computer", hostId: "host-1" },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [{ hostId: "host-1", status: "dead", dead: { reason: "offline" } }],
     selectionRevision: 1,
   });
@@ -199,6 +201,7 @@ describe("useBoundedHostLoad", () => {
       effectiveHostId: "host-other",
       servingPeer: { kind: "computer", hostId: "host-other" },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [
         { hostId: "host-other", status: "ready", dead: null },
         {

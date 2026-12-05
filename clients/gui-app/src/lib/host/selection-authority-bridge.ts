@@ -107,6 +107,7 @@ export function mountSelectionAuthorityBridge(
    */
   let pendingNarration: SelectionRevisioned<SelectionChange> | null = null;
   let narratedRevision = -1;
+  let narratedReturnRevision = -1;
 
   /**
    * Narration runs only once the window's own state carries the revision being
@@ -128,6 +129,10 @@ export function mountSelectionAuthorityBridge(
       return;
     }
     pendingNarration = null;
+    if (pending.change.returnedToLeftHost === true) {
+      if (pending.revision <= narratedReturnRevision) return;
+      narratedReturnRevision = pending.revision;
+    }
     narrate(pending.change, options.hostLabels);
   };
 
@@ -141,6 +146,12 @@ export function mountSelectionAuthorityBridge(
     // every consumer resolves this store's id through a pinned requester.
     useSelectionAuthorityStore.getState().applyKernelSnapshot(snapshot);
     flushNarration(snapshot.selectionRevision);
+    const notice = kernel.takeReturnNotice();
+    if (notice !== null && notice.revision > narratedReturnRevision) {
+      narratedReturnRevision = notice.revision;
+      narratedRevision = Math.max(narratedRevision, notice.revision);
+      narrate(notice.change, options.hostLabels);
+    }
   };
 
   const subscriptions: SelectionSubscription[] = [
@@ -184,7 +195,10 @@ function narrate(
   change: SelectionChange,
   hostLabels: SelectionHostLabels,
 ): void {
-  if (change.effectiveHostId === change.previousEffectiveHostId) {
+  if (
+    change.effectiveHostId === change.previousEffectiveHostId &&
+    change.returnedToLeftHost !== true
+  ) {
     return;
   }
   appLogger.debug("[selection-bridge] effective host changed", {
@@ -195,25 +209,33 @@ function narrate(
   });
   // G4: a `null`-selection surface re-points and resets its host-dependent
   // state. Pinned instances ignore this by construction.
-  notifyEffectiveHostChanged(
-    change.previousEffectiveHostId,
-    change.effectiveHostId,
-  );
+  if (change.effectiveHostId !== change.previousEffectiveHostId) {
+    notifyEffectiveHostChanged(
+      change.previousEffectiveHostId,
+      change.effectiveHostId,
+    );
+  }
   // The authority's own verdict, never re-derived here: `recovery` is
   // "landed back on the target", `failover` is "left it". Intent
   // (`HostSelected`) belongs to Settings ▸ Activate and is not fired from a
   // derivation, which is the conflation this split ends.
   const effectiveHostId = change.effectiveHostId;
   // The global modal narrates the absence of an effective host.
-  // While the pool serves, a computer selection can still move following
-  // surfaces without becoming a switch in who serves the app.
-  if (effectiveHostId !== null && change.servingPeer?.kind !== "pool") {
+  // Recovery narrates the window's real return even while the pool completes
+  // its own serving credit. Other pool-served transitions stay silent.
+  if (
+    effectiveHostId !== null &&
+    change.awaitingReturnReadiness !== true &&
+    (change.returnedToLeftHost === true || change.servingPeer?.kind !== "pool")
+  ) {
     toastSelectionSwitched({
       cause: change.cause,
       previousEffectiveHostId: change.previousEffectiveHostId,
+      returnedToLeftHost: change.returnedToLeftHost === true,
       hostLabel: hostLabels.labelFor(effectiveHostId),
     });
   }
+  if (change.effectiveHostId === change.previousEffectiveHostId) return;
   if (change.cause === "failover") {
     Analytics.getInstance().track(AnalyticsEvent.HostFailover, null);
     return;

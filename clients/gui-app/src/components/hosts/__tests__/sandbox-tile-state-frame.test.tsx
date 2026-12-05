@@ -860,6 +860,7 @@ describe("<SandboxTileStateFrame /> on a computer that refuses this account", ()
       effectiveHostId: hostId,
       servingPeer: { kind: "computer", hostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [{ hostId, status: "ready", dead: null }],
       selectionRevision: 1,
     });

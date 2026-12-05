@@ -44,8 +44,8 @@
  *    that seq. A client instance may attach AT MOST once (attach-once
  *    terminal state).
  * 3. The instance registers listeners and starts BUFFERING events, then
- *    calls `attach(callerContractVersion, liveSessions)` with the kernel's
- *    complete current live-session inventory.
+ *    calls `attach` with the kernel's complete current live-session inventory
+ *    and any retained stop or restart evidence.
  * 4. ALLOCATION ADVANCES THE SUPERSESSION FENCE. The reporter's fence is
  *    the latest ISSUED seq, not the latest attached one: the moment a new
  *    load allocates, every older instance's attach is already `superseded`
@@ -388,6 +388,11 @@ export interface SelectionFinalStopEvidence {
   hostInstanceId: string;
   at: number;
 }
+
+/** Retained lifecycle evidence transferred atomically with an attach claim. */
+export type SelectionAttachEvidence =
+  | SelectionRestartIntentEvidence
+  | SelectionFinalStopEvidence;
 
 /**
  * The parked relay connection `parkId` (see `SelectionDialEvidence.
@@ -851,6 +856,16 @@ export function normalizeSelectionServing(
 }
 
 /**
+ * {@link SelectionChange.awaitedHostIds} from a raw value: a missing or
+ * malformed field is the empty list (an authority from before the field), and
+ * an entry that is not a host id is dropped.
+ */
+export function parseAwaitedHostIds(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((entry): entry is string => typeof entry === "string");
+}
+
+/**
  * THE selection event (authority → windows): one composite, revisioned,
  * self-contained snapshot of the whole selection tuple. One event kind
  * means one high-water mark orders everything - no sibling event at the
@@ -928,8 +943,21 @@ export interface SelectionChange {
   effectiveHostId: string | null;
   /** The previous effective host, for re-point bookkeeping. */
   previousEffectiveHostId: string | null;
+  /** A previously departed host has actually become the window's host again. */
+  returnedToLeftHost?: boolean;
+  /** The window is discovering a departed host that is not yet ready. */
+  awaitingReturnReadiness?: boolean;
   servingPeer: ServingPeer | null;
   noPeerPresentation: NoPeerPresentation | null;
+  /**
+   * The computers each window keeps a connection to while the app is not on
+   * them, so the authority hears them answer: the target, the computers the
+   * authority moved the app off because they stopped serving, and any
+   * computer judged gone after it answered. Never the effective computer.
+   * Sorted. A parked relay connection costs no dial while its computer stays
+   * away.
+   */
+  awaitedHostIds: readonly string[];
   cause: SelectionChangeCause;
 }
 
@@ -968,11 +996,18 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
     targetHostId,
     effectiveHostId,
     previousEffectiveHostId,
+    ...(record["returnedToLeftHost"] === true && safeCause === "recovery"
+      ? { returnedToLeftHost: true }
+      : {}),
+    ...(record["awaitingReturnReadiness"] === true
+      ? { awaitingReturnReadiness: true }
+      : {}),
     ...normalizeSelectionServing(
       effectiveHostId,
       record["servingPeer"],
       record["noPeerPresentation"],
     ),
+    awaitedHostIds: parseAwaitedHostIds(record["awaitedHostIds"]),
     cause: safeCause,
   };
 }
@@ -1042,6 +1077,8 @@ export interface SelectionAuthoritySnapshot {
   effectiveHostId: string | null;
   servingPeer: ServingPeer | null;
   noPeerPresentation: NoPeerPresentation | null;
+  /** {@link SelectionChange.awaitedHostIds}. */
+  awaitedHostIds: readonly string[];
   leases: readonly HostLeaseSnapshot[];
 }
 
@@ -1049,6 +1086,19 @@ export interface SelectionAuthoritySnapshot {
 export interface SelectionRevisioned<T> {
   revision: number;
   change: T;
+}
+
+/** Authority-authored outcome of one lifecycle ingress, internal to the transport. */
+export interface SelectionLifecycleReceipt {
+  kind: "lifecycle-result";
+  revokedAtLeaseRevision: number | null;
+  events: readonly (
+    | { kind: "selection"; event: SelectionRevisioned<SelectionChange> }
+    | {
+        kind: "leases";
+        event: SelectionRevisioned<readonly HostLeaseSnapshot[]>;
+      }
+  )[];
 }
 
 /**
@@ -1107,6 +1157,37 @@ export function parseRevisionedLeaseSnapshots(
   return { revision: raw["revision"], change: leases };
 }
 
+/** A missing or malformed receipt is an older peer, not an inferred outcome. */
+export function parseSelectionLifecycleReceipt(
+  raw: unknown,
+): SelectionLifecycleReceipt | undefined {
+  if (!isRecord(raw) || raw["kind"] !== "lifecycle-result") return undefined;
+  const revision = raw["revokedAtLeaseRevision"];
+  if (revision !== null && !isSafeCount(revision)) return undefined;
+  if (!Array.isArray(raw["events"])) return undefined;
+  const events: SelectionLifecycleReceipt["events"][number][] = [];
+  for (const item of raw["events"]) {
+    if (!isRecord(item)) return undefined;
+    if (item["kind"] === "selection") {
+      const event = parseRevisionedSelectionChange(item["event"]);
+      if (event === null) return undefined;
+      events.push({ kind: "selection", event });
+    } else if (item["kind"] === "leases") {
+      const event = parseRevisionedLeaseSnapshots(item["event"]);
+      if (event === null) return undefined;
+      events.push({ kind: "leases", event });
+    } else return undefined;
+  }
+  if (
+    revision !== null &&
+    !events.some(
+      (item) => item.kind === "leases" && item.event.revision === revision,
+    )
+  )
+    return undefined;
+  return { kind: "lifecycle-result", revokedAtLeaseRevision: revision, events };
+}
+
 /**
  * Raw-boundary parser for the attach result, including the nested snapshot
  * (recursively parsed leases, safe-integer version/revision). `null` means
@@ -1148,6 +1229,18 @@ export function parseSelectionAttachResult(
     return {
       ok: true,
       incarnationId,
+      ...(Array.isArray(raw["lifecycleRevocations"])
+        ? {
+            lifecycleRevocations: raw["lifecycleRevocations"].flatMap(
+              (entry) =>
+                isRecord(entry) &&
+                typeof entry["hostId"] === "string" &&
+                isSafeCount(entry["revision"])
+                  ? [{ hostId: entry["hostId"], revision: entry["revision"] }]
+                  : [],
+            ),
+          }
+        : {}),
       snapshot: {
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
@@ -1160,6 +1253,7 @@ export function parseSelectionAttachResult(
           snapshot["servingPeer"],
           snapshot["noPeerPresentation"],
         ),
+        awaitedHostIds: parseAwaitedHostIds(snapshot["awaitedHostIds"]),
         leases,
       },
     };
@@ -1211,6 +1305,7 @@ export interface SelectionAttachRequest {
   attachSeq: number;
   callerContractVersion: number;
   liveSessions: readonly LiveSessionAnnouncement[];
+  retainedEvidence?: readonly SelectionAttachEvidence[];
 }
 
 /**
@@ -1233,7 +1328,9 @@ export function parseSelectionAttachSeq(raw: unknown): number | null {
  * raw entries - whether its other appearances are valid or malformed - is a
  * conflicting claim: ALL of its entries are dropped (deterministic; the
  * kernel can re-assert the real session through ordinary session
- * evidence). Other malformed entries are dropped individually. A null here
+ * evidence). Other malformed entries are dropped individually. Retained
+ * evidence is optional for older clients; only valid stop and restart reports
+ * are accepted. A null here
  * routes the binding to
  * {@link SelectionAuthorityEngine.refuseMalformedAttach} - the guarded
  * call that, for a latest-unconsumed seq, consumes it and retires the
@@ -1272,10 +1369,19 @@ export function parseSelectionAttachRequest(
         : {}),
     });
   }
+  const retainedEvidence: SelectionAttachEvidence[] = [];
+  if (Array.isArray(raw["retainedEvidence"])) {
+    for (const entry of raw["retainedEvidence"]) {
+      const report = parseSelectionEvidenceReport(entry);
+      if (report?.kind === "final-stop" || report?.kind === "restart-intent")
+        retainedEvidence.push(report);
+    }
+  }
   return {
     attachSeq: raw["attachSeq"],
     callerContractVersion: raw["callerContractVersion"],
     liveSessions,
+    ...(retainedEvidence.length === 0 ? {} : { retainedEvidence }),
   };
 }
 
@@ -1299,6 +1405,10 @@ export type SelectionAttachResult =
       /** Bound to the client instance that attached; see module header. */
       incarnationId: string;
       snapshot: SelectionAuthoritySnapshot;
+      /** Renderer-local notice covered by this attach's snapshot. */
+      returnNotice?: SelectionRevisioned<SelectionChange>;
+      /** Lifecycle effects committed with the attach inventory. */
+      lifecycleRevocations?: readonly { hostId: string; revision: number }[];
     }
   | {
       ok: false;
@@ -1330,17 +1440,26 @@ export interface SelectionSubscription {
  * enforces the call site); `ok: true` resolves only after validate,
  * persist, and re-derivation, so the selection event has been emitted.
  */
+export type SelectionClientAttachArgs =
+  | [
+      callerContractVersion: number,
+      liveSessions: readonly LiveSessionAnnouncement[],
+    ]
+  | [
+      callerContractVersion: number,
+      liveSessions: readonly LiveSessionAnnouncement[],
+      retainedEvidence: readonly SelectionAttachEvidence[],
+    ];
+
 export interface SelectionAuthorityClient {
   /**
    * At most once per client instance (the binding constructs one instance
    * per renderer load and issues its `attachSeq` internally - module header
    * rules 1-3). `liveSessions` is the kernel's complete current session
-   * inventory, transferred atomically with the claim.
+   * inventory, transferred atomically with the claim. Retained lifecycle
+   * evidence, when present, is applied in the same transaction.
    */
-  attach(
-    callerContractVersion: number,
-    liveSessions: readonly LiveSessionAnnouncement[],
-  ): Promise<SelectionAttachResult>;
+  attach(...args: SelectionClientAttachArgs): Promise<SelectionAttachResult>;
   reportEvidence(report: SelectionEvidenceReport): Promise<void>;
   activate(hostId: string): Promise<ActivateResult>;
   onSelectionChanged(
@@ -1577,7 +1696,7 @@ export interface SelectionAuthorityEngine {
     reporterId: string,
     incarnationId: string,
     report: SelectionEvidenceReport,
-  ): void;
+  ): SelectionLifecycleReceipt | void;
   reporterDetached(reporterId: string): void;
   activate(
     reporterId: string,

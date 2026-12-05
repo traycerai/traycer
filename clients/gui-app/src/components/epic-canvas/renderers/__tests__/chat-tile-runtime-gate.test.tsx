@@ -95,6 +95,7 @@ function publishLease(lease: HostLeaseSnapshot | null): void {
     effectiveHostId: HOST_ID,
     servingPeer: { kind: "computer", hostId: HOST_ID },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: lease === null ? [] : [lease],
     selectionRevision: 1,
   });

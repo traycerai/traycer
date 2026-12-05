@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -14,7 +15,18 @@ import { CLOUD_RECOVERED_STREAM_METHOD } from "@traycer/protocol/host/cloud-reco
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { CloudRecoveredStreamClient } from "@traycer-clients/shared/host-transport/cloud-recovered-stream-client";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import { acquireHostConnection } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  retainExistingRemoteHostSession,
+  subscribeRemoteSessionReadiness,
+  type PassiveRemoteSessionRelease,
+} from "@traycer-clients/shared/host-transport/remote/index";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { useHostBinding } from "@/lib/host/runtime";
+import {
+  acquireHostConnection,
+  hostDirectoryEntryEquals,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isReopenableHostStreamClose } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import {
   ringCloudRecoveryHolds,
@@ -27,6 +39,7 @@ import {
   sweepTransientCloudFailures,
 } from "@/lib/host/cloud-recovery-sweep";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 /**
  * Holds one host's cloud-recovery doorbell (`cloud.recovered.subscribe`) for
@@ -40,15 +53,91 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
  * host's key scope and calls only that host's holders. A host with neither
  * has no subscription. A host whose manifest does not carry the method is
  * never dialed for it, and its reads keep Retry as before.
+ *
+ * A separate passive hold keeps an existing session for each awaited host.
  */
 export function CloudRecoveryDoorbellMount(): ReactNode {
   const queryClient = useQueryClient();
   const readHosts = useHostsWithStrandedReads(queryClient);
   const heldHosts = useHostsHoldingCloudRecoveryRing(queryClient);
+  const awaitedHosts = useSelectionAuthorityStore(
+    (state) => state.awaitedHostIds,
+  );
   const hostIds = new Set([...readHosts, ...heldHosts]);
-  return [...hostIds].map((hostId) => (
-    <HostCloudRecoveryDoorbell key={hostId} hostId={hostId} />
-  ));
+  return (
+    <>
+      {[...hostIds].map((hostId) => (
+        <HostCloudRecoveryDoorbell key={hostId} hostId={hostId} />
+      ))}
+      {awaitedHosts.map((hostId) => (
+        <AwaitedSessionHold key={hostId} hostId={hostId} />
+      ))}
+    </>
+  );
+}
+
+function useAwaitedDirectoryEntry(hostId: string): HostDirectoryEntry | null {
+  const directory = useHostBinding()?.directory ?? null;
+  const cache = useRef<HostDirectoryEntry | null>(null);
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (directory === null) return () => undefined;
+      const subscription = directory.onChange(notify);
+      return () => subscription.dispose();
+    },
+    [directory],
+  );
+  const snapshot = useCallback(() => {
+    const next = directory?.findById(hostId) ?? null;
+    if (!hostDirectoryEntryEquals(cache.current, next)) cache.current = next;
+    return cache.current;
+  }, [directory, hostId]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+function AwaitedSessionHold({ hostId }: { readonly hostId: string }): null {
+  const target = useAwaitedDirectoryEntry(hostId);
+  const client = useHostBinding()?.hostClient ?? null;
+  const remote =
+    target !== null && isRemoteHostDirectoryEntry(target) ? target : null;
+  const publicKey = remote?.publicKey ?? null;
+  const relayUrl = remote?.websocketUrl ?? null;
+  const subscribe = useCallback(
+    (notify: () => void) => client?.onChange(notify) ?? (() => undefined),
+    [client],
+  );
+  const getCredentials = useCallback(() => {
+    const credentials = client?.getRequestContext()?.credentials ?? null;
+    return credentials?.isReleased === true ? null : credentials;
+  }, [client]);
+  const credentials = useSyncExternalStore(
+    subscribe,
+    getCredentials,
+    () => null,
+  );
+  useEffect(() => {
+    if (publicKey === null || relayUrl === null || credentials === null) return;
+    let release: PassiveRemoteSessionRelease | null = null;
+    const retain = (): void => {
+      if (release?.isActive() === true) return;
+      release?.();
+      release = null;
+      release = retainExistingRemoteHostSession({
+        hostId,
+        userId: credentials.identity.userId,
+        hostPublicKey: publicKey,
+        relayAttachUrl: relayUrl,
+        bearerSource: credentials,
+      });
+    };
+    retain();
+    const unsubscribe = subscribeRemoteSessionReadiness(retain);
+    return () => {
+      unsubscribe();
+      release?.();
+    };
+  }, [hostId, publicKey, relayUrl, credentials]);
+  return null;
 }
 
 function HostCloudRecoveryDoorbell(props: {

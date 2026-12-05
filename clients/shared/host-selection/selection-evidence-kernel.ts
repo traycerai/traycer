@@ -51,10 +51,12 @@
  */
 import {
   normalizeSelectionServing,
+  parseAwaitedHostIds,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
   type LiveSessionAnnouncement,
   type NoPeerPresentation,
+  type SelectionAttachEvidence,
   type SelectionAttachResult,
   type SelectionAuthorityClient,
   type SelectionAuthoritySnapshot,
@@ -62,6 +64,7 @@ import {
   type SelectionChange,
   type SelectionFinalStopEvidence,
   type SelectionIncompatibility,
+  type SelectionRevisioned,
   type SelectionSubscription,
   type SelectionTransportKind,
   type ServingPeer,
@@ -100,6 +103,11 @@ export interface SelectionKernelSnapshot {
   /** Part of the selection slice; see `ServingPeer`. */
   readonly servingPeer: ServingPeer | null;
   readonly noPeerPresentation: NoPeerPresentation | null;
+  /**
+   * Part of the selection slice: the computers this window keeps a
+   * connection to (`SelectionChange.awaitedHostIds`).
+   */
+  readonly awaitedHostIds: readonly string[];
   readonly leases: readonly HostLeaseSnapshot[];
   /**
    * The authority revision this window's SELECTION slice reflects, or -1 while
@@ -119,6 +127,7 @@ const DETACHED_SNAPSHOT: SelectionKernelSnapshot = {
   effectiveHostId: null,
   servingPeer: null,
   noPeerPresentation: null,
+  awaitedHostIds: [],
   leases: [],
   selectionRevision: -1,
 };
@@ -156,6 +165,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    */
   private readonly sessions = new Map<string, KernelSessionRecord>();
   private readonly pendingFinalStops: SelectionFinalStopEvidence[] = [];
+  private attaching = false;
 
   /**
    * Restart tombstones observed while this window had no accepted
@@ -205,6 +215,8 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   private readonly sleptSessionFailures = new Map<string, number>();
 
   private current: SelectionKernelSnapshot = DETACHED_SNAPSHOT;
+  private pendingReturnNotice: SelectionRevisioned<SelectionChange> | null =
+    null;
   /**
    * The highest authority revision applied PER SLICE.
    *
@@ -221,6 +233,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    * the snapshot fill in exactly the slices nothing newer has superseded.
    */
   private appliedSelectionRevision = -1;
+  private lastWindowChangeRevision = -1;
   private appliedLeasesRevision = -1;
   /**
    * Which attach attempt is current. A rotation (identity transition) starts a
@@ -280,6 +293,13 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
 
   snapshot(): SelectionKernelSnapshot {
     return this.current;
+  }
+
+  /** Consume a return covered by an attach snapshot once the bridge is mounted. */
+  takeReturnNotice(): SelectionRevisioned<SelectionChange> | null {
+    const notice = this.pendingReturnNotice;
+    this.pendingReturnNotice = null;
+    return notice;
   }
 
   /** Lease/selection subscription surface consumed by P1.2+ surfaces. */
@@ -592,6 +612,14 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       // tombstone describes the restart actually in progress, and the engine
       // would ignore the older id as a duplicate episode anyway.
       this.retainedRestartIntents.set(hostId, { tombstoneId, expiresAt, at });
+      if (this.attaching)
+        void this.options.client.reportEvidence({
+          kind: "restart-intent",
+          hostId,
+          tombstoneId,
+          expiresAt,
+          at,
+        });
       return;
     }
     void this.options.client.reportEvidence({
@@ -614,6 +642,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
       void this.options.client.reportEvidence(report);
     } else {
       this.pendingFinalStops.push(report);
+      if (this.attaching) void this.options.client.reportEvidence(report);
     }
   }
 
@@ -645,45 +674,69 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
   }
 
   private attach(): Promise<SelectionAttachResult> {
+    this.pendingReturnNotice = null;
     this.attachAttempt += 1;
     const attempt = this.attachAttempt;
-    return this.options.client
-      .attach(SELECTION_AUTHORITY_CONTRACT_VERSION, this.inventory())
-      .then((result) => {
-        if (this.disposed || attempt !== this.attachAttempt) {
-          // A superseded attempt (a re-attach already started) or a kernel
-          // that has since been torn down. Publishing here would put the
-          // OUTGOING account's snapshot on screen after its wipe.
-          this.options.log.debug("[selection-kernel] stale attach ignored", {
-            ok: result.ok,
-          });
-          return result;
-        }
-        if (!result.ok) {
-          // Every failure arm is terminal for that generation: `superseded`
-          // means a newer load already owns the reporter, and
-          // `version-mismatch` / `malformed-request` mean this bundle can
-          // never attach with the seq it was issued. Recovery is a fresh load
-          // (or the next `reattachRequired`), never a retry loop here.
-          this.options.log.warn("[selection-kernel] attach refused", {
-            kind: result.kind,
-          });
-          this.appliedSelectionRevision = -1;
-          this.appliedLeasesRevision = -1;
-          this.publish(DETACHED_SNAPSHOT);
-          return result;
-        }
-        this.installSnapshot(result.snapshot);
-        // FIRST THING after the attach lands, before any post-attach evidence
-        // can race it: a tombstone describes a host that is ALREADY going
-        // down, so anything that arrives after it should be interpreted
-        // against the episode, not ahead of it.
-        this.flushRetainedRestartIntents();
-        for (const report of this.pendingFinalStops.splice(0)) {
-          void this.options.client.reportEvidence(report);
-        }
+    this.attaching = true;
+    const retained = [
+      ...this.retainedRestartReports(),
+      ...this.pendingFinalStops,
+    ].sort((left, right) => left.at - right.at);
+    const inventory = this.inventory();
+    const attaching =
+      retained.length === 0
+        ? this.options.client.attach(
+            SELECTION_AUTHORITY_CONTRACT_VERSION,
+            inventory,
+          )
+        : this.options.client.attach(
+            SELECTION_AUTHORITY_CONTRACT_VERSION,
+            inventory,
+            retained,
+          );
+    // Replay as well for an older same-major authority that ignores the new
+    // attach field. Current authorities deduplicate these lifecycle reports.
+    for (const report of retained)
+      void this.options.client.reportEvidence(report);
+    return attaching.then((result) => {
+      if (this.disposed || attempt !== this.attachAttempt) {
+        // A superseded attempt (a re-attach already started) or a kernel
+        // that has since been torn down. Publishing here would put the
+        // OUTGOING account's snapshot on screen after its wipe.
+        this.options.log.debug("[selection-kernel] stale attach ignored", {
+          ok: result.ok,
+        });
         return result;
-      });
+      }
+      this.attaching = false;
+      if (!result.ok) {
+        // Every failure arm is terminal for that generation: `superseded`
+        // means a newer load already owns the reporter, and
+        // `version-mismatch` / `malformed-request` mean this bundle can
+        // never attach with the seq it was issued. Recovery is a fresh load
+        // (or the next `reattachRequired`), never a retry loop here.
+        this.options.log.warn("[selection-kernel] attach refused", {
+          kind: result.kind,
+        });
+        this.appliedSelectionRevision = -1;
+        this.appliedLeasesRevision = -1;
+        this.publish(DETACHED_SNAPSHOT);
+        return result;
+      }
+      if (
+        result.returnNotice !== undefined &&
+        this.lastWindowChangeRevision <= result.returnNotice.revision &&
+        (this.appliedSelectionRevision <= result.snapshot.revision ||
+          this.current.effectiveHostId ===
+            result.returnNotice.change.effectiveHostId)
+      ) {
+        this.pendingReturnNotice = result.returnNotice;
+      }
+      this.installSnapshot(result.snapshot);
+      this.retainedRestartIntents.clear();
+      this.pendingFinalStops.length = 0;
+      return result;
+    });
   }
 
   /**
@@ -708,13 +761,13 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
    * intent older than one episode length describes an outage the authority
    * has already finished bounding; it is dropped, not delivered.
    */
-  private flushRetainedRestartIntents(): void {
+  private retainedRestartReports(): SelectionAttachEvidence[] {
     const retained = Array.from(this.retainedRestartIntents);
-    this.retainedRestartIntents.clear();
     const now = this.options.now();
+    const reports: SelectionAttachEvidence[] = [];
     for (const [hostId, intent] of retained) {
       if (now - intent.at > RESTART_INTENT_EPISODE_MS) continue;
-      void this.options.client.reportEvidence({
+      reports.push({
         kind: "restart-intent",
         hostId,
         tombstoneId: intent.tombstoneId,
@@ -722,10 +775,23 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         at: intent.at,
       });
     }
+    return reports;
   }
 
   private applySelection(revision: number, change: SelectionChange): void {
     if (revision <= this.appliedSelectionRevision) return;
+    if (
+      change.effectiveHostId !== change.previousEffectiveHostId ||
+      change.cause === "activate"
+    )
+      this.lastWindowChangeRevision = revision;
+    if (change.returnedToLeftHost === true)
+      this.pendingReturnNotice = { revision, change };
+    else if (
+      change.effectiveHostId !== this.current.effectiveHostId ||
+      change.cause === "activate"
+    )
+      this.pendingReturnNotice = null;
     this.appliedSelectionRevision = revision;
     this.publish({
       attached: true,
@@ -740,6 +806,7 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
         change.servingPeer,
         change.noPeerPresentation,
       ),
+      awaitedHostIds: parseAwaitedHostIds(change.awaitedHostIds),
       leases: this.current.leases,
       selectionRevision: revision,
     });
@@ -792,6 +859,9 @@ export class SelectionEvidenceKernel implements TransportEvidenceReporter {
             servingPeer: this.current.servingPeer,
             noPeerPresentation: this.current.noPeerPresentation,
           }),
+      awaitedHostIds: selectionIsFresher
+        ? parseAwaitedHostIds(snapshot.awaitedHostIds)
+        : this.current.awaitedHostIds,
       leases: leasesAreFresher ? snapshot.leases : this.current.leases,
       selectionRevision: this.appliedSelectionRevision,
     });

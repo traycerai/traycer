@@ -10,8 +10,18 @@ import type { WakeProbeTuning } from "../../host-stream-client";
 import type { StreamMethodSupport } from "../../ws-stream-client";
 import { RemoteStreamClient } from "../remote-stream-client";
 import {
+  createHostTokenSource,
+  createMemoryHostTokenPersistence,
+} from "../../../auth/host-token-source";
+import { startHostTokenRenewals } from "../../../auth/host-token-renewals";
+import { DEFAULT_REFRESH_LEAD_MS } from "../../../auth/token-refresh-scheduler";
+import { unsignedJwt } from "../../../test-fixtures/unsigned-jwt";
+import {
   acquireRemoteSession,
+  tryRetainExistingRemoteSession,
+  redialRemoteSessionsFor,
   hasReadyRemoteSession,
+  liveRemoteSessionHostIds,
   remoteSessionCacheKey,
   remoteSessionRefCountForTest,
   resetRemoteSessionReadinessListenersForTest,
@@ -1565,5 +1575,195 @@ describe("RemoteStreamClient reconnectAll routing", () => {
       null,
       { timeoutMs: 3_000, immediateRedialOnFailure: true },
     ]);
+  });
+});
+
+describe("passive remote session retain", () => {
+  it("does not extend proactive host-token renewal beyond ordinary linger", async () => {
+    const now = 1_900_000_000_000;
+    vi.setSystemTime(now);
+    const identity = freshIdentity();
+    const session = fakeSession();
+    const owner = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      () => session,
+    );
+    const hold = tryRetainExistingRemoteSession(identity);
+    expect(hold).not.toBeNull();
+    const mint = vi.fn(() =>
+      Promise.resolve({
+        kind: "ok" as const,
+        token: { token: "renewed", expiresAtMs: now + 3_600_000 },
+      }),
+    );
+    const tokens = createHostTokenSource({
+      persistence: createMemoryHostTokenPersistence(),
+      mint,
+      signIn: () => unsignedJwt({ exp: (now + 7_200_000) / 1000 }),
+      now: () => Date.now(),
+    });
+    await tokens.adopt(
+      identity.userId,
+      identity.hostId,
+      {
+        token: "held",
+        expiresAtMs:
+          now + DEFAULT_REFRESH_LEAD_MS + REMOTE_SESSION_LINGER_MS + 1_000,
+      },
+      tokens.era(identity.userId),
+      () => true,
+    );
+    const off = () => () => undefined;
+    const stop = startHostTokenRenewals({
+      tokens,
+      userId: () => identity.userId,
+      localHostId: () => null,
+      onAuthChanged: off,
+      onLocalHostChanged: off,
+      onSystemResumed: off,
+    });
+    let nextOwner: IRemoteSession<
+      VersionedRpcRegistry,
+      VersionedStreamRpcRegistry
+    > | null = null;
+    try {
+      owner.close();
+      await vi.advanceTimersByTimeAsync(REMOTE_SESSION_LINGER_MS + 1_000);
+      expect(mint).not.toHaveBeenCalled();
+      expect(session.closeCalls).toBe(0);
+      const factory = vi.fn(() => fakeSession());
+      nextOwner = acquireRemoteSession(identity, ELIGIBLE_POLICY, factory);
+      expect(factory).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mint).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      nextOwner?.close();
+      hold?.();
+      expireLinger();
+    }
+  });
+
+  it("does not create an entry on a miss", () => {
+    const identity = freshIdentity();
+    const timers = vi.getTimerCount();
+    expect(tryRetainExistingRemoteSession(identity)).toBeNull();
+    expect(vi.getTimerCount()).toBe(timers);
+    expect(remoteSessionRefCountForTest(identity)).toBe(0);
+  });
+
+  it("keeps an existing session through linger without becoming a wake or retry owner", () => {
+    const identity = freshIdentity();
+    const session = fakeSession();
+    const owner = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      () => session,
+    );
+    const release = tryRetainExistingRemoteSession(identity);
+    expect(release).not.toBeNull();
+    expect(liveRemoteSessionHostIds(identity.userId)).toContain(
+      identity.hostId,
+    );
+    owner.close();
+    expect(liveRemoteSessionHostIds(identity.userId)).toContain(
+      identity.hostId,
+    );
+    expireLinger();
+    expect(session.closeCalls).toBe(0);
+    expect(liveRemoteSessionHostIds(identity.userId)).not.toContain(
+      identity.hostId,
+    );
+    wakeHeldRemoteSessions("resume", { probeFirst: false, wakeProbe: null });
+    redialRemoteSessionsFor(identity.hostId, "retry");
+    expect(session.wakeReasons).toEqual([]);
+    release?.();
+    expect(session.closeCalls).toBe(1);
+    release?.();
+    expect(session.closeCalls).toBe(1);
+  });
+
+  it("only retains the exact identity and leaves the existing linger deadline intact", () => {
+    const identity = freshIdentity();
+    const session = fakeSession();
+    const owner = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      () => session,
+    );
+    expect(
+      tryRetainExistingRemoteSession({ ...identity, authEpoch: "other" }),
+    ).toBeNull();
+    owner.close();
+    vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS / 2);
+    const timers = vi.getTimerCount();
+    const release = tryRetainExistingRemoteSession(identity);
+    expect(release).not.toBeNull();
+    expect(vi.getTimerCount()).toBe(timers);
+    release?.();
+    expect(vi.getTimerCount()).toBe(timers);
+    vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS / 2);
+    expect(session.closeCalls).toBe(1);
+  });
+
+  it("retires a terminally closed passive entry without retaining its timer", () => {
+    const identity = freshIdentity();
+    const session = fakeSession();
+    const owner = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      () => session,
+    );
+    const release = tryRetainExistingRemoteSession(identity);
+    owner.close();
+    session.closedUnderneath = true;
+    session.emitClosed();
+    expect(tryRetainExistingRemoteSession(identity)).toBeNull();
+    release?.();
+    expect(remoteSessionRefCountForTest(identity)).toBe(0);
+  });
+
+  it("invalidates a terminal hold and can retain its successor without touching the successor on old release", () => {
+    const identity = freshIdentity();
+    const old = fakeSession();
+    const owner = acquireRemoteSession(identity, ELIGIBLE_POLICY, () => old);
+    const stale = tryRetainExistingRemoteSession(identity);
+    expect(stale?.isActive()).toBe(true);
+    owner.close();
+    old.closedUnderneath = true;
+    old.emitClosed();
+    expect(stale?.isActive()).toBe(false);
+    const next = fakeSession();
+    const nextOwner = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      () => next,
+    );
+    const fresh = tryRetainExistingRemoteSession(identity);
+    expect(fresh?.isActive()).toBe(true);
+    stale?.();
+    nextOwner.close();
+    expireLinger();
+    expect(next.closeCalls).toBe(0);
+    fresh?.();
+    expect(next.closeCalls).toBe(1);
+  });
+
+  it("does not release another owner's reference", () => {
+    const identity = freshIdentity();
+    const session = fakeSession();
+    const owner = acquireRemoteSession(
+      identity,
+      ELIGIBLE_POLICY,
+      () => session,
+    );
+    const release = tryRetainExistingRemoteSession(identity);
+    release?.();
+    expect(session.closeCalls).toBe(0);
+    expect(remoteSessionRefCountForTest(identity)).toBe(1);
+    owner.close();
+    expireLinger();
+    expect(session.closeCalls).toBe(1);
   });
 });

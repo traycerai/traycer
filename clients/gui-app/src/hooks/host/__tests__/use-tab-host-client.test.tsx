@@ -312,6 +312,7 @@ describe("useTabHostClient", () => {
       effectiveHostId: APP_SERVING_HOST.hostId,
       servingPeer: { kind: "computer", hostId: APP_SERVING_HOST.hostId },
       noPeerPresentation: null,
+      awaitedHostIds: [],
       leases: [
         { hostId: APP_SERVING_HOST.hostId, status: "ready", dead: null },
         { hostId: TAB_HOST.hostId, status: "ready", dead: null },

@@ -319,8 +319,9 @@ function publishDeadOwnerLeaseFromAuthority(ownerHostId: string): void {
     ],
   });
   if (!attach.ok) throw new Error("selection authority attach failed");
-  const report = (evidence: SelectionEvidenceReport): void =>
+  const report = (evidence: SelectionEvidenceReport): void => {
     authority.engine.ingestEvidence(reporterId, attach.incarnationId, evidence);
+  };
   report({
     kind: "session",
     hostId: ownerHostId,
@@ -363,6 +364,7 @@ function publishAuthoritySnapshot(snapshot: SelectionAuthoritySnapshot): void {
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
+    awaitedHostIds: [],
     leases: snapshot.leases,
     selectionRevision: snapshot.revision,
   });

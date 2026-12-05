@@ -195,6 +195,7 @@ function publishLease(status: "restarting-expected" | "connecting"): void {
     effectiveHostId: "host-a",
     servingPeer: { kind: "computer", hostId: "host-a" },
     noPeerPresentation: null,
+    awaitedHostIds: [],
     leases: [lease],
     selectionRevision: 1,
   });

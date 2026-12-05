@@ -26,8 +26,9 @@ import {
   parseRevisionedLeaseSnapshots,
   parseRevisionedSelectionChange,
   parseSelectionAttachResult,
+  parseSelectionLifecycleReceipt,
   type ActivateResult,
-  type LiveSessionAnnouncement,
+  type SelectionClientAttachArgs,
   type SelectionAttachResult,
   type SelectionAuthorityClient,
   type SelectionEvidenceReport,
@@ -129,7 +130,7 @@ function createIpcTransport(): SelectionAuthorityClientTransport {
         SelectionAuthorityChannels.invoke.reportEvidence,
         incarnationId,
         report,
-      ) as Promise<void>,
+      ).then((raw: unknown) => parseSelectionLifecycleReceipt(raw)),
     activate: (incarnationId, hostId) =>
       invokeRunnerHost(
         SelectionAuthorityChannels.invoke.activate,
@@ -171,10 +172,8 @@ export function buildSelectionAuthorityBridge(): SelectionAuthorityClient {
   );
   return {
     attach: (
-      callerContractVersion: number,
-      liveSessions: readonly LiveSessionAnnouncement[],
-    ): Promise<SelectionAttachResult> =>
-      client.attach(callerContractVersion, liveSessions),
+      ...args: SelectionClientAttachArgs
+    ): Promise<SelectionAttachResult> => client.attach(...args),
     reportEvidence: (report: SelectionEvidenceReport): Promise<void> =>
       client.reportEvidence(report),
     activate: (hostId: string): Promise<ActivateResult> =>

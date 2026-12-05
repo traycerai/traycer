@@ -66,6 +66,7 @@ import {
   type SelectionChangeCause,
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
+  type SelectionLifecycleReceipt,
   type SelectionReattachRequired,
   type SelectionRevisioned,
   type SelectionSubscription,
@@ -423,6 +424,383 @@ function compareAutomaticCandidates(
   return left.hostId > right.hostId ? 1 : 0;
 }
 
+interface ReadyServingFacts {
+  readonly target: string | null;
+  readonly local: string | null;
+  readonly ready: readonly string[];
+  readonly automatic: readonly string[];
+  readonly compatible: readonly string[];
+  readonly proved: readonly string[];
+  readonly remoteOrder: readonly string[];
+}
+
+/** The existing target, local and compatible-first remote serving ranking. */
+function decideReadyServing(f: ReadyServingFacts): string | null {
+  if (f.target !== null && f.ready.includes(f.target)) return f.target;
+  if (f.local !== null && f.ready.includes(f.local)) return f.local;
+  for (const compatibleOnly of [true, false]) {
+    const eligible = (id: string) =>
+      id !== f.local &&
+      f.automatic.includes(id) &&
+      f.ready.includes(id) &&
+      (!compatibleOnly || f.compatible.includes(id));
+    const recent = f.remoteOrder.find(
+      (id) => f.proved.includes(id) && eligible(id),
+    );
+    if (recent !== undefined) return recent;
+    const fallback = f.automatic.find(eligible);
+    if (fallback !== undefined) return fallback;
+  }
+  return null;
+}
+
+/** Immutable inputs to the window preference calculation. */
+interface DesiredWindowFacts {
+  readonly target: string | null;
+  readonly local: string | null;
+  readonly effective: string | null;
+  readonly leases: readonly HostLeaseSnapshot[];
+  readonly automatic: readonly string[];
+  readonly appWideEligible: readonly string[];
+  readonly compatible: readonly string[];
+  readonly proved: readonly string[];
+  readonly mru: readonly string[];
+  readonly departures: readonly {
+    readonly hostId: string;
+    readonly since: number | null;
+  }[];
+  readonly coldHold: {
+    readonly hostId: string;
+    readonly startedAt: number;
+  } | null;
+  readonly now: number;
+  readonly cause: SelectionChangeCause;
+  readonly useDepartures: boolean;
+  readonly hypothetical: string | undefined;
+}
+
+/** Returns a desired host and the cold-start hold effect without changing authority state. */
+function decideDesiredWindow(f: DesiredWindowFacts): {
+  hostId: string | null;
+  coldHold: DesiredWindowFacts["coldHold"];
+} {
+  const lease = (id: string | null) =>
+    f.leases.find((item) => item.hostId === id);
+  const usable = (id: string | null) => {
+    const item = lease(id);
+    return item !== undefined && isUsableForSelection(item);
+  };
+  let coldHold = f.coldHold;
+  const result = (hostId: string | null) => ({ hostId, coldHold });
+  if (
+    f.cause === "activate" &&
+    f.target !== null &&
+    lease(f.target)?.status === "ready"
+  )
+    return result(f.target);
+  const effective = f.hypothetical ?? f.effective;
+  const restarting =
+    effective !== null &&
+    ((f.departures.length === 0 && effective === f.effective) ||
+      effective === f.target ||
+      effective === f.local ||
+      f.appWideEligible.includes(effective)) &&
+    lease(effective)?.status === "restarting-expected"
+      ? effective
+      : null;
+  if (restarting !== null && f.proved.includes(restarting)) {
+    coldHold = null;
+    return result(restarting);
+  }
+  const targetAwaited =
+    f.target !== null &&
+    f.target === f.local &&
+    lease(f.target)?.status === "restarting-expected"
+      ? f.target
+      : null;
+  const awaited = restarting ?? targetAwaited;
+  if (awaited === null) coldHold = null;
+  else if (
+    restarting !== null ||
+    (f.effective === null && f.mru.length === 0)
+  ) {
+    const startedAt = coldHold?.hostId === awaited ? coldHold.startedAt : f.now;
+    coldHold = { hostId: awaited, startedAt };
+    if (f.now < startedAt + COLD_START_LOCAL_RESTART_HOLD_CEILING_MS)
+      return result(restarting !== null ? awaited : null);
+  }
+  if (f.target !== null && usable(f.target)) return result(f.target);
+  if (f.local !== null && usable(f.local)) return result(f.local);
+  const limit =
+    f.hypothetical === undefined
+      ? f.departures.length
+      : f.departures.findIndex((entry) => entry.hostId === f.hypothetical);
+  const left = f.departures.find(
+    (entry, index) =>
+      index < limit &&
+      entry.since !== null &&
+      lease(entry.hostId)?.status === "ready" &&
+      f.automatic.includes(entry.hostId),
+  );
+  if (f.useDepartures && left !== undefined) return result(left.hostId);
+  const order =
+    f.hypothetical === undefined
+      ? f.mru
+      : [f.hypothetical, ...f.mru.filter((id) => id !== f.hypothetical)];
+  const remote = (id: string) =>
+    id !== f.local && f.automatic.includes(id) && usable(id);
+  for (const compatibleOnly of [true, false]) {
+    const eligible = (id: string) =>
+      remote(id) && (!compatibleOnly || f.compatible.includes(id));
+    const recent = order.find((id) => f.proved.includes(id) && eligible(id));
+    if (recent !== undefined) return result(recent);
+    const fallback = f.automatic.find(eligible);
+    if (fallback !== undefined) return result(fallback);
+  }
+  return result(null);
+}
+
+interface WindowDecisionFacts extends DesiredWindowFacts {
+  readonly servingHost: string | null;
+  readonly heldOnlyByEnsure: string | null;
+  readonly previousPreferred: string | null;
+  readonly previousFleet: SelectionFleetMembership | undefined;
+  readonly usableSince: readonly {
+    readonly hostId: string;
+    readonly since: number;
+  }[];
+}
+
+/** Derive the window decision and its deadline from one immutable snapshot. */
+interface ReturnWindowDecision {
+  readonly effective: string | null;
+  readonly deadline: number | null;
+  readonly coldHold: DesiredWindowFacts["coldHold"];
+}
+
+function decideWindow(f: WindowDecisionFacts): ReturnWindowDecision {
+  const lease = (
+    hostId: string | null,
+    leases: readonly HostLeaseSnapshot[] | undefined,
+  ) => (leases ?? f.leases).find((item) => item.hostId === hostId);
+  const usable = (
+    hostId: string | null,
+    leases: readonly HostLeaseSnapshot[] | undefined,
+  ) => {
+    const item = lease(hostId, leases);
+    return item !== undefined && isUsableForSelection(item);
+  };
+  const automatic = (hostId: string, leases: readonly HostLeaseSnapshot[]) =>
+    f.automatic.includes(hostId) && usable(hostId, leases);
+  const fixed: boolean[] = [];
+  const unadmitted = f.departures.filter((entry, index) => {
+    const hypotheticalLeases = f.leases.filter((item) => {
+      const older = f.departures.findIndex(
+        (departure) => departure.hostId === item.hostId,
+      );
+      return older < 0 || older >= index || fixed[older] === true;
+    });
+    const eligible =
+      entry.since !== null &&
+      f.now >= entry.since + RETURN_TO_TARGET_STABILITY_MS &&
+      lease(entry.hostId, undefined)?.status === "ready" &&
+      decideDesiredWindow({
+        ...f,
+        leases: hypotheticalLeases,
+        cause: "failover",
+        useDepartures: true,
+        hypothetical: entry.hostId,
+      }).hostId === entry.hostId;
+    fixed.push(eligible);
+    return !eligible;
+  });
+  const explicit = (hostId: string) =>
+    f.cause === "activate" && hostId === f.target;
+  const admitted = f.leases.filter(
+    (item) =>
+      explicit(item.hostId) ||
+      (item.hostId === f.effective &&
+        !f.departures.some((entry) => entry.hostId === item.hostId)) ||
+      !unadmitted.some((entry) => entry.hostId === item.hostId),
+  );
+  const hasAdmitted = admitted.some(
+    (item) =>
+      usable(item.hostId, admitted) &&
+      (item.status === "ready" ||
+        ((item.hostId === f.effective || item.hostId === f.servingHost) &&
+          f.proved.includes(item.hostId) &&
+          item.hostId !== f.heldOnlyByEnsure)) &&
+      (item.hostId === f.target ||
+        item.hostId === f.local ||
+        automatic(item.hostId, admitted)),
+  );
+  const readyAlternative = admitted.some(
+    (item) =>
+      item.status === "ready" &&
+      (item.hostId === f.target ||
+        item.hostId === f.local ||
+        automatic(item.hostId, admitted)),
+  );
+  const candidates = hasAdmitted
+    ? admitted.filter(
+        (item) =>
+          !(
+            f.departures.length > 0 &&
+            readyAlternative &&
+            item.hostId !== f.target &&
+            item.hostId !== f.local &&
+            item.status === "connecting" &&
+            (!f.proved.includes(item.hostId) || item.hostId !== f.effective)
+          ),
+      )
+    : f.leases;
+  let choice = decideDesiredWindow({
+    ...f,
+    leases: candidates,
+    useDepartures: hasAdmitted,
+    hypothetical: undefined,
+  });
+  if (
+    hasAdmitted &&
+    f.effective !== null &&
+    unadmitted.some((entry) => entry.hostId === f.effective) &&
+    readyAlternative &&
+    lease(choice.hostId, candidates)?.status !== "ready"
+  ) {
+    choice = decideDesiredWindow({
+      ...f,
+      coldHold: choice.coldHold,
+      leases: candidates.filter((item) => item.status === "ready"),
+      useDepartures: hasAdmitted,
+      hypothetical: undefined,
+    });
+  }
+  const desired = choice.hostId;
+  const startupPreferenceResolved =
+    desired !== null &&
+    desired === f.target &&
+    desired === f.previousPreferred &&
+    f.previousFleet?.complete === false &&
+    !f.previousFleet.hostIds.includes(desired);
+  const returning =
+    desired !== null &&
+    (desired === f.target ||
+      f.departures.some((entry) => entry.hostId === desired));
+  if (
+    desired === f.effective ||
+    startupPreferenceResolved ||
+    (!hasAdmitted && f.departures.some((entry) => entry.hostId === desired)) ||
+    (f.cause === "activate" &&
+      (desired === f.target ||
+        !f.departures.some((entry) => entry.hostId === desired))) ||
+    f.cause === "deregister-clear" ||
+    f.effective === null ||
+    f.effective === f.target ||
+    desired === null ||
+    !usable(f.effective, undefined) ||
+    (f.cause === "fleet-shift" &&
+      f.effective !== f.target &&
+      f.effective !== f.local &&
+      !f.appWideEligible.includes(f.effective)) ||
+    (hasAdmitted &&
+      f.departures.some((entry) => entry.hostId === f.effective) &&
+      lease(desired, undefined)?.status === "ready") ||
+    (!returning && !f.proved.includes(f.effective)) ||
+    f.effective === f.heldOnlyByEnsure
+  )
+    return { effective: desired, deadline: null, coldHold: choice.coldHold };
+  const departure = f.departures.find((entry) => entry.hostId === desired);
+  const since =
+    departure?.since ??
+    f.usableSince.find((entry) => entry.hostId === desired)?.since ??
+    f.now;
+  const due =
+    since +
+    (returning
+      ? RETURN_TO_TARGET_STABILITY_MS
+      : FAILOVER_CANDIDATE_STABILITY_MS);
+  return {
+    effective: f.now >= due ? desired : f.effective,
+    deadline: f.now >= due ? null : due,
+    coldHold: choice.coldHold,
+  };
+}
+
+interface LeaseDecisionFacts {
+  readonly hostId: string;
+  readonly incompatibility: SelectionIncompatibility | null;
+  readonly live: boolean;
+  readonly ensureInFlight: boolean;
+  readonly expectedOutage: boolean;
+  readonly finalStop: boolean;
+  readonly ensureFailed: boolean;
+  readonly silenceDead: boolean;
+  readonly silenceExpired: boolean;
+  readonly incumbent: boolean;
+  readonly evidencePresent: boolean;
+  readonly refusalStreak: number;
+}
+
+/** Lease verdict and evidence effect, derived without mutating the authority. */
+function decideLease(f: LeaseDecisionFacts): {
+  lease: HostLeaseSnapshot;
+  latchSilence: boolean;
+} {
+  const ready = (): HostLeaseSnapshot => ({
+    hostId: f.hostId,
+    status: "ready",
+    dead: null,
+  });
+  const connecting = (): HostLeaseSnapshot => ({
+    hostId: f.hostId,
+    status: "connecting",
+    dead: null,
+  });
+  const offline = (): HostLeaseSnapshot => ({
+    hostId: f.hostId,
+    status: "dead",
+    dead: { reason: "offline" },
+  });
+  if (f.incompatibility !== null)
+    return {
+      lease: {
+        hostId: f.hostId,
+        status: "dead",
+        dead: { reason: "incompatible", detail: f.incompatibility },
+      },
+      latchSilence: false,
+    };
+  if (f.ensureInFlight && !f.finalStop) {
+    if (f.live) return { lease: ready(), latchSilence: false };
+    if (f.silenceDead) return { lease: offline(), latchSilence: false };
+    return { lease: connecting(), latchSilence: false };
+  }
+  if (f.expectedOutage)
+    return {
+      lease: { hostId: f.hostId, status: "restarting-expected", dead: null },
+      latchSilence: false,
+    };
+  if (f.live) return { lease: ready(), latchSilence: false };
+  if (f.finalStop || f.ensureFailed || f.silenceDead)
+    return { lease: offline(), latchSilence: false };
+  if (f.evidencePresent && f.silenceExpired && f.incumbent)
+    return { lease: offline(), latchSilence: true };
+  if (f.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK)
+    return { lease: offline(), latchSilence: false };
+  return { lease: connecting(), latchSilence: false };
+}
+
+interface PriorServingContext {
+  readonly effectiveHostId: string | null;
+  readonly remoteOrder: readonly string[];
+  readonly hadDepartures: boolean;
+}
+
+interface StagedCommit {
+  readonly emittedCause: SelectionChangeCause | null;
+  readonly startEnsure: (() => void) | null;
+}
+
 /**
  * Incarnation ids identify a client instance to the engine that minted them;
  * they never cross a trust boundary and are never persisted, so a process
@@ -689,6 +1067,7 @@ interface LocalEnsureToken {
    * `completeLocalEnsure`.
    */
   readonly proofGeneration: number;
+  started: boolean;
 }
 
 /** The selection tuple the engine currently holds. */
@@ -713,7 +1092,12 @@ interface SelectionState {
   readonly effectiveHostId: string | null;
   readonly servingPeer: ServingPeer | null;
   readonly noPeerPresentation: NoPeerPresentation | null;
+  /** `SelectionChange.awaitedHostIds`: the computers each window keeps a connection to. */
+  readonly awaitedHostIds: readonly string[];
 }
+
+/** A derivation pass's tuple, before the computers it waits on are known. */
+type DerivedSelection = Omit<SelectionState, "awaitedHostIds">;
 
 const EMPTY_SELECTION: SelectionState = {
   preferredHostId: null,
@@ -721,6 +1105,7 @@ const EMPTY_SELECTION: SelectionState = {
   effectiveHostId: null,
   servingPeer: null,
   noPeerPresentation: null,
+  awaitedHostIds: [],
 };
 
 /** The serving half of a derivation pass. */
@@ -766,7 +1151,11 @@ function selectionEquals(a: SelectionState, b: SelectionState): boolean {
     a.targetHostId === b.targetHostId &&
     a.effectiveHostId === b.effectiveHostId &&
     servingPeerEquals(a.servingPeer, b.servingPeer) &&
-    a.noPeerPresentation === b.noPeerPresentation
+    a.noPeerPresentation === b.noPeerPresentation &&
+    a.awaitedHostIds.length === b.awaitedHostIds.length &&
+    a.awaitedHostIds.every(
+      (hostId, index) => hostId === b.awaitedHostIds[index],
+    )
   );
 }
 
@@ -801,15 +1190,24 @@ function leasesEqual(
  * passes, and only here - with the new tuple in hand - can it be told apart
  * from its mirror: landing ON the target is a recovery, leaving it is a
  * failover. P1.3 refines nothing about this; it adds the damping that decides
- * WHEN a move is allowed, not what to call it.
+ * WHEN a move is allowed, not what to call it. Landing back on a computer the
+ * engine itself left (`returnedToLeftHost`) is a recovery too.
  */
 function resolveCause(
   requested: SelectionChangeCause,
   selection: SelectionState,
+  returnedToLeftHost: boolean,
 ): SelectionChangeCause {
+  if (
+    returnedToLeftHost &&
+    (requested !== "activate" ||
+      selection.effectiveHostId !== selection.targetHostId)
+  )
+    return "recovery";
   if (requested !== "failover") return requested;
   if (selection.effectiveHostId === null) return "failover";
-  return selection.effectiveHostId === selection.targetHostId
+  return selection.effectiveHostId === selection.targetHostId ||
+    returnedToLeftHost
     ? "recovery"
     : "failover";
 }
@@ -860,6 +1258,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * outrank one they used an hour ago on another device.
    */
   private readonly mruEffectiveHostIds: string[] = [];
+  /** Automatic departures, oldest first, with uninterrupted proof credit. */
+  private readonly departures: { hostId: string; since: number | null }[] = [];
   private selection: SelectionState = EMPTY_SELECTION;
   private leases: readonly HostLeaseSnapshot[] = [];
 
@@ -1138,15 +1538,46 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (record === null || !this.claimSeq(record, request.attachSeq)) {
       return { ok: false, kind: "superseded" };
     }
+    const servingBefore = this.captureServingContext();
     // The claim is consumed; the previous attachment is retired inside the
     // same synchronous call, and (on success) replaced before anything is
     // emitted - so no observer ever sees the reporter session-less.
+    const continuing = new Map<string, number>();
+    if (
+      request.callerContractVersion === SELECTION_AUTHORITY_CONTRACT_VERSION
+    ) {
+      for (const session of request.liveSessions) {
+        const previous = record.attachment?.sessions.get(session.sessionId);
+        const departure = this.departures.find(
+          (entry) => entry.hostId === session.hostId,
+        );
+        if (
+          previous?.hostId === session.hostId &&
+          previous.transportKind === session.transportKind &&
+          previous.hostInstanceId === session.hostInstanceId &&
+          (this.evidence.get(session.hostId)?.finalStop !== true ||
+            previous.hostInstanceId !== undefined) &&
+          (typeof previous.hostInstanceId !== "string" ||
+            !this.evidence
+              .get(session.hostId)
+              ?.stoppedHostInstanceIds.has(previous.hostInstanceId)) &&
+          departure?.since !== null &&
+          departure?.since !== undefined
+        ) {
+          continuing.set(session.hostId, departure.since);
+        }
+      }
+    }
     this.retireAttachment(record);
+    for (const entry of this.departures) {
+      const since = continuing.get(entry.hostId);
+      if (since !== undefined) entry.since = since;
+    }
     if (
       request.callerContractVersion !== SELECTION_AUTHORITY_CONTRACT_VERSION
     ) {
       // Terminal for that renderer load: retired, seq consumed, no replay.
-      this.commit("failover");
+      this.commit("failover", servingBefore);
       return {
         ok: false,
         kind: "version-mismatch",
@@ -1169,18 +1600,54 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     };
     record.attachment = attachment;
     this.installInventory(attachment, request.liveSessions);
+    const attachNow = this.options.clock.now();
+    const lifecycleEffects: Array<{
+      hostId: string;
+      after: HostLeaseSnapshot;
+    }> = [];
+    for (const report of request.retainedEvidence ?? []) {
+      const before = this.lifecycleLeaseAt(report.hostId, attachNow);
+      if (report.kind === "final-stop") this.ingestFinalStop(report);
+      else this.ingestRestartIntent(report);
+      const after = this.lifecycleLeaseAt(report.hostId, attachNow);
+      if (
+        before !== null &&
+        after !== null &&
+        (before.status === "ready" || before.status === "connecting") &&
+        after.status !== "ready" &&
+        !leaseEquals(before, after)
+      )
+        lifecycleEffects.push({ hostId: report.hostId, after });
+    }
     // SEAL BEFORE DELIVERY. The result is captured between staging and
     // draining, so a listener that re-enters (an identity transition driven
     // from a lease callback, say) mints its `reattachRequired` at a revision
     // ABOVE this snapshot - which is what lets the client keep the trigger
     // instead of discarding it as already covered.
-    this.stage("failover");
+    const queueStart = this.eventQueue.length;
+    const staged = this.stage("failover", servingBefore, attachNow);
+    const leaseEvent = this.eventQueue
+      .slice(queueStart)
+      .find((event) => event.kind === "leases");
+    const lifecycleRevocations =
+      leaseEvent?.kind === "leases"
+        ? lifecycleEffects.flatMap(({ hostId, after }) => {
+            const published = leaseEvent.event.change.find(
+              (lease) => lease.hostId === hostId,
+            );
+            return published !== undefined && leaseEquals(after, published)
+              ? [{ hostId, revision: leaseEvent.event.revision }]
+              : [];
+          })
+        : [];
     const result: SelectionAttachResult = {
       ok: true,
       incarnationId,
       snapshot: this.snapshot(),
+      ...(lifecycleRevocations.length > 0 ? { lifecycleRevocations } : {}),
     };
     this.drain();
+    staged.startEnsure?.();
     return result;
   }
 
@@ -1189,20 +1656,32 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (record === null || !this.claimSeq(record, attachSeq)) {
       return false;
     }
-    record.attachment = null;
-    this.commit("failover");
+    const servingBefore = this.captureServingContext();
+    const lostSessions = [
+      ...(record.attachment?.sessions.values() ?? []),
+    ].filter((session) => this.isQualifiedSession(session));
+    this.retireAttachment(record);
+    for (const entry of this.departures) {
+      if (
+        lostSessions.some((session) => session.hostId === entry.hostId) &&
+        !this.hasLiveSession(entry.hostId)
+      )
+        entry.since = null;
+    }
+    this.commit("failover", servingBefore);
     return true;
   }
 
   reporterDetached(reporterId: string): void {
     const record = this.reporters.get(reporterId) ?? null;
-    if (record === null) return;
+    if (record === null || record.attachment === null) return;
+    const servingBefore = this.captureServingContext();
     // A hard detach ends any handover in flight: there is no attachment left
     // for the ceiling to retire.
     this.clearHandoverTimer(record);
     if (record.attachment === null) return;
     this.retireAttachment(record);
-    this.commit("failover");
+    this.commit("failover", servingBefore);
   }
 
   // -------------------------------------------------------------- evidence
@@ -1211,7 +1690,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     reporterId: string,
     incarnationId: string,
     report: SelectionEvidenceReport,
-  ): void {
+  ): SelectionLifecycleReceipt | void {
     const attachment = this.reporters.get(reporterId)?.attachment ?? null;
     if (attachment === null || attachment.incarnationId !== incarnationId) {
       // A stale renderer generation (reload, HMR) or a report that raced a
@@ -1223,6 +1702,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       });
       return;
     }
+    const servingBefore = this.captureServingContext();
+    const lifecycle =
+      report.kind === "final-stop" || report.kind === "restart-intent";
+    const now = lifecycle ? this.options.clock.now() : 0;
+    const before = lifecycle ? this.lifecycleLeaseAt(report.hostId, now) : null;
     switch (report.kind) {
       case "dial":
         this.ingestDial(attachment, report);
@@ -1243,7 +1727,49 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         this.endAbsence(attachment, report.hostId, report.parkId);
         break;
     }
-    this.commit("failover");
+    if (!lifecycle) {
+      this.commit("failover", servingBefore);
+      return;
+    }
+    const after = this.lifecycleLeaseAt(report.hostId, now);
+    const queueStart = this.eventQueue.length;
+    const staged = this.stage("failover", servingBefore, now);
+    const events = this.eventQueue
+      .slice(queueStart)
+      .filter(
+        (
+          event,
+        ): event is Extract<
+          QueuedAuthorityEvent,
+          { kind: "selection" | "leases" }
+        > => event.kind !== "reattach",
+      );
+    const leaseEvent = events.find((event) => event.kind === "leases");
+    const published =
+      leaseEvent?.kind === "leases"
+        ? leaseEvent.event.change.find(
+            (lease) => lease.hostId === report.hostId,
+          )
+        : undefined;
+    const revoked =
+      before !== null &&
+      after !== null &&
+      published !== undefined &&
+      (before.status === "ready" || before.status === "connecting") &&
+      after.status !== "ready" &&
+      !leaseEquals(before, after) &&
+      leaseEquals(after, published);
+    const receipt: SelectionLifecycleReceipt = {
+      kind: "lifecycle-result",
+      revokedAtLeaseRevision:
+        revoked && leaseEvent?.kind === "leases"
+          ? leaseEvent.event.revision
+          : null,
+      events,
+    };
+    this.drain();
+    staged.startEnsure?.();
+    return receipt;
   }
 
   activate(
@@ -1303,9 +1829,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       }
       this.preferredHostId = hostId;
     } else if (
-      this.evidence.get(hostId)?.silenceDead !== true ||
-      this.selection.effectiveHostId === hostId
+      this.selection.effectiveHostId === hostId &&
+      lease?.status === "ready" &&
+      this.departures.length > 0
     ) {
+      this.commitActivate(hostId);
+      return Promise.resolve({ ok: true });
+    } else if (
+      this.selection.effectiveHostId === hostId ||
+      (this.evidence.get(hostId)?.silenceDead !== true &&
+        !this.isUsable(hostId, this.leases))
+    ) {
+      this.stageAcceptedActivate(hostId);
+      this.drain();
       return Promise.resolve({ ok: true });
     }
 
@@ -1317,8 +1853,32 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (this.failoverRemoteOrder !== null) {
       this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
     }
-    this.commit("activate");
+    this.commitActivate(hostId);
     return Promise.resolve({ ok: true });
+  }
+
+  private commitActivate(hostId: string): void {
+    const staged = this.stage("activate", undefined, undefined);
+    if (staged.emittedCause !== "activate") this.stageAcceptedActivate(hostId);
+    this.drain();
+    staged.startEnsure?.();
+  }
+
+  /** Stage accepted intent even when its selection tuple did not change. */
+  private stageAcceptedActivate(hostId: string): void {
+    if (this.disposed || this.preferredHostId !== hostId) return;
+    const selection = this.selection;
+    this.eventQueue.push({
+      kind: "selection",
+      event: {
+        revision: this.nextRevision(),
+        change: {
+          ...selection,
+          previousEffectiveHostId: selection.effectiveHostId,
+          cause: "activate",
+        },
+      },
+    });
   }
 
   // ----------------------------------------------------------- subscription
@@ -1428,12 +1988,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         // attachment check covers an identity transition that already
         // retired it in between.
         if (this.disposed || record.attachment === null) return;
+        const servingBefore = this.captureServingContext();
         this.options.log.warn(
           "[selection-authority] attach handover expired; retiring the held attachment",
           { reporterId, attachSeq: record.latestIssuedSeq },
         );
         this.retireAttachment(record);
-        this.commit("failover");
+        this.commit("failover", servingBefore);
       },
     );
   }
@@ -1557,6 +2118,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return created;
   }
 
+  private isQualifiedSession(session: LiveSessionRecord): boolean {
+    const evidence = this.evidence.get(session.hostId);
+    return (
+      (evidence?.finalStop !== true || session.hostInstanceId !== undefined) &&
+      (typeof session.hostInstanceId !== "string" ||
+        !evidence?.stoppedHostInstanceIds.has(session.hostInstanceId))
+    );
+  }
+
   /** Whether ANY window currently holds a live session for the host. */
   private hasLiveSession(hostId: string): boolean {
     return this.hasMatchingLiveSession(
@@ -1607,9 +2177,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * Never extended once armed: the ceiling measures time since the app last
    * had a session with this host, and re-arming on a second loss would let a
    * host that flaps between brief sessions outrun it for ever.
+   *
+   * A departed host losing its last session loses its return proof credit.
    */
-  private armPostSessionCeilingIfPointedAt(hostId: string): void {
-    if (!this.isIncumbentHost(hostId) || this.hasLiveSession(hostId)) return;
+  private armPostSessionCeilingIfPointedAt(
+    hostId: string,
+    lostQualifiedSession: boolean,
+  ): void {
+    if (this.hasLiveSession(hostId)) return;
+    const departure = this.departures.find((entry) => entry.hostId === hostId);
+    if (lostQualifiedSession && departure !== undefined) departure.since = null;
+    if (!this.isIncumbentHost(hostId)) return;
     const evidence = this.hostEvidence(hostId);
     if (evidence.effectiveSessionLostAt !== null) return;
     evidence.effectiveSessionLostAt = this.options.clock.now();
@@ -1621,6 +2199,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.selection.effectiveHostId === hostId ||
       (peer?.kind === "computer" && peer.hostId === hostId)
     );
+  }
+
+  /** A discovery pick made before a departed host has proved itself again. */
+  private isSpeculativeDeparture(hostId: string): boolean {
+    return this.departures.some((entry) => entry.hostId === hostId);
   }
 
   /**
@@ -1646,12 +2229,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const attachment = record.attachment;
     if (attachment === null) return;
     const hostIds = new Set<string>();
-    for (const session of attachment.sessions.values()) {
+    const qualifiedSessions = [...attachment.sessions.values()].filter(
+      (session) => this.isQualifiedSession(session),
+    );
+    for (const session of attachment.sessions.values())
       hostIds.add(session.hostId);
-    }
     record.attachment = null;
     for (const hostId of hostIds) {
-      this.armPostSessionCeilingIfPointedAt(hostId);
+      this.armPostSessionCeilingIfPointedAt(
+        hostId,
+        qualifiedSessions.some((session) => session.hostId === hostId),
+      );
     }
   }
 
@@ -1712,6 +2300,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     evidence.effectiveSessionLostAt = null;
     evidence.silenceDead = false;
     evidence.explicitSilenceRetry = false;
+    // A return to a host that lost its session counts its window from this
+    // answer, not from before the loss.
+    const departure = this.departures.find((entry) => entry.hostId === hostId);
+    if (
+      departure !== undefined &&
+      departure.since === null &&
+      !evidence.finalStop
+    ) {
+      departure.since = this.options.clock.now();
+    }
     if (hostId !== this.fleet.localHostId) return true;
     // Bumped BEFORE the clear so an ensure still in flight can tell that its
     // own failure - whenever it lands - post-dates this moment.
@@ -1786,6 +2384,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.recordDialDisposition(report, "suppressed-live-session");
       return;
     }
+    const departure = this.departures.find((entry) => entry.hostId === hostId);
+    if (departure !== undefined) departure.since = null;
     evidence.refusalStreak += 1;
     this.recordDialDisposition(
       report,
@@ -1903,8 +2503,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     report: Extract<SelectionEvidenceReport, { kind: "session" }>,
   ): void {
     if (report.transition === "lost") {
-      if (attachment.sessions.delete(report.sessionId)) {
-        this.armPostSessionCeilingIfPointedAt(report.hostId);
+      const session = attachment.sessions.get(report.sessionId);
+      if (
+        session !== undefined &&
+        attachment.sessions.delete(report.sessionId)
+      ) {
+        this.armPostSessionCeilingIfPointedAt(
+          report.hostId,
+          session.hostId === report.hostId && this.isQualifiedSession(session),
+        );
         return;
       }
       // `lost` before `established` (reordered delivery): tombstone the id so
@@ -2007,6 +2614,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     ) {
       return;
     }
+    if (report.verdict === "incompatible") {
+      const index = this.departures.findIndex(
+        (entry) => entry.hostId === report.hostId,
+      );
+      if (index >= 0) this.departures.splice(index, 1);
+    }
     evidence.compat = {
       verdict: report.verdict,
       incompatibility: report.incompatibility,
@@ -2031,6 +2644,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // The order in which earlier dials and tear-down reports arrived is inert.
     if (!this.hasMatchingLiveSession(hostId, true)) {
       evidence.finalStop = true;
+      const departure = this.departures.find(
+        (entry) => entry.hostId === hostId,
+      );
+      if (departure !== undefined) departure.since = null;
     }
   }
 
@@ -2055,6 +2672,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     seen.add(report.tombstoneId);
     this.seenTombstoneIds.set(report.hostId, seen);
     const evidence = this.hostEvidence(report.hostId);
+    if (!this.hasLiveSession(report.hostId)) {
+      const departure = this.departures.find(
+        (entry) => entry.hostId === report.hostId,
+      );
+      if (departure !== undefined) departure.since = null;
+    }
     // `expiresAt` on the report is the HOST's clock and is display-only; the
     // deadline is the authority's own ceiling.
     evidence.restartEpisodeEndsAt =
@@ -2090,7 +2713,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (snapshot.revision <= this.appliedFleetRevision) return;
+    const servingBefore = this.captureServingContext();
     const previous = this.fleet;
+    if (previous.localHostId !== snapshot.localHostId) {
+      if (this.localEnsureToken !== null && !this.localEnsureToken.started) {
+        this.localEnsureToken = null;
+        this.localEnsureExpiresAt = null;
+      }
+      this.localEnsureFailedUntil = null;
+      this.localEnsureRetryHoldUntil = null;
+      this.localEnsureGaveUp = false;
+    }
     this.appliedFleetRevision = snapshot.revision;
     this.fleet = snapshot;
     if (source === "published" || snapshot.hosts.length > 0) {
@@ -2099,6 +2732,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.pruneEvidenceOutsideFleet(previous);
     this.commit(
       this.clearPreferredOutsideFleet() ? "deregister-clear" : "fleet-shift",
+      servingBefore,
     );
   }
 
@@ -2171,6 +2805,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     for (const hostId of Array.from(this.dialStalls.keys())) {
       if (!present.has(hostId)) this.dialStalls.delete(hostId);
+    }
+    for (let index = this.departures.length - 1; index >= 0; index -= 1) {
+      const departure = this.departures[index];
+      if (
+        !present.has(departure.hostId) ||
+        !this.allowsAutomaticFallback(departure.hostId)
+      ) {
+        this.departures.splice(index, 1);
+      }
     }
     const previousEntries = new Map(
       previous.hosts.map((entry) => [entry.hostId, entry]),
@@ -2280,6 +2923,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.preferredHostCutoff = this.readPreferredHostCutoff();
     this.preferredHostId = this.options.preferredStore.load(this.identityKey);
     this.mruEffectiveHostIds.length = 0;
+    this.departures.length = 0;
     // The cold-start hold's window belongs to the identity that armed it; the
     // incoming account's first boot measures its own. (The per-host
     // proved-alive latch that exempts a restart from it rides `this.evidence`,
@@ -2378,9 +3022,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // One transaction: the state batch is staged first and the trigger after
     // it, so the trigger's revision is strictly above every event of the
     // commit it follows - then both are delivered in that order.
-    this.stage(cleared ? "deregister-clear" : "fleet-shift");
+    const staged = this.stage(
+      cleared ? "deregister-clear" : "fleet-shift",
+      undefined,
+      undefined,
+    );
     this.stageReattachRequired();
     this.drain();
+    staged.startEnsure?.();
   }
 
   private readPreferredHostCutoff(): number | null {
@@ -2398,21 +3047,33 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (!lifetimeChanged && preferred === this.preferredHostId) return;
     this.preferredHostId = preferred;
     this.clearPreferredOutsideFleet();
-    this.stage("deregister-clear");
+    const staged = this.stage("deregister-clear", undefined, undefined);
     if (lifetimeChanged) this.stageReattachRequired();
     this.drain();
+    staged.startEnsure?.();
   }
 
   private applyLocalOutage(inExpectedOutage: boolean): void {
     const startedAt = this.localOutageStartedAt;
+    if ((startedAt !== null) === inExpectedOutage) return;
+    if (
+      this.options.localOutage.inExpectedOutage() !== inExpectedOutage ||
+      (this.localOutageStartedAt !== null) === inExpectedOutage
+    )
+      return;
     if (inExpectedOutage) {
-      if (startedAt !== null) return;
       this.localOutageStartedAt = this.options.clock.now();
+      const localHostId = this.fleet.localHostId;
+      if (localHostId !== null && !this.hasLiveSession(localHostId)) {
+        const departure = this.departures.find(
+          (entry) => entry.hostId === localHostId,
+        );
+        if (departure !== undefined) departure.since = null;
+      }
     } else {
-      if (startedAt === null) return;
       this.localOutageStartedAt = null;
     }
-    this.commit("failover");
+    this.commit("failover", undefined);
   }
 
   // ------------------------------------------------------------ derivation
@@ -2431,34 +3092,96 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * Nothing here waits, retries or debounces: it answers "given what is known
    * right now, which host serves this app".
    */
+  /** Capture window inputs once; the decision itself reads no engine state. */
+  private captureWindowFacts(
+    leases: readonly HostLeaseSnapshot[],
+    cause: SelectionChangeCause,
+    now: number,
+  ): WindowDecisionFacts {
+    const localHostId = this.fleet.localHostId;
+    const targetHostId = this.preferredHostId ?? localHostId;
+    const ordered = [...this.fleet.hosts].sort(compareAutomaticCandidates);
+    return {
+      target: targetHostId,
+      local: localHostId,
+      previousPreferred: this.selection.preferredHostId,
+      previousFleet: this.selection.fleetMembership,
+      effective: this.selection.effectiveHostId,
+      servingHost:
+        this.selection.servingPeer?.kind === "computer"
+          ? this.selection.servingPeer.hostId
+          : null,
+      heldOnlyByEnsure:
+        this.localEnsureToken !== null &&
+        !this.hasLiveSession(this.localEnsureToken.hostId)
+          ? this.localEnsureToken.hostId
+          : null,
+      leases,
+      appWideEligible: ordered
+        .filter((entry) => this.ownershipAllowsAppWideSelection(entry))
+        .map((entry) => entry.hostId),
+      automatic: ordered
+        .filter(
+          (entry) =>
+            this.allowsAutomaticFallback(entry.hostId) &&
+            !this.isAbsentBeforeServing(entry.hostId),
+        )
+        .map((entry) => entry.hostId),
+      compatible: ordered
+        .filter((entry) => this.hasProvedCompatible(entry.hostId))
+        .map((entry) => entry.hostId),
+      proved: ordered
+        .filter((entry) => this.hasProvedAliveAtLeastOnce(entry.hostId))
+        .map((entry) => entry.hostId),
+      mru: [...this.mruEffectiveHostIds],
+      departures: this.departures.map((entry) => ({ ...entry })),
+      coldHold: this.coldStartHold === null ? null : { ...this.coldStartHold },
+      usableSince: Array.from(this.usableSince, ([hostId, since]) => ({
+        hostId,
+        since,
+      })),
+      now,
+      cause,
+      useDepartures: true,
+      hypothetical: undefined,
+    };
+  }
+
+  private captureServingContext(): PriorServingContext {
+    return {
+      effectiveHostId: this.selection.effectiveHostId,
+      remoteOrder: [...this.mruEffectiveHostIds],
+      hadDepartures: this.departures.length > 0,
+    };
+  }
+
   private deriveSelection(
     leases: readonly HostLeaseSnapshot[],
     cause: SelectionChangeCause,
     now: number,
-  ): SelectionState {
+    servingBefore: PriorServingContext | undefined,
+  ): DerivedSelection {
     const preferredHostId = this.preferredHostId;
     // M5: the target is the preference, or the local host when there is none.
     const localHostId = this.fleet.localHostId;
     const targetHostId = preferredHostId ?? localHostId;
-    const desired = this.deriveDesiredEffective(
-      targetHostId,
-      localHostId,
-      leases,
-      now,
-    );
-    const effectiveHostId = this.applyDamping(
-      desired,
-      targetHostId,
-      leases,
-      cause,
-      now,
-    );
+    const decision = decideWindow(this.captureWindowFacts(leases, cause, now));
+    this.coldStartHold = decision.coldHold;
+    this.pendingDampingDeadline = decision.deadline;
+    const effectiveHostId = decision.effective;
     return {
       ...this.selectionFleetMembership(),
       preferredHostId,
       targetHostId,
       effectiveHostId,
-      ...this.deriveServing(effectiveHostId, targetHostId, leases, cause, now),
+      ...this.deriveServing(
+        effectiveHostId,
+        targetHostId,
+        leases,
+        cause,
+        now,
+        servingBefore,
+      ),
     };
   }
 
@@ -2483,6 +3206,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     leases: readonly HostLeaseSnapshot[],
     cause: SelectionChangeCause,
     now: number,
+    servingBefore: PriorServingContext | undefined,
   ): ServingState {
     if (!this.options.poolConfigured) {
       return {
@@ -2510,6 +3234,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       poolOpen,
       cause,
       now,
+      servingBefore,
     );
     if (choice !== "no-peer") {
       this.noPeerOfflineAt = null;
@@ -2533,6 +3258,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     poolOpen: boolean,
     cause: SelectionChangeCause,
     now: number,
+    servingBefore: PriorServingContext | undefined,
   ): ServingPeer | null | "no-peer" {
     if (
       effectiveHostId === null &&
@@ -2555,11 +3281,39 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const heldDuringDiscovery =
       cause !== "activate" &&
       incumbent?.kind === "computer" &&
-      incumbent.hostId !== this.selection.effectiveHostId &&
+      (incumbent.hostId === targetHostId ||
+        incumbent.hostId === this.fleet.localHostId ||
+        this.allowsAutomaticFallback(incumbent.hostId)) &&
+      incumbent.hostId !==
+        (servingBefore === undefined
+          ? this.selection.effectiveHostId
+          : servingBefore.effectiveHostId) &&
       (incumbentLease?.status === "restarting-expected" ||
         (incumbentLease?.status === "connecting" &&
           effective?.status !== "ready"));
     if (heldDuringDiscovery) {
+      this.returnReady = null;
+      return incumbent;
+    }
+    if (
+      cause !== "activate" &&
+      incumbent?.kind === "computer" &&
+      incumbent.hostId !== effectiveHostId &&
+      incumbentLease?.status === "ready" &&
+      (incumbent.hostId === targetHostId ||
+        incumbent.hostId === this.fleet.localHostId ||
+        this.allowsAutomaticFallback(incumbent.hostId)) &&
+      effective?.status === "connecting" &&
+      this.leaseFor(targetHostId, leases)?.status !== "ready" &&
+      this.leaseFor(this.fleet.localHostId, leases)?.status !== "ready" &&
+      (this.failoverRemoteOrder === null ||
+        this.firstReadyComputer(
+          targetHostId,
+          leases,
+          this.failoverRemoteOrder,
+        ) === incumbent.hostId) &&
+      this.evidence.get(effective.hostId)?.effectiveSessionLostAt != null
+    ) {
       this.returnReady = null;
       return incumbent;
     }
@@ -2574,6 +3328,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       effective !== null &&
       heldEffective &&
+      ((this.departures.length === 0 &&
+        effective.status === "restarting-expected" &&
+        incumbent?.kind === "computer" &&
+        incumbent.hostId === effective.hostId) ||
+        effective.hostId === targetHostId ||
+        effective.hostId === this.fleet.localHostId ||
+        this.allowsAutomaticFallback(effective.hostId)) &&
       !(this.poolAfterLoss && poolOpen)
     ) {
       this.returnReady = null;
@@ -2583,9 +3344,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       this.servedByComputer &&
       incumbent?.kind === "computer" &&
-      incumbentLease?.status !== "ready"
+      (incumbentLease?.status !== "ready" ||
+        ((this.departures.length > 0 ||
+          servingBefore?.hadDepartures === true) &&
+          incumbent.hostId !== targetHostId &&
+          incumbent.hostId !== this.fleet.localHostId &&
+          !this.allowsAutomaticFallback(incumbent.hostId)))
     ) {
-      this.failoverRemoteOrder = [...this.mruEffectiveHostIds];
+      this.failoverRemoteOrder = [
+        ...(servingBefore?.remoteOrder ?? this.mruEffectiveHostIds),
+      ];
     }
 
     const readyHostId =
@@ -2618,20 +3386,57 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return POOL_SERVING_PEER;
   }
 
+  private captureReadyServingFacts(
+    fleet: HostFleetSnapshot,
+    targetHostId: string | null,
+    leases: readonly HostLeaseSnapshot[],
+    remoteOrder: readonly string[],
+  ): ReadyServingFacts {
+    const ordered = [...fleet.hosts].sort(compareAutomaticCandidates);
+    return {
+      target: targetHostId,
+      local: fleet.localHostId,
+      ready: leases
+        .filter((lease) => lease.status === "ready")
+        .map((lease) => lease.hostId),
+      automatic: ordered
+        .filter((entry) => {
+          const old = this.fleet.hosts.find(
+            (host) => host.hostId === entry.hostId,
+          );
+          const clearsPark =
+            entry.route === "direct" ||
+            (old !== undefined && old.teamOwned !== entry.teamOwned);
+          return (
+            entry.kind !== "sandbox" &&
+            (!entry.teamOwned ||
+              (entry.kind === "local" && entry.hostId === fleet.localHostId)) &&
+            (clearsPark || !this.isAbsentBeforeServing(entry.hostId))
+          );
+        })
+        .map((entry) => entry.hostId),
+      compatible: ordered
+        .filter((entry) => this.hasProvedCompatible(entry.hostId))
+        .map((entry) => entry.hostId),
+      proved: ordered
+        .filter((entry) => this.hasProvedAliveAtLeastOnce(entry.hostId))
+        .map((entry) => entry.hostId),
+      remoteOrder: [...remoteOrder],
+    };
+  }
+
   private firstReadyComputer(
     targetHostId: string | null,
     leases: readonly HostLeaseSnapshot[],
     remoteOrder: readonly string[],
   ): string | null {
-    if (this.leaseFor(targetHostId, leases)?.status === "ready")
-      return targetHostId;
-    const localHostId = this.fleet.localHostId;
-    if (this.leaseFor(localHostId, leases)?.status === "ready")
-      return localHostId;
-    return this.mostRecentlyEffectiveUsableRemote(
-      localHostId,
-      leases.filter((lease) => lease.status === "ready"),
-      remoteOrder,
+    return decideReadyServing(
+      this.captureReadyServingFacts(
+        this.fleet,
+        targetHostId,
+        leases,
+        remoteOrder,
+      ),
     );
   }
 
@@ -2689,233 +3494,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
-   * Where derivation WANTS to be, before damping decides whether it may move
-   * there yet. Candidate order is D8's: the target, then the local host, then
-   * the most-recently-effective usable remote.
-   */
-  private deriveDesiredEffective(
-    targetHostId: string | null,
-    localHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    now: number,
-  ): string | null {
-    // THE D5/M6 HOLD, and the reason derivation is no longer a pure function
-    // of the leases alone. A host that is deliberately cycling keeps serving:
-    // `usable()` excludes `restarting-expected` so such a host is never newly
-    // SELECTED, but the engine must not move OFF one either, or a user
-    // restarting whichever host is currently effective would be thrown onto a
-    // third machine and dragged back 15-30s later. The exemption is a property
-    // of the CURRENT EFFECTIVE lease, not of the preferred host - that is
-    // exactly what M6 corrected.
-    //
-    // AT FULL (UNBOUNDED) STRENGTH ONLY FOR A HOST THIS PROCESS HAS ACTUALLY
-    // REACHED. That is what the hold is for: a working machine the user would
-    // otherwise be thrown off of, and dragged back to 15-30s later. A host
-    // that has never once answered is not that - it is a boot that may never
-    // finish - so it falls to the bounded hold below.
-    const effectiveHostId = this.selection.effectiveHostId;
-    const restartingIncumbentHostId =
-      effectiveHostId !== null &&
-      this.leaseFor(effectiveHostId, leases)?.status === "restarting-expected"
-        ? effectiveHostId
-        : null;
-    if (
-      restartingIncumbentHostId !== null &&
-      this.hasProvedAliveAtLeastOnce(restartingIncumbentHostId)
-    ) {
-      this.coldStartHold = null;
-      return restartingIncumbentHostId;
-    }
-    // THE COLD-START HOLD: a restarting host worth waiting for, but only for
-    // a bounded window, because nothing has proved it can serve anyone.
-    //
-    // Two shapes reach it - the same situation seen from either side of the
-    // first derivation, which is why one rule covers both:
-    //
-    //  - the local TARGET is cycling and nothing is effective yet: answer ∅,
-    //    which the window narrator's pre-serve grace renders as a start in
-    //    progress (`deriveWindowNarration`'s cold-start arm) rather than as a
-    //    verdict. Adopting a usable remote instead buys a guaranteed second
-    //    move - the return-to-target window drags every window back ~20s
-    //    later, re-pointing every following surface twice.
-    //  - the UNPROVEN INCUMBENT is cycling: keep it, for the same reason and
-    //    the same bounded span. It narrates as cold-start too (an effective
-    //    host that has never served this window).
-    //
-    // Why proof of life and not "has anything been effective": `noteEffective`
-    // records a host the moment derivation picks it, and the local host is
-    // picked while it reads `connecting` under the engine's OWN in-flight
-    // ensure - i.e. while nothing has reached it. Gating on that would let a
-    // launch that hangs AFTER the fleet resolved take the unbounded arm above
-    // and pin the startup card for the outage ceiling's 15 minutes, with a
-    // usable remote sitting in the fleet. `onHostProvedAlive` is the one
-    // funnel all four proof kinds pass through, so the latch it sets is the
-    // honest form of the question.
-    //
-    // Keyed by the awaited host, so a fleet update that replaces the local
-    // identity gives the NEW host its own window instead of inheriting the
-    // old one's elapsed time; kept across a lapse, so the same host cannot
-    // re-arm a fresh window; cleared the moment the premise stops holding.
-    //
-    // LOCAL target only on the second arm, on purpose: the grace card exists
-    // only where a local host is expected, so holding ∅ for a cycling REMOTE
-    // target would show "no usable host" over a working fallback.
-    //
-    // WHO IS BEING WAITED ON is a question about the LEASES, and is answered
-    // first and separately from whether this pass may wait. That split is not
-    // tidiness: `coldStartHold` is the record of a restart EPISODE, so its
-    // lifetime has to follow the episode rather than follow the arm. Deciding
-    // both at once destroyed the record whenever the arm happened not to
-    // apply, and a destroyed record is an ARMABLE one - the same still-cycling
-    // host could then be granted a second full window later in the same
-    // episode (cold start holds L, ceiling lapses, R is adopted and clears the
-    // record, R dies, and ∅ with L still restarting arms a fresh 20s wait
-    // while a usable Q sits in the fleet). The record now dies with the
-    // restart itself, so a lapse is permanent for that episode and the NEXT
-    // restart still gets its own window.
-    const targetAwaitedHostId =
-      targetHostId !== null &&
-      targetHostId === localHostId &&
-      this.leaseFor(targetHostId, leases)?.status === "restarting-expected"
-        ? targetHostId
-        : null;
-    const awaitedHostId = restartingIncumbentHostId ?? targetAwaitedHostId;
-    if (awaitedHostId === null) {
-      this.coldStartHold = null;
-    } else if (
-      this.coldStartArmApplies(restartingIncumbentHostId) &&
-      this.holdsForColdStart(awaitedHostId, now)
-    ) {
-      // An incumbent keeps serving as itself; the target arm can only have
-      // been reached from ∅, so its null STAYS at ∅ rather than taking
-      // anything away, and the startup card narrates the boot.
-      return restartingIncumbentHostId !== null ? awaitedHostId : null;
-    }
-    // Ceiling lapsed: the boot is no longer something to wait for, and the
-    // arms below pick a fallback exactly as they did before this hold existed.
-    if (targetHostId !== null && this.isUsable(targetHostId, leases)) {
-      return targetHostId;
-    }
-    if (localHostId !== null && this.isUsable(localHostId, leases)) {
-      return localHostId;
-    }
-    return this.mostRecentlyEffectiveUsableRemote(
-      localHostId,
-      leases,
-      this.mruEffectiveHostIds,
-    );
-  }
 
-  /**
-   * M6. Whether the engine may adopt `desired` now, or must keep serving what
-   * it has until that candidate has proved itself.
-   *
-   * Which window applies is decided by the phase the engine is IN when the
-   * switch comes up, which is what the registry's "every candidate switch
-   * while `FailedOver`" means:
-   *
-   *  - OnTarget -> anything: NO window. This is failover itself, and it is
-   *    supposed to be fast - the target is confirmed dead and the user wants
-   *    to keep working.
-   *  - NoHost -> anything: NO window. There is nothing to protect, and making
-   *    a user sit in the ∅ modal for a further 20s to prove a host is really
-   *    back would be damping for its own sake.
-   *  - FailedOver -> ∅: NO window. ∅ is not a stability judgement; it is the
-   *    honest answer when nothing is usable.
-   *  - FailedOver -> the target: the full return window.
-   *  - FailedOver -> another fallback: the minimal window.
-   *  - Any phase whose INCUMBENT can no longer serve: NO window. The window
-   *    exists to keep serving what the engine has until the candidate proves
-   *    itself; an incumbent the fleet has published as dead is nothing to
-   *    keep serving. Without this arm the local host dying three seconds into
-   *    a return-to-target hold left every window pinned to a host the
-   *    authority itself called dead for the remaining seventeen - the
-   *    enumeration above asks only about the destination, and this is the one
-   *    question about the origin.
-   *  - Fallback to fallback, from an incumbent that has never answered
-   *    this process: NO window. The minimal window bounds a hop cascade
-   *    between hosts that have served, and an incumbent that never has is a
-   *    pick still waiting for its first answer (or one the relay already
-   *    reported absent, see `AttachmentRecord.absentParks`). Holding the
-   *    move would let whichever unproved pick a first fleet snapshot
-   *    produced answer before a newer snapshot's candidate could take over,
-   *    making the result depend on which arrived first. A return to the
-   *    TARGET keeps its full window either way: that window is about the
-   *    target's stability, not the incumbent's.
-   *  - An incumbent held usable ONLY by the engine's own in-flight ensure: NO
-   *    window either. The in-flight arm reports the local host `connecting`
-   *    so that ∅ never shows for a host the engine is starting FOR the user -
-   *    a claim about candidacy, not about service. Since the ensure fires for
-   *    a down local host whichever host is the target (2026-08-19), the arm
-   *    now also fires for a dead INCUMBENT: the window failed over onto the
-   *    local host, the target came back, and then the local host died - the
-   *    same pass that publishes it dead starts booting it and would otherwise
-   *    hand the return window a `connecting` incumbent that cannot serve
-   *    anyone for the remaining seventeen seconds. A live session is the one
-   *    thing that makes an in-flight ensure's host genuinely serving (the
-   *    lease arm says so too), so it is the one thing that keeps the window.
-   *
-   * Explicit writes bypass all of it. Activate is valid from any state (M5)
-   * and must land immediately - a user who picks a host in Settings and waits
-   * 20s for the app to obey has been told a window is a bug. Same for the
-   * deregister-clear: the old target is gone from the fleet for good, so
-   * waiting cannot improve the answer.
-   */
-  private applyDamping(
-    desired: string | null,
-    targetHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    cause: SelectionChangeCause,
-    now: number,
-  ): string | null {
-    const effectiveHostId = this.selection.effectiveHostId;
-    if (desired === effectiveHostId) {
-      this.pendingDampingDeadline = null;
-      return desired;
-    }
-    const previousFleet = this.selection.fleetMembership;
-    const startupPreferenceResolved =
-      desired !== null &&
-      desired === targetHostId &&
-      desired === this.selection.preferredHostId &&
-      previousFleet?.complete === false &&
-      !previousFleet.hostIds.includes(desired);
-    if (
-      startupPreferenceResolved ||
-      cause === "activate" ||
-      cause === "deregister-clear" ||
-      effectiveHostId === null ||
-      effectiveHostId === targetHostId ||
-      desired === null ||
-      !this.isUsable(effectiveHostId, leases) ||
-      (desired !== targetHostId &&
-        !this.hasProvedAliveAtLeastOnce(effectiveHostId)) ||
-      this.isHeldOnlyByOwnEnsure(effectiveHostId)
-    ) {
-      this.pendingDampingDeadline = null;
-      return desired;
-    }
-    // `desired` came out of candidate enumeration over USABLE hosts, so it has
-    // a stability mark; `now` only stands in for the impossible case, where it
-    // reads as "became usable this instant" and holds the move.
-    const usableSince = this.usableSince.get(desired) ?? now;
-    const window =
-      desired === targetHostId
-        ? RETURN_TO_TARGET_STABILITY_MS
-        : FAILOVER_CANDIDATE_STABILITY_MS;
-    const admissibleAt = usableSince + window;
-    if (now >= admissibleAt) {
-      this.pendingDampingDeadline = null;
-      return desired;
-    }
-    // Held back. Recorded so the deadline timer can bring the move in with no
-    // further evidence - without it a target that came back and then went
-    // quiet would never be returned to.
-    this.pendingDampingDeadline = admissibleAt;
-    return effectiveHostId;
-  }
-
-  /**
    * Whether this host has ever answered this process. See
    * {@link HostEvidence.provedAliveAtLeastOnce}; absence of a record means
    * nothing was ever reported for the host, which is not proof of anything.
@@ -2959,23 +3538,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.selection.effectiveHostId === null &&
       this.mruEffectiveHostIds.length === 0
     );
-  }
-
-  /**
-   * Whether the cold-start hold may still wait on `hostId`, arming or
-   * re-keying its window as a side effect.
-   *
-   * Re-keying on a different host is what stops a replacement local identity
-   * from inheriting the old host's elapsed time; keeping the stamp once the
-   * ceiling has lapsed is what stops the same host from re-arming a fresh
-   * window on the very next pass.
-   */
-  private holdsForColdStart(hostId: string, now: number): boolean {
-    const hold = this.coldStartHold;
-    const startedAt =
-      hold !== null && hold.hostId === hostId ? hold.startedAt : now;
-    this.coldStartHold = { hostId, startedAt };
-    return now < startedAt + COLD_START_LOCAL_RESTART_HOLD_CEILING_MS;
   }
 
   private leaseFor(
@@ -3024,110 +3586,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   ): boolean {
     const lease = leases.find((entry) => entry.hostId === hostId);
     return lease !== undefined && isUsableForSelection(lease);
-  }
-
-  /**
-   * Whether this host reads usable ONLY because the engine's own ensure for it
-   * is in flight - the in-flight arm of `deriveLease`, minus its live-session
-   * exception. Read by the damping's incumbent check: such a host is a
-   * candidate (so ∅ never shows while it boots) but not something to keep
-   * SERVING a window from against a target that can.
-   */
-  private isHeldOnlyByOwnEnsure(hostId: string): boolean {
-    return (
-      this.localEnsureToken !== null &&
-      this.localEnsureToken.hostId === hostId &&
-      !this.hasLiveSession(hostId)
-    );
-  }
-
-  /**
-   * The third arm. MRU order first, over hosts that have answered this
-   * process; when none of those is usable (a cold start that cannot reach the
-   * local host), fall back to {@link compareAutomaticCandidates}'s order -
-   * decided here, so the answer does not depend on how a fleet port or the
-   * registry ordered rows.
-   */
-  private mostRecentlyEffectiveUsableRemote(
-    localHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    remoteOrder: readonly string[],
-  ): string | null {
-    // B3's eligibility half. `isUsableForSelection` answers on lease status
-    // alone, so it cannot tell "proved compatible" from "never asked" - both
-    // derive as `connecting`, which is usable. Taking the first usable host in
-    // MRU-then-candidate order therefore fails over onto an UNPROVEN machine
-    // while a proven one sits in the same fleet, which is what D13's "never a
-    // candidate" is protecting against.
-    //
-    // A rank, not a gate. Making unknown INELIGIBLE would be the obvious
-    // reading and it is wrong: a compat verdict is produced BY connecting, so
-    // on a cold start nothing has one, and a gate would make every host
-    // ineligible and ∅ universal. Unknown stays selectable - it just stops
-    // outranking evidence. When nothing is proved, every host is equally
-    // unknown and the second pass reproduces the previous order exactly.
-    //
-    // Deliberately NOT applied to the preferred-host arm: preference is the
-    // user's intent (D1/D5), and intent outranks the engine's ranking of
-    // hosts it picked for them. This is only the arm where the engine chooses.
-    const proved = this.firstUsableRemote(
-      localHostId,
-      leases,
-      remoteOrder,
-      (hostId) => this.hasProvedCompatible(hostId),
-    );
-    if (proved !== null) return proved;
-    return this.firstUsableRemote(localHostId, leases, remoteOrder, () => true);
-  }
-
-  /**
-   * Hosts that have served, most recent first, then
-   * {@link compareAutomaticCandidates}'s order.
-   *
-   * The MRU pass skips a host that has never proved alive. Derivation records
-   * a pick the moment it makes it, before any dial, and an unproved pick
-   * staying first would make the answer depend on which fleet snapshot
-   * happened to arrive first rather than on the fleet the engine now holds.
-   * Until a host answers, the candidate order alone decides.
-   */
-  private firstUsableRemote(
-    localHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    remoteOrder: readonly string[],
-    admits: (hostId: string) => boolean,
-  ): string | null {
-    for (const hostId of remoteOrder) {
-      if (hostId === localHostId) continue;
-      if (!this.hasProvedAliveAtLeastOnce(hostId)) continue;
-      if (!this.isAutomaticCandidate(hostId, leases)) continue;
-      if (!admits(hostId)) continue;
-      return hostId;
-    }
-    const candidates = this.fleet.hosts
-      .filter(
-        (entry) =>
-          entry.hostId !== localHostId &&
-          this.isAutomaticCandidate(entry.hostId, leases) &&
-          admits(entry.hostId),
-      )
-      .sort(compareAutomaticCandidates);
-    return candidates[0]?.hostId ?? null;
-  }
-
-  /**
-   * Whether the engine may pick this host for itself right now: a usable
-   * remote it may fall back to, that the relay has not reported absent
-   * before it ever answered.
-   */
-  private isAutomaticCandidate(
-    hostId: string,
-    leases: readonly HostLeaseSnapshot[],
-  ): boolean {
-    return (
-      this.allowsAutomaticFallback(hostId) &&
-      this.isUsable(hostId, leases) &&
-      !this.isAbsentBeforeServing(hostId)
-    );
   }
 
   /**
@@ -3187,6 +3645,64 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (at === 0) return;
     if (at > 0) this.mruEffectiveHostIds.splice(at, 1);
     this.mruEffectiveHostIds.unshift(hostId);
+  }
+
+  private trackDepartures(
+    previous: string | null,
+    next: DerivedSelection,
+    leases: readonly HostLeaseSnapshot[],
+    decisionLeases: readonly HostLeaseSnapshot[],
+  ): void {
+    const effective = next.effectiveHostId;
+    if (
+      effective !== null &&
+      effective === next.preferredHostId &&
+      this.leaseFor(effective, leases)?.status === "ready"
+    ) {
+      this.departures.length = 0;
+      return;
+    }
+    const returned = this.departures.findIndex(
+      (entry) => entry.hostId === effective,
+    );
+    if (returned >= 0 && this.leaseFor(effective, leases)?.status === "ready") {
+      this.departures.splice(returned);
+      return;
+    }
+    if (
+      previous === null ||
+      previous === effective ||
+      this.departures.some((entry) => entry.hostId === previous) ||
+      !this.hasProvedAliveAtLeastOnce(previous) ||
+      !this.allowsAutomaticFallback(previous)
+    )
+      return;
+    const lease = this.leaseFor(previous, decisionLeases);
+    if (lease?.status === "dead" && lease.dead.reason === "offline") {
+      this.departures.push({ hostId: previous, since: null });
+    }
+  }
+
+  private deriveAwaitedHostIds(
+    next: DerivedSelection,
+    leases: readonly HostLeaseSnapshot[],
+  ): readonly string[] {
+    const awaited = new Set<string>();
+    const consider = (hostId: string | null): void => {
+      if (hostId === null || hostId === next.effectiveHostId) return;
+      const lease = this.leaseFor(hostId, leases);
+      if (
+        lease === null ||
+        (lease.status === "dead" && lease.dead.reason === "incompatible")
+      )
+        return;
+      if (hostId !== next.targetHostId && !this.allowsAutomaticFallback(hostId))
+        return;
+      awaited.add(hostId);
+    };
+    consider(next.targetHostId);
+    for (const departure of this.departures) consider(departure.hostId);
+    return [...awaited].sort();
   }
 
   /**
@@ -3293,7 +3809,51 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * Returns whether a request was started, because the caller must re-derive:
    * the request itself changes the local lease.
    */
-  private requestLocalEnsureIfDown(
+  private reserveLocalEnsureIfDown(
+    leases: readonly HostLeaseSnapshot[],
+    now: number,
+  ): (() => void) | null {
+    if (!this.shouldRequestLocalEnsure(leases, now)) return null;
+    const localHostId = this.fleet.localHostId;
+    if (localHostId === null) return null;
+    this.localEnsureFailedUntil = null;
+    this.localEnsureRetryHoldUntil = null;
+    const token: LocalEnsureToken = {
+      generation: this.identityGeneration,
+      hostId: localHostId,
+      proofGeneration: this.localProofGeneration,
+      started: false,
+    };
+    this.localEnsureToken = token;
+    this.localEnsureExpiresAt = now + LOCAL_ENSURE_IN_FLIGHT_CEILING_MS;
+    return () => {
+      if (
+        this.disposed ||
+        this.localEnsureToken !== token ||
+        this.fleet.localHostId !== token.hostId
+      )
+        return;
+      token.started = true;
+      void this.options.localHostEnsure.ensureReady().then(
+        (outcome) => {
+          if (outcome.ok) {
+            this.completeLocalEnsure(token, true, "", false);
+            return;
+          }
+          this.completeLocalEnsure(
+            token,
+            false,
+            outcome.reason,
+            outcome.deferred,
+          );
+        },
+        (error: unknown) =>
+          this.completeLocalEnsure(token, false, String(error), false),
+      );
+    };
+  }
+
+  private shouldRequestLocalEnsure(
     leases: readonly HostLeaseSnapshot[],
     now: number,
   ): boolean {
@@ -3346,35 +3906,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (cooldownUntil !== null && now < cooldownUntil) return false;
     const retryHoldUntil = this.localEnsureRetryHoldUntil;
     if (retryHoldUntil !== null && now < retryHoldUntil) return false;
-    this.localEnsureFailedUntil = null;
-    this.localEnsureRetryHoldUntil = null;
-    // Stamped with the identity AND host that wanted it: a completion arriving
-    // after an account switch describes a fleet this engine no longer has, and
-    // must not be able to speak for whatever is running now.
-    const token: LocalEnsureToken = {
-      generation: this.identityGeneration,
-      hostId: localHostId,
-      proofGeneration: this.localProofGeneration,
-    };
-    this.localEnsureToken = token;
-    this.localEnsureExpiresAt = now + LOCAL_ENSURE_IN_FLIGHT_CEILING_MS;
-    void this.options.localHostEnsure.ensureReady().then(
-      (outcome) => {
-        if (outcome.ok) {
-          this.completeLocalEnsure(token, true, "", false);
-          return;
-        }
-        this.completeLocalEnsure(
-          token,
-          false,
-          outcome.reason,
-          outcome.deferred,
-        );
-      },
-      (error: unknown) => {
-        this.completeLocalEnsure(token, false, String(error), false);
-      },
-    );
     return true;
   }
 
@@ -3400,6 +3931,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         hostId: token.hostId,
         generation: token.generation,
       });
+      return;
+    }
+    const expiresAt = this.localEnsureExpiresAt;
+    const now = this.options.clock.now();
+    const expired = expiresAt !== null && now >= expiresAt;
+    if (expired) {
+      // At the ceiling the outcome is stale; commit the expiry itself.
+      this.expireLocalEnsureIfLapsed(now);
+      this.commit("failover", undefined);
       return;
     }
     if (token.hostId !== this.fleet.localHostId) {
@@ -3436,7 +3976,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         "[selection-authority] ensure completed for a superseded local host",
         { tokenHostId: token.hostId, localHostId: this.fleet.localHostId, ok },
       );
-      this.commit("failover");
+      this.commit("failover", undefined);
       return;
     }
     this.localEnsureToken = null;
@@ -3491,7 +4031,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         reason,
       });
     }
-    this.commit("failover");
+    this.commit("failover", undefined);
   }
 
   /**
@@ -3516,12 +4056,33 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * deregistered host leaves the fleet, and P1.2's deregister-clear owns the
    * selection consequence.
    */
-  private deriveLease(
+  private lifecycleLeaseAt(
+    hostId: string,
+    now: number,
+  ): HostLeaseSnapshot | null {
+    const entry = this.fleet.hosts.find((host) => host.hostId === hostId);
+    if (entry === undefined) return null;
+    const facts = this.captureLeaseFacts(
+      hostId,
+      entry.kind === "local",
+      now,
+      "failover",
+    );
+    const expired =
+      facts.ensureInFlight &&
+      this.localEnsureExpiresAt !== null &&
+      now >= this.localEnsureExpiresAt;
+    return decideLease(
+      expired ? { ...facts, ensureInFlight: false, ensureFailed: true } : facts,
+    ).lease;
+  }
+
+  private captureLeaseFacts(
     hostId: string,
     isLocal: boolean,
     now: number,
     cause: SelectionChangeCause,
-  ): HostLeaseSnapshot {
+  ): LeaseDecisionFacts {
     const evidence = this.evidence.get(hostId) ?? null;
     const lostAt = evidence?.effectiveSessionLostAt ?? null;
     const silenceExpired =
@@ -3531,122 +4092,37 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       !silenceExpired &&
       this.preferredHostId === hostId &&
       (cause === "activate" || this.selection.effectiveHostId === hostId);
-    const silenceDead = evidence?.silenceDead === true && !explicitlyRetrying;
-    const compat = evidence?.compat ?? null;
-    if (compat !== null && compat.incompatibility !== null) {
-      return {
-        hostId,
-        status: "dead",
-        dead: { reason: "incompatible", detail: compat.incompatibility },
-      };
-    }
-    if (
-      isLocal &&
-      this.localEnsureToken?.hostId === hostId &&
-      evidence?.finalStop !== true
-    ) {
-      // A LIVE SESSION ANSWERS FROM INSIDE THIS ARM, and it answers `ready`.
-      // The launch-time ensure fires on every cold boot (never-dialed is
-      // trivially true at t=0), and on a machine whose host is already up the
-      // converge is a 30-45s CLI run - lock waits, a registry probe -
-      // that says nothing about the host's ability to serve. Holding the
-      // lease at `connecting` for that whole run held the window narrator's
-      // "Setting up Traycer" over a fully mounted, fully working app, which
-      // is the measured 30-60s "startup" this arm used to cost. A session is
-      // firsthand proof of service (invariant 5) and outranks the engine's
-      // own busywork; when the converge later stops the host for a swap, the
-      // session drops and this arm's non-committal answer below resumes.
-      //
-      // Deliberately INSIDE the arm rather than re-ranking it below the
-      // live-session arm at :2219: both branches here still preempt the
-      // expected-outage arm, which is the F3(c) property the COMPOSITION pin
-      // stands guard over - see the next paragraph.
-      if (this.hasLiveSession(hostId)) {
-        return { hostId, status: "ready", dead: null };
-      }
-      if (silenceDead) {
-        return { hostId, status: "dead", dead: { reason: "offline" } };
-      }
-      // The engine's own provisioning request is in flight (D14). It outranks
-      // the expected-outage arm below deliberately: that arm's signal is the
-      // HostController mutation lane, which THIS request drives, so deferring
-      // to it would render the local host `restarting-expected` - unusable -
-      // and put the ∅ modal in front of a user whose host is being started
-      // for them. `connecting` is the honest non-committal answer, and it is
-      // what registry §5 names. A restart the engine did NOT ask for still
-      // reaches the arm below and still holds.
-      //
-      // WHY NOTHING STAMPED ON THE TOKEN CAN REFINE THIS (F3 completion, and
-      // a refuted design - do not rebuild it). The obvious refinement is to
-      // record the outage signal at mint and yield here when the outage
-      // PREDATED the request, on the grounds that such an outage cannot be
-      // ours. That stamp is provably always false: an ensure is minted from
-      // exactly two arms, and both guarantee a false signal at mint - the
-      // never-dialed arm is guarded on it explicitly (see
-      // `requestLocalEnsureIfDown`), and `dead` is unreachable while
-      // `inExpectedOutage` is true because THIS ORDER puts the outage arm
-      // above every dead arm. The one residue - a ceiling-lapsed outage whose
-      // start is still recorded - has `inExpectedOutage` answering false
-      // anyway, so a yield would change nothing there either.
-      //
-      // The remaining case, an outage that begins AFTER the mint, is the one
-      // the signal genuinely cannot attribute: our own `convergeReady` busies
-      // that lane, so "it started after I asked" is true of ourselves. Ranking
-      // the outage arm first instead resolves it in the direction that hurts,
-      // and it passes every OTHER test in the suite - measured, not assumed.
-      // The engine suite's `COMPOSITION: an ensure the ENGINE started
-      // outranks the outage signal it busies` pin is what stands between that
-      // green re-rank and shipping ∅ during provisioning.
-      return { hostId, status: "connecting", dead: null };
-    }
-    if (this.inExpectedOutage(hostId, isLocal, now)) {
-      return { hostId, status: "restarting-expected", dead: null };
-    }
-    if (this.hasLiveSession(hostId)) {
-      return { hostId, status: "ready", dead: null };
-    }
-    if (evidence?.finalStop === true) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    if (isLocal && this.localEnsureFailedAt(now)) {
-      // "The ensure path is unavailable or has failed" (registry §5), as lease
-      // state - which is what makes the ∅ definitions one. Below the
-      // live-session arm on purpose: if a session exists the host is alive
-      // whatever an earlier provisioning attempt concluded.
-      //
-      // THE NARROWNESS THIS ORDER BUYS, and what it does NOT buy. Because this
-      // arm sits below the live-session one, a proof of life that LEAVES A
-      // SESSION STANDING (an attach announcement, a session established)
-      // already masks a stale cooldown here for as long as that session lives
-      // - so `onHostProvedAlive`'s clear and `completeLocalEnsure`'s
-      // re-arm suppression are not what rescue those two kinds. They are what
-      // rescue the proof kinds that leave NO session behind: a successful dial
-      // and a successful ensure, where nothing above this arm intervenes and
-      // the cooldown would otherwise render an answering host `dead`.
-      //
-      // Arm order alone was never sufficient, in two places it cannot reach:
-      // `requestLocalEnsureIfDown` reads the cooldown DIRECTLY, under no arm
-      // ordering at all (it is separately declined under a live session, by
-      // the never-dialed conjunct), and the masking lapses the moment the
-      // session drops, resurfacing a cooldown whose premise the host has since
-      // refuted. Hence the clear, rather than a rule about which arm wins.
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    if (silenceDead) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    if (evidence !== null && silenceExpired && this.isIncumbentHost(hostId)) {
+    return {
+      hostId,
+      incompatibility: evidence?.compat?.incompatibility ?? null,
+      live: this.hasLiveSession(hostId),
+      ensureInFlight: isLocal && this.localEnsureToken?.hostId === hostId,
+      expectedOutage: this.inExpectedOutage(hostId, isLocal, now),
+      finalStop: evidence?.finalStop === true,
+      ensureFailed: isLocal && this.localEnsureFailedAt(now),
+      silenceDead: evidence?.silenceDead === true && !explicitlyRetrying,
+      silenceExpired,
+      incumbent: this.isIncumbentHost(hostId),
+      evidencePresent: evidence !== null,
+      refusalStreak: evidence?.refusalStreak ?? 0,
+    };
+  }
+
+  private deriveLease(
+    hostId: string,
+    isLocal: boolean,
+    now: number,
+    cause: SelectionChangeCause,
+  ): HostLeaseSnapshot {
+    const result = decideLease(
+      this.captureLeaseFacts(hostId, isLocal, now, cause),
+    );
+    const evidence = this.evidence.get(hostId);
+    if (result.latchSilence && evidence !== undefined) {
       evidence.silenceDead = true;
       evidence.explicitSilenceRetry = false;
-      return { hostId, status: "dead", dead: { reason: "offline" } };
     }
-    if (
-      evidence !== null &&
-      evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK
-    ) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
-    }
-    return { hostId, status: "connecting", dead: null };
+    return result.lease;
   }
 
   /**
@@ -3709,7 +4185,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const token = this.localEnsureToken;
     this.localEnsureToken = null;
     this.localEnsureExpiresAt = null;
-    this.localEnsureFailedUntil = now + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
+    if (token?.hostId === this.fleet.localHostId) {
+      this.localEnsureFailedUntil = now + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
+    }
     this.options.log.warn(
       "[selection-authority] local ensure exceeded its ceiling",
       { hostId: token === null ? null : token.hostId },
@@ -3799,16 +4277,19 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.clearDeadlineTimer();
       return;
     }
-    if (this.scheduledDeadline === deadline) return;
+    if (
+      this.scheduledDeadline === deadline &&
+      this.cancelDeadlineTimer !== null
+    )
+      return;
     this.clearDeadlineTimer();
     this.scheduledDeadline = deadline;
     this.cancelDeadlineTimer = this.options.clock.schedule(
       Math.max(0, deadline - now),
       () => {
         this.cancelDeadlineTimer = null;
-        this.scheduledDeadline = null;
         if (this.disposed) return;
-        this.commit("failover");
+        this.commit("failover", undefined);
       },
     );
   }
@@ -3838,9 +4319,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * the events to one FIFO queue; the drain delivers them in that order, and a
    * nested commit appends AFTER the batch in flight instead of splitting it.
    */
-  private commit(cause: SelectionChangeCause): void {
-    this.stage(cause);
+  private commit(
+    cause: SelectionChangeCause,
+    servingBefore: PriorServingContext | undefined,
+  ): SelectionChangeCause | null {
+    const staged = this.stage(cause, servingBefore, undefined);
     this.drain();
+    staged.startEnsure?.();
+    return staged.emittedCause;
   }
 
   /**
@@ -3848,30 +4334,146 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * caller that must seal a result against re-entrancy (see `attach`) can read
    * its snapshot between staging and draining.
    */
-  private stage(cause: SelectionChangeCause): void {
-    // Leases FIRST: derivation is a function of them, so computing the
-    // selection off the previously-emitted set would answer one transaction
-    // late. Emission order is still selection-then-leases (consecutive
-    // revisions), so a client never sees leases for a selection it has not
-    // been told about.
-    const now = this.options.clock.now();
-    // Before ANY derivation this pass: an ensure past its ceiling must not
-    // still be reporting `connecting` into the leases computed below (B2).
+  private stage(
+    cause: SelectionChangeCause,
+    servingBefore: PriorServingContext | undefined,
+    sampledNow: number | undefined,
+  ): StagedCommit {
+    const now = sampledNow ?? this.options.clock.now();
     this.expireLocalEnsureIfLapsed(now);
-    // TWO PASSES, because the two answers depend on each other: the ensure
-    // decision needs the leases to know whether the local host is down, and
-    // the leases then need to reflect that a request is in flight. Deriving twice is cheap (a map over the fleet) and
-    // keeps both answers from the same instant; the alternative - deciding
-    // ensure from raw evidence - would duplicate the arm order that IS the
-    // evidence hierarchy.
     const initialLeases = this.deriveLeases(now, cause);
-    const leases = this.requestLocalEnsureIfDown(initialLeases, now)
-      ? this.deriveLeases(now, cause)
-      : initialLeases;
+    // Decide a due window against the accepted observation before reserving a
+    // retry. A timer that already committed before an observation remains a
+    // separate transaction; a delayed timer is decided here with the new facts.
+    const due =
+      this.scheduledDeadline !== null &&
+      this.scheduledDeadline <= now &&
+      this.departures.length > 0;
+    if (due) this.trackUsability(initialLeases, now);
+    const dueWindow = due
+      ? decideWindow(this.captureWindowFacts(initialLeases, cause, now))
+      : null;
+    const startEnsure = this.reserveLocalEnsureIfDown(initialLeases, now);
+    const leases =
+      startEnsure !== null ? this.deriveLeases(now, cause) : initialLeases;
     this.trackUsability(leases, now);
-    const selection = this.deriveSelection(leases, cause, now);
-    if (!selectionEquals(selection, this.selection)) {
-      const previousEffectiveHostId = this.selection.effectiveHostId;
+    const oldServing = this.selection.servingPeer;
+    const servingLostByObservation =
+      oldServing?.kind === "computer" &&
+      this.leaseFor(oldServing.hostId, this.leases)?.status === "ready" &&
+      this.leaseFor(oldServing.hostId, leases)?.status !== "ready";
+    const context = servingLostByObservation ? undefined : servingBefore;
+    let derived: DerivedSelection;
+    if (dueWindow === null) {
+      derived = this.deriveSelection(leases, cause, now, context);
+    } else {
+      this.coldStartHold = dueWindow.coldHold;
+      this.pendingDampingDeadline = dueWindow.deadline;
+      const targetHostId = this.preferredHostId ?? this.fleet.localHostId;
+      derived = {
+        ...this.selectionFleetMembership(),
+        preferredHostId: this.preferredHostId,
+        targetHostId,
+        effectiveHostId: dueWindow.effective,
+        ...this.deriveServing(
+          dueWindow.effective,
+          targetHostId,
+          leases,
+          cause,
+          now,
+          context,
+        ),
+      };
+    }
+    return {
+      emittedCause: this.applyWindowDecision(
+        cause,
+        now,
+        leases,
+        derived,
+        dueWindow === null ? leases : initialLeases,
+      ),
+      startEnsure,
+    };
+  }
+
+  private applyWindowDecision(
+    cause: SelectionChangeCause,
+    now: number,
+    leases: readonly HostLeaseSnapshot[],
+    derived: DerivedSelection,
+    decisionLeases: readonly HostLeaseSnapshot[],
+  ): SelectionChangeCause | null {
+    let emittedCause: SelectionChangeCause | null = null;
+    const previousEffectiveHostId = this.selection.effectiveHostId;
+    const confirmedSpeculativeReturn =
+      previousEffectiveHostId !== null &&
+      previousEffectiveHostId === derived.effectiveHostId &&
+      this.isSpeculativeDeparture(previousEffectiveHostId) &&
+      this.leaseFor(previousEffectiveHostId, leases)?.status === "ready" &&
+      this.departures.some(
+        (entry) =>
+          entry.hostId === previousEffectiveHostId && entry.since !== null,
+      );
+    const returnedToLeftHost =
+      confirmedSpeculativeReturn ||
+      (derived.effectiveHostId !== null &&
+        derived.effectiveHostId !== previousEffectiveHostId &&
+        this.leaseFor(derived.effectiveHostId, leases)?.status === "ready" &&
+        this.departures.some(
+          (entry) =>
+            entry.hostId === derived.effectiveHostId && entry.since !== null,
+        ));
+    const awaitingReturnReadiness =
+      derived.effectiveHostId !== null &&
+      derived.effectiveHostId !== previousEffectiveHostId &&
+      this.leaseFor(derived.effectiveHostId, leases)?.status !== "ready" &&
+      this.departures.some((entry) => entry.hostId === derived.effectiveHostId);
+    const previousLease = this.leaseFor(
+      previousEffectiveHostId,
+      decisionLeases,
+    );
+    const leftGone =
+      previousEffectiveHostId !== null &&
+      previousEffectiveHostId !== derived.effectiveHostId &&
+      previousLease?.status === "dead" &&
+      previousLease.dead.reason === "offline";
+    this.trackDepartures(
+      previousEffectiveHostId,
+      derived,
+      leases,
+      decisionLeases,
+    );
+    if (
+      cause === "activate" &&
+      derived.effectiveHostId === derived.targetHostId
+    ) {
+      this.pendingDampingDeadline = null;
+    }
+    for (const departure of this.departures) {
+      if (
+        departure.hostId === derived.effectiveHostId ||
+        departure.since === null ||
+        !this.isUsable(departure.hostId, leases)
+      )
+        continue;
+      const deadline = departure.since + RETURN_TO_TARGET_STABILITY_MS;
+      if (
+        deadline > now &&
+        (this.pendingDampingDeadline === null ||
+          deadline < this.pendingDampingDeadline)
+      ) {
+        this.pendingDampingDeadline = deadline;
+      }
+    }
+    const selection: SelectionState = {
+      ...derived,
+      awaitedHostIds: this.deriveAwaitedHostIds(derived, leases),
+    };
+    if (
+      !selectionEquals(selection, this.selection) ||
+      confirmedSpeculativeReturn
+    ) {
       this.selection = selection;
       this.noteEffective(selection.effectiveHostId);
       if (selection.effectiveHostId !== previousEffectiveHostId) {
@@ -3880,6 +4482,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           now,
         );
       }
+      const changeCause =
+        leftGone &&
+        !returnedToLeftHost &&
+        (cause !== "activate" ||
+          selection.effectiveHostId !== selection.targetHostId) &&
+        cause !== "deregister-clear"
+          ? "failover"
+          : resolveCause(cause, selection, returnedToLeftHost);
+      emittedCause = changeCause;
       this.eventQueue.push({
         kind: "selection",
         event: {
@@ -3887,9 +4498,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           change: {
             ...selection,
             previousEffectiveHostId,
+            ...(returnedToLeftHost && changeCause === "recovery"
+              ? { returnedToLeftHost: true }
+              : {}),
+            ...(awaitingReturnReadiness
+              ? { awaitingReturnReadiness: true }
+              : {}),
             servingPeer: selection.servingPeer,
             noPeerPresentation: selection.noPeerPresentation,
-            cause: resolveCause(cause, selection),
+            awaitedHostIds: selection.awaitedHostIds,
+            cause: changeCause,
           },
         },
       });
@@ -3902,6 +4520,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       });
     }
     this.armDeadlineTimer(now);
+    return emittedCause;
   }
 
   /**
