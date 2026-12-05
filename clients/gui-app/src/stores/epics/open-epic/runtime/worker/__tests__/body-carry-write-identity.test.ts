@@ -222,7 +222,7 @@ it("retains an authority-proved carry across a cancelled prepare and recapture",
   expect(retry.update).toBeNull();
 });
 
-it("keeps an offered write when a lost answer is retried against a changed same-GUID seed", () => {
+function stagedAppend() {
   const placement = authored("append");
   const authority = replica(201, null);
   function stage(client: number, attempt: BodyCarryAttempt) {
@@ -236,6 +236,11 @@ it("keeps an offered write when a lost answer is retried against a changed same-
       [placement],
     );
   }
+  return { authority, stage, placement };
+}
+
+it("keeps an offered write when a lost answer is retried against a changed same-GUID seed", () => {
+  const { authority, stage, placement } = stagedAppend();
   const first = new BodyCarryAttempt();
   const bytes = requireWrite(stage(301, first).update);
   first.offered();
@@ -247,6 +252,133 @@ it("keeps an offered write when a lost answer is retried against a changed same-
   const proved = stage(303, new BodyCarryAttempt());
   expect(proved.placedCarries).toEqual([placement]);
   expect(proved.update).toBeNull();
+});
+
+it("keeps a translated write until every independent post is undone", () => {
+  const { authority, stage } = stagedAppend();
+  const firstAttempt = new BodyCarryAttempt();
+  const bytes = requireWrite(stage(301, firstAttempt).update);
+  const undoFirst = firstAttempt.offered();
+
+  const secondAttempt = new BodyCarryAttempt();
+  expect(stage(302, secondAttempt).update).toEqual(bytes);
+  const undoSecond = secondAttempt.offered();
+
+  leaf(authority, 0).insert(1, "peer");
+  undoFirst();
+  expect(stage(303, new BodyCarryAttempt()).update).toEqual(bytes);
+
+  undoSecond();
+  const fresh = requireWrite(stage(304, new BodyCarryAttempt()).update);
+  expect(fresh).not.toEqual(bytes);
+});
+
+it("invalidates a borrowed translation when its last posted owner is undone", () => {
+  const { authority, stage } = stagedAppend();
+  const firstAttempt = new BodyCarryAttempt();
+  const original = requireWrite(stage(311, firstAttempt).update);
+  const undoFirst = firstAttempt.offered();
+
+  const borrowedAttempt = new BodyCarryAttempt();
+  expect(stage(312, borrowedAttempt).update).toEqual(original);
+  expect(borrowedAttempt.current).toBe(true);
+  undoFirst();
+  expect(borrowedAttempt.current).toBe(false);
+
+  leaf(authority, 0).insert(1, "peer");
+  const fresh = requireWrite(stage(313, new BodyCarryAttempt()).update);
+  expect(fresh).not.toEqual(original);
+});
+
+it("invalidates an independently staged translation when another attempt posts it", () => {
+  const { stage } = stagedAppend();
+  const firstAttempt = new BodyCarryAttempt();
+  requireWrite(stage(321, firstAttempt).update);
+  const secondAttempt = new BodyCarryAttempt();
+  requireWrite(stage(322, secondAttempt).update);
+  expect(secondAttempt.current).toBe(true);
+
+  firstAttempt.offered();
+  expect(secondAttempt.current).toBe(false);
+});
+
+it("retranslates an unposted named placement and its captured tail on a new hold", () => {
+  const origin = replica(101, ["base"]);
+  const authority = replica(201, ["base"]);
+  const baseUpdate = Y.encodeStateAsUpdate(origin);
+  origin.getXmlFragment(bodyName).insert(1, [paragraph("local")]);
+  const source: OwedSource = {
+    cutId: "archive",
+    sourceAttachment: "old-attachment",
+    sourceDocGuid: "source",
+    includedLocalSequence: 1,
+    baseUpdate,
+    localUpdate: Y.encodeStateAsUpdate(origin),
+  };
+  const work = new OwedBodyWork();
+  const binding = "binding";
+  const target = {
+    docGuid: history,
+    attachment: "current-attachment",
+    hold: "first-hold",
+  };
+  const input = { key: artifactId, work, binding, sources: [source] };
+  const candidate = replica(301, Y.encodeStateAsUpdate(authority));
+  const previous = stageBodyObligation({
+    ...input,
+    target,
+    fresh: candidate,
+    previous: null,
+    edits: [],
+    attempt: new BodyCarryAttempt(),
+  });
+  if (previous === null) throw new Error("expected staged placement");
+
+  const basis = Y.encodeStateAsUpdate(candidate);
+  const raw = changes(candidate, () => leaf(candidate, 1).insert(5, " tail"));
+  const captured = captureRendererBodyCut(
+    history,
+    2,
+    { previous: null, update: basis },
+    raw,
+  );
+  const cut: RendererBodyCutRef = {
+    artifactId,
+    binding,
+    cutId: "tail",
+    attachment: target.attachment,
+    sequence: 2,
+    capture: () => captured,
+    isOwed: () => true,
+    state: () => "recoverable",
+    workerAttachment: () => null,
+    retire: () => {},
+  };
+  leaf(authority, 0).insert(0, "peer ");
+  const fresh = replica(302, Y.encodeStateAsUpdate(authority));
+  const retry = stageBodyObligation({
+    ...input,
+    target: { ...target, hold: "second-hold" },
+    fresh,
+    previous,
+    edits: [{ source: target, sequence: 2, update: raw, cut }],
+    attempt: new BodyCarryAttempt(),
+  });
+  expect(retry).not.toBeNull();
+  expect(fresh.getXmlFragment(bodyName).length).toBe(2);
+  expect([leaf(fresh, 0).toJSON(), leaf(fresh, 1).toJSON()]).toEqual([
+    "peer base",
+    "local tail",
+  ]);
+
+  const hosted = replica(303, Y.encodeStateAsUpdate(authority));
+  if (retry === null) throw new Error("expected a retry settlement");
+  Y.applyUpdate(hosted, retry.update);
+  expect(hosted.getXmlFragment(bodyName).length).toBe(2);
+  expect([leaf(hosted, 0).toJSON(), leaf(hosted, 1).toJSON()]).toEqual([
+    "peer base",
+    "local tail",
+  ]);
 });
 
 it.each(["named-regrant", "named-restart", "held-after-named"] as const)(

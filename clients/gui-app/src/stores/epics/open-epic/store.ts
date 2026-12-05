@@ -1349,7 +1349,7 @@ const mountedBodyEditorObservers = new Set<
 >();
 
 interface HeldBodyCarryAdoption {
-  readonly ownsCut: () => boolean;
+  readonly ownsCut: (applied: boolean) => boolean;
   readonly adopt: (
     publish: () => void,
     accept: (() => boolean) | undefined,
@@ -1357,7 +1357,6 @@ interface HeldBodyCarryAdoption {
   readonly source: OpenEpicStoreHandle;
   readonly prefixCuts: readonly RendererBodyCutRef[];
   readonly priorCuts: readonly RendererBodyCutRef[];
-  readonly ownsTail: (cut: RendererBodyCutRef) => boolean;
   readonly armInput: (
     editors: readonly BodyEditorHandoff[],
   ) => (blocked: boolean) => void;
@@ -1422,6 +1421,12 @@ function grantEndRefusal(
   return reason === "pinned" ? "pinned" : "refused";
 }
 
+interface HeldCarryDispatch {
+  readonly onPosted: () => void;
+  readonly onAnswer: ((covered: boolean) => void) | undefined;
+  readonly adoption: Promise<void>;
+}
+
 interface ManagedHeldBodyCarry {
   readonly stage: (
     resident: Y.Doc,
@@ -1430,6 +1435,7 @@ interface ManagedHeldBodyCarry {
   readonly commit: (
     request: HeldBodyCarryCommit,
     staged: StagedBodyCarries,
+    dispatch: HeldCarryDispatch,
   ) => Promise<BodyProgressResult>;
 }
 
@@ -3200,7 +3206,6 @@ export function createOpenEpicStore(
       source,
       prefixCuts,
       priorCuts,
-      ownsTail,
       armInput,
     }: HeldBodyCarryAdoption & {
       readonly managed?: ManagedHeldBodyCarry;
@@ -3227,7 +3232,7 @@ export function createOpenEpicStore(
     if (target === null || target.docGuid !== at.docGuid)
       return { kind: "wait", for: "proof" };
     // eslint-disable-next-line complexity -- Every authority check must hold at adoption.
-    function canAdopt(expected: BodyTarget): boolean {
+    function canAdopt(expected: BodyTarget, applied: boolean): boolean {
       const state = storeApi?.getState();
       const sourceState = source.store.getState();
       const rooms = state?.artifactRooms;
@@ -3257,13 +3262,13 @@ export function createOpenEpicStore(
         bodyDocs.docGuid(artifactId) === at.docGuid &&
         rooms?.bodyGenerationByArtifactId?.[artifactId] === at.generation &&
         rooms.reconnectingByArtifactId?.[artifactId] !== true &&
-        ownsCut()
+        ownsCut(applied)
       );
     }
     const isReadOnly = () =>
       storeApi?.getState().artifactRooms.readOnlyByArtifactId?.[artifactId] ===
       true;
-    if (signal.aborted || !canAdopt(target)) {
+    if (signal.aborted || !canAdopt(target, false)) {
       return { kind: "wait", for: isReadOnly() ? "admission" : "proof" };
     }
     const needsReservation = captures.length > 0;
@@ -3344,7 +3349,7 @@ export function createOpenEpicStore(
       return (
         !signal.aborted &&
         heldBodyCarryAttempts.get(artifactId) === request.attemptId &&
-        canAdopt(expected) &&
+        canAdopt(expected, false) &&
         writableCarryGeneration(artifactId, at.docGuid) === at.generation
       );
     }
@@ -3401,7 +3406,7 @@ export function createOpenEpicStore(
             for: isReadOnly() ? "admission" : "authority",
           };
         }
-        return commitPreparedCarry(staged, target);
+        return await commitPreparedCarry(staged, target);
       } finally {
         if (
           staged.candidate !== undefined &&
@@ -3423,11 +3428,11 @@ export function createOpenEpicStore(
       }
     }
 
-    // eslint-disable-next-line complexity -- Refusals precede the single synchronous custody and install step.
-    function commitPreparedCarry(
+    // eslint-disable-next-line complexity -- Keep preflight, application and adoption with their cleanup.
+    async function commitPreparedCarry(
       staged: StagedBodyCarries,
       expected: BodyTarget,
-    ): HeldCarryAttempt {
+    ): Promise<HeldCarryAttempt> {
       const sourceBinding = source.getBodyWriteBinding?.();
       const sourceTarget = source.getDisplayedBodyTarget?.(artifactId);
       const sourceState = source.store.getState();
@@ -3476,7 +3481,7 @@ export function createOpenEpicStore(
       let prepareBlocked = false;
       try {
         if (
-          !canAdopt(expected) ||
+          !canAdopt(expected, false) ||
           (needsReservation &&
             writableCarryGeneration(artifactId, at.docGuid) !==
               at.generation) ||
@@ -3501,55 +3506,42 @@ export function createOpenEpicStore(
           return { kind: "wait", for: "capture" };
         }
 
-        let candidate = needsReservation
-          ? (staged.candidate ?? new Y.Doc())
-          : resident;
-        let awareness: Awareness | null = null;
-        const accepted = { value: false };
+        const candidate = staged.update === null ? resident : staged.candidate;
+        if (candidate === undefined) return { kind: "wait", for: "proof" };
+        const currentAwareness = bodyDocs.awareness(artifactId);
+        if (currentAwareness === null) return { kind: "wait", for: "proof" };
+        let previewAwareness =
+          candidate === resident ? null : new Awareness(candidate);
         const prepared: PreparedBodyEditorInstall[] = [];
-        try {
-          if (candidate !== resident && staged.candidate === undefined) {
-            Y.applyUpdate(candidate, Y.encodeStateAsUpdate(resident));
-            if (staged.update !== null) Y.applyUpdate(candidate, staged.update);
-          }
-          const finalStaged = staged;
+        const accepted = { value: false };
+        const adoption = Promise.withResolvers<void>();
+        const postedCarry: { settlement: Promise<BodyProgressResult> | null } =
+          { settlement: null };
 
-          if (finalStaged.update === null && candidate !== resident) {
-            candidate.destroy();
-            candidate = resident;
-          } else if (finalStaged.update !== null) {
-            assertOwedBodyCandidateCanInstall(artifactId, candidate);
-          }
-          const currentAwareness = bodyDocs.awareness(artifactId);
-          if (currentAwareness === null) return { kind: "wait", for: "proof" };
-          if (candidate !== resident) {
-            awareness = new Awareness(candidate);
-            const peers = [...currentAwareness.getStates().keys()].filter(
-              (id) => id !== currentAwareness.clientID,
-            );
-            if (peers.length > 0)
-              applyAwarenessUpdate(
-                awareness,
-                encodeAwarenessUpdate(currentAwareness, peers),
-                null,
-              );
-          }
+        function prepareEditors(doc: Y.Doc, awareness: Awareness): boolean {
           const nextBinding: BodyEditorBinding = {
-            doc: candidate,
-            fragment: candidate.getXmlFragment(
-              artifactBodyFragmentName(artifactId),
-            ),
-            awareness: awareness ?? currentAwareness,
+            doc,
+            fragment: doc.getXmlFragment(artifactBodyFragmentName(artifactId)),
+            awareness,
           };
-          const candidateSnapshot = Y.snapshot(candidate);
           for (const editor of editors) {
             const next = editor.prepareInstall(nextBinding);
             if (next === null) {
               prepareBlocked = true;
-              return { kind: "wait", for: "proof" };
+              return false;
             }
             prepared.push(next);
           }
+          return true;
+        }
+
+        function disposePreflight(): void {
+          for (const editor of prepared.splice(0)) editor.dispose();
+        }
+
+        const validateEditors = (
+          applied: boolean,
+        ): BodyProgressResult | null => {
           const currentTail = source.readRendererBodyTail?.(
             artifactId,
             sourceBinding,
@@ -3557,149 +3549,201 @@ export function createOpenEpicStore(
             prefixCuts,
             { expected: tail, priorCuts },
           );
+          if (currentTail === undefined || currentTail === null) {
+            return { kind: "wait", for: "capture" };
+          }
           const currentEditors = (
             source.readBodyEditorHandoffs?.(artifactId) ?? []
           ).filter((editor) => editor.ownsBinding(outgoing));
           if (
-            currentTail === undefined ||
-            currentTail === null ||
-            currentTail.length !== tail.length ||
-            currentTail.some((cut, index) => cut !== tail[index]) ||
-            tail.some((cut) => !cut.isOwed() || !ownsTail(cut))
-          ) {
-            return { kind: "wait", for: "capture" };
-          }
-          if (
-            !canAdopt(expected) ||
+            signal.aborted ||
+            !canAdopt(expected, applied) ||
             source.getBodyWriteBinding?.() !== sourceBinding ||
             !isSameCarryTarget(
               source.getDisplayedBodyTarget?.(artifactId) ?? null,
               sourceTarget,
             ) ||
-            !editors.every((editor) => editor.ownsBinding(outgoing)) ||
             currentEditors.length !== editors.length ||
-            currentEditors.some((editor, index) => editor !== editors[index]) ||
+            currentEditors.some((editor, index) => editor !== editors[index])
+          )
+            return { kind: "wait", for: isReadOnly() ? "admission" : "proof" };
+          return null;
+        };
+
+        function publishAdoption(): void {
+          namedBodies.retainAdoptedHold(artifactId, expected);
+          for (const editor of prepared) {
+            try {
+              editor.install();
+            } catch (error: unknown) {
+              try {
+                editor.fallback(error);
+              } catch {
+                reportAcceptedFault();
+                appLogger.error(
+                  "[open-epic] could not rebuild a body editor",
+                  { artifactId },
+                  new Error("Synthetic body handoff fault"),
+                );
+              }
+            }
+          }
+          try {
+            establishAdoptedWriter(resident, expected);
+          } catch {
+            reportAcceptedFault();
+            appLogger.error(
+              "[open-epic] could not publish adopted writer authority",
+              { artifactId },
+              new Error("Synthetic body handoff fault"),
+            );
+          }
+          if (prepared.length > 0)
+            queueMicrotask(() => {
+              for (const listener of [...mountedBodyEditorObservers])
+                listener(epicId, userId, artifactId);
+            });
+        }
+
+        function postCommit(
+          managed: ManagedHeldBodyCarry,
+          onAnswer: HeldCarryDispatch["onAnswer"],
+        ): void {
+          postedCarry.settlement = managed.commit(
+            { ...request, admission: "commit" },
+            staged,
+            {
+              onPosted: () => {
+                attempt.committed = true;
+              },
+              onAnswer,
+              adoption: adoption.promise,
+            },
+          );
+        }
+
+        function postEquality(
+          managed: ManagedHeldBodyCarry,
+        ): BodyProgressResult | null {
+          postCommit(managed, undefined);
+          return attempt.committed ? null : { kind: "wait", for: "proof" };
+        }
+
+        function releaseHeldEditor(): HeldCarryAttempt {
+          const didAdopt = adopt(publishAdoption, () => {
+            accepted.value = true;
+            return true;
+          });
+          return didAdopt
+            ? { kind: "accepted", settlement: postedCarry.settlement }
+            : { kind: "wait", for: "proof" };
+        }
+
+        const adoptAppliedWrite = async (
+          managed: ManagedHeldBodyCarry,
+          update: Uint8Array,
+        ): Promise<HeldCarryAttempt> => {
+          disposePreflight();
+          previewAwareness?.destroy();
+          previewAwareness = null;
+          candidate.destroy();
+          const invalidBeforePost = validateEditors(false);
+          if (invalidBeforePost !== null) return invalidBeforePost;
+          if (
+            !Y.equalSnapshots(
+              Y.snapshot(resident),
+              Y.decodeSnapshot(staged.seedSnapshot),
+            )
+          )
+            return { kind: "wait", for: "proof" };
+          const application = watchHeldCarryApplication(
+            resident,
+            update,
+            signal,
+          );
+          postCommit(managed, application.onAnswer);
+          const ruling = await application.ruling;
+          if (signal.aborted) return { kind: "wait", for: "proof" };
+          if (ruling === "unconfirmed")
+            return validateEditors(false) ?? { kind: "wait", for: "proof" };
+          if (!editors.every((editor) => editor.drain())) {
+            prepareBlocked = true;
+            return { kind: "wait", for: "proof" };
+          }
+          const invalidAfterDrain = validateEditors(true);
+          if (invalidAfterDrain !== null) return invalidAfterDrain;
+          if (
+            writableCarryGeneration(artifactId, expected.docGuid) !==
+            at.generation
+          )
+            return { kind: "wait", for: "admission" };
+          if (ruling === "covered") bodyDocs.applyRemote(artifactId, update);
+          const installedSnapshot = Y.snapshot(resident);
+          if (!prepareEditors(resident, currentAwareness))
+            return { kind: "wait", for: "proof" };
+          const invalidAfterPrepare = validateEditors(true);
+          if (invalidAfterPrepare !== null) return invalidAfterPrepare;
+          if (!Y.equalSnapshots(Y.snapshot(resident), installedSnapshot))
+            return { kind: "wait", for: "proof" };
+          return releaseHeldEditor();
+        };
+
+        try {
+          if (previewAwareness !== null) {
+            const peers = [...currentAwareness.getStates().keys()].filter(
+              (id) => id !== currentAwareness.clientID,
+            );
+            if (peers.length > 0)
+              applyAwarenessUpdate(
+                previewAwareness,
+                encodeAwarenessUpdate(currentAwareness, peers),
+                null,
+              );
+          }
+          const candidateSnapshot = Y.snapshot(candidate);
+          if (!prepareEditors(candidate, previewAwareness ?? currentAwareness))
+            return { kind: "wait", for: "proof" };
+          const invalid = validateEditors(false);
+          if (invalid !== null) return invalid;
+          if (
             !Y.equalSnapshots(Y.snapshot(candidate), candidateSnapshot) ||
             !Y.equalSnapshots(
               Y.snapshot(resident),
               Y.decodeSnapshot(staged.seedSnapshot),
             )
           )
-            return { kind: "wait", for: isReadOnly() ? "admission" : "proof" };
-          let adopted: { announce(): void } | null = null;
-          let settlement: Promise<BodyProgressResult> | null = null;
-          try {
-            const didAdopt = adopt(
-              () => {
-                const commit = {
-                  ...request,
-                  update: finalStaged.update,
-                  admission: "commit",
-                } as const;
-                const fallback = (
-                  editor: PreparedBodyEditorInstall,
-                  error: unknown,
-                ) => {
-                  try {
-                    editor.fallback(error);
-                  } catch {
-                    reportAcceptedFault();
-                    appLogger.error(
-                      "[open-epic] could not rebuild a body editor",
-                      { artifactId },
-                      new Error("Synthetic body handoff fault"),
-                    );
-                  }
-                };
-                try {
-                  namedBodies.retainAdoptedHold(artifactId, expected);
-                  if (needsReservation) {
-                    if (managed !== undefined)
-                      settlement = managed.commit(commit, finalStaged);
-                    else
-                      void dispatchBodyProgressCarry(
-                        commit,
-                        finalStaged,
-                        () =>
-                          isSameCarryTarget(
-                            getBodyTarget(artifactId),
-                            expected,
-                          ),
-                        () => undefined,
-                      );
-                  }
-                  for (const editor of prepared) {
-                    try {
-                      editor.install();
-                    } catch (error: unknown) {
-                      fallback(editor, error);
-                    }
-                  }
-                  try {
-                    establishAdoptedWriter(candidate, expected);
-                  } catch {
-                    reportAcceptedFault();
-                    appLogger.error(
-                      "[open-epic] could not publish adopted writer authority",
-                      { artifactId },
-                      new Error("Synthetic body handoff fault"),
-                    );
-                  }
-                  if (prepared.length > 0)
-                    queueMicrotask(() => {
-                      for (const listener of [...mountedBodyEditorObservers])
-                        listener(epicId, userId, artifactId);
-                    });
-                } catch (error: unknown) {
-                  for (const editor of prepared) fallback(editor, error);
-                  reportAcceptedFault();
-                  appLogger.error(
-                    "[open-epic] body handoff failed after acceptance",
-                    { artifactId },
-                    new Error("Synthetic body handoff fault"),
-                  );
-                } finally {
-                  adopted?.announce();
-                }
-              },
-              () => {
-                adopted =
-                  candidate === resident
-                    ? { announce: () => undefined }
-                    : bodyDocs.adoptPrepared({
-                        docKey: artifactId,
-                        expectedResident: resident,
-                        expectedDocGuid: at.docGuid,
-                        doc: candidate,
-                        awareness: nextBinding.awareness,
-                      });
-                if (adopted === null) return false;
-                accepted.value = true;
-                attempt.committed = true;
-                return true;
-              },
-            );
-            return didAdopt
-              ? { kind: "accepted", settlement }
-              : { kind: "wait", for: "proof" };
-          } catch (error: unknown) {
-            if (!accepted.value) throw error;
-            reportAcceptedFault();
-            appLogger.error(
-              "[open-epic] body handoff publication failed after acceptance",
-              { artifactId },
-              new Error("Synthetic body handoff fault"),
-            );
-            return { kind: "accepted", settlement };
+            return { kind: "wait", for: "proof" };
+
+          if (needsReservation) {
+            if (managed === undefined) return { kind: "wait", for: "proof" };
+            if (staged.update !== null)
+              return await adoptAppliedWrite(managed, staged.update);
+            const failedEquality = postEquality(managed);
+            if (failedEquality !== null) return failedEquality;
           }
+          return releaseHeldEditor();
+        } catch (error: unknown) {
+          if (!accepted.value) throw error;
+          reportAcceptedFault();
+          appLogger.error(
+            "[open-epic] body handoff publication failed after acceptance",
+            { artifactId },
+            new Error("Synthetic body handoff fault"),
+          );
+          return { kind: "accepted", settlement: postedCarry.settlement };
         } finally {
+          adoption.resolve();
           if (!accepted.value) {
-            for (const editor of prepared) editor.dispose();
-            if (!bodyDocs.isResidentDoc(artifactId, candidate)) {
-              awareness?.destroy();
-              candidate.destroy();
-            }
+            void postedCarry.settlement?.catch((cause: unknown) => {
+              appLogger.error(
+                "[open-epic] could not settle the carried artifact edits",
+                { artifactId },
+                cause,
+              );
+            });
+            disposePreflight();
           }
+          previewAwareness?.destroy();
         }
 
         /** Establish the accepted writer before the registry publishes the release. */
@@ -4117,7 +4161,6 @@ export function createOpenEpicStore(
         source: held.source,
         prefixCuts: [],
         priorCuts: [],
-        ownsTail: () => false,
         armInput: (editors) => armEditorInput(editors, signal),
         ownsCut: () =>
           isFresh() &&
@@ -4540,10 +4583,11 @@ export function createOpenEpicStore(
                   source: held.source,
                   prefixCuts: capture.prefixCuts,
                   priorCuts: capture.priorCuts,
-                  ownsTail: (cut) => getOrigin(cut) === held.source,
                   armInput: (editors) => armEditorInput(editors, signal),
-                  ownsCut: () =>
-                    ownsPlacement() &&
+                  ownsCut: (applied) =>
+                    (applied
+                      ? isCurrent() && capture.isCurrent()
+                      : ownsPlacement()) &&
                     held.ownsBinding() &&
                     heldContext.getHeldBody() === held,
                   adopt: (publish, accept) =>
@@ -4669,13 +4713,12 @@ export function createOpenEpicStore(
               ...adoption,
               managed: {
                 stage,
-                commit: (request, staged) => {
-                  return dispatchBodyProgressCarry(
-                    request,
-                    staged,
+                commit: (request, staged, dispatch) => {
+                  return dispatchBodyProgressCarry(request, staged, {
                     isCurrent,
-                    capture.covered,
-                  );
+                    onCovered: capture.covered,
+                    held: dispatch,
+                  });
                 },
               },
             },
@@ -4853,12 +4896,14 @@ export function createOpenEpicStore(
               placedCarries: covered,
               unplacedCarries: [],
             },
-            isCurrent,
-            () => {
-              credited = true;
-              capture.covered();
-              if (isCurrent())
-                bodyProgressDestinations.get(artifactId)?.onCaptureReady();
+            {
+              isCurrent,
+              onCovered: () => {
+                credited = true;
+                capture.covered();
+                if (isCurrent())
+                  bodyProgressDestinations.get(artifactId)?.onCaptureReady();
+              },
             },
           ).then((result): BodyProgressResult =>
             credited ? { kind: "wait", for: "capture" } : result,
@@ -5014,11 +5059,18 @@ export function createOpenEpicStore(
               seedSnapshot: staged.seedSnapshot,
             },
             staged,
-            isCurrent,
-            capture.covered,
+            {
+              isCurrent,
+              onCovered: () => {
+                if (
+                  staged.update !== null &&
+                  bodyDocs.isResidentDoc(artifactId, resident)
+                )
+                  bodyDocs.applyRemote(artifactId, staged.update);
+                capture.covered();
+              },
+            },
           );
-          if (staged.update !== null && isCurrent())
-            bodyDocs.applyRemote(artifactId, staged.update);
           return { settlement: result };
         }
       },
@@ -5063,25 +5115,86 @@ export function createOpenEpicStore(
     return answer?.seed ?? null;
   }
 
+  /**
+   * The live worker echoes its applied delta before the server covers it.
+   * Keep the offered delta off the resident until that echo (or coverage),
+   * so a refusal leaves the editor and the next candidate on genuine input.
+   */
+  function watchHeldCarryApplication(
+    resident: Y.Doc,
+    update: Uint8Array,
+    signal: AbortSignal,
+  ): {
+    readonly ruling: Promise<"covered" | "applied" | "unconfirmed">;
+    readonly onAnswer: (covered: boolean) => void;
+  } {
+    const ruling = Promise.withResolvers<
+      "covered" | "applied" | "unconfirmed"
+    >();
+    function finish(result: "covered" | "applied" | "unconfirmed"): void {
+      resident.off("update", observe);
+      signal.removeEventListener("abort", abort);
+      ruling.resolve(result);
+    }
+    function observe(): void {
+      if (Y.snapshotContainsUpdate(Y.snapshot(resident), update))
+        finish("applied");
+    }
+    function abort(): void {
+      finish("unconfirmed");
+    }
+    if (signal.aborted) abort();
+    else {
+      resident.on("update", observe);
+      signal.addEventListener("abort", abort, { once: true });
+    }
+    return {
+      ruling: ruling.promise,
+      onAnswer: (covered) => finish(covered ? "covered" : "unconfirmed"),
+    };
+  }
+
   async function dispatchBodyProgressCarry(
     request: RuntimeWorkerCallRequest<"body/accept-carry">,
     staged: StagedBodyCarries,
-    isCurrent: () => boolean,
-    onCovered: () => void,
+    {
+      isCurrent,
+      onCovered,
+      held,
+    }: {
+      readonly isCurrent: () => boolean;
+      readonly onCovered: () => void;
+      readonly held?: HeldCarryDispatch;
+    },
   ): Promise<BodyProgressResult> {
-    const answer = await callOrNullOnTeardown(() => {
-      const placement = bodyProgressDestinations.get(request.artifactId);
-      if (placement !== undefined) placement.placed = true;
-      staged.attempt?.offered();
-      return runtime.port.call("body/accept-carry", request, NO_TRANSFER);
-    }).catch((cause: unknown) => {
-      appLogger.error(
-        "[open-epic] carried artifact edits remain pending",
-        { artifactId: request.artifactId },
-        cause,
-      );
-      return null;
-    });
+    let undoPost: (() => void) | undefined;
+    function postCarry() {
+      if (staged.attempt?.current === false) return Promise.resolve(null);
+      return runtime.port.call("body/accept-carry", request, {
+        transfer: NO_TRANSFER,
+        onPosted: () => {
+          undoPost = staged.attempt?.offered();
+          held?.onPosted();
+          const placement = bodyProgressDestinations.get(request.artifactId);
+          if (placement !== undefined) placement.placed = true;
+        },
+      });
+    }
+    const answer = await callOrNullOnTeardown(postCarry).catch(
+      (cause: unknown) => {
+        appLogger.error(
+          "[open-epic] carried artifact edits remain pending",
+          { artifactId: request.artifactId },
+          cause,
+        );
+        return null;
+      },
+    );
+    if (answer?.unapplied === true) undoPost?.();
+    if (held !== undefined) {
+      held.onAnswer?.(answer?.covered === true);
+      await held.adoption;
+    }
     const covered =
       answer?.covered === true &&
       isCurrent() &&
@@ -5356,7 +5469,7 @@ export function createOpenEpicStore(
       );
       return result.accepted ? "ended" : grantEndRefusal(result.reason);
     },
-    send: ({ key: docKey, binding, target, edit, completion }) => {
+    send: ({ key: docKey, binding, target, edit, completion, attempt }) => {
       const request = {
         docKey,
         binding,
@@ -5366,7 +5479,15 @@ export function createOpenEpicStore(
         update: edit.update,
         ...(completion === undefined ? {} : { completion }),
       };
-      const response = runtime.port.call("body/update", request, NO_TRANSFER);
+      if (attempt?.current === false)
+        return Promise.resolve({ kind: "refused" });
+      let rejectPost: (() => void) | undefined;
+      const response = runtime.port.call("body/update", request, {
+        transfer: NO_TRANSFER,
+        onPosted: () => {
+          rejectPost = attempt?.offered();
+        },
+      });
       const pending = response
         .then(
           () => undefined,
@@ -5377,6 +5498,7 @@ export function createOpenEpicStore(
         });
       pendingBodyDispatches.set(pending, docKey);
       return response.then((answer) => {
+        if (answer.unapplied === true) rejectPost?.();
         if (answer.outcome.kind === "dropped") {
           reportBodyUpdateFailure(docKey, new Error(answer.outcome.reason));
           return { kind: "refused" };
@@ -5414,6 +5536,7 @@ export function createOpenEpicStore(
               stage: (fresh: Y.Doc) => {
                 const binding = getBodyWriteBinding();
                 staged.current = stageBodyObligation({
+                  attempt: new BodyCarryAttempt(),
                   key,
                   target,
                   fresh,

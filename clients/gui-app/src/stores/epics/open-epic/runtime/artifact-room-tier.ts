@@ -226,15 +226,29 @@ export interface ArtifactRoomReplicaEntry {
 
 type AcceptCarryRequest = RuntimeWorkerCallRequest<"body/accept-carry">;
 
+/** `unapplied` identifies a refusal before the worker placed any carry bytes. */
+export type BodyCarryRuling = boolean | "unapplied";
+
 interface PendingCarrySeed {
   readonly request: AcceptCarryRequest;
   readonly frozenSeed: Y.Snapshot;
   batch: Uint8Array;
   readonly isCurrent: () => boolean;
-  readonly resolve: (covered: boolean) => void;
+  readonly resolve: (ruling: BodyCarryRuling) => void;
 }
 
 type BodyOwnership = Admission["kind"];
+
+/** `unapplied` identifies a refusal before applying the named edit. */
+export type BodyUpdateRuling = BodyOwnership | "unapplied";
+
+interface NamedBodyLocalEdit {
+  readonly docGuid: string;
+  readonly attachment: AttachmentId;
+  readonly update: Uint8Array;
+  readonly localSequence: number;
+  readonly binding?: WriteBinding | undefined;
+}
 
 type ReplayCoverage =
   | { readonly kind: "update"; readonly update: Uint8Array }
@@ -568,9 +582,13 @@ export interface ArtifactRoomTier {
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
   acceptExternalCarry(
-    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+    input: AcceptCarryRequest,
     isCurrentAttachment: () => boolean,
   ): Promise<boolean>;
+  acceptExternalCarryWithOutcome(
+    input: AcceptCarryRequest,
+    isCurrentAttachment: () => boolean,
+  ): Promise<BodyCarryRuling>;
   settleReplay(
     artifactRoomId: string,
     settlement: ArtifactBodyReplaySettlement,
@@ -617,20 +635,24 @@ export interface ArtifactRoomTier {
   readOwedSources(artifactRoomId: string): readonly OwedSource[];
   admitLocalEdit(
     artifactRoomId: string,
-    input: {
-      readonly docGuid: string;
-      readonly attachment: AttachmentId;
-      readonly update: Uint8Array;
-      readonly localSequence: number;
-      readonly binding?: WriteBinding | undefined;
-    },
+    input: NamedBodyLocalEdit,
   ): BodyOwnership;
+  admitLocalEditWithOutcome(
+    artifactRoomId: string,
+    input: NamedBodyLocalEdit,
+  ): BodyUpdateRuling;
   admitReplay(
     artifactRoomId: string,
     completion: ReplayCompletion,
     update: Uint8Array,
     binding: WriteBinding | undefined,
   ): BodyOwnership;
+  admitReplayWithOutcome(
+    artifactRoomId: string,
+    completion: ReplayCompletion,
+    update: Uint8Array,
+    binding: WriteBinding | undefined,
+  ): BodyUpdateRuling;
   readDocSeedOffer(artifactRoomId: string): ArtifactRoomDocSeed | null;
   /**
    * The whole encoded document for a held body, or `null` when the tier does
@@ -1279,7 +1301,7 @@ export function createArtifactRoomTier(
     const pending = entry.pendingCarrySeed;
     if (pending === null) return;
     entry.pendingCarrySeed = null;
-    pending.resolve(covered);
+    pending.resolve(covered || "unapplied");
   }
 
   function authorityCoversFrozenCarrySeed(
@@ -1347,13 +1369,13 @@ export function createArtifactRoomTier(
     entry: ArtifactRoomReplicaEntry,
     request: AcceptCarryRequest,
     isCurrent: () => boolean,
-  ): Promise<boolean> {
+  ): Promise<BodyCarryRuling> {
     finishPendingCarrySeed(entry, false);
     const frozenSeed = Y.decodeSnapshot(request.seedSnapshot);
     if (!Y.equalSnapshots(Y.snapshot(entry.doc), frozenSeed))
-      return Promise.resolve(false);
+      return Promise.resolve("unapplied");
     const batch = coveringCarryBatch(entry, frozenSeed, Y.equalSnapshots);
-    if (batch === null) return Promise.resolve(false);
+    if (batch === null) return Promise.resolve("unapplied");
     return new Promise((resolve) => {
       entry.pendingCarrySeed = {
         request,
@@ -1370,7 +1392,7 @@ export function createArtifactRoomTier(
     input: AcceptCarryRequest & BodyCarryAdmission,
     target: ArtifactRoomReplicaEntry | undefined,
     isCurrent: () => boolean,
-  ): boolean | undefined {
+  ): BodyCarryRuling | undefined {
     const { artifactId, admission, update } = input;
     if (admission === "cancel") {
       const entry = replicas.get(artifactId);
@@ -1384,6 +1406,7 @@ export function createArtifactRoomTier(
       }
     }
     const consumed = consumeCarryAdmission(artifactId, input);
+    // A missing reservation may already have been consumed by a commit.
     if (consumed === undefined) return false;
     const { entry: prepared, admission: receipt } = consumed;
     if (admission === "cancel") {
@@ -1393,9 +1416,9 @@ export function createArtifactRoomTier(
     if (prepared !== target) {
       if (update === null) {
         releaseEmptyCarryTarget(artifactId, prepared);
-      } else {
-        retainAdmittedCarry(artifactId, prepared, update);
+        return "unapplied";
       }
+      retainAdmittedCarry(artifactId, prepared, update);
       return false;
     }
     if (receipt.frozenSeed !== undefined) {
@@ -1403,7 +1426,7 @@ export function createArtifactRoomTier(
         !isCurrent() ||
         !authorityCoversFrozenCarrySeed(prepared, receipt.frozenSeed)
       ) {
-        return false;
+        return "unapplied";
       }
       // A tail can arrive after an equality-only prepare. Once the frozen
       // seed is revalidated, admit that write through the normal carry path.
@@ -2447,8 +2470,8 @@ export function createArtifactRoomTier(
   function applyNamedLocalUpdate(
     entry: ArtifactRoomReplicaEntry,
     update: Uint8Array,
-  ): BodyOwnership {
-    if (!canApplyCompleteBodyUpdate(entry.doc, update)) return "refused";
+  ): BodyUpdateRuling {
+    if (!canApplyCompleteBodyUpdate(entry.doc, update)) return "unapplied";
 
     const previousRevision = entry.localWriteRevision;
     Y.applyUpdate(entry.doc, update, BIN_AWARENESS_RELAYED_LOCAL_ORIGIN);
@@ -2497,7 +2520,7 @@ export function createArtifactRoomTier(
   function admissionForReplayCoverage(
     entry: ArtifactRoomReplicaEntry,
     coverage: ReplayCoverage,
-  ): BodyOwnership {
+  ): BodyUpdateRuling {
     if (
       entry.coveredDoc !== null &&
       hasReplayCoverage(Y.snapshot(entry.coveredDoc), coverage)
@@ -2507,7 +2530,7 @@ export function createArtifactRoomTier(
     return hasLocalWork(entry) &&
       hasReplayCoverage(Y.snapshot(entry.doc), coverage)
       ? "worker-owned"
-      : "refused";
+      : "unapplied";
   }
 
   /**
@@ -2939,7 +2962,7 @@ export function createArtifactRoomTier(
     }
   }
 
-  return {
+  const tier: ArtifactRoomTier = {
     acquire(
       artifactRoomId: string,
     ): Promise<LeaseGrant<ArtifactRoomReplicaEntry>> {
@@ -3077,7 +3100,22 @@ export function createArtifactRoomTier(
       return sources;
     },
 
-    admitLocalEdit(
+    admitLocalEdit(artifactRoomId, input) {
+      const ruling = tier.admitLocalEditWithOutcome(artifactRoomId, input);
+      return ruling === "unapplied" ? "refused" : ruling;
+    },
+
+    admitReplay(artifactRoomId, completion, update, binding) {
+      const ruling = tier.admitReplayWithOutcome(
+        artifactRoomId,
+        completion,
+        update,
+        binding,
+      );
+      return ruling === "unapplied" ? "refused" : ruling;
+    },
+
+    admitLocalEditWithOutcome(
       artifactRoomId,
       { docGuid, attachment, update, localSequence, binding },
     ) {
@@ -3086,24 +3124,23 @@ export function createArtifactRoomTier(
       // lineage. Its displayed editor may still queue that exact local edit.
       const lineage =
         attachmentByRoom.get(artifactRoomId) ?? target?.sourceAttachment;
-      if (target === undefined || lineage !== attachment) return "refused";
+      if (target === undefined || lineage !== attachment) return "unapplied";
       let offered = update;
       const remember = (produced: Uint8Array): void => {
         offered = produced;
       };
       target.doc.on("update", remember);
-      let result: BodyOwnership;
+      let result: BodyUpdateRuling;
       try {
         result = applyNamedLocalUpdate(target, update);
       } finally {
         target.doc.off("update", remember);
       }
-      if (result !== "refused") {
-        target.lastLocalSequence = Math.max(
-          target.lastLocalSequence,
-          localSequence,
-        );
-      }
+      if (result === "refused" || result === "unapplied") return result;
+      target.lastLocalSequence = Math.max(
+        target.lastLocalSequence,
+        localSequence,
+      );
       if (result === "worker-owned") {
         trackRendererCuts(target, binding, [localSequence], {
           kind: "ordinary",
@@ -3113,15 +3150,16 @@ export function createArtifactRoomTier(
       return result;
     },
 
-    admitReplay(artifactRoomId, completion, update, binding) {
+    admitReplayWithOutcome(artifactRoomId, completion, update, binding) {
       const { docGuid, attachment } = completion.target;
-      if (attachmentByRoom.get(artifactRoomId) !== attachment) return "refused";
+      if (attachmentByRoom.get(artifactRoomId) !== attachment)
+        return "unapplied";
       const target = writableReplayTarget(artifactRoomId, docGuid);
       if (
         target === undefined ||
         !validReplayCutUses(artifactRoomId, target, completion.sources)
       ) {
-        return "refused";
+        return "unapplied";
       }
       validateReplayEvidence(completion);
       const coverage = replayCoverage(completion, update);
@@ -3129,7 +3167,7 @@ export function createArtifactRoomTier(
         coverage.kind === "update"
           ? applyNamedLocalUpdate(target, coverage.update)
           : admissionForReplayCoverage(target, coverage);
-      if (result === "refused") return result;
+      if (result === "refused" || result === "unapplied") return result;
       if (result === "authority-covered") {
         if (binding !== undefined && completion.sources.length > 0)
           sources.onBodyCutCoverage?.({
@@ -3273,7 +3311,16 @@ export function createArtifactRoomTier(
       };
     },
 
-    acceptExternalCarry(input, isCurrentAttachment) {
+    async acceptExternalCarry(input, isCurrentAttachment) {
+      return (
+        (await tier.acceptExternalCarryWithOutcome(
+          input,
+          isCurrentAttachment,
+        )) === true
+      );
+    },
+
+    acceptExternalCarryWithOutcome(input, isCurrentAttachment) {
       const { artifactId, docGuid, admission } = input;
       if (admission === "read")
         return Promise.resolve(
@@ -3288,7 +3335,7 @@ export function createArtifactRoomTier(
         isCurrentAttachment() &&
         writableReplayTarget(artifactId, docGuid) === target;
       if (admission === "prepare") {
-        if (target === undefined) return Promise.resolve(false);
+        if (target === undefined) return Promise.resolve("unapplied");
         finishPendingCarrySeed(target, false);
         if (reserveCarryAdmission(target, input, undefined))
           return Promise.resolve(true);
@@ -3299,11 +3346,11 @@ export function createArtifactRoomTier(
         const completed = settleCarryAdmission(input, target, isCurrent);
         if (completed !== undefined) return Promise.resolve(completed);
       }
-      if (target === undefined) return Promise.resolve(false);
+      if (target === undefined) return Promise.resolve("unapplied");
       if (update === null) {
         if (coveredSeedMatches(target, seedSnapshot))
           return Promise.resolve(true);
-        if (admission === "commit") return Promise.resolve(false);
+        if (admission === "commit") return Promise.resolve("unapplied");
         return waitForCoveredCarrySeed(target, input, isCurrent);
       }
       if (
@@ -3359,7 +3406,7 @@ export function createArtifactRoomTier(
         return true;
       }
       const result = applyNamedLocalUpdate(target, update);
-      if (result === "refused") return false;
+      if (result === "refused" || result === "unapplied") return false;
       if (result === "authority-covered") {
         coverReplaySources(artifactRoomId, uses);
         onDivergenceChanged();
@@ -4012,4 +4059,5 @@ export function createArtifactRoomTier(
       }
     },
   };
+  return tier;
 }

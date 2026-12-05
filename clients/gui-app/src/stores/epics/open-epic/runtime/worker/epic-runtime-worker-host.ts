@@ -61,6 +61,7 @@ import {
   type WorkerStreamClientHandle,
 } from "@traycer-clients/shared/replica-runtime/worker/worker-stream-client";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
+import type { BodyCarryRuling } from "../artifact-room-tier";
 import { createWorkerRuntimeEnvironment } from "../worker-runtime-environment";
 import { createWorkerAccountingPort } from "./worker-accounting-port";
 import type { EpicRuntimeAccountingPort } from "../epic-runtime-accounting-port";
@@ -120,6 +121,9 @@ export interface EpicRuntimeWorkerCore {
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
   ): Promise<boolean>;
+  acceptBodyCarryWithOutcome?(
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+  ): Promise<BodyCarryRuling>;
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
@@ -353,9 +357,19 @@ export function startEpicRuntimeWorkerHost(
     string,
     {
       readonly attemptId: string;
-      readonly ruling: Promise<boolean>;
+      readonly ruling: Promise<BodyCarryRuling>;
     }
   >();
+  function acceptCarry(
+    request: RuntimeWorkerCallRequest<"body/accept-carry">,
+  ): Promise<BodyCarryRuling> {
+    return (
+      core?.acceptBodyCarryWithOutcome?.(request) ??
+      core?.acceptBodyCarry?.(request) ??
+      Promise.resolve("unapplied")
+    );
+  }
+
   const bootstrapListeners = new Set<(facts: RuntimeWorkerBootstrap) => void>();
   let projectionRevision = 0;
   let dirtyProjectionRevision = 0;
@@ -488,13 +502,13 @@ export function startEpicRuntimeWorkerHost(
       };
     },
     "body/accept-carry": async (request) => {
-      let ruling: Promise<boolean> | undefined;
+      let ruling: Promise<BodyCarryRuling>;
       if (request.admission === "prepare") {
         const previous = prepareReplies.get(request.artifactId);
         if (previous?.attemptId === request.attemptId) {
           ruling = previous.ruling;
         } else {
-          ruling = core?.acceptBodyCarry?.(request) ?? Promise.resolve(false);
+          ruling = acceptCarry(request);
           prepareReplies.set(request.artifactId, {
             attemptId: request.attemptId,
             ruling,
@@ -507,9 +521,20 @@ export function startEpicRuntimeWorkerHost(
             request.attemptId
         )
           prepareReplies.delete(request.artifactId);
-        ruling = core?.acceptBodyCarry?.(request);
+        ruling = acceptCarry(request);
       }
-      const accepted = (await ruling) ?? false;
+      const decision = await ruling;
+      const accepted = decision === true;
+      if (
+        decision === "unapplied" &&
+        request.admission !== "read" &&
+        request.admission !== "cancel"
+      ) {
+        return {
+          value: { covered: false, unapplied: true },
+          transfer: NO_TRANSFER,
+        };
+      }
       return {
         value:
           request.admission === "prepare"
@@ -551,7 +576,10 @@ export function startEpicRuntimeWorkerHost(
             },
             ...(request.binding === undefined
               ? {}
-              : { admission: { kind: "refused" as const } }),
+              : {
+                  admission: { kind: "refused" as const },
+                  unapplied: true as const,
+                }),
           },
           transfer: NO_TRANSFER,
         };

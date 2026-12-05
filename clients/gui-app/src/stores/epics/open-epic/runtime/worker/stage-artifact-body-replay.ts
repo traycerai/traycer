@@ -2,7 +2,11 @@ import {
   placeAuthoredBodyChanges,
   type ReplayBody,
 } from "@/lib/editor/place-uncovered-body-changes";
-import { completeUpdatesEqual, type OwedBodyWork } from "./owed-body-work";
+import {
+  completeUpdatesEqual,
+  type BodyCarryAttempt,
+  type OwedBodyWork,
+} from "./owed-body-work";
 import { writeBodyChildren } from "./write-body-splices";
 import {
   artifactProofSchema,
@@ -178,8 +182,12 @@ function groupRendererEdits(
 function previousPlacementFor(
   source: OwedSource,
   previous: StagedBodySettlement | null,
+  tail: readonly OwedRendererEdit[],
 ): Uint8Array | null {
   if (previous === null || previous.completion.placement.kind !== "write")
+    return null;
+  // A renderer tail may depend on its installed basis even when the post failed.
+  if (tail.length === 0 && previous.attempt?.mayHavePosted === false)
     return null;
   const target = previous.completion.target;
   if (target.docGuid !== source.sourceDocGuid) return null;
@@ -218,6 +226,7 @@ function stageOriginalBodyCuts(
     previous: StagedBodySettlement | null;
     targetGuid: string;
     work: OwedBodyWork | null;
+    attempt?: BodyCarryAttempt | undefined;
     binding?: string | undefined;
     authority: Y.Snapshot | null;
   }>,
@@ -229,7 +238,7 @@ function stageOriginalBodyCuts(
   >[number][] = [];
   for (const source of sources) {
     const tail = input.tailByCut.get(source.cutId) ?? [];
-    const priorBytes = previousPlacementFor(source, input.previous);
+    const priorBytes = previousPlacementFor(source, input.previous, tail);
     const raw = tail.map((edit) => edit.update);
     const authored = sourceWithTail(source, raw, priorBytes);
     if (
@@ -245,6 +254,7 @@ function stageOriginalBodyCuts(
       {
         readSource: (doc) =>
           readArtifactBodyReplayProof(doc, key)?.snapshot ?? null,
+        attempt: input.attempt,
         raw: undefined,
         authority: input.authority,
         destinationGuid: input.targetGuid,
@@ -279,10 +289,14 @@ function stageCurrentAttachmentEdits(
   edits: readonly OwedRendererEdit[],
   {
     work,
+    attempt,
+    restageMissingDependencies,
     target,
     authority,
   }: {
     work: OwedBodyWork | null;
+    attempt?: BodyCarryAttempt | undefined;
+    restageMissingDependencies: boolean;
     target: BodyTarget;
     authority: Y.Snapshot | null;
   },
@@ -300,15 +314,23 @@ function stageCurrentAttachmentEdits(
     const capture = cut.capture();
     if (work === null || capture === null)
       throw new Error("The current attachment's body edit is no longer owed");
-    const placed = work.place(doc, capture, () => ({ kind: "unplaced" }), {
-      readSource: (source) =>
-        readArtifactBodyReplayProof(source, cut.artifactId)?.snapshot ?? null,
-      currentAttachment: true,
-      raw: edit.update,
-      authority,
-      destinationGuid: target.docGuid,
-      binding: cut.binding,
-    });
+    const placed = work.place(
+      doc,
+      capture,
+      (remaining, candidate) =>
+        stageArtifactBodyReplay(cut.artifactId, candidate, remaining, []),
+      {
+        readSource: (source) =>
+          readArtifactBodyReplayProof(source, cut.artifactId)?.snapshot ?? null,
+        currentAttachment: true,
+        restageMissingDependencies,
+        attempt,
+        raw: edit.update,
+        authority,
+        destinationGuid: target.docGuid,
+        binding: cut.binding,
+      },
+    );
     if (placed.kind === "unplaced")
       throw new Error("Could not place the current attachment's body edit");
     if (placed.update !== null) updates.push(placed.update);
@@ -320,6 +342,7 @@ function stageCurrentAttachmentEdits(
 /** Place the immutable lineage cuts in authorship order in one detached seed. */
 export function stageBodyObligation(input: {
   readonly work: OwedBodyWork | null;
+  readonly attempt?: BodyCarryAttempt;
   readonly authority?: Y.Snapshot | null;
   readonly binding?: string;
   readonly key: string;
@@ -345,10 +368,13 @@ export function stageBodyObligation(input: {
     targetGuid: target.docGuid,
     binding: input.binding,
     work: input.work,
+    attempt: input.attempt,
     authority,
   });
   const current = stageCurrentAttachmentEdits(fresh, native, {
     work: input.work,
+    attempt: input.attempt,
+    restageMissingDependencies: previous?.attempt?.mayHavePosted === false,
     target,
     authority,
   });
@@ -384,7 +410,11 @@ export function stageBodyObligation(input: {
           }
         : { kind: "write", ...(native.length === 0 ? {} : { carriedUpdate }) },
   };
-  return { update, completion };
+  return {
+    update,
+    completion,
+    ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
+  };
 }
 
 function mergePlacementAndNativeEdits(

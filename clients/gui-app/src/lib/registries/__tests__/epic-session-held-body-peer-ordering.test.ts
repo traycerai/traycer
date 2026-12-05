@@ -50,7 +50,18 @@ function release(deliver: (() => void) | undefined): void {
   deliver();
 }
 
-function interceptCarry(artifactId: string, peerDelivery: "hold" | "forward") {
+function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
+  return (
+    left.length === right.length &&
+    left.every((byte, index) => byte === right[index])
+  );
+}
+
+function interceptCarry(
+  artifactId: string,
+  peerDelivery: "hold" | "forward",
+  commitFault: "pre-post-throw" | "unapplied" | undefined,
+) {
   const spawn = getEpicRuntimeWorkerFactoryOverride();
   if (spawn === null) throw new Error("expected the rig worker factory");
 
@@ -58,7 +69,13 @@ function interceptCarry(artifactId: string, peerDelivery: "hold" | "forward") {
   const peer: { deliver?: () => void } = {};
   const commits: (string | undefined)[] = [];
   const writes: Uint8Array[] = [];
+  const committedWrites: Uint8Array[] = [];
+  const faultedWrites: Uint8Array[] = [];
+  let refusedCallId: number | undefined;
+  const refusal: { response?: unknown } = {};
   const cancels: (string | undefined)[] = [];
+  let faulted = false;
+
   __setEpicRuntimeWorkerFactoryForTests(() => {
     const worker = spawn();
     const prepares = new Map<number, string | undefined>();
@@ -73,10 +90,47 @@ function interceptCarry(artifactId: string, peerDelivery: "hold" | "forward") {
           const request = message.call.request;
           if (request.admission === "prepare") {
             prepares.set(message.callId, request.attemptId);
-            if (request.update !== null) writes.push(request.update.slice());
+            if (request.update !== null) {
+              const copy = request.update.slice();
+              writes.push(copy);
+            }
           }
-          if (request.admission === "commit") commits.push(request.attemptId);
+          if (request.admission === "commit") {
+            commits.push(request.attemptId);
+          }
+          if (
+            (request.admission === "commit" ||
+              request.admission === undefined) &&
+            request.update !== null
+          )
+            committedWrites.push(request.update.slice());
           if (request.admission === "cancel") cancels.push(request.attemptId);
+          if (
+            request.admission === "commit" &&
+            !faulted &&
+            commitFault !== undefined
+          ) {
+            faulted = true;
+            if (request.update !== null)
+              faultedWrites.push(request.update.slice());
+            if (commitFault === "pre-post-throw")
+              throw new Error("synthetic pre-post bridge throw");
+            refusedCallId = message.callId;
+            const staleGuid = `${request.docGuid}-stale`;
+            return worker.postMessage(
+              {
+                ...message,
+                call: {
+                  ...message.call,
+                  request: {
+                    ...request,
+                    docGuid: staleGuid,
+                  },
+                },
+              },
+              transfer,
+            );
+          }
         }
         worker.postMessage(message, transfer);
       },
@@ -84,6 +138,9 @@ function interceptCarry(artifactId: string, peerDelivery: "hold" | "forward") {
         worker.addEventListener(type, (event) => {
           const frame = event.data;
           if (isWorkerToMainFrame(frame)) {
+            if (frame.frame === "result" && frame.callId === refusedCallId) {
+              refusal.response = frame.result;
+            }
             if (frame.frame === "result" && prepares.has(frame.callId)) {
               const attempt = prepares.get(frame.callId);
               prepares.delete(frame.callId);
@@ -118,7 +175,16 @@ function interceptCarry(artifactId: string, peerDelivery: "hold" | "forward") {
     };
   });
 
-  return { prepared, peer, commits, cancels, writes };
+  return {
+    prepared,
+    peer,
+    commits,
+    cancels,
+    writes,
+    committedWrites,
+    faultedWrites,
+    refusal,
+  };
 }
 
 async function openPeerCarry(name: string, peerDelivery: "hold" | "forward") {
@@ -139,7 +205,7 @@ async function openPeerCarry(name: string, peerDelivery: "hold" | "forward") {
   await rig.send();
   await rig.poolAnswers(72, 0);
 
-  const bridge = interceptCarry(rig.artifactId, peerDelivery);
+  const bridge = interceptCarry(rig.artifactId, peerDelivery, undefined);
   let successor: OpenEpicStoreHandle | undefined;
   await rig.poolLeaves();
   await rig.computerSeeds({
@@ -267,6 +333,60 @@ it("restages when the renderer receives the peer key before the prepare reply", 
   expect(bridge.commits).not.toContain(bridge.prepared.attempt);
 }, 10_000);
 
+it.each(["pre-post-throw", "unapplied"] as const)(
+  "recovers a cancelled peer carry after %s and preserves newer input",
+  async (fault) => {
+    const rig = await openReleaseRig({
+      name: `peer-carry-${fault}`,
+      paragraphs: ["base"],
+      staysOnComputer: false,
+      minors: { pool: 5, computer: 5 },
+    });
+    await rig.type(edits.append(0, "saved"));
+    await rig.poolAnswers(72, undefined);
+    await rig.poolLeaves();
+    const bridge = interceptCarry(rig.artifactId, "forward", fault);
+    await rig.computerSeeds({ paragraphs: ["base saved"], position: 71 });
+    await rig.type(edits.append(0, "local"));
+    await rig.computerEdits(() => {}, 72, "now");
+    await vi.waitFor(() =>
+      expect(bridge.prepared.deliver).toBeTypeOf("function"),
+    );
+
+    const peer = new Y.Doc();
+    onTestFinished(() => peer.destroy());
+    peer.clientID = peerClientId;
+    Y.applyUpdate(peer, rig.computerSavedUpdate());
+    release(bridge.prepared.deliver);
+    await vi.waitFor(() => expect(bridge.faultedWrites).toHaveLength(1));
+    const fragment = peer.getXmlFragment(
+      artifactBodyFragmentName(rig.artifactId),
+    );
+    const before = Y.encodeStateVector(peer);
+    insert(fragment, 0, 0, "PEER ");
+    const peerEdit = edits.applyUpdate(Y.encodeStateAsUpdate(peer, before));
+    await rig.computerEdits(peerEdit, 73, "now");
+    await rig.computerEdits(edits.append(0, "newer"), 74, "now");
+    await rig.reaches({
+      text: ["PEER base saved newer", "base saved local"],
+      order: "exact",
+    });
+    expect(bridge.faultedWrites).toHaveLength(1);
+    expect(
+      bridge.committedWrites
+        .slice(1)
+        .some((write) => !equalBytes(write, bridge.faultedWrites[0])),
+    ).toBe(true);
+    if (fault === "unapplied")
+      expect(bridge.refusal.response).toMatchObject({
+        outcome: "ok",
+        value: { unapplied: true },
+      });
+    expect(bridge.commits.length).toBeGreaterThanOrEqual(1);
+  },
+  15_000,
+);
+
 it.each(["peer first", "carry first"] as const)(
   "places a key typed during the hold in the unique equal successor paragraph (%s)",
   async (order) => {
@@ -279,7 +399,7 @@ it.each(["peer first", "carry first"] as const)(
     await rig.type(edits.append(0, "saved"));
     await rig.poolAnswers(72, undefined);
     await rig.poolLeaves();
-    const bridge = interceptCarry(rig.artifactId, "forward");
+    const bridge = interceptCarry(rig.artifactId, "forward", undefined);
     await rig.computerSeeds({ paragraphs: ["base saved"], position: 71 });
     expect(rig.snapshot().held).not.toBeNull();
     await rig.type(edits.append(0, "local"));

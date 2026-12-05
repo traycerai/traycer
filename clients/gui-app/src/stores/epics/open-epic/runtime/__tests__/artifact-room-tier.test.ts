@@ -1268,6 +1268,69 @@ describe("zero-byte carry authority coverage", () => {
     ).resolves.toEqual({ covered: true });
   });
 
+  it.each([
+    "before placement",
+    "after live placement",
+    "after archive placement",
+  ])("reports a carry refused %s through the bridge", async (stage) => {
+    const { tier, entry, request } = withUntrackedLiveBatch();
+    const pair = createFakeBridgePair("sync");
+    const host = startEpicRuntimeWorkerHost(pair.worker);
+    const main = createMainBridgeEndpoint(pair.main, stubMainCallHandlers({}));
+    let current = stage !== "before placement";
+    host.installCore(
+      stubCore({
+        acceptBodyCarryWithOutcome: (input) =>
+          tier.acceptExternalCarryWithOutcome(input, () => current),
+      }),
+    );
+    const donor = new Y.Doc();
+    onTestFinished(() => {
+      main.dispose();
+      host.shutdown();
+      donor.destroy();
+    });
+    donor.getText("body").insert(0, "carried ");
+    const update = Y.encodeStateAsUpdate(donor);
+    const carrying = { ...request, update };
+    const prepare = main.call(
+      "body/accept-carry",
+      { ...carrying, admission: "prepare" },
+      [],
+    );
+    if (!current) {
+      await expect(prepare).resolves.toEqual({
+        covered: false,
+        unapplied: true,
+      });
+      expect(entry.doc.getText("body").toJSON()).toBe("worker-owned authority");
+      return;
+    }
+    await expect(prepare).resolves.toEqual({ covered: false, admitted: true });
+
+    if (stage === "after archive placement") {
+      const next = makeSnapshotBytes("successor");
+      tier.applySnapshot({
+        artifactRoomId: request.artifactId,
+        snapshotBytes: next.bytes,
+        hostStateVectorBase64: next.hostStateVectorBase64,
+        seed: "full",
+        docGuid: "successor-guid",
+      });
+      current = false;
+    }
+    const commitRequest = { ...carrying, admission: "commit" } as const;
+    const commit = main.call("body/accept-carry", commitRequest, []);
+    expect(entry.doc.getText("body").toJSON()).toContain("carried ");
+    tier.cancelCarryWaiters();
+    await expect(commit).resolves.toEqual({ covered: false });
+    await expect(
+      main.call("body/accept-carry", commitRequest, []),
+    ).resolves.toEqual({
+      covered: false,
+    });
+  });
+
   it("waits through an irrelevant ACK for the exact batch on the same attachment", async () => {
     const { tier, entry, seed, request } = withUntrackedLiveBatch();
     const prepare = { ...request, admission: "prepare" } as const;
@@ -2254,13 +2317,13 @@ describe("atomic named body admission", () => {
         const before = Y.encodeStateAsUpdate(entry.doc);
         const admit = () =>
           kind === "ordinary"
-            ? tier.admitLocalEdit(room, {
+            ? tier.admitLocalEditWithOutcome(room, {
                 docGuid,
                 attachment,
                 update: mixed,
                 localSequence: 1,
               })
-            : tier.admitReplay(
+            : tier.admitReplayWithOutcome(
                 room,
                 {
                   id: "mixed-replay",
@@ -2272,7 +2335,7 @@ describe("atomic named body admission", () => {
                 mixed,
                 undefined,
               );
-        expect(admit()).toBe("refused");
+        expect(admit()).toBe("unapplied");
         expect(Y.encodeStateAsUpdate(entry.doc)).toEqual(before);
         expect(entry.doc.store.pendingStructs).toBeNull();
         expect(entry.doc.store.pendingDs).toBeNull();

@@ -149,6 +149,14 @@ export class BridgeResponseMismatchError extends Error {
   }
 }
 
+/** Carry callers keep the first write once the transport accepts the frame. */
+type CallDelivery =
+  | readonly ArrayBuffer[]
+  | {
+      readonly transfer: readonly ArrayBuffer[];
+      readonly onPosted: () => void;
+    };
+
 /**
  * The ask half of the bridge, and the ONLY half a consumer of a spawned worker
  * is handed.
@@ -169,7 +177,7 @@ export interface RuntimeWorkerPort {
   call<K extends RuntimeWorkerCallKind>(
     kind: K,
     request: RuntimeWorkerCallRequest<K>,
-    transfer: readonly ArrayBuffer[],
+    delivery: CallDelivery,
   ): Promise<RuntimeWorkerCallResponse<K>>;
 }
 
@@ -343,9 +351,13 @@ export function createMainBridgeEndpoint(
   const unansweredPrepares = new Map<string, number>();
   let disposed = false;
 
-  function post(frame: MainToWorkerFrame, transfer: readonly ArrayBuffer[]) {
-    if (disposed) return;
+  function post(
+    frame: MainToWorkerFrame,
+    transfer: readonly ArrayBuffer[],
+  ): boolean {
+    if (disposed) return false;
     transport.post(frame, transfer);
+    return true;
   }
 
   const unsubscribe = transport.subscribe((message) => {
@@ -373,9 +385,10 @@ export function createMainBridgeEndpoint(
     call<K extends RuntimeWorkerCallKind>(
       kind: K,
       request: RuntimeWorkerCallRequest<K>,
-      transfer: readonly ArrayBuffer[],
+      delivery: CallDelivery,
     ): Promise<RuntimeWorkerCallResponse<K>> {
       if (disposed) return Promise.reject(new BridgeDisposedError());
+      const transfer = "transfer" in delivery ? delivery.transfer : delivery;
       const call = buildRuntimeWorkerCall(kind, request);
       const carry = call.kind === "body/accept-carry" ? call.request : null;
       if (carry?.admission === "cancel") {
@@ -410,7 +423,11 @@ export function createMainBridgeEndpoint(
         parse,
         mismatch: () => new BridgeResponseMismatchError("runtime worker", kind),
         post: (callId) => {
-          post({ frame: "call", callId, call }, transfer);
+          if (
+            post({ frame: "call", callId, call }, transfer) &&
+            "onPosted" in delivery
+          )
+            delivery.onPosted();
         },
       });
     },

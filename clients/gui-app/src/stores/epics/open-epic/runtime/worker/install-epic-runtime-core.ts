@@ -126,12 +126,13 @@ export function epicRuntimeCorePortSourceOf(
     noteOfferedAttachment: (docKey, attachment) =>
       runtime.noteOfferedArtifactBodyAttachment(docKey, attachment),
     bodyWriteEpoch: () => runtime.getArtifactBodyWriteEpoch(),
-    admitBodyUpdate: (input) => runtime.admitArtifactBodyUpdate(input),
+    admitBodyUpdate: (input) =>
+      runtime.admitArtifactBodyUpdateWithOutcome(input),
     readOwedSources: (docKey) => runtime.readArtifactBodyOwedSources(docKey),
     readBodyTakeoverSeed: (input) =>
       runtime.readArtifactBodyTakeoverSeed(input),
     acceptBodyCarry: (input, currentTarget) =>
-      runtime.acceptArtifactBodyCarry(input, currentTarget),
+      runtime.acceptArtifactBodyCarryWithOutcome(input, currentTarget),
     cancelBodyCarryAvailability: (docKey) =>
       runtime.cancelArtifactBodyCarryAvailability(docKey),
     readBodyCarryManifest: (input) =>

@@ -120,6 +120,8 @@ import {
   type ArtifactBodyReplaySource,
   type ArtifactRoomColdSettlement,
   type ArtifactRoomColdState,
+  type BodyCarryRuling,
+  type BodyUpdateRuling,
 } from "./artifact-room-tier";
 import { createEpicRecordsReplica, LOCAL_ORIGIN } from "./epic-records-replica";
 import { createEpicRoomsReplica } from "./epic-rooms-replica";
@@ -433,6 +435,9 @@ export interface EpicReplicaRuntime {
   admitArtifactBodyUpdate(
     input: RuntimeWorkerCallRequest<"body/update">,
   ): Admission["kind"];
+  admitArtifactBodyUpdateWithOutcome(
+    input: RuntimeWorkerCallRequest<"body/update">,
+  ): BodyUpdateRuling;
   /**
    * The cold bytes for a body doc, or `null` when the tier does not hold it.
    *
@@ -524,6 +529,10 @@ export interface EpicReplicaRuntime {
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
     isCurrentTarget: () => boolean,
   ): Promise<boolean>;
+  acceptArtifactBodyCarryWithOutcome(
+    input: RuntimeWorkerCallRequest<"body/accept-carry">,
+    isCurrentTarget: () => boolean,
+  ): Promise<BodyCarryRuling>;
   cancelArtifactBodyCarryAvailability(docKey: string): void;
   readArtifactBodyTakeoverSeed(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
@@ -2197,7 +2206,7 @@ export function createEpicReplicaRuntime(
     });
   }
 
-  return {
+  const runtime: EpicReplicaRuntime = {
     get doc() {
       return records.doc;
     },
@@ -2437,7 +2446,11 @@ export function createEpicReplicaRuntime(
       tier.noteOfferedAttachment(docKey, attachment),
     getArtifactBodyWriteEpoch: () => tier.writeEpoch(),
     readArtifactBodyOwedSources: (docKey) => tier.readOwedSources(docKey),
-    admitArtifactBodyUpdate: ({
+    admitArtifactBodyUpdate(input) {
+      const ruling = runtime.admitArtifactBodyUpdateWithOutcome(input);
+      return ruling === "unapplied" ? "refused" : ruling;
+    },
+    admitArtifactBodyUpdateWithOutcome: ({
       binding,
       docKey,
       docGuid,
@@ -2447,7 +2460,7 @@ export function createEpicReplicaRuntime(
       completion,
     }) => {
       if (disposed || installedArm !== "lanes" || docGuid === null) {
-        return "refused";
+        return "unapplied";
       }
       if (
         roomsSink.read().artifactRooms.readOnlyByArtifactId?.[docKey] === true
@@ -2455,17 +2468,17 @@ export function createEpicReplicaRuntime(
         if (completion === undefined && attachment !== undefined) {
           tier.noteRefusedReadOnlyEdit(docKey, attachment);
         }
-        return "refused";
+        return "unapplied";
       }
       // The outgoing held editor keeps its live binding after detaching.
       // It can queue ordinary edits for the successor's source capture.
       if (completion !== undefined)
         return transportDetached
-          ? "refused"
-          : tier.admitReplay(docKey, completion, update, binding);
+          ? "unapplied"
+          : tier.admitReplayWithOutcome(docKey, completion, update, binding);
       return attachment === undefined
-        ? "refused"
-        : tier.admitLocalEdit(docKey, {
+        ? "unapplied"
+        : tier.admitLocalEditWithOutcome(docKey, {
             docGuid,
             attachment,
             update,
@@ -2521,7 +2534,15 @@ export function createEpicReplicaRuntime(
     },
     cancelArtifactBodyCarryAvailability: (docKey) =>
       tier.cancelCarryAvailability(docKey),
-    acceptArtifactBodyCarry: async (input, isCurrentTarget) => {
+    async acceptArtifactBodyCarry(input, isCurrentTarget) {
+      return (
+        (await runtime.acceptArtifactBodyCarryWithOutcome(
+          input,
+          isCurrentTarget,
+        )) === true
+      );
+    },
+    async acceptArtifactBodyCarryWithOutcome(input, isCurrentTarget) {
       const { artifactId, docGuid, generation } = input;
       // A read check needs the lane served, not writable.
       const readsOnly = input.admission === "read";
@@ -2543,13 +2564,13 @@ export function createEpicReplicaRuntime(
         input.admission !== "commit" &&
         input.admission !== "cancel"
       ) {
-        return false;
+        return "unapplied";
       }
-      const accepted = await tier.acceptExternalCarry(
+      const ruling = await tier.acceptExternalCarryWithOutcome(
         input,
         isCurrentAttachment,
       );
-      return accepted && isCurrentAttachment();
+      return ruling === true ? isCurrentAttachment() : ruling;
     },
     readArtifactBodyTakeoverSeed: ({ artifactId, cursor }) =>
       disposed || transportDetached
@@ -2718,4 +2739,5 @@ export function createEpicReplicaRuntime(
 
     materializedArtifactRoomIds: () => tier.materializedIds(),
   };
+  return runtime;
 }

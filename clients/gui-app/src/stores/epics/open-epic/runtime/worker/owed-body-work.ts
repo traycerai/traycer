@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { canApplyCompleteBodyUpdate } from "../body-update-preflight";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 import {
   readBodyBatchProof,
@@ -178,6 +179,7 @@ interface PlacementTarget {
   readonly attempt?: BodyCarryAttempt | undefined;
   readonly readSource: ReadSnapshot;
   readonly currentAttachment?: true;
+  readonly restageMissingDependencies?: boolean | undefined;
   readonly raw: Uint8Array | undefined;
   readonly authority: Y.Snapshot | null;
   readonly destinationGuid: string;
@@ -187,30 +189,72 @@ interface PlacementTarget {
 type Translate = (source: ArtifactBodyReplaySource, doc: Y.Doc) => Placement;
 
 interface BindingWork {
-  readonly writes: BodyWrite[];
+  // Each unresolved post owns one reference. Authority proof is permanent.
+  readonly writes: Map<BodyWrite, number>;
+  revision: number;
   readonly covered: Map<string, number>;
+}
+
+function retainWrite(
+  binding: BindingWork,
+  write: BodyWrite,
+  claims: number,
+): void {
+  if (!binding.writes.has(write)) binding.revision++;
+  binding.writes.set(write, claims);
 }
 
 /** Later cuts in one detached candidate can reuse its earlier translations.
  * Offering the batch makes its unproved writes available to other attempts.
  */
 export class BodyCarryAttempt {
-  private readonly pending = new Map<BindingWork, BodyWrite[]>();
+  private readonly pending = new Map<BindingWork, Set<BodyWrite>>();
+  private posts = 0;
+  private readonly revisions = new Map<BindingWork, number>();
 
-  writes(binding: BindingWork): readonly BodyWrite[] {
+  get current(): boolean {
+    for (const [binding, revision] of this.revisions)
+      if (binding.revision !== revision) return false;
+    return true;
+  }
+
+  observe(binding: BindingWork): void {
+    this.revisions.set(binding, binding.revision);
+  }
+
+  get mayHavePosted(): boolean {
+    return this.posts > 0;
+  }
+
+  writes(binding: BindingWork): Iterable<BodyWrite> {
     return this.pending.get(binding) ?? [];
   }
 
   reserve(binding: BindingWork, write: BodyWrite): void {
     const earlier = this.pending.get(binding);
-    if (earlier === undefined) this.pending.set(binding, [write]);
-    else earlier.push(write);
+    if (earlier === undefined) this.pending.set(binding, new Set([write]));
+    else earlier.add(write);
   }
 
-  offered(): void {
-    for (const [binding, writes] of this.pending)
-      binding.writes.push(...writes);
-    this.pending.clear();
+  offered(): () => void {
+    this.posts++;
+    for (const [binding, writes] of this.pending) {
+      for (const write of writes) {
+        retainWrite(binding, write, (binding.writes.get(write) ?? 0) + 1);
+      }
+      this.observe(binding);
+    }
+    // Only the call whose reply proves non-application relinquishes its claim.
+    return () => {
+      this.posts--;
+      for (const [binding, writes] of this.pending) {
+        for (const write of writes) {
+          const remaining = (binding.writes.get(write) ?? 0) - 1;
+          if (remaining > 0) binding.writes.set(write, remaining);
+          else if (binding.writes.delete(write)) binding.revision++;
+        }
+      }
+    };
   }
 }
 
@@ -221,7 +265,11 @@ export class OwedBodyWork {
   private retainBinding(binding: string | undefined) {
     const retained = this.bindings.get(binding);
     if (retained !== undefined) return retained;
-    const created: BindingWork = { writes: [], covered: new Map() };
+    const created: BindingWork = {
+      writes: new Map(),
+      revision: 0,
+      covered: new Map(),
+    };
     this.bindings.set(binding, created);
     return created;
   }
@@ -252,7 +300,7 @@ export class OwedBodyWork {
     if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
       return { kind: "unplaced" };
     const scratch = new Y.Doc({ guid: target.destinationGuid });
-    const reserved: BodyWrite[] = [];
+    const reserved = new Set<BodyWrite>();
     try {
       Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
       const updates: Uint8Array[] = [];
@@ -263,17 +311,18 @@ export class OwedBodyWork {
       });
       if (placed.kind === "unplaced") return placed;
       if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
-      if (reserved.length > 0) {
+      if (reserved.size > 0) {
         const binding = this.retainBinding(target.binding);
         for (const write of reserved) {
           if (
             target.attempt === undefined ||
             (target.authority !== null &&
               snapshotContainsBodyProof(target.authority, write.proof))
-          )
-            binding.writes.push(write);
-          else target.attempt.reserve(binding, write);
+          ) {
+            retainWrite(binding, write, Infinity);
+          } else target.attempt.reserve(binding, write);
         }
+        target.attempt?.observe(binding);
       }
       return placed;
     } finally {
@@ -285,7 +334,7 @@ export class OwedBodyWork {
     doc: Y.Doc,
     source: ArtifactBodyReplaySource,
     translate: Translate,
-    plan: { target: PlacementTarget; reserved: BodyWrite[] },
+    plan: { target: PlacementTarget; reserved: Set<BodyWrite> },
   ): Placement {
     const { raw, authority, destinationGuid, binding } = plan.target;
     const seed = Y.snapshot(doc);
@@ -306,7 +355,10 @@ export class OwedBodyWork {
     const retained =
       owner === undefined
         ? []
-        : [...owner.writes, ...(plan.target.attempt?.writes(owner) ?? [])];
+        : [
+            ...owner.writes.keys(),
+            ...(plan.target.attempt?.writes(owner) ?? []),
+          ];
     const prior = retained.filter(
       (write) =>
         write.sourceGuid === source.sourceDocGuid &&
@@ -327,6 +379,7 @@ export class OwedBodyWork {
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
       }
+      plan.reserved.add(write);
       account(write.bytes, write.proof);
       return true;
     };
@@ -340,7 +393,7 @@ export class OwedBodyWork {
         plan.target.currentAttachment === true ||
         destinationGuid === source.sourceDocGuid ||
         (from.sv.size > 0 && snapshotContainsSnapshot(Y.snapshot(doc), from));
-      let bytes: Uint8Array | null;
+      let bytes: Uint8Array | null = null;
       if (native) {
         bytes =
           raw !== undefined &&
@@ -348,6 +401,13 @@ export class OwedBodyWork {
           end === source.localUpdate
             ? raw
             : Y.diffUpdate(end, Y.encodeStateVectorFromUpdate(start));
+        if (
+          plan.target.restageMissingDependencies &&
+          !canApplyCompleteBodyUpdate(doc, bytes)
+        )
+          bytes = null;
+      }
+      if (bytes !== null) {
         Y.applyUpdate(doc, bytes);
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
@@ -366,7 +426,7 @@ export class OwedBodyWork {
       }
       if (bytes !== null) {
         const proof = readBodyBatchProof(bytes);
-        plan.reserved.push({
+        plan.reserved.add({
           sequence: source.includedLocalSequence,
           sourceGuid: source.sourceDocGuid,
           before: from,

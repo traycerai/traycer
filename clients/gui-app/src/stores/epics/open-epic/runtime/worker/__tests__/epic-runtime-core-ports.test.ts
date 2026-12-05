@@ -607,6 +607,39 @@ describe("bodies.materialize — the lease it stands on", () => {
     return { source, leases, releases };
   }
 
+  it("keeps a named update refusal ambiguous when custody lacks a projection receipt", async () => {
+    const { source } = leasedSource({
+      bodyAttachment: () => "attachment",
+      admitBodyUpdate: () => "worker-owned",
+      dirtyProjectionRevision: () => 0,
+    });
+    const ports = buildPorts(source);
+    const grant = await ports.bodies.materialize({
+      artifactId: "art-1",
+      sourceDocGuid: null,
+      binding: "binding",
+    });
+    if (grant === null || grant.attachment === undefined)
+      throw new Error("expected named body grant");
+
+    expect(
+      ports.bodies.admitUpdate?.({
+        docKey: grant.docKey,
+        docGuid: grant.docGuid,
+        attachment: grant.attachment,
+        binding: "binding",
+        localSequence: 1,
+        update: Uint8Array.of(1),
+      }),
+    ).toEqual({
+      outcome: {
+        kind: "dropped",
+        reason: "artifact body update could not be admitted",
+      },
+      admission: { kind: "refused" },
+    });
+  });
+
   it.each(["reacquire", "release"])(
     "keeps discard demand available for the new binding to %s",
     async (next) => {
@@ -670,6 +703,7 @@ describe("bodies.materialize — the lease it stands on", () => {
       ).toBe(false);
       expect(ports.bodies.admitUpdate?.(replay)).toMatchObject({
         admission: { kind: "refused" },
+        unapplied: true,
       });
       expect(
         ports.bodies.admitUpdate?.({

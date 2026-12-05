@@ -25,7 +25,11 @@ import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapte
 import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
-import type { ArtifactRoomColdState } from "../artifact-room-tier";
+import type {
+  ArtifactRoomColdState,
+  BodyCarryRuling,
+  BodyUpdateRuling,
+} from "../artifact-room-tier";
 import type {
   PendingChatCreation,
   PendingChatCreationCloudRow,
@@ -91,14 +95,14 @@ export interface EpicRuntimeCorePortSource {
   readOwedSources?(docKey: string): readonly OwedSource[];
   admitBodyUpdate?(
     input: RuntimeWorkerCallRequest<"body/update">,
-  ): Admission["kind"];
+  ): BodyUpdateRuling;
   readBodyTakeoverSeed?(
     input: RuntimeWorkerCallRequest<"body/takeover-seed">,
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
     isCurrentTarget: () => boolean,
-  ): Promise<boolean>;
+  ): Promise<BodyCarryRuling>;
   readBodyCarryManifest?(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
@@ -502,10 +506,12 @@ export function buildEpicRuntimeCorePorts(
 
   function refuseUpdate(
     reason: string,
+    unapplied: boolean,
   ): RuntimeWorkerCallResponse<"body/update"> {
     return {
       outcome: { kind: "dropped", reason },
       admission: { kind: "refused" },
+      ...(unapplied ? { unapplied: true } : {}),
     };
   }
 
@@ -529,21 +535,17 @@ export function buildEpicRuntimeCorePorts(
     );
   }
 
-  function admitBodyUpdate(
+  function admitNamedBodyUpdate(
     input: RuntimeWorkerCallRequest<"body/update">,
+    expected: WriteBinding,
   ): RuntimeWorkerCallResponse<"body/update"> {
-    const { binding: expected, completion, docKey } = input;
-    if (expected === undefined) {
-      return namedHolds.has(docKey)
-        ? refuseUpdate("artifact body update is missing its write binding")
-        : { outcome: source.sendBodyUpdate(input) };
-    }
+    const { completion, docKey } = input;
     if (
       completion === undefined
         ? !matchesLocalEdit(input)
         : !matchesBodyTarget(docKey, expected, completion.target)
     ) {
-      return refuseUpdate("artifact body grant was superseded");
+      return refuseUpdate("artifact body grant was superseded", true);
     }
     const receipts = namedHolds.get(docKey)?.receipts;
     const claim =
@@ -555,11 +557,15 @@ export function buildEpicRuntimeCorePorts(
     if (previous !== undefined) {
       return previous.claim === claim
         ? acceptUpdate(previous.admission)
-        : refuseUpdate("artifact body completion names a different cut");
+        : refuseUpdate("artifact body completion names a different cut", true);
     }
-    const admission = admitNamedEdit(input);
-    if (admission.kind === "refused") {
-      return refuseUpdate("artifact body update could not be admitted");
+    const ownership = source.admitBodyUpdate?.(input);
+    const admission = namedEditReceipt(ownership);
+    if (admission === null) {
+      return refuseUpdate(
+        "artifact body update could not be admitted",
+        ownership === "unapplied" || ownership === undefined,
+      );
     }
     if (completion !== undefined && claim !== undefined) {
       receipts?.set(completion.id, { claim, admission });
@@ -567,16 +573,13 @@ export function buildEpicRuntimeCorePorts(
     return acceptUpdate(admission);
   }
 
-  function admitNamedEdit(
-    input: RuntimeWorkerCallRequest<"body/update">,
-  ): Admission {
-    const ownership = source.admitBodyUpdate?.(input);
+  function namedEditReceipt(
+    ownership: BodyUpdateRuling | undefined,
+  ): Exclude<Admission, { kind: "refused" }> | null {
     if (ownership === "authority-covered") return { kind: ownership };
-    if (ownership !== "worker-owned") return { kind: "refused" };
+    if (ownership !== "worker-owned") return null;
     const dirtyRevision = source.dirtyProjectionRevision?.() ?? 0;
-    return dirtyRevision > 0
-      ? { kind: ownership, dirtyRevision }
-      : { kind: "refused" };
+    return dirtyRevision > 0 ? { kind: ownership, dirtyRevision } : null;
   }
 
   /**
@@ -906,12 +909,12 @@ export function buildEpicRuntimeCorePorts(
       acceptCarry: (input) => {
         const { artifactId, binding: expected, target, docGuid } = input;
         if (!matchesBodyBinding(expected) || target.docGuid !== docGuid) {
-          return Promise.resolve(false);
+          return Promise.resolve("unapplied");
         }
         return (
           source.acceptBodyCarry?.(input, () =>
             matchesBodyTarget(artifactId, expected, target),
-          ) ?? Promise.resolve(false)
+          ) ?? Promise.resolve("unapplied")
         );
       },
       readCarryManifest: (input) =>
@@ -978,7 +981,16 @@ export function buildEpicRuntimeCorePorts(
         source.applyBodyAwareness(docKey, frame, localClientId, docGuid);
       },
       sendUpdate: (input) => Promise.resolve(source.sendBodyUpdate(input)),
-      admitUpdate: admitBodyUpdate,
+      admitUpdate: (input) => {
+        if (input.binding !== undefined)
+          return admitNamedBodyUpdate(input, input.binding);
+        return namedHolds.has(input.docKey)
+          ? refuseUpdate(
+              "artifact body update is missing its write binding",
+              true,
+            )
+          : { outcome: source.sendBodyUpdate(input) };
+      },
     },
     mutations: {
       /**

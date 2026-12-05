@@ -29,6 +29,7 @@
  * a guarantee the store already owns and stating it in a second, weaker place.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
+import type { BodyCarryRuling } from "../artifact-room-tier";
 import type { RetainedChatCreation } from "../../pending-chat-creations";
 import {
   inertMutationResult,
@@ -126,7 +127,7 @@ export interface EpicRuntimeCorePorts {
     ): Promise<ArtifactBodyTakeoverSeed | null>;
     acceptCarry?(
       input: RuntimeWorkerCallRequest<"body/accept-carry">,
-    ): Promise<boolean>;
+    ): Promise<BodyCarryRuling>;
     readCarryManifest?(
       input: RuntimeWorkerCallRequest<"body/read-carry">,
     ): ArtifactBodyCarryManifest;
@@ -493,10 +494,13 @@ export function createEpicRuntimeWorkerCore(
         Promise.resolve(null)
       );
     },
-    acceptBodyCarry(input) {
+    async acceptBodyCarry(input) {
+      return serving && (await ports.bodies.acceptCarry?.(input)) === true;
+    },
+    acceptBodyCarryWithOutcome(input) {
       return (
         (serving ? ports.bodies.acceptCarry?.(input) : undefined) ??
-        Promise.resolve(false)
+        Promise.resolve("unapplied")
       );
     },
     readBodyCarryManifest(input) {
@@ -519,7 +523,10 @@ export function createEpicRuntimeWorkerCore(
           },
           ...(input.binding === undefined
             ? {}
-            : { admission: { kind: "refused" as const } }),
+            : {
+                admission: { kind: "refused" as const },
+                unapplied: true as const,
+              }),
         };
       }
       return (

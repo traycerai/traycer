@@ -1320,6 +1320,8 @@ export interface RuntimeWorkerCallMap {
       readonly covered: boolean;
       /** The worker reserved the named replica for the renderer's handoff. */
       readonly admitted?: true;
+      /** The worker refused before placing the carry. */
+      readonly unapplied?: true;
     };
   };
   /** Observe only an artifact whose outgoing body is held across takeover. */
@@ -1376,6 +1378,8 @@ export interface RuntimeWorkerCallMap {
     readonly response: {
       readonly outcome: SendOutcome;
       readonly admission?: Admission;
+      /** The worker refused before applying the named edit. */
+      readonly unapplied?: true;
     };
   };
 }
@@ -2327,10 +2331,15 @@ export const CALL_RESPONSE_PARSERS: {
   "body/accept-carry": (value) =>
     isRecord(value) &&
     typeof value.covered === "boolean" &&
-    (value.admitted === undefined || value.admitted === true)
+    (value.admitted === undefined || value.admitted === true) &&
+    (value.unapplied === undefined ||
+      (value.unapplied === true &&
+        !value.covered &&
+        value.admitted === undefined))
       ? {
           covered: value.covered,
           ...(value.admitted === true ? { admitted: true } : {}),
+          ...(value.unapplied === true ? { unapplied: true } : {}),
         }
       : null,
   "body/takeover-seed": (value) => {
@@ -2422,15 +2431,19 @@ export const CALL_RESPONSE_PARSERS: {
     if (!isRecord(value)) return null;
     const outcome = readBodySendOutcome(value.outcome);
     if (outcome === null) return null;
-    if (value.admission === undefined) return { outcome };
+    const { unapplied } = value;
+    if (value.admission === undefined)
+      return unapplied === undefined ? { outcome } : null;
     const admission = readBodyAdmission(value.admission);
     if (
       admission === null ||
-      (admission.kind === "refused") !== (outcome.kind === "dropped")
+      (admission.kind === "refused") !== (outcome.kind === "dropped") ||
+      (unapplied !== undefined &&
+        (unapplied !== true || admission.kind !== "refused"))
     ) {
       return null;
     }
-    return { outcome, admission };
+    return { outcome, admission, ...(unapplied === true ? { unapplied } : {}) };
   },
 };
 

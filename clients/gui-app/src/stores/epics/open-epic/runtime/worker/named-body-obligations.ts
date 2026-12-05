@@ -26,6 +26,7 @@ import {
   canApplyBodyEdit,
   deferUntilUnsyncedExitFenceReleased,
 } from "@/lib/windows/unsynced-exit-fence";
+import type { BodyCarryAttempt } from "./owed-body-work";
 import { joinUpdates } from "./join-updates";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
 import * as Y from "yjs";
@@ -50,6 +51,7 @@ export interface OwedRendererEdit {
 }
 
 export interface StagedBodySettlement {
+  readonly attempt?: BodyCarryAttempt;
   readonly update: Uint8Array;
   readonly completion: ReplayCompletion;
 }
@@ -89,6 +91,7 @@ interface PendingSettlement extends RendererPlacement {
   cursor: number;
   sending: boolean;
   awaitingSubmission: boolean;
+  needsFreshSeed: boolean;
 }
 
 interface RendererEdit extends OwedRendererEdit {
@@ -287,6 +290,7 @@ interface Options {
     readonly target: BodyTarget;
     readonly edit: { readonly sequence: number; readonly update: Uint8Array };
     readonly completion: ReplayCompletion | undefined;
+    readonly attempt?: BodyCarryAttempt | undefined;
   }) => Promise<Admission>;
   readonly install: (input: {
     readonly key: string;
@@ -871,6 +875,7 @@ export function createNamedBodyObligations(options: Options) {
         target: completion.target,
         edit: { sequence: pending.sequence, update },
         completion,
+        attempt: pending.staged.attempt,
       })
       .then(
         (receipt) => finishSettlement(room, pending, expected, receipt),
@@ -895,6 +900,15 @@ export function createNamedBodyObligations(options: Options) {
     if (current) {
       pending.sending = false;
       if (receipt === null || receipt.kind === "refused") {
+        const attempt = pending.staged.attempt;
+        if (
+          attempt !== undefined &&
+          (!attempt.mayHavePosted || !attempt.current)
+        ) {
+          pending.needsFreshSeed = true;
+          if (!attempt.mayHavePosted)
+            room.submissions.delete(pending.staged.completion.id);
+        }
         if (room.cursor > pending.cursor) drive(room);
       } else if (room.pending === null) {
         drive(room);
@@ -1077,6 +1091,7 @@ export function createNamedBodyObligations(options: Options) {
               cursor: room.cursor,
               sending: false,
               awaitingSubmission: true,
+              needsFreshSeed: false,
             };
     } catch (error: unknown) {
       room.displayed = previous;
@@ -1212,7 +1227,7 @@ export function createNamedBodyObligations(options: Options) {
       return;
     const installed = room.displayed;
     const pending = room.pending;
-    if (usableDisplay(room) !== null) {
+    if (usableDisplay(room) !== null && !pending?.needsFreshSeed) {
       if (
         pending !== null &&
         pending.staged.completion.target.hold === room.hold
@@ -1691,14 +1706,17 @@ export function createNamedBodyObligations(options: Options) {
       if (room.attempt !== null) {
         room.attempt.frames.push(frame);
       } else if (
-        room.unreadable !== null &&
         frame.kind === "update" &&
-        sameProof(room.desired, frame.source)
+        sameProof(room.desired, frame.source) &&
+        (room.unreadable !== null ||
+          (room.hold !== null && room.hold !== room.displayed?.hold) ||
+          room.pending?.needsFreshSeed ||
+          room.pending?.sending)
       ) {
-        // The host changed the body whose install was refused. It may no
-        // longer hold what this app cannot read, so read it again.
+        // A newer worker seed can make a refused install or post placeable.
+        // If its answer is still in flight, finishSettlement consumes this wake.
         room.cursor += 1;
-        drive(room);
+        if (!room.pending?.sending) drive(room);
       }
     },
     noteDirtyRevision(revision: number, dirty: boolean): void {
