@@ -1,4 +1,5 @@
 import { afterEach, vi } from "vitest";
+import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
 import { launchDesktopDraftWindow } from "./desktop-draft-window";
 import { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { LandingSendsTestMain } from "./landing-sends-test-main";
@@ -23,6 +24,7 @@ export const base = { hasBinaryPayload: false as const, ...address };
 export const target = { hostId: identity.hostId, accountId: identity.userId };
 
 export interface Renderer {
+  readonly landingSends: LandingSendsBridge;
   readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
   readonly chat: typeof import("@/stores/chats/__tests__/chat-session-test-support");
   readonly port: typeof import("@/lib/persist/landing-sends-port");
@@ -87,7 +89,8 @@ export function createMirroredDraftDeliveryHarness() {
       installDesktopUndeliveredSends(sends.bridgeFor(windowId));
     }
     const port = await import("@/lib/persist/landing-sends-port");
-    port.installDesktopLandingSends(ledger.openWindow(windowId).landingSends);
+    const { landingSends } = ledger.openWindow(windowId);
+    port.installDesktopLandingSends(landingSends);
     const { useAuthStore } = await import("@/stores/auth/auth-store");
     useAuthStore.setState({
       status: "signed-in",
@@ -103,6 +106,7 @@ export function createMirroredDraftDeliveryHarness() {
     const session = chat.createLegacyChatSessionHarness(identity);
     cleanup.push(() => session.handle.dispose());
     return {
+      landingSends,
       session,
       chat,
       port,
