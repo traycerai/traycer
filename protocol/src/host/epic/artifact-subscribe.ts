@@ -409,6 +409,7 @@ export type ArtifactBodySyncState = z.infer<typeof artifactBodySyncStateSchema>;
  * changes. It describes the body the most recent `doc` frame seeded: a client
  * forgets it on every `doc` and every `unavailable` frame, and the host
  * re-sends it after the next `doc`.
+ * A syncing frame may also precede the first doc; clients that ignore it there lose nothing.
  */
 const artifactSubscribeBodySyncFrameSchemaV11 = lazySchema(() =>
   z.object({

@@ -52,6 +52,8 @@ const BODY_PROOF_FIELDS = [
 
 export interface EpicRoomsReplicaSources {
   readonly environment: RuntimeEnvironment;
+  /** Pool seeds re-state sync explicitly; retain it until that statement. */
+  readonly retainBodySyncOnSeed?: boolean;
   readonly session: EpicSessionFacts;
   readonly tier: ArtifactRoomTier;
   readonly sink: ProjectionSink<EpicRoomsProjection>;
@@ -205,9 +207,8 @@ export function createEpicRoomsReplica(
    * Rooms whose `ready` body the host is still reconciling with the cloud.
    * Room-keyed and fanned out at publish for the same reason availability is.
    *
-   * Bounded by `availabilityByRoom`: an entry is only ever added for a room
-   * that is `ready`, and dropped by every snapshot (the host re-states the
-   * state after each seed), every non-ready transition, and every reset.
+   * The pool can state syncing before the first seed; other hosts state it
+   * only for ready rooms. Non-ready transitions and resets drop the entry.
    */
   const bodySyncingByRoom = new Set<string>();
   const readOnlyByRoom = new Set<string>();
@@ -560,6 +561,13 @@ export function createEpicRoomsReplica(
     });
   }
 
+  function prepareBodySyncForSnapshot(artifactRoomId: string): void {
+    // Pool seeds re-state sync after the body. Retain a pending gate across
+    // those two frames so an older seed cannot briefly claim to be current.
+    if (sources.retainBodySyncOnSeed !== true)
+      bodySyncingByRoom.delete(artifactRoomId);
+  }
+
   function applySnapshot(event: {
     readonly artifactRoomId: string;
     readonly update: Uint8Array;
@@ -571,10 +579,7 @@ export function createEpicRoomsReplica(
     readonly readOnly?: true;
     readonly docGuid: string | null;
   }): void {
-    // A seed replaces the body the sync state described. The host re-states
-    // it right after this frame, so forgetting it here cannot leave a stale
-    // "syncing" over a body that has since synced.
-    bodySyncingByRoom.delete(event.artifactRoomId);
+    prepareBodySyncForSnapshot(event.artifactRoomId);
     if (event.readOnly === true) {
       // A read-only seed revokes this room's write authority. Fence prepared
       // commits before replacing the replica or publishing the projection.
@@ -670,6 +675,8 @@ export function createEpicRoomsReplica(
     retryingNamedBody: boolean,
   ): void {
     const current = availabilityByRoom.get(artifactRoomId);
+    const clearedSync =
+      availability !== "ready" && bodySyncingByRoom.has(artifactRoomId);
     if (
       retryingNamedBody &&
       current === "ready" &&
@@ -696,7 +703,10 @@ export function createEpicRoomsReplica(
     // state object from its updater here, which zustand reads as "no change"
     // and skips the notification round entirely - not merely a render the
     // selectors would have skipped.
-    if (current === availability) return;
+    if (current === availability) {
+      if (clearedSync) publishAvailability();
+      return;
+    }
     if (availability !== "ready") invalidateBindings();
     availabilityByRoom.set(artifactRoomId, availability);
     // Ungated for the same reason: a room leaving `ready` invalidates bindings,
@@ -711,6 +721,8 @@ export function createEpicRoomsReplica(
   ): void {
     const { artifactRoomId, state } = event;
     if (state === "reset" || state === "released") {
+      if (sources.retainBodySyncOnSeed === true)
+        bodySyncingByRoom.delete(artifactRoomId);
       bodyGenerationByRoom.delete(artifactRoomId);
       authorityProofByRoom.delete(artifactRoomId);
       const watch = takeoverSeeds.get(artifactRoomId);
@@ -730,11 +742,13 @@ export function createEpicRoomsReplica(
     artifactRoomId: string,
     state: "syncing" | "synced",
   ): void {
-    // Only a SERVED body has a sync state. A frame for a room this replica
-    // does not hold as `ready` describes a body it is not showing - the host
-    // sends it after the `doc` it describes, so this is a reordering or a
-    // late frame, and the next seed re-states it.
-    if (availabilityByRoom.get(artifactRoomId) !== "ready") return;
+    // A pool may state an already-known outstanding head before its first
+    // seed. Preserve it until the subsequent post-seed statement.
+    if (
+      availabilityByRoom.get(artifactRoomId) !== "ready" &&
+      !(sources.retainBodySyncOnSeed === true && state === "syncing")
+    )
+      return;
     if (state === "syncing") {
       bodySyncingByRoom.add(artifactRoomId);
     } else {
@@ -882,7 +896,8 @@ export function createEpicRoomsReplica(
       sink.read().artifactRooms.stateByArtifactId[artifactId] ?? "unavailable",
 
     dropAllOnViewerDowngrade(): boolean {
-      const hadRoomState = availabilityByRoom.size > 0;
+      const hadRoomState =
+        availabilityByRoom.size > 0 || bodySyncingByRoom.size > 0;
       tier.clearAllPending("permission-loss");
       tier.destroyAll(false);
       // The ROOM-KEYED state, not just the published projection. Publishing an
