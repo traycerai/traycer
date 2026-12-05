@@ -311,6 +311,99 @@ describe("return admission during other decisions", () => {
       s.authority.dispose();
     },
   );
+  it.each(["expired-failure", "expired-success", "stopped"] as const)(
+    "preserves earned pool credit across a %s current-local ensure completion in both orders",
+    async (condition) => {
+      for (const order of ["timer-first", "completion-first"] as const) {
+        const completions: Array<() => void> = [];
+        const s = scene({
+          hostIds: ["a", "b", "c", "d"],
+          preferred: null,
+          poolConfigured: true,
+          localHostEnsure: {
+            ensureReady: () =>
+              new Promise((resolve) =>
+                completions.push(() =>
+                  resolve(
+                    condition === "expired-success"
+                      ? { ok: true }
+                      : { ok: false, deferred: false, reason: "fixture" },
+                  ),
+                ),
+              ),
+          },
+        });
+        for (const host of ["a", "b", "c"]) s.answer(host);
+        for (const host of ["a", "b", "c"]) {
+          s.drop(host);
+          s.refuse(host);
+        }
+        const rows = ["a", "b", "c", "d"].map((host) =>
+          fleetHost(host, "remote"),
+        );
+        s.authority.fleet.publish(0, "l", [...rows, fleetHost("l", "local")]);
+        expect(completions).toHaveLength(1);
+        if (condition !== "stopped")
+          s.clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS - RETURN_MS);
+        else
+          s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+            kind: "final-stop",
+            hostId: "l",
+            hostInstanceId: "stopped-l",
+            at: s.clock.now(),
+          });
+        s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+          kind: "dial",
+          hostId: "a",
+          attemptId: "a-proof",
+          outcome: "success",
+          absentParkId: null,
+          transportKind: "remote-relay",
+          at: s.clock.now(),
+        });
+        s.clock.advance(15_000);
+        s.answer("b");
+        s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+          kind: "compat",
+          hostId: "b",
+          probedOnSessionId: "b-2",
+          hostVersion: "2",
+          verdict: "compatible",
+          incompatibility: null,
+          at: s.clock.now(),
+        });
+        s.clock.advance(4_000);
+        s.answer("a");
+        s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+          kind: "compat",
+          hostId: "a",
+          probedOnSessionId: "a-2",
+          hostVersion: "2",
+          verdict: "compatible",
+          incompatibility: null,
+          at: s.clock.now(),
+        });
+        const seen: unknown[] = [];
+        s.engine.onSelectionChanged(({ change }) => {
+          if (change.returnedToLeftHost) {
+            seen.push(change.servingPeer);
+            s.drop("b");
+          }
+        });
+        if (order === "timer-first") s.clock.advance(1_000);
+        else s.clock.elapseWithoutFiring(1_000);
+        completions.shift()?.();
+        await Promise.resolve();
+        s.clock.advance(0);
+        expect(seen).toEqual([computer("b")]);
+        expect(s.effective()).toBe("a");
+        expect(s.servingPeer()).toEqual(computer("a"));
+        s.clock.advance(4_999);
+        expect(s.servingPeer()).toEqual(computer("a"));
+        s.authority.dispose();
+      }
+    },
+  );
   it.each(["timer-first", "fleet-first"] as const)(
     "settles a due gone window before an equal local retry in %s order",
     async (order) => {

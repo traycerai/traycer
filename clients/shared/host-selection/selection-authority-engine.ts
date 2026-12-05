@@ -3881,7 +3881,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const dueContext = this.dueWindowContext();
     const localLease = this.leaseFor(token.hostId, this.leases);
     const preserveCredit =
-      (token.hostId !== this.fleet.localHostId ||
+      (expired ||
+        token.hostId !== this.fleet.localHostId ||
+        (!ok && this.evidence.get(token.hostId)?.finalStop === true) ||
         (localLease?.status === "dead" &&
           localLease.dead.reason === "incompatible")) &&
       this.canSettlePoolCreditBeforeFleet(this.fleet, now);
