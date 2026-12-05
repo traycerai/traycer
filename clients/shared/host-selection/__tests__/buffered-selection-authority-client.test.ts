@@ -239,6 +239,41 @@ class FakeTransport implements SelectionAuthorityClientTransport {
 // -------------------------------------------------------------------- tests
 
 describe("BufferedSelectionAuthorityClient - buffer then replay", () => {
+  it("keeps a covered return notice through a serving-only selection revision", async () => {
+    const transport = new FakeTransport([1]);
+    const client = new BufferedSelectionAuthorityClient(
+      transport,
+      silentAuthorityLog,
+    );
+    const attach = client.attach(SELECTION_AUTHORITY_CONTRACT_VERSION, []);
+    const change: SelectionChange = {
+      ...selectionChangeStub(),
+      effectiveHostId: "a",
+      previousEffectiveHostId: "b",
+      cause: "recovery",
+      returnedToLeftHost: true,
+      servingPeer: { kind: "pool" },
+    };
+    transport.emitSelection({ revision: 1, change });
+    transport.emitSelection({
+      revision: 2,
+      change: {
+        ...change,
+        previousEffectiveHostId: "a",
+        returnedToLeftHost: false,
+        servingPeer: { kind: "computer", hostId: "b" },
+      },
+    });
+    transport.resolveLastAttach({
+      ok: true,
+      incarnationId: "inc",
+      snapshot: { ...snapshotAt(2), effectiveHostId: "a" },
+    });
+    const result = await attach;
+    if (!result.ok) throw new Error("attach refused");
+    expect(result.returnNotice?.revision).toBe(1);
+    client.dispose();
+  });
   it("buffers events delivered before attach resolves, drops those at/below the snapshot revision, and replays the rest interleaved in ascending revision order", async () => {
     const transport = new FakeTransport([5]);
     const client = new BufferedSelectionAuthorityClient(

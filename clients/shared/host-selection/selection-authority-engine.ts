@@ -1202,7 +1202,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // from a lease callback, say) mints its `reattachRequired` at a revision
     // ABOVE this snapshot - which is what lets the client keep the trigger
     // instead of discarding it as already covered.
-    this.stage("failover", false);
+    this.stage("failover", false, null);
     const result: SelectionAttachResult = {
       ok: true,
       incarnationId,
@@ -2508,7 +2508,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // One transaction: the state batch is staged first and the trigger after
     // it, so the trigger's revision is strictly above every event of the
     // commit it follows - then both are delivered in that order.
-    this.stage(cleared ? "deregister-clear" : "fleet-shift", false);
+    this.stage(cleared ? "deregister-clear" : "fleet-shift", false, null);
     this.stageReattachRequired();
     this.drain();
   }
@@ -2615,7 +2615,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
               lease.hostId !== targetHostId &&
               lease.hostId !== localHostId &&
               lease.status === "connecting" &&
-              !this.hasProvedAliveAtLeastOnce(lease.hostId)
+              (!this.hasProvedAliveAtLeastOnce(lease.hostId) ||
+                (lease.hostId !== this.selection.effectiveHostId &&
+                  this.leaseFor(this.selection.effectiveHostId, leases)
+                    ?.status === "dead"))
             ),
         )
       : leases;
@@ -4146,8 +4149,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private settleDueReturnBeforeFleet(deferDelivery: boolean): boolean {
     const deadline = this.scheduledDeadline;
     const now = this.options.clock.now();
-    if (deadline === null || deadline > now || this.departures.length === 0)
-      return !this.disposed;
+    if (deadline === null || deadline > now) return !this.disposed;
     const previousHold = this.coldStartHold;
     const previousDamping = this.pendingDampingDeadline;
     const previousToken = this.localEnsureToken;
@@ -4185,11 +4187,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (
       hostId === null ||
       this.leaseFor(hostId, leases)?.status !== "ready" ||
-      !this.departures.some((entry) => entry.hostId === hostId)
+      hostId === this.selection.effectiveHostId ||
+      (!this.departures.some((entry) => entry.hostId === hostId) &&
+        this.leaseFor(this.selection.effectiveHostId, leases)?.status !==
+          "dead")
     )
       return !this.disposed;
     this.clearDeadlineTimer();
-    this.stage("failover", true);
+    this.stage("failover", true, leases);
     if (!deferDelivery) this.drain();
     return !this.disposed;
   }
@@ -4198,8 +4203,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (this.disposed) return false;
     if (
       this.returnReady !== null &&
-      this.scheduledDeadline ===
-        this.returnReady.since + FAILOVER_CANDIDATE_STABILITY_MS &&
+      this.returnReady.since + FAILOVER_CANDIDATE_STABILITY_MS <=
+        this.options.clock.now() &&
+      this.scheduledDeadline !== null &&
       this.scheduledDeadline <= this.options.clock.now()
     )
       return this.settleDueReturnBeforeFleet(deferDelivery);
@@ -4208,7 +4214,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.scheduledDeadline <= this.options.clock.now()
     ) {
       this.clearDeadlineTimer();
-      if (deferDelivery) this.stage("failover", false);
+      if (deferDelivery) this.stage("failover", false, null);
       else this.commit("failover");
     }
     return !this.disposed;
@@ -4260,7 +4266,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * nested commit appends AFTER the batch in flight instead of splitting it.
    */
   private commit(cause: SelectionChangeCause): void {
-    this.stage(cause, false);
+    this.stage(cause, false, null);
     this.drain();
   }
 
@@ -4269,7 +4275,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * caller that must seal a result against re-entrancy (see `attach`) can read
    * its snapshot between staging and draining.
    */
-  private stage(cause: SelectionChangeCause, preserveServing: boolean): void {
+  private stage(
+    cause: SelectionChangeCause,
+    preserveServing: boolean,
+    previewLeases: readonly HostLeaseSnapshot[] | null,
+  ): void {
     // Leases FIRST: derivation is a function of them, so computing the
     // selection off the previously-emitted set would answer one transaction
     // late. Emission order is still selection-then-leases (consecutive
@@ -4285,10 +4295,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // keeps both answers from the same instant; the alternative - deciding
     // ensure from raw evidence - would duplicate the arm order that IS the
     // evidence hierarchy.
-    const initialLeases = this.deriveLeases(now, cause, false);
-    const leases = this.requestLocalEnsureIfDown(initialLeases, now)
-      ? this.deriveLeases(now, cause, false)
-      : initialLeases;
+    const initialLeases = previewLeases ?? this.deriveLeases(now, cause, false);
+    const leases =
+      previewLeases === null &&
+      this.requestLocalEnsureIfDown(initialLeases, now)
+        ? this.deriveLeases(now, cause, false)
+        : initialLeases;
     this.trackUsability(leases, now);
     const derived = this.deriveSelection(
       leases,

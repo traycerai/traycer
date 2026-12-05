@@ -142,78 +142,176 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
-  it("does not start an outgoing local ensure during a fleet preview", async () => {
-    const clock = createFakeAuthorityClock(0);
-    const hosts = [fleetHost("a", "remote"), fleetHost("b", "remote")];
-    const completions: Array<(ok: boolean) => void> = [];
-    const authority = createTestAuthority({
-      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
-      initialIdentityKey: "acct",
-      clock,
-      localHostEnsure: {
-        ensureReady: () =>
-          new Promise((resolve) =>
-            completions.push((ok) =>
-              resolve(
-                ok
-                  ? { ok: true }
-                  : { ok: false, reason: "test", deferred: false },
+  it.each(["evidence", "reattach"] as const)(
+    "settles a gone window at the pool-credit tie before %s",
+    (observation) => {
+      const s = scene({
+        hostIds: ["a", "b", "c"],
+        preferred: null,
+        poolConfigured: true,
+      });
+      s.answer("a");
+      s.drop("a");
+      s.refuse("a");
+      s.answer("b");
+      s.drop("b");
+      s.clock.advance(85_000);
+      s.answer("c");
+      expect(s.effective()).toBe("b");
+      expect(s.servingPeer()).toEqual({ kind: "pool" });
+      s.clock.elapseWithoutFiring(5_000);
+      if (observation === "evidence") s.answer("b");
+      else
+        s.engine.attach(WINDOW, {
+          attachSeq: s.engine.allocateAttachSeq(WINDOW),
+          callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+          liveSessions: [
+            {
+              hostId: "pool",
+              sessionId: "pool-s",
+              transportKind: "pool-direct",
+            },
+            { hostId: "b", sessionId: "b-2", transportKind: "remote-relay" },
+            { hostId: "c", sessionId: "c-1", transportKind: "remote-relay" },
+          ],
+        });
+      s.clock.advance(0);
+      expect(s.effective()).toBe("c");
+      expect(s.engine.snapshot().awaitedHostIds).toContain("b");
+      s.authority.dispose();
+    },
+  );
+  it("does not spend pool credit when an earlier unrelated timer is overdue", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: true,
+    });
+    s.answer("a");
+    s.clock.advance(19_999);
+    s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+      kind: "restart-intent",
+      hostId: "c",
+      tombstoneId: "restart-c",
+      expiresAt: null,
+      at: s.clock.now(),
+    });
+    s.clock.advance(75_000 - 19_999);
+    s.drop("a");
+    s.refuse("a");
+    s.answer("b");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.clock.elapseWithoutFiring(5_000);
+    s.drop("b");
+    expect(s.effective()).toBe("b");
+    expect(s.servingPeer()).toEqual({ kind: "pool" });
+    s.authority.dispose();
+  });
+  it("prefers a ready automatic fallback over a disconnected compatible host", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c", "d"],
+      preferred: "a",
+      poolConfigured: false,
+    });
+    for (const host of ["a", "b", "c", "d"]) s.answer(host);
+    for (const host of ["b", "d"])
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, {
+        kind: "compat",
+        hostId: host,
+        probedOnSessionId: `${host}-1`,
+        hostVersion: "2",
+        verdict: "compatible",
+        incompatibility: null,
+        at: s.clock.now(),
+      });
+    s.drop("d");
+    s.drop("a");
+    s.refuse("a");
+    s.answer("a");
+    s.clock.advance(1_000);
+    expect(s.effective()).toBe("b");
+    s.drop("b");
+    s.refuse("b");
+    expect(s.effective()).toBe("c");
+    expect(s.servingPeer()).toEqual(computer("c"));
+    s.authority.dispose();
+  });
+  it.each([null, "a"] as const)(
+    "does not start an outgoing local ensure during a fleet preview (preferred %s)",
+    async (preferred) => {
+      const clock = createFakeAuthorityClock(0);
+      const hosts = [fleetHost("a", "remote"), fleetHost("b", "remote")];
+      const completions: Array<(ok: boolean) => void> = [];
+      const authority = createTestAuthority({
+        initialFleet: { identityGeneration: 0, localHostId: null, hosts },
+        initialIdentityKey: "acct",
+        seedPreferred: preferred,
+        clock,
+        localHostEnsure: {
+          ensureReady: () =>
+            new Promise((resolve) =>
+              completions.push((ok) =>
+                resolve(
+                  ok
+                    ? { ok: true }
+                    : { ok: false, reason: "test", deferred: false },
+                ),
               ),
             ),
-          ),
-      },
-    });
-    const engine = authority.engine;
-    const attached = engine.attach(WINDOW, {
-      attachSeq: engine.allocateAttachSeq(WINDOW),
-      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
-      liveSessions: [],
-    });
-    if (!attached.ok) throw new Error("attach refused");
-    const session = (
-      hostId: string,
-      sessionId: string,
-      transition: "established" | "lost",
-    ) =>
-      engine.ingestEvidence(WINDOW, attached.incarnationId, {
-        kind: "session",
-        hostId,
-        sessionId,
-        transition,
-        transportKind: "remote-relay",
-        at: clock.now(),
+        },
       });
-    const refuse = (hostId: string) => {
-      for (let i = 0; i < 3; i++)
+      const engine = authority.engine;
+      const attached = engine.attach(WINDOW, {
+        attachSeq: engine.allocateAttachSeq(WINDOW),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [],
+      });
+      if (!attached.ok) throw new Error("attach refused");
+      const session = (
+        hostId: string,
+        sessionId: string,
+        transition: "established" | "lost",
+      ) =>
         engine.ingestEvidence(WINDOW, attached.incarnationId, {
-          kind: "dial",
+          kind: "session",
           hostId,
-          attemptId: `${hostId}-${i}`,
-          outcome: "confirmed-refusal",
-          absentParkId: null,
+          sessionId,
+          transition,
           transportKind: "remote-relay",
           at: clock.now(),
         });
-    };
-    session("a", "a1", "established");
-    session("b", "b1", "established");
-    session("a", "a1", "lost");
-    refuse("a");
-    authority.fleet.publish(0, "l1", [...hosts, fleetHost("l1", "local")]);
-    refuse("l1");
-    expect(completions).toHaveLength(1);
-    completions[0]?.(false);
-    await Promise.resolve();
-    clock.advance(10_000);
-    session("a", "a2", "established");
-    clock.elapseWithoutFiring(20_000);
-    authority.fleet.publish(0, "l2", [hosts[1]!, fleetHost("l2", "local")]);
-    expect(completions).toHaveLength(2);
-    completions[1]?.(true);
-    await Promise.resolve();
-    expect(completions).toHaveLength(2);
-    authority.dispose();
-  });
+      const refuse = (hostId: string) => {
+        for (let i = 0; i < 3; i++)
+          engine.ingestEvidence(WINDOW, attached.incarnationId, {
+            kind: "dial",
+            hostId,
+            attemptId: `${hostId}-${i}`,
+            outcome: "confirmed-refusal",
+            absentParkId: null,
+            transportKind: "remote-relay",
+            at: clock.now(),
+          });
+      };
+      session("a", "a1", "established");
+      session("b", "b1", "established");
+      session("a", "a1", "lost");
+      refuse("a");
+      authority.fleet.publish(0, "l1", [...hosts, fleetHost("l1", "local")]);
+      refuse("l1");
+      expect(completions).toHaveLength(1);
+      completions[0]?.(false);
+      await Promise.resolve();
+      clock.advance(10_000);
+      session("a", "a2", "established");
+      clock.elapseWithoutFiring(20_000);
+      authority.fleet.publish(0, "l2", [hosts[1]!, fleetHost("l2", "local")]);
+      expect(completions).toHaveLength(2);
+      completions[1]?.(true);
+      await Promise.resolve();
+      expect(completions).toHaveLength(2);
+      authority.dispose();
+    },
+  );
   it("preserves pool credit when loss coincides with a due return", () => {
     const s = scene({
       hostIds: ["a", "b", "c", "d"],

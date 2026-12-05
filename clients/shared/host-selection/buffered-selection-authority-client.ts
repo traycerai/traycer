@@ -203,14 +203,23 @@ export class BufferedSelectionAuthorityClient implements SelectionAuthorityClien
         const covered = this.buffer
           .filter((entry) => entry.revision <= result.snapshot.revision)
           .sort((left, right) => left.revision - right.revision);
-        const selection = covered
-          .filter((entry) => entry.kind === "selection")
-          .at(-1);
+        const selections = covered.filter(
+          (entry) => entry.kind === "selection",
+        );
+        const selection = selections.findLast(
+          (entry) => entry.event.change.returnedToLeftHost === true,
+        );
         const notice =
           selection?.kind === "selection" &&
           selection.event.change.returnedToLeftHost === true &&
           selection.event.change.effectiveHostId ===
             result.snapshot.effectiveHostId &&
+          !selections.some(
+            (entry) =>
+              entry.revision > selection.revision &&
+              entry.event.change.effectiveHostId !==
+                selection.event.change.effectiveHostId,
+          ) &&
           !this.buffer.some(
             (entry) =>
               entry.kind === "reattach" && entry.revision > selection.revision,
