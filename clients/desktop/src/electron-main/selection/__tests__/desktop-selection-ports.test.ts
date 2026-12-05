@@ -2867,10 +2867,17 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         pinnedKey: C1S_NEW_S,
         offeredKey: C1S_OLD_S,
       });
-      for (const push of published) {
-        const row = push.response.hosts.find((host) => host.hostId === "remote-host");
-        if (row !== undefined) expect(row.publicKey).toBe(C1S_NEW_S);
-      }
+      // The winner's row is what stays published, with its own metadata and
+      // keys, not the stale read's.
+      const final = published
+        .at(-1)
+        ?.response.hosts.find((host) => host.hostId === "remote-host");
+      expect(final).toMatchObject({
+        hostId: "remote-host",
+        publicKey: C1S_NEW_S,
+        pqPublicKey: pqKeyWire("pq-NEW"),
+        status: keyed(C1S_NEW_S, pqKeyWire("pq-NEW")).status,
+      });
       expect(
         published.some((push) =>
           push.response.hosts.some((host) => host.publicKey === C1S_OLD_S),

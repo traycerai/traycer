@@ -37,6 +37,7 @@ import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remot
 import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import {
   usePrListSubscription,
+  usePrListSubscriptionForClient,
   __resetPrListSubscriptionsForTesting,
 } from "../use-pr-list-subscription";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -389,11 +390,13 @@ describe("usePrListSubscription", () => {
 
   it("shows a subscription requested after its session's host key was learned as the existing closed-stream failure, through the real cache view and adapter", async () => {
     const sHex = staticKeyHex("pr-hook-retired");
-    // A session that does not report itself closed, so the hook still reaches
-    // the retired view and meets the late-subscribe reason itself.
+    // A real session closes when its key is learned; the host-explicit hook
+    // takes the (now closed) client as an argument and still reaches the
+    // retired view's late-subscribe reason through the same projector.
+    let closed = false;
     const session = {
       start: () => undefined,
-      isClosed: () => false,
+      isClosed: () => closed,
       isReady: () => true,
       isSilentFor: () => false,
       sendUnary: () => Promise.resolve({}),
@@ -422,7 +425,9 @@ describe("usePrListSubscription", () => {
       subscribeMethodSupport: () => () => undefined,
       noiseSuite: () => 1,
       terminalFatal: () => null,
-      close: () => undefined,
+      close: () => {
+        closed = true;
+      },
     };
     const view = acquireRemoteSession(
       {
@@ -440,25 +445,18 @@ describe("usePrListSubscription", () => {
     );
     acceptHostPqKeyForDial("host1", sHex, pqKeyWire("pr-hook-retired"));
     const adapter = new RemoteStreamClient(view);
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>
-        <StreamRuntimeContext.Provider
-          value={{ wsStreamClient: adapter, hostId: null, retain: null }}
-        >
-          {children}
-        </StreamRuntimeContext.Provider>
-      </QueryClientProvider>
-    );
+    expect(adapter.isClosed()).toBe(true);
 
     const { result } = renderHook(
       () =>
-        usePrListSubscription({
+        usePrListSubscriptionForClient({
           hostId: "host1",
           epicId: "epic1",
           mode: "foreground",
           enabled: true,
+          client: adapter,
         }),
-      { wrapper },
+      { wrapper: createWrapper() },
     );
 
     await waitFor(() => {
