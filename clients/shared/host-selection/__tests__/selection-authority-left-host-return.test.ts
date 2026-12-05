@@ -150,6 +150,59 @@ function computer(hostId: string): { kind: "computer"; hostId: string } {
 }
 
 describe("return admission during other decisions", () => {
+  it("records the offline incumbent when a due decision starts its local ensure", () => {
+    const s = scene({
+      hostIds: ["a", "b", "c"],
+      preferred: null,
+      poolConfigured: false,
+      localHostEnsure: { ensureReady: () => new Promise(() => {}) },
+    });
+    s.answer("a");
+    s.answer("b");
+    s.drop("a");
+    s.refuse("a");
+    s.answer("c");
+    s.authority.fleet.publish(0, "b", [
+      fleetHost("a", "remote"),
+      fleetHost("b", "local"),
+      fleetHost("c", "remote"),
+    ]);
+    const send = (evidence: SelectionEvidenceReport) =>
+      s.engine.ingestEvidence(WINDOW, s.incarnationId, evidence);
+    send({
+      kind: "restart-intent",
+      hostId: "a",
+      tombstoneId: "restart-a",
+      expiresAt: null,
+      at: s.clock.now(),
+    });
+    s.drop("b");
+    const refusal = (i: number) =>
+      send({
+        kind: "dial",
+        hostId: "b",
+        attemptId: `b-local-${i}`,
+        outcome: "confirmed-refusal",
+        absentParkId: null,
+        transportKind: "local-ws",
+        at: s.clock.now(),
+      });
+    refusal(0);
+    refusal(1);
+    s.clock.elapseWithoutFiring(RESTART_INTENT_EPISODE_MS);
+    refusal(2);
+    expect(s.effective()).toBe("c");
+    expect(s.engine.snapshot().awaitedHostIds).toContain("b");
+    s.authority.fleet.publish(0, null, [
+      fleetHost("a", "remote"),
+      fleetHost("b", "remote"),
+      fleetHost("c", "remote"),
+    ]);
+    s.answer("b");
+    s.clock.advance(RETURN_MS);
+    expect(s.effective()).toBe("b");
+    s.authority.dispose();
+  });
   it("starts the replacement local ensure when a listener supersedes an unstarted reservation", () => {
     const clock = createFakeAuthorityClock(0);
     const requests: Array<string | null> = [];

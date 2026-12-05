@@ -3519,6 +3519,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     previous: string | null,
     next: DerivedSelection,
     leases: readonly HostLeaseSnapshot[],
+    decisionLeases: readonly HostLeaseSnapshot[],
   ): void {
     const effective = next.effectiveHostId;
     if (
@@ -3544,7 +3545,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       !this.allowsAutomaticFallback(previous)
     )
       return;
-    const lease = this.leaseFor(previous, leases);
+    const lease = this.leaseFor(previous, decisionLeases);
     if (lease?.status === "dead" && lease.dead.reason === "offline") {
       this.departures.push({ hostId: previous, since: null });
     }
@@ -4215,7 +4216,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       };
     }
     return {
-      emittedCause: this.applyWindowDecision(cause, now, leases, derived),
+      emittedCause: this.applyWindowDecision(
+        cause,
+        now,
+        leases,
+        derived,
+        dueWindow === null ? leases : initialLeases,
+      ),
       startEnsure,
     };
   }
@@ -4225,6 +4232,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     now: number,
     leases: readonly HostLeaseSnapshot[],
     derived: DerivedSelection,
+    decisionLeases: readonly HostLeaseSnapshot[],
   ): SelectionChangeCause | null {
     let emittedCause: SelectionChangeCause | null = null;
     const previousEffectiveHostId = this.selection.effectiveHostId;
@@ -4251,13 +4259,21 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       derived.effectiveHostId !== previousEffectiveHostId &&
       this.leaseFor(derived.effectiveHostId, leases)?.status !== "ready" &&
       this.departures.some((entry) => entry.hostId === derived.effectiveHostId);
-    const previousLease = this.leaseFor(previousEffectiveHostId, leases);
+    const previousLease = this.leaseFor(
+      previousEffectiveHostId,
+      decisionLeases,
+    );
     const leftGone =
       previousEffectiveHostId !== null &&
       previousEffectiveHostId !== derived.effectiveHostId &&
       previousLease?.status === "dead" &&
       previousLease.dead.reason === "offline";
-    this.trackDepartures(previousEffectiveHostId, derived, leases);
+    this.trackDepartures(
+      previousEffectiveHostId,
+      derived,
+      leases,
+      decisionLeases,
+    );
     if (
       cause === "activate" &&
       derived.effectiveHostId === derived.targetHostId
