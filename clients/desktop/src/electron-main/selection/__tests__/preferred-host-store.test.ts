@@ -262,19 +262,36 @@ describe("DesktopPreferredHostStore", () => {
       // failing, not the read being untrustworthy. A capturing logger (not
       // `silentLog`) makes that distinction checkable by which message
       // actually fired.
-      const calls: string[] = [];
+      const warnings: { message: string; meta: unknown }[] = [];
+      const recoveries: string[] = [];
       const capturingLog = {
-        warn: (message: string): void => {
-          calls.push(message);
+        warn: (message: string, meta: unknown): void => {
+          warnings.push({ message, meta });
+        },
+        info: (message: string): void => {
+          recoveries.push(message);
         },
       };
       const store = new DesktopPreferredHostStore(filePath, capturingLog);
       expect(() => readFileSync(filePath, "utf8")).toThrow();
 
-      const activate = store.save("user-b", "host-2");
-      expect(activate.ok).toBe(false);
-      expect(calls).toContain("[selection-preferred] state file unreadable");
-      expect(calls).not.toContain("[selection-preferred] state write failed");
+      expect(store.save("user-b", "host-2")).toEqual({
+        ok: false,
+        reason: `preferred-host state file exists but could not be read: ${filePath}`,
+      });
+      for (let retry = 1; retry <= 20; retry += 1)
+        expect(store.save("user-b", "host-2").ok).toBe(false);
+      const error = { code: "EISDIR", name: "Error" };
+      expect(warnings).toEqual([
+        {
+          message: "[selection-preferred] state file unreadable",
+          meta: { error },
+        },
+        ...[10, 20].map((retries) => ({
+          message: "[selection-preferred] state file still held",
+          meta: { operation: "read", retries, error },
+        })),
+      ]);
 
       rmSync(filePath, { recursive: true, force: true });
       renameSync(parked, filePath);
@@ -285,6 +302,9 @@ describe("DesktopPreferredHostStore", () => {
       // to write "user-b" alone over every other identity's preference.
       expect(store.load("user-a")).toBe("host-1");
       expect(store.load("user-b")).toBeNull();
+      expect(recoveries).toEqual([
+        "[selection-preferred] state file available again",
+      ]);
     });
   });
 

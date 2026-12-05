@@ -102,14 +102,19 @@ async function reconcileOne(
     point: `before-action:${string}` | `after-action:${string}`,
   ) => Promise<void>,
 ): Promise<void> {
-  const ledger = session.journal.actions;
+  const { actions: ledger, source, destination } = session.journal;
   const action = ledger.find((entry) => entry.id === actionId);
   if (action === undefined)
     throw new Error(`ledger action ${actionId} vanished from the journal`);
   await checkpoint(`before-action:${actionId}`);
   let outcome: ExternalActionOutcome;
   try {
-    outcome = await reconcileExternalAction(action, direction, ledger);
+    outcome = await reconcileExternalAction(
+      [source.path, destination.path],
+      action,
+      direction,
+      ledger,
+    );
   } catch (error) {
     if (error instanceof EngineStop) throw error;
     throw new EngineStop(

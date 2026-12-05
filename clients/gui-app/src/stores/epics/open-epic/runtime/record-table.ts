@@ -427,6 +427,8 @@ export interface RecordTable<TRow, TSlice> {
    * and across an account transition.
    */
   retainedRow(rowKey: string): TRow | null;
+  /** Update retained presentation facts without changing their content sequence. */
+  mapRetainedRows(mapper: (row: TRow) => TRow): void;
   /**
    * The ingest counter as it stands now - the value a list request captures at
    * dispatch and passes back as `issuedAtSeq`. Monotonic, per session; every
@@ -692,6 +694,14 @@ export function createRecordTable<TRow, TSlice>(
     }),
     current: () => slice,
     retainedRow: (rowKey: string) => rows.get(rowKey) ?? null,
+    mapRetainedRows: (mapper) => {
+      for (const [key, row] of rows) {
+        const next = mapper(row);
+        if (next === row) continue;
+        accountRow(key, next);
+        rows.set(key, next);
+      }
+    },
     ingestSeq: () => ingestSeq,
     snapshotIncompleteSeq: () => snapshotIncompleteSeq,
     deltaIncompleteSeq: () => deltaIncompleteSeq,

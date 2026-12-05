@@ -1,7 +1,9 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
  * Imported tasks the user has not opened yet, keyed by epic id with the source
@@ -58,7 +60,7 @@ interface ImportedUnseenState {
 const IMPORTED_UNSEEN_PERSIST_KEY = persistKey(STORE_KEYS.sessionImportUnseen);
 
 export const useImportedUnseenStore = create<ImportedUnseenState>()(
-  persist(
+  persistRouted(
     (set, get) => {
       // True from a change until its write lands. A write that throws (storage
       // full) leaves the change in memory but not on disk, so the next mark
@@ -98,7 +100,7 @@ export const useImportedUnseenStore = create<ImportedUnseenState>()(
     },
     {
       ...basePersistOptions(IMPORTED_UNSEEN_PERSIST_KEY),
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({ unseen: state.unseen }),
     },
   ),

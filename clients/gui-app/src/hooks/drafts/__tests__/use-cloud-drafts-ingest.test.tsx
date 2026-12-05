@@ -137,6 +137,9 @@ vi.mock("@/lib/drafts/cloud-draft-reader", () => ({
 }));
 vi.mock("@/lib/drafts/draft-mirror-coordinator", () => {
   return {
+    captureDraftMirrorApplyLifetime: () => () => true,
+    readDesktopDraftMirrorAccountLifetime: () => null,
+    subscribeDraftMirrorSessions: () => () => undefined,
     cloudDraftHeadKey: (summary: CloudChatSummary): string =>
       `${summary.ownerHostId}:${summary.identity.taskId}:${summary.identity.ownerUserId}:${summary.identity.chatId}:${summary.headSha256}`,
     cloudDraftHeadSettled: (summary: CloudChatSummary): boolean =>

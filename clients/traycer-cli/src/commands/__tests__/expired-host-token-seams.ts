@@ -90,15 +90,20 @@ export function streamFactoryModule(): {
   createWhatwgStreamWebSocketFactory: () => {
     create: () => StubStreamWebSocket;
   };
+  createWhatwgStreamWebSocketFactoryWith: (
+    makeSocket: (url: string) => WebSocket,
+  ) => { create: () => StubStreamWebSocket };
 } {
+  const factory = () => ({
+    create: () => {
+      const door = live.door;
+      if (door === null) throw new Error("no case is open");
+      return door.accept();
+    },
+  });
   return {
-    createWhatwgStreamWebSocketFactory: () => ({
-      create: () => {
-        const door = live.door;
-        if (door === null) throw new Error("no case is open");
-        return door.accept();
-      },
-    }),
+    createWhatwgStreamWebSocketFactory: factory,
+    createWhatwgStreamWebSocketFactoryWith: () => factory(),
   };
 }
 
@@ -202,15 +207,20 @@ export function hostOwnershipModule<T extends object>(
 /** `whatwg-ws-factory`: every unary socket the real `callHostRpc` dials is the unary door's. */
 export function unaryFactoryModule(): {
   createWhatwgWebSocketFactory: () => { create: () => WebSocketLike };
+  createWhatwgWebSocketFactoryWith: (
+    makeSocket: (url: string) => WebSocket,
+  ) => { create: () => WebSocketLike };
 } {
+  const factory = () => ({
+    create: () => {
+      const door = liveUnary.door;
+      if (door === null) throw new Error("no case is open");
+      return door.accept();
+    },
+  });
   return {
-    createWhatwgWebSocketFactory: () => ({
-      create: () => {
-        const door = liveUnary.door;
-        if (door === null) throw new Error("no case is open");
-        return door.accept();
-      },
-    }),
+    createWhatwgWebSocketFactory: factory,
+    createWhatwgWebSocketFactoryWith: () => factory(),
   };
 }
 
@@ -243,9 +253,9 @@ export function pidMetadataModule<T extends object>(
 }
 
 /**
- * What the case holds back of the token source's `update()`: the real write
- * has landed and the lock is released, and the source has not yet set the
- * table the person's choices read. `written` settles when that point is reached.
+ * What the case holds back after the real scoped session write has landed and
+ * released the credentials lock, before the source publishes its table.
+ * `written` settles when that point is reached.
  */
 export const publishLag: {
   hold: Promise<void> | null;
@@ -258,8 +268,8 @@ type HostTokenFileModule =
   typeof import("@traycer-clients/shared/auth/host-token-file");
 
 /**
- * `host-token-file`: the real file persistence, whose `update()` returns to
- * the token source only once `publishLag.hold` (when set) settles.
+ * `host-token-file`: the real file persistence, whose `writeSession()` returns
+ * to the token source only once `publishLag.hold` (when set) settles.
  */
 export function hostTokenFileModule(
   actual: HostTokenFileModule,
@@ -268,12 +278,31 @@ export function hostTokenFileModule(
     ...actual,
     createHostTokenFilePersistence: (options) => {
       const real = actual.createHostTokenFilePersistence(options);
+      const writeSession = real.writeSession;
+      const writeSessionWithSignal = real.writeSessionWithSignal;
+      if (writeSession === undefined || writeSessionWithSignal === undefined)
+        throw new Error("host-token persistence has no scoped writer");
       return {
         ...real,
-        update: async (change) => {
-          const next = await real.update(change);
-          publishLag.written?.();
-          if (publishLag.hold !== null) await publishLag.hold;
+        writeSession: async (userId, familyId, change) => {
+          const next = await writeSession(userId, familyId, change);
+          if (next.current) {
+            publishLag.written?.();
+            if (publishLag.hold !== null) await publishLag.hold;
+          }
+          return next;
+        },
+        writeSessionWithSignal: async (userId, familyId, change, signal) => {
+          const next = await writeSessionWithSignal(
+            userId,
+            familyId,
+            change,
+            signal,
+          );
+          if (next.current) {
+            publishLag.written?.();
+            if (publishLag.hold !== null) await publishLag.hold;
+          }
           return next;
         },
       };

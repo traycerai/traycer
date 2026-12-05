@@ -1,0 +1,179 @@
+import { afterEach, vi } from "vitest";
+import type { LandingSendsBridge } from "@/lib/persist/landing-sends-port";
+import { launchDesktopDraftWindow } from "./desktop-draft-window";
+import { DesktopStateTestMain } from "./desktop-state-test-bridge";
+import { LandingSendsTestMain } from "./landing-sends-test-main";
+import {
+  ManualSendsClock,
+  type UndeliveredSendsTestMain,
+} from "./undelivered-sends-test-main";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+
+export const identity = {
+  epicId: "task",
+  chatId: "chat",
+  hostId: "host-a",
+  snapshotHostId: "host-a",
+  userId: "account-a",
+};
+export const address = { epicId: identity.epicId, chatId: identity.chatId };
+export const base = { hasBinaryPayload: false as const, ...address };
+export const target = { hostId: identity.hostId, accountId: identity.userId };
+
+export interface Renderer {
+  readonly landingSends: LandingSendsBridge;
+  readonly session: import("@/stores/chats/__tests__/chat-session-test-support").LegacyChatSessionHarness;
+  readonly chat: typeof import("@/stores/chats/__tests__/chat-session-test-support");
+  readonly port: typeof import("@/lib/persist/landing-sends-port");
+  readonly composer: typeof import("@/stores/composer/composer-draft-store");
+  readonly interview: typeof import("@/stores/composer/interview-draft-store");
+  readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
+}
+
+export function createMirroredDraftDeliveryHarness() {
+  const cleanup: Array<() => void> = [];
+  const harness = {
+    preferences: null as DesktopStateTestMain | null,
+    retirements: null as LandingSendsTestMain | null,
+    cleanup,
+    openRenderer,
+    openRendererBeforeSnapshot,
+    alignRendererLaunchTime,
+    start,
+  };
+  afterEach(async () => {
+    for (const dispose of cleanup.splice(0).reverse()) dispose();
+    await harness.retirements?.close();
+    await harness.preferences?.close();
+    harness.retirements = null;
+    harness.preferences = null;
+  });
+
+  function alignRendererLaunchTime(clock: ManualSendsClock): void {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(clock.now());
+    cleanup.push(() => vi.useRealTimers());
+  }
+
+  async function openRenderer(
+    main: DesktopStateTestMain,
+    ledger: LandingSendsTestMain,
+    windowId: string,
+  ): Promise<Renderer> {
+    const opened = await openRendererBeforeSnapshot(
+      main,
+      ledger,
+      windowId,
+      null,
+    );
+    opened.chat.emitLegacySnapshot(opened.session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    return opened;
+  }
+
+  async function openRendererBeforeSnapshot(
+    main: DesktopStateTestMain,
+    ledger: LandingSendsTestMain,
+    windowId: string,
+    sends: UndeliveredSendsTestMain | null,
+  ): Promise<Renderer> {
+    await launchDesktopDraftWindow(main, windowId, null);
+    if (sends !== null) {
+      const { installDesktopUndeliveredSends } =
+        await import("@/lib/persist/undelivered-sends-port");
+      installDesktopUndeliveredSends(sends.bridgeFor(windowId));
+    }
+    const port = await import("@/lib/persist/landing-sends-port");
+    const { landingSends } = ledger.openWindow(windowId);
+    port.installDesktopLandingSends(landingSends);
+    const { useAuthStore } = await import("@/stores/auth/auth-store");
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: target.accountId, username: "tester" },
+      profile: {
+        userId: target.accountId,
+        userName: "tester",
+        email: "tester@example.test",
+      },
+    });
+    const chat =
+      await import("@/stores/chats/__tests__/chat-session-test-support");
+    const session = chat.createLegacyChatSessionHarness(identity);
+    cleanup.push(() => session.handle.dispose());
+    return {
+      landingSends,
+      session,
+      chat,
+      port,
+      composer: await import("@/stores/composer/composer-draft-store"),
+      interview: await import("@/stores/composer/interview-draft-store"),
+      mirror: await import("@/lib/drafts/draft-mirror-coordinator"),
+    };
+  }
+
+  async function start() {
+    window.localStorage.clear();
+    const main = await DesktopStateTestMain.create();
+    harness.preferences = main;
+    const ledger = await LandingSendsTestMain.attach(
+      main.service,
+      main.directory,
+      new ManualSendsClock(),
+    );
+    harness.retirements = ledger;
+    return { main, ledger, renderer: await openRenderer(main, ledger, "w1") };
+  }
+
+  return harness;
+}
+
+export function dispatchCaptured(first: Renderer) {
+  const dispatched = first.session.handle.store.getState().sendMessage({
+    content: MESSAGE_CONTENT,
+    sender: { type: "user", userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: {
+      content: MESSAGE_CONTENT,
+      browserAnnotations: [],
+      ...first.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+  });
+  if (dispatched === null) throw new Error("expected a chat send");
+  return dispatched.messageId;
+}
+
+export function parkComposerProjection(
+  main: DesktopStateTestMain,
+  windowId: string,
+) {
+  const pending: Array<() => void> = [];
+  let parked = true;
+  const open = main.openWindow.bind(main);
+  const spy = vi.spyOn(main, "openWindow").mockImplementation((id) => {
+    const bridge = open(id);
+    if (id !== windowId) return bridge;
+    const receive = bridge.receive.bind(bridge);
+    bridge.receive = (change) => {
+      if (
+        parked &&
+        change.kind === "record" &&
+        change.id.key === "traycer-gui-app:composer-drafts-by-task"
+      )
+        pending.push(() => receive(change));
+      else receive(change);
+    };
+    return bridge;
+  });
+  return () => {
+    parked = false;
+    spy.mockRestore();
+    for (const apply of pending.splice(0)) apply();
+  };
+}

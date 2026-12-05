@@ -1362,6 +1362,7 @@ async function commitInstall(
   const handle = opts.registerService
     ? createServiceInstallLifecycle({
         environment: opts.runtime.environment,
+        command: "host ensure",
         bootstrap: {
           enableLinger: opts.enableLinger,
           allowSelfInvocation: opts.allowSelfInvocation,

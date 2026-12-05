@@ -130,16 +130,20 @@ vi.mock("../../logger", () => {
 // The REAL WsRpcClient dials a socket that is scripted as the host: it accepts every
 // OPEN that carries a token, and answers each request by the same `answerHost` script
 // the stub client used. A refusal that script throws is the host's fatal frame.
-vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => ({
-  createWhatwgWebSocketFactory: () => ({
+vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
+  const factory = () => ({
     create: () => {
       const socket = new mocks.HostSocket();
       mocks.sockets.push(socket);
       setTimeout(() => socket.onopen?.({ type: "open" }), 0);
       return socket;
     },
-  }),
-}));
+  });
+  return {
+    createWhatwgWebSocketFactory: factory,
+    createWhatwgWebSocketFactoryWith: () => factory(),
+  };
+});
 
 vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
   const actual =
@@ -267,6 +271,7 @@ const fakeStore: CredentialsMutationStore = {
   signIn: vi.fn(),
   signOut: vi.fn(),
   signOutIfToken: vi.fn(),
+  signOutIfAccount: vi.fn(),
   drainQuarantine: vi.fn(),
   updateProfile: vi.fn(),
   guardedSignIn: vi.fn(),

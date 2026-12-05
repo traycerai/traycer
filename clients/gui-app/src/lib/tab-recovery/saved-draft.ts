@@ -15,9 +15,9 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { blobHashesOfDocument } from "@/lib/drafts/draft-write-codec";
 import { readDraftBlobsForRecovery } from "@/lib/drafts/draft-blob-transport";
-import { putImageBytesAtHash } from "@/lib/composer/landing-image-store";
+import { startImageRestore } from "@/lib/composer/landing-image-store";
 import { RELEASED_DRAFT_LIST_AND_UPSERT_OPTIONS } from "@/lib/drafts/draft-capability";
-import { landingDraftIsRetired } from "@/lib/drafts/landing-draft-retirement";
+import { landingDraftAdmission } from "@/lib/drafts/landing-draft-retirement";
 import type { ClosedHeaderTab } from "./history";
 
 /** Keep future live-byte accounting consistent with the bytes actually read. */
@@ -47,8 +47,13 @@ export async function prepareSavedDraft(
   item: Extract<ClosedHeaderTab, { kind: "draft" }>,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
-  const canRestore = (): boolean =>
-    stillCurrent() && !landingDraftIsRetired(item.draftId);
+  const canRestore = (): boolean => {
+    if (!stillCurrent()) return false;
+    const admission = landingDraftAdmission(item.draftId);
+    if (admission === "unavailable")
+      throw new Error("The saved draft is temporarily unavailable.");
+    return admission === "allowed";
+  };
   if (!canRestore()) return false;
   if (
     useLandingDraftStore
@@ -102,6 +107,7 @@ async function prepareHostDraft(
   client: DraftBlobClient,
   stillCurrent: () => boolean,
 ): Promise<boolean> {
+  const restore = startImageRestore();
   const hashes = blobHashesOfDocument(document);
   const images = await readDraftBlobsForRecovery(hostId, client, hashes);
   if (!stillCurrent()) return false;
@@ -135,7 +141,7 @@ async function prepareHostDraft(
   try {
     for (const [hash, image] of images) {
       if (!stillCurrent()) return false;
-      if (!(await putImageBytesAtHash(hash, image.bytes)))
+      if (!(await restore.putAtHash(hash, image.bytes)))
         throw new Error("The draft's image could not be verified.");
     }
     if (!stillCurrent()) return false;
@@ -149,10 +155,13 @@ async function prepareHostDraft(
       const sizes = new Map(
         [...images].map(([hash, image]) => [hash, image.bytes.byteLength]),
       );
-      applyLandingHostDocument(
-        { ...document, portable: { ...document.portable, closed: true } },
-        contentWithImageSizes(document.portable.content, sizes),
-      );
+      if (
+        !applyLandingHostDocument(
+          { ...document, portable: { ...document.portable, closed: true } },
+          contentWithImageSizes(document.portable.content, sizes),
+        )
+      )
+        return false;
       rememberLandingBlobsOnHost(document.draftId, [...images.keys()]);
     }
     return true;

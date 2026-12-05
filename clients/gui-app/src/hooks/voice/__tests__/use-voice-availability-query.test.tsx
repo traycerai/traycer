@@ -39,7 +39,7 @@ const fake = vi.hoisted(() => ({
   getVoiceAvailability: vi.fn<() => Promise<Availability>>(),
   era: { identity: "u1", credentialGeneration: 1 } as AuthEra,
   changes: new Set<RequestContextListener>(),
-  bearerRotations: new Set<() => void>(),
+  bearerRotations: new Set<(bearerChanged: boolean) => void>(),
   sessionVerifications: new Set<(nextEra: AuthEra) => void>(),
   requestContextProvider: null as Pick<
     RequestContextProvider,
@@ -116,7 +116,7 @@ function rotateBearer(): void {
     ...fake.era,
     credentialGeneration: fake.era.credentialGeneration + 1,
   };
-  for (const listener of [...fake.bearerRotations]) listener();
+  for (const listener of [...fake.bearerRotations]) listener(true);
 }
 
 function VoiceCallAvailabilityHarness(): ReactNode {
@@ -207,19 +207,15 @@ describe("useVoiceAvailabilityQuery", () => {
     expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(1);
     held.unmount();
 
-    act(() =>
-      useAuthStore.setState({
-        status: "signed-out",
-        signedOutCause: "retired",
-        profile: null,
-        contextMetadata: null,
-      }),
-    );
+    // A sign-out retires only the account it names; `setSignedOut` names the
+    // profile's account.
+    act(() => useAuthStore.getState().setSignedOut());
     bindFreshAuth(HOST_ID);
     act(() =>
       useAuthStore.setState({
         status: "signed-in",
         signedOutCause: null,
+        namedRetirementAccountId: null,
         profile: signedIn.profile,
         contextMetadata: signedIn.contextMetadata,
       }),

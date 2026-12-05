@@ -113,6 +113,9 @@ function fakeSession(): FakeSession {
     subscribeWithParamsProvider: vi.fn(() => {
       throw new Error("not exercised by these tests");
     }),
+    subscribeWithParamsProviderAtVersion: vi.fn(() => {
+      throw new Error("not exercised by these tests");
+    }),
     notifyBearerRotated: vi.fn(),
     notifyCloudVerdictChanged: vi.fn(),
     wake: (reason, probe) => {

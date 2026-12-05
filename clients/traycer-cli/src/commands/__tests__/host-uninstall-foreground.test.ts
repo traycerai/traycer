@@ -319,6 +319,32 @@ describe("buildHostUninstallCommand --all - refusal over a foreground run (deskt
     expect(message).not.toContain("--force");
   });
 
+  it("desktop --all uninstall refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildHostUninstallCommand } = await import("../host-uninstall");
+    const caught: unknown = await (
+      buildHostUninstallCommand as typeof BuildHostUninstallCommandType
+    )({
+      all: true,
+      force: false,
+      lifecycleOrigin: "desktop",
+    } as Parameters<typeof buildHostUninstallCommand>[0])(fakeCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.uninstallMock).not.toHaveBeenCalled();
+    expect(mocks.uninstallHostMock).not.toHaveBeenCalled();
+    expect(mocks.stopMock).not.toHaveBeenCalled();
+    expect(existsSync(stopIntentFilePath())).toBe(false);
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+  });
+
   // Test 2 (control, GREEN): terminal origin, `--all`, same live foreground
   // run - UNCHANGED behaviour: proceeds through deregister, stop AND byte
   // removal. No `pid.json` is written for this test - see the file header:

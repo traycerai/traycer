@@ -4,7 +4,10 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
 
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
-import { getImageBytes, putImage } from "@/lib/composer/landing-image-store";
+import {
+  getImageBytes,
+  startImageWrite,
+} from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   resetDraftBlobTransportForTests,
@@ -111,7 +114,7 @@ afterEach(() => {
 describe("resolveDraftImageBytes - leg order with a recorded cloud source", () => {
   it("returns a local hit and never reaches the host or the cloud", async () => {
     const bytes = uniqueBytes(6);
-    const hash = await putImage(bytes);
+    const hash = await startImageWrite().put(bytes);
     // Recorded as if a cloud ingest had described this same hash - the local
     // leg must still win.
     const { target, client, calls } = targetWithClient(((_method, _params) =>

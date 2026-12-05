@@ -875,6 +875,9 @@ export function useHostMutationWithResponseTimeout<
 >(
   args: UseHostMutationOptions<Registry, Method, TContext, TVariables> & {
     readonly responseTimeoutMs: number;
+    readonly dispatchSignalFor?: (
+      variables: TVariables,
+    ) => AbortSignal | undefined;
     readonly signalFor:
       | ((variables: TVariables) => AbortSignal | undefined)
       | null;
@@ -906,10 +909,12 @@ export function useHostMutationWithResponseTimeout<
         }
         const signal =
           args.signalFor === null ? undefined : args.signalFor(variables);
+        const dispatchSignal = args.dispatchSignalFor?.(variables);
         const idempotencyKey = args.idempotencyKey?.(variables) ?? null;
         const requirement = args.requiredHostMethodVersion?.(variables) ?? null;
         const response =
           signal === undefined &&
+          dispatchSignal === undefined &&
           idempotencyKey === null &&
           requirement === null
             ? await client.requestWithResponseTimeout(
@@ -925,6 +930,7 @@ export function useHostMutationWithResponseTimeout<
                   idempotencyKey,
                   requiredHostMethodVersion: requirement,
                   signal,
+                  ...(dispatchSignal === undefined ? {} : { dispatchSignal }),
                 },
               );
         args.onResponse?.(response, variables);

@@ -3,7 +3,6 @@ import {
   admitsLocalPlane,
   useAuthStore,
   type AuthStatus,
-  type SignedOutCause,
 } from "@/stores/auth/auth-store";
 
 /**
@@ -48,7 +47,7 @@ export type AuthIdentityTransition =
   | { readonly kind: "userSwitched"; readonly userId: string | null };
 
 /** The identity one classification compares the next against. */
-export interface AuthIdentity {
+interface AuthIdentity {
   readonly status: AuthStatus;
   readonly userId: string | null;
 }
@@ -56,14 +55,12 @@ export interface AuthIdentity {
 /**
  * One classification of the identity `next` against `prior` (`null` before
  * the first one): the transition it makes, if any, and the identity the next
- * classification compares against. Shared by `useAuthIdentityTransition` and
- * by a subscriber that has to see a transition at the store write itself, so
- * the two can never disagree on what a transition is.
+ * classification compares against.
  */
-export function classifyAuthIdentity(
+function classifyAuthIdentity(
   prior: AuthIdentity | null,
   next: AuthIdentity,
-  signedOutCause: SignedOutCause | null,
+  namedRetirementAccountId: string | null,
   isInitialMount: boolean,
 ): {
   readonly transition: AuthIdentityTransition | null;
@@ -85,13 +82,25 @@ export function classifyAuthIdentity(
   // Consumers that genuinely need a live CLOUD session gate on
   // `status === "signed-in"` themselves (see `notifications-session-provider`),
   // which is the right place for that question.
-  // Withdrawn UI projections can leave the same account on disk. Keep its
-  // prior identity until the owner is confirmed absent or a different owner
-  // arrives. This also holds a sign-in attempt while it is still in flight.
+  // ONLY A NAMED RETIREMENT IS A SIGN-OUT. `signing-in` holds the prior
+  // identity rather than reading as absent, and so does every `signed-out`
+  // that named no account: a failed attempt (`applyFailure` never touches
+  // the shared credentials file) and an `unclassified` one (a store that
+  // could not be read, or the launch default). Without this, clicking
+  // "Sign in" while `unverified` and failing would run every bridge's
+  // destructive arm - reading positions are deleted from disk outright -
+  // for an account recovery re-admits a moment later.
+  //
+  // The named account decides, never the renders a caller happened to see.
+  // A failed attempt and a real sign-out can walk the same
+  // `signing-in` -> `signed-out` sequence. A different account adopted
+  // mid-attempt still emits `userSwitched`.
   if (
     next.status === "signing-in" ||
-    (next.status === "signed-out" && signedOutCause === "attempt-failed")
+    (next.status === "signed-out" && namedRetirementAccountId === null)
   ) {
+    // The settled state is compared against what the user actually had, not
+    // against the attempt.
     return { transition: null, compareNextAgainst: prior };
   }
 
@@ -113,8 +122,8 @@ export function classifyAuthIdentity(
       compareNextAgainst: next,
     };
   }
-  // A later credentials read can confirm retirement while the UI is
-  // already signed out.
+  // A held `signed-out` that gains a named account changes only that field,
+  // and that re-run is the retirement.
   return { transition: null, compareNextAgainst: next };
 }
 
@@ -134,19 +143,21 @@ export function useAuthIdentityTransition(
 ): void {
   const previous = useRef<AuthIdentity | null>(null);
   // Whether this hook has classified ANY render yet - tracked apart from
-  // `previous`, which the held-attempt branch below deliberately rewinds to
-  // `null` on a first render in `signing-in`. Deriving "initial mount" from
+  // `previous`, which the held branch below deliberately rewinds to `null` on
+  // a first render that holds. Deriving "initial mount" from
   // `previous` alone reported the settled `signed-in` that ENDS an
   // interactive attempt as an initial mount, which the documented
   // `signing-in` -> `signed-in` transition is not.
   const hasClassified = useRef(false);
   const callbackRef = useRef(onTransition);
-  // Read from the store rather than taken as a parameter: the twelve bridges
-  // pass `(status, userId)` selected from this same store, and the cause is a
-  // fact ABOUT `status` that only the reducer writing `signed-out` can know.
+  // Read from the store rather than taken as a parameter: the bridges pass
+  // `(status, userId)` selected from this same store, and the cause is a fact
+  // ABOUT `status` that only the reducer writing `signed-out` can know.
   // It is set in the same `set()` as the status, so the classification
   // effect always sees the pair together.
-  const signedOutCause = useAuthStore((state) => state.signedOutCause);
+  const namedRetirementAccountId = useAuthStore(
+    (state) => state.namedRetirementAccountId,
+  );
   // `useLayoutEffect` keeps the ref write out of the render phase (eslint
   // react-hooks flags ref mutation during render) while still happening
   // synchronously before the classification effect below fires.
@@ -160,10 +171,10 @@ export function useAuthIdentityTransition(
     const { transition, compareNextAgainst } = classifyAuthIdentity(
       previous.current,
       { status, userId },
-      signedOutCause,
+      namedRetirementAccountId,
       isInitialMount,
     );
     previous.current = compareNextAgainst;
     if (transition !== null) callbackRef.current(transition);
-  }, [status, userId, signedOutCause]);
+  }, [status, userId, namedRetirementAccountId]);
 }

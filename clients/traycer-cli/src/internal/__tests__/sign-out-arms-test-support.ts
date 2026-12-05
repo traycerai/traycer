@@ -34,7 +34,7 @@ export async function standSignOutArm(
       await rm(args.credentialsPath, { force: true });
       return;
     case "tombstoned":
-      await args.otherProcess.signOut(null);
+      await args.otherProcess.signOut(null, undefined);
       await writeCredentialsFile(args.credentialsPath, args.credentials, 0);
       return;
     case "user-mismatch":

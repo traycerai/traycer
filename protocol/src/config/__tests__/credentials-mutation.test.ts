@@ -26,7 +26,12 @@ import {
 } from "../credentials-mutation";
 import { queryPidStartFingerprint } from "../credentials-lock";
 import { credentialsSignOutGenerationPath } from "../credentials-sign-out";
-import { readSidecar, writeSidecarState } from "../credentials-wal";
+import {
+  credentialAccountHash,
+  readSidecar,
+  retirementHistoryOf,
+  writeSidecarState,
+} from "../credentials-wal";
 import { createCaseWorkDir, endCaseWorkDir } from "./credentials-run-root";
 
 // Reload shared-worker modules so the lock path binds this file’s fs/promises mock.
@@ -482,7 +487,7 @@ describe("credentials mutation store", () => {
         try {
           transitionResult =
             transition === "fresh sign-out"
-              ? await store.signOut(null)
+              ? await store.signOut(null, undefined)
               : await store.rotate({
                   expectedUserId: CREDS.user.id,
                   expectedToken: CREDS.token,
@@ -527,6 +532,31 @@ describe("credentials mutation store", () => {
       },
     );
 
+    it("keeps the CLI's sign-out receipt past an unwritable marker through the next sign-in", async () => {
+      const store = makeStore(refreshStub(rotateOk).fn);
+      await seedSignedIn(store);
+      mkdirSync(credentialsSignOutGenerationPath(credentialsPath));
+      const accountHash = credentialAccountHash(CREDS.user.id);
+
+      expect((await store.signOut(null, undefined)).outcome).toBe("deleted");
+      const signedOut = await readSidecar(metaPath);
+      if (signedOut.kind !== "present") {
+        throw new Error("the signed-out WAL state was not present");
+      }
+      const receipts = retirementHistoryOf(signedOut.state).receipts;
+      expect(receipts).toEqual([expect.objectContaining({ accountHash })]);
+
+      expect(
+        (await store.signIn({ ...CREDS, token: "tok-next" }, false, null))
+          .outcome,
+      ).toBe("applied");
+      const signedIn = await readSidecar(metaPath);
+      if (signedIn.kind !== "present") {
+        throw new Error("the signed-in WAL state was not present");
+      }
+      expect(retirementHistoryOf(signedIn.state).receipts).toEqual(receipts);
+    });
+
     it.each([null, "{", "null"])(
       "records sign-out and preserves the marker on sign-in (prior contents %j)",
       async (priorContents) => {
@@ -539,7 +569,7 @@ describe("credentials mutation store", () => {
           writeFileSync(markerPath, priorContents);
         }
 
-        const out = await store.signOut(null);
+        const out = await store.signOut(null, undefined);
         const markerAfterSignOut = readFileSync(markerPath, "utf8");
         const back = await store.signIn(
           { ...CREDS, token: "tok-2" },
@@ -862,7 +892,7 @@ describe("credentials mutation store", () => {
     it("refuses to resurrect a signed-out session (tombstoned)", async () => {
       const store = makeStore(refreshStub(rotateOk).fn);
       await seedSignedIn(store);
-      await store.signOut(null);
+      await store.signOut(null, undefined);
       const result = await store.guardedSignIn({
         credentials: CREDS,
         expectedFile: null,
@@ -957,7 +987,7 @@ describe("credentials mutation store", () => {
       const stub = refreshStub(rotateOk);
       const store = makeStore(stub.fn);
       await seedSignedIn(store);
-      await store.signOut(null);
+      await store.signOut(null, undefined);
       const result = await store.migrateFirstWrite({
         candidate: CANDIDATE,
         identity: MIGRATED_IDENTITY,
@@ -1044,7 +1074,7 @@ describe("credentials mutation store", () => {
       const refresh = refreshStub(rotateOk);
       const store = makeStore(refresh.fn);
       await seedSignedIn(store);
-      await store.signOut(null); // sidecar tombstone stands
+      await store.signOut(null, undefined); // sidecar tombstone stands
       // A raw/legacy writer recreates a matching file out-of-band.
       await writeCredentialsFile(credentialsPath, CREDS, 0);
       const result = await store.rotate({
@@ -1060,7 +1090,7 @@ describe("credentials mutation store", () => {
     it("updateProfile refuses to clear a sign-out tombstone (tombstoned)", async () => {
       const store = makeStore(refreshStub(rotateOk).fn);
       await seedSignedIn(store);
-      await store.signOut(null);
+      await store.signOut(null, undefined);
       await writeCredentialsFile(credentialsPath, CREDS, 0);
       const result = await store.updateProfile({
         expectedToken: CREDS.token,

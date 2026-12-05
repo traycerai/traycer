@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -21,12 +21,12 @@ export function buildSandboxArtifactBridge(): SandboxArtifactBridge {
         ? `traycer-sandbox://artifact-${artifactId}--${mountId}`
         : `traycer-sandbox://artifact-${artifactId}`,
     register: (mountId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.sandboxArtifactRegister,
         mountId,
       ) as Promise<void>,
     unregister: (mountId) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.sandboxArtifactUnregister,
         mountId,
       ) as Promise<void>,
@@ -41,7 +41,7 @@ export function buildSandboxArtifactBridge(): SandboxArtifactBridge {
         handler,
       ),
     respond: (reply) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.sandboxArtifactRespond,
         reply,
       ) as Promise<void>,

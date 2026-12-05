@@ -81,6 +81,9 @@ export function useBoundSandboxSend(input: {
             deliveryPolicy: submission.deliveryPolicy,
           },
           content: submission.content,
+          ...(submission.restore.draftDeliveries === undefined
+            ? {}
+            : { draftDeliveries: submission.restore.draftDeliveries }),
           text: submission.contentText,
           settings: submission.settings,
           epicConfirmed: true,

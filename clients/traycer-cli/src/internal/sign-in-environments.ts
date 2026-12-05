@@ -9,6 +9,7 @@ import { validateAuthTokenIdentityAccessOnly } from "../../../shared/auth/auth-v
 import { config } from "../config";
 import { cliError, CLI_ERROR_CODES, type CliError } from "../runner/errors";
 import { acquireCliSignIn } from "./cli-host-tokens";
+import { matchesTaskSignIn } from "./task-sign-in";
 import { resolveHostAuth, type HostAuth } from "./host-auth";
 import {
   AUTHN_UNREACHABLE_MESSAGE,
@@ -201,19 +202,59 @@ export async function storedSignInAsAuthnTakesIt(
   auth: HostAuth,
   notConfirmed: () => CliError,
 ): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
+  return judgeSignInForTaskOrCommand(auth, notConfirmed, null);
+}
+
+export function storedTaskSignInAsAuthnTakesIt(
+  auth: HostAuth,
+  notConfirmed: () => CliError,
+  originalToken: string,
+): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
+  return judgeSignInForTaskOrCommand(auth, notConfirmed, (candidate) =>
+    matchesTaskSignIn(
+      auth.userId,
+      originalToken,
+      candidate.userId,
+      candidate.token,
+    ),
+  );
+}
+
+async function judgeSignInForTaskOrCommand(
+  auth: HostAuth,
+  notConfirmed: () => CliError,
+  allowed: ((candidate: HostAuth) => boolean) | null,
+): Promise<{ readonly auth: HostAuth; readonly user: AuthenticatedUser }> {
   let current = auth;
   for (let judged = 1; ; judged += 1) {
-    const judgment = await judgeStoredSignIn(current);
+    if (allowed !== null && !allowed(current)) throw notConfirmed();
+    const judgment = await judgeStoredSignIn(current, allowed, notConfirmed);
     // The person's own lease answered: never another user's sign-in.
-    if (judgment.kind === "accepted")
+    if (judgment.kind === "accepted") {
+      if (
+        allowed !== null &&
+        !allowed({
+          ...current,
+          userId: judgment.user.user.id,
+          token: judgment.token,
+        })
+      )
+        throw notConfirmed();
       return {
         auth: { ...current, token: judgment.token },
         user: judgment.user,
       };
+    }
     const issued = await issuedAdvice(judgment.advice, judgment.refusedKey);
-    if (issued.kind === "advice") throw issued.advice;
-    if (issued.stored === null)
+    if (issued.kind === "advice") {
+      if (allowed !== null && judgment.refusedKey === null)
+        throw notConfirmed();
+      throw issued.advice;
+    }
+    if (issued.stored === null) {
+      if (allowed !== null) throw notConfirmed();
       throw hostTokenFailureCliError({ kind: "no-sign-in" });
+    }
     if (issued.stored.userId !== auth.userId || judged >= 2)
       throw notConfirmed();
     current = issued.stored;
@@ -227,7 +268,11 @@ export async function storedSignInAsAuthnTakesIt(
  * key of the sign-in whose sent request authn refused (`null` when none was
  * left). An unreachable authn throws, never a refusal.
  */
-async function judgeStoredSignIn(auth: HostAuth): Promise<
+async function judgeStoredSignIn(
+  auth: HostAuth,
+  allowed: ((candidate: HostAuth) => boolean) | null,
+  notConfirmed: () => CliError,
+): Promise<
   | {
       readonly kind: "accepted";
       readonly token: string;
@@ -250,6 +295,17 @@ async function judgeStoredSignIn(auth: HostAuth): Promise<
   // writer of the judge's facts.
   const signIn = await acquireCliSignIn(auth, null);
   try {
+    const held = readLeaseBearer(signIn.lease);
+    if (
+      allowed !== null &&
+      (held === null ||
+        !allowed({
+          ...auth,
+          userId: signIn.lease.identity.userId,
+          token: held,
+        }))
+    )
+      throw notConfirmed();
     const refreshed = await signIn.tokens.refreshSignIn();
     if (refreshed === "network-error") throw unreachable();
     if (refreshed === "rejected") {
@@ -272,6 +328,11 @@ async function judgeStoredSignIn(auth: HostAuth): Promise<
         advice: storedCredentialRejectedCliError(),
         refusedKey: null,
       };
+    if (
+      allowed !== null &&
+      !allowed({ ...auth, userId: signIn.lease.identity.userId, token })
+    )
+      throw notConfirmed();
     const second = await validateAuthTokenIdentityAccessOnly(
       config.authnBaseUrl,
       token,

@@ -1,3 +1,8 @@
+import {
+  applyAccountWrite,
+  captureAccountWriteLifetime,
+  type AccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
 import { useMemo } from "react";
 import {
   useMutation,
@@ -20,7 +25,7 @@ import {
 } from "@/lib/epics/run-worktree-cleanup";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
-import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import { applyWorktreeStagingWrite } from "@/stores/worktree/worktree-intent-staging-store";
 import type {
   RemovedBranchRepo,
   RemovedWorktreeRefs,
@@ -77,12 +82,19 @@ export interface SweepWorktreesResult {
 export function useEpicSweepWorktrees(): UseMutationResult<
   SweepWorktreesResult,
   Error,
-  SweepWorktreesVariables
+  SweepWorktreesVariables,
+  AccountWriteLifetime
 > {
   const queryClient = useQueryClient();
   const openStreamTransport = useWorktreeDeleteStreamTransportFactory();
-  return useMutation<SweepWorktreesResult, Error, SweepWorktreesVariables>({
+  return useMutation<
+    SweepWorktreesResult,
+    Error,
+    SweepWorktreesVariables,
+    AccountWriteLifetime
+  >({
     mutationKey: epicMutationKeys.sweepWorktrees(),
+    onMutate: captureAccountWriteLifetime,
     mutationFn: async (variables) => {
       // Acknowledged here rather than in `onMutate`: the proof's host identity
       // is already frozen in the variables, so the command cannot move onto
@@ -105,7 +117,7 @@ export function useEpicSweepWorktrees(): UseMutationResult<
       });
       return { ...outcome, hostId: variables.hostId };
     },
-    onSuccess: (result, variables) => {
+    onSuccess: (result, variables, lifetime) => {
       const settled =
         result.removed.length > 0 ||
         result.failed.length > 0 ||
@@ -116,6 +128,7 @@ export function useEpicSweepWorktrees(): UseMutationResult<
           result.hostId,
           variables.worktrees,
           result.removed,
+          lifetime,
         );
         invalidateWorktreeListingAndBindingCaches(queryClient, result.hostId);
       }
@@ -142,6 +155,7 @@ function purgeIntentsForRemovedWorktrees(
   hostId: string,
   targets: ReadonlyArray<SweepTargetWorktree>,
   removedPaths: ReadonlyArray<string>,
+  lifetime: AccountWriteLifetime,
 ): void {
   if (removedPaths.length === 0) return;
   const removedSet = new Set(removedPaths);
@@ -153,12 +167,14 @@ function purgeIntentsForRemovedWorktrees(
         : [],
     ),
   };
-  useWorktreeIntentStagingStore
-    .getState()
-    .purgeRemovedWorktreeIntents(hostId, removed);
-  useWorktreeIntentMemoryStore
-    .getState()
-    .purgeRemovedWorktreeIntents(hostId, removed);
+  applyWorktreeStagingWrite(lifetime, (staging) => {
+    staging.purgeRemovedWorktreeIntents(hostId, removed);
+  });
+  applyAccountWrite(lifetime, () => {
+    useWorktreeIntentMemoryStore
+      .getState()
+      .purgeRemovedWorktreeIntents(hostId, removed);
+  });
 }
 
 /**

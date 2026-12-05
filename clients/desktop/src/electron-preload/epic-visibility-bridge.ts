@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -22,11 +22,11 @@ export interface EpicVisibilityBridgeSurface {
 export function buildEpicVisibilityBridge(): EpicVisibilityBridgeSurface {
   return {
     snapshot: () =>
-      ipcRenderer.invoke(RunnerHostInvoke.epicVisibilitySnapshot) as Promise<
+      invokeRunnerHost(RunnerHostInvoke.epicVisibilitySnapshot) as Promise<
         readonly EpicVisibilityEntry[]
       >,
     report: (epicIds) =>
-      ipcRenderer.invoke(
+      invokeRunnerHost(
         RunnerHostInvoke.epicVisibilityReport,
         // A plain array: the structured clone across the IPC boundary rejects
         // a `Set`, and the caller's own collection type must not decide the

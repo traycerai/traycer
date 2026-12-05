@@ -1,5 +1,7 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage } from "zustand/middleware";
+import { persistRouted } from "@/lib/persist/routed-persist";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
 
 /**
@@ -14,7 +16,7 @@ interface TerminalAccountMentionStore {
 
 export const useTerminalAccountMentionStore =
   create<TerminalAccountMentionStore>()(
-    persist(
+    persistRouted(
       (set) => ({
         explained: false,
         markExplained: () => {
@@ -23,6 +25,7 @@ export const useTerminalAccountMentionStore =
       }),
       {
         ...basePersistOptions(persistKey(STORE_KEYS.terminalAccountMention)),
+        storage: createJSONStorage(() => preferenceStorage),
         partialize: (state) => ({ explained: state.explained }),
       },
     ),

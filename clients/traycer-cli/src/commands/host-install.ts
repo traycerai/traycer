@@ -16,6 +16,8 @@ import {
   type InstallSourceArg,
 } from "../installer";
 import { assertHostNotBusy } from "../host/busy-check";
+import { resolveBundledInstallSource } from "../installer/bundled-host";
+import { installSourceLogFields } from "../host/install-source-log-fields";
 import { refuseDesktopDisruptionOfForegroundRun } from "../host/foreground-host-run";
 import {
   formatCredentialProvisionNote,
@@ -117,8 +119,10 @@ export interface HostInstallArgs {
   // file is signalled by a non-null `fromPath` and supersedes
   // `versionRequest`. The entrypoint resolves "" / null at the
   // registration site so command body callers never see ambiguity.
+  // A bundle also supplies its own version, so it ignores the token.
   readonly versionRequest: string;
   readonly fromPath: string | null;
+  readonly bundledPath: string | null;
   readonly enableLinger: boolean;
   readonly allowSelfInvocation: boolean;
   // Install the host bytes only; leave OS-service registration to the
@@ -186,18 +190,21 @@ export interface HostInstallArgs {
  * released archive installed from a file is judged as the release it is (see
  * `storeFormatFloorBuildVersion`).
  *
+ * Bundles take their store-format evidence from the signed descriptor at commit.
+ *
  * A function rather than a conditional expression at the call site so the
  * install record is read only on the branch that consults it: the ungated
  * branches have nothing to compare it against.
  */
 async function gateInstallStoreFormatFloor(
   ctx: CommandContext,
-  args: HostInstallArgs,
+  source: InstallSourceArg,
+  acceptStoreFormatLoss: boolean,
 ): Promise<StoreFormatFloorEvidence> {
-  if (args.fromPath !== null || args.versionRequest === "latest") {
+  if (source.kind !== "registry" || source.versionRequest === "latest") {
     return ungatedStoreFormatFloorEvidence(
       "host install",
-      args.acceptStoreFormatLoss,
+      acceptStoreFormatLoss,
     );
   }
   const installed = await readInstalledFloorOperands(
@@ -207,12 +214,12 @@ async function gateInstallStoreFormatFloor(
   return await gateStoreFormatFloor({
     environment: ctx.runtime.environment,
     surveyRoots: await resolveChatStoreSurveyRoots(ctx.runtime.environment),
-    targetVersion: args.versionRequest,
+    targetVersion: source.versionRequest,
     installedVersion: installed.version,
     installedStoreFormats: installed.storeFormats,
     installedProvenance: installed.provenance,
     consultRegistry: true,
-    acceptStoreFormatLoss: args.acceptStoreFormatLoss,
+    acceptStoreFormatLoss,
     site: "host install",
     logger: ctx.runtime.logger,
   });
@@ -225,6 +232,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
       (args.lifecycleOrigin !== "desktop" ||
         args.versionRequest === "latest" ||
         args.fromPath !== null ||
+        args.bundledPath !== null ||
         args.team !== null ||
         args.attemptAdoption !== null)
     ) {
@@ -260,11 +268,19 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
     if (windowsFreshInstall) {
       await assertFreshWindowsInstallSlot(ctx.runtime.environment);
     }
+    let source: InstallSourceArg = {
+      kind: "registry",
+      versionRequest: args.versionRequest,
+    };
+    if (args.fromPath !== null) {
+      source = { kind: "local-file", path: args.fromPath };
+    } else if (args.bundledPath !== null) {
+      source = await resolveBundledInstallSource(args.bundledPath);
+    }
     ctx.runtime.logger.info("Host install command started", {
       environment: ctx.runtime.environment,
-      sourceKind: args.fromPath !== null ? "local-file" : "registry",
-      versionRequest:
-        args.fromPath !== null ? "local-file" : args.versionRequest,
+      ...installSourceLogFields(source),
+      ...(source.kind === "local-file" ? { versionRequest: "local-file" } : {}),
       enableLinger: args.enableLinger,
       allowSelfInvocation: args.allowSelfInvocation,
       noServiceRegister: args.noServiceRegister,
@@ -288,15 +304,11 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
           state: authPreflight.state,
           reason: authPreflight.reason,
         });
-        const source: InstallSourceArg =
-          args.fromPath !== null
-            ? { kind: "local-file", path: args.fromPath }
-            : {
-                kind: "registry",
-                versionRequest: args.versionRequest,
-              };
-
-        const storeFormatFloor = await gateInstallStoreFormatFloor(ctx, args);
+        const storeFormatFloor = await gateInstallStoreFormatFloor(
+          ctx,
+          source,
+          args.acceptStoreFormatLoss,
+        );
 
         // `--no-service-register` must be truly bytes-only: no stop, no
         // register/rewrite, no start - even when a service is already
@@ -310,6 +322,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             ? null
             : createServiceInstallLifecycle({
                 environment: ctx.runtime.environment,
+                command: "host install",
                 bootstrap: {
                   enableLinger: args.enableLinger,
                   allowSelfInvocation: args.allowSelfInvocation,

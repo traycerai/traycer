@@ -350,6 +350,27 @@ describe("buildServiceInstallCommand - plain install (no --takeover) over a fore
     expect(message).not.toContain("--force");
   }, 20_000);
 
+  it("plain install refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    mocks.findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const { buildServiceInstallCommand } = await import("../service-install");
+    const caught: unknown = await buildServiceInstallCommand(
+      baseArgs({ lifecycleOrigin: "desktop" }),
+    )(fakeCtx()).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(mocks.hostStartAdoptionLabelMock).not.toHaveBeenCalled();
+    expect(mocks.installMock).not.toHaveBeenCalled();
+    expect(existsSync(hostStartAdoptionFilePath())).toBe(false);
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
+  }, 20_000);
+
   // Test 2 (RED): same, terminal origin - identical refusal, no origin-based
   // escape. RED on current code for the same reason as test 1.
   it("terminal-origin plain install over the same live foreground run refuses identically - no origin-based escape", async () => {

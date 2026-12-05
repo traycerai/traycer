@@ -10,12 +10,15 @@ interface RecordMapStorage extends StateStorage<void> {
   removeItem(name: string): void;
 }
 
-interface RecordMapSnapshot {
+export interface RecordMapSnapshot {
   readonly records: Readonly<Record<string, unknown>>;
   readonly version: number;
 }
 
-function parseSnapshot(value: string | null, field: string): RecordMapSnapshot {
+export function parseRecordMapSnapshot(
+  value: string | null,
+  field: string,
+): RecordMapSnapshot {
   const parsed: unknown = value === null ? null : JSON.parse(value);
   if (typeof parsed !== "object" || parsed === null || !("state" in parsed)) {
     return { records: {}, version: 1 };
@@ -48,7 +51,7 @@ export function createRecordMapStorage(field: string): RecordMapStorage {
     getItem: (name) => {
       const raw = localStorage.getItem(name);
       const header: unknown = raw === null ? null : JSON.parse(raw);
-      const snapshot = parseSnapshot(raw, field);
+      const snapshot = parseRecordMapSnapshot(raw, field);
       if (
         typeof header !== "object" ||
         header === null ||
@@ -88,7 +91,7 @@ export function createRecordMapStorage(field: string): RecordMapStorage {
       });
     },
     setItem: (name, value) => {
-      const snapshot = parseSnapshot(value, field);
+      const snapshot = parseRecordMapSnapshot(value, field);
       const next = new Map(
         Object.entries(snapshot.records).map(([id, record]) => [
           id,

@@ -16,6 +16,7 @@ import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   acquireDraftMirrorSession,
+  captureDraftMirrorApplyLifetime,
   ingestCloudDraftSummary,
   noteCloudDraftHeadHost,
   releaseDraftMirrorSession,
@@ -311,7 +312,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
     await ingestCloudDraftSummary({
       hostId: INGESTING_HOST,
       // Captured where the head read was issued.
-      readOwner: OWNER,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary: cloudSummary,
       document: newChatDocument(
         cloudSummary,
@@ -357,7 +358,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
     // older revision, and this one: a DIRTY local row, which keeps its own
     // text and takes only the identity. The document's hashes are not rooted
     // in any of those cases, yet recovery used to run anyway - and
-    // `putImageBytesAtHash` seeds a session entry that is itself a GC root, so
+    // `LandingImageRestore.putAtHash` seeds a session entry that is itself a GC root, so
     // the bytes stay resident with nothing left to release them.
     const bytes = bytesRefused();
     const hash = await sha256HexOf(bytes);
@@ -388,7 +389,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
     const cloudSummary = summary();
     await ingestCloudDraftSummary({
       hostId: INGESTING_HOST,
-      readOwner: OWNER,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary: cloudSummary,
       document: newChatDocument(cloudSummary, [hash]),
     });
@@ -436,7 +437,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
     await ingestCloudDraftSummary({
       hostId: INGESTING_HOST,
       // Captured where the head read was issued.
-      readOwner: OWNER,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary: cloudSummary,
       document: stashDocument(
         cloudSummary,
@@ -483,7 +484,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
     await ingestCloudDraftSummary({
       hostId: INGESTING_HOST,
       // Captured where the head read was issued.
-      readOwner: OWNER,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary: cloudSummary,
       document: stashDocument(
         cloudSummary,
@@ -525,7 +526,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
     await ingestCloudDraftSummary({
       hostId: INGESTING_HOST,
       // Captured where the head read was issued.
-      readOwner: OWNER,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary: cloudSummary,
       document: stashDocument(
         cloudSummary,
@@ -596,7 +597,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
         noteCloudDraftHeadHost(cloudSummary, OTHER_MOUNTED_HOST);
         await ingestCloudDraftSummary({
           hostId: INGESTING_HOST,
-          readOwner: OWNER,
+          readIsCurrent: captureDraftMirrorApplyLifetime(),
           summary: cloudSummary,
           document: stashDocument(
             cloudSummary,
@@ -648,7 +649,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       const cloudSummary = summary();
       await ingestCloudDraftSummary({
         hostId: INGESTING_HOST,
-        readOwner: OWNER,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
         summary: cloudSummary,
         document: stashDocument(
           cloudSummary,
@@ -747,7 +748,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       noteCloudDraftHeadHost(cloudSummary, SECOND_OTHER_MOUNTED_HOST);
       await ingestCloudDraftSummary({
         hostId: INGESTING_HOST,
-        readOwner: OWNER,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
         summary: cloudSummary,
         document: stashDocument(
           cloudSummary,
@@ -805,7 +806,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       noteCloudDraftHeadHost(cloudSummary, SECOND_OTHER_MOUNTED_HOST);
       await ingestCloudDraftSummary({
         hostId: INGESTING_HOST,
-        readOwner: OWNER,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
         summary: cloudSummary,
         document: stashDocument(
           cloudSummary,
@@ -873,7 +874,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       noteCloudDraftHeadHost(cloudSummary, SECOND_OTHER_MOUNTED_HOST);
       const ingest = ingestCloudDraftSummary({
         hostId: INGESTING_HOST,
-        readOwner: OWNER,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
         summary: cloudSummary,
         document: stashDocument(
           cloudSummary,
@@ -929,7 +930,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       noteCloudDraftHeadHost(cloudSummary, SECOND_OTHER_MOUNTED_HOST);
       const ingest = ingestCloudDraftSummary({
         hostId: INGESTING_HOST,
-        readOwner: OWNER,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
         summary: cloudSummary,
         document: stashDocument(
           cloudSummary,
@@ -972,7 +973,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       noteCloudDraftHeadHost(cloudSummary, OTHER_MOUNTED_HOST);
       const ingest = ingestCloudDraftSummary({
         hostId: INGESTING_HOST,
-        readOwner: OWNER,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
         summary: cloudSummary,
         document: stashDocument(
           cloudSummary,
@@ -1028,7 +1029,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       noteCloudDraftHeadHost(cloudSummary, OTHER_MOUNTED_HOST);
       const ingest = ingestCloudDraftSummary({
         hostId: INGESTING_HOST,
-        readOwner: OWNER,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
         summary: cloudSummary,
         document: stashDocument(
           cloudSummary,
@@ -1070,7 +1071,7 @@ describe("ingestCloudDraftSummary - cloud image recovery", () => {
       ingestCloudDraftSummary({
         hostId: INGESTING_HOST,
         // Captured where the head read was issued.
-        readOwner: OWNER,
+        readIsCurrent: captureDraftMirrorApplyLifetime(),
         summary: cloudSummary,
         document: newChatDocument(cloudSummary, [hash]),
       });

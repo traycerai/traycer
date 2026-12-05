@@ -1045,9 +1045,10 @@ function useObservedPoolChat(args: {
   readonly opened: PoolChatStreamHandshake | null;
 } {
   const { epicId, activeTab, hostId, scoped, viewer } = args;
-  const address = scoped.managed
-    ? { chatId: activeTab.id, tileInstanceId: activeTab.instanceId }
-    : activeTab.id;
+  const address =
+    scoped.ownerUserId !== null
+      ? { chatId: activeTab.id, tileInstanceId: activeTab.instanceId }
+      : activeTab.id;
   // Keep watching a legacy handle when the witness moves back to the owner.
   // The witness alone cannot dismiss a copy we've already selected.
   const handle = useExistingChatSessionHandle(epicId, address, hostId);
@@ -1376,7 +1377,10 @@ function useScopedPoolChatFallback(
   });
   return {
     managed: managedPoolRead,
-    ownerUserId: managedPoolRead ? openedOwnerUserId : null,
+    ownerUserId:
+      managedPoolRead || openedOwnerUserId?.startsWith("env_") === true
+        ? openedOwnerUserId
+        : null,
     ownerState: ownerPoolState,
     ownerRefusesStore:
       ownerPoolState === "ready" && (recordedRefusal || refusedOwnerStore),

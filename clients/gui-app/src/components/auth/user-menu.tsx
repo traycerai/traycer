@@ -1,3 +1,4 @@
+import { fleetMembershipMatchesAccount } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   POOL_HOST_ID,
   POOL_HOST_LABEL,
@@ -17,7 +18,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import {
+  connectingHostOption,
+  findHostOption,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
   appWideHostOptions,
@@ -305,6 +311,28 @@ function UserMenuHostRow(props: {
   );
 }
 
+function useHostMenuSelection(activeHostId: string | null): {
+  readonly selected: string | null;
+  readonly pending: string | null;
+} {
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
+  const membership = useSelectionAuthorityStore(
+    (state) => state.fleetMembership,
+  );
+  const preferred = useSelectionAuthorityStore(
+    (state) => state.preferredHostId,
+  );
+  if (!fleetMembershipMatchesAccount(membership, accountId))
+    return { selected: null, pending: null };
+  const pending =
+    membership?.complete === false &&
+    preferred !== null &&
+    !membership.hostIds.includes(preferred)
+      ? preferred
+      : null;
+  return { selected: pending ?? activeHostId, pending };
+}
+
 /**
  * The account menu's Host section: every host, the check on the one this
  * window uses, and a click that switches to it. It is Settings' Activate in
@@ -330,12 +358,20 @@ function UserMenuHostSection(props: {
     retryLists,
   } = useHostOptions();
   const servesFromPool = useServingPeerHostId() === POOL_HOST_ID;
-  // The radio value displays the serving peer. Only computer rows can make a pick.
-  const currentValue = servesFromPool ? POOL_HOST_ID : (activeHostId ?? "");
   // A picker of the app-wide host: no team's sandbox (the selection authority
   // refuses one), no burst sandbox, and no sandbox the control plane has not
   // yet confirmed is not one. The active host always keeps its row.
-  const hosts = appWideHostOptions(allHosts, activeHostId);
+  const { pending, selected } = useHostMenuSelection(activeHostId);
+  // The radio value displays the serving peer. Only computer rows can make a pick.
+  const currentValue = servesFromPool ? POOL_HOST_ID : (selected ?? "");
+  const options = appWideHostOptions(allHosts, selected);
+  const hosts =
+    pending === null
+      ? options
+      : [
+          connectingHostOption(pending, findHostOption(options, pending)),
+          ...options.filter((host) => host.hostId !== pending),
+        ];
   const { makeActive, activatingHostId } = useMakeActiveHost(hosts);
   // A failed list (a sandbox list included, which hides every sandbox here)
   // is said, with the retry, rather than shown as the whole account.
@@ -361,7 +397,7 @@ function UserMenuHostSection(props: {
           <UserMenuHostRow
             key={host.hostId}
             host={host}
-            active={!servesFromPool && host.hostId === activeHostId}
+            active={!servesFromPool && host.hostId === selected}
             activatingHostId={activatingHostId}
             tooltipSide={props.tooltipSide}
             onPick={(hostId) => {
