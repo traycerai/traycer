@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { Extension } from "@tiptap/core";
-import { Plugin, TextSelection } from "@tiptap/pm/state";
+import { Plugin } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import {
   absolutePositionToRelativePosition,
@@ -144,9 +144,8 @@ function readScrollAnchor(
     top: Math.max(rect.top, contentRect.top) + 1,
   });
   if (point === null) return null;
-  const oldPosition = TextSelection.near(editor.state.doc.resolve(point.pos));
   return {
-    position: prepared.transaction.mapping.map(oldPosition.head),
+    position: prepared.transaction.mapping.map(point.pos),
     top: editor.view.coordsAtPos(point.pos).top,
   };
 }

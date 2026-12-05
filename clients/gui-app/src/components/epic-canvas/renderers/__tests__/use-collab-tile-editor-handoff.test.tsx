@@ -21,7 +21,112 @@ function body(text: string) {
   return { doc, fragment, awareness: new Awareness(doc) };
 }
 
+function viewportBody(tail: string) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment("default");
+  const paragraph = (text: string) => {
+    const node = new Y.XmlElement("paragraph");
+    node.insert(0, [new Y.XmlText(text)]);
+    return node;
+  };
+  const diagram = new Y.XmlElement("mermaidBlock");
+  diagram.setAttribute("code", "graph TD; A-->B");
+  fragment.insert(0, [
+    paragraph("A short introduction"),
+    diagram,
+    ...Array.from({ length: 25 }, (_, index) => paragraph(`Line ${index + 1}`)),
+    paragraph(tail),
+  ]);
+  return { doc, fragment, awareness: new Awareness(doc) };
+}
+
 describe("collaborative tile editor handoff", () => {
+  it("keeps the viewport anchor on the hit side of an untouched Mermaid atom", async () => {
+    const first = viewportBody("Unchanged tail");
+    const successor = viewportBody("Edited tail");
+    const user = { name: "Synthetic", color: "#112233" };
+    const handoff: { current: EditorHandoff | null } = { current: null };
+    const scroller = document.createElement("div");
+    const hook = renderHook(() =>
+      useCollabTileEditor({
+        ...first,
+        editable: true,
+        user,
+        onCommentShortcut: null,
+        anchorScope: null,
+        placeholderText: "Start",
+        titlePlaceholderText: "Title",
+        scrollContainerRef: { current: scroller },
+        registerHandoff: (value) => {
+          handoff.current = value;
+          return () => {
+            handoff.current = null;
+          };
+        },
+      }),
+    );
+    await waitFor(() => expect(hook.result.current).not.toBeNull());
+    const editor = hook.result.current;
+    if (editor === null || handoff.current === null)
+      throw new Error("Expected editor handoff");
+    document.body.append(scroller);
+    scroller.append(editor.view.dom);
+    Object.defineProperty(scroller, "clientHeight", { value: 220 });
+    scroller.scrollTop = 63;
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      right: 220,
+      top: 0,
+      bottom: 220,
+      width: 220,
+      height: 220,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(editor.view.dom, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      right: 220,
+      top: 0,
+      bottom: 2200,
+      width: 220,
+      height: 2200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const chartPosition = editor.state.doc.child(0).nodeSize;
+    const hit = vi
+      .spyOn(editor.view, "posAtCoords")
+      .mockReturnValue({ pos: chartPosition, inside: chartPosition });
+    const coords = vi
+      .spyOn(editor.view, "coordsAtPos")
+      .mockImplementation((position) => {
+        const top = position === chartPosition + 1 ? 436 : 200;
+        return { top, bottom: top + 20, left: 0, right: 100 };
+      });
+    const retained = editor;
+    try {
+      const prepared = handoff.current.prepareInstall(successor);
+      if (prepared === null) throw new Error("Expected prepared install");
+      act(() => prepared.install());
+      expect(hit).toHaveBeenCalledTimes(1);
+      expect(coords.mock.calls[0]?.[0]).toBe(chartPosition);
+      expect(coords.mock.calls.at(-1)?.[0]).toBe(chartPosition);
+      expect(scroller.scrollTop).toBe(63);
+      expect(hook.result.current).toBe(retained);
+      expect(editor.state.doc.child(1).attrs.code).toBe("graph TD; A-->B");
+      expect(editor.state.doc.textContent).toContain("Edited tail");
+    } finally {
+      hook.unmount();
+      first.awareness.destroy();
+      successor.awareness.destroy();
+      first.doc.destroy();
+      successor.doc.destroy();
+      scroller.remove();
+    }
+  });
+
   it("falls back on an outgoing fragment mutation during awareness teardown", async () => {
     const first = body("outgoing");
     const second = body("successor");
