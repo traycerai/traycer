@@ -1,4 +1,8 @@
 import * as Y from "yjs";
+import type {
+  BodyBlockTarget,
+  BodyBlockTargets,
+} from "@/lib/editor/place-uncovered-body-changes";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
 import {
   readBodyBatchProof,
@@ -17,6 +21,7 @@ type Placement =
 
 interface BodyWrite {
   readonly native: boolean;
+  readonly kind: "write";
   readonly sequence: number;
   readonly sourceGuid: string;
   readonly before: Y.Snapshot;
@@ -26,6 +31,31 @@ interface BodyWrite {
   readonly destination: Y.Snapshot;
   readonly bytes: Uint8Array;
   readonly proof: BodyBatchProof;
+}
+
+interface BodyPeerMatch {
+  readonly kind: "peer-match";
+  readonly sourceGuid: string;
+  readonly after: Y.Snapshot;
+  readonly seed: Y.Snapshot;
+}
+
+type PlacementProof = BodyWrite | BodyPeerMatch;
+
+interface BlockCorrespondence {
+  readonly target: BodyBlockTarget;
+  readonly proof: PlacementProof;
+}
+
+interface PlannedPlacement {
+  readonly proof: PlacementProof;
+  readonly blocks: BodyBlockTargets | undefined;
+}
+
+function containsPlacement(seed: Y.Snapshot, placement: PlacementProof) {
+  return placement.kind === "write"
+    ? snapshotContainsBodyProof(seed, placement.proof)
+    : snapshotContainsSnapshot(seed, placement.seed);
 }
 
 type ReadSnapshot = (doc: Y.Doc) => Y.Snapshot | null;
@@ -147,31 +177,61 @@ function sourceAtCut(
  * while the worker's next capture still has the pre-cut surroundings. Give
  * both sides of that translation the known source operation. The recorded
  * interval and its acknowledgement still refer to the original capture. */
-function withPlacedContext(
+function earlierContext(
   source: ArtifactBodyReplaySource,
   { before, after }: { before: Y.Snapshot; after: Y.Snapshot },
   candidate: Y.Snapshot,
   prior: readonly BodyWrite[],
+): BodyWrite[] {
+  return prior.filter(
+    (write) =>
+      write.sequence < source.includedLocalSequence &&
+      snapshotContainsSnapshot(before, write.before) &&
+      !snapshotContainsSnapshot(before, write.after) &&
+      Y.equalSnapshots(cutWithinInterval(write.after, before, after), before) &&
+      snapshotContainsBodyProof(candidate, write.proof),
+  );
+}
+
+function withPlacedContext(
+  source: ArtifactBodyReplaySource,
+  prior: readonly BodyWrite[],
 ): ArtifactBodyReplaySource {
-  const context = prior
-    .filter(
-      (write) =>
-        write.sequence < source.includedLocalSequence &&
-        snapshotContainsSnapshot(before, write.before) &&
-        !snapshotContainsSnapshot(before, write.after) &&
-        Y.equalSnapshots(
-          cutWithinInterval(write.after, before, after),
-          before,
-        ) &&
-        snapshotContainsBodyProof(candidate, write.proof),
-    )
-    .map((write) => write.endpoint);
+  const context = prior.map((write) => write.endpoint);
   if (!context.length) return source;
   return {
     ...source,
     baseUpdate: Y.mergeUpdates([source.baseUpdate, ...context]),
     localUpdate: Y.mergeUpdates([source.localUpdate, ...context]),
   };
+}
+
+function placedBlocks(input: {
+  readonly owner: BindingWork | undefined;
+  readonly pending: readonly PlannedPlacement[];
+  readonly sourceGuid: string;
+  readonly before: Y.Snapshot;
+  readonly seed: Y.Snapshot;
+  readonly context: readonly BodyWrite[];
+}): BodyBlockTargets {
+  const { owner, pending, sourceGuid, before, seed, context } = input;
+  const blocks = new Map<string, BodyBlockTarget>();
+  const applies = (proof: PlacementProof) =>
+    proof.sourceGuid === sourceGuid &&
+    (snapshotContainsSnapshot(before, proof.after) ||
+      (proof.kind === "write" && context.includes(proof))) &&
+    containsPlacement(seed, proof);
+  const remember = (source: string, target: BodyBlockTarget) => {
+    if (target.kind === "write" || blocks.get(source)?.kind !== "write")
+      blocks.set(source, target);
+  };
+  for (const [source, entries] of owner?.correspondence ?? [])
+    for (const { target, proof } of entries)
+      if (applies(proof)) remember(source, target);
+  for (const { proof, blocks: translated } of pending)
+    if (translated?.size && applies(proof))
+      for (const [source, target] of translated) remember(source, target);
+  return blocks;
 }
 
 interface PlacementTarget {
@@ -183,32 +243,56 @@ interface PlacementTarget {
   readonly binding: string | undefined;
 }
 
-type Translate = (source: ArtifactBodyReplaySource, doc: Y.Doc) => Placement;
+export interface BodyReplayBlocks {
+  readonly previous: BodyBlockTargets;
+  readonly translated: Map<string, BodyBlockTarget>;
+}
+
+type Translate = (
+  source: ArtifactBodyReplaySource,
+  doc: Y.Doc,
+  blocks: BodyReplayBlocks,
+) => Placement;
 
 interface BindingWork {
   readonly writes: BodyWrite[];
+  readonly correspondence: Map<string, BlockCorrespondence[]>;
   readonly covered: Map<string, number>;
+}
+
+function retainPlacement(
+  binding: BindingWork,
+  { proof, blocks }: PlannedPlacement,
+): void {
+  if (proof.kind === "write") binding.writes.push(proof);
+  for (const [source, target] of blocks ?? []) {
+    const previous = binding.correspondence.get(source);
+    const entry = { target, proof };
+    if (previous === undefined) binding.correspondence.set(source, [entry]);
+    else previous.push(entry);
+  }
 }
 
 /** Later cuts in one detached candidate can reuse its earlier translations.
  * Offering the batch makes its unproved writes available to other attempts.
  */
 export class BodyCarryAttempt {
-  private readonly pending = new Map<BindingWork, BodyWrite[]>();
+  private readonly pending = new Map<BindingWork, PlannedPlacement[]>();
 
-  writes(binding: BindingWork): readonly BodyWrite[] {
+  placements(binding: BindingWork | undefined): readonly PlannedPlacement[] {
+    if (binding === undefined) return [];
     return this.pending.get(binding) ?? [];
   }
 
-  reserve(binding: BindingWork, write: BodyWrite): void {
+  reserve(binding: BindingWork, placement: PlannedPlacement): void {
     const earlier = this.pending.get(binding);
-    if (earlier === undefined) this.pending.set(binding, [write]);
-    else earlier.push(write);
+    if (earlier === undefined) this.pending.set(binding, [placement]);
+    else earlier.push(placement);
   }
 
   offered(): void {
-    for (const [binding, writes] of this.pending)
-      binding.writes.push(...writes);
+    for (const [binding, placements] of this.pending)
+      for (const placement of placements) retainPlacement(binding, placement);
     this.pending.clear();
   }
 }
@@ -220,7 +304,11 @@ export class OwedBodyWork {
   private retainBinding(binding: string | undefined) {
     const retained = this.bindings.get(binding);
     if (retained !== undefined) return retained;
-    const created: BindingWork = { writes: [], covered: new Map() };
+    const created: BindingWork = {
+      writes: [],
+      correspondence: new Map(),
+      covered: new Map(),
+    };
     this.bindings.set(binding, created);
     return created;
   }
@@ -251,7 +339,7 @@ export class OwedBodyWork {
     if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
       return { kind: "unplaced" };
     const scratch = new Y.Doc({ guid: target.destinationGuid });
-    const reserved: BodyWrite[] = [];
+    const reserved: PlannedPlacement[] = [];
     try {
       Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
       const updates: Uint8Array[] = [];
@@ -264,14 +352,14 @@ export class OwedBodyWork {
       if (updates.length > 0) Y.applyUpdate(doc, Y.mergeUpdates(updates));
       if (reserved.length > 0) {
         const binding = this.retainBinding(target.binding);
-        for (const write of reserved) {
+        for (const placement of reserved) {
           if (
             target.attempt === undefined ||
             (target.authority !== null &&
-              snapshotContainsBodyProof(target.authority, write.proof))
+              containsPlacement(target.authority, placement.proof))
           )
-            binding.writes.push(write);
-          else target.attempt.reserve(binding, write);
+            retainPlacement(binding, placement);
+          else target.attempt.reserve(binding, placement);
         }
       }
       return placed;
@@ -284,7 +372,7 @@ export class OwedBodyWork {
     doc: Y.Doc,
     source: ArtifactBodyReplaySource,
     translate: Translate,
-    plan: { target: PlacementTarget; reserved: BodyWrite[] },
+    plan: { target: PlacementTarget; reserved: PlannedPlacement[] },
   ): Placement {
     const { raw, authority, binding } = plan.target;
     const seed = Y.snapshot(doc);
@@ -300,9 +388,10 @@ export class OwedBodyWork {
     const updates: Uint8Array[] = [];
     const evidence: Uint8Array[] = [];
     const owner = this.bindings.get(binding);
-    const pending =
-      owner === undefined ? [] : (plan.target.attempt?.writes(owner) ?? []);
-    const pendingWrites = new Set(pending);
+    const pending = plan.target.attempt?.placements(owner) ?? [];
+    const pendingWrites = new Set(
+      pending.flatMap(({ proof }) => (proof.kind === "write" ? [proof] : [])),
+    );
     const prior = [...(owner?.writes ?? []), ...pendingWrites].filter(
       (write) => {
         if (write.sourceGuid !== source.sourceDocGuid) return false;
@@ -351,6 +440,7 @@ export class OwedBodyWork {
       const native =
         authority !== null && snapshotContainsSnapshot(authority, from);
       let bytes: Uint8Array | null;
+      let blocks: BodyBlockTargets | undefined;
       if (native) {
         bytes =
           raw !== undefined &&
@@ -363,33 +453,72 @@ export class OwedBodyWork {
         if (doc.store.pendingStructs !== null || doc.store.pendingDs !== null)
           return false;
       } else {
+        const candidate = Y.snapshot(doc);
+        const context = earlierContext(
+          source,
+          { before: from, after: to },
+          candidate,
+          prior,
+        );
+        const translated = new Map<string, BodyBlockTarget>();
         const result = translate(
           withPlacedContext(
             { ...source, baseUpdate: start, localUpdate: end },
-            { before: from, after: to },
-            Y.snapshot(doc),
-            prior,
+            context,
           ),
           doc,
+          {
+            previous: placedBlocks({
+              owner,
+              pending: [...pending, ...plan.reserved],
+              sourceGuid: source.sourceDocGuid,
+              before: from,
+              seed: candidate,
+              context,
+            }),
+            translated,
+          },
         );
         if (result.kind === "unplaced") return false;
         bytes = result.update;
+        blocks = new Map(
+          [...translated].filter(([, block]) => block.kind === "write"),
+        );
+        const matches = new Map(
+          [...translated].filter(([, block]) => block.kind === "peer-match"),
+        );
+        // Later cuts must contain this exact seed to use its peer match,
+        // including any preceding staged writes on which the comparison relied.
+        if (matches.size > 0)
+          plan.reserved.push({
+            proof: {
+              kind: "peer-match",
+              sourceGuid: source.sourceDocGuid,
+              after: to,
+              seed: candidate,
+            },
+            blocks: matches,
+          });
       }
       if (bytes !== null) {
-        const proof = readBodyBatchProof(bytes);
+        const coverage = readBodyBatchProof(bytes);
         plan.reserved.push({
-          native,
-          sequence: source.includedLocalSequence,
-          sourceGuid: source.sourceDocGuid,
-          before: from,
-          after: to,
-          start,
-          endpoint: end,
-          destination: authority ?? seed,
-          bytes,
-          proof,
+          proof: {
+            kind: "write",
+            sequence: source.includedLocalSequence,
+            sourceGuid: source.sourceDocGuid,
+            before: from,
+            after: to,
+            start,
+            endpoint: end,
+            native,
+            destination: authority ?? seed,
+            bytes,
+            proof: coverage,
+          },
+          blocks,
         });
-        account(bytes, proof);
+        account(bytes, coverage);
       }
       return true;
     };

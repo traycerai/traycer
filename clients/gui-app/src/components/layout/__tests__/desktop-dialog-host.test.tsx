@@ -606,6 +606,7 @@ function createDirtyEpicHandle(
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
+    controlTransportStatus: "open",
     cloudSyncStatus: "connected",
     durabilityStatus: null,
     durabilityPauseReason: null,

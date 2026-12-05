@@ -1447,7 +1447,9 @@ export function createEpicReplicaRuntime(
                     grantedRole(frame.permissionRole) === null) ||
                   frame.kind === "epicDeleted";
                 try {
-                  callbacks.onTransition(frame, durability);
+                  delivery.batch(() =>
+                    callbacks.onTransition(frame, durability),
+                  );
                 } finally {
                   permissionTransition = false;
                 }
@@ -1482,15 +1484,8 @@ export function createEpicReplicaRuntime(
           },
           onControlEvent: (event) => {
             delivery.batch(() => {
-              if (
-                onPool &&
-                event.kind === "transport-status" &&
-                event.carriesRecords &&
-                event.status === "open" &&
-                event.continuity !== "continued"
-              ) {
-                poolRecordsAuthority = null;
-              }
+              if (onPool && event.kind === "transport-status")
+                invalidatePoolAuthority(event);
               applyControlEvent(event);
               if (event.kind !== "transport-status") return;
               if (onPool) applyPoolLaneStatus(event);
@@ -1618,6 +1613,19 @@ export function createEpicReplicaRuntime(
     if (!control.sink.read().accessLost)
       applyControlEvent({ kind: "permission-changed", role: null });
     if (!taskReady) fenceTask("failed");
+  }
+
+  function invalidatePoolAuthority(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): void {
+    if (
+      event.carriesRecords &&
+      event.status === "open" &&
+      event.continuity !== "continued"
+    )
+      poolRecordsAuthority = null;
+    if (!taskReady && event.ownsControlCycle && event.continuity === null)
+      poolStatusAuthority = null;
   }
 
   function applyPoolLaneStatus(
