@@ -293,6 +293,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     let attempts = 0;
     let canWatch = true;
     const initialWatch = Promise.withResolvers<FSWatcher>();
+    const reserveReady = Promise.withResolvers<void>();
+    const path = credentialsPath();
+    diskWriteFault.afterUnlink = (removed) => {
+      if (removed === path + ".lock" && hasFullReserve(path))
+        reserveReady.resolve();
+      return Promise.resolve();
+    };
     const store = new FileTokenStore({
       environment: ENVIRONMENT,
       authnBaseUrl: AUTHN_BASE_URL,
@@ -309,7 +316,12 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
     });
     stores.push(store);
-    await store.get();
+    try {
+      await store.get();
+      await reserveReady.promise;
+    } finally {
+      diskWriteFault.afterUnlink = null;
+    }
     await writeCredentialsFile(
       credentialsPath(),
       {
