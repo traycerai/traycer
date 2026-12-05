@@ -3644,6 +3644,16 @@ export function createOpenEpicStore(
                       fallback(editor, error);
                     }
                   }
+                  try {
+                    establishAdoptedWriter(candidate, expected);
+                  } catch {
+                    reportAcceptedFault();
+                    appLogger.error(
+                      "[open-epic] could not publish adopted writer authority",
+                      { artifactId },
+                      new Error("Synthetic body handoff fault"),
+                    );
+                  }
                   if (prepared.length > 0)
                     queueMicrotask(() => {
                       for (const listener of [...mountedBodyEditorObservers])
@@ -3699,6 +3709,75 @@ export function createOpenEpicStore(
               candidate.destroy();
             }
           }
+        }
+
+        /** Establish the accepted writer before the registry publishes the release. */
+        function establishAdoptedWriter(
+          candidate: Y.Doc,
+          expected: BodyTarget,
+        ): void {
+          function outgoingWritable(state: OpenEpicState): boolean {
+            return (
+              state.displayedWriterByArtifactId[artifactId] === "writable" &&
+              source.getBodyWriteBinding?.() === sourceBinding &&
+              !state.accessLost &&
+              state.epicDeleted === null &&
+              !Object.hasOwn(state.deletedArtifacts.byId, artifactId) &&
+              state.permissionRole !== null &&
+              isWritablePermissionRole(state.permissionRole)
+            );
+          }
+          function matchingRoom(current: OpenEpicState): boolean {
+            const rooms = current.artifactRooms;
+            return (
+              rooms.stateByArtifactId[artifactId] === "ready" &&
+              rooms.readOnlyByArtifactId?.[artifactId] !== true &&
+              rooms.reconnectingByArtifactId?.[artifactId] !== true &&
+              rooms.bodyGenerationByArtifactId?.[artifactId] ===
+                at.generation &&
+              getBodyWriteBinding() === binding &&
+              isSameCarryTarget(getBodyTarget(artifactId), expected) &&
+              bodyDocs.docGuid(artifactId) === at.docGuid &&
+              bodyDocs.isResidentDoc(artifactId, candidate)
+            );
+          }
+          function compatibleTarget(
+            current: OpenEpicState,
+            original: OpenEpicState,
+          ): boolean {
+            const sameKind =
+              !Object.hasOwn(original.artifacts.byId, artifactId) ||
+              !Object.hasOwn(current.artifacts.byId, artifactId) ||
+              original.artifacts.byId[artifactId].kind ===
+                current.artifacts.byId[artifactId].kind;
+            return (
+              current.displayedWriterByArtifactId[artifactId] === undefined &&
+              !externalWriterLoss.has(artifactId) &&
+              !current.accessLost &&
+              current.epicDeleted === null &&
+              !current.writeSessionEnded &&
+              current.hostTransportStatus === "open" &&
+              current.permissionRole !== null &&
+              isWritablePermissionRole(current.permissionRole) &&
+              !Object.hasOwn(current.deletedArtifacts.byId, artifactId) &&
+              sameKind &&
+              matchingRoom(current)
+            );
+          }
+          storeApi?.setState((current) => {
+            const original = source.store.getState();
+            if (
+              !outgoingWritable(original) ||
+              !compatibleTarget(current, original)
+            )
+              return current;
+            return {
+              displayedWriterByArtifactId: {
+                ...current.displayedWriterByArtifactId,
+                [artifactId]: "writable",
+              },
+            };
+          });
         }
       } finally {
         finishInputWait(prepareBlocked);
