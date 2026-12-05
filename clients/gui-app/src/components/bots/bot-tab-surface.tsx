@@ -714,8 +714,7 @@ function useChannelRoute(
     if (listStale && !listsFailed && !listFetching) void refetchList();
   }, [listsFailed, listFetching, listStale, refetchList]);
   const route = botTabRouteOf({
-    listsPending:
-      botList.status === "pending" || environments.status === "pending",
+    listsPending: firstReadPending(botList) || firstReadPending(environments),
     seenListed: !unlisted,
     listsAnswered: groups !== null,
     listsFailed,
@@ -2176,6 +2175,23 @@ function BotTabConnecting(): ReactNode {
       />
     </div>
   );
+}
+
+/**
+ * Whether a list is on its first read under its key. A list with no answer
+ * reads `pending` again on every fetch, a re-read of one that failed
+ * included; that re-read is not "connecting". The channel's body observes the
+ * environment list too, and its mount re-reads a failed list with no answer:
+ * if that re-read swapped the body for the connecting state, the body's next
+ * mount would read it again, in a loop for as long as the list kept failing.
+ */
+function firstReadPending(
+  query: Pick<
+    UseQueryResult<unknown, HostRpcError>,
+    "status" | "errorUpdateCount"
+  >,
+): boolean {
+  return query.status === "pending" && !(query.errorUpdateCount > 0);
 }
 
 /**

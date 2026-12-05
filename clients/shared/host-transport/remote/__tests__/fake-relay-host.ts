@@ -260,6 +260,8 @@ export class FakeRelayHost {
     | ((open: ObservedRemoteOpen, openIndex: number) => OpenDecision)
     | null = null;
   pingCount = 0;
+  /** Whether the relay currently has a host leg to attach to. */
+  hostAvailable = true;
   /** False: the half-open socket an OS suspend leaves, for the wake-probe tests. */
   answerPings = true;
 
@@ -306,6 +308,12 @@ export class FakeRelayHost {
           type: "text",
           data: JSON.stringify({ type: "attach_ack", role: "client", sid }),
         });
+        if (!this.hostAvailable) {
+          connection.socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({ type: "host_detached" }),
+          });
+        }
       });
       return connection.socket;
     },

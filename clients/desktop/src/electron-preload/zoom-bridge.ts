@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron";
+import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   RunnerHostEvent,
   RunnerHostInvoke,
@@ -26,20 +26,18 @@ export function buildZoomBridge(): ZoomBridgeSurface {
     zoom: {
       ladder: ZOOM_PERCENT_LADDER,
       get: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.zoomGet) as Promise<ZoomPercent>,
+        invokeRunnerHost(RunnerHostInvoke.zoomGet) as Promise<ZoomPercent>,
       set: (percent) =>
-        ipcRenderer.invoke(
+        invokeRunnerHost(
           RunnerHostInvoke.zoomSet,
           percent,
         ) as Promise<ZoomPercent>,
       stepIn: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.zoomStepIn) as Promise<ZoomPercent>,
+        invokeRunnerHost(RunnerHostInvoke.zoomStepIn) as Promise<ZoomPercent>,
       stepOut: () =>
-        ipcRenderer.invoke(
-          RunnerHostInvoke.zoomStepOut,
-        ) as Promise<ZoomPercent>,
+        invokeRunnerHost(RunnerHostInvoke.zoomStepOut) as Promise<ZoomPercent>,
       reset: () =>
-        ipcRenderer.invoke(RunnerHostInvoke.zoomReset) as Promise<ZoomPercent>,
+        invokeRunnerHost(RunnerHostInvoke.zoomReset) as Promise<ZoomPercent>,
       onChange: (handler) =>
         subscribe<ZoomPercent>(RunnerHostEvent.zoomChange, handler),
     },

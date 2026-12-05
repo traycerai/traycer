@@ -156,6 +156,63 @@ describe("TabGroupView with the live and published chat renderers", () => {
     );
   });
 
+  it("routes CHAT_INDEX_UNAVAILABLE through the owner-qualified pool handle and reads the published transcript", async () => {
+    createCanvasAuthority("dead");
+    useAppLocalNotificationsStore.getState().activateIdentity("u-1");
+    await clearChatPartCache(undefined);
+    const node = { ...OWNER_NODE, instanceId: "owner-qualified-index-refusal" };
+    openCanvasChat(node);
+    renderCanvasWithCloudChatRow(true);
+    await advanceLegendListTime(0);
+    fireEvent.click(
+      screen.getByTestId(`epic-sidebar-cloud-item-${OWNER_NODE.id}`),
+    );
+
+    const clickedNode = await waitFor(() => {
+      const candidate = canvasChatNode(OWNER_NODE.id);
+      expect(candidate).not.toBeNull();
+      return candidate;
+    });
+    if (clickedNode === null) throw new Error("expected the clicked chat tile");
+    const poolHandle = await waitForCanvasHandle(clickedNode, "pool");
+    expect(poolHandle.servingHostId).toBe(POOL_ID);
+    const callbacks = canvas.canvasStreamCallbacks.at(0);
+    if (callbacks === undefined) {
+      throw new Error("expected the owner-qualified pool stream callback");
+    }
+    const poolHandshake = canvas.poolSessionFixtures.at(0)?.currentHandshake();
+    if (poolHandshake === null || poolHandshake === undefined) {
+      throw new Error("expected the ready pool handshake");
+    }
+    const onPoolStreamHandshake = callbacks.onPoolStreamHandshake;
+    if (onPoolStreamHandshake === undefined) {
+      throw new Error("expected the pool handshake callback");
+    }
+    act(() => {
+      onPoolStreamHandshake(poolHandshake);
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onConnectionStatus(
+        "closed",
+        FATAL_INDEX_UNAVAILABLE,
+        null,
+        null,
+      );
+    });
+
+    await waitFor(() => {
+      expect(poolHandle.store.getState().fatalClose?.code).toBe(
+        "CHAT_INDEX_UNAVAILABLE",
+      );
+      expect(cloudResolverRequests).toContainEqual({
+        taskId: TASK_ID,
+        chatId: OWNER_NODE.id,
+        ownerUserId: "u-1",
+      });
+    });
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(cloudPartRequests.length).toBeGreaterThan(0);
+  });
+
   it("restores a saved live tile through the pool published copy when the ready pool lacks chat.subscribe", async () => {
     await renegotiateCurrentPoolSession(chatSubscribeV17.schemaVersion);
     installRealPoolTransportForFirstStream();

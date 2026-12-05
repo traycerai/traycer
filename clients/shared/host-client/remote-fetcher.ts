@@ -52,7 +52,7 @@ const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
  */
 export type HostListFetchResult =
   | { readonly kind: "ok"; readonly response: HostListResponse }
-  | { readonly kind: "unauthorized" }
+  | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | { readonly kind: "network-error" };
 
 /**
@@ -84,7 +84,19 @@ export async function fetchRegisteredHostsViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
 ): Promise<HostListFetchResult> {
-  const result = await fetchRegisteredHostsUnpinned(authnBaseUrl, bearerToken);
+  return fetchRegisteredHostsViaHttpWithSignal(authnBaseUrl, bearerToken, null);
+}
+
+export async function fetchRegisteredHostsViaHttpWithSignal(
+  authnBaseUrl: string,
+  bearerToken: string,
+  signal: AbortSignal | null,
+): Promise<HostListFetchResult> {
+  const result = await fetchRegisteredHostsUnpinnedWithSignal(
+    authnBaseUrl,
+    bearerToken,
+    signal,
+  );
   if (result.kind !== "ok") return result;
   const pinned = await applyHostKeyPinsDeferred(result.response.hosts);
   pinned.notify();
@@ -96,8 +108,21 @@ export async function fetchRegisteredHostsUnpinned(
   authnBaseUrl: string,
   bearerToken: string,
 ): Promise<HostListFetchResult> {
-  // iOS WebView lacks AbortSignal.timeout.
-  const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
+  return fetchRegisteredHostsUnpinnedWithSignal(
+    authnBaseUrl,
+    bearerToken,
+    null,
+  );
+}
+
+/** Like the unpinned read, with caller cancellation. */
+export async function fetchRegisteredHostsUnpinnedWithSignal(
+  authnBaseUrl: string,
+  bearerToken: string,
+  signal: AbortSignal | null,
+): Promise<HostListFetchResult> {
+  // Compose the deadline without relying on AbortSignal.timeout on iOS.
+  const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
   try {
     return await fetchRegisteredHostsWithSignal(
       authnBaseUrl,
@@ -132,7 +157,8 @@ async function fetchRegisteredHostsWithSignal(
   }
 
   if (response.status === 401 || response.status === 403) {
-    return { kind: "unauthorized" };
+    void response.body?.cancel().catch(() => undefined);
+    return { kind: "unauthorized", status: response.status };
   }
   if (response.status < 200 || response.status >= 300) {
     return { kind: "network-error" };

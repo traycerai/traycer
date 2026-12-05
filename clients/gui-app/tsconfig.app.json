@@ -29,5 +29,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "__tests__", "index.ts"]
+  "include": ["src", "__tests__", "index.ts", "preferences.ts"]
 }

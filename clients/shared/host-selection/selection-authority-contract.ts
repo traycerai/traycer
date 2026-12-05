@@ -868,7 +868,66 @@ export function normalizeSelectionServing(
  * value they last applied (invariant 4); they never watch lease snapshots
  * to infer a switch.
  */
+export interface SelectionFleetMembership {
+  readonly accountId?: string | null;
+  readonly complete: boolean;
+  readonly hostIds: readonly string[];
+}
+
+export function fleetMembershipMatchesAccount(
+  membership: SelectionFleetMembership | undefined,
+  accountId: string | null,
+): boolean {
+  return (
+    membership?.accountId === undefined || membership.accountId === accountId
+  );
+}
+
+export function fleetConfirmsHostAbsent(
+  membership: SelectionFleetMembership | undefined,
+  hostId: string,
+): boolean {
+  return membership?.complete === true && !membership.hostIds.includes(hostId);
+}
+
+function readFleetMembership(input: unknown): {
+  fleetMembership?: SelectionFleetMembership;
+} {
+  if (
+    !isRecord(input) ||
+    typeof input.complete !== "boolean" ||
+    !Array.isArray(input.hostIds) ||
+    !input.hostIds.every(
+      (hostId): hostId is string => typeof hostId === "string",
+    )
+  ) {
+    return {};
+  }
+  const accountId = input.accountId;
+  return {
+    fleetMembership: {
+      ...(typeof accountId === "string" || accountId === null
+        ? { accountId }
+        : {}),
+      complete: input.complete,
+      hostIds: input.hostIds,
+    },
+  };
+}
+
+function readDepartures(value: unknown): {
+  departedHostIds?: readonly string[];
+} {
+  return Array.isArray(value) &&
+    value.every((id): id is string => typeof id === "string")
+    ? { departedHostIds: value }
+    : {};
+}
+
 export interface SelectionChange {
+  returnedToDepartedHost?: true;
+  departedHostIds?: readonly string[];
+  fleetMembership?: SelectionFleetMembership;
   preferredHostId: string | null;
   /**
    * The engine's current target: preferred, or the local host when
@@ -915,6 +974,11 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       ? cause
       : "failover";
   return {
+    ...(record.returnedToDepartedHost === true
+      ? { returnedToDepartedHost: true }
+      : {}),
+    ...readDepartures(record.departedHostIds),
+    ...readFleetMembership(record.fleetMembership),
     preferredHostId,
     targetHostId,
     effectiveHostId,
@@ -985,6 +1049,8 @@ export function parseActivateResult(raw: unknown): ActivateResult {
  * state is always reconstructible from (snapshot, later events).
  */
 export interface SelectionAuthoritySnapshot {
+  departedHostIds?: readonly string[];
+  fleetMembership?: SelectionFleetMembership;
   contractVersion: number;
   revision: number;
   preferredHostId: string | null;
@@ -1099,6 +1165,8 @@ export function parseSelectionAttachResult(
       ok: true,
       incarnationId,
       snapshot: {
+        ...readDepartures(snapshot.departedHostIds),
+        ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
         revision: snapshot["revision"],
         preferredHostId,
@@ -1379,6 +1447,8 @@ export interface HostFleetSnapshot {
   identityGeneration: number;
   localHostId: string | null;
   hosts: readonly HostFleetEntry[];
+  /** False while a staged fleet read can still add registry membership. */
+  registryComplete?: boolean;
 }
 
 /**

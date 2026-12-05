@@ -1237,6 +1237,15 @@ export const hostChatRecordsSubscribeV17 = defineStreamRpcContract({
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 
+// Same frames as 1.7; the client re-evaluates creator-scoped origin on viewer changes.
+export const hostChatRecordsSubscribeV18 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV17,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
 export const getChatRunSettingsResponseSchemaV41 = lazySchema(() =>
   getChatRunSettingsResponseSchema.extend({
     settings: chatRunSettingsSchemaPreProfileBinding.nullable(),

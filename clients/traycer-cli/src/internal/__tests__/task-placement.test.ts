@@ -43,6 +43,7 @@ import {
   hostRow,
   TASK_CLOUD_EMAIL,
   taskCloud,
+  taskCloudWithState,
 } from "./task-cloud-test-support";
 
 vi.mock("../host-rpc", async (importOriginal) => {
@@ -308,6 +309,20 @@ describe("readTaskHosts", () => {
       readTaskHosts(taskCloud(TASK_CLOUD_EMAIL)),
     );
     expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
+  });
+
+  it("stops at a lost sign-in before reading the directory", async () => {
+    const cloud = taskCloudWithState(
+      TASK_CLOUD_EMAIL,
+      () => "must-not-be-read",
+      async () => "lost",
+      () => undefined,
+      undefined,
+    );
+
+    const error = await rejection(() => readTaskHosts(cloud));
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
+    expect(hostsMock).not.toHaveBeenCalled();
   });
 });
 

@@ -369,6 +369,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       identityGeneration: options.identity.current().generation,
       localHostId: null,
       hosts: [],
+      registryComplete: false,
     };
     this.identitySubscription = options.identity.onChanged(() => {
       // Publish the empty fleet for the INCOMING generation immediately: the
@@ -1138,6 +1139,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
       identityGeneration: generation,
       localHostId,
       hosts: composeFleetEntries(localHostId, rows),
+      registryComplete: REGISTRY_SCOPES.every(
+        (scope) => this.watermarks[scope].generation === generation,
+      ),
     };
     for (const listener of Array.from(this.listeners)) {
       listener(this.currentSnapshot);

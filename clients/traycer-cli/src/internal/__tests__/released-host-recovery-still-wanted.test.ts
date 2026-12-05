@@ -164,15 +164,19 @@ vi.mock("@traycer-clients/shared/host-transport/remote/grant-client", () => ({
   mintHostTokenViaHttp: async () => ({ kind: "unavailable", detail: "none" }),
 }));
 
-vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => ({
-  createWhatwgWebSocketFactory: () => ({
+vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
+  const factory = () => ({
     create: () => {
       const socket = new harness.UnarySocket();
       harness.sockets.push(socket);
       return socket;
     },
-  }),
-}));
+  });
+  return {
+    createWhatwgWebSocketFactory: factory,
+    createWhatwgWebSocketFactoryWith: () => factory(),
+  };
+});
 
 let hostCount = 0;
 let hostId = "";

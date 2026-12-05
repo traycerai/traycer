@@ -1,3 +1,7 @@
+import {
+  applyComposerAttachmentResult,
+  authorComposerCommand,
+} from "@/lib/composer/composer-authored-edit";
 import { mergeAttributes, type Editor } from "@tiptap/core";
 import Mention from "@tiptap/extension-mention";
 import { PluginKey } from "@tiptap/pm/state";
@@ -116,11 +120,13 @@ export function createMentionExtension(deps: MentionExtensionDeps) {
         if (action.kind === "navigate") {
           deps.pickerStore.getState().setStep(action.step);
           if (action.clearQuery === true && range.to > range.from + 1) {
-            editor
-              .chain()
-              .focus()
-              .deleteRange({ from: range.from + 1, to: range.to })
-              .run();
+            authorComposerCommand(editor, () =>
+              editor
+                .chain()
+                .focus()
+                .deleteRange({ from: range.from + 1, to: range.to })
+                .run(),
+            );
           }
           return;
         }
@@ -157,14 +163,16 @@ export function commitBrowserTabPreviewInsertion(
 ): void {
   const overrideSpace =
     editor.state.doc.textBetween(range.to, range.to + 1) === " ";
-  editor
-    .chain()
-    .focus()
-    .insertContentAt(
-      { from: range.from, to: overrideSpace ? range.to + 1 : range.to },
-      [{ type: "text", text: `${browserTabPreviewText(entry)} ` }],
-    )
-    .run();
+  authorComposerCommand(editor, () =>
+    editor
+      .chain()
+      .focus()
+      .insertContentAt(
+        { from: range.from, to: overrideSpace ? range.to + 1 : range.to },
+        [{ type: "text", text: `${browserTabPreviewText(entry)} ` }],
+      )
+      .run(),
+  );
   const draftGeneration = composerDraftGeneration(editor);
   void fetchBrowserTabPreviewImage(entry).then((image) => {
     if (image === null || editor.isDestroyed) return;
@@ -173,7 +181,9 @@ export function commitBrowserTabPreviewInsertion(
     // would land in the NEXT message. No `.focus()` either - a late insert
     // must not steal the caret from whatever the user is doing now.
     if (composerDraftGeneration(editor) !== draftGeneration) return;
-    editor.chain().insertImageAttachment(image).run();
+    applyComposerAttachmentResult(editor, () =>
+      editor.chain().insertImageAttachment(image).run(),
+    );
   });
 }
 
@@ -192,17 +202,19 @@ function commitMentionNode(
 ): boolean {
   const overrideSpace =
     editor.state.doc.textBetween(range.to, range.to + 1) === " ";
-  return editor
-    .chain()
-    .focus()
-    .insertContentAt(
-      { from: range.from, to: overrideSpace ? range.to + 1 : range.to },
-      [
-        { type: "mention", attrs },
-        { type: "text", text: " " },
-      ],
-    )
-    .run();
+  return authorComposerCommand(editor, () =>
+    editor
+      .chain()
+      .focus()
+      .insertContentAt(
+        { from: range.from, to: overrideSpace ? range.to + 1 : range.to },
+        [
+          { type: "mention", attrs },
+          { type: "text", text: " " },
+        ],
+      )
+      .run(),
+  );
 }
 
 export function insertMentionAttachmentCommand(

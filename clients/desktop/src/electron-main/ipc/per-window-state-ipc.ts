@@ -1,3 +1,7 @@
+import {
+  desktopStateFaultMessage,
+  loggableError,
+} from "@traycer-clients/shared/platform/desktop-state-fault";
 import { log } from "../app/logger";
 import {
   RunnerHostEvent,
@@ -7,8 +11,27 @@ import {
   createEmptyPerWindowSnapshot,
   type PerWindowStateChange,
 } from "../windows/per-window-state";
+import { DesktopStateFileUnreadableError } from "../windows/desktop-state-store";
+import type { PerWindowStateUnwritten } from "../../ipc-contracts/window-types";
+
 import { parsePerWindowStatePatch } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
+
+/** A write the unreadable state file holds back is answered, not thrown. */
+async function answerUnwritten<T>(
+  write: T | Promise<T>,
+): Promise<T | PerWindowStateUnwritten> {
+  try {
+    return await write;
+  } catch (error) {
+    if (error instanceof DesktopStateFileUnreadableError)
+      return {
+        unwritten: true,
+        reason: desktopStateFaultMessage(loggableError(error)),
+      };
+    throw error;
+  }
+}
 
 export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
   // A window authors its own per-window state, so it already holds whatever it
@@ -18,7 +41,7 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
   // edit clobbers it - e.g. it resurrects a landing draft the window closed a
   // moment earlier, leaving a phantom "New" tab. While we apply a window's own
   // update we suppress the "change" push back to that window; MAIN-initiated
-  // changes (initial restore, move-tab) carry no origin and still push normally.
+  // changes carry their own origin and still push normally.
   //
   // `PerWindowState.update` emits only after its disk write succeeds. Keep the
   // suppression entry through that await so the durable acknowledgement cannot
@@ -51,7 +74,7 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     const windowId = bridge.resolveSenderWindowId(event);
     return windowId === null
       ? createEmptyPerWindowSnapshot()
-      : bridge.perWindowState.get(windowId);
+      : bridge.perWindowState.landingProjection(windowId);
   });
 
   bridge.handleInvoke(RunnerHostInvoke.perWindowStateCapabilities, () =>
@@ -68,9 +91,11 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
       }
       beginEchoSuppression(windowId);
       try {
-        return await bridge.perWindowState.update(
-          windowId,
-          parsePerWindowStatePatch(patch),
+        return await answerUnwritten(
+          bridge.perWindowState.update(
+            windowId,
+            parsePerWindowStatePatch(patch),
+          ),
         );
       } finally {
         endEchoSuppression(windowId);
@@ -78,25 +103,43 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
-  bridge.handleInvoke(RunnerHostInvoke.perWindowStateClear, (event) => {
+  bridge.handleInvoke(RunnerHostInvoke.perWindowStateClear, async (event) => {
     const windowId = bridge.resolveSenderWindowId(event);
     if (windowId === null) {
       log.warn("[runner-ipc] perWindowState.clear from unknown window", {});
       return;
     }
-    bridge.perWindowState.clear(windowId);
+    const current = bridge.perWindowState.get(windowId);
+    const { revision: _revision, ...empty } = createEmptyPerWindowSnapshot();
+    const canvasByTabId = Object.fromEntries(
+      Object.keys(current.canvasByTabId).map((key) => [key, null]),
+    );
+    // Clearing local data leaves the native window open and restorable.
+    beginEchoSuppression(windowId);
+    try {
+      const answer = await answerUnwritten(
+        bridge.perWindowState.update(windowId, {
+          ...empty,
+          canvasByTabId,
+          organizationLayoutRevision: current.organizationLayoutRevision,
+        }),
+      );
+      return answer !== undefined && "unwritten" in answer ? answer : undefined;
+    } finally {
+      endEchoSuppression(windowId);
+    }
   });
 
   const onPerWindowStateChange = (change: PerWindowStateChange): void => {
     // Don't bounce a window's own update back to it (see suppress note above).
-    if (echoSuppressionDepth.has(change.windowId)) return;
+    if (change.origin === "update" && echoSuppressionDepth.has(change.windowId))
+      return;
     // A `clear` is a window-teardown wipe. Never push its empty snapshot to a
     // renderer: for a genuinely-closed window the send would no-op anyway, but a
     // window that dropped from the registry snapshot while its BrowserWindow is
     // still alive (a reload / re-registration) would be clobbered with an empty
     // snapshot — wiping a live draft and, downstream, reaping its image bytes.
-    // The durable delete still happened (genuine close cleanup is preserved); the
-    // "Clear local app state" path reloads the window, so it needs no echo.
+    // The durable delete still happened for genuine close cleanup.
     if (change.origin === "clear") return;
     bridge.safeSendToWindow(
       change.windowId,

@@ -93,9 +93,26 @@ vi.mock("@/components/epics/history-modal-content", () => ({
 
 // ---- permissions boundary, as in settings-permissions-continuity ----------
 
-vi.mock("@/components/settings/host-scope/use-host-scope", () => {
-  const useHostScope = () =>
-    hostScopeFixture({ status: "following", hostId: "host-a" });
+const pageHostProbe = vi.hoisted(() => ({
+  enabled: false,
+  active: "host-b",
+  observed: "",
+}));
+vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
+  const { useEffect } = await import("react");
+  const { useSettingsDefaultHostCapture, useSettingsDefaultHostId } =
+    await import("@/components/settings/settings-default-host");
+  const useHostScope = () => {
+    const capture = useSettingsDefaultHostCapture();
+    const held = useSettingsDefaultHostId(pageHostProbe.active);
+    useEffect(() => {
+      if (pageHostProbe.enabled) {
+        pageHostProbe.observed = held ?? "";
+        capture?.(pageHostProbe.active);
+      }
+    }, [capture, held]);
+    return hostScopeFixture({ status: "following", hostId: "host-a" });
+  };
   return {
     useHostScope,
     useHostScopeFor: useHostScope,
@@ -422,6 +439,53 @@ describe("Rules edit through the system-tab modal shell", () => {
     await openRules();
 
     expectEditKeptOnce();
+  });
+
+  it("holds the Settings page host across a visible theme-editor remount", async () => {
+    const user = userEvent.setup();
+    pageHostProbe.enabled = true;
+    pageHostProbe.active = "host-b";
+    pageHostProbe.observed = "";
+    try {
+      renderShell();
+      await openSettingsModal("permissions");
+      await openRules();
+      await waitFor(() => expect(pageHostProbe.observed).toBe("host-b"));
+      pageHostProbe.active = "host-c";
+      await goToSection("appearance");
+      await openThemeEditorThenCancel();
+      await goToSection("permissions");
+      await openRules();
+      await waitFor(() => expect(pageHostProbe.observed).toBe("host-b"));
+      await user.click(screen.getByTestId("system-tab-modal-close-settings"));
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull(),
+      );
+      await openSettingsModal("permissions");
+      await openRules();
+      await waitFor(() => expect(pageHostProbe.observed).toBe("host-c"));
+    } finally {
+      pageHostProbe.enabled = false;
+    }
+  });
+
+  it("uses the current Settings page host after modal promotion", async () => {
+    const user = userEvent.setup();
+    pageHostProbe.enabled = true;
+    pageHostProbe.active = "host-b";
+    pageHostProbe.observed = "";
+    try {
+      renderShell();
+      await openSettingsModal("permissions");
+      await openRules();
+      await waitFor(() => expect(pageHostProbe.observed).toBe("host-b"));
+      pageHostProbe.active = "host-c";
+      await user.click(screen.getByTestId("system-tab-modal-promote-settings"));
+      await screen.findByTestId("settings-tab-standin");
+      await waitFor(() => expect(pageHostProbe.observed).toBe("host-c"));
+    } finally {
+      pageHostProbe.enabled = false;
+    }
   });
 
   it("H4 close: the real close button, then reopen, shows only the record", async () => {

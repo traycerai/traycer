@@ -150,18 +150,25 @@ describe("the mintVoiceSession handler", () => {
     [
       "a voice that is not a voice name",
       { voice: "Not A Voice", voicePolicy: "fallback" },
+      "mintVoiceSession.request.voice is not a voice name",
     ],
     [
       "a policy outside fallback and exact",
       { voice: "marin", voicePolicy: "strict" },
+      "mintVoiceSession.request.voicePolicy is not a policy",
     ],
-    ["exact with no voice", { voice: null, voicePolicy: "exact" }],
-  ])("rejects %s without calling the server", async (_n, extra) => {
+    [
+      "exact with no voice",
+      { voice: null, voicePolicy: "exact" },
+      "mintVoiceSession.request: the exact policy names a voice",
+    ],
+  ])("refuses %s without calling the server", async (_n, extra, message) => {
     const fetchMock = stubFetch();
 
-    await expect(
-      Promise.resolve().then(() => mint({ ...OFFER, ...extra })),
-    ).rejects.toThrow();
+    await expect(mint({ ...OFFER, ...extra })).resolves.toEqual({
+      runnerHostFault: { name: "Error", code: null },
+      displayMessage: message,
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

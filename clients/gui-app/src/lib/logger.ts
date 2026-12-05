@@ -1,12 +1,11 @@
+import { readRunnerHostFailure } from "@traycer-clients/shared/platform/desktop-state-fault";
+import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import {
   DEFAULT_LOG_LEVEL,
   logLevelAllows,
   type LogLevel,
 } from "@traycer/protocol/config/log-level";
-import {
-  redactSensitiveText,
-  SENSITIVE_KEY_PATTERN,
-} from "@traycer/protocol/utils/text/redaction";
+import { SENSITIVE_KEY_PATTERN } from "@traycer/protocol/utils/text/redaction";
 
 export type AppLogLevel = "debug" | "info" | "warn" | "error";
 
@@ -46,6 +45,9 @@ export const appLogger = {
   warn(message: string, fields: AppLogFields): void {
     emitLog("warn", message, fields);
   },
+  errorWithFields(message: string, fields: AppLogFields): void {
+    emitLog("error", message, fields);
+  },
   error(message: string, fields: AppLogFields, error: unknown): void {
     emitLog("error", message, {
       ...fields,
@@ -62,13 +64,15 @@ export const appLogger = {
 
 /** The shared credential-detection leaf plus this app's log-line cap. */
 export function redactLogText(value: string): string {
-  const redacted = redactSensitiveText(value);
+  const redacted = scrubSupportText(value);
   return redacted.length > MAX_LOG_STRING_LENGTH
     ? `${redacted.slice(0, MAX_LOG_STRING_LENGTH)}...<truncated>`
     : redacted;
 }
 
 export function sanitizeLogValue(value: unknown, depth: number): AppLogValue {
+  const runnerHostFailure = readRunnerHostFailure(value);
+  if (runnerHostFailure !== null) return runnerHostFailure.runnerHostFault;
   const scalar = sanitizeScalarLogValue(value);
   if (scalar !== NOT_SCALAR_LOG_VALUE) return scalar;
   if (depth >= MAX_LOG_DEPTH) return "<max-depth>";
@@ -86,7 +90,7 @@ export function sanitizeLogValue(value: unknown, depth: number): AppLogValue {
       0,
       MAX_LOG_OBJECT_KEYS,
     )) {
-      sanitized[key] = SENSITIVE_KEY_PATTERN.test(key)
+      sanitized[scrubSupportText(key)] = SENSITIVE_KEY_PATTERN.test(key)
         ? "<redacted>"
         : sanitizeLogValue(entry, depth + 1);
     }
@@ -96,9 +100,11 @@ export function sanitizeLogValue(value: unknown, depth: number): AppLogValue {
 }
 
 export function describeLogError(error: unknown): AppLogFields {
+  const runnerHostFailure = readRunnerHostFailure(error);
+  if (runnerHostFailure !== null) return runnerHostFailure.runnerHostFault;
   if (error instanceof Error) {
     return {
-      name: error.name,
+      name: scrubSupportText(error.name),
       message: redactLogText(error.message),
       stack:
         typeof error.stack === "string" ? redactLogText(error.stack) : null,
@@ -112,9 +118,11 @@ export function describeLogError(error: unknown): AppLogFields {
 }
 
 export function describeLogErrorSummary(error: unknown): AppLogFields {
+  const runnerHostFailure = readRunnerHostFailure(error);
+  if (runnerHostFailure !== null) return runnerHostFailure.runnerHostFault;
   if (error instanceof Error) {
     return {
-      name: error.name,
+      name: scrubSupportText(error.name),
       messageLength: error.message.length,
       stack: null,
     };

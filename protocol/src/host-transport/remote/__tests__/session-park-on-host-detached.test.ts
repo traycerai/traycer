@@ -875,6 +875,29 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
     }
   });
 
+  it("lets the return-only owner release a lost parked leg before it requests a retry grant", async () => {
+    const relay = new FakeRelay();
+    const grants = okGrantProvider();
+    const session = buildSession(relay, buildEvidence().evidence, grants);
+    let retained = false;
+    const unobserve = session.observeRelayPark((parked) => {
+      if (retained && !parked) session.close();
+      retained = parked;
+    });
+    try {
+      await startParked(relay, session);
+      expect(retained).toBe(true);
+      const before = grants.mock.calls.length;
+      relay.sockets[0]?.drop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(session.isClosed()).toBe(true);
+      expect(grants.mock.calls).toHaveLength(before);
+    } finally {
+      unobserve();
+      session.close();
+    }
+  });
+
   it("waits out the raised backoff when a parked leg drops instead", async () => {
     const relay = new FakeRelay();
     const spies = buildEvidence();

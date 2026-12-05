@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { execFile } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -1185,7 +1186,10 @@ describe("Q13: stopForRestart signals the unit instead of stopping it", () => {
         });
         // A later service call in the same scope, against the host the launch
         // brought up.
-        await controller.start(labelFor("ai.traycer.host.dev"));
+        await controller.start(
+          labelFor("ai.traycer.host.dev"),
+          traycerDataRoot(),
+        );
       });
 
       const starts = commands.filter((c) =>
@@ -1508,7 +1512,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
       const { calls, controller } = stageRecycleRunner("start", resolveSuccess);
 
       await expect(
-        controller.start(labelFor("ai.traycer.host.dev")),
+        controller.start(labelFor("ai.traycer.host.dev"), traycerDataRoot()),
       ).resolves.toBeUndefined();
 
       const startCall = calls.find(
@@ -1531,7 +1535,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
       );
 
       await expect(
-        controller.start(labelFor("ai.traycer.host.dev")),
+        controller.start(labelFor("ai.traycer.host.dev"), traycerDataRoot()),
       ).resolves.toBeUndefined();
     });
 
@@ -1541,7 +1545,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
       );
 
       await expect(
-        controller.start(labelFor("ai.traycer.host.dev")),
+        controller.start(labelFor("ai.traycer.host.dev"), traycerDataRoot()),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         message: expect.stringContaining("systemctl start failed for"),
@@ -1552,7 +1556,7 @@ describe("recycle timeout (systemctl restart / start)", () => {
       const { controller } = stageRecycleRunner("start", pastTheBound);
 
       const rejection: unknown = await controller
-        .start(labelFor("ai.traycer.host.dev"))
+        .start(labelFor("ai.traycer.host.dev"), traycerDataRoot())
         .then(() => null)
         .catch((error: unknown) => error);
       expect(rejection).toMatchObject({
@@ -1661,7 +1665,7 @@ describe("Linux controller — spawn-edge placement", () => {
     const controller = createLinuxController(loggingRunner(log));
 
     await runWithLeaseAtServiceSpawnEdge(publish, () =>
-      controller.start(label),
+      controller.start(label, traycerDataRoot()),
     );
 
     expectPublishImmediatelyPrecedes(log, "start");

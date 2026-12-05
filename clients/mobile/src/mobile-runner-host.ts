@@ -133,6 +133,7 @@ import type {
   ISecureStorage,
   IStatusBarTapHost,
   ISystemBackHost,
+  AccountCredentialDeletion,
   ITokenStore,
   ITrayState,
   IWorkspaceFoldersHost,
@@ -502,6 +503,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly poolBaseUrl: string;
   readonly hasLocalHost = false;
   readonly secureStorage: ISecureStorage = buildSecureStorage();
+  readonly accountCaches = null;
   readonly tokenStore: ITokenStore;
   readonly hostTokens: HostTokenSource;
   readonly notifications: INotificationHost;
@@ -2208,12 +2210,7 @@ class MobileTokenStore implements ITokenStore {
         (current?.token ?? null) !== expectedToken
       )
         return "kept";
-      if (current !== null) {
-        await this.prepareDestructiveChange(current);
-      }
-      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
-      this.onSignInEnded?.();
-      this.commit(null, true);
+      await this.removeStoredCredential(current);
     });
   }
 
@@ -2225,12 +2222,43 @@ class MobileTokenStore implements ITokenStore {
       if (stored === null || stored.token !== expectedToken) {
         return "kept";
       }
-      await this.prepareDestructiveChange(stored);
-      await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
-      this.onSignInEnded?.();
-      this.commit(null, true);
+      await this.removeStoredCredential(stored);
       return "deleted";
     });
+  }
+
+  deleteIfAccount(
+    accountId: string,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion> {
+    return this.serialize(async () => {
+      const stored = await this.get();
+      if (
+        expectedToken !== undefined &&
+        (stored?.token ?? null) !== expectedToken
+      )
+        return { kind: "kept", credentials: stored };
+      if (stored === null) return { kind: "absent" };
+      if (stored.user.id !== accountId) {
+        return { kind: "kept", credentials: stored };
+      }
+      await this.removeStoredCredential(stored);
+      return {
+        kind: "deleted",
+        accountId: stored.user.id,
+        token: stored.token,
+        refreshToken: stored.refreshToken,
+      };
+    });
+  }
+
+  private async removeStoredCredential(
+    current: StoredCredentials | null,
+  ): Promise<void> {
+    if (current !== null) await this.prepareDestructiveChange(current);
+    await this.secureStorage.delete(MOBILE_TOKEN_STORE_KEY);
+    this.onSignInEnded?.();
+    this.commit(null, true);
   }
 
   subscribe(listener: (change: TokenStoreChange) => void): Disposable {
