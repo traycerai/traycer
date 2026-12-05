@@ -30,6 +30,7 @@ import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-strea
 import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useProviderUpdateForClient } from "@/hooks/providers/use-provider-update";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useSandboxDefaultModel } from "@/hooks/sandboxes/use-sandbox-default-model";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -140,6 +141,8 @@ interface Computer {
   readonly received: ReadonlyArray<string>;
   /** Resolves once the host has received `request`. */
   readonly receivedRequest: (request: string) => Promise<void>;
+  /** The account each model read named (`null`: the harness-wide catalog). */
+  readonly modelReads: ReadonlyArray<string | null>;
   readonly answerModels: (request: number, slug: string) => Promise<void>;
 }
 
@@ -245,6 +248,7 @@ function createComputer(
     }
   };
   const received: Array<string> = [];
+  const modelReads: Array<string | null> = [];
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,
@@ -275,9 +279,10 @@ function createComputer(
             },
           };
         },
-        "agent.gui.listModels": () =>
+        "agent.gui.listModels": (params) =>
           new Promise<ListGuiAgentModelsResponse>((resolve) => {
             models.push(resolve);
+            modelReads.push(params.profileId ?? null);
             settleWaiters();
           }),
       },
@@ -293,6 +298,7 @@ function createComputer(
     entry,
     requestCount,
     received,
+    modelReads,
     receivedRequest: (request) =>
       received.includes(request)
         ? Promise.resolve()
@@ -820,5 +826,80 @@ describe(
         expect(a.received).toEqual(["check claude-code", "update claude-code"]);
       },
     );
+  },
+);
+
+describe(
+  "a pending sandbox send sharing a cold account catalog read",
+  { timeout: 5_000 },
+  () => {
+    afterEach(() => {
+      cleanup();
+      resetHostConnectionRegistryForTest();
+      streams.opened.length = 0;
+    });
+
+    it("takes the account's model from the read begun after a provider change, not the harness-wide default", async () => {
+      const queryClient = createAppQueryClient();
+      const b = createComputer(COMPUTER_B, queryClient);
+      const send: {
+        refetch: (() => Promise<void> | null) | null;
+        readonly models: Array<string>;
+      } = { refetch: null, models: [] };
+      function AccountModelsReader(): ReactNode {
+        useGuiHarnessModelsQueryForClient(b.client, "claude", null, {
+          ...ACTIVE,
+          profileId: "work",
+        });
+        return null;
+      }
+      function PendingSend(): ReactNode {
+        const { model, refetch } = useSandboxDefaultModel({
+          client: b.client,
+          hostId: COMPUTER_B.hostId,
+          requestId: "send-1",
+          harnessId: "claude",
+          profileId: "work",
+          automatic: false,
+        });
+        useEffect(() => {
+          send.refetch = refetch;
+        }, [refetch]);
+        useEffect(() => {
+          if (model !== null) send.models.push(model);
+        }, [model]);
+        return null;
+      }
+      renderWindow(
+        queryClient,
+        <>
+          <AccountModelsReader />
+          <PendingSend />
+        </>,
+      );
+      await b.asked("agent.gui.listModels", 1);
+      const { refetch } = send;
+      if (refetch === null) throw new Error("The send cannot read its model");
+      // The send joins the live reader's first read, still unanswered.
+      const reads: Array<Promise<void> | null> = [];
+      await inAct(() => {
+        reads.push(refetch());
+      });
+
+      await inAct(() => {
+        liveStreamFor(COMPUTER_B.hostId).emitChanged("claude-code");
+      });
+      await b.asked("agent.gui.listModels", 2);
+      await b.answerModels(1, "before the change");
+      await b.answerModels(2, "after the change");
+      await act(async () => {
+        await reads[0];
+      });
+
+      // Both reads named the account: the send never fell back to the
+      // harness-wide catalog, and its model is the post-change answer.
+      expect(b.modelReads).toEqual(["work", "work"]);
+      expect(send.models).toEqual(["after the change"]);
+    });
   },
 );
