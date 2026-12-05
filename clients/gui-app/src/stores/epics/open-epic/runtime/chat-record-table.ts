@@ -230,16 +230,18 @@ function recordKey(ownerUserId: string, chatId: string): string {
  * and reaching for `origin` here would waive nothing while silently comparing
  * write authority.
  *
- * The stale-replica trap that motivated the twin's key cannot be reached
- * through this one: every inbox replica is stamped `docResident: false` by that
- * resolver, so both sides being `true` already means both are local rows.
+ * ## 3. Same-revision creator provenance
  *
- * SNAPSHOT-ONLY, like the twin's, and load-bearing for both clauses. The
- * revision test is what stops an answer already in flight from clobbering a row
- * a later delta advanced (`record-table.ts` says so at the fence), and a delta
- * arriving out of order is not a fresher read of anything.
+ * For one viewer, an equal-revision `own` stamp is monotonic: list minor 1.9
+ * adds the saved creator fact that older list/stream versions report as
+ * `foreign`. A later legacy answer cannot revoke that fact. Account changes
+ * demote retained rows before merging the next viewer's answer, and a higher
+ * revision follows the ordinary revision ordering.
+ *
+ * This exception applies to snapshots and upserts. It changes only the
+ * provenance stamp; the held summary remains intact at equal revision.
  */
-function isSameRevisionOriginChange(
+function isSameRevisionCreatorOwnershipUpgrade(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): boolean {
@@ -247,7 +249,8 @@ function isSameRevisionOriginChange(
     candidate.revision === held.revision &&
     candidate.originHostId === held.originHostId &&
     candidate.ownerUserId.startsWith("env_") &&
-    candidate.origin !== held.origin
+    held.origin === "foreign" &&
+    candidate.origin === "own"
   );
 }
 
@@ -255,7 +258,7 @@ function preserveEqualRevisionUpgrade(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow | null,
 ): HeldChatRecordRow {
-  return held !== null && isSameRevisionOriginChange(candidate, held)
+  return held !== null && isSameRevisionCreatorOwnershipUpgrade(candidate, held)
     ? {
         ...held,
         origin: candidate.origin,
@@ -268,7 +271,7 @@ function chatRowSupersedesOnSnapshot(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): boolean {
-  if (isSameRevisionOriginChange(candidate, held)) return true;
+  if (isSameRevisionCreatorOwnershipUpgrade(candidate, held)) return true;
   if (held.docResident === null) return true;
   if (held.docResident && candidate.docResident === true) return true;
   return candidate.revision > held.revision;
@@ -511,7 +514,7 @@ export function createChatRecordTable(
        */
       supersedesOnUpsert: (candidate, held) =>
         candidate.revision > held.revision ||
-        isSameRevisionOriginChange(candidate, held),
+        isSameRevisionCreatorOwnershipUpgrade(candidate, held),
       recency: {
         // The patch addresses the same owner-scoped identity the rows are
         // keyed by - `id` on the wire is this plane's `chatId`.

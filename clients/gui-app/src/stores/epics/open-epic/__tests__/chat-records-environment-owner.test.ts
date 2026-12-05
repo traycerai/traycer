@@ -14,7 +14,9 @@ import * as Y from "yjs";
 import type {
   ChatRecordOrigin,
   ChatRecordSummaryV17,
+  ListChatRecordsResponseV18,
 } from "@traycer/protocol/host/epic/chat-records";
+import { listChatRecordsResponseV18Schema } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -374,60 +376,123 @@ describe("an environment-owned `own` row, through the record table", () => {
     }
   });
 
-  it("lets a same-revision 1.9 snapshot reveal a creator row", () => {
-    signedInAs("user-b");
+  it("keeps the real pool creator row across same-revision 1.8 and 1.9 answers", () => {
+    signedInAs("synthetic-editor");
+    const list18: ListChatRecordsResponseV18 =
+      listChatRecordsResponseV18Schema.parse({
+        kind: "snapshot",
+        listStamp: null,
+        chats: [
+          {
+            chatId: "chat-1",
+            ownerUserId: "env_team",
+            originHostId: "synthetic-host",
+            title: "Saved creator task",
+            isTitleEditedByUser: true,
+            parentChatId: null,
+            createdAt: 10,
+            updatedAt: 10,
+            archived: false,
+            archivedAt: null,
+            runSettingsSummary: null,
+            revision: 1,
+            visibility: "task",
+            origin: "foreign",
+            docResident: false,
+            head: null,
+            evicted: false,
+            pendingMove: false,
+            publicId: "saved-public-id",
+          },
+        ],
+        publicationRedirectRevision: null,
+      });
+    const list19: ListChatRecordsResponseV18 =
+      listChatRecordsResponseV18Schema.parse({
+        kind: "snapshot",
+        listStamp: null,
+        chats: [
+          {
+            chatId: "chat-1",
+            ownerUserId: "env_team",
+            originHostId: "synthetic-host",
+            title: "Saved creator task",
+            isTitleEditedByUser: true,
+            parentChatId: null,
+            createdAt: 10,
+            updatedAt: 10,
+            archived: false,
+            archivedAt: null,
+            runSettingsSummary: null,
+            revision: 1,
+            visibility: "task",
+            origin: "own",
+            docResident: false,
+            head: null,
+            evicted: false,
+            pendingMove: false,
+            publicId: "saved-public-id",
+          },
+        ],
+        publicationRedirectRevision: null,
+      });
+    if (list18.kind !== "snapshot" || list19.kind !== "snapshot") {
+      throw new Error("Expected captured pool list snapshots");
+    }
+    // These are the exact listAt(8) and listAt(9) row answers from the real
+    // pool producer in pool-service's app-protocol test, wrapped in their RPC
+    // response shape and parsed as the protocol's shared 1.8/1.9 contract.
     const handle = newSession();
     try {
       const store = handle.store;
-      store.getState().applyChatRecords(
-        [
-          record({
-            chatId: "saved-task",
-            ownerUserId: "env_team",
-            origin: "foreign",
-            visibility: "task",
-            revision: 7,
-            title: "held title",
-          }),
-        ],
-        null,
-      );
+      store.getState().applyChatRecords(list18.chats, null);
       expect(store.getState().chats.allIds).toEqual([]);
 
-      // The 1.9 list carries creator ownership for this viewer. Its row may
-      // have the same revision as a held 1.8 row, so the origin upgrade must
-      // be applied while the held summary remains authoritative.
-      store.getState().applyChatRecords(
-        [
-          record({
-            chatId: "saved-task",
-            ownerUserId: "env_team",
-            origin: "own",
-            visibility: "task",
-            revision: 7,
-            title: "stale list title",
-          }),
-        ],
-        null,
-      );
-
-      expect(store.getState().chats.allIds).toEqual(["saved-task"]);
-      expect(store.getState().chats.byId["saved-task"]).toMatchObject({
+      store.getState().applyChatRecords(list19.chats, null);
+      expect(store.getState().chats.allIds).toEqual(["chat-1"]);
+      expect(store.getState().chats.byId["chat-1"]).toMatchObject({
         userId: "env_team",
         ownedByViewer: true,
-        title: "held title",
+        title: "Saved creator task",
       });
-      const poolRow = record({
-        chatId: "saved-task",
-        ownerUserId: "env_team",
-        origin: "own",
-        visibility: "task",
-        revision: 7,
-      });
-      store.getState().applyChatRecords([poolRow], null);
-      expect(store.getState().chats.byId["saved-task"].ownedByViewer).toBe(
-        true,
-      );
+
+      const reverse = newSession();
+      try {
+        reverse.store.getState().applyChatRecords(list19.chats, null);
+        expect(reverse.store.getState().chats.allIds).toEqual(["chat-1"]);
+
+        reverse.store.getState().applyChatRecords(list18.chats, null);
+        expect(reverse.store.getState().chats.allIds).toEqual(["chat-1"]);
+        expect(reverse.store.getState().chats.byId["chat-1"]).toMatchObject({
+          userId: "env_team",
+          ownedByViewer: true,
+          title: "Saved creator task",
+        });
+      } finally {
+        reverse.dispose();
+      }
+
+      const newerForeign = newSession();
+      try {
+        newerForeign.store.getState().applyChatRecords(list19.chats, null);
+        newerForeign.store.getState().applyChatRecords(
+          [
+            {
+              ...list18.chats[0],
+              revision: 2,
+              title: "Newer foreign answer",
+            },
+          ],
+          null,
+        );
+
+        expect(newerForeign.store.getState().chats.allIds).toEqual([]);
+        expect(
+          newerForeign.store.getState().chats.byId["chat-1"],
+        ).toBeUndefined();
+      } finally {
+        newerForeign.dispose();
+      }
     } finally {
       handle.dispose();
     }
@@ -554,7 +619,7 @@ describe("an environment-owned `own` row, through the record table", () => {
     }
   });
 
-  it("hides a same-viewer environment row after its same-revision summary becomes foreign", () => {
+  it("keeps a same-viewer creator stamp when an equal-revision stream upsert says foreign", () => {
     signedInAs("user-b");
     const handle = newSession();
     try {
@@ -577,7 +642,10 @@ describe("an environment-owned `own` row, through the record table", () => {
         }),
       });
 
-      expect(handle.store.getState().chats.allIds).toEqual([]);
+      expect(handle.store.getState().chats.allIds).toEqual(["creator-chat"]);
+      expect(handle.store.getState().chats.byId["creator-chat"]).toMatchObject({
+        ownedByViewer: true,
+      });
     } finally {
       handle.dispose();
     }
