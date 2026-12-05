@@ -50,6 +50,14 @@ export interface RetirementJournal extends CredentialRetirementHistory {
   readonly pending: RetirementIntent | null;
 }
 
+export function completedRetirementHistory(
+  journal: RetirementJournal,
+): CredentialRetirementHistory | undefined {
+  return journal.pending === null
+    ? { receipts: journal.receipts, evictedThrough: journal.evictedThrough }
+    : undefined;
+}
+
 export function credentialsRetirementsPath(credentialsPath: string): string {
   return `${credentialsPath}.retirements.json`;
 }
@@ -317,7 +325,7 @@ export async function retirementsForPrepare(
       return error.invalidBytes
         ? { ...EMPTY_RETIREMENT_HISTORY, pending: null }
         : null;
-    if (errorCode(error) !== undefined) return null;
+    if (errorCode(error) !== null) return null;
     throw error;
   }
 }
@@ -392,7 +400,7 @@ export async function publishRetirementPrepare(
   } catch (error) {
     // A stage may still be the witness that the core prepare never published.
     // Leave it for the next locked reconciliation.
-    if (errorCode(error) !== undefined) return false;
+    if (errorCode(error) !== null) return false;
     throw error;
   }
 }

@@ -561,11 +561,13 @@ export class FileTokenStore {
         throw new Error("credentials file is unavailable");
       }
       if (observation.kind === "present") {
-        if (observation.retirementReadDeferred) {
-          // Keep the identity we serve on a cold read so a later absence can
-          // end it. An in-flight watch observation still owns publication.
+        if (observation.retirementHistory === undefined) {
+          // Keep the identity we serve on a cold read without overtaking a
+          // watch observation that has retirement evidence.
           if (this.fileIdentity === null && revision > this.latestObservation)
             this.fileIdentity = this.identityOf(observation.file);
+          if (!observation.retirementReadDeferred)
+            this.publishAccountRetirements(undefined, revision);
         } else if (this.rememberFile(observation.file, revision)) {
           this.publishAccountRetirements(
             observation.retirementHistory,
@@ -873,7 +875,7 @@ export class FileTokenStore {
     revision: number,
   ): void {
     if (revision <= this.latestRetirementObservation || this.disposed) return;
-    this.latestRetirementObservation = revision;
+    if (history !== undefined) this.latestRetirementObservation = revision;
     for (const listener of this.retirementListeners) listener(history ?? null);
   }
 

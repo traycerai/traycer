@@ -22,6 +22,7 @@ import {
   withCredentialsLock,
 } from "./credentials-lock";
 import {
+  completedRetirementHistory,
   coreLostRetirementProof,
   reconcileRetirements,
   RetirementJournalReadError,
@@ -1095,12 +1096,10 @@ export function createCredentialsMutationStore(
       async () => {
         const core = await readSidecar(paths.metaPath);
         const journal = await reconcileRetirements(commitPaths, core);
-        if (journal.pending !== null || core.kind === "malformed")
+        const history = completedRetirementHistory(journal);
+        if (history === undefined || core.kind === "malformed")
           throw new Error("Credential retirement evidence is unresolved");
-        return {
-          receipts: journal.receipts,
-          evictedThrough: journal.evictedThrough,
-        };
+        return history;
       },
     );
     if (!result.acquired) throw new Error("Credential retirement lock is busy");
@@ -1168,6 +1167,7 @@ export function createCredentialsMutationStore(
             ? null
             : { ...observed, retirementReadDeferred: true as const };
         }
+        const history = completedRetirementHistory(journal);
         const state = core.kind === "present" ? core.state : null;
         let epoch: number | undefined;
         if (observed.kind === "absent") {
@@ -1177,10 +1177,7 @@ export function createCredentialsMutationStore(
         const receipt = journal.receipts.find((entry) => entry.epoch === epoch);
         return {
           ...observed,
-          retirementHistory: {
-            receipts: journal.receipts,
-            evictedThrough: journal.evictedThrough,
-          },
+          ...(history === undefined ? {} : { retirementHistory: history }),
           ...(receipt === undefined ? {} : { accountRetirement: receipt }),
         };
       },
@@ -1222,7 +1219,9 @@ export function createCredentialsMutationStore(
         state?.pending?.op === "signOut"
           ? state.pending.undoTokenDigest
           : state?.undoTokenDigest;
-      if (undoDigest === digest || quarantined.has(digest)) {
+      // A conditional undo may remove a successor this observer never adopted.
+      // Its absence still carries no authority to retire the preceding account.
+      if (undoDigest !== undefined || quarantined.has(digest)) {
         return { kind: "undo-absent", file: null, served };
       }
     }
@@ -1442,7 +1441,9 @@ export function createCredentialsMutationStore(
             retirementHistory: await reconcileRetirements(commitPaths, {
               kind: "present",
               state: commit.state,
-            }).catch(() => undefined),
+            })
+              .then(completedRetirementHistory)
+              .catch(() => undefined),
           });
           await clearSpentBaseMarker(paths.credentialsPath);
           return { outcome: "applied", credentials: resolved, rejection: null };

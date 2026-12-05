@@ -14,6 +14,7 @@ import {
 } from "../credentials";
 import { withCredentialsLock } from "../credentials-lock";
 import { CredentialsStoreUnavailableError } from "../credentials-mutation";
+import { isCredentialsReserveComplete } from "../credentials-reserve";
 import { credentialsRetirementsPath } from "../credentials-retirements";
 import {
   credentialAccountHash,
@@ -46,6 +47,11 @@ const retirementFault = vi.hoisted(() => ({
   journalRenames: 0,
   failPromotionSync: false,
   journalReadFails: false,
+  uncodedFailure: null as "scan" | "stage" | null,
+  reserveRelease: null as {
+    lockPath: string;
+    complete: () => Promise<void>;
+  } | null,
   reportMalformedAfterUnlink: false,
   rejectStageUntilReserveReleased: false,
   stageSpaceFailures: 0,
@@ -55,6 +61,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readdir: vi.fn((...args: Parameters<typeof actual.readdir>) =>
+      retirementFault.uncodedFailure === "scan" &&
+      String(args[0]) === dirname(retirementFault.metaPath)
+        ? Promise.reject(new Error("internal scan failure"))
+        : actual.readdir(...args),
+    ),
     readFile: vi.fn((...args: Parameters<typeof actual.readFile>) => {
       const path = String(args[0]);
       if (
@@ -101,9 +113,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       )
         throw Object.assign(new Error("test unlink fault"), { code: "EACCES" });
       await actual.unlink(path);
+      const release = retirementFault.reserveRelease;
+      if (release !== null && String(path) === release.lockPath)
+        await release.complete();
     }),
     rename: vi.fn((...args: Parameters<typeof actual.rename>) => {
       const [src, dst] = args.map(String);
+      if (
+        retirementFault.uncodedFailure === "stage" &&
+        dst === retirementFault.metaPath &&
+        src.includes(".retirement-")
+      )
+        throw new Error("internal stage publication failure");
       if (
         (retirementFault.phase !== "" || retirementFault.failPromotionSync) &&
         dst === retirementFault.journalPath
@@ -324,6 +345,18 @@ describe("credentials mutation store", () => {
       } finally {
         retirementFault.phase = "";
       }
+      const journalPath = credentialsRetirementsPath(fixture.credentialsPath);
+      const prepared: unknown = JSON.parse(readFileSync(journalPath, "utf8"));
+      if (
+        prepared === null ||
+        typeof prepared !== "object" ||
+        !("pending" in prepared)
+      )
+        throw new Error("Missing journal intent");
+      expect(prepared.pending).toMatchObject({
+        accountHash: credentialAccountHash(CREDS.user.id),
+        id: expect.any(String),
+      });
       const successor = { ...CREDS, token: "current-successor" };
       const released = { ...CREDS, token: "released-successor" };
       if (handoff === "before") await releasedWrite(released, true);
@@ -331,6 +364,11 @@ describe("credentials mutation store", () => {
       expect((await next.signIn(successor, false, null)).outcome).toBe(
         "applied",
       );
+      expect(JSON.parse(readFileSync(journalPath, "utf8"))).toEqual({
+        receipts: [prepared.pending],
+        evictedThrough: 0,
+        pending: null,
+      });
       if (handoff === "after") await releasedWrite(released, false);
       expect((await next.readAccountRetirements(500)).receipts).toEqual([
         expect.objectContaining({
@@ -340,6 +378,25 @@ describe("credentials mutation store", () => {
       expect(await next.read()).toEqual(
         handoff === "before" ? successor : released,
       );
+    },
+  );
+
+  it.each(["scan", "stage"] as const)(
+    "does not continue with core logout after an uncoded %s error",
+    async (phase) => {
+      const store = makeStore();
+      await seedSignedIn(store);
+      retirementFault.metaPath = fixture.metaPath;
+      retirementFault.uncodedFailure = phase;
+      try {
+        expect((await store.signOut(null, undefined)).outcome).toBe(
+          "commit-failed",
+        );
+        expect(await store.read()).toEqual(CREDS);
+      } finally {
+        retirementFault.uncodedFailure = null;
+      }
+      expect((await store.readAccountRetirements(500)).receipts).toEqual([]);
     },
   );
 
@@ -554,8 +611,22 @@ describe("credentials mutation store", () => {
   it.skipIf(isWindows)(
     "publishes one receipt after a later holder proves the unlink and syncs the journal",
     async () => {
+      // A complete reserve takes no credential lock on subsequent store writes.
+      const reserveReady = Promise.withResolvers<void>();
+      retirementFault.reserveRelease = {
+        lockPath: fixture.lockPath,
+        complete: async () => {
+          if (await isCredentialsReserveComplete(fixture.credentialsPath))
+            reserveReady.resolve();
+        },
+      };
       const store = makeStore();
-      await seedSignedIn(store);
+      try {
+        await seedSignedIn(store);
+        await reserveReady.promise;
+      } finally {
+        retirementFault.reserveRelease = null;
+      }
       retirementFault.metaPath = fixture.metaPath;
       retirementFault.journalPath = credentialsRetirementsPath(
         fixture.credentialsPath,
