@@ -22,6 +22,11 @@ import type {
   CredentialsMutationStore,
   MutationResult,
 } from "@traycer/protocol/config/credentials-mutation";
+import {
+  hostTokenSessionKey,
+  serializeHostTokenFile,
+} from "@traycer-clients/shared/auth/host-token-store";
+import { readAccessTokenFamilyId } from "@traycer-clients/shared/auth/jwt-exp";
 import { fakeCredentialsMutationStore } from "../../__tests__/support/credentials-mutation-store";
 
 // Native Packaging runner-discipline migration: every runner-aware
@@ -215,6 +220,17 @@ function assertSingleTerminalResult(out: ParsedRunnerOutput): void {
   expect(resultIndices[0]).toBe(out.envelopes.length - 1);
 }
 
+const LOGOUT_FAMILY_ID = "logout-family";
+const LOGOUT_SIGN_IN_TOKEN = (() => {
+  const segment = (value: unknown): string =>
+    Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${segment({ alg: "none" })}.${segment({
+    exp: 1_900_000_000,
+    familyId: LOGOUT_FAMILY_ID,
+    iat: 1_800_000_000,
+  })}.`;
+})();
+
 // ----------------------------- logoutCommand ----------------------------
 
 // `traycer logout` now signs out through the locked mutation store (§7): a
@@ -229,7 +245,7 @@ function mockLogoutStore(args: {
     read: async () =>
       args.hadSession
         ? {
-            token: "t",
+            token: LOGOUT_SIGN_IN_TOKEN,
             refreshToken: "r",
             savedAt: "2026-01-01T00:00:00.000Z",
             user: { id: "u1", email: "a@b.c", name: "A" },
@@ -282,7 +298,10 @@ describe("logoutCommand runner contract", () => {
     );
     response.resolve(new Response(null, { status: 204 }));
     const out = await completion;
-    expect(store.signOut).toHaveBeenCalledOnce();
+    expect(store.signOut).toHaveBeenCalledExactlyOnceWith(
+      null,
+      LOGOUT_SIGN_IN_TOKEN,
+    );
     assertSingleTerminalResult(out);
   });
 
@@ -291,21 +310,30 @@ describe("logoutCommand runner contract", () => {
     const { config } = await import("../../config");
     const { hostTokensPath } =
       await import("@traycer-clients/shared/auth/host-token-file");
+    const familyId = readAccessTokenFamilyId(LOGOUT_SIGN_IN_TOKEN);
+    if (familyId === null)
+      throw new Error("the signed-in credentials must carry a family");
+    const departedPartition = hostTokenSessionKey("u1", familyId);
+    const returnedPartition = hostTokenSessionKey("u1", "returned-family");
+    const expiresAtMs = Date.now() + 60_000;
     const tokenPath = hostTokensPath(config.environment);
     mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 });
     writeFileSync(
       tokenPath,
-      JSON.stringify({
-        version: 1,
-        users: {
-          u1: {
-            "host-1": {
-              token: "host-only",
-              expiresAt: Date.now() + 60_000,
-            },
-          },
-        },
-      }),
+      JSON.stringify(
+        serializeHostTokenFile(
+          new Map([
+            [
+              departedPartition,
+              new Map([["host-1", { token: "host-only", expiresAtMs }]]),
+            ],
+            [
+              returnedPartition,
+              new Map([["host-2", { token: "returned-pass", expiresAtMs }]]),
+            ],
+          ]),
+        ),
+      ),
       { mode: 0o600 },
     );
 
@@ -315,10 +343,16 @@ describe("logoutCommand runner contract", () => {
     assertSingleTerminalResult(out);
     expect(
       JSON.parse(readFileSync(hostTokensPath(config.environment), "utf8")),
-    ).toEqual({
-      version: 1,
-      users: {},
-    });
+    ).toEqual(
+      serializeHostTokenFile(
+        new Map([
+          [
+            returnedPartition,
+            new Map([["host-2", { token: "returned-pass", expiresAtMs }]]),
+          ],
+        ]),
+      ),
+    );
   });
 
   it("JSON mode: emits a single ok result with loggedOut=true when a session existed", async () => {
@@ -425,7 +459,7 @@ describe("logoutCommand runner contract", () => {
     });
     // logout always advances the tombstone via signOut, even when nothing was on
     // disk — so a racing first-write can't resurrect a just-signed-out session.
-    expect(store.signOut).toHaveBeenCalledTimes(1);
+    expect(store.signOut).toHaveBeenCalledExactlyOnceWith(null, null);
   });
 
   it("human mode: prints 'Logged out.' when a session existed", async () => {

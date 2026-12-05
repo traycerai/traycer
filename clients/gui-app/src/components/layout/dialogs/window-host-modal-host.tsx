@@ -271,7 +271,7 @@ function NarratingWindowHostModal(props: {
         : () => {
             void useSignOutConfirmStore
               .getState()
-              .signOut(queryClient, hostBinding.auth, "signOut");
+              .signOut(queryClient, hostBinding.auth.prepareSignOut());
           },
     cause: narration.cause,
     variant: narration.variant,

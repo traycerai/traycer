@@ -1,8 +1,10 @@
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { config } from "../config";
 import { currentInstallPlatform, type InstallSourceArg } from "../installer";
-import { readBundledHostDescriptor } from "../installer/bundled-descriptor";
-import { resolveBundledHostArchive } from "../installer/bundled-host";
+import {
+  resolveBundledHostArchive,
+  resolveBundledInstallSource,
+} from "../installer/bundled-host";
 import { readHostInstallRecord } from "../manifest/host-install";
 import {
   createDefaultRegistryClient,
@@ -20,10 +22,7 @@ import {
   type HostProvisionResult,
   type HostSatisfactionPolicy,
 } from "./provision";
-import {
-  configuredSupportedHostVersion,
-  defaultRegistryHostVersionRequest,
-} from "./supported-host-version";
+import { defaultRegistryHostVersionRequest } from "./supported-host-version";
 import { installSourceLogFields } from "./install-source-log-fields";
 import type { HostStartOrigin } from "./lifecycle-origin";
 
@@ -274,14 +273,7 @@ async function resolveEnsureSource(
   }
   const bundled = opts.bundledPath ?? (await resolveBundledHostArchive());
   if (bundled !== null) {
-    if (configuredSupportedHostVersion() === null) {
-      return { kind: "local-file", path: bundled };
-    }
-    return {
-      kind: "bundled",
-      path: bundled,
-      descriptor: await readBundledHostDescriptor(bundled),
-    };
+    return resolveBundledInstallSource(bundled);
   }
   return {
     kind: "registry",

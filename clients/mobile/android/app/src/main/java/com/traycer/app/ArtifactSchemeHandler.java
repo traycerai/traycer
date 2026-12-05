@@ -7,28 +7,27 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.HashMap;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** The WebView request thread waits for the first span; a bounded producer
- * feeds the rest through a pipe. Neither thread touches the app/native router. */
+/** The WebView request thread waits for the first span, and the thread reading
+ * a body asks the page for each later span when it gets there. The WebView
+ * reads bodies on a few threads, so a body must never wait on anything shared
+ * with other files: a shared, bounded feeder fills up with files nobody is
+ * reading while the readers wait on files still queued behind them. Neither
+ * thread touches the app/native router. */
 final class ArtifactSchemeHandler {
     private static final int SPAN_BYTES = 4 * 1024 * 1024;
     private static final long MAX_INTEGER = 9007199254740991L;
@@ -37,15 +36,10 @@ final class ArtifactSchemeHandler {
     private static final String BASE_POLICY = "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'; base-uri 'none'";
     private final SandboxArtifactsPlugin plugin;
     private final Map<String, Pending> requests = new ConcurrentHashMap<>();
-    private final Set<Transfer> transfers = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
-    private final ThreadPoolExecutor producers = new ThreadPoolExecutor(
-        4, 4, 30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(32)
-    );
 
     ArtifactSchemeHandler(SandboxArtifactsPlugin plugin) {
         this.plugin = plugin;
-        producers.allowCoreThreadTimeOut(true);
     }
 
     private static final class Pending {
@@ -84,7 +78,6 @@ final class ArtifactSchemeHandler {
         final String path;
         final AtomicBoolean cancelled = new AtomicBoolean();
         final AtomicReference<Pending> pending = new AtomicReference<>();
-        volatile ArtifactInputStream stream;
 
         Transfer(String mount, String path) {
             this.mount = mount;
@@ -95,7 +88,6 @@ final class ArtifactSchemeHandler {
             cancelled.set(true);
             Pending waiting = pending.getAndSet(null);
             if (waiting != null) cancelPending(waiting);
-            transfers.remove(this);
         }
     }
 
@@ -142,47 +134,22 @@ final class ArtifactSchemeHandler {
             }
         }
         Transfer transfer = new Transfer(mount, path);
-        transfers.add(transfer);
         Reply first = requestSpan(transfer, offset, length);
-        if (first.status != 200) {
-            transfer.cancel();
-            return error(first.status);
-        }
+        if (first.status != 200) return error(first.status);
         if (range != null && offset >= first.total) {
-            transfer.cancel();
             WebResourceResponse response = error(416);
             response.getResponseHeaders().put("Content-Range", "bytes */" + first.total);
             return response;
         }
-        if (!first.valid(offset, length)) {
-            transfer.cancel();
-            return error(503);
-        }
+        if (!first.valid(offset, length)) return error(503);
         Map<String, String> headers = headers(first.mediaType);
         if (range != null) {
-            transfer.cancel();
             headers.put("Content-Range", "bytes " + offset + "-" + (offset + first.bytes.length - 1) + "/" + first.total);
             headers.put("Content-Length", String.valueOf(first.bytes.length));
             return response(first.mediaType, 206, headers, new ByteArrayInputStream(first.bytes));
         }
         headers.put("Content-Length", String.valueOf(first.total));
-        try {
-            ArtifactInputStream input = new ArtifactInputStream(transfer);
-            transfer.stream = input;
-            PipedOutputStream output = new PipedOutputStream(input);
-            try {
-                producers.execute(() -> produce(transfer, first, input, output));
-            } catch (RejectedExecutionException exception) {
-                input.close();
-                output.close();
-                return error(503);
-            }
-            if (closed.get()) input.close();
-            return response(first.mediaType, 200, headers, input);
-        } catch (IOException exception) {
-            transfer.cancel();
-            return error(503);
-        }
+        return response(first.mediaType, 200, headers, new ArtifactInputStream(transfer, first));
     }
 
     private Reply requestSpan(Transfer transfer, long offset, int length) {
@@ -254,68 +221,70 @@ final class ArtifactSchemeHandler {
         }
     }
 
-    private void produce(Transfer transfer, Reply first, ArtifactInputStream input, PipedOutputStream output) {
-        try {
-            Reply span = first;
-            long position = 0;
-            while (!transfer.cancelled.get()) {
-                output.write(span.bytes);
-                position += span.bytes.length;
-                if (position >= first.total) break;
-                span = requestSpan(transfer, position, SPAN_BYTES);
-                if (!span.valid(position, SPAN_BYTES) || span.total != first.total || !span.mediaType.equals(first.mediaType)) {
+    /** A whole-file body that holds one span at a time. */
+    private final class ArtifactInputStream extends InputStream {
+        private final Transfer transfer;
+        private final long total;
+        private final String mediaType;
+        private byte[] span;
+        private long spanOffset;
+        private int spanPosition;
+
+        ArtifactInputStream(Transfer transfer, Reply first) {
+            this.transfer = transfer;
+            this.total = first.total;
+            this.mediaType = first.mediaType;
+            this.span = first.bytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] single = new byte[1];
+            return read(single, 0, 1) == -1 ? -1 : single[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            if (length == 0) return 0;
+            if (spanPosition == span.length) {
+                long next = spanOffset + span.length;
+                if (next >= total) return -1;
+                Reply reply = requestSpan(transfer, next, SPAN_BYTES);
+                if (!reply.valid(next, SPAN_BYTES) || reply.total != total || !reply.mediaType.equals(mediaType)) {
+                    // A file that fails part-way must reach the WebView as an
+                    // error, never as a shorter file that ended cleanly; a
+                    // cancelled transfer keeps every later read failing too.
+                    transfer.cancel();
                     throw new IOException("Artifact stream unavailable");
                 }
+                span = reply.bytes;
+                spanOffset = next;
+                spanPosition = 0;
             }
-        } catch (IOException exception) {
-            input.failure.compareAndSet(null, exception);
-        } finally {
-            // Publish failure before closing the writer: EOF must not race the
-            // failure flag and make a truncated stream look successful.
-            try { output.close(); } catch (IOException exception) { input.failure.compareAndSet(null, exception); }
+            int count = Math.min(length, span.length - spanPosition);
+            System.arraycopy(span, spanPosition, buffer, offset, count);
+            spanPosition += count;
+            return count;
+        }
+
+        @Override
+        public int available() {
+            // The WebView asks once, before reading, and adds a Content-Length
+            // of its own from the answer, so the honest answer is what is left.
+            return (int) Math.min(Integer.MAX_VALUE, total - spanOffset - spanPosition);
+        }
+
+        @Override
+        public void close() {
             transfer.cancel();
-        }
-    }
-
-    private final class ArtifactInputStream extends PipedInputStream {
-        final AtomicReference<IOException> failure = new AtomicReference<>();
-        private final Transfer transfer;
-
-        ArtifactInputStream(Transfer transfer) {
-            super(64 * 1024);
-            this.transfer = transfer;
-        }
-
-        @Override
-        public synchronized int read() throws IOException {
-            int result = super.read();
-            if (result == -1 && failure.get() != null) throw failure.get();
-            return result;
-        }
-
-        @Override
-        public synchronized int read(byte[] buffer, int offset, int length) throws IOException {
-            int result = super.read(buffer, offset, length);
-            if (result == -1 && failure.get() != null) throw failure.get();
-            return result;
-        }
-
-        @Override
-        public void close() throws IOException {
-            transfer.cancel();
-            super.close();
         }
     }
 
     void close() {
         closed.set(true);
-        for (Transfer transfer : transfers) {
-            transfer.cancel();
-            if (transfer.stream != null) {
-                try { transfer.stream.close(); } catch (IOException ignored) { }
-            }
-        }
-        producers.shutdownNow();
+        // Every waiting reader holds a pending span; settling them releases
+        // the readers, and requestSpan refuses new spans from here on.
+        for (Pending pending : requests.values()) cancelPending(pending);
     }
 
     private static Long integer(PluginCall call, String name) {
@@ -338,7 +307,7 @@ final class ArtifactSchemeHandler {
         return headers;
     }
 
-    private static WebResourceResponse response(String mediaType, int status, Map<String, String> headers, java.io.InputStream stream) {
+    private static WebResourceResponse response(String mediaType, int status, Map<String, String> headers, InputStream stream) {
         // Pass the full Content-Type header separately: the constructor's MIME
         // argument must not contain its charset parameter.
         String mime = mediaType.split(";", 2)[0].trim();

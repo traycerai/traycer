@@ -64,6 +64,8 @@ test("a chip stays when the row is hovered, and the close joins after it", async
   await expect(close).toHaveCSS("opacity", "0");
   const chipAtRest = await boxOf(chip);
   const titleAtRest = await boxOf(title);
+  const list = page.getByRole("tablist", { name: "Open tabs" });
+  expect(await list.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 
   await delta.hover();
 

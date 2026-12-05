@@ -14,6 +14,10 @@ import {
   type BrowserScreencastMetadata,
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
+import {
+  BROWSER_COMPOSITION_TEXT_LIMIT,
+  type BrowserCompositionOperation,
+} from "@traycer/protocol/host/browser/composition";
 import { appLogger } from "@/lib/logger";
 import { isWindowFocusRestore } from "@/lib/browser-view/tiles/window-focus-restore";
 import {
@@ -30,6 +34,7 @@ import {
   pointerButton,
   type PointerClickCount,
   type PointerLike,
+  type ScreencastCompositionInput,
   type ScreencastFrameSize,
   type ScreencastInputFrame,
   type ScreencastKeyboardInput,
@@ -133,7 +138,7 @@ export interface ScreencastOverlayHandlers {
 
 export interface ScreencastImeHandlers {
   readonly onFocus: (event: ReactFocusEvent<HTMLInputElement>) => void;
-  readonly onBlur: () => void;
+  readonly onBlur: (event: ReactFocusEvent<HTMLInputElement>) => void;
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onKeyUp: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   readonly onPaste: (event: ReactClipboardEvent<HTMLInputElement>) => void;
@@ -248,6 +253,8 @@ export interface ScreencastController {
    * losing an open one drops everything local.
    */
   readonly noteStreamLost: (redials: boolean) => void;
+  readonly noteCompositionCapability: (frame: CompositionCapability) => void;
+  readonly noteCompositionEnded: (frame: CompositionEnded) => void;
   readonly noteArmed: (armEpoch: number) => void;
   /**
    * The host refused a pre-arm (another viewer is driving). Latches hover
@@ -380,6 +387,8 @@ interface CapturedPointer {
 
 type PointerPress = Omit<PointerClickCount, "count">;
 
+type PressImeFocus = "current" | (() => void) | null;
+
 /** `frame`, naming the frame `press` was made on instead of its own. */
 function onFrameOf(
   press: ScreencastPointerInput,
@@ -436,6 +445,42 @@ interface LivePointer extends PressPointer {
 }
 
 const MAX_HELD_POINTER_MOVES = 120;
+const MAX_HELD_COMPOSITION_FRAMES = 128;
+
+type CompositionCapability = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "compositionCapability" }
+>;
+type CompositionEnded = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "compositionEnded" }
+>;
+
+interface MirroredComposition {
+  readonly armEpoch: number;
+  readonly compositionId: number;
+  readonly target: NonNullable<CompositionCapability["target"]>;
+  phase: "empty" | "marked" | "retired";
+}
+
+interface LocalComposition {
+  readonly input: HTMLInputElement;
+  readonly heldBefore: string;
+  readonly mirror: MirroredComposition | null;
+  nativeEndRequested: boolean;
+}
+
+function localCompositionValue({ input, heldBefore }: LocalComposition): {
+  readonly text: string;
+  readonly prefixLength: number;
+} {
+  const value = input.value;
+  if (!value.startsWith(heldBefore)) return { text: value, prefixLength: 0 };
+  return {
+    text: value.slice(heldBefore.length),
+    prefixLength: heldBefore.length,
+  };
+}
 
 /** Steps keep their place in the queue even when a gesture spans other input. */
 type PendingInput =
@@ -465,6 +510,11 @@ type PendingInput =
   | { readonly kind: "lostPress" }
   | { readonly kind: "claim" }
   | { readonly kind: "text"; readonly text: string; readonly stamp: TypedStamp }
+  | {
+      readonly kind: "composition";
+      readonly armEpoch: number;
+      readonly frame: ScreencastCompositionInput;
+    }
   | {
       readonly kind: "key";
       readonly identity: string;
@@ -642,11 +692,12 @@ export function createScreencastController(options: {
    * started, which is not part of it. Unlike `composing`, a lost arm does not
    * clear it: nothing here ended the keyboard's composition.
    */
-  let openComposition: {
-    readonly input: HTMLInputElement;
-    readonly heldBefore: string;
-    nativeEndRequested: boolean;
-  } | null = null;
+  let openComposition: LocalComposition | null = null;
+  /** The old proxy can still deliver terminal events during its focus handoff. */
+  let spentMirroredInput: HTMLInputElement | null = null;
+  let mirroredImeHandoffFrom: HTMLInputElement | null = null;
+  let compositionCapability: CompositionCapability | null = null;
+  let nextCompositionId = 0;
   /** Which hidden input typing goes to: the one of the two that last took focus. */
   let spareInputHasKeys = false;
   let frameSize: ScreencastFrameSize | null = null;
@@ -946,11 +997,20 @@ export function createScreencastController(options: {
     sendInput({ ...up, clickCount });
   };
 
-  const invalidateTextTarget = (by: CompositionVoid): void => {
+  const retireMirroredComposition = (): void => {
+    pendingInput = pendingInput.filter((entry) => entry.kind !== "composition");
+    if (openComposition !== null) resetMirroredComposition(openComposition);
+  };
+
+  const invalidateLegacyTextTarget = (by: CompositionVoid): void => {
     setPendingKey(null);
     // A composition already displaced is cancelled for good: a navigation
     // after it must not have its commit take control.
-    if (composing && compositionVoidedBy !== "displaced") {
+    if (
+      composing &&
+      !openComposition?.mirror &&
+      compositionVoidedBy !== "displaced"
+    ) {
       compositionVoidedBy = by;
     }
   };
@@ -986,6 +1046,8 @@ export function createScreencastController(options: {
 
   const resetLocalArmRefs = (): number | null => {
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
+    const composition = openComposition;
+    const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
     desiredArmEpoch = null;
     activeArmEpoch = null;
     lastMuxInputSeq = null;
@@ -998,8 +1060,9 @@ export function createScreencastController(options: {
       activeDialog = null;
       listeners.onDialogSettled();
     }
-    composing = false;
+    if (!endsMirroredWord) composing = false;
     resetTransientInput();
+    if (endsMirroredWord) resetMirroredComposition(composition);
     return armEpoch;
   };
 
@@ -1043,6 +1106,8 @@ export function createScreencastController(options: {
    * epoch matches it any more).
    */
   const armForGesture = (): void => {
+    // The proxy move can run even after its arm was revoked.
+    if (mirroredImeHandoffFrom !== null) return;
     if (activeArmEpoch !== null) {
       engageControl();
       return;
@@ -1138,6 +1203,19 @@ export function createScreencastController(options: {
     return aimed;
   };
 
+  const replayHeldComposition = ({
+    armEpoch,
+    frame,
+  }: Extract<PendingInput, { kind: "composition" }>): void => {
+    if (
+      activeArmEpoch === armEpoch &&
+      !textTargetLost &&
+      compositionCapability?.target?.targetToken === frame.targetToken
+    ) {
+      sendInput(frame);
+    }
+  };
+
   const replayHeldInput = (entry: PendingInput): boolean => {
     switch (entry.kind) {
       case "wheel": {
@@ -1160,6 +1238,9 @@ export function createScreencastController(options: {
         if (!textTargetLost) {
           sendInput({ kind: "insertText", text: entry.text, ...entry.stamp });
         }
+        break;
+      case "composition":
+        replayHeldComposition(entry);
         break;
       case "key":
       case "keyUp":
@@ -1247,7 +1328,8 @@ export function createScreencastController(options: {
    * were made on, so they go as they were made and the host refuses them if
    * that page is gone; an older host would land some of them, so there only a
    * tap is kept, judged on its frame when it is replayed (`pressStillAimed`).
-   * A nav is a request about no page at all.
+   * A nav is a request about no page at all. A mirrored word stays in
+   * order with those requests until the host withdraws its target.
    */
   const carryHeldInputAcrossNavigation = (): void => {
     const judged = readHostJudgesStalePress();
@@ -1272,6 +1354,7 @@ export function createScreencastController(options: {
         case "wheel":
           if (judged) pendingInput.push({ ...entry, navigated: true });
           break;
+        case "composition":
         case "pointer":
         case "lostPress":
         case "nav":
@@ -1361,13 +1444,239 @@ export function createScreencastController(options: {
     (target === refs.imeInputRef.current ||
       target === refs.imeSpareInputRef.current);
 
-  /**
-   * Commit the added text before the press changes its target. Moving to a
-   * different input lets Blink end the composition and restart Android's
-   * keyboard input. If the move leaves the composition open, the iOS shell
-   * needs focus back on the composing input before it can confirm the text.
-   */
-  const commitCompositionForPress = (): void => {
+  const focusOtherImeInput = (input: HTMLInputElement): void => {
+    const other =
+      input === refs.imeInputRef.current
+        ? refs.imeSpareInputRef
+        : refs.imeInputRef;
+    other.current?.focus();
+  };
+
+  const handoffRetiredMirroredInput = (input: HTMLInputElement): boolean => {
+    const hasSuccessor = openComposition !== null;
+    const shouldHandOff = !hasSuccessor && document.activeElement === input;
+    if (shouldHandOff) {
+      const previousHandoff = mirroredImeHandoffFrom;
+      mirroredImeHandoffFrom = input;
+      try {
+        focusOtherImeInput(input);
+      } finally {
+        mirroredImeHandoffFrom = previousHandoff;
+      }
+    }
+    if (spentMirroredInput === input) input.value = "";
+    return !hasSuccessor && !shouldHandOff;
+  };
+
+  const resetMirroredComposition = (composition: LocalComposition): boolean => {
+    if (openComposition !== composition || composition.mirror === null)
+      return false;
+    composition.mirror.phase = "retired";
+    if (!composing) return false;
+
+    // Focus can synchronously end this word or begin another on the spare.
+    const input = composition.input;
+    spentMirroredInput = input;
+    composing = false;
+    openComposition = null;
+    listeners.onComposingChange(false);
+    return handoffRetiredMirroredInput(input);
+  };
+
+  const startMirroredComposition = (): MirroredComposition | null => {
+    // The host's advertised editable stays valid across capture-only switches.
+    const target = compositionCapability?.target;
+    const armEpoch = activeArmEpoch ?? desiredArmEpoch;
+    if (
+      target === null ||
+      target === undefined ||
+      armEpoch === null ||
+      !gestureArmed ||
+      textTargetLost ||
+      activeDialog !== null
+    )
+      return null;
+    nextCompositionId += 1;
+    return {
+      armEpoch,
+      compositionId: nextCompositionId,
+      target,
+      phase: "empty",
+    };
+  };
+
+  const sendCompositionOperation = (
+    mirror: MirroredComposition,
+    operation: BrowserCompositionOperation,
+  ): boolean => {
+    if (
+      mirror.phase === "retired" ||
+      compositionCapability?.target?.targetToken !==
+        mirror.target.targetToken ||
+      textTargetLost ||
+      activeDialog !== null
+    )
+      return false;
+    const frame: ScreencastCompositionInput = {
+      kind: "composition",
+      ...mirror.target,
+      compositionId: mirror.compositionId,
+      operation,
+    };
+    if (activeArmEpoch === mirror.armEpoch) {
+      sendInput(frame);
+      return true;
+    }
+    if (
+      activeArmEpoch !== null ||
+      desiredArmEpoch !== mirror.armEpoch ||
+      !gestureArmed
+    )
+      return false;
+    return holdCompositionOperation(mirror, frame);
+  };
+
+  const holdCompositionOperation = (
+    mirror: MirroredComposition,
+    frame: ScreencastCompositionInput,
+  ): boolean => {
+    const { operation } = frame;
+    const previous = pendingInput.at(-1);
+    if (
+      operation.kind === "update" &&
+      previous?.kind === "composition" &&
+      previous.frame.compositionId === mirror.compositionId &&
+      previous.frame.operation.kind === "update" &&
+      previous.frame.operation.text === operation.text &&
+      previous.frame.operation.selectionStart === operation.selectionStart &&
+      previous.frame.operation.selectionEnd === operation.selectionEnd
+    )
+      return true;
+    let heldFrames = 0;
+    let heldText = operation.kind === "cancel" ? 0 : operation.text.length;
+    for (const entry of pendingInput) {
+      if (entry.kind !== "composition") continue;
+      heldFrames += 1;
+      const pending = entry.frame.operation;
+      if (pending.kind !== "cancel") heldText += pending.text.length;
+    }
+    if (
+      heldFrames >= MAX_HELD_COMPOSITION_FRAMES ||
+      heldText > PENDING_TEXT_LIMIT
+    ) {
+      discardOverLimitComposition(mirror);
+      return false;
+    }
+    pendingInput.push({
+      kind: "composition",
+      armEpoch: mirror.armEpoch,
+      frame,
+    });
+    return true;
+  };
+
+  const discardOverLimitComposition = (mirror: MirroredComposition): void => {
+    // No frame from this generation has left this pending arm. Discard it
+    // whole so a later grant cannot replay only the prefix or its terminal.
+    pendingInput = pendingInput.filter(
+      (entry) =>
+        entry.kind !== "composition" ||
+        entry.armEpoch !== mirror.armEpoch ||
+        entry.frame.compositionId !== mirror.compositionId,
+    );
+    mirror.phase = "retired";
+    const composition = openComposition;
+    if (composition?.mirror === mirror) resetMirroredComposition(composition);
+  };
+
+  const updateMirroredComposition = (composition: LocalComposition): void => {
+    const mirror = composition.mirror;
+    if (mirror === null || mirror.phase === "retired") return;
+    const { text, prefixLength } = localCompositionValue(composition);
+    if (text.length > BROWSER_COMPOSITION_TEXT_LIMIT) {
+      if (mirror.phase === "marked")
+        sendCompositionOperation(mirror, { kind: "cancel" });
+      resetMirroredComposition(composition);
+      return;
+    }
+    if (mirror.phase === "empty" && text.length === 0) return;
+    const start =
+      (composition.input.selectionStart ?? composition.input.value.length) -
+      prefixLength;
+    const end =
+      (composition.input.selectionEnd ?? composition.input.value.length) -
+      prefixLength;
+    const selectionStart = Math.max(0, Math.min(start, text.length));
+    const selectionEnd = Math.max(selectionStart, Math.min(end, text.length));
+    if (
+      sendCompositionOperation(mirror, {
+        kind: "update",
+        text,
+        selectionStart,
+        selectionEnd,
+      })
+    )
+      mirror.phase = "marked";
+  };
+
+  const onImeComposingInput = (
+    event: ReactInputEvent<HTMLInputElement>,
+  ): void => {
+    const open = openComposition;
+    if (open?.mirror) {
+      const native = event.nativeEvent;
+      if (
+        event.currentTarget === open.input &&
+        native instanceof InputEvent &&
+        native.isComposing &&
+        native.inputType === "insertCompositionText"
+      )
+        updateMirroredComposition(open);
+      return;
+    }
+    updateCommittedCompositionPrefix(event.currentTarget, event.nativeEvent);
+  };
+
+  const finishMirroredComposition = (
+    mirror: MirroredComposition,
+    text: string,
+  ): void => {
+    if (mirror.phase === "retired") return;
+    if (text.length === 0 || text.length > BROWSER_COMPOSITION_TEXT_LIMIT) {
+      if (mirror.phase === "marked")
+        sendCompositionOperation(mirror, { kind: "cancel" });
+    } else {
+      if (
+        mirror.phase === "empty" &&
+        !sendCompositionOperation(mirror, {
+          kind: "update",
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        })
+      ) {
+        mirror.phase = "retired";
+        return;
+      }
+      sendCompositionOperation(mirror, { kind: "commit", text });
+    }
+    mirror.phase = "retired";
+  };
+
+  /** Commit ahead of the press and carry any deferred IME focus move. */
+  const commitCompositionForPress = (): PressImeFocus => {
+    const open = openComposition;
+    if (open !== null && open.mirror !== null) {
+      if (!composing) return null;
+      const focusAtPress = document.activeElement;
+      setPendingKey(null);
+      finishMirroredComposition(open.mirror, localCompositionValue(open).text);
+      if (!resetMirroredComposition(open)) return null;
+      return () => {
+        if (openComposition === null && document.activeElement === focusAtPress)
+          focusOtherImeInput(open.input);
+      };
+    }
     if (composing && compositionVoidedBy === null) {
       setPendingKey(null);
       const value = openComposition?.input.value ?? "";
@@ -1379,16 +1688,22 @@ export function createScreencastController(options: {
       if (added !== "") commitText(added, typedStamp());
       compositionCommitted = composed;
     } else {
-      invalidateTextTarget("displaced");
+      invalidateLegacyTextTarget("displaced");
     }
+    endLegacyCompositionForPress();
+    return "current";
+  };
+
+  const focusImeAfterPress = (focus: PressImeFocus, aimed: boolean): void => {
+    if (focus === "current") keyInput()?.focus();
+    else if (aimed) focus?.();
+  };
+
+  const endLegacyCompositionForPress = (): void => {
     const composition = openComposition;
     // A lost tap must not reopen the keyboard after focus leaves the IME.
     if (composition === null || !isKeyInput(document.activeElement)) return;
-    const otherKeyInput =
-      composition.input === refs.imeInputRef.current
-        ? refs.imeSpareInputRef
-        : refs.imeInputRef;
-    otherKeyInput.current?.focus();
+    focusOtherImeInput(composition.input);
     // `onCompositionEnd` clears it when the engine ended it during the move.
     if (openComposition !== composition) return;
     composition.input.focus();
@@ -1496,7 +1811,7 @@ export function createScreencastController(options: {
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
-    invalidateTextTarget("displaced");
+    invalidateLegacyTextTarget("displaced");
     if (activeArmEpoch !== null) {
       sendInput(frame);
       return;
@@ -1712,9 +2027,11 @@ export function createScreencastController(options: {
     event: ReactPointerEvent<HTMLButtonElement>,
     chorded: boolean,
   ): void => {
+    let focusIme: PressImeFocus = null;
+    let surface: PressSurface | null = null;
     if (!chorded) {
       event.preventDefault();
-      commitCompositionForPress();
+      focusIme = commitCompositionForPress();
       // A new primary pointer proves that the previous one of this type lifted.
       if (event.isPrimary) {
         endLostPresses(
@@ -1738,13 +2055,14 @@ export function createScreencastController(options: {
       if (!chorded) capturePointer(event);
       const press = pointerPress(event);
       const unaimed = namesNoSurface(frame);
+      surface = unaimed ? unaimedSurface() : currentSurface();
       if (activeArmEpoch === null) {
         const gesture: HeldPointer = {
           kind: "held",
           pointerId: event.pointerId,
           pointerType: event.pointerType,
           frame,
-          surface: unaimed ? unaimedSurface() : currentSurface(),
+          surface,
           press,
           moveCount: 0,
         };
@@ -1762,7 +2080,7 @@ export function createScreencastController(options: {
         if (unaimed) noteLostPress();
       }
     }
-    if (!chorded) keyInput()?.focus();
+    focusImeAfterPress(focusIme, surface !== null && pressStillAimed(surface));
   };
 
   // A mouse reports button changes inside a chord as pointer moves. Send
@@ -2040,7 +2358,7 @@ export function createScreencastController(options: {
       );
       return;
     }
-    commitCompositionForPress();
+    const focusIme = commitCompositionForPress();
     const downSequence = touch.downSurface.token;
     // A tap belongs to the page as it stood under the press. Once that has
     // moved (`pressStillAimed`), the coordinates describe content that has
@@ -2078,7 +2396,7 @@ export function createScreencastController(options: {
       clientX: touch.startX,
       clientY: touch.startY,
     });
-    if (aimed) keyInput()?.focus();
+    if (aimed) focusImeAfterPress(focusIme, true);
     if (activeArmEpoch !== null) {
       logTap(aimed ? "sent" : "stale-frame", downSequence);
       sendPointerClick(pressed, released, press);
@@ -2315,8 +2633,11 @@ export function createScreencastController(options: {
       // A page dialog refuses presses from here on: a key not yet forwarded
       // and a composition under way are dropped. A key already forwarded is
       // still owed its up, which the host holds until the dialog closes.
-      if (dialog !== null) invalidateTextTarget("displaced");
       activeDialog = dialog;
+      if (dialog !== null) {
+        retireMirroredComposition();
+        invalidateLegacyTextTarget("displaced");
+      }
     },
     notePresentedFrame: (frame) => {
       if (frame.run < retiredBefore) return false;
@@ -2363,7 +2684,35 @@ export function createScreencastController(options: {
       if (desiredArmEpoch === null) return null;
       return newArmRequest(pendingArmIsPreArm ? "preArm" : "arm");
     },
+    noteCompositionCapability: (frame) => {
+      const targetChanged =
+        compositionCapability?.target?.targetToken !==
+        frame.target?.targetToken;
+      compositionCapability = frame;
+      if (targetChanged) retireMirroredComposition();
+    },
+    noteCompositionEnded: (frame) => {
+      pendingInput = pendingInput.filter(
+        (entry) =>
+          entry.kind !== "composition" ||
+          entry.armEpoch !== frame.armEpoch ||
+          entry.frame.compositionId !== frame.compositionId ||
+          entry.frame.targetToken !== frame.targetToken,
+      );
+      const composition = openComposition;
+      if (composition === null) return;
+      const mirror = composition.mirror;
+      if (
+        (activeArmEpoch ?? desiredArmEpoch) === frame.armEpoch &&
+        mirror?.armEpoch === frame.armEpoch &&
+        mirror.compositionId === frame.compositionId &&
+        mirror.target.targetToken === frame.targetToken
+      )
+        resetMirroredComposition(composition);
+    },
     noteStreamLost: (redials) => {
+      compositionCapability = null;
+      retireMirroredComposition();
       navUrl = null;
       navLoading = false;
       if (!streamOpen && redials) return;
@@ -2504,16 +2853,16 @@ export function createScreencastController(options: {
       }
     },
     noteNavState: (url, loading) => {
-      // A redirect or navigation takes the target away from held keys and
-      // composition alike. A repeated report does not, and a stream's first
-      // one is no navigation: its URL says where the page already was.
+      // URL and loading changes invalidate ordinary typing. A mirrored word
+      // uses the host's editable offer, which it withdraws on document commit.
+      // The first URL report says where the page already was.
       const navigated = navUrl !== null && url !== navUrl;
       // Input made while a page loads is not for the page that will be there
       // (`holdKey`, `holdWheel`), so neither is what is held when a load is
       // heard of, whether it began since or was under way at the first report.
       const foundLoading = loading && !navLoading;
       if (navigated || foundLoading) {
-        invalidateTextTarget("navigated");
+        invalidateLegacyTextTarget("navigated");
         carryHeldInputAcrossNavigation();
       }
       navUrl = url;
@@ -2611,6 +2960,8 @@ export function createScreencastController(options: {
     },
     imeHandlers: {
       onFocus: (event) => {
+        if (event.currentTarget === spentMirroredInput)
+          spentMirroredInput = null;
         spareInputHasKeys =
           event.currentTarget === refs.imeSpareInputRef.current;
         // The window handing focus back after an unlock or app switch is not
@@ -2618,8 +2969,14 @@ export function createScreencastController(options: {
         if (isWindowFocusRestore(event.target)) return;
         armForGesture();
       },
-      onBlur: () => {
+      onBlur: (event) => {
         setPendingKey(null);
+        // A pending arm keeps its held input during the paired move.
+        if (
+          activeArmEpoch === null &&
+          event.currentTarget === mirroredImeHandoffFrom
+        )
+          return;
         // The document can still identify physical keys by code after focus
         // leaves. An empty code cannot identify a glyph changed by Shift
         // outside the IME, so release it from the frame we actually sent.
@@ -2638,22 +2995,27 @@ export function createScreencastController(options: {
         commitText(text, typedStamp());
       },
       onCompositionStart: (event) => {
+        if (event.currentTarget === spentMirroredInput) return;
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
         composing = true;
+        const mirror = startMirroredComposition();
         openComposition = {
           input: event.currentTarget,
           heldBefore: event.currentTarget.value,
+          mirror,
           nativeEndRequested: false,
         };
         compositionCommitted = null;
         compositionVoidedBy = null;
         if (activeDialog !== null) compositionVoidedBy = "displaced";
-        else if (activeArmEpoch === null && navLoading) {
-          // An unarmed composition can outlive an ambiguous same-URL load.
+        else if (mirror === null && activeArmEpoch === null && navLoading) {
+          // An unarmed legacy composition can outlive an ambiguous same-URL load.
           compositionVoidedBy = "navigated";
         }
         listeners.onComposingChange(true);
+        // A route that supports marking must already have a deliberate arm.
+        if (compositionCapability?.supported) return;
         // Composing is typing into the tab: ask for control now, so the grant
         // is usually back before the text is committed.
         if (activeArmEpoch === null) armForGesture();
@@ -2662,10 +3024,13 @@ export function createScreencastController(options: {
         }
       },
       onCompositionEnd: (event) => {
+        if (event.currentTarget === spentMirroredInput) return;
         // `composing` is cleared by a lost or refused arm, which cannot end
         // the keyboard's own composition. Its eventual end, however the
         // keyboard finalizes it, belongs to the control that is gone, and
         // must neither be typed nor ask the new owner for control.
+        const open = openComposition;
+        if (open?.mirror && event.currentTarget !== open.input) return;
         const ownComposition = composing;
         composing = false;
         listeners.onComposingChange(false);
@@ -2676,17 +3041,22 @@ export function createScreencastController(options: {
         openComposition = null;
         event.currentTarget.value = "";
         if (!ownComposition) return;
+        if (open?.mirror) {
+          finishMirroredComposition(open.mirror, event.data);
+          return;
+        }
         const added = addedToComposition(event.data);
         if (added === "") return;
         if (compositionVoidedBy === null) commitText(added, typedStamp());
         else if (compositionVoidedBy === "navigated") claimControl();
       },
       onInput: (event) => {
+        if (event.currentTarget === spentMirroredInput) {
+          event.currentTarget.value = "";
+          return;
+        }
         if (composing) {
-          updateCommittedCompositionPrefix(
-            event.currentTarget,
-            event.nativeEvent,
-          );
+          onImeComposingInput(event);
           return;
         }
         event.currentTarget.value = "";

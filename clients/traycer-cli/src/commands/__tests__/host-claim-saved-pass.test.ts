@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
-import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
+import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
+import {
+  hostTokenSessionKey,
+  type HostTokenTable,
+} from "@traycer-clients/shared/auth/host-token-store";
 import type { StreamWebSocketMessageEvent } from "@traycer/protocol/host-transport/stream-websocket";
 import type {
   WebSocketCloseEvent,
@@ -13,8 +17,12 @@ import type {
 import { config } from "../../config";
 import { buildConfigEnvSetCommand } from "../config-env-set";
 import { buildHostClaimCommand } from "../host-claim";
+import { forgetCliTeamHostToken } from "../../internal/cli-host-tokens";
 import type { CommandContext } from "../../runner/runner";
-import { hostPidMetadataPath } from "../../store/paths";
+import {
+  hostEnrollmentRecordPath,
+  hostPidMetadataPath,
+} from "../../store/paths";
 import { nextCasePerson } from "../../internal/__tests__/case-person-test-support";
 import {
   removeStoredSignIn,
@@ -23,6 +31,7 @@ import {
 
 const HOST_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_HOST_ID = "22222222-2222-4222-8222-222222222222";
+const SAVED_WRITE_HOST_ID = "33333333-3333-4333-8333-333333333333";
 const TEAM_ID = "team-claim";
 const ENVIRONMENT_ID = "environment-claim";
 const AUTHN_URL = "https://authn.test";
@@ -516,9 +525,11 @@ async function saveHostPass(
     lockWaitMs: 1_000,
     lockPollIntervalMs: 10,
   }).update((latest) => {
-    const forUser = new Map(latest.get(userId) ?? []);
+    const forUser = new Map(
+      latest.get(hostTokenSessionKey(userId, userId)) ?? [],
+    );
     forUser.set(hostId, { token, expiresAtMs: Date.now() + 3_600_000 });
-    return new Map(latest).set(userId, forUser);
+    return new Map(latest).set(hostTokenSessionKey(userId, userId), forUser);
   });
 }
 
@@ -561,14 +572,14 @@ beforeEach(async () => {
   harness.state.released = false;
   harness.state.offline = false;
   harness.state.holdSignInAck = false;
-  harness.state.signIn = person.signIn;
+  harness.state.signIn = unsignedHostPass({ familyId: person.userId });
   harness.state.userId = person.userId;
   harness.state.sharingGeneration = 1;
   harness.state.releaseSavedPass = null;
   harness.state.opened.length = 0;
   harness.state.requestedMethods.length = 0;
   harness.state.rejectedPredatingPass = false;
-  await seedStoredSignIn(person.signIn, person.userId);
+  await seedStoredSignIn(harness.state.signIn, person.userId);
   const secondComputerTokens = new Map([
     [HOST_ID, { token: OLD_PASS, expiresAtMs: Date.now() + 3_600_000 }],
     [OTHER_HOST_ID, { token: OTHER_PASS, expiresAtMs: Date.now() + 3_600_000 }],
@@ -578,9 +589,22 @@ beforeEach(async () => {
     lockWaitMs: 1_000,
     lockPollIntervalMs: 10,
   }).update(
-    (latest) => new Map([...latest, [person.userId, secondComputerTokens]]),
+    (latest) =>
+      new Map([
+        ...latest,
+        [
+          hostTokenSessionKey(person.userId, person.userId),
+          secondComputerTokens,
+        ],
+      ]),
   );
   await publishHost(HOST_URL, "2026-12-03T00:00:00.000Z");
+  // The claimed computer's own enrollment record. Without it the dev slot's
+  // unstamped pid record leaves the placement unread and a save is refused
+  // before the running host is asked.
+  const enrollmentPath = hostEnrollmentRecordPath(config.environment);
+  await mkdir(dirname(enrollmentPath), { recursive: true });
+  await writeFile(enrollmentPath, JSON.stringify({ hostId: HOST_ID }), "utf8");
   installFetch();
 });
 
@@ -588,6 +612,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  await rm(hostEnrollmentRecordPath(config.environment), { force: true });
   await removeStoredSignIn();
 });
 
@@ -615,11 +640,13 @@ describe("buildHostClaimCommand saved host pass", () => {
     });
 
     const currentTokens = await tokenTable();
-    expect(currentTokens.get(harness.state.userId)?.get(HOST_ID)).toMatchObject(
-      {
-        token: NEW_PASS,
-      },
-    );
+    expect(
+      currentTokens
+        .get(hostTokenSessionKey(harness.state.userId, harness.state.userId))
+        ?.get(HOST_ID),
+    ).toMatchObject({
+      token: NEW_PASS,
+    });
     expect(
       harness.state.opened.filter(({ kind }) => kind === "stream")[0]?.token,
     ).toBe(NO_HOST_TOKEN_PROBE);
@@ -657,9 +684,15 @@ describe("buildHostClaimCommand saved host pass", () => {
     });
 
     const currentTokens = await tokenTable();
-    expect(currentTokens.get(harness.state.userId)?.has(HOST_ID)).toBe(false);
     expect(
-      currentTokens.get(harness.state.userId)?.get(OTHER_HOST_ID),
+      currentTokens
+        .get(hostTokenSessionKey(harness.state.userId, harness.state.userId))
+        ?.has(HOST_ID),
+    ).toBe(false);
+    expect(
+      currentTokens
+        .get(hostTokenSessionKey(harness.state.userId, harness.state.userId))
+        ?.get(OTHER_HOST_ID),
     ).toMatchObject({
       token: OTHER_PASS,
     });
@@ -688,6 +721,64 @@ describe("buildHostClaimCommand saved host pass", () => {
     expect(harness.state.rejectedPredatingPass).toBe(false);
   });
 
+  it("keeps a sibling claim deletion out of a running source's next saved write", async () => {
+    let mintCalls = 0;
+    const source = createHostTokenSource({
+      persistence: createHostTokenFilePersistence({
+        environment: config.environment,
+        lockWaitMs: 1_000,
+        lockPollIntervalMs: 10,
+      }),
+      mint: () => {
+        mintCalls += 1;
+        return Promise.resolve({
+          kind: "unavailable",
+          detail: "authn offline",
+        });
+      },
+      signIn: (userId) =>
+        userId === harness.state.userId ? harness.state.signIn : null,
+      now: () => Date.now(),
+    });
+    await source.whenLoaded();
+    expect(source.current(harness.state.userId, HOST_ID)).toMatchObject({
+      token: OLD_PASS,
+    });
+
+    await forgetCliTeamHostToken(harness.state.userId, HOST_ID, 1, 1_000);
+    expect(source.current(harness.state.userId, HOST_ID)).toMatchObject({
+      token: OLD_PASS,
+    });
+
+    await expect(
+      source.adopt(
+        harness.state.userId,
+        SAVED_WRITE_HOST_ID,
+        { token: "saved-write-pass", expiresAtMs: Date.now() + 60_000 },
+        source.era(harness.state.userId),
+        () => true,
+      ),
+    ).resolves.toBe(true);
+
+    await expect(
+      source.obtain(harness.state.userId, HOST_ID, false, {
+        signal: null,
+        owner: null,
+      }),
+    ).resolves.toEqual({ kind: "unavailable", detail: "authn offline" });
+    expect(mintCalls).toBe(1);
+
+    const currentTokens = await tokenTable();
+    const current = currentTokens.get(
+      hostTokenSessionKey(harness.state.userId, harness.state.userId),
+    );
+    expect(current?.has(HOST_ID)).toBe(false);
+    expect(current?.get(OTHER_HOST_ID)).toMatchObject({ token: OTHER_PASS });
+    expect(current?.get(SAVED_WRITE_HOST_ID)).toMatchObject({
+      token: "saved-write-pass",
+    });
+  });
+
   it("keeps a newer personal pass saved by another process during release", async () => {
     harness.state.mode = "not-confirmed";
     const newerPass = unsignedHostPass({
@@ -707,7 +798,9 @@ describe("buildHostClaimCommand saved host pass", () => {
     });
 
     expect(
-      (await tokenTable()).get(harness.state.userId)?.get(HOST_ID),
+      (await tokenTable())
+        .get(hostTokenSessionKey(harness.state.userId, harness.state.userId))
+        ?.get(HOST_ID),
     ).toMatchObject({ token: newerPass });
   });
 
@@ -739,9 +832,11 @@ describe("buildHostClaimCommand saved host pass", () => {
     const open = await invited.waitForFrame((frame) => frame.kind === "open");
 
     await vi.waitFor(async () => {
-      expect((await tokenTable()).get(harness.state.userId)?.has(HOST_ID)).toBe(
-        false,
-      );
+      expect(
+        (await tokenTable())
+          .get(hostTokenSessionKey(harness.state.userId, harness.state.userId))
+          ?.has(HOST_ID),
+      ).toBe(false);
     }, WAIT);
     // Small steps: the claim's own waits must not run out while this saves.
     await untilSettled(
@@ -761,7 +856,7 @@ describe("buildHostClaimCommand saved host pass", () => {
 
     const currentTokens = await tokenTable();
     const claimedComputerPass = currentTokens
-      .get(harness.state.userId)
+      .get(hostTokenSessionKey(harness.state.userId, harness.state.userId))
       ?.get(HOST_ID);
     if (retained) {
       expect(claimedComputerPass).toMatchObject({ token: savedPass });
@@ -769,7 +864,9 @@ describe("buildHostClaimCommand saved host pass", () => {
       expect(claimedComputerPass).toBeUndefined();
     }
     expect(
-      currentTokens.get(harness.state.userId)?.get(OTHER_HOST_ID),
+      currentTokens
+        .get(hostTokenSessionKey(harness.state.userId, harness.state.userId))
+        ?.get(OTHER_HOST_ID),
     ).toMatchObject({ token: OTHER_PASS });
   });
 });

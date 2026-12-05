@@ -306,6 +306,7 @@ function sampleStaged(version: string): StagedHostInstallSource {
     stagingDir: "/tmp/staging-dir",
     archivePath: "/tmp/staging-dir/archive.tar.gz",
     archiveIsTemporary: true,
+    acquiredFromLocalSource: false,
     executablePath: "/tmp/staging-dir/traycer-host",
     version,
     runtimeVersion: null,
@@ -459,6 +460,25 @@ describe("provisionHost - foreground-run guard", () => {
     expect((caught as { message: string }).message).toContain(
       "and is not run by the service; stop it there with Ctrl-C",
     );
+  });
+
+  it("desktop ensure refuses a live foreground supervisor before its host answers", async () => {
+    await writeLiveForegroundRun();
+    findLiveIncumbentHostMock.mockResolvedValue(null);
+
+    const caught: unknown = await provisionHost(
+      makeOpts({ lifecycleOrigin: "desktop", force: true }),
+    ).then(
+      () => null,
+      (err: unknown) => err,
+    );
+
+    expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+    expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+    expect(caught).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
+      details: { supervisorPid: process.pid, hostPid: null },
+    });
   });
 
   // Test 2 (control): the exact same live foreground run, but

@@ -494,6 +494,7 @@ function sampleStaged(): StagedHostInstallSource {
     stagingDir,
     archivePath,
     archiveIsTemporary: true,
+    acquiredFromLocalSource: false,
     executablePath,
     version: "2.0.0",
     runtimeVersion: null,
@@ -530,6 +531,7 @@ function baseArgs(overrides: Partial<HostInstallArgs>): HostInstallArgs {
     team: null,
     versionRequest: "2.0.0",
     fromPath: null,
+    bundledPath: null,
     enableLinger: true,
     allowSelfInvocation: false,
     noServiceRegister: false,
@@ -1513,6 +1515,7 @@ describe("buildHostInstallCommand", () => {
     // service-install lifecycle. Production is right; the field was carried in
     // this assertion from an earlier shape of the call.
     expect(mocks.createServiceInstallLifecycleMock).toHaveBeenCalledWith({
+      command: "host install",
       environment: "production",
       bootstrap: { enableLinger: false, allowSelfInvocation: true },
       force: false,
