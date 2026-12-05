@@ -19,7 +19,10 @@ import {
   REMOVED_PROFILE_PIN_TEXT,
 } from "@/components/providers/profile-sync-copy";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
-import { profile, provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
+import {
+  profile,
+  provider,
+} from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 
@@ -99,7 +102,10 @@ describe("Sign in again while the host has not named the profile", () => {
         awaitAnswers: heldOpen
           ? [final.answer]
           : [
-              ...Array.from({ length: MORE_ASKS_THAN_THE_OLD_CAP }, () => WAITING),
+              ...Array.from(
+                { length: MORE_ASKS_THAN_THE_OLD_CAP },
+                () => WAITING,
+              ),
               final.answer,
             ],
         listFailuresAfterAwait: 0,
@@ -108,7 +114,9 @@ describe("Sign in again while the host has not named the profile", () => {
       const asks = heldOpen ? 1 : MORE_ASKS_THAN_THE_OLD_CAP + 1;
       await untilAwaited(harness, asks);
       if (!heldOpen) {
-        expect(await screen.findByText(PERSON_NOTICE_TEXT.waiting)).toBeTruthy();
+        expect(
+          await screen.findByText(PERSON_NOTICE_TEXT.waiting),
+        ).toBeTruthy();
         expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
       }
       expect(screen.getByRole("dialog")).toBeTruthy();

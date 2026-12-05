@@ -116,7 +116,10 @@ type ProfileNameReply =
   | "retry-once";
 export type ListResponse = ResponseOfMethod<HostRpcRegistry, "providers.list">;
 type StartResponse = ResponseOfMethod<HostRpcRegistry, "providers.startLogin">;
-export type AwaitResponse = ResponseOfMethod<HostRpcRegistry, "providers.awaitLogin">;
+export type AwaitResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "providers.awaitLogin"
+>;
 type SubmitLoginCodeResponse = ResponseOfMethod<
   HostRpcRegistry,
   "providers.submitLoginCode"

@@ -52,10 +52,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ProviderMutationCliStateV21 } from "@traycer/protocol/host/provider-schemas";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  cleanup,
-  render,
-} from "@testing-library/react";
+import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import {
   profile,
@@ -66,7 +63,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { ProvidersListObserver } from "./providers-list-observer-test-support";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { signInRequestAuthService } from "@/lib/auth/__tests__/provider-sign-in-request-test-support";
 import {
@@ -98,15 +95,6 @@ type AwaitResponse = ResponseOfMethod<HostRpcRegistry, "providers.awaitLogin">;
 export interface RecordedCall {
   readonly method: string;
   readonly params: unknown;
-}
-
-function ProvidersListObserver({
-  client,
-}: {
-  readonly client: HostClient<HostRpcRegistry>;
-}) {
-  useProvidersListForClient(client, { enabled: true, subscribed: true });
-  return null;
 }
 
 let activeSignInFetch: SignInRequestFetchHarness | null = null;
@@ -235,7 +223,10 @@ function signedInAwait(
   };
 }
 
-export function methodCount(calls: readonly RecordedCall[], method: string): number {
+export function methodCount(
+  calls: readonly RecordedCall[],
+  method: string,
+): number {
   return calls.filter((call) => call.method === method).length;
 }
 

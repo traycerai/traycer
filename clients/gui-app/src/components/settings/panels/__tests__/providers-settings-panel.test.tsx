@@ -2900,9 +2900,7 @@ describe("<ProvidersSettingsPanel />", () => {
     resetHostConnectionRegistryForTest();
   });
 
-  async function openAddThatSignsInButCannotReadTheList(
-    listFailure: Error,
-  ) {
+  async function openAddThatSignsInButCannotReadTheList(listFailure: Error) {
     let listCalls = 0;
     const signedInProfile = pinProfile({
       profileId: "managed-profile",
@@ -3086,9 +3084,8 @@ describe("<ProvidersSettingsPanel />", () => {
   it.each(LIST_READ_FAILURES)(
     "keeps the Add dialog with Retry after %s reads the list after a named sign-in, and Retry settles the same attempt",
     async (_shape, makeFailure) => {
-      const scenario = await openAddThatSignsInButCannotReadTheList(
-        makeFailure(),
-      );
+      const scenario =
+        await openAddThatSignsInButCannotReadTheList(makeFailure());
       const dialog = await screen.findByRole("dialog", {
         name: "Add a profile",
       });
@@ -3104,10 +3101,11 @@ describe("<ProvidersSettingsPanel />", () => {
       expect(scenario.listCalls()).toBe(3);
       expect(providerMocks.startLoginMutate).toHaveBeenCalledTimes(1);
       expect(screen.queryByText("Couldn't load provider state.")).toBeNull();
-      const listKey = hostQueryKeys.method<
-        HostRpcRegistry,
-        "providers.list"
-      >("host-1", "providers.list", { native: null });
+      const listKey = hostQueryKeys.method<HostRpcRegistry, "providers.list">(
+        "host-1",
+        "providers.list",
+        { native: null },
+      );
       expect(
         scenario.pageQueryClient
           .getQueryData<ResponseOfMethod<HostRpcRegistry, "providers.list">>(

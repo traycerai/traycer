@@ -148,10 +148,10 @@ describe("a team sign-in that closes before its row is listed", () => {
       }
 
       expect(asks()).toBeGreaterThanOrEqual(pastTheOldCap);
-      expect(
-        within(dialog).getByText(PERSON_NOTICE_TEXT.waiting),
-      ).toBeTruthy();
-      await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+      expect(within(dialog).getByText(PERSON_NOTICE_TEXT.waiting)).toBeTruthy();
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Done" }),
+      );
       await waitFor(() => {
         expect(screen.queryByRole("dialog")).toBeNull();
       });

@@ -22,17 +22,11 @@ import {
   UNPROVEN,
   workProfile,
 } from "./provider-profile-sign-in-again-test-support";
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { ProviderLoginProfileOutcome } from "@traycer/protocol/host/provider-schemas";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
 import { provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { ProfileEditDialog } from "@/components/settings/panels/provider-profile-edit-dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";

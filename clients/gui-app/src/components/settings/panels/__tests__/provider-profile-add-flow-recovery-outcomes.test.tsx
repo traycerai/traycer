@@ -26,7 +26,6 @@ import {
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { HOST_UNSUPPORTED_MESSAGE } from "@/lib/host-error-toast";
-import { AMBIENT_AUTH_PENDING_REPOLL_CAP } from "@/lib/providers/provider-ambient-auth";
 
 vi.mock("@/lib/providers/provider-ambient-auth", async (importOriginal) => {
   const actual =

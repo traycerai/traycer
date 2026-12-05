@@ -61,7 +61,9 @@ function awaitCount(harness: AddFlowHarness): number {
 }
 
 async function pressSignIn(): Promise<void> {
-  await advanceUntil(() => screen.queryByRole("button", { name: "Sign in" }) !== null);
+  await advanceUntil(
+    () => screen.queryByRole("button", { name: "Sign in" }) !== null,
+  );
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 }
 
@@ -108,7 +110,9 @@ describe("Add a profile while the host has not named the profile", () => {
     const harness = renderWaitingFlow(final);
     await pressSignIn();
 
-    await advanceUntil(() => awaitCount(harness) === MORE_ASKS_THAN_THE_OLD_CAP + 1);
+    await advanceUntil(
+      () => awaitCount(harness) === MORE_ASKS_THAN_THE_OLD_CAP + 1,
+    );
     expectPendingNotice(harness);
 
     final.settle(NAMED);
