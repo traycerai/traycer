@@ -3,9 +3,10 @@ import { shippedConfig } from "../scripts/shipped-config";
 
 describe("shipped mobile pool endpoint", () => {
   it("ships staging with the pool endpoint and production without one", () => {
-    expect(shippedConfig("staging", "").poolBaseUrl).toBe(
+    const crashReportingOff = { sentryDsn: "", buildCommit: "" };
+    expect(shippedConfig("staging", crashReportingOff).poolBaseUrl).toBe(
       "wss://pool.sandbox.dev.traycer.ai/v1/session",
     );
-    expect(shippedConfig("production", "").poolBaseUrl).toBe("");
+    expect(shippedConfig("production", crashReportingOff).poolBaseUrl).toBe("");
   });
 });
