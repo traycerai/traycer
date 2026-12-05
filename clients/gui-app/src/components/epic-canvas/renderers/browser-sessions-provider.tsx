@@ -134,9 +134,9 @@ export function BrowserSessionsHostProvider(props: {
 }
 
 /**
- * Puts a surface on `hostId`'s browser-sessions stream, wrapping only when it
- * needs to: the canvas already provides the canvas host's stream, so re-wrapping
- * for that host would open a second coordinator for the same one.
+ * Puts a surface on `hostId`'s browser-sessions stream. Keep the provider in
+ * the tree even when it shares the canvas host: changing the parent shape
+ * during a repoint would remount the surface and discard editor focus.
  *
  * The rule lives here rather than at each call site because three of them had
  * spelled it out separately, and the odd one out resolved its client from a
@@ -145,32 +145,14 @@ export function BrowserSessionsHostProvider(props: {
  * `useTabHostClient()` returns, since a tile's `TabHostProvider` is bound to
  * that same ref host.
  *
- * The wrap it skips is a re-wrap for one host, not a second stream: providers
- * for one key in one window already share a coordinator. What skipping avoids
- * is a redundant provider layer between the canvas and the surface below it.
+ * Providers with the same key share a coordinator and its stream.
  */
 export function BrowserSessionsHostBoundary(props: {
   readonly hostId: string | null;
   readonly scope: HostResourceScope;
   readonly children: ReactNode;
 }): ReactNode {
-  const canvasHostId = useCanvasHostId();
   const hostClient = useHostClientForHostId(props.hostId);
-  // The scope has to match too, not just the host. What the canvas provides is
-  // ONE stream - the canvas host's EPIC-scoped one - so falling through hands
-  // the children whatever scope that ambient provider holds, not the scope
-  // this boundary was asked for. An `independent` caller on the canvas host
-  // would silently read the epic's inventory: scope confusion, which is the
-  // one class this whole feature exists to remove.
-  //
-  // Inert today, and it must stay: all four call sites pass epic scope, so
-  // this changes no behavior now. It is a guard against the Start Page's
-  // `independent` boundary ever being mounted inside a canvas subtree, where
-  // the host ids WOULD match and the bug would be invisible - a tile reading
-  // a plausible, populated, wrong inventory rather than failing.
-  if (props.hostId === canvasHostId && props.scope.kind === "epic") {
-    return props.children;
-  }
   return (
     <BrowserSessionsHostProvider
       hostId={props.hostId}

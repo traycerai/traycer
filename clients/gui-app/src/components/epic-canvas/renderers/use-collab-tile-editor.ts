@@ -1,13 +1,7 @@
 import { useEditor, type Editor } from "@tiptap/react";
-import {
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Extension } from "@tiptap/core";
-import { Plugin, type Transaction } from "@tiptap/pm/state";
+import { Plugin } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import {
   absolutePositionToRelativePosition,
@@ -131,25 +125,6 @@ function publishFocusedCursor(
   binding.awareness.setLocalStateField("cursor", { anchor, head });
 }
 
-function readScrollAnchor(
-  editor: Editor,
-  scroller: HTMLElement | null,
-  prepared: PreparedCollaborationTransaction,
-) {
-  if (scroller === null || scroller.clientHeight <= 0) return null;
-  const rect = scroller.getBoundingClientRect();
-  const contentRect = editor.view.dom.getBoundingClientRect();
-  const point = editor.view.posAtCoords({
-    left: Math.max(rect.left, contentRect.left) + 1,
-    top: Math.max(rect.top, contentRect.top) + 1,
-  });
-  if (point === null) return null;
-  return {
-    position: prepared.transaction.mapping.map(point.pos),
-    top: editor.view.coordsAtPos(point.pos).top,
-  };
-}
-
 function rebuildEditor(
   editor: Editor,
   prepared: PreparedCollaborationTransaction | null,
@@ -236,7 +211,6 @@ interface UseCollabTileEditorParams {
    */
   readonly titlePlaceholderText: string;
   readonly focusHandover?: EditorFocusHandover;
-  readonly scrollContainerRef?: RefObject<HTMLDivElement | null>;
   readonly registerHandoff?: (
     handoff: EditorHandoff,
   ) => (() => void) | undefined;
@@ -263,7 +237,6 @@ export function useCollabTileEditor(
     placeholderText,
     titlePlaceholderText,
     focusHandover,
-    scrollContainerRef,
     registerHandoff,
   } = params;
   const [latest] = useState(() =>
@@ -519,7 +492,6 @@ export function useCollabTileEditor(
       const onOutgoingMutation = () => {
         outgoingMutations += 1;
       };
-      const scroller = scrollContainerRef?.current ?? null;
       let status: "prepared" | "installed" | "disposed" | "failed" = "prepared";
       const validate = () => status === "prepared" && !editor.isDestroyed;
       return {
@@ -540,15 +512,6 @@ export function useCollabTileEditor(
                 prepared.dispose();
                 prepared = refreshed;
               }
-              let anchor: {
-                position: number;
-                readonly top: number;
-              } | null = null;
-              try {
-                anchor = readScrollAnchor(editor, scroller, prepared);
-              } catch {
-                anchor = null;
-              }
               focusHandover?.capture(editor);
               captureCollaborationAnchors(editor, prepared.transaction);
               withHandoffGuard(editor, () => {
@@ -566,32 +529,10 @@ export function useCollabTileEditor(
                     user,
                   );
                   assertFresh();
-                  const mapAppendedTransactions = ({
-                    transaction,
-                    appendedTransactions,
-                  }: {
-                    readonly transaction: Transaction;
-                    readonly appendedTransactions?: readonly Transaction[];
-                  }) => {
-                    if (transaction !== prepared.transaction || anchor === null)
-                      return;
-                    for (const appended of appendedTransactions ?? [])
-                      anchor.position = appended.mapping.map(anchor.position);
-                  };
-                  editor.on("transaction", mapAppendedTransactions);
-                  withCleanup(
-                    () => editor.view.dispatch(prepared.transaction),
-                    () => editor.off("transaction", mapAppendedTransactions),
-                  );
+                  editor.view.dispatch(prepared.transaction);
                   assertFresh();
                 }, releaseCandidate);
                 publishFocusedCursor(editor, binding);
-                if (scroller !== null && anchor !== null) {
-                  const delta =
-                    editor.view.coordsAtPos(anchor.position).top - anchor.top;
-                  // Measuring the mapped anchor can flush native scroll anchoring.
-                  if (delta !== 0) scroller.scrollTop += delta;
-                }
                 assertFresh();
               });
             },
@@ -625,7 +566,7 @@ export function useCollabTileEditor(
         },
       };
     },
-    [editor, focusHandover, scrollContainerRef, user],
+    [editor, focusHandover, user],
   );
 
   const drain = useCallback(

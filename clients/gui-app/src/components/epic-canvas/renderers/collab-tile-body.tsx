@@ -1010,7 +1010,6 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     placeholderText: bodyPlaceholderText(node.type, hasChildren),
     titlePlaceholderText: ARTIFACT_TITLE_PLACEHOLDER,
     focusHandover,
-    scrollContainerRef: editorRootRef,
     registerHandoff,
   });
   useLayoutEffect(() => {
