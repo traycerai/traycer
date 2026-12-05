@@ -150,6 +150,10 @@ export const CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1 = "epic.writePath/1";
  */
 export const CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1 = "door.nobodySignedIn/1";
 
+/** The client displays a clearing stop and continues to retry its open. */
+export const CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1 =
+  "door.localRecordStalled/1";
+
 /**
  * Client-to-host capability: this client closes a task it deletes from the
  * delete's own answer, and ignores a deleted verdict on that task's lanes

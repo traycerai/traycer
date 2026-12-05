@@ -108,6 +108,7 @@ export interface CreateRemoteTransportOptions<
   readonly door: HostDoorObserver | null;
   /** `RemoteSessionOptions.showsNobodySignedIn`: `true` only where {@link door} feeds a surface that shows that state. */
   readonly showsNobodySignedIn: boolean;
+  readonly showsLocalRecordStalled?: boolean;
   /** `RemoteSessionOptions.takesOwnDeleteVerdict`: absent where the session feeds no task tabs that close on a delete. */
   readonly takesOwnDeleteVerdict?: boolean;
   readonly onState: HostTokenStateSink;
@@ -521,6 +522,7 @@ export function createRemoteHostTransport<
         // host's own background workers, which no client-side gate can reach.
         cloudAuthorized,
         showsNobodySignedIn: options.showsNobodySignedIn,
+        showsLocalRecordStalled: options.showsLocalRecordStalled === true,
         takesOwnDeleteVerdict: options.takesOwnDeleteVerdict,
         ...hostTokenSessionAuth(
           {

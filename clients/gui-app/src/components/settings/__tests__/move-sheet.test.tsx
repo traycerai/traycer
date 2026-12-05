@@ -1,3 +1,7 @@
+import {
+  emptyHostDirectory,
+  type EmptyHostDirectory,
+} from "@/lib/host/__tests__/empty-host-directory-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   advanceLegendListTime,
@@ -73,7 +77,7 @@ const fixtureMock = vi.hoisted(
     client: HostClient<HostRpcRegistry> | null;
     binding: {
       auth: unknown;
-      directory: { refresh: () => Promise<void> };
+      directory: EmptyHostDirectory;
     } | null;
   } => ({
     client: null,
@@ -313,7 +317,7 @@ function mountWithRunning(
       environmentCloud: () => authn.cloud,
       listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
     },
-    directory: { refresh: () => Promise.resolve() },
+    directory: emptyHostDirectory(),
   };
   useAuthStore.setState({
     status: "signed-in",

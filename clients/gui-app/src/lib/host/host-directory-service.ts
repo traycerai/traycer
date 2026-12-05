@@ -1,3 +1,4 @@
+import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import {
   isHostReachable,
@@ -508,11 +509,15 @@ export class HostDirectoryService implements IHostDirectoryService {
     // flight on its sockets. An absent host is not an instance. The snapshot
     // carries no start time, so a pid that the same host id reuses goes unseen.
     this.localSubscription = this.runnerHost.onLocalHostChange((snapshot) => {
-      if (snapshot !== null)
+      if (snapshot !== null) {
+        const previous = processReleasedHosts.currentInstance(snapshot.hostId);
         processReleasedHosts.observeInstance(
           snapshot.hostId,
           String(snapshot.pid),
         );
+        if (!processReleasedHosts.isCurrent(previous))
+          clearHostDoorStateOfKind(snapshot.hostId, "local-record-stalled");
+      }
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.
       this.localEntry = this.hasLocalHost ? toLocalEntry(snapshot) : null;

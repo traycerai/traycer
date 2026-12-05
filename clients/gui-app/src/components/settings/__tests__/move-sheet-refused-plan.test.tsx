@@ -1,4 +1,8 @@
 import {
+  emptyHostDirectory,
+  type EmptyHostDirectory,
+} from "@/lib/host/__tests__/empty-host-directory-fixture";
+import {
   QueryClient,
   QueryClientProvider,
   focusManager,
@@ -97,7 +101,7 @@ const fixtureMock = vi.hoisted(
     client: HostClient<HostRpcRegistry> | null;
     binding: {
       auth: unknown;
-      directory: { refresh: () => Promise<void> };
+      directory: EmptyHostDirectory;
     } | null;
   } => ({
     client: null,
@@ -445,7 +449,7 @@ function mountComputer(computer: Computer, queryClient: QueryClient): Harness {
   fixtureMock.client = client;
   fixtureMock.binding = {
     auth,
-    directory: { refresh: () => Promise.resolve() },
+    directory: emptyHostDirectory(),
   };
   useAuthStore.setState({
     status: "signed-in",

@@ -6,6 +6,7 @@ import {
   readCredentialsFile,
   writeCredentialsFile,
 } from "@traycer/protocol/config/credentials";
+import type { HostPreviousAccountReadResponse } from "@traycer/protocol/host/previous-account";
 import {
   LegacyTeamHost,
   LEGACY_TEAM,
@@ -100,6 +101,7 @@ const mocks = vi.hoisted(() => ({
   callOrder: [] as string[],
   credentialsPath: "",
   legacyHost: null as LegacyTeamHost | null,
+  previousAccountResponse: { held: false } as HostPreviousAccountReadResponse,
   resolveHostAuthMock: vi.fn(),
   validateIdentityMock: vi.fn(),
   createStoreBackedRevalidatorMock: vi.fn(),
@@ -187,6 +189,8 @@ vi.mock("../../internal/host-rpc", async (importOriginal) => {
     callHostRpcWithDispatch: (
       ...callArgs: Parameters<typeof actual.callHostRpcWithDispatch>
     ) => {
+      if (callArgs[0] === "host.previousAccount.read")
+        return Promise.resolve(mocks.previousAccountResponse);
       if (mocks.legacyHost === null)
         throw new Error("No legacy host configured");
       return mocks.legacyHost.request(...callArgs);
@@ -438,6 +442,7 @@ describe("buildHostEnsureCommand", () => {
   beforeEach(() => {
     mocks.pidMetadata = null;
     mocks.legacyHost = null;
+    mocks.previousAccountResponse = { held: false };
     // Every existing test predates the caller needing an explicit default -
     // set one so only the tests that care about auth override it.
     mocks.runSignInPreflightMock.mockResolvedValue(signedInPreflight());
@@ -1080,6 +1085,26 @@ describe("buildHostEnsureCommand", () => {
     });
     expect(result.human ?? "").not.toContain("not signed in");
     expect(result.human ?? "").not.toContain("unprovisioned");
+  });
+
+  it("reports a held previous-account record after an ordinary successful Ensure", async () => {
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ action: "noop" }),
+    );
+    mocks.previousAccountResponse = {
+      held: true,
+      planRef: "ensure-plan",
+      settings: [{ providerId: "claude-code", count: 2 }],
+      signIns: 1,
+    };
+
+    const result = await buildHostEnsureCommand(baseArgs({}))(fakeCtx());
+
+    expect(result.exitCode).toBe(1);
+    expect(result.human).toContain(
+      "Previous account's settings are still here.",
+    );
+    expect(result.human).toContain("Remove them: traycer host remove-previous");
   });
 
   // Ticket 2: `--keep-installed` plumbs straight through to `ensureHost` -

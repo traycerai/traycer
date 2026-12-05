@@ -1,3 +1,7 @@
+import {
+  emptyHostDirectory,
+  type EmptyHostDirectory,
+} from "@/lib/host/__tests__/empty-host-directory-fixture";
 // The page's authn reads use the host binding. The client is a real
 // `HostClient` over an in-memory messenger (`buildAccessHost`), so every
 // request travels the path the app uses and only the host is faked.
@@ -5,7 +9,7 @@ const hostMock = vi.hoisted(
   (): {
     binding: {
       readonly auth: unknown;
-      readonly directory: unknown;
+      readonly directory: EmptyHostDirectory | null;
     } | null;
   } => ({ binding: null }),
 );
@@ -133,7 +137,7 @@ function bindLocalHostId(hostId: string): void {
   hostMock.binding = {
     auth: {},
     directory: {
-      onChange: () => ({ dispose: () => undefined }),
+      ...emptyHostDirectory(),
       getLocalHostId: () => hostId,
     },
   };

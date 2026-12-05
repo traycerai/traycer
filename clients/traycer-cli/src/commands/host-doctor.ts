@@ -13,6 +13,13 @@ import { retryWhileHostNotYet } from "../doctor/host-not-yet";
 import { lifecycleSnapshotRows } from "../host/lifecycle-snapshot";
 import { readHostPidMetadata } from "../host/pid-metadata";
 import {
+  isPreviousAccountClearing,
+  PREVIOUS_ACCOUNT_STILL_HERE,
+  previousAccountDoctorMessage,
+  readPreviousAccount,
+  REMOVE_PREVIOUS_COMMAND,
+} from "../host/previous-account";
+import {
   callHostRpcWithDispatch,
   parseCanonicalHostResponse,
   PLAIN_DISPATCH,
@@ -67,17 +74,20 @@ const LOCAL_ONLY_NOTICE =
 export const hostDoctorCommand: CommandFn = async (
   ctx,
 ): Promise<CommandResult> => {
-  const [local, hostIssues] = await Promise.all([
+  const [local, running] = await Promise.all([
     runDoctor({
       environment: ctx.runtime.environment,
       portConflictDeps: null,
     }),
     readRunningHostIssues(),
   ]);
+  const hostIssues = running?.kind === "issues" ? running.issues : null;
   const report: HostDoctorReport = {
     issues:
       hostIssues === null
-        ? local.issues
+        ? running?.kind === "held"
+          ? [...local.issues, running.issue]
+          : local.issues
         : withThisProcessPathIssue(hostIssues, local.issues),
     lifecycle: local.lifecycle,
     localOnly: hostIssues === null,
@@ -135,7 +145,9 @@ function withThisProcessPathIssue(
  * for the whole response budget - the second reports locally.
  */
 async function readRunningHostIssues(): Promise<
-  readonly HostDoctorIssue[] | null
+  | { readonly kind: "issues"; readonly issues: readonly HostDoctorIssue[] }
+  | { readonly kind: "held"; readonly issue: HostDoctorIssue }
+  | null
 > {
   const metadata = await readHostPidMetadata(config.environment);
   if (metadata !== null && metadata.pid === process.ppid) return null;
@@ -168,7 +180,9 @@ async function readRunningHostIssues(): Promise<
     );
     // `triviallyGreenIssueCodes` is a vantage hint for a remote viewer; this
     // command reads the host it shares a machine with and prints every issue.
-    return response.status === "ok" ? response.issues : null;
+    return response.status === "ok"
+      ? { kind: "issues", issues: response.issues }
+      : null;
   } catch (err) {
     createCliLogger(config.environment).info(
       "Host doctor fell back to the local verdict",
@@ -177,7 +191,23 @@ async function readRunningHostIssues(): Promise<
         errorName: errorFromUnknown(err).name,
       },
     );
-    return null;
+    const hold = isPreviousAccountClearing(err)
+      ? await readPreviousAccount()
+      : null;
+    return hold?.held === true
+      ? {
+          kind: "held",
+          issue: {
+            code: DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS,
+            severity: "error",
+            title: PREVIOUS_ACCOUNT_STILL_HERE,
+            message: previousAccountDoctorMessage(hold),
+            terminalCommand: REMOVE_PREVIOUS_COMMAND,
+            fixAction: null,
+            details: null,
+          },
+        }
+      : null;
   }
 }
 
@@ -193,6 +223,17 @@ function renderHumanReport(report: HostDoctorReport): string {
     );
   }
   for (const issue of issues) {
+    if (
+      issue.code === DOCTOR_ISSUE_CODES.PREVIOUS_ACCOUNT_SETTINGS &&
+      issue.terminalCommand !== null
+    ) {
+      lines.push(
+        `✗ ${issue.code} ${issue.message}`,
+        `  Fix: ${issue.terminalCommand}`,
+        "",
+      );
+      continue;
+    }
     lines.push(`[${issue.severity.toUpperCase()}] ${issue.title}`);
     lines.push(`  code: ${issue.code}`);
     if (

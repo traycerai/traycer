@@ -257,6 +257,11 @@ vi.mock("@/lib/auth-error-toast", async (load) => {
   };
 });
 
+vi.mock("@/hooks/host/use-host-previous-account", async (load) => ({
+  ...(await load<typeof import("@/hooks/host/use-host-previous-account")>()),
+  useHostPreviousAccount: () => null,
+}));
+
 vi.mock("@/hooks/host/use-window-narration", async (load) => {
   const actual =
     await load<typeof import("@/hooks/host/use-window-narration")>();

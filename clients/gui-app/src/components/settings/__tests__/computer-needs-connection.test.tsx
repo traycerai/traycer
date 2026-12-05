@@ -1,3 +1,7 @@
+import {
+  emptyHostDirectory,
+  type EmptyHostDirectory,
+} from "@/lib/host/__tests__/empty-host-directory-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -94,7 +98,7 @@ const fixtureMock = vi.hoisted(
     client: HostClient<HostRpcRegistry> | null;
     binding: {
       auth: unknown;
-      directory: { refresh: () => Promise<void> };
+      directory: EmptyHostDirectory;
     } | null;
   } => ({
     client: null,
@@ -272,7 +276,7 @@ function connectComputer(initial: Partial<Failures>): Computer {
       listEnvironments: () => Promise.resolve(PERSONAL_DIRECTORY),
       currentAuthEra: () => ({ identity: "user-me", credentialGeneration: 1 }),
     },
-    directory: { refresh: () => Promise.resolve() },
+    directory: emptyHostDirectory(),
   };
   useAuthStore.setState({
     status: "signed-in",
