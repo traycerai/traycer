@@ -891,6 +891,10 @@ export function useScreencastSession(
         hostSilence.noteProbe(frame.probeId);
       } else if (frame.kind === "inputAck") {
         controller.noteInputAck(frame.armEpoch, frame.lastSeq);
+      } else if (frame.kind === "compositionCapability") {
+        controller.noteCompositionCapability(frame);
+      } else if (frame.kind === "compositionEnded") {
+        controller.noteCompositionEnded(frame);
       } else if (frame.kind === "captureMode") {
         onCaptureMode(frame.mode);
       } else if (frame.kind === "sdpOffer") {
