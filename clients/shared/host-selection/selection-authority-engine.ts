@@ -509,7 +509,8 @@ function decideDesiredWindow(f: DesiredWindowFacts): {
     f.hypothetical === undefined
       ? f.mru
       : [f.hypothetical, ...f.mru.filter((id) => id !== f.hypothetical)];
-  const remote = (id: string) => id !== f.local && f.automatic.includes(id);
+  const remote = (id: string) =>
+    id !== f.local && f.automatic.includes(id) && usable(id);
   for (const compatibleOnly of [true, false]) {
     const eligible = (id: string) =>
       remote(id) && (!compatibleOnly || f.compatible.includes(id));
@@ -519,6 +520,158 @@ function decideDesiredWindow(f: DesiredWindowFacts): {
     if (fallback !== undefined) return result(fallback);
   }
   return result(null);
+}
+
+interface WindowDecisionFacts extends DesiredWindowFacts {
+  readonly servingHost: string | null;
+  readonly heldOnlyByEnsure: string | null;
+  readonly usableSince: readonly {
+    readonly hostId: string;
+    readonly since: number;
+  }[];
+}
+
+/** Derive the window decision and its deadline from one immutable snapshot. */
+function decideWindow(f: WindowDecisionFacts): {
+  readonly effective: string | null;
+  readonly deadline: number | null;
+  readonly coldHold: DesiredWindowFacts["coldHold"];
+} {
+  const lease = (
+    hostId: string | null,
+    leases: readonly HostLeaseSnapshot[] | undefined,
+  ) => (leases ?? f.leases).find((item) => item.hostId === hostId);
+  const usable = (
+    hostId: string | null,
+    leases: readonly HostLeaseSnapshot[] | undefined,
+  ) => {
+    const item = lease(hostId, leases);
+    return item !== undefined && isUsableForSelection(item);
+  };
+  const automatic = (hostId: string, leases: readonly HostLeaseSnapshot[]) =>
+    f.automatic.includes(hostId) && usable(hostId, leases);
+  const fixed: boolean[] = [];
+  const unadmitted = f.departures.filter((entry, index) => {
+    const hypotheticalLeases = f.leases.filter((item) => {
+      const older = f.departures.findIndex(
+        (departure) => departure.hostId === item.hostId,
+      );
+      return older < 0 || older >= index || fixed[older] === true;
+    });
+    const eligible =
+      entry.since !== null &&
+      f.now >= entry.since + RETURN_TO_TARGET_STABILITY_MS &&
+      lease(entry.hostId, undefined)?.status === "ready" &&
+      decideDesiredWindow({
+        ...f,
+        leases: hypotheticalLeases,
+        cause: "failover",
+        useDepartures: true,
+        hypothetical: entry.hostId,
+      }).hostId === entry.hostId;
+    fixed.push(eligible);
+    return !eligible;
+  });
+  const explicit = (hostId: string) =>
+    f.cause === "activate" && hostId === f.target;
+  const admitted = f.leases.filter(
+    (item) =>
+      explicit(item.hostId) ||
+      (item.hostId === f.effective &&
+        !f.departures.some((entry) => entry.hostId === item.hostId)) ||
+      !unadmitted.some((entry) => entry.hostId === item.hostId),
+  );
+  const hasAdmitted = admitted.some(
+    (item) =>
+      usable(item.hostId, admitted) &&
+      (item.status === "ready" ||
+        ((item.hostId === f.effective || item.hostId === f.servingHost) &&
+          f.proved.includes(item.hostId) &&
+          item.hostId !== f.heldOnlyByEnsure)) &&
+      (item.hostId === f.target ||
+        item.hostId === f.local ||
+        automatic(item.hostId, admitted)),
+  );
+  const readyAlternative = admitted.some(
+    (item) =>
+      item.status === "ready" &&
+      (item.hostId === f.target ||
+        item.hostId === f.local ||
+        automatic(item.hostId, admitted)),
+  );
+  const candidates = hasAdmitted
+    ? admitted.filter(
+        (item) =>
+          !(
+            (f.departures.length > 0 ||
+              lease(f.effective, undefined)?.status === "dead") &&
+            readyAlternative &&
+            item.hostId !== f.target &&
+            item.hostId !== f.local &&
+            item.status === "connecting" &&
+            (!f.proved.includes(item.hostId) || item.hostId !== f.effective)
+          ),
+      )
+    : f.leases;
+  let choice = decideDesiredWindow({
+    ...f,
+    leases: candidates,
+    useDepartures: hasAdmitted,
+    hypothetical: undefined,
+  });
+  if (
+    hasAdmitted &&
+    f.effective !== null &&
+    unadmitted.some((entry) => entry.hostId === f.effective) &&
+    readyAlternative &&
+    lease(choice.hostId, candidates)?.status !== "ready"
+  ) {
+    choice = decideDesiredWindow({
+      ...f,
+      coldHold: choice.coldHold,
+      leases: candidates.filter((item) => item.status === "ready"),
+      useDepartures: hasAdmitted,
+      hypothetical: undefined,
+    });
+  }
+  const desired = choice.hostId;
+  const returning =
+    desired !== null &&
+    (desired === f.target ||
+      f.departures.some((entry) => entry.hostId === desired));
+  if (
+    desired === f.effective ||
+    (!hasAdmitted && f.departures.some((entry) => entry.hostId === desired)) ||
+    (f.cause === "activate" &&
+      (desired === f.target ||
+        !f.departures.some((entry) => entry.hostId === desired))) ||
+    f.cause === "deregister-clear" ||
+    f.effective === null ||
+    f.effective === f.target ||
+    desired === null ||
+    !usable(f.effective, undefined) ||
+    (hasAdmitted &&
+      f.departures.some((entry) => entry.hostId === f.effective) &&
+      lease(desired, undefined)?.status === "ready") ||
+    (!returning && !f.proved.includes(f.effective)) ||
+    f.effective === f.heldOnlyByEnsure
+  )
+    return { effective: desired, deadline: null, coldHold: choice.coldHold };
+  const departure = f.departures.find((entry) => entry.hostId === desired);
+  const since =
+    departure?.since ??
+    f.usableSince.find((entry) => entry.hostId === desired)?.since ??
+    f.now;
+  const due =
+    since +
+    (returning
+      ? RETURN_TO_TARGET_STABILITY_MS
+      : FAILOVER_CANDIDATE_STABILITY_MS);
+  return {
+    effective: f.now >= due ? desired : f.effective,
+    deadline: f.now >= due ? null : due,
+    coldHold: choice.coldHold,
+  };
 }
 
 /**
@@ -2664,101 +2817,49 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // M5: the target is the preference, or the local host when there is none.
     const localHostId = this.fleet.localHostId;
     const targetHostId = preferredHostId ?? localHostId;
-    const fixedPoints = new Map<string, boolean>();
-    const unadmitted = this.departures.filter((entry) => {
-      const eligible =
-        entry.since !== null &&
-        now >= entry.since + RETURN_TO_TARGET_STABILITY_MS &&
-        this.leaseFor(entry.hostId, leases)?.status === "ready" &&
-        this.isReturnFixedPoint(
-          entry.hostId,
-          targetHostId,
-          localHostId,
-          leases,
-          now,
-          fixedPoints,
-        );
-      fixedPoints.set(entry.hostId, eligible);
-      return !eligible;
-    });
-    const mayExplicitlySelect = (hostId: string): boolean =>
-      cause === "activate" && hostId === targetHostId;
-    const admittedLeases = leases.filter(
-      (lease) =>
-        mayExplicitlySelect(lease.hostId) ||
-        (lease.hostId === this.selection.effectiveHostId &&
-          !this.isSpeculativeDeparture(lease.hostId)) ||
-        !unadmitted.some((entry) => entry.hostId === lease.hostId),
-    );
-    const hasAdmitted = admittedLeases.some(
-      (lease) =>
-        this.isUsable(lease.hostId, admittedLeases) &&
-        (lease.status === "ready" ||
-          (this.isIncumbentHost(lease.hostId) &&
-            this.hasProvedAliveAtLeastOnce(lease.hostId) &&
-            !this.isHeldOnlyByOwnEnsure(lease.hostId))) &&
-        (lease.hostId === targetHostId ||
-          lease.hostId === localHostId ||
-          this.isAutomaticCandidate(lease.hostId, admittedLeases)),
-    );
-    const readyAlternative = admittedLeases.some(
-      (lease) =>
-        lease.status === "ready" &&
-        (lease.hostId === targetHostId ||
-          lease.hostId === localHostId ||
-          this.isAutomaticCandidate(lease.hostId, admittedLeases)),
-    );
-    const candidates = hasAdmitted
-      ? admittedLeases.filter(
-          (lease) =>
-            !(
-              (this.departures.length > 0 ||
-                this.leaseFor(this.selection.effectiveHostId, leases)
-                  ?.status === "dead") &&
-              readyAlternative &&
-              lease.hostId !== targetHostId &&
-              lease.hostId !== localHostId &&
-              lease.status === "connecting" &&
-              (!this.hasProvedAliveAtLeastOnce(lease.hostId) ||
-                lease.hostId !== this.selection.effectiveHostId)
-            ),
-        )
-      : leases;
-    let desired = this.deriveDesiredEffective(
-      targetHostId,
-      localHostId,
-      candidates,
-      now,
-      hasAdmitted,
-      cause,
-      undefined,
-    );
-    const current = this.selection.effectiveHostId;
-    if (
-      hasAdmitted &&
-      current !== null &&
-      unadmitted.some((entry) => entry.hostId === current) &&
-      readyAlternative &&
-      this.leaseFor(desired, candidates)?.status !== "ready"
-    ) {
-      desired = this.deriveDesiredEffective(
-        targetHostId,
-        localHostId,
-        candidates.filter((lease) => lease.status === "ready"),
-        now,
-        hasAdmitted,
-        cause,
-        undefined,
-      );
-    }
-    const effectiveHostId = this.applyDamping(
-      desired,
-      targetHostId,
+    const ordered = [...this.fleet.hosts].sort(compareAutomaticCandidates);
+    const decision = decideWindow({
+      target: targetHostId,
+      local: localHostId,
+      effective: this.selection.effectiveHostId,
+      servingHost:
+        this.selection.servingPeer?.kind === "computer"
+          ? this.selection.servingPeer.hostId
+          : null,
+      heldOnlyByEnsure:
+        this.localEnsureToken !== null &&
+        !this.hasLiveSession(this.localEnsureToken.hostId)
+          ? this.localEnsureToken.hostId
+          : null,
       leases,
-      cause,
+      automatic: ordered
+        .filter(
+          (entry) =>
+            this.allowsAutomaticFallback(entry.hostId) &&
+            !this.isAbsentBeforeServing(entry.hostId),
+        )
+        .map((entry) => entry.hostId),
+      compatible: ordered
+        .filter((entry) => this.hasProvedCompatible(entry.hostId))
+        .map((entry) => entry.hostId),
+      proved: ordered
+        .filter((entry) => this.hasProvedAliveAtLeastOnce(entry.hostId))
+        .map((entry) => entry.hostId),
+      mru: [...this.mruEffectiveHostIds],
+      departures: this.departures.map((entry) => ({ ...entry })),
+      coldHold: this.coldStartHold === null ? null : { ...this.coldStartHold },
+      usableSince: Array.from(this.usableSince, ([hostId, since]) => ({
+        hostId,
+        since,
+      })),
       now,
-      hasAdmitted,
-    );
+      cause,
+      useDepartures: true,
+      hypothetical: undefined,
+    });
+    this.coldStartHold = decision.coldHold;
+    this.pendingDampingDeadline = decision.deadline;
+    const effectiveHostId = decision.effective;
     return {
       preferredHostId,
       targetHostId,
@@ -3008,199 +3109,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
-   * Where derivation WANTS to be, before damping decides whether it may move
-   * there yet. Candidate order is D8's: the target, then the local host, then
-   * the most-recently-effective usable remote.
-   */
-  private deriveDesiredEffective(
-    targetHostId: string | null,
-    localHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    now: number,
-    useDepartures: boolean,
-    cause: SelectionChangeCause,
-    hypotheticalIncumbent: string | undefined,
-  ): string | null {
-    const ordered = [...this.fleet.hosts].sort(compareAutomaticCandidates);
-    const result = decideDesiredWindow({
-      target: targetHostId,
-      local: localHostId,
-      effective: this.selection.effectiveHostId,
-      leases,
-      automatic: ordered
-        .filter((entry) => this.isAutomaticCandidate(entry.hostId, leases))
-        .map((entry) => entry.hostId),
-      compatible: ordered
-        .filter((entry) => this.hasProvedCompatible(entry.hostId))
-        .map((entry) => entry.hostId),
-      proved: ordered
-        .filter((entry) => this.hasProvedAliveAtLeastOnce(entry.hostId))
-        .map((entry) => entry.hostId),
-      mru: this.mruEffectiveHostIds,
-      departures: this.departures,
-      coldHold: this.coldStartHold,
-      now,
-      cause,
-      useDepartures,
-      hypothetical: hypotheticalIncumbent,
-    });
-    this.coldStartHold = result.coldHold;
-    return result.hostId;
-  }
-
-  private isReturnFixedPoint(
-    hostId: string,
-    targetHostId: string | null,
-    localHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    now: number,
-    fixedPoints: ReadonlyMap<string, boolean>,
-  ): boolean {
-    const oldHold = this.coldStartHold;
-    try {
-      const returnIndex = this.departures.findIndex(
-        (entry) => entry.hostId === hostId,
-      );
-      const hypotheticalLeases = leases.filter((lease) => {
-        const index = this.departures.findIndex(
-          (entry) => entry.hostId === lease.hostId,
-        );
-        if (index < 0 || index >= returnIndex) return true;
-        const older = this.departures[index];
-        return older !== undefined && fixedPoints.get(older.hostId) === true;
-      });
-      return (
-        this.deriveDesiredEffective(
-          targetHostId,
-          localHostId,
-          hypotheticalLeases,
-          now,
-          true,
-          "failover",
-          hostId,
-        ) === hostId
-      );
-    } finally {
-      this.coldStartHold = oldHold;
-    }
-  }
-
-  /**
-   * M6. Whether the engine may adopt `desired` now, or must keep serving what
-   * it has until that candidate has proved itself.
-   *
-   * Which window applies is decided by the phase the engine is IN when the
-   * switch comes up, which is what the registry's "every candidate switch
-   * while `FailedOver`" means:
-   *
-   *  - OnTarget -> anything: NO window. This is failover itself, and it is
-   *    supposed to be fast - the target is confirmed dead and the user wants
-   *    to keep working.
-   *  - NoHost -> anything: NO window. There is nothing to protect, and making
-   *    a user sit in the ∅ modal for a further 20s to prove a host is really
-   *    back would be damping for its own sake.
-   *  - FailedOver -> ∅: NO window. ∅ is not a stability judgement; it is the
-   *    honest answer when nothing is usable.
-   *  - FailedOver -> the target, or a computer the engine left
-   *    in the departure order: the full return window, counted from its
-   *    uninterrupted proof.
-   *  - FailedOver -> another fallback: the minimal window.
-   *  - Any phase whose INCUMBENT can no longer serve: NO window. The window
-   *    exists to keep serving what the engine has until the candidate proves
-   *    itself; an incumbent the fleet has published as dead is nothing to
-   *    keep serving. Without this arm the local host dying three seconds into
-   *    a return-to-target hold left every window pinned to a host the
-   *    authority itself called dead for the remaining seventeen - the
-   *    enumeration above asks only about the destination, and this is the one
-   *    question about the origin.
-   *  - Fallback to fallback, from an incumbent that has never answered
-   *    this process: NO window. The minimal window bounds a hop cascade
-   *    between hosts that have served, and an incumbent that never has is a
-   *    pick still waiting for its first answer (or one the relay already
-   *    reported absent, see `AttachmentRecord.absentParks`). Holding the
-   *    move would let whichever unproved pick a first fleet snapshot
-   *    produced answer before a newer snapshot's candidate could take over,
-   *    making the result depend on which arrived first. A return to the
-   *    TARGET or a left computer keeps its full window either way: that
-   *    window is about the returning host's stability, not the incumbent's.
-   *  - An incumbent held usable ONLY by the engine's own in-flight ensure: NO
-   *    window either. The in-flight arm reports the local host `connecting`
-   *    so that ∅ never shows for a host the engine is starting FOR the user -
-   *    a claim about candidacy, not about service. Since the ensure fires for
-   *    a down local host whichever host is the target (2026-08-19), the arm
-   *    now also fires for a dead INCUMBENT: the window failed over onto the
-   *    local host, the target came back, and then the local host died - the
-   *    same pass that publishes it dead starts booting it and would otherwise
-   *    hand the return window a `connecting` incumbent that cannot serve
-   *    anyone for the remaining seventeen seconds. A live session is the one
-   *    thing that makes an in-flight ensure's host genuinely serving (the
-   *    lease arm says so too), so it is the one thing that keeps the window.
-   *
-   * Explicit writes bypass all of it. Activate is valid from any state (M5)
-   * and must land immediately - a user who picks a host in Settings and waits
-   * 20s for the app to obey has been told a window is a bug. Same for the
-   * deregister-clear: the old target is gone from the fleet for good, so
-   * waiting cannot improve the answer.
-   */
-  private applyDamping(
-    desired: string | null,
-    targetHostId: string | null,
-    leases: readonly HostLeaseSnapshot[],
-    cause: SelectionChangeCause,
-    now: number,
-    hasAdmitted: boolean,
-  ): string | null {
-    const effectiveHostId = this.selection.effectiveHostId;
-    if (desired === effectiveHostId) {
-      this.pendingDampingDeadline = null;
-      return desired;
-    }
-    const returning =
-      desired !== null &&
-      (desired === targetHostId ||
-        this.departures.some((entry) => entry.hostId === desired));
-    if (
-      (!hasAdmitted &&
-        this.departures.some((entry) => entry.hostId === desired)) ||
-      (cause === "activate" &&
-        (desired === targetHostId ||
-          !this.departures.some((entry) => entry.hostId === desired))) ||
-      cause === "deregister-clear" ||
-      effectiveHostId === null ||
-      effectiveHostId === targetHostId ||
-      desired === null ||
-      !this.isUsable(effectiveHostId, leases) ||
-      (hasAdmitted &&
-        this.isSpeculativeDeparture(effectiveHostId) &&
-        this.leaseFor(desired, leases)?.status === "ready") ||
-      (!returning && !this.hasProvedAliveAtLeastOnce(effectiveHostId)) ||
-      this.isHeldOnlyByOwnEnsure(effectiveHostId)
-    ) {
-      this.pendingDampingDeadline = null;
-      return desired;
-    }
-    // `desired` came out of candidate enumeration over USABLE hosts, so it has
-    // a stability mark; `now` only stands in for the impossible case, where it
-    // reads as "became usable this instant" and holds the move.
-    const departure = this.departures.find((entry) => entry.hostId === desired);
-    const usableSince =
-      departure?.since ?? this.usableSince.get(desired) ?? now;
-    const window = returning
-      ? RETURN_TO_TARGET_STABILITY_MS
-      : FAILOVER_CANDIDATE_STABILITY_MS;
-    const admissibleAt = usableSince + window;
-    if (now >= admissibleAt) {
-      this.pendingDampingDeadline = null;
-      return desired;
-    }
-    // Held back. Recorded so the deadline timer can bring the move in with no
-    // further evidence - without it a target that came back and then went
-    // quiet would never be returned to.
-    this.pendingDampingDeadline = admissibleAt;
-    return effectiveHostId;
-  }
-
-  /**
    * Whether this host has ever answered this process. See
    * {@link HostEvidence.provedAliveAtLeastOnce}; absence of a record means
    * nothing was ever reported for the host, which is not proof of anything.
@@ -3292,21 +3200,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   ): boolean {
     const lease = leases.find((entry) => entry.hostId === hostId);
     return lease !== undefined && isUsableForSelection(lease);
-  }
-
-  /**
-   * Whether this host reads usable ONLY because the engine's own ensure for it
-   * is in flight - the in-flight arm of `deriveLease`, minus its live-session
-   * exception. Read by the damping's incumbent check: such a host is a
-   * candidate (so ∅ never shows while it boots) but not something to keep
-   * SERVING a window from against a target that can.
-   */
-  private isHeldOnlyByOwnEnsure(hostId: string): boolean {
-    return (
-      this.localEnsureToken !== null &&
-      this.localEnsureToken.hostId === hostId &&
-      !this.hasLiveSession(hostId)
-    );
   }
 
   /**
