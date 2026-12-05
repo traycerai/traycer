@@ -1169,11 +1169,10 @@ export function createArtifactRoomTier(
       if (
         request.admission === "commit" &&
         admission.frozenSeed !== undefined &&
-        (request.update !== null ||
-          !Y.equalSnapshots(
-            admission.frozenSeed,
-            Y.decodeSnapshot(request.seedSnapshot),
-          ))
+        !Y.equalSnapshots(
+          admission.frozenSeed,
+          Y.decodeSnapshot(request.seedSnapshot),
+        )
       )
         return undefined;
       entry.carryAdmission = null;
@@ -1385,10 +1384,15 @@ export function createArtifactRoomTier(
       return false;
     }
     if (receipt.frozenSeed !== undefined) {
-      return (
-        isCurrent() &&
-        authorityCoversFrozenCarrySeed(prepared, receipt.frozenSeed)
-      );
+      if (
+        !isCurrent() ||
+        !authorityCoversFrozenCarrySeed(prepared, receipt.frozenSeed)
+      ) {
+        return false;
+      }
+      // A tail can arrive after an equality-only prepare. Once the frozen
+      // seed is revalidated, admit that write through the normal carry path.
+      return update === null ? true : undefined;
     }
     return undefined;
   }

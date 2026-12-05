@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import { Schema, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Transform, type Step } from "@tiptap/pm/transform";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import { placeUncoveredBodyChanges } from "../place-uncovered-body-changes";
+import {
+  placeProvedBodyChangesWithCounterparts,
+  placeUncoveredBodyChanges,
+  placeUncoveredBodyChangesWithCounterparts,
+} from "../place-uncovered-body-changes";
 
 const schema = new Schema({
   nodes: {
@@ -61,6 +65,110 @@ function replay(
 }
 
 const artifactSchema = artifactDocumentBundle.schema;
+
+describe("planner counterpart evidence", () => {
+  it("maps an authored edit on an unchanged seed only with identity evidence", () => {
+    const baseNode = paragraph({ text: "old" });
+    const localNode = paragraph({ text: "new" });
+    const seedNode = paragraph({ text: "old" });
+    const base = doc(baseNode);
+    const local = doc(localNode);
+    const seed = doc(seedNode);
+    const proved = placeUncoveredBodyChangesWithCounterparts(
+      base,
+      local,
+      seed,
+      (before, after) => before === baseNode && after === localNode,
+    );
+    const output = replay(seed, proved.steps);
+    expect(proved.counterparts.get(output.child(0))).toBe(seedNode);
+    const unproved = placeUncoveredBodyChangesWithCounterparts(
+      base,
+      local,
+      seed,
+      () => false,
+    );
+    expect(
+      unproved.counterparts.has(replay(seed, unproved.steps).child(0)),
+    ).toBe(false);
+  });
+
+  it("maps a successful word merge to its actual seeded paragraph", () => {
+    const base = doc(paragraph({ text: "one two" }));
+    const local = doc(paragraph({ text: "one two local" }));
+    const seedNode = paragraph({ text: "one two peer" });
+    const seed = doc(seedNode);
+    const placed = placeProvedBodyChangesWithCounterparts(base, local, seed, {
+      proof: "by-word",
+      sameAuthoredNode: () => false,
+    });
+    const output = replay(seed, placed.steps);
+    expect(textOf(output)).toContain("peer");
+    expect(textOf(output)).toContain("local");
+    expect(placed.counterparts.get(output.child(0))).toBe(seedNode);
+  });
+
+  it("does not infer a counterpart when authored identity is ambiguous", () => {
+    const base = doc(paragraph({ text: "same" }), paragraph({ text: "same" }));
+    const local = doc(
+      paragraph({ text: "edited" }),
+      paragraph({ text: "same" }),
+    );
+    const seed = doc(paragraph({ text: "same" }), paragraph({ text: "same" }));
+    const placed = placeUncoveredBodyChangesWithCounterparts(
+      base,
+      local,
+      seed,
+      () => true,
+    );
+    expect(placed.counterparts.size).toBe(0);
+  });
+
+  it("maps each successful adjacent split-region word merge to its chosen seed", () => {
+    const base = doc(
+      paragraph({ text: "first" }),
+      paragraph({ text: "second" }),
+    );
+    const local = doc(
+      paragraph({ text: "first local" }),
+      paragraph({ text: "second local" }),
+    );
+    const seed = doc(
+      paragraph({ text: "first peer" }),
+      paragraph({ text: "second peer" }),
+    );
+    const placed = placeProvedBodyChangesWithCounterparts(base, local, seed, {
+      proof: "by-word",
+      sameAuthoredNode: () => false,
+    });
+    const output = replay(seed, placed.steps);
+    expect(output.childCount).toBe(2);
+    expect(output.child(0).textContent).toContain("first peer local");
+    expect(output.child(1).textContent).toContain("second peer local");
+    expect(placed.counterparts.get(output.child(0))).toBe(seed.child(0));
+    expect(placed.counterparts.get(output.child(1))).toBe(seed.child(1));
+  });
+
+  it("maps a recursively merged container and its proved changed child", () => {
+    const baseParagraph = paragraph({ text: "old" });
+    const localParagraph = paragraph({ text: "old local" });
+    const seedParagraph = paragraph({ text: "old peer" });
+    const base = doc(blockquote(paragraph({ text: "first" }), baseParagraph));
+    const local = doc(blockquote(paragraph({ text: "first" }), localParagraph));
+    const seeded = blockquote(paragraph({ text: "first" }), seedParagraph);
+    const seed = doc(seeded);
+    const placed = placeProvedBodyChangesWithCounterparts(base, local, seed, {
+      proof: "by-word",
+      sameAuthoredNode: (before, after) =>
+        before === baseParagraph && after === localParagraph,
+    });
+    const output = replay(seed, placed.steps);
+    expect(placed.counterparts.get(output.child(0))).toBe(seeded);
+    expect(placed.counterparts.get(output.child(0).child(1))).toBe(
+      seedParagraph,
+    );
+  });
+});
 
 const constrainedSchema = new Schema({
   nodes: {
