@@ -718,7 +718,12 @@ export function useEpicSyncChatRecords(
       headSha256: row.head?.headSha256 ?? null,
       publishedAt: row.head?.publishedAt ?? null,
       throughRecordSeq: row.head?.throughRecordSeq ?? null,
-      isOwnedByViewer: row.ownerUserId === viewerUserId,
+      isOwnedByViewer: isChatVisibleToUser(
+        row.origin,
+        row.ownerUserId,
+        viewerUserId,
+        viewerUserId,
+      ),
     }));
   }, [answer, epicId, hostId, recordListUnsupported, viewerUserId]);
 }

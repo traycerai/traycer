@@ -19,6 +19,7 @@ import {
   adoptUnadoptedLandingDraftsForHost,
   applyIncomingDraftDocument,
   bindLandingAdoptionHost,
+  captureDraftMirrorApplyLifetime,
   ingestCloudDraftSummary,
   resetDraftMirrorCoordinatorForTests,
   settleLandingAppliesForTests,
@@ -2665,7 +2666,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     // the id is retired.
     await ingestCloudDraftSummary({
       hostId: "host-a",
-      readOwner: null,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary,
       document,
     });
@@ -2680,7 +2681,7 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(pendingLandingDraftDeletesForHost("host-a")).toEqual([]);
     await ingestCloudDraftSummary({
       hostId: "host-a",
-      readOwner: null,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary,
       document,
     });

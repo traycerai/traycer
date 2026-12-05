@@ -19,6 +19,7 @@ import {
   cloudDraftIngestSeq,
   collectDraftMirrorDirtyWrites,
   deleteLandingDraftThroughHost,
+  captureDraftMirrorApplyLifetime,
   ingestCloudDraftSummary,
   placeOrdinaryDraft,
   releaseDraftMirrorSession,
@@ -1566,7 +1567,7 @@ describe("sweepAbsentCloudDraftMirrors", () => {
     const dispatchedBeforeIngest = cloudDraftIngestSeq();
     await ingestCloudDraftSummary({
       hostId: "host-a",
-      readOwner: null,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary: landingCloudSummary(document),
       document,
     });
@@ -1715,7 +1716,7 @@ describe("sweepAbsentCloudDraftMirrors", () => {
     const document = landingCloudDocument("seq-check", "host-b", "cloud body");
     await ingestCloudDraftSummary({
       hostId: "host-a",
-      readOwner: null,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary: landingCloudSummary(document),
       document,
     });
@@ -1747,7 +1748,7 @@ describe("sweepAbsentCloudDraftMirrors", () => {
     const document = landingCloudDocument(id, "host-b", "cloud body");
     const ingest = ingestCloudDraftSummary({
       hostId: "host-a",
-      readOwner: null,
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
       summary: landingCloudSummary(document),
       document,
     });

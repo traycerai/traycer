@@ -700,12 +700,12 @@ function createChatHandle(args: {
   readonly instanceId: string | null;
   readonly servingHostId: string;
   readonly scopeKey: string;
+  readonly expectedOwnerUserId: string | null;
 }): {
   readonly handle: ChatSessionStoreHandle;
   readonly callbacks: ChatStreamCallbacks;
 } {
-  const { instanceId, servingHostId, scopeKey } = args;
-  const expectedOwnerUserId = instanceId === null ? null : "clicked-owner";
+  const { instanceId, servingHostId, scopeKey, expectedOwnerUserId } = args;
   const callbacksRef: { current: ChatStreamCallbacks | null } = {
     current: null,
   };
@@ -756,11 +756,15 @@ function createChatHandle(args: {
   return { handle, callbacks };
 }
 
-function createIndexUnavailableChatHandle(instanceId: string | null) {
+function createIndexUnavailableChatHandle(
+  instanceId: string | null,
+  expectedOwnerUserId: string | null,
+) {
   return createChatHandle({
     instanceId,
     servingHostId: POOL_HOST_ID,
     scopeKey: "clicked-owner:pool-chat",
+    expectedOwnerUserId,
   });
 }
 
@@ -2797,6 +2801,7 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
           instanceId: null,
           servingHostId: CHAT.hostId,
           scopeKey: `clicked-owner:pool-chat\u0000${token ?? "no-expectation"}`,
+          expectedOwnerUserId: null,
         });
         bare.callbacks.onConnectionStatus(
           "closed",
@@ -3822,7 +3827,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     });
     const clickedOwnerCopyTileId = "published-chat:epic-1:clicked-owner:chat-1";
     testState.useActualChatSessionRegistry = true;
-    const poolSession = createIndexUnavailableChatHandle(null);
+    const poolSession = createIndexUnavailableChatHandle(null, null);
     const indexUnavailableReason: Parameters<
       ChatStreamCallbacks["onConnectionStatus"]
     >[1] = {
@@ -3902,6 +3907,59 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     ).toBeNull();
   });
 
+  it("uses the selected environment owner for a resting sandbox pool refusal", async () => {
+    const selected: EpicCanvasTileRef = { ...CHAT, ownerUserId: "env_team" };
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "clicked-owner",
+        userName: "Creator",
+        email: "creator@example.test",
+      },
+      contextMetadata: { userId: "clicked-owner", username: "Creator" },
+    });
+    testState.useActualChatSessionRegistry = true;
+    testState.projectedOwnerUserId = "env_team";
+    testState.directoryEntries.set(
+      CHAT.hostId,
+      remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
+    );
+    witness.set({
+      ownerHostId: CHAT.hostId,
+      state: "at-rest",
+      catchingUp: null,
+    });
+    const session = createIndexUnavailableChatHandle(
+      selected.instanceId,
+      "env_team",
+    );
+    session.callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "CHAT_INDEX_UNAVAILABLE",
+          reason: "Chat index unavailable",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+    seedCanvas([selected], selected.instanceId);
+    render(witnessedGroupView());
+    const copyId = "published-chat:epic-1:env_team:chat-1";
+    await waitFor(() =>
+      expect(testState.renderedTileRefs.get(copyId)).toMatchObject({
+        type: "published-chat",
+        ownerUserId: "env_team",
+        hostId: POOL_HOST_ID,
+      }),
+    );
+  });
+
   it("keeps the clicked-owner pool copy through eviction only for its open instance", async () => {
     const clickedChat: EpicCanvasTileRef = {
       ...CHAT,
@@ -3939,7 +3997,10 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       CHAT.hostId,
       remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
     );
-    const session = createIndexUnavailableChatHandle(clickedChat.instanceId);
+    const session = createIndexUnavailableChatHandle(
+      clickedChat.instanceId,
+      "clicked-owner",
+    );
     session.callbacks.onConnectionStatus(
       "closed",
       indexUnavailableReason,
@@ -4022,6 +4083,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     };
     const loadedSession = createIndexUnavailableChatHandle(
       loadedChat.instanceId,
+      "clicked-owner",
     );
     const snapshot = clickedOwnerPoolSnapshot();
     const skeleton = clickedOwnerPoolSkeleton(snapshot);
@@ -4153,6 +4215,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         instanceId: taggedChat.instanceId,
         servingHostId: POOL_HOST_ID,
         scopeKey: scopeBuiltUnder(token),
+        expectedOwnerUserId: "clicked-owner",
       });
       closeSession(session, details);
       return session;
@@ -4194,6 +4257,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         instanceId: null,
         servingHostId: CHAT.hostId,
         scopeKey: scopeBuiltUnder(token),
+        expectedOwnerUserId: null,
       });
       closeSession(session, BELOW_LINE);
 
@@ -4213,6 +4277,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         instanceId: taggedChat.instanceId,
         servingHostId: POOL_HOST_ID,
         scopeKey: scopeBuiltUnder(token),
+        expectedOwnerUserId: "clicked-owner",
       });
       closeSession(warm, closedWith(CHAT_EXPECTATION_UNCONFIRMED_CODE, null));
       // The owner's own session, the one the binding reported, says the line.
@@ -4220,6 +4285,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         instanceId: null,
         servingHostId: CHAT.hostId,
         scopeKey: scopeBuiltUnder(token),
+        expectedOwnerUserId: null,
       });
       closeSession(owner, BELOW_LINE);
 
@@ -4244,6 +4310,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         instanceId: null,
         servingHostId: CHAT.hostId,
         scopeKey: scopeBuiltUnder(token),
+        expectedOwnerUserId: null,
       });
       closeSession(owner, closedWith(CHAT_EXPECTATION_MISMATCH_CODE, null));
 
@@ -4283,6 +4350,7 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
             instanceId: tile.instanceId,
             servingHostId: POOL_HOST_ID,
             scopeKey: scopeBuiltUnder(token),
+            expectedOwnerUserId: "clicked-owner",
           });
           closeSession(session, closedWith("INCOMPATIBLE", null));
         }
@@ -4505,6 +4573,7 @@ describe("the owner a mounted chat tile is showing", () => {
       instanceId,
       servingHostId: CHAT.hostId,
       scopeKey: "clicked-owner:pool-chat\u0000no-expectation",
+      expectedOwnerUserId: null,
     });
     const snapshot = clickedOwnerPoolSnapshot();
     act(() => {
@@ -4626,6 +4695,7 @@ describe("the owner a mounted chat tile is showing", () => {
         instanceId: "inst-live",
         servingHostId: CHAT.hostId,
         scopeKey: "displaced:pool-chat\u0000no-expectation",
+        expectedOwnerUserId: null,
       });
       displacing.callbacks.onConnectionStatus("open", null, null, null);
       const snapshot = clickedOwnerPoolSnapshot();
@@ -4777,6 +4847,7 @@ describe("the owner a mounted chat tile is showing", () => {
           instanceId: "inst-live",
           servingHostId: CHAT.hostId,
           scopeKey: "probe:pool-chat\u0000no-expectation",
+          expectedOwnerUserId: null,
         });
         probe.callbacks.onConnectionStatus("open", null, null, null);
         const snapshot = clickedOwnerPoolSnapshot();

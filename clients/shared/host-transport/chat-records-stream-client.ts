@@ -114,7 +114,7 @@ type ParsedFrame =
  * package, and `prepareStreamSubscribeRequest` declares `min(mine, theirs)` off
  * the registry with no reference to this file.
  */
-export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 7;
+export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 8;
 
 function parseNegotiatedFrame(
   negotiated: SchemaVersion | null,
@@ -136,7 +136,10 @@ function parseNegotiatedFrame(
   }
   // EXACT minors, never `>=`. An unsettled handshake (`null`) parses at
   // `@1.6`, the floor, which states no public id.
-  if (negotiated !== null && negotiated.minor === 7) {
+  if (
+    negotiated !== null &&
+    (negotiated.minor === 7 || negotiated.minor === 8)
+  ) {
     return hostChatRecordsSubscribeServerFrameSchemaV17.safeParse(envelope);
   }
   return hostChatRecordsSubscribeServerFrameSchemaV16.safeParse(envelope);

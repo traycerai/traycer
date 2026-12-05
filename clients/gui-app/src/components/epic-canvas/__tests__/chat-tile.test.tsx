@@ -17,6 +17,7 @@ import type {
   SandboxCreateRequest,
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
@@ -132,6 +133,8 @@ const forkCreateTestState = vi.hoisted(() => ({
 }));
 const cloudChatListTestState = vi.hoisted(() => ({
   knownChatIds: new Set<string>(),
+  creatorUserId: null as string | null,
+  ownerUserId: null as string | null,
   /**
    * The owner host of a COLLABORATOR's row listing every known id, or `null`
    * for the viewer's own rows on this suite's host.
@@ -160,6 +163,8 @@ const poolComposerActionsTestState = vi.hoisted(() => {
       sandboxControlUnavailableReason: () => null,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       fetchAuthenticatedUser: () => Promise.resolve(account.user),
+      getTeamEnvironment:
+        vi.fn<(teamId: string) => Promise<TeamEnvironmentFetchResult>>(),
       revalidateCurrentContext: () =>
         Promise.resolve({ kind: "valid" as const }),
       createSandbox:
@@ -584,6 +589,16 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     },
   };
 });
+vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-chat-sandbox-state")
+    >();
+  return {
+    ...actual,
+    useChatSandboxState: actual.useChatSandboxState,
+  };
+});
 vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-subscription", () => ({
   useSandboxSetupSubscription: (
     _hostId: string,
@@ -965,9 +980,10 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
             taskId: EPIC_ID,
             chatId,
             ownerUserId:
-              cloudChatListTestState.collaboratorRowHostId === null
+              cloudChatListTestState.ownerUserId ??
+              (cloudChatListTestState.collaboratorRowHostId === null
                 ? "owner-1"
-                : "collaborator-1",
+                : "collaborator-1"),
           },
           ownerHostId: cloudChatListTestState.collaboratorRowHostId ?? HOST_ID,
           createdAt: 1,
@@ -983,6 +999,9 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importActual) => ({
           throughRecordSeq: null,
           isOwnedByViewer:
             cloudChatListTestState.collaboratorRowHostId === null,
+          ...(cloudChatListTestState.creatorUserId === null
+            ? {}
+            : { creatorUserId: cloudChatListTestState.creatorUserId }),
         }),
       ),
     },
@@ -3592,6 +3611,10 @@ describe("<ChatTile />", () => {
       kind: "network-error",
       detail: "fake failure",
     });
+    poolComposerActionsTestState.auth.getTeamEnvironment.mockReset();
+    poolComposerActionsTestState.auth.getTeamEnvironment.mockResolvedValue({
+      kind: "not-a-member",
+    });
     poolComposerActionsTestState.activate.mockReset();
     poolComposerActionsTestState.activate.mockResolvedValue("declined");
     poolComposerActionsTestState.openTransport.mockReset();
@@ -3688,6 +3711,8 @@ describe("<ChatTile />", () => {
     taskSandboxTestState.task = null;
     taskSandboxTestState.sandboxes = null;
     taskSandboxTestState.personalEnvironmentId = null;
+    cloudChatListTestState.creatorUserId = null;
+    cloudChatListTestState.ownerUserId = null;
     useInitialChatHandoffStore.getState().resetForTests();
     useComposerDraftStore.setState({
       drafts: {},
@@ -4307,6 +4332,97 @@ describe("<ChatTile />", () => {
       poolComposerActionsTestState.auth.createSandbox,
     ).toHaveBeenCalledOnce();
     expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("stages a creator send locally for a sleeping team sandbox while its owner-qualified pool session serves", async () => {
+    const teamHostId = HOST_ID;
+    const teamSandboxId = "sleeping-team-sandbox";
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    cloudChatListTestState.creatorUserId = "owner-1";
+    cloudChatListTestState.ownerUserId = "env_team";
+    taskSandboxTestState.sandboxes = [
+      sandboxSummaryFixture({
+        id: teamSandboxId,
+        hostId: teamHostId,
+        state: "stopped",
+        displayName: "Acme sandbox",
+        environmentId: "team-env",
+      }),
+    ];
+    poolComposerActionsTestState.account.user = userWith(
+      userSubscription({
+        totalPlanCredits: 100,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 100,
+      }),
+      [teamSubscription(100)],
+    );
+    poolComposerActionsTestState.auth.getTeamEnvironment.mockResolvedValue({
+      kind: "ok",
+      environmentId: "team-env",
+    });
+    sandboxCatalogueTestState.catalogue = {
+      providers: [],
+      offeredAgents: ["codex"],
+    };
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.installDeferred();
+    const { taskTransport } = mountColdPoolTask();
+
+    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "env_team" });
+    await completePoolTask(taskTransport);
+    await advanceLegendListTime(0);
+    const poolHandle = __getChatSessionRegistryForTests().peek(
+      EPIC_ID,
+      {
+        chatId: CHAT_ARTIFACT.id,
+        tileInstanceId: CHAT_ARTIFACT.instanceId,
+      },
+      HOST_ID,
+    );
+    expect(poolHandle?.servingHostId).toBe(POOL_HOST_ID);
+    expect(
+      poolComposerActionsTestState.auth.getTeamEnvironment,
+    ).toHaveBeenCalledWith("team-1");
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+      const frame = poolWindowedSnapshot({ ownerUserId: "env_team" });
+      chatHarness.callbacks().onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          access: { role: "viewer", ownerUserId: "env_team", canAct: false },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      const button = screen.getByRole("button", { name: "Send" });
+      expect(button.getAttribute("aria-disabled")).not.toBe("true");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    const sends = Object.values(usePendingSandboxSendStore.getState().sends);
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.request).toMatchObject({
+      kind: "message",
+      chatId: CHAT_ARTIFACT.id,
+      hostId: teamHostId,
+    });
+    expect(
+      Object.values(useStagedSandboxStore.getState().bySurface)[0]?.target,
+    ).toMatchObject({
+      kind: "existing",
+      hostId: teamHostId,
+      sandboxId: teamSandboxId,
+      verb: "start",
+    });
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(poolHandle?.store.getState().pendingUserMessages).toHaveLength(0);
   });
 
   it("routes the read-only chat's Team start pin through its task's next conversation Send", async () => {

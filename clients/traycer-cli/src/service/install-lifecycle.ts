@@ -1,3 +1,4 @@
+import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   releasedHostUpdateShutdown,
   updateShutdownDeferred,
@@ -655,7 +656,7 @@ export function createServiceInstallLifecycle(
                         ? controller.relaunchAfterRestart(label, {
                             forcedRecycle: true,
                           })
-                        : controller.start(label),
+                        : controller.start(label, traycerDataRoot()),
                   );
                 })(),
               );
@@ -921,7 +922,7 @@ export function createBytesOnlyInstallLifecycle(
           publishHostStartAdoption,
           controller,
           label,
-          () => controller.start(label),
+          () => controller.start(label, traycerDataRoot()),
         ),
       ).catch((cause: unknown) => {
         throw reportRelaunchRefusedAfterInstallStop(label, cause);

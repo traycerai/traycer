@@ -1,3 +1,4 @@
+import { isTeamSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
@@ -630,6 +631,26 @@ function beginChatTileWait(hostId: string): {
   };
 }
 
+function useChatTileOwnerScope(node: EpicNodeRef, hostId: string) {
+  const ownerUserId = node.type === "chat" ? node.ownerUserId : undefined;
+  const ownerEntry = useHostDirectoryEntry(hostId);
+  const ownerIsTeamSandbox =
+    ownerEntry !== null && isTeamSandboxHostDirectoryEntry(ownerEntry);
+  const ownerPoolState = useChatOwnerPoolState(
+    ownerUserId === undefined ? null : hostId,
+  );
+  const sessionOwnerUserId =
+    ownerPoolState === "legacy" && !ownerUserId?.startsWith("env_")
+      ? undefined
+      : ownerUserId;
+  return {
+    ownerUserId,
+    ownerIsTeamSandbox,
+    ownerPoolState,
+    sessionOwnerUserId,
+  };
+}
+
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
@@ -637,15 +658,17 @@ function useChatTileTranscript(
   parked: boolean,
 ) {
   const { hostId, chatId } = servingKey;
-  const ownerUserId = node.type === "chat" ? node.ownerUserId : undefined;
-  const ownerPoolState = useChatOwnerPoolState(
-    ownerUserId === undefined ? null : hostId,
-  );
+  const {
+    ownerUserId,
+    ownerIsTeamSandbox,
+    ownerPoolState,
+    sessionOwnerUserId,
+  } = useChatTileOwnerScope(node, hostId);
   const enabled = !parked && (canOpen || ownerPoolState !== "legacy");
   const binding = useChatTileSessionBinding(chatId, hostId, {
     enabled,
     instanceId: node.instanceId,
-    ownerUserId: ownerPoolState === "legacy" ? undefined : ownerUserId,
+    ownerUserId: sessionOwnerUserId,
     ownerPoolState,
   });
   const handle = binding?.handle ?? null;
@@ -670,7 +693,10 @@ function useChatTileTranscript(
     (ownerPoolState === "ready" ? hostId : witnessedHost);
   const eviction = useChatEvictionServing({
     ...servingKey,
-    offlineOwner: ownerUserId !== undefined && servingHostId === POOL_HOST_ID,
+    offlineOwner:
+      ownerUserId !== undefined &&
+      !ownerIsTeamSandbox &&
+      servingHostId === POOL_HOST_ID,
     activeServingHostId: servingHostId,
   });
   const snapshotLoaded = useSyncExternalStore(
@@ -4152,9 +4178,16 @@ function useChatTileSessionViewModel(
     recordedStarter !== SYSTEM_ACTOR_ID &&
     recordedStarter === profile?.userId;
   const canParkCreatorMessage =
-    !readOnlyPool &&
     isAtRest &&
     profile !== null &&
+    (!readOnlyPool ||
+      (props.restingSandbox?.configuration.kind === "team" &&
+        handle.poolOwnerUserId !== undefined &&
+        handle.poolOwnerUserId === state.chat?.userId &&
+        (heldCreatorMatchesViewer ||
+          (cloudChat !== undefined &&
+            cloudChat.identity.ownerUserId === handle.poolOwnerUserId &&
+            cloudChat.creatorUserId === profile.userId)))) &&
     (cloudChat === undefined
       ? heldCreatorMatchesViewer ||
         (props.restingSandbox?.configuration.kind === "personal" &&

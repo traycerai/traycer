@@ -129,6 +129,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       // The stream also carries own-row changes for closed tasks. History
       // needs that edge even when there is no epic session to route into.
       const userId = useAuthStore.getState().contextMetadata?.userId;
+      if ((userId ?? null) !== answeredForViewer) return;
       if (userId !== undefined) {
         if (delta.kind === "upsert") {
           // The one helper, so a team host's environment-owned `own` row
