@@ -168,7 +168,11 @@ beforeEach(async () => {
         `${method} ${url.pathname}${url.search}`,
       );
       const sequenced = sequence?.shift();
-      if (sequenced !== undefined) return sequenced;
+      if (
+        sequenced !== undefined &&
+        !(method === "DELETE" && sequenced.status === 204)
+      )
+        return sequenced;
       if (method === "GET" && `${url.pathname}${url.search}` === HOSTS_PATH) {
         return Response.json({ hosts: hostPlacements });
       }
@@ -2866,65 +2870,112 @@ describe("config shell direct environment storage", () => {
     ).toEqual([{ key: "shell", os: ownOs, revision: 41, upload: null }]);
   });
 
-  it("stops after a partial environment delete without falling back to the host", async () => {
-    await signInAndEnroll();
-    const ownOs = hostOsOfPlatform(process.platform);
-    if (ownOs === null) throw new Error("test platform has no environment OS");
-    await setEnvOverride("KEEP_FILE", "unchanged");
-    const before = await configFileContents();
-    variableRows = [
-      {
-        key: "PARTIAL_DELETE",
-        os: ownOs,
-        value: { value: "os" },
-        revision: 5,
-      },
-      {
-        key: "PARTIAL_DELETE",
-        os: "any",
-        value: { value: "any" },
-        revision: 6,
-      },
-    ];
-    responseSequences.set(`DELETE ${VARIABLE_ITEM_PATH}`, [
-      new Response(null, { status: 204 }),
-      Response.json({}, { status: 409 }),
-    ]);
-    h.resolveHostAuth.mockResolvedValue({
-      token: "host-test-token",
-      authnBaseUrl: "https://authn.test.invalid",
-      userId: "user-test-1",
-    });
-    h.resolveEndpoint.mockResolvedValue({
-      hostId: "host-test-1",
-      websocketUrl: "ws://127.0.0.1:4321/rpc",
-    });
+  it.each([409, 503])(
+    "reports a partial environment delete after HTTP %s and finishes on retry",
+    async (status) => {
+      await signInAndEnroll();
+      const ownOs = hostOsOfPlatform(process.platform);
+      if (ownOs === null)
+        throw new Error("test platform has no environment OS");
+      await setEnvOverride("KEEP_FILE", "unchanged");
+      const before = await configFileContents();
+      variableRows = [
+        {
+          key: "PARTIAL_DELETE",
+          os: ownOs,
+          value: { value: "os" },
+          revision: 5,
+        },
+        {
+          key: "PARTIAL_DELETE",
+          os: "any",
+          value: { value: "any" },
+          revision: 6,
+        },
+      ];
+      responseSequences.set(`DELETE ${VARIABLE_ITEM_PATH}`, [
+        new Response(null, { status: 204 }),
+        Response.json({}, { status }),
+      ]);
+      h.resolveHostAuth.mockResolvedValue({
+        token: "host-test-token",
+        authnBaseUrl: "https://authn.test.invalid",
+        userId: "user-test-1",
+      });
+      h.resolveEndpoint.mockResolvedValue({
+        hostId: "host-test-1",
+        websocketUrl: "ws://127.0.0.1:4321/rpc",
+      });
 
-    const error = await buildConfigEnvDeleteCommand({ key: "PARTIAL_DELETE" })(
-      makeCtx(),
-    ).catch((value: unknown) => value);
+      const error = await buildConfigEnvDeleteCommand({
+        key: "PARTIAL_DELETE",
+      })(makeCtx()).catch((value: unknown) => value);
 
-    expect(error).toMatchObject({
-      code: CLI_ERROR_CODES.UNEXPECTED,
-      message: "This setting was changed somewhere else just now.",
-    });
-    expect(
-      calls
-        .filter((call) => call.method === "DELETE")
-        .map((call) => ({ path: call.path, body: call.body })),
-    ).toEqual([
-      {
-        path: VARIABLE_ITEM_PATH,
-        body: { key: "PARTIAL_DELETE", os: ownOs, revision: 5, upload: null },
-      },
-      {
-        path: VARIABLE_ITEM_PATH,
-        body: { key: "PARTIAL_DELETE", os: null, revision: 6, upload: null },
-      },
-    ]);
-    expect(h.callHostRpcAtResolvedEndpoint).not.toHaveBeenCalled();
-    expect(await configFileContents()).toBe(before);
-  });
+      expect(error).toMatchObject({
+        message: expect.stringContaining(
+          `Deleted variable PARTIAL_DELETE for ${ownOs};`,
+        ),
+        exitCode: 1,
+      });
+      if (!(error instanceof CliError)) throw error;
+      expect(error.message).toContain(
+        status === 409
+          ? "all operating systems was not deleted"
+          : "all operating systems could not be confirmed deleted",
+      );
+      expect(variableRows).toMatchObject([{ os: "any" }]);
+      expect(
+        calls
+          .filter((call) => call.method === "DELETE")
+          .map((call) => ({ path: call.path, body: call.body })),
+      ).toEqual([
+        {
+          path: VARIABLE_ITEM_PATH,
+          body: { key: "PARTIAL_DELETE", os: ownOs, revision: 5, upload: null },
+        },
+        {
+          path: VARIABLE_ITEM_PATH,
+          body: { key: "PARTIAL_DELETE", os: null, revision: 6, upload: null },
+        },
+      ]);
+      expect(await configFileContents()).toBe(before);
+      await buildConfigEnvDeleteCommand({ key: "PARTIAL_DELETE" })(makeCtx());
+      expect(variableRows).toEqual([]);
+    },
+  );
+
+  it.each(["reset", "remove"] as const)(
+    "reports and completes a partial shell %s",
+    async (operation) => {
+      await signInAndEnroll();
+      const ownOs = hostOsOfPlatform(process.platform);
+      if (ownOs === null)
+        throw new Error("test platform has no environment OS");
+      const path = "/environment/shell";
+      shellRows = [
+        { key: "shell", os: ownOs, value: { path, args: [] }, revision: 1 },
+        { key: "shell", os: "any", value: { path, args: [] }, revision: 2 },
+      ];
+      responseSequences.set(`DELETE ${SHELL_ITEM_PATH}`, [
+        new Response(null, { status: 204 }),
+        Response.json({}, { status: 409 }),
+      ]);
+      const run = () =>
+        operation === "reset"
+          ? configShellResetCommand(makeCtx())
+          : buildConfigShellRemoveCommand({ path })(makeCtx());
+      const error = await run().catch((value: unknown) => value);
+      expect(error).toMatchObject({
+        exitCode: 1,
+        message: expect.stringContaining(`Deleted shell shell for ${ownOs};`),
+      });
+      if (!(error instanceof CliError)) throw error;
+      expect(error.message).toContain("all operating systems was not deleted");
+      expect(shellRows).toMatchObject([{ os: "any" }]);
+      await run();
+      expect(shellRows).toEqual([]);
+    },
+  );
 });
 
 describe("environment item writes for this computer's OS", () => {

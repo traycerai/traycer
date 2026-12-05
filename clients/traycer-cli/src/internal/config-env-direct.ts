@@ -137,6 +137,7 @@ type EnvironmentPlacement =
  */
 const unreachableBeforeChange = new WeakSet<CliError>();
 const placementRefusals = new WeakSet<CliError>();
+const partialDeletes = new WeakSet<CliError>();
 
 function environmentRefused(): CliError {
   return cliError({
@@ -518,9 +519,15 @@ export async function saveConfig<T>(save: {
   if (signIn === null)
     return (await save.viaHost(null)) ?? (await save.toFile());
   const inEnvironment = async (target: EnvironmentTarget): Promise<T> => {
-    const saved = await save.inEnvironment(target);
-    await handOver(signIn, target.environmentId);
-    return saved;
+    try {
+      const saved = await save.inEnvironment(target);
+      await handOver(signIn, target.environmentId);
+      return saved;
+    } catch (error) {
+      if (error instanceof CliError && partialDeletes.has(error))
+        await handOver(signIn, target.environmentId);
+      throw error;
+    }
   };
   let placement: EnvironmentPlacement | undefined;
   try {
@@ -718,13 +725,36 @@ async function deleteItem(
 ): Promise<boolean> {
   const { own, any } = rowsHere(rows, key);
   const here = [own, any].filter((row): row is ItemRow => row !== null);
+  let deleted: ItemRow | null = null;
   for (const row of here) {
-    await writeItem(target, "DELETE", kind, {
-      key,
-      os: row.os === "any" ? null : row.os,
-      revision: row.revision,
-      upload: null,
-    });
+    try {
+      await writeItem(target, "DELETE", kind, {
+        key,
+        os: row.os === "any" ? null : row.os,
+        revision: row.revision,
+        upload: null,
+      });
+      deleted = row;
+    } catch (error) {
+      if (deleted === null) throw error;
+      const scope = (item: ItemRow): string =>
+        item.os === null || item.os === "any"
+          ? "all operating systems"
+          : item.os;
+      const status =
+        error instanceof CliError && error.message === ENVIRONMENT_STALE_MESSAGE
+          ? "was not deleted"
+          : "could not be confirmed deleted";
+      const failure = cliError({
+        code:
+          error instanceof CliError ? error.code : CLI_ERROR_CODES.UNEXPECTED,
+        message: `Deleted ${kind} ${key} for ${scope(deleted)}; ${kind} ${key} for ${scope(row)} ${status}. Run the command again to finish.`,
+        details: { key, kind, deletedOs: deleted.os, remainingOs: row.os },
+        exitCode: 1,
+      });
+      partialDeletes.add(failure);
+      throw failure;
+    }
   }
   return here.length > 0;
 }
@@ -897,7 +927,7 @@ interface ShellEntryEffect {
   /** The selection in force after it. */
   readonly selection: ShellSelection;
   readonly entries: readonly ShellEntry[];
-  /** `remove` forgot an entry, `revertArgs` cleared one's flags. */
+  /** The named entry or environment selection changed. */
   readonly entryChanged: boolean;
 }
 
