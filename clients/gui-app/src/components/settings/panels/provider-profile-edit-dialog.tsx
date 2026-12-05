@@ -24,6 +24,8 @@ import {
   profileDisplayLabel,
   profileEnablementTooltipText,
   profileEligibilityToggleDisabledReason,
+  removedProfilesForProvider,
+  resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -42,7 +44,17 @@ import {
   profileOtherNames,
 } from "@/components/providers/provider-profile-model";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
-import { SIGN_IN_AGAIN_DIALOG_TITLE } from "@/components/providers/profile-sync-copy";
+import {
+  REMOVED_PROFILE_PIN_TEXT,
+  SIGN_IN_AGAIN_DIALOG_TITLE,
+} from "@/components/providers/profile-sync-copy";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useCachedProviderProfilesReader } from "@/hooks/providers/use-cached-providers-list";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
@@ -743,9 +755,31 @@ function useProfileEnvironmentName(
   return providersList?.scope === "personal" ? "Personal" : null;
 }
 
+/**
+ * The account this edit was opened on is reported removed. Nothing here acts
+ * on it, and the edit never moves to another account.
+ */
+function RemovedProfileDialog(props: {
+  readonly profile: ProviderProfile;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}): ReactNode {
+  return (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{profileDisplayLabel(props.profile)}</DialogTitle>
+          <DialogDescription>{REMOVED_PROFILE_PIN_TEXT}</DialogDescription>
+        </DialogHeader>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function ProfileEditDialog(props: {
   readonly state: ProviderCliState;
   readonly profileRecordsEnvironmentId?: string;
+  /** The account this edit was opened on, for the edit's whole life. */
   readonly profile: ProviderProfile;
   readonly profiles: readonly ProviderProfile[];
   readonly canOauth: boolean;
@@ -928,6 +962,23 @@ export function ProfileEditDialog(props: {
       },
     );
   };
+
+  const profileRemoved =
+    resolveProfilePin(
+      props.profiles,
+      removedProfilesForProvider(providersList, providerId),
+      profileCommitId(props.profile),
+    ).kind === "removed";
+  // A sign-in already running stays on its account and settles there.
+  if (profileRemoved && !switchingAccount) {
+    return (
+      <RemovedProfileDialog
+        profile={props.profile}
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+      />
+    );
+  }
 
   return (
     <ProfileEditDialogPresentation

@@ -136,6 +136,34 @@ function settingsProfileSelection(
     : { pin: { kind: "unknown" }, profile: profiles[0] };
 }
 
+/**
+ * One open of the profile dialog, on the row the section showed when it
+ * opened. A list that drops that row never hands the dialog another one.
+ */
+interface ProfileEditSession {
+  readonly id: number;
+  readonly intent: "manage" | "sign-in";
+  readonly open: boolean;
+  readonly opened: ProviderProfile;
+}
+
+/**
+ * The account an edit addresses: its own row or the one row that lists its id
+ * as an alias, else the row as it was opened, never another row.
+ */
+function editedProfile(
+  profiles: readonly ProviderProfile[],
+  removedProfiles: readonly RemovedProviderProfile[],
+  opened: ProviderProfile,
+): ProviderProfile {
+  const pin = resolveProfilePin(
+    profiles,
+    removedProfiles,
+    profileCommitId(opened),
+  );
+  return pin.kind === "row" ? pin.profile : opened;
+}
+
 /** The Terminal login's row is drawn under its own-login name, so a pin on it carries that name. */
 function labelledPin(
   pin: ProfilePinResolution,
@@ -321,11 +349,6 @@ export function ProviderProfileScopedSection(
   const personalHostName = usePersonalHostName();
   // A Local row reads its own computer; Personal names the window's host.
   const hostName = pick.kind === "local" ? pick.hostName : personalHostName;
-  const [editProfileOpen, setEditProfileOpen] = useState(startInReauth);
-  const [editSessionId, setEditSessionId] = useState(0);
-  const [editIntent, setEditIntent] = useState<"manage" | "sign-in">(() =>
-    startInReauth ? "sign-in" : "manage",
-  );
   const providersList = useProvidersList({
     enabled: true,
     subscribed: true,
@@ -336,6 +359,17 @@ export function ProviderProfileScopedSection(
     providersList,
     state.providerId,
   );
+  const [edit, setEdit] = useState<ProfileEditSession | null>(() => {
+    if (!startInReauth) return null;
+    const { pin } = settingsProfileSelection(
+      profiles,
+      removedProfiles,
+      selectedProfileId,
+    );
+    return pin.kind === "row"
+      ? { id: 0, intent: "sign-in", open: true, opened: pin.profile }
+      : null;
+  });
   const offersSignIns = listOffersSignIns(providersList);
 
   if (profiles.length === 0) return null;
@@ -362,17 +396,24 @@ export function ProviderProfileScopedSection(
     profile.kind === "ambient" ? { ...profile, label: ownLogin } : profile,
   );
 
-  const openProfileEditor = (): void => {
-    setEditIntent("manage");
-    setEditSessionId((current) => current + 1);
-    setEditProfileOpen(true);
+  const openEdit = (intent: ProfileEditSession["intent"]): void => {
+    setEdit((current) => ({
+      id: (current?.id ?? 0) + 1,
+      intent,
+      open: true,
+      opened: selectedProfile,
+    }));
   };
-
-  const openProfileSignIn = (): void => {
-    setEditIntent("sign-in");
-    setEditSessionId((current) => current + 1);
-    setEditProfileOpen(true);
+  const setEditOpen = (open: boolean): void => {
+    setEdit((current) => (current === null ? null : { ...current, open }));
   };
+  const edited =
+    edit === null
+      ? null
+      : {
+          session: edit,
+          profile: editedProfile(profiles, removedProfiles, edit.opened),
+        };
 
   return (
     <section
@@ -453,9 +494,9 @@ export function ProviderProfileScopedSection(
           canAddProfile={canAddProfile}
           signInUnavailableHint={signInUnavailableHint}
           managementHeldReason={managementHeldReason}
-          onSignIn={openProfileSignIn}
+          onSignIn={() => openEdit("sign-in")}
           onAddProfile={onAddProfile}
-          onManage={openProfileEditor}
+          onManage={() => openEdit("manage")}
         />
         {profileOtherNames(selectedProfile).length > 0 ? (
           <ProfileOtherNames
@@ -495,26 +536,28 @@ export function ProviderProfileScopedSection(
         </div>
       </div>
 
-      <ProfileEditDialog
-        key={`${hostId}:${profileRecordsEnvironmentId}:${state.providerId}:${selectedProfile.profileId}:${editSessionId}`}
-        state={state}
-        profileRecordsEnvironmentId={profileRecordsEnvironmentId}
-        profile={selectedProfile}
-        profiles={profiles}
-        canOauth={canAddProfile}
-        oauthUnavailableHint={signInUnavailableHint}
-        startInReauth={editIntent === "sign-in"}
-        isLocalHost={isSelectedHostLocal}
-        open={editProfileOpen}
-        onOpenChange={setEditProfileOpen}
-        remainingProfilesAfterRemoval={profiles.filter(
-          (candidate) => candidate.profileId !== selectedProfile.profileId,
-        )}
-        onSelectedProfileIdChange={onSelectedProfileIdChange}
-        profileEnablementAvailable={profileEnablementAvailable}
-        profileEnablementPending={profileEnablementPending}
-        onSetProfileEnabled={onSetProfileEnabled}
-      />
+      {edited === null ? null : (
+        <ProfileEditDialog
+          key={`${hostId}:${profileRecordsEnvironmentId}:${state.providerId}:${edited.session.id}`}
+          state={state}
+          profileRecordsEnvironmentId={profileRecordsEnvironmentId}
+          profile={edited.profile}
+          profiles={profiles}
+          canOauth={canAddProfile}
+          oauthUnavailableHint={signInUnavailableHint}
+          startInReauth={edited.session.intent === "sign-in"}
+          isLocalHost={isSelectedHostLocal}
+          open={edited.session.open}
+          onOpenChange={setEditOpen}
+          remainingProfilesAfterRemoval={profiles.filter(
+            (candidate) => candidate.profileId !== edited.profile.profileId,
+          )}
+          onSelectedProfileIdChange={onSelectedProfileIdChange}
+          profileEnablementAvailable={profileEnablementAvailable}
+          profileEnablementPending={profileEnablementPending}
+          onSetProfileEnabled={onSetProfileEnabled}
+        />
+      )}
     </section>
   );
 }
